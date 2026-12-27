@@ -113,6 +113,17 @@ export const fr = {
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
+  paidPicture: {
+    ask: "Créer des images avec {model} ? {provider} vous facture chaque image. Votre choix vaut pour toute cette réponse ({count} images au maximum).",
+    setting: "Demander avant les images payantes",
+    settingDescription: "Un chat demande avant de commander des images à un fournisseur qui les facture.",
+  },
+  imageStop: {
+    oneOrdered: "Arrêté. Une image était déjà commandée et sera tout de même enregistrée.",
+    manyOrdered: "Arrêté. {count} images étaient déjà commandées et seront tout de même enregistrées.",
+    temporaryOrdered: "Arrêté. Une image était déjà commandée. Elle n'est conservée que si vous enregistrez ce chat.",
+    failed: "L'image arrêtée n'a pas pu être créée : {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Utilisez les flèches pour passer d'une image à l'autre et plus ou moins pour zoomer.",
@@ -713,6 +724,7 @@ export const fr = {
     sandboxedNoPaths: "Reste dans le bac à sable du système. Les chemins cités lui restent cachés.",
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
+    quoted: "Cet appel figure mot pour mot dans un fichier, une page ou un message de cette discussion.",
   },
   askUser: {
     label: "Question",
@@ -875,7 +887,7 @@ export const fr = {
     title: "Saisie des messages",
     draftPreview: "Aperçu formaté pendant la saisie",
     draftPreviewDescription:
-      "Affiche votre brouillon au-dessus de la zone de message, avec le Markdown, le code et les tableaux mis en forme. Le message envoyé ne change pas.",
+      "Affiche votre brouillon au-dessus de la zone de message, avec le Markdown, le code et les tableaux mis en forme. Le message envoyé ne change pas. Les messages envoyés s'affichent aussi mis en forme.",
     richPaste: "Coller le texte enrichi",
     richPasteDescription: "Colle liens, tableaux et mise en forme en Markdown. {shortcut} colle du texte brut. Éditeur de texte enrichi complet bientôt disponible.",
     showContext: "Afficher l’utilisation de la fenêtre de contexte",
@@ -1590,6 +1602,8 @@ export const fr = {
       askChanges: "Demander avant toute modification",
       askAlways: "Toujours demander",
       allowAlways: "Toujours autoriser",
+      shareAgents: "Partager avec les agents",
+      shareAgentsHint: "Les agents connectés via MCP, comme Claude Code, peuvent utiliser cette application sans voir ses identifiants. Ils ne peuvent pas lancer les outils réglés sur « Demander ».",
       allSettings: "Tous les paramètres",
       saveAnyway: "Enregistrer quand même",
       slackAccess: "Autorisations Slack",
@@ -4108,6 +4122,8 @@ export const fr = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "En attente de mémoire : les autres discussions en cours remplissent le contexte partagé. Cette discussion reprendra d'elle-même.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Réponses" },
@@ -4755,6 +4771,8 @@ export const fr = {
         exportModel: "Exporter le modèle",
         listMedia: "Médias enregistrés",
         voices: "Voix",
+        findAppTools: "Trouver des outils d’applications",
+        useAppTool: "Utiliser les applications partagées",
         cancel: "Annuler le travail",
       },
       toolDescriptions: {
@@ -4780,6 +4798,8 @@ export const fr = {
         exportModel: "Exporter un modèle entraîné, par exemple en GGUF.",
         listMedia: "Parcourir les images, audios et vidéos enregistrés.",
         voices: "Lister, enregistrer, renommer ou supprimer des voix.",
+        findAppTools: "Voir ce que peuvent faire les applications partagées avec les agents.",
+        useAppTool: "Lancer un outil d’une application partagée avec les agents.",
         cancel: "Arrêter un travail en cours, comme un entraînement ou un export.",
       },
     },

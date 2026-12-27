@@ -112,6 +112,17 @@ export const nl = {
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
+  paidPicture: {
+    ask: "Afbeeldingen maken met {model}? {provider} brengt je elke afbeelding in rekening. Je keuze geldt voor dit hele antwoord (hoogstens {count} afbeeldingen).",
+    setting: "Vragen vóór betaalde afbeeldingen",
+    settingDescription: "Een chat vraagt het voordat die afbeeldingen bestelt bij een aanbieder die ervoor geld vraagt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestopt. Eén afbeelding was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} afbeeldingen waren al besteld en worden toch opgeslagen.",
+    temporaryOrdered: "Gestopt. Er was al een afbeelding besteld. Die blijft alleen bewaard als je deze chat opslaat.",
+    failed: "De gestopte afbeelding kon niet worden gemaakt: {reason}",
+  },
   imageViewer: {
     title: "Afbeelding",
     description:
@@ -779,6 +790,7 @@ export const nl = {
     sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
+    quoted: "Deze aanroep staat woord voor woord in een bestand, pagina of bericht van deze chat.",
   },
   askUser: {
     label: "Vraag",
@@ -961,7 +973,7 @@ export const nl = {
     title: "Invoerveld",
     draftPreview: "Opgemaakte voorvertoning tijdens typen",
     draftPreviewDescription:
-      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet.",
+      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet. Verzonden berichten worden ook opgemaakt weergegeven.",
     richPaste: "Opgemaakte tekst plakken",
     richPasteDescription: "Plakt links, tabellen en opmaak als Markdown. {shortcut} plakt platte tekst. Volledige rich-text-editor volgt binnenkort.",
     showContext: "Gebruik van contextvenster",
@@ -1701,6 +1713,8 @@ export const nl = {
       askChanges: "Vragen vóór wijzigingen",
       askAlways: "Altijd vragen",
       allowAlways: "Altijd toestaan",
+      shareAgents: "Delen met agents",
+      shareAgentsHint: "Agents die via MCP verbonden zijn, zoals Claude Code, kunnen deze app gebruiken zonder de inloggegevens te zien. Tools die op “Vragen” staan, kunnen ze niet uitvoeren.",
       allSettings: "Alle instellingen",
       saveAnyway: "Toch opslaan",
       slackAccess: "Slack-machtigingen",
@@ -4334,6 +4348,8 @@ export const nl = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wacht op geheugen: de andere lopende chats vullen de gedeelde context. Deze chat gaat vanzelf verder.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antwoorden" },
@@ -5243,6 +5259,8 @@ export const nl = {
         exportModel: "Model exporteren",
         listMedia: "Opgeslagen media",
         voices: "Stemmen",
+        findAppTools: "App-tools zoeken",
+        useAppTool: "Gedeelde apps gebruiken",
         cancel: "Werk annuleren",
       },
       toolDescriptions: {
@@ -5268,6 +5286,8 @@ export const nl = {
         exportModel: "Een getraind model exporteren, bijvoorbeeld naar GGUF.",
         listMedia: "Opgeslagen afbeeldingen, audio en video's bekijken.",
         voices: "Stemmen tonen, opslaan, hernoemen of verwijderen.",
+        findAppTools: "Opzoeken wat de apps kunnen die je met agents deelt.",
+        useAppTool: "Een tool uitvoeren van een app die je met agents deelt.",
         cancel: "Lopend werk stoppen, zoals een training of een export.",
       },
     },

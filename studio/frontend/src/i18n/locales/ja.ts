@@ -114,6 +114,17 @@ export const ja = {
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
+  paidPicture: {
+    ask: "{model} で画像を作成しますか？{provider} は画像ごとに料金を請求します。この選択は今回の返信全体に適用されます (最大 {count} 枚)。",
+    setting: "有料の画像の前に確認する",
+    settingDescription: "料金がかかるプロバイダーに画像を注文する前に、チャットで確認します。",
+  },
+  imageStop: {
+    oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",
+    temporaryOrdered: "停止しました。画像 1 枚はすでに注文済みです。このチャットを保存した場合のみ残ります。",
+    failed: "停止した画像を作成できませんでした: {reason}",
+  },
   imageViewer: {
     title: "画像",
     description: "矢印キーで画像を切り替え、プラスとマイナスでズームします。",
@@ -714,6 +725,7 @@ export const ja = {
     sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
+    quoted: "この呼び出しは、このチャットのファイル、ページ、メッセージに一字一句そのまま書かれています。",
   },
   askUser: {
     label: "質問",
@@ -873,7 +885,7 @@ export const ja = {
     title: "入力欄",
     draftPreview: "入力中に書式付きプレビューを表示",
     draftPreviewDescription:
-      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。",
+      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。送信済みのメッセージも整形して表示します。",
     richPaste: "書式付きテキストの貼り付け",
     richPasteDescription: "リンク、表、書式を Markdown として貼り付けます。{shortcut} でプレーンテキスト。完全なリッチテキスト入力欄は近日公開。",
     showContext: "コンテキストウィンドウの使用量を表示",
@@ -1584,6 +1596,8 @@ export const ja = {
       askChanges: "変更前に確認",
       askAlways: "常に確認",
       allowAlways: "常に許可",
+      shareAgents: "エージェントと共有",
+      shareAgentsHint: "Claude Code など MCP で接続したエージェントが、ログイン情報を見ることなくこのアプリを使えます。「確認」に設定したツールは実行できません。",
       allSettings: "すべての設定",
       saveAnyway: "それでも保存",
       slackAccess: "Slack の権限",
@@ -4026,6 +4040,8 @@ export const ja = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "メモリを待機中：実行中の他のチャットが共有コンテキストを使い切っています。このチャットは自動的に再開します。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "応答" },
@@ -4651,6 +4667,8 @@ export const ja = {
         exportModel: "モデルをエクスポート",
         listMedia: "保存済みメディア",
         voices: "ボイス",
+        findAppTools: "アプリのツールを検索",
+        useAppTool: "共有アプリを使用",
         cancel: "作業をキャンセル",
       },
       toolDescriptions: {
@@ -4676,6 +4694,8 @@ export const ja = {
         exportModel: "学習済みモデルをエクスポートします（GGUF など）。",
         listMedia: "保存した画像・音声・動画を閲覧します。",
         voices: "保存した声を一覧・保存・名前変更・削除します。",
+        findAppTools: "エージェントと共有しているアプリでできることを調べます。",
+        useAppTool: "エージェントと共有しているアプリのツールを実行します。",
         cancel: "学習やエクスポートなど実行中の作業を停止します。",
       },
     },

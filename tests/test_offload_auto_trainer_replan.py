@@ -4,10 +4,13 @@
 import ast, inspect, os, re, types, weakref
 
 import numpy as np
+import pytest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
+    "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -169,6 +172,8 @@ def _load(
             layers, n, depth, placement
         ),
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "_STEP_SURELY_TAKES": 0.85,
         "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
         "np": np,
@@ -647,8 +652,6 @@ def _full_rows(ns):
 
 
 def test_trainer_batch_that_no_plan_fits_fails_fast():
-    import pytest
-
     ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 6 * GIB)
     _full_rows(ns)
     with pytest.raises(ns["AutoOffloadDoesNotFit"]) as err:
@@ -674,9 +677,27 @@ def test_host_ram_too_small_keeps_every_layer_at_load(capsys):
     assert "3.00 GiB to host RAM, but only 2.00 GiB" in capsys.readouterr().out
 
 
-def test_host_ram_too_small_fails_fast_for_the_trainer():
-    import pytest
+@pytest.mark.parametrize("budget, moved", [(0.5, 0), (2, 2), (2.5, 2), (64, 7)])
+def test_host_ram_takes_as_many_layers_as_it_holds(budget, moved, capsys):
+    ns, state = _load(free = 1 * GIB, per_row = 4 * GIB, host_budget = int(budget * GIB))
+    ns["install_block_swap"](_weighted_model(), "auto")
+    assert (len(state.swaps[-1].indices) if state.swaps else 0) == moved
+    said = capsys.readouterr().out
+    assert ("nothing is swapped" in said) is (moved == 0)
+    assert ("2 of 8 decoder layers move there" in said) is (moved == 2)
+    assert (f"still {7 - moved:.2f} GiB short" in said) is (moved == 2)
 
+
+def test_layers_already_in_host_ram_count_toward_what_it_holds():
+    ns, state = _load(free = 2 * GIB, host_budget = 3 * GIB)
+    model = _weighted_model()
+    ns["install_block_swap"](model, 1)
+    model._unsloth_offload_layers_auto = 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 8))
+    assert swapper.indices == [0, 6, 7]
+
+
+def test_host_ram_too_small_fails_fast_for_the_trainer():
     ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 2 * GIB)
     model = _weighted_model()
     model._unsloth_offload_layers_auto = 2

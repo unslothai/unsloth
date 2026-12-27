@@ -15,7 +15,7 @@ import time
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timezone
-from typing import Optional
+from typing import Optional, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -79,6 +79,7 @@ from core.inference.provider_model_capabilities import (
 )
 from models.providers import (
     ModelCatalogResponse,
+    ProviderCompactionMode,
     ProviderCreate,
     ProviderCredentialMigration,
     ProviderModelsRequest,
@@ -262,7 +263,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
             row.get("compaction_mode")
-            if row.get("compaction_mode") in ("summary", "rolling", "checkpoint")
+            if row.get("compaction_mode") in get_args(ProviderCompactionMode)
             else None
         ),
         shared = bool(row.get("shared")),

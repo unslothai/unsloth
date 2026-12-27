@@ -113,6 +113,17 @@ export const ar = {
     openFailed: "تعذّر فتح {name}.",
     revealFailed: "تعذّر إظهار {name} في مجلده.",
   },
+  paidPicture: {
+    ask: "هل تريد إنشاء صور باستخدام {model}؟ يحاسبك {provider} على كل صورة. يسري اختيارك على هذا الرد بأكمله (الحد الأقصى للصور: {count}).",
+    setting: "السؤال قبل الصور المدفوعة",
+    settingDescription: "تسأل الدردشة قبل طلب صور من مزوّد يتقاضى رسومًا مقابلها.",
+  },
+  imageStop: {
+    oneOrdered: "تم الإيقاف. طُلبت صورة واحدة بالفعل وسيتم حفظها رغم ذلك.",
+    manyOrdered: "تم الإيقاف. الصور التي طُلبت بالفعل وسيتم حفظها رغم ذلك: {count}.",
+    temporaryOrdered: "تم الإيقاف. طُلبت صورة بالفعل. لن يتم الاحتفاظ بها إلا إذا حفظت هذه الدردشة.",
+    failed: "تعذّر إنشاء الصورة التي أوقفتها: {reason}",
+  },
   imageViewer: {
     title: "صورة",
     description: "استخدم مفاتيح الأسهم للتنقل بين الصور وزائد أو ناقص للتكبير.",
@@ -713,6 +724,7 @@ export const ar = {
     sandboxedNoPaths: "يبقى داخل بيئة نظام التشغيل المعزولة. تبقى المسارات المذكورة مخفية عنه.",
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
+    quoted: "هذا الاستدعاء موجود حرفيًا في ملف أو صفحة أو رسالة في هذه الدردشة.",
   },
   askUser: {
     label: "سؤال",
@@ -873,7 +885,7 @@ export const ar = {
     title: "كتابة الرسائل",
     draftPreview: "معاينة منسقة أثناء الكتابة",
     draftPreviewDescription:
-      "تعرض مسودتك فوق مربع الرسالة مع عرض Markdown والتعليمات البرمجية والجداول بتنسيقها. لا يتغير ما ترسله.",
+      "تعرض مسودتك فوق مربع الرسالة مع عرض Markdown والتعليمات البرمجية والجداول بتنسيقها. لا يتغير ما ترسله. وتظهر الرسائل المرسلة منسّقة أيضًا.",
     richPaste: "لصق النص المنسّق",
     richPasteDescription: "يلصق الروابط والجداول والتنسيق بصيغة Markdown. {shortcut} يلصق نصًا عاديًا. محرر نص منسق كامل قريبًا.",
     showContext: "إظهار استخدام نافذة السياق",
@@ -1583,6 +1595,8 @@ export const ar = {
       askChanges: "السؤال قبل إجراء تغييرات",
       askAlways: "السؤال دائمًا",
       allowAlways: "السماح دائمًا",
+      shareAgents: "المشاركة مع الوكلاء",
+      shareAgentsHint: "يمكن للوكلاء المتصلين عبر MCP، مثل Claude Code، استخدام هذا التطبيق دون رؤية بيانات تسجيل دخوله. ولا يمكنهم تشغيل الأدوات المضبوطة على “سؤال”.",
       allSettings: "كل الإعدادات",
       saveAnyway: "حفظ على أي حال",
       slackAccess: "أذونات Slack",
@@ -4058,6 +4072,8 @@ export const ar = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "في انتظار الذاكرة: المحادثات الأخرى الجارية تملأ السياق المشترك. ستستمر هذه المحادثة تلقائيًا.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },
@@ -4696,6 +4712,8 @@ export const ar = {
         exportModel: "تصدير النموذج",
         listMedia: "الوسائط المحفوظة",
         voices: "الأصوات",
+        findAppTools: "البحث عن أدوات التطبيقات",
+        useAppTool: "استخدام التطبيقات المشتركة",
         cancel: "إلغاء العمل",
       },
       toolDescriptions: {
@@ -4721,6 +4739,8 @@ export const ar = {
         exportModel: "تصدير نموذج مدرّب، مثلًا إلى GGUF.",
         listMedia: "تصفح الصور والمقاطع الصوتية والفيديو المحفوظة.",
         voices: "عرض الأصوات أو حفظها أو إعادة تسميتها أو حذفها.",
+        findAppTools: "معرفة ما يمكن أن تفعله التطبيقات التي تشاركها مع الوكلاء.",
+        useAppTool: "تشغيل أداة من تطبيق تشاركه مع الوكلاء.",
         cancel: "إيقاف عمل جارٍ، مثل تدريب أو تصدير.",
       },
     },

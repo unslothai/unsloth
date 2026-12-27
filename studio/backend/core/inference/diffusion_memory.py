@@ -1287,11 +1287,13 @@ _load_heap_trim_warning_logged = False
 
 
 def _rss_anon_mib() -> Optional[int]:
+    """Without the page-locked weights: private pages count here, shared ones as RssShmem."""
     try:
         with open("/proc/self/status", encoding = "utf-8") as status:
             for line in status:
                 if line.startswith("RssAnon:"):
-                    return int(line.split()[1]) >> 10
+                    locked = sum(list(_PRIVATE_LOCKED_BYTES.values()))
+                    return max(0, (int(line.split()[1]) << 10) - locked) >> 20
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
@@ -1806,6 +1808,58 @@ def _settle_stable(prev: DeviceMemory, nxt: DeviceMemory) -> bool:
     )
 
 
+_SETTLE_OTHERS_DELAY_S = 0.25
+
+
+def other_programs_mib(device: Any = None) -> int:
+    """A refusal adds these back: WDDM pages other programs out, so the work runs, only slower."""
+    try:
+        from utils.hardware import other_programs_bytes
+        return max(0, other_programs_bytes(device)) // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return 0
+
+
+def with_other_programs(memory: DeviceMemory) -> DeviceMemory:
+    others = 0 if memory.free_mib is None else other_programs_mib()
+    if not others:
+        return memory
+    free = int(memory.free_mib) + others
+    return replace(
+        memory, free_mib = free if memory.total_mib is None else min(free, memory.total_mib)
+    )
+
+
+def _loaded_chat_servers() -> set[int]:
+    """Pids of loaded chat servers; one holding its lock (an unload, or part of a load) is skipped, not waited for."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    pids = set()
+    for backend in module._serving_backends_snapshot() if module is not None else ():
+        if backend._lock.acquire(blocking = False):
+            try:
+                if backend.is_loaded:
+                    pids.add(int(backend._process.pid))
+            finally:
+                backend._lock.release()
+    return pids
+
+
+def _only_other_programs_hold(memory: DeviceMemory) -> bool:
+    if memory.free_mib is None or memory.total_mib is None:
+        return False
+    try:
+        from utils.hardware import linux_staying_bytes
+        staying = linux_staying_bytes(_loaded_chat_servers)
+    except Exception:  # noqa: BLE001
+        return False
+    others = other_programs_mib() if staying is None else staying // (1024 * 1024)
+    return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
+
+
+def _settle_idle_mib(total_mib: int) -> int:
+    return total_mib - max(2048, int(total_mib * 0.10))
+
+
 def settled_snapshot_device_memory(
     target: Any,
     attempts: int = 3,
@@ -1839,17 +1893,23 @@ def settled_snapshot_device_memory(
     delay_s = _settle_delay(delay_s)
     for attempt in range(max(0, attempts - 1)):
         if best.free_mib is not None and best.total_mib is not None:
-            if best.free_mib >= best.total_mib - max(2048, int(best.total_mib * 0.10)):
+            if best.free_mib >= _settle_idle_mib(best.total_mib):
                 break
         if attempt == 0 and can_stop is not None and can_stop(best):
             break
+        # Another program may stay for ever: one short read shows whether it is leaving.
+        others = attempt == 0 and _only_other_programs_hold(best)
         try:
             import time
-            time.sleep(delay_s)
+            time.sleep(min(delay_s, _SETTLE_OTHERS_DELAY_S) if others else delay_s)
         except Exception:
             break
         nxt = snapshot_device_memory(target)
-        stable = _settle_stable(prev, nxt)
+        stable = _settle_stable(prev, nxt) or (
+            others
+            and nxt.free_mib is not None
+            and abs(nxt.free_mib - prev.free_mib) <= _settle_stable_tolerance_mib(prev.total_mib)
+        )
         prev = nxt
         if nxt.free_mib is not None and (best.free_mib is None or nxt.free_mib > best.free_mib):
             best = nxt
@@ -3829,8 +3889,8 @@ def replaceable_ram_mib(memory: Any) -> Optional[int]:
 
         used = max(0, int(memory.total_mib) - int(memory.free_mib))
         # File pages already count as available, except mapped ones under a container's memory limit.
-        # RssShmem has the weights the driver page-locked.
-        kinds = ("RssAnon:", "RssShmem:")
+        # RssShmem has the weights the driver page-locked, VmLck a chat model kept in memory.
+        kinds = ("RssAnon:", "RssShmem:", "VmLck:")
         if _cgroup_memory_limit_mib() is not None:
             kinds += ("RssFile:",)
         me = psutil.Process()
@@ -8379,6 +8439,9 @@ def hook_resident_denoiser(
                 getattr(g, "_unsloth_resident", False) for g in _offload_groups(transformer)
             ):
                 raise RuntimeError("not every offload group stayed resident")
+        from .diffusion_block_graph import keep_compiled_below_late_hooks
+
+        keep_compiled_below_late_hooks(transformer)
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         _unhook_and_return(transformer, onload, torch_hooks)
         if logger is not None:
@@ -10276,6 +10339,9 @@ def _remove_group_offload_hooks(module: Any) -> None:
     except Exception:  # noqa: BLE001 - the fallback reports its own failure
         pass
     with contextlib.suppress(Exception):
+        from .diffusion_block_graph import drop_late_hook_layers
+        drop_late_hook_layers(module)
+    with contextlib.suppress(Exception):
         from .video_minimax_h3_te import release_host_rows
         release_host_rows(module)
 
@@ -11514,6 +11580,31 @@ def request_fast_pins(pipe: Any) -> None:
         pass
 
 
+# "0": page-locked buffers use shared 4 KiB pages.
+PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
+
+
+def _host_mapping(nbytes: int) -> tuple[Any, bool]:
+    """(mapping, private). Linux sets up and frees private pages twice as fast, 2 MiB pages many times faster."""
+    import mmap
+
+    from utils.host_memory import free_mib
+
+    if hasattr(mmap, "MADV_DONTFORK") and not _env_off(PRIVATE_PIN_PAGES_ENV):
+        room = mmap.mmap(-1, nbytes, flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            room.madvise(mmap.MADV_DONTFORK)  # a forked child would copy private locked pages
+        except OSError:
+            room.close()
+            return mmap.mmap(-1, nbytes), False
+        # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
+        if nbytes >= 2 << 20 and (free_mib() or 0) >= 2 * nbytes >> 20:
+            with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
+                room.madvise(mmap.MADV_HUGEPAGE)
+        return room, True
+    return mmap.mmap(-1, nbytes), False
+
+
 def _fast_pin_supported(device: Any = None) -> bool:
     if (os.environ.get(FAST_PIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -11537,6 +11628,7 @@ def _fast_pin_supported(device: Any = None) -> bool:
 
 # address -> bytes; a dict because ``__del__`` can run inside any other update of a counter
 _REGISTERED_HOST_BYTES: dict[int, int] = {}
+_PRIVATE_LOCKED_BYTES: dict[int, int] = {}
 
 
 def _locked_host_mib() -> int:
@@ -11554,13 +11646,12 @@ class _RegisteredHostBuffer:
 
     def __init__(self, nbytes: int):
         import ctypes
-        import mmap
 
         import torch
 
         self._cudart = torch.cuda.cudart()
         self._size = max(int(nbytes), 1)
-        self._map = mmap.mmap(-1, self._size)
+        self._map, self._private = _host_mapping(self._size)
         self._anchor = ctypes.c_char.from_buffer(self._map)
         self.ptr = ctypes.addressof(self._anchor)
         self._registered = False
@@ -11584,6 +11675,8 @@ class _RegisteredHostBuffer:
         self._device = torch.cuda.current_device()
         self._registered = True
         _REGISTERED_HOST_BYTES[self.ptr] = self._size
+        if self._private:
+            _PRIVATE_LOCKED_BYTES[self.ptr] = self._size
 
     def __del__(self) -> None:
         try:
@@ -11599,6 +11692,7 @@ class _RegisteredHostBuffer:
             pass
         try:
             _REGISTERED_HOST_BYTES.pop(self.ptr, None)
+            _PRIVATE_LOCKED_BYTES.pop(self.ptr, None)
             del self._anchor
             self._map.close()
         except Exception:
@@ -13890,8 +13984,8 @@ def raise_on_image_activation_shortfall(
     logger: Any = None,
 ) -> ImageActivationVerdict:
     """Raises ValueError so the route answers 400 with the reason; RuntimeError becomes an opaque 500."""
-    verdict = image_activation_verdict(
-        device_memory = device_memory,
+    price = functools.partial(
+        image_activation_verdict,
         width = width,
         height = height,
         batch_size = batch_size,
@@ -13911,6 +14005,9 @@ def raise_on_image_activation_shortfall(
         conditioned_denoise_mib = conditioned_denoise_mib,
         advice = advice,
     )
+    verdict = price(device_memory = device_memory)
+    if verdict.action == ACTIVATION_REFUSE:
+        verdict = price(device_memory = with_other_programs(device_memory))
     if verdict.action == ACTIVATION_REFUSE:
         if logger is not None:
             logger.error("diffusion.memory: refusing oversized generation: %s", verdict.message)

@@ -716,9 +716,12 @@ def _host_bytes(module) -> int:
 def _bf16_fallback_fits(transformer, device) -> bool:
     try:
         import torch
+
         if torch.device(device).type != "cuda":
             return True
-        free = torch.cuda.mem_get_info(torch.device(device))[0]
+        from core.inference.diffusion_memory import cuda_mem_get_info
+
+        free = cuda_mem_get_info(torch.device(device))[0]
     except Exception:  # noqa: BLE001
         return True
     return _host_bytes(transformer) * _FP8_FALLBACK_MARGIN + _FP8_FALLBACK_RESERVE <= free
@@ -1222,9 +1225,10 @@ def _resolve_base_precision(cfg, spec, device) -> str:
             import torch
 
             # Windows ROCm over-reports free VRAM, which would pick a dense precision the card cannot hold.
+            from core.inference.diffusion_memory import credit_page_cache
             from utils.hardware import trusted_mem_get_info
 
-            free_gb = trusted_mem_get_info()[0] / 1e9
+            free_gb = credit_page_cache(*trusted_mem_get_info())[0] / 1e9
             capability = torch.cuda.get_device_capability()
             # ROCm reports gfx capabilities that are not sm versions.
             has_fp8 = (
@@ -2923,7 +2927,11 @@ def _ltx25_worker_resident(worker_device: str, te_quant) -> bool:
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, WORKER_CONTEXT_MIB
 
     try:
-        free, _total = getattr(torch, kind).mem_get_info(torch.device(worker_device))
+        if kind == "cuda":
+            from core.inference.diffusion_memory import cuda_mem_get_info
+            free, _total = cuda_mem_get_info(torch.device(worker_device))
+        else:
+            free, _total = torch.xpu.mem_get_info(torch.device(worker_device))
     except Exception:  # noqa: BLE001 -- unreadable: let the worker judge each encode
         return False
     weights_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9) >> 20
@@ -3450,11 +3458,12 @@ def _canvas(resolution):
 
 
 def _open_resized(path, resolution):
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     from core.inference.mcp_images import flattened_rgb
+    from utils.upright import open_upright
 
-    img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
+    img = flattened_rgb(open_upright(path), background = (255, 255, 255))
     rw, rh = cover_resize_dims(*img.size, *_canvas(resolution))
     return img.resize((rw, rh), Image.LANCZOS), rw, rh
 

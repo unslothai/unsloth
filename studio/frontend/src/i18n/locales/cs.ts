@@ -112,6 +112,17 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  paidPicture: {
+    ask: "Vytvořit obrázky pomocí {model}? {provider} vám účtuje každý z nich. Vaše volba platí pro celou tuto odpověď (nejvyšší počet obrázků: {count}).",
+    setting: "Ptát se před placenými obrázky",
+    settingDescription: "Chat se zeptá, než objedná obrázky u poskytovatele, který si je účtuje.",
+  },
+  imageStop: {
+    oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",
+    temporaryOrdered: "Zastaveno. Obrázek už byl objednaný. Zůstane zachován, jen když tento chat uložíte.",
+    failed: "Zastavený obrázek se nepodařilo vytvořit: {reason}",
+  },
   imageViewer: {
     title: "Obrázek",
     description:
@@ -775,6 +786,7 @@ export const cs = {
     sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
+    quoted: "Toto volání stojí doslova v souboru, na stránce nebo ve zprávě tohoto chatu.",
   },
   askUser: {
     label: "Otázka",
@@ -957,7 +969,7 @@ export const cs = {
     title: "Pole zprávy",
     draftPreview: "Formátovaný náhled při psaní",
     draftPreviewDescription:
-      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění.",
+      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění. Odeslané zprávy se také zobrazují formátované.",
     richPaste: "Vkládání formátovaného textu",
     richPasteDescription: "Vkládá odkazy, tabulky a formátování jako Markdown. {shortcut} vloží prostý text. Plný editor formátovaného textu brzy.",
     showContext: "Využití kontextového okna",
@@ -1689,6 +1701,8 @@ export const cs = {
       askChanges: "Zeptat se před změnami",
       askAlways: "Vždy se zeptat",
       allowAlways: "Vždy povolit",
+      shareAgents: "Sdílet s agenty",
+      shareAgentsHint: "Agenti připojení přes MCP, třeba Claude Code, mohou tuto aplikaci používat, aniž by viděli její přihlášení. Nástroje nastavené na „Zeptat se“ spustit nemohou.",
       allSettings: "Všechna nastavení",
       saveAnyway: "Přesto uložit",
       slackAccess: "Oprávnění Slacku",
@@ -4310,6 +4324,8 @@ export const cs = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Čeká se na paměť: ostatní běžící chaty zaplnily sdílený kontext. Tento chat bude pokračovat sám.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpovědi" },
@@ -5216,6 +5232,8 @@ export const cs = {
         exportModel: "Exportovat model",
         listMedia: "Uložená média",
         voices: "Hlasy",
+        findAppTools: "Najít nástroje aplikací",
+        useAppTool: "Použít sdílené aplikace",
         cancel: "Zrušit práci",
       },
       toolDescriptions: {
@@ -5241,6 +5259,8 @@ export const cs = {
         exportModel: "Exportovat natrénovaný model, například do GGUF.",
         listMedia: "Procházet uložené obrázky, zvuky a videa.",
         voices: "Vypsat, uložit, přejmenovat nebo smazat hlasy.",
+        findAppTools: "Zjistit, co umí aplikace, které sdílíte s agenty.",
+        useAppTool: "Spustit nástroj aplikace, kterou sdílíte s agenty.",
         cancel: "Zastavit běžící práci, třeba trénink nebo export.",
       },
     },

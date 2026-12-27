@@ -6,6 +6,7 @@
 import { Button } from "@/components/ui/button";
 import { openImageViewer } from "@/components/image-viewer";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
@@ -124,13 +125,14 @@ const imageFilenameFromPrompt = (prompt: string, mime: string): string => {
   return `${slug || "generated-image"}.${extensionForMime(mime)}`;
 };
 
-const formatGeneratedImageLabel = (prompt: string): string => {
+const formatGeneratedImageLabel = (prompt: string, edited: boolean): string => {
+  const did = edited ? "Edited picture" : "Generated image";
   if (!prompt) {
-    return "Generated image";
+    return did;
   }
   return prompt.length > 80
-    ? `Generated image: ${prompt.slice(0, 80)}…`
-    : `Generated image: ${prompt}`;
+    ? `${did}: ${prompt.slice(0, 80)}…`
+    : `${did}: ${prompt}`;
 };
 
 // Takes text: `size?.match` guards only nullish, and a number has no .match.
@@ -302,6 +304,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   toolCallId,
+  toolName,
   args,
   result,
   status,
@@ -369,6 +372,9 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     canExpand: boolean;
   } | null>(null);
   const captionRef = useRef<HTMLDivElement | null>(null);
+  const waitsForAnswer = useChatRuntimeStore((state) =>
+    Object.prototype.hasOwnProperty.call(state.toolConfirmations, toolCallId),
+  );
   const isPendingImage = !imagePart && !localImageName && isRunning;
 
   const promptOverflowMeasured = promptOverflow?.prompt === captionPrompt;
@@ -417,10 +423,10 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     (promptOverflowMeasured ? promptCanExpand : promptLikelyNeedsExpansion) &&
     !promptExpanded;
 
-  const runningLabel = "Generating image…";
+  const runningLabel = toolName === "edit_picture" ? "Editing picture…" : "Generating image…";
   const completedLabel = errorText
     ? notGeneratedLabel("Image", errorText)
-    : formatGeneratedImageLabel(prompt);
+    : formatGeneratedImageLabel(prompt, toolName === "edit_picture");
 
   const showPreview = () => {
     if (!imagePart) {
@@ -455,6 +461,15 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     stopOverlayActionPropagation(event);
     showPreview();
   };
+
+  if (isPendingImage && waitsForAnswer) {
+    return (
+      <div className="aui-tool-fallback-root flex w-full items-start gap-2 py-1 text-sm text-muted-foreground" data-slot="picture-asked-for">
+        <ImageGlyph className="mt-0.5 size-4 shrink-0" />
+        <span className="line-clamp-4 min-w-0 break-words">{prompt}</span>
+      </div>
+    );
+  }
 
   if (isPendingImage) {
     return (
