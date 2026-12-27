@@ -3044,12 +3044,18 @@ def _partial_gguf_path(final):
 
 
 def _is_new_or_empty_folder(path):
-    """Studio makes the output folder before the merge."""
+    """Studio makes the output folder before the merge. A link or mount to another disk cannot take moved files."""
     if not os.path.lexists(path):
         return True
-    return os.path.isdir(path) and not (
-        os.path.islink(path) or os.path.ismount(path) or os.listdir(path)
-    )
+    try:
+        parent = os.path.dirname(os.path.abspath(path))
+        return (
+            os.stat(path).st_dev == os.stat(parent).st_dev
+            and not os.listdir(path)
+            and os.access(path, os.W_OK | os.X_OK)
+        )
+    except OSError:
+        return False
 
 
 def _place_gguf_output(src, dst):
@@ -3060,6 +3066,24 @@ def _place_gguf_output(src, dst):
         os.replace(src, dst)
     except OSError:
         shutil.move(src, dst)
+
+
+def _move_merged_model(source, target):
+    """config.json goes last and a failure removes what was moved, so half a model never looks complete."""
+    names = sorted(os.listdir(source), key = lambda name: name == "config.json")
+    placed = []
+    try:
+        for name in names:
+            placed.append(os.path.join(target, name))
+            _place_gguf_output(os.path.join(source, name), placed[-1])
+    except BaseException:
+        for path in placed:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors = True)
+            else:
+                with suppress(OSError):
+                    os.remove(path)
+        raise
 
 
 def _record_gemma_linear_rope_in_gguf(
@@ -9527,10 +9551,7 @@ def unsloth_generic_save(
             if reuse_gguf:
                 # A new folder, as the temporary one is readable by its owner only.
                 os.makedirs(save_directory, exist_ok = True)
-                for name in os.listdir(merge_directory):
-                    _place_gguf_output(
-                        os.path.join(merge_directory, name), os.path.join(save_directory, name)
-                    )
+                _move_merged_model(merge_directory, save_directory)
                 print(f"Unsloth: Saved the merged model to `{save_directory}`")
         finally:
             _merge_stack.close()
