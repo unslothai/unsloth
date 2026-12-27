@@ -39,6 +39,17 @@ def _trl_hash_module(module):
     return h.hexdigest()
 
 
+def _installed_trl_hash_module():
+    trl = pytest.importorskip("trl")
+    from packaging.version import Version
+
+    if Version(trl.__version__) < Version("0.29.0"):
+        pytest.skip("this TRL has no hash_module")
+    from trl.trainer.utils import hash_module
+
+    return hash_module
+
+
 def _free_port():
     sys.path.insert(0, os.path.dirname(_HERE))
     from tests._rendezvous_port import free_port
@@ -81,25 +92,46 @@ def test_float8_wrapper_weights_hash_by_inner_tensors():
     assert _digest(fn, w2) != _digest(fn, w)
 
 
-def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
-    from unsloth.models import rl
-
+def _plain_model():
     model = torch.nn.Module()
     table = torch.randn(4097, 1031, dtype = torch.bfloat16)
     tensors = dict(
         table = table,
-        turned = table[:300].T,
+        turned = table.T,
+        wide = torch.randn(1, 1031).expand(4097, 1031),
+        long = torch.randint(0, 9, (2, (1 << 22) + 1), dtype = torch.uint8).T[None],
         steps = torch.arange(24).reshape(4, 6)[:, ::2],
         fp8 = torch.randn(9, 5).to(torch.float8_e4m3fn),
+        fp8_e5m2 = torch.randn(9, 5).to(torch.float8_e5m2),
         packed = torch.arange(200, dtype = torch.uint8),
         f16 = torch.randn(7, 3).half(),
         empty = torch.empty(0, 4),
         scalar = torch.tensor(1.0),
         flag = torch.tensor(True),
+        complex = torch.randn(3, 5, dtype = torch.complex64),
     )
     for name, tensor in tensors.items():
         model.register_buffer(name, tensor)
-    expected, real, sizes = _trl_hash_module(model), hashlib.sha256(), []
+    return model
+
+
+def test_name_is_the_one_of_the_installed_trl():
+    from unsloth.models import rl
+
+    hash_module, model = _installed_trl_hash_module(), _plain_model()
+    assert rl._sharded_reference_hash(None, model) == hash_module(model)
+    model.table = model.table.to("meta")
+    for name in (hash_module, lambda module: rl._sharded_reference_hash(None, module)):
+        with pytest.raises(NotImplementedError, match = "meta tensor"):
+            name(model)
+
+
+def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from unsloth.models import rl
+
+    model = _plain_model()
+    expected, real, sizes, copies = _trl_hash_module(model), hashlib.sha256(), [], []
 
     class Digest:
         def update(self, data):
@@ -109,9 +141,23 @@ def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
         def hexdigest(self):
             return real.hexdigest()
 
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            if func.overloadpacket in (torch.ops.aten.clone, torch.ops.aten._to_copy):
+                copies.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
     monkeypatch.setattr(hashlib, "sha256", Digest)
-    assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
-    assert max(sizes) == 16 << 20 < 4 * table.numel()
+    with Copies():
+        assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
+    assert max(sizes) == 16 << 20 < 4 * model.table.numel()
+    assert 0 < max(copies) <= 1 << 22
 
 
 def _worker(rank, world, port, queue):
