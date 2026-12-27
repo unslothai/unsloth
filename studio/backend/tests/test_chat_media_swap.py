@@ -569,7 +569,8 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
     finally:
         swap.attached_pictures.reset(chosen)
     names = [tool["function"]["name"] for tool in offered]
-    assert names == ["generate_image", *(["edit_picture"] if edits else [])]
+    assert names == ["generate_image", "edit_picture"]
+    assert (tool.edit_workflow(media_chat_tools._workflows_after_swap()) is not None) is edits
     assert "edit_image" not in str(offered)
 
 
@@ -591,8 +592,7 @@ def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatc
     finally:
         swap.last_made_picture.reset(made)
     assert ("generate_image" in tools) is ("txt2img" in workflows)
-    assert ("edit_picture" in tools) is (workflows != ["txt2img"])
-    assert "cannot change a picture" not in str(tools) or workflows == ["txt2img"]
+    assert "edit_picture" in tools
 
 
 def _photo(
@@ -637,23 +637,46 @@ def test_a_reference_model_edits_the_photo_in_its_own_shape(photo, size):
     assert both.workflow == "edit" and not {"width", "height"} & both.model_fields_set
 
 
-def test_a_model_that_cannot_edit_says_so_and_draws_nothing_new(monkeypatch):
+@pytest.mark.parametrize("loaded", [True, False])
+def test_a_model_that_cannot_edit_refuses_without_drawing_or_loading(monkeypatch, loaded):
     status = {"workflows": ["txt2img"]}
-    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
-    chosen = swap.request_image_model.set("some/model")
-    made = swap.last_made_picture.set("image-12345678.png")
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda t: status if loaded else None)
+    monkeypatch.setattr(media_chat_tools, "server_loop", lambda: object())
+    monkeypatch.setattr(swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(swap, "swap_enabled", lambda: True)
+    monkeypatch.setattr(swap, "named_image_model", lambda: "unsloth/Z-Image-Turbo-GGUF")
+    for name in ("_generate", "_run_with_swap"):
+        monkeypatch.setattr(
+            tool, name, lambda *a, **k: pytest.fail("nothing may be drawn or loaded")
+        )
+    chosen = swap.attached_pictures.set((_photo(64, 64),))
     try:
-        (offered,) = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        offered = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        said = tool.run_edit_picture({"picture": "newest", "prompt": "night"}, workdir = "")
     finally:
-        swap.last_made_picture.reset(made)
-        swap.request_image_model.reset(chosen)
-    text = offered["function"]["description"]
-    assert "cannot change a picture" in text and "edit_picture" not in text
-    assert "changes an image" not in text
-    with pytest.raises(tool._CannotEdit):
-        monkeypatch.setattr(tool, "_edit_fields", lambda *_: {"workflow": "edit"})
-        tool._build_request({"edit_image": "attached-1"}, "night", status)
-    assert not tool.CANNOT_EDIT.startswith("Error")
+        swap.attached_pictures.reset(chosen)
+    assert [t["function"]["name"] for t in offered] == ["generate_image", "edit_picture"]
+    # An "Error: ..." text would make the loop tell the model to try another way.
+    assert said == tool.CANNOT_EDIT and not said.startswith("Error")
+
+
+def test_newest_is_the_picture_this_very_reply_made(monkeypatch):
+    asked = []
+    said = "Generated a 64x64 image (seed 7) and saved it as image-1a2b3c4d.png. Prompt used: a fox"
+    monkeypatch.setattr(tool, "_run", lambda arguments, *_: asked.append(arguments) or said)
+    tokens = [swap.made_in_this_reply.set([]), swap.attached_pictures.set((_photo(64, 64),))]
+    try:
+        for given in ({"picture": "newest"}, {"picture": "newest"}, {"picture": "attached-1"}, {}):
+            tool.run_edit_picture({**given, "prompt": "night"}, workdir = "")
+    finally:
+        swap.attached_pictures.reset(tokens[1])
+        swap.made_in_this_reply.reset(tokens[0])
+    assert [a["edit_image"] for a in asked] == [
+        "attached-1",
+        "image-1a2b3c4d.png",
+        "attached-1",
+        "image-1a2b3c4d.png",
+    ]
 
 
 def test_default_image_model_order(monkeypatch):
