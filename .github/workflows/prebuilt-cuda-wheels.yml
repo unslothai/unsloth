@@ -61,7 +61,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Runs share a release tag and self-hosted GPU runner, so they queue.
+  # Runs share a release tag and GPU runner, so they queue.
   group: prebuilt-cuda-wheels-${{ github.repository }}
   cancel-in-progress: false
 
@@ -571,7 +571,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # One torch path for all interpreters: ccache hashes the c10 header's path, or each one recompiles.
       - name: Use one path for every interpreter (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         shell: pwsh
@@ -613,7 +612,6 @@ jobs:
           ccache --version | head -1
           mkdir -p "$CCACHE_DIR"
 
-      # Authenticode-checked NVIDIA installer, not an action: this compiler builds what we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit (Windows)
         if: matrix.platform == 'win_amd64'
         timeout-minutes: 25
@@ -995,14 +993,9 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # Optional, off by default, and the only job that touches a GPU. The import gate above catches
-  # the ABI failure this release exists to avoid; this catches the rarer one where the wheel
-  # imports but carries no cubin the card can run. It is a separate job because the build runners
-  # have no GPU and the self-hosted one is shared with the Docker smoke tests.
   # mamba-ssm without its CUDA extension: one py3-none-any wheel for every torch, Python and OS,
   # for the Mamba-2 hybrids, whose causal conv unsloth-zoo runs in Triton (see pure_matrix in
-  # prebuilt_wheels.py). No toolkit, no GPU: the build is setuptools copying Python files, and the
-  # gates prove that is all it did. Built whenever the run builds mamba-ssm.
+  # prebuilt_wheels.py).
   pure:
     name: ${{ matrix.package }} without its CUDA extension
     needs: plan

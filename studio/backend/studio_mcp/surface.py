@@ -83,7 +83,7 @@ def compact_schema(
     return out
 
 
-# data_rows stay as written: a null there is data, an all-null column still a column.
+# data_rows stay as is: a null there is data.
 _VERBATIM = frozenset({"data_rows"})
 
 

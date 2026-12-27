@@ -23,7 +23,7 @@ export type DownloadItem = {
 
 const MAX_HISTORY = 1000;
 const MAX_DOWNLOADS = 200;
-// Cap page-set URLs and titles so history can't fill storage.
+// Page-set URLs and titles could fill storage.
 export const MAX_URL_CHARS = 2048;
 export const MAX_TITLE_CHARS = 200;
 
@@ -62,7 +62,7 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
       try {
         localStorage.setItem(name, value);
       } catch {
-        // Quota or private mode: keep in-memory history.
+        // Quota or private mode: stays in memory.
       }
     }
     pending.clear();
@@ -151,7 +151,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         }
         return at >= 0;
       },
-      // Not gated on the history setting: an import is asked for.
+      // Ignores the history setting: an import is asked for.
       importVisits: (items) => {
         const state = get();
         const cutoff = retentionCutoff();

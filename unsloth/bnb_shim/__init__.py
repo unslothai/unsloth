@@ -54,7 +54,7 @@ def _windows_default():
         return False
     try:
         version = importlib.metadata.version("torch")
-    except Exception:  # some builds of torch carry no metadata
+    except Exception:  # some torch builds carry no metadata
         version = getattr(sys.modules.get("torch"), "__version__", None)
     return version is not None and "xpu" not in str(version).lower()
 
@@ -233,7 +233,7 @@ def _driver_identity(rocm):
 
 
 def _probe_key(torch):
-    """What the probe's verdict depends on, or None: the probe then runs uncached."""
+    """What the probe's verdict depends on; None: probe runs uncached."""
     try:
         import importlib.util
 
@@ -245,14 +245,14 @@ def _probe_key(torch):
         files = {}
         with os.scandir(package) as entries:
             for entry in entries:
-                # The first import may create __pycache__, so the directory mtime would change the key.
+                # The first import may create __pycache__: not in the key.
                 if entry.name != "__pycache__":
                     files[entry.name] = entry.stat().st_mtime_ns
         try:
             version = importlib.metadata.version(_NAME)
         except Exception:
             version = None
-        # Without a driver identity, a driver upgrade fixing the native library would keep the old verdict.
+        # Else a driver upgrade fixing the native library would keep the old verdict.
         driver = _driver_identity(_is_rocm_torch(torch))
         if not driver:
             return None
@@ -335,7 +335,7 @@ def _no_loader_box():
 
     kernel32 = ctypes.WinDLL("kernel32")
     before = kernel32.GetThreadErrorMode()
-    # SEM_FAILCRITICALERRORS: a refused library opens no box awaiting a click.
+    # SEM_FAILCRITICALERRORS: a refused library opens no box.
     kernel32.SetThreadErrorMode(before | 1, None)
     try:
         yield
@@ -414,7 +414,7 @@ def _refresh_availability_caches():
             pass
     integration = sys.modules.get("transformers.integrations.bitsandbytes")
     if integration is not None and getattr(integration, "bnb", None) is None:
-        # transformers skipped its module-level bitsandbytes import: bind the stand-in its functions read.
+        # transformers skipped its module-level import: bind the stand-in its functions read.
         try:
             import bitsandbytes
             integration.bnb = bitsandbytes
@@ -449,7 +449,7 @@ def install():
         _STATE["active"] = True
         return True
     if loaded is not None and mode == "auto":
-        # Imported before Unsloth: whatever it is, it is already in use.
+        # Imported before Unsloth: it is already in use.
         return False
     if any(getattr(finder, "_unsloth_bnb_shim", False) for finder in sys.meta_path):
         # Registered by another copy of this module (Studio's start-up), not imported yet.
@@ -461,7 +461,7 @@ def install():
         )
     real = loaded is not None or _real_installed()
     if mode == "auto" and not _has_gpu():
-        # Its kernels need a CUDA / ROCm GPU; nothing uses 4-bit elsewhere.
+        # Its kernels need a CUDA / ROCm GPU.
         return False
     if mode == "auto" and real:
         if not _real_unusable():
@@ -521,7 +521,7 @@ INT8_MESSAGE = (
 
 
 def refuse_int8(load_in_8bit):
-    """Loaders call this before weights load: without the stand-in's own 8-bit layers LLM.int8 needs the native library."""
+    """Without the stand-in's 8-bit layers, LLM.int8 needs the native library."""
     if load_in_8bit and is_shim() and not int8_layers_enabled():
         raise RuntimeError(INT8_MESSAGE)
 

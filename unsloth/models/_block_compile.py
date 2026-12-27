@@ -4966,6 +4966,10 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
+    try:
+        from ._gdn_op import valid_seq_idx
+    except ImportError:
+        valid_seq_idx = lambda *args: False
     # SiLU runs on the fp32 accumulator: rounding to fp16 first overflows past 65504.
 
     @functools.wraps(original, updated = ())
@@ -4979,6 +4983,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         # Qwen4's PLE short conv passes dilation = ngram_size; the fused op supports dilation 1 only.
         dilation = kwargs.get("dilation")
         dilation = 1 if dilation is None else dilation
+        seq_idx = kwargs.get("seq_idx")
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -4989,20 +4994,44 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and activation in (None, "silu", "swish")
             and type(dilation) is int
             and dilation >= 1
-            and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
+            and (seq_idx is None or valid_seq_idx(hidden_states, seq_idx))
+            and all(kwargs.get(key) is None for key in ("cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
-                _count_at_trace(_count_conv_op)
-                return torch.ops.unsloth.gdn_causal_conv1d(
-                    hidden_states.transpose(1, 2), weight, activation is not None
-                ).transpose(1, 2)
-            _count_at_trace(_count_conv_torch)
-            if dilation == 1:
-                out = depthwise_conv(hidden_states, weight)
+            if seq_idx is None:
+                if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d(
+                        hidden_states.transpose(1, 2), weight, activation is not None
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                if dilation == 1:
+                    out = depthwise_conv(hidden_states, weight)
+                else:
+                    out = depthwise_conv(hidden_states, weight, dilation)
             else:
-                out = depthwise_conv(hidden_states, weight, dilation)
+                if seq_idx.device != hidden_states.device:
+                    seq_idx = seq_idx.to(
+                        device = hidden_states.device,
+                        non_blocking = hidden_states.device.type != "cpu",
+                    )
+                if seq_idx.dtype not in (torch.int32, torch.int64):
+                    seq_idx = seq_idx.to(torch.int64)
+                if not seq_idx.is_contiguous():
+                    seq_idx = seq_idx.contiguous()
+                if dilation == 1 and conv_op_ready(
+                    hidden_states, weight, bias, activation, seq_idx
+                ):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d_seq_idx(
+                        hidden_states.transpose(1, 2),
+                        weight,
+                        seq_idx,
+                        activation is not None,
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                out = depthwise_conv(hidden_states, weight, dilation, seq_idx)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -5145,12 +5174,18 @@ def _route_gdn_instance(gdn):
     _route_causal_conv(gdn)
     conv = gdn.__dict__.get("causal_conv1d_fn")
     # Packing's per-instance varlen wrapper must stay outermost: it injects seq_idx the adapter reads.
-    if (
-        callable(conv)
-        and not getattr(conv, "_unsloth_block_adapter", False)
-        and not gdn.__dict__.get("_unsloth_varlen_wrapped", False)
-    ):
-        gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
+    if callable(conv) and not getattr(conv, "_unsloth_block_adapter", False):
+        if (
+            gdn.__dict__.get("_unsloth_varlen_wrapped", False)
+            and "_unsloth_varlen_orig_conv" in gdn.__dict__
+            and conv is not gdn.__dict__["_unsloth_varlen_orig_conv"]
+        ):
+            defaults = getattr(conv, "__kwdefaults__", None)
+            inner = defaults.get("_orig") if isinstance(defaults, dict) else None
+            if callable(inner) and not getattr(inner, "_unsloth_block_adapter", False):
+                defaults["_orig"] = _causal_conv1d_adapter(inner, _causal_depthwise_conv)
+        elif not gdn.__dict__.get("_unsloth_varlen_wrapped", False):
+            gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
     gdn.__dict__["_unsloth_gdn_routed"] = True
 
 

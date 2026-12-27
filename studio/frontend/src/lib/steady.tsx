@@ -3,7 +3,7 @@
 
 import { type FunctionComponent, memo, useInsertionEffect, useRef, useState } from "react";
 
-/** memo() ignoring new identities of named callbacks: name event/effect ones, never one whose result is drawn. */
+/** Never name a callback whose result is drawn. */
 export function steady<P extends object>(
   Control: FunctionComponent<P>,
   callbacks: readonly (keyof P)[],

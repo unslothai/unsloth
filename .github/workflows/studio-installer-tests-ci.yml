@@ -72,6 +72,7 @@ on:
       - 'studio/backend/utils/kernel_install.py'
       - 'studio/backend/utils/llama_cpp_changelog.py'
       - 'studio/backend/utils/llama_cpp_path_settings.py'
+      - 'studio/backend/utils/log_redaction.py'
       - 'studio/backend/utils/mlx_repair.py'
       - 'studio/backend/utils/native_path_leases.py'
       - 'studio/backend/utils/node_runtime.py'

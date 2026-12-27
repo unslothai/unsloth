@@ -6,7 +6,15 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-MEDIA_CHAT_TOOLS = frozenset({"generate_image", "generate_video"})
+# edit_picture comes with generate_image, in a chat that holds a picture.
+MEDIA_CHAT_TOOLS = frozenset({"generate_image", "edit_picture", "generate_video"})
+
+# Not an "Error: ..." text: the loop would tell the model to try another way, a new picture passed off as the changed
+# one. The picture tools are not offered again in that reply (ToolLoopController): a small model repeated this order.
+CANNOT_EDIT = (
+    "The image model in use makes new pictures only and cannot change one. No picture was made. Do not call another "
+    "tool: tell the user this in text, and that a model that can edit is picked on the Images page."
+)
 
 _TOOL_TASKS = (("generate_image", "text-to-image"), ("generate_video", "text-to-video"))
 
@@ -57,6 +65,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
     from core.inference.chat_media_swap import request_image_model
     from core.inference.generate_image_tool import (
         connected_image_schema,
+        edit_picture_schema,
         generate_image_schema,
         offers_txt2img,
     )
@@ -64,23 +73,30 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
     from core.inference.hosted_images import parse_generator
 
     connected = parse_generator(request_image_model.get())
+    editing = edit_picture_schema()
     tools: list[dict] = []
     for name, task in _TOOL_TASKS:
         if name not in enabled_tools:
             continue
         if name == "generate_image" and connected is not None:
             tools.append(connected_image_schema(connected[1]))
+            if editing:
+                tools.append(editing)
             continue
         status = media_chat_status(task)
         if status is None:
             if name == "generate_image":
                 from core.inference.chat_media_swap import chat_can_swap
-                if chat_can_swap():
-                    tools.append(generate_image_schema({"workflows": _workflows_after_swap()}))
-            continue
+                if not chat_can_swap():
+                    continue
+                status = {"workflows": _workflows_after_swap()}
+            else:
+                continue
         if name == "generate_image":
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
+            if editing:
+                tools.append(editing)
         elif status.get("h3_task") != "ref2va":
             # The Ref2VA partition needs a reference, which this text-only tool never sends.
             tools.append(generate_video_schema(status))

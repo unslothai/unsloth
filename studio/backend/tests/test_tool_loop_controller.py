@@ -805,6 +805,25 @@ def test_a_finished_one_shot_tool_is_not_offered_again():
     assert "The tools you have are: web_search." in text
 
 
+def test_after_a_refused_change_no_picture_tool_is_offered_in_that_reply():
+    from core.inference.media_chat_tools import CANNOT_EDIT
+
+    names = ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    offered = lambda: [t["function"]["name"] for t in controller.active_tools()]  # noqa: E731
+    controller.begin_batch()
+    edit = controller.prepare_call(_call("edit_picture", {"picture": "newest", "prompt": "night"}))
+    controller.record_result(edit, "Generated a 64x64 image and saved it as a.png. Prompt used: x")
+    assert offered() == names
+    assert controller.record_result(edit, CANNOT_EDIT).result == CANNOT_EDIT
+    assert offered() == ["web_search"]
+    # The model asked for it before it read the refusal.
+    assert controller.prepare_call(_call("generate_image", {"prompt": "a bus"})).action == "execute"
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:2]])
+    alone.record_result(alone.prepare_call(_call("edit_picture", {"prompt": "x"})), CANNOT_EDIT)
+    assert alone.active_tools() == [] and not alone.has_active_tools()
+
+
 def test_forced_mismatch_keeps_the_required_tool_active():
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
     decision = controller.prepare_call(
@@ -1238,6 +1257,22 @@ def test_tool_call_limit_nudge_keeps_long_arguments_whole():
         [{"function": {"name": "python", "arguments": json.dumps({"code": code})}}], 8
     )
     assert json.dumps({"code": code}) in notice["content"]
+
+
+def test_tool_call_limit_nudge_counts_what_is_too_much_to_list():
+    def skipped(count):
+        calls = [
+            {"function": {"name": "web_search", "arguments": json.dumps({"query": f"word {n}"})}}
+            for n in range(count)
+        ]
+        return tool_call_limit_nudge(calls, 8)["content"]
+
+    assert '"word 39"' in skipped(40) and "more." not in skipped(40)
+    long = skipped(400)
+    assert len(long) < 4_500
+    assert long.startswith("400 more tool call(s)") and '"word 40"' in long
+    listed = long.count("web_search {")
+    assert f"; and {400 - listed} more. Call them again" in long
 
 
 def test_cap_tool_text_passes_results_at_or_under_the_floor_through_unchanged():
