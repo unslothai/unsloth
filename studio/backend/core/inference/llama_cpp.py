@@ -59090,6 +59090,9 @@ class LlamaCppBackend:
                     and n_parallel == 1
                     and not args_that_plan(extra_args)
                     and not _user_named_batch
+                    # A load mode or Model Memory setting of the user's can drop the cache, and the room with it.
+                    and not any(_mem_settings)
+                    and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
                     and not gguf_lora_path
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
                     and fit_target_margin_in((), os.environ) is None
@@ -59100,9 +59103,7 @@ class LlamaCppBackend:
                         _detected_gpus,
                         (effective_ctx, n_ubatch, _scratch_cache_type_kv),
                         _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})),
-                        # Both Model Memory settings replace the pinned load.
-                        pinned = not any(_mem_settings)
-                        and _argv_loads_pinned(
+                        pinned = _argv_loads_pinned(
                             [
                                 *("--load-mode", load_mode or _fit_load_mode or "auto"),
                                 *(extra_args or ()),
