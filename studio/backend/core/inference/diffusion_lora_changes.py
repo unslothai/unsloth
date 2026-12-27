@@ -42,7 +42,6 @@ def _krea2_name(module: str, leaf: str) -> Optional[str]:
 
 
 def parameter_name(key: str, family: Optional[str]) -> Optional[str]:
-    """The norm or bias of this family's model that an entry changes; None for anything else."""
     suffix = next((s for s in _SUFFIXES if key.endswith(s)), None)
     if suffix is None:
         return None
@@ -66,7 +65,6 @@ def parameter_name(key: str, family: Optional[str]) -> Optional[str]:
 
 
 def split(root: Any, state: dict, name: str, family: Optional[str]) -> tuple[dict, dict]:
-    """(changes by parameter name, the rest); raises when Studio cannot apply an entry."""
     from .diffusion_lora import LoraSelectionError
 
     names = {key: parameter_name(key, family) for key in state if is_change(key)}
@@ -90,7 +88,6 @@ def held(pipe: Any) -> bool:
 
 
 def attach(pipe: Any, name: str, changes: dict) -> None:
-    """Holds the changes; ``set_weights`` applies them."""
     state = pipe.__dict__.setdefault(_STATE_ATTR, {"adapters": {}, "originals": {}})
     for parameter in changes:
         if parameter not in state["originals"]:
@@ -101,7 +98,7 @@ def attach(pipe: Any, name: str, changes: dict) -> None:
 
 
 def set_weights(pipe: Any, weights: dict) -> bool:
-    """Writes original + strength * change into every copy of each parameter; at 0 the original's own bits."""
+    """At strength 0 the original's own bits are written back."""
     import torch
 
     state = _state(pipe)
@@ -136,7 +133,6 @@ def remove(pipe: Any) -> None:
 
 
 def drop_unread_factors(state: dict, family: Optional[str], name: str) -> dict:
-    """Some Krea-2 files hold LoRA factors for norms and modulation tables, which no loader reads: left out, named."""
     if family != "krea-2":
         return state
     unread = [k for k in state if _KREA2_UNREAD.search(_strip(k))]

@@ -1499,7 +1499,6 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
 def _split_changes(
     pipe: Any, path: str, name: str, family: Optional[str]
 ) -> tuple[dict, Optional[dict]]:
-    """(norm and bias changes, the LoRA layers beside them); ({}, None) for a file that loads as it is."""
     from . import diffusion_lora_changes as lora_changes
 
     if family not in lora_changes.FAMILIES or not any(

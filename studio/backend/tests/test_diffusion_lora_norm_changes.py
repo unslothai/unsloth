@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed LoRAs for Qwen-Image-2.1, Krea-2 and FLUX.2 klein change norms (.diff) and biases (.diff_b) beside their layers."""
-
 from __future__ import annotations
 
 import sys
@@ -73,7 +71,6 @@ def klein():
     )
 
 
-# family: (factory, {name in the file: module} for LoRA layers, {entry in the file: parameter} for the changes)
 FAMILIES = {
     "qwen-image-2.1": (
         qwen21,
@@ -143,7 +140,7 @@ def _state(
     scale = 0.2,
     dtype = torch.bfloat16,
 ):
-    """(file, {parameter: change}, {module: B @ A}); alpha is half the rank, for the layers only."""
+    """Alpha is half the rank, for the layers only; their deltas are scaled by 0.5."""
     _factory, layers, changed = FAMILIES[family]
     g = torch.Generator().manual_seed(100 + seed)
     state, changes, deltas = {}, {}, {}
@@ -231,7 +228,6 @@ def test_two_loras_add_up_in_any_order_of_changes(tmp_path, family):
 
 
 def test_the_picture_model_answers_as_with_the_changes_merged(tmp_path):
-    """The whole Krea-2 forward: LoRA layers beside, biases changed, against one model with everything added in."""
     pipe, merged = krea2(), krea2().transformer
     merged.load_state_dict(pipe.transformer.state_dict())
     state, changes, deltas = _state(pipe, "krea-2")
@@ -306,7 +302,6 @@ def test_layers_merged_into_a_quantized_model_leave_the_changes_applied(tmp_path
     assert qm.set_weights(pipe, {"x": 0.0})
     assert all(torch.equal(p, plain[n]) for n, p in _params(pipe, family).items())
 
-    # A failed new strength reports the LoRA as off, so nothing of it may stay.
     monkeypatch.setattr(qm, "_requant_", _out_of_memory)
     with pytest.raises(RuntimeError, match = "out of memory"):
         qm.set_weights(pipe, {"x": 1.0})

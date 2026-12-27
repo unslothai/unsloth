@@ -208,7 +208,7 @@ def every_copy(module: Any) -> Any:
         for group in groups
         for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
     ]
-    # Whole-module offload goes back to these unless it sees the card's copy change, which a write hides from it.
+    # Whole-module offload restores these host copies and cannot see this write, so update them too.
     whole = kept.get("host") or {}
     held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}

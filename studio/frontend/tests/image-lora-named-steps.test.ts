@@ -24,16 +24,13 @@ const NAMES: Array<[string, number, number]> = [
 const NO_RECIPE = [
   "",
   "krea/Krea-2-LoRA-retroanime",
-  // a style, a tool or a training adapter for the Turbo model
   "rockerBOO/Krea-2-Turbo-LoRA-Low-Mottle",
   "ostris/krea2_turbo_training_adapter:krea2_turbo_training_adapter_v1.safetensors",
   "me/qwen-image-2512-turbo-lora-r16",
-  // training counts
   "my-krea-2-step-3000",
   "my_krea_2_steps_3000",
   "qwen-image-style-v2-step2500",
   "qwen_image_style_8_steps_3000",
-  // other models have their own guidance rules
   "ByteDance/Hyper-SD:Hyper-FLUX.1-dev-8steps-lora.safetensors",
   "me/flux-hq-image-8steps-lora",
   "alibaba-pai/Z-Image-Fun-Lora-Distill:Z-Image-Fun-Lora-Distill-8-Steps-2603.safetensors",
