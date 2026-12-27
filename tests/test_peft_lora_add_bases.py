@@ -44,17 +44,21 @@ def _check(add, w, x, delta, exact, dy):
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
 
-def test_4bit(tensors, monkeypatch):
+@pytest.mark.parametrize("storage", [torch.uint8, BF16, torch.float16, torch.float32])
+def test_4bit(tensors, monkeypatch, storage):
     w, x, delta, exact, dy = tensors
-    monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w)
-    monkeypatch.setattr(BNB, "_eligible", lambda *args: True)
+    packed = torch.zeros(N * K // 2, dtype = torch.uint8).view(storage).reshape(-1, 1)
+    packed.quant_state = types.SimpleNamespace(dtype = BF16)
+    layer = types.SimpleNamespace(weight = packed, compute_type_is_set = True)
+
+    def dequantize(weight, qs, dtype):
+        assert weight.dtype is torch.uint8 and weight.data_ptr() == packed.data_ptr()
+        assert qs is packed.quant_state
+        return w
+
+    monkeypatch.setattr(BNB._U, "fast_dequantize", dequantize)
+    monkeypatch.setattr(BNB, "_eligible", lambda module, x, weight, qs: weight.dtype is torch.uint8)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
-    layer = types.SimpleNamespace(
-        weight = types.SimpleNamespace(
-            quant_state = types.SimpleNamespace(dtype = BF16), device = x.device
-        ),
-        compute_type_is_set = True,
-    )
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     with torch.no_grad():
         assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))

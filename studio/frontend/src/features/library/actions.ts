@@ -234,7 +234,8 @@ export async function editLibraryImage(navigate: Navigate, item: LibraryItem): P
     const file = await libraryItemFile(item, MAX_EDIT_SOURCE_BYTES);
     const dataUrl = await fitImageDataUrl(await blobToDataUrl(file), MAX_UPLOAD_IMAGE_SIDE);
     if (getAuthSessionEpoch() !== epoch || claimed !== editRequest) return;
-    useImageEditHandoffStore.getState().offer(dataUrl);
+    const galleryId = item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryId);
     void navigate({ to: "/images" });
   } catch (error) {
     if (claimed !== editRequest) return;

@@ -113,6 +113,17 @@ export const zhCN = {
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },
+  paidPicture: {
+    ask: "用 {model} 生成图片？{provider} 会按每张图片向你收费。你的选择适用于整条回复（最多 {count} 张）。",
+    setting: "生成付费图片前询问",
+    settingDescription: "聊天在向收费的提供商下单图片之前会先询问。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 张图片已经下单，完成后仍会保存。",
+    manyOrdered: "已停止。有 {count} 张图片已经下单，完成后仍会保存。",
+    temporaryOrdered: "已停止。有一张图片已经下单。只有保存此聊天才会保留它。",
+    failed: "无法生成你停止的图片：{reason}",
+  },
   imageViewer: {
     title: "图片",
     description: "使用方向键切换图片，使用加号或减号缩放。",
@@ -4001,6 +4012,8 @@ export const zhCN = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "正在等待内存：其他正在运行的对话占满了共享上下文。此对话会自动继续。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回复" },

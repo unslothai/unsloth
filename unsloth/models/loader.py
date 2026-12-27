@@ -1829,10 +1829,12 @@ def _auto_bf16_lora_state(model, ep = 1):
     if not any(expert_bytes for expert_bytes, _ in per_device.values()):
         return True, None
     try:
+        from ._uma_safetensors import cuda_mem_get_info
+
         bf16_supported = torch.cuda.is_bf16_supported()
         crowded = None
         for device, (expert_bytes, adapter_bytes) in per_device.items():
-            free_bytes = torch.cuda.mem_get_info(device)[0]
+            free_bytes = cuda_mem_get_info(device)[0]
             remote = expert_bytes - expert_bytes // ep
             expert_bytes, adapter_bytes = expert_bytes - remote, adapter_bytes - remote
             free_bytes += remote
@@ -2353,6 +2355,7 @@ class FastLanguageModel(FastLlamaModel):
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
     @tokenizers_v1_on_return
+    @_restore_load_scoped_env
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request

@@ -677,7 +677,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
 
     diffusers = types.ModuleType("diffusers")
     diffusers.GGUFQuantizationConfig = lambda compute_dtype = None: ("quant", compute_dtype)
@@ -15729,3 +15729,46 @@ def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
     assert seen == early == (["ltx-2"] if offered else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
     assert diffusion_gguf_w8a8.FAMILIES >= {"ltx-2", "ltx-2.5"}
+
+
+@pytest.mark.parametrize(
+    "family, name, base, denoisers",
+    [
+        ("wan2.2-ti2v-5b", "Wan2.2-TI2V-5B-Q4_K_M.gguf", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", 1),
+        (
+            "wan2.2-t2v-a14b",
+            "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+            2,
+        ),
+    ],
+)
+def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, family, name, base, denoisers
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8
+
+    seen: list = []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "install", lambda dit, fam, *_a, **_kw: seen.append((dit, fam)) or 300
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    files = [name, name.replace("LowNoise", "HighNoise")] if "LowNoise" in name else [name]
+    for file in files:
+        (tmp_path / file).parent.mkdir(exist_ok = True)
+        (tmp_path / file).write_bytes(b"weights")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = name,
+        base_repo = base,
+        family_override = family,
+        _load_token = backend._load_token,
+    )
+    pipe = backend._state.pipe
+    both = [pipe.transformer, getattr(pipe, "transformer_2", None)]
+    assert status["loaded"] is True
+    assert [id(dit) for dit, _fam in seen] == [id(dit) for dit in both[:denoisers]]
+    assert "gguf_int8_matmul" in status["speed_optims"]
