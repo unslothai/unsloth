@@ -32,6 +32,13 @@ _HOP_HEADERS = {
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _PCT_RE = re.compile(r"downloading\s+(\d{1,3})%", re.IGNORECASE)
 _MODELS_JSON = Path(__file__).resolve().parent / "qualcomm_npu_models.json"
+# The server is loopback-only, but a bad or hostile Content-Length must not make it
+# allocate an arbitrary amount of memory.
+MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024
+
+
+class RequestRejected(Exception):
+    """The handler already answered the client; the request must not continue."""
 
 _POWER_MODE_MAP = {
     "powersaver": "power_saver",
@@ -568,6 +575,17 @@ def step_down_ctx_size(requested: int, previous: Optional[int]) -> int:
     return min(ceiling, max(4096, ceiling // 2))
 
 
+def child_env_for(plan: dict[str, Any]) -> dict[str, str]:
+    """The environment for the GenieX child process.
+
+    The plan's env_overrides are deliberate engine settings (DMA64, op fusion,
+    repack flags). They must win over an ambient value of the same name,
+    otherwise a stale GGML_HEXAGON_* in the parent environment silently
+    disables the selected recipe.
+    """
+    return {**os.environ, **plan["env_overrides"]}
+
+
 def _attempt(
     ngl: int,
     ctx: int,
@@ -769,7 +787,24 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             return True
 
         def _body(self) -> Any:
-            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length < 0:
+                    raise ValueError
+            except ValueError:
+                self._error(400, "Invalid Content-Length")
+                raise RequestRejected
+            if length > MAX_REQUEST_BODY_BYTES:
+                # Drain what the client already committed to sending, otherwise it
+                # sees a connection abort instead of the 413.
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                self._error(413, "Request body too large.")
+                raise RequestRejected
             raw = self.rfile.read(length) if length else b""
             return json.loads(raw) if raw else {}
 
@@ -826,6 +861,8 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return
             try:
                 body = self._body()
+            except RequestRejected:
+                return
             except ValueError:
                 self._error(400, "Invalid JSON.")
                 return
@@ -991,7 +1028,11 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             if plan is None:
                 return None, superseded
             plan_ctx = int(plan["ctx"])
-            child_env = {**plan["env_overrides"], **os.environ}
+            # The plan's env_overrides are deliberate engine settings (DMA64, op fusion,
+            # repack flags). They must win over an ambient value of the same name,
+            # otherwise a stale GGML_HEXAGON_* in the parent environment silently
+            # disables the selected recipe.
+            child_env = child_env_for(plan)
             warm_timeout = 420.0 if plan["ssd_offload"] else 300.0
             is_qairt = str(row.get("runtime") or "").strip().lower() == "qairt"
             flm_extra = _translate_flm_args(flm_args)
@@ -1251,6 +1292,15 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     raise ValueError
             except ValueError:
                 self._error(400, "Invalid Content-Length")
+                return
+            if length > MAX_REQUEST_BODY_BYTES:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                self._error(413, "Request body too large.")
                 return
             raw = self.rfile.read(length) if method == "POST" else b""
             with serving.lock:

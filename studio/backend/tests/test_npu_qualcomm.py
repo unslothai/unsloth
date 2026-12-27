@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import textwrap
 import threading
@@ -755,3 +756,67 @@ def test_export_ids_survive_sibling_removal_and_preserve_the_original_slot(tmp_p
     assert len({sibling, original, gx._export_repo(cache, third, "Q8_0")}) == 3
     manifest.unlink()
     assert gx._export_repo(cache, second, "Q4_0") == sibling
+
+
+def test_the_plan_env_overrides_win_over_the_ambient_environment(monkeypatch):
+    monkeypatch.setenv("GGML_HEXAGON_DMA64", "0")
+    monkeypatch.setenv("GGML_HEXAGON_OPFUSION", "0")
+    monkeypatch.setenv("GGML_HEXAGON_RT_REPACK", "1")
+    plan = {"env_overrides": {"GGML_HEXAGON_DMA64": "1", "GGML_HEXAGON_OPFUSION": "1"}}
+    env = gh.child_env_for(plan)
+    assert env["GGML_HEXAGON_DMA64"] == "1"
+    assert env["GGML_HEXAGON_OPFUSION"] == "1"
+    # A name the plan does not set keeps the ambient value.
+    assert env["GGML_HEXAGON_RT_REPACK"] == "1"
+    assert env["PATH"] == os.environ["PATH"]
+
+
+def test_the_plan_env_overrides_win_for_every_recipe(monkeypatch):
+    monkeypatch.setenv("GENIEX_DECODE_POLL", "0")
+    monkeypatch.setenv("GGML_HEXAGON_RT_REPACK", "1")
+    monkeypatch.setenv("LLAMA_ARG_REPACK", "1")
+    qairt = gh.child_env_for({"env_overrides": {"GENIEX_DECODE_POLL": "1"}})
+    assert qairt["GENIEX_DECODE_POLL"] == "1"
+    repack = gh.child_env_for(
+        {"env_overrides": {"GGML_HEXAGON_RT_REPACK": "0", "LLAMA_ARG_REPACK": "0"}}
+    )
+    assert repack["GGML_HEXAGON_RT_REPACK"] == "0"
+    assert repack["LLAMA_ARG_REPACK"] == "0"
+
+
+def test_a_body_over_the_limit_is_refused_instead_of_allocated(host, monkeypatch):
+    client, _, _ = host
+    monkeypatch.setattr(gh, "MAX_REQUEST_BODY_BYTES", 1024)
+    r = client.post("/v1/load", content = b"x" * 4096, headers = {"Content-Type": "application/json"})
+    assert r.status_code == 413
+    assert "too large" in r.text
+
+
+def test_a_negative_content_length_is_refused(host):
+    client, _, _ = host
+    # httpx refuses to send a negative Content-Length, so speak HTTP directly.
+    port = client.base_url.port
+    with socket.create_connection(("127.0.0.1", port), timeout = 30) as sock:
+        sock.sendall(
+            b"POST /v1/load HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Authorization: Bearer key\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: -1\r\n"
+            b"\r\n"
+        )
+        response = b""
+        while b"\r\n\r\n" not in response:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+    assert b" 400 " in response.split(b"\r\n", 1)[0]
+    assert b"Content-Length" in response
+
+
+def test_a_body_within_the_limit_is_still_accepted(host, monkeypatch):
+    client, _, _ = host
+    monkeypatch.setattr(gh, "MAX_REQUEST_BODY_BYTES", 1024)
+    r = client.post("/v1/install", json = {})
+    assert r.status_code == 200
