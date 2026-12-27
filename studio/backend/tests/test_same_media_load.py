@@ -8,18 +8,23 @@ import os
 import types
 
 import pytest
+import torch
 
 import core.inference.diffusion as diffusion_module
 import core.inference.diffusion_engine_router as engine_router
+import core.inference.diffusion_multigpu as mg
+import core.inference.diffusion_sequence_parallel as sp
 from core.inference import chat_media_swap, diffusion_memory, media_load_ids, same_media_load
 from core.inference.diffusion_families import detect_family
 from models.inference import DiffusionLoadRequest
+from studio.backend.tests.test_diffusion_multigpu import _cfg_loop, _Dit
 from studio.backend.tests.test_diffusion_routes import (  # noqa: F401
     _FakeBackend,
     _post_generate,
     _post_load,
     client,
 )
+from studio.backend.tests.test_diffusion_sequence_parallel import _loop, _model, _router
 
 PICK = {"model_path": "unsloth/Z-Image-Turbo-GGUF", "gguf_filename": "z-image-turbo-Q4_K_S.gguf"}
 FAMILY = detect_family("Tongyi-MAI/Z-Image-Turbo")
@@ -365,3 +370,74 @@ def test_the_video_model_stays_too(video):
     )
     assert video.routes._wait_terminal(video.client)["phase"] == "failed"
     assert load(memory_mode = "low_vram") == first + 2
+
+
+class _Pool:
+    def __init__(self, back):
+        self.back = back
+
+    def lost_a_server(self):
+        return self.back
+
+
+@pytest.mark.parametrize("name", ["_card_replica_pool", "_replicas"])
+@pytest.mark.parametrize("back, loads", [(True, 2), (False, 1)])
+def test_a_lost_second_server_loads_again_once_it_could_start(client, engine, name, back, loads):  # noqa: F811
+    _load(client)
+    setattr(engine, name, _Pool(back))
+    _load(client)
+    assert engine._load_token == loads
+
+
+@pytest.mark.parametrize(
+    "free, hooks, loads",
+    [(15_000, False, 2), (3_200, False, 1), (15_000, True, 1)],
+    ids = ["free again", "still busy", "never copied"],
+)
+def test_a_lost_copy_loads_again_once_the_second_card_is_free(  # noqa: F811
+    client, engine, monkeypatch, free, hooks, loads
+):
+    _load(client)
+    pipe = engine._state.pipe = type("Pipe", (), {})()
+    dit = _Dit()
+    if hooks:
+        dit.proj.register_forward_hook(lambda _m, _i, o: o + 0)
+    router = mg.CfgParallelRouter(dit, primary = "cpu", secondary = "cpu")
+    router.automatic_idle_only = True
+    room = [3_200]
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (room[0], 15_360))
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 0.0)
+    dit.forward = router
+    monkeypatch.setitem(mg._CFG_ROUTERS, pipe, router)
+    _load(client)
+    assert engine._load_token == 1
+    _cfg_loop(dit, torch.randn(2, 4), steps = 2)
+    assert "no longer idle" in router.disabled_reason or hooks, router.disabled_reason
+    room[0] = free
+    _load(client)
+    assert engine._load_token == loads
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_failed_split_on_the_second_card_loads_again(client, engine, monkeypatch, edit):  # noqa: F811
+    monkeypatch.setenv(sp.SP_ENV, "force")
+    _load(client)
+    model = _model()
+
+    def copy():
+        replica = mg.build_replica(model, torch.device("cpu"))
+
+        def lost(*_args, **_kwargs):
+            raise RuntimeError("card lost")
+
+        replica.blocks[1].forward = lost
+        return replica
+
+    router, _ = _router(model, copy)
+    if edit:
+        router._edit_split_failed(RuntimeError("card lost"))
+    else:
+        _loop(model)
+        assert "card lost" in router.sequence_split_off
+    _load(client)
+    assert engine._load_token == 2

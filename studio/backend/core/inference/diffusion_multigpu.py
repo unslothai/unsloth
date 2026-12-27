@@ -4861,6 +4861,8 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
+        # MiB the copy asked for when it could not be built (0: another failure), else None
+        self.lost_mib: Optional[int] = None
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -5428,6 +5430,7 @@ class CfgParallelRouter:
                 return None
             cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
             shown = cause if cause is not None else exc
+            media_load_ids.forget_key(self.modality)
             self.sequence_split_off = f"a split call failed ({type(shown).__name__}: {shown})"[:300]
             self.stats["sequence_split_skip"] = self.sequence_split_off
             if is_oom_error(exc):
@@ -5544,6 +5547,7 @@ class CfgParallelRouter:
 
         cause = exc.__cause__ if isinstance(exc, sp.SequenceParallelError) else None
         shown = cause if cause is not None else exc
+        media_load_ids.forget_key(self.modality)
         self.edit_split_off = f"an edit split failed ({type(shown).__name__}: {shown})"[:300]
         self.stats["sequence_split_skip"] = self.edit_split_off
         if is_oom_error(exc):
@@ -5836,12 +5840,13 @@ class CfgParallelRouter:
         from .diffusion_cuda_graph import OutsideWorkRefused, outside_capture
 
         t0 = time.perf_counter()
+        hooked, asked_mib = None, 0
         try:
             hooked = _hooks_present(module)
             if hooked is not None:
                 raise RuntimeError(f"denoiser carries hooks ({hooked})")
             tokens = latent_tokens(module, latent)
-            need_mib = replica_need_mib(module, tokens)
+            asked_mib = need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
             # Read utilization before the memory read opens our context, which itself shows as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
@@ -5873,6 +5878,7 @@ class CfgParallelRouter:
             if getattr(self, "encoder_card", False):
                 ref = getattr(self, "pipe_ref", None)
                 encode = beside_encoder_extra_mib(ref() if ref else None, module, need_mib, reserve)
+            asked_mib = need_mib + encode
             if free is not None and need_mib + encode + reserve > free:
                 beside = f" and {encode} MiB more for the next encode beside it" if encode else ""
                 raise _NoRoomForCopy(
@@ -5930,6 +5936,8 @@ class CfgParallelRouter:
                         exc,
                     )
                 return self.short_this_render
+            if hooked is None:
+                self.lost_mib = max(1, asked_mib) if isinstance(exc, _NoRoomForCopy) else 0
             self.disable(f"replica unavailable: {exc}")
             return f"replica unavailable: {exc}"
         return None
@@ -6943,6 +6951,27 @@ def release_idle_copy(
             _card_mib(router.secondary),
         )
     return True
+
+
+def lost_card_is_back(pipe: Any) -> bool:
+    """The copy on the second card could not be built since the load, and now it could: a new load gets it."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    if router is None or router.lost_mib is None:
+        return False
+    if router.lost_mib == 0:
+        return True
+    free, total = router._secondary_free_total_mib()
+    if free is None or total is None:
+        return False
+    if getattr(router, "automatic_idle_only", False) and not _idle_card(
+        DeviceProbe(ordinal = router.secondary.index, name = "", total_mib = total, free_mib = free),
+        int(getattr(router, "own_mib", 0) or 0),
+    ):
+        return False
+    return router.lost_mib + _replica_reserve_mib(free, total) <= free
 
 
 def release_sequence_split_replica(
