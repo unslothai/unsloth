@@ -3148,14 +3148,19 @@ def holds_an_answer(
     query: str,
     branch_messages: Optional[list[dict]] = None,
 ) -> bool:
+    read = dict.fromkeys(_words_or_pairs(query))
     asked = [
         word
-        for word in dict.fromkeys(_words_or_pairs(query))
+        for word in read
         if word not in store._ARCHIVE_STOPWORDS and not _HIRAGANA.fullmatch(word)
     ]
     words = list(dict.fromkeys(map(_singular, asked)))
-    if len(words) == 2 and _UNSPACED_RUN.match(words[0]) and words[0][1:] == words[1][:1]:
-        return False  # Three characters are one word.
+    if (
+        len(read) == len(words) == 2
+        and _UNSPACED_RUN.match(words[0])
+        and words[0][1:] == words[1][:1]
+    ):
+        return False  # Three characters and nothing else are one word.
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
         return False
     conn = None
