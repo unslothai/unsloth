@@ -34,7 +34,6 @@ def _parse_smi_value(raw: str):
 
 
 def _is_npu(name: str) -> bool:
-    """RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU."""
     return name.casefold() == "nvidia npu"
 
 
@@ -288,7 +287,7 @@ def get_visible_gpu_utilization(
     query_fields += (
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
-    name = ",name"  # last: a name can hold commas
+    name = ",name"
     try:
         # Max link gen: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"

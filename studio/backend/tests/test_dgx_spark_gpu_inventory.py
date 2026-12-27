@@ -54,7 +54,6 @@ def test_npu_exclusion_keeps_real_gpus_with_unknown_memory_and_physical_ids(monk
 
 @pytest.mark.parametrize("ids, mask", [([0, 1], None), (None, "GPU-aa")])
 def test_the_npu_does_not_hide_the_free_memory_of_the_card(monkeypatch, ids, mask):
-    """RTX Spark: the first switch from a chat model to a voice model failed every time."""
     from core.inference.orchestrator import InferenceOrchestrator
 
     cards = [
