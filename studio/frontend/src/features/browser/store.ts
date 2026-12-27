@@ -55,7 +55,6 @@ export type ChatDock = "minimized" | "composer" | "expanded";
 
 export type RequestEdits = (prompt: string, file?: File) => void;
 
-/** false means the composer rejected the marks and explains why, so keep them. `place` is the marked file's. */
 export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[], place?: SandboxHtmlTarget) => Promise<boolean>;
 
 export type AttachToChat = (file: File) => Promise<boolean>;

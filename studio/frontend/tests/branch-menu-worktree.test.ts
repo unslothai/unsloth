@@ -94,7 +94,6 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves
 const picked = (name = "offer.md", text = "x", sessionId = "project-shop@1") => withProjectPlace(new File([text], name), { sessionId, file: `letters/${name}` });
 
 test("a new worktree opens from the browser overlay, and an unsent chat's project files follow", async () => {
-  // One picked now, and one from a draft saved before places named the folder.
   const files = [picked(), picked("offer.md", "x", "project-shop")];
   const { open, unmount, summary } = worktreeMenu([{}, ...files.map((file) => ({ file }))], []);
   assert.deepEqual(await open(), ["shop-fix"]);

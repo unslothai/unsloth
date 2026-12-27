@@ -22,9 +22,7 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
 export type ProjectPlace = {
   sessionId: string;
   file: string;
-  /** The prompt Request edits wrote. */
   edits?: string;
-  /** Where an `@` pick wrote the path in the message. */
   at?: number;
 };
 
@@ -46,7 +44,6 @@ export function isPlacedIn(place: ProjectPlace | undefined, session: string | un
 
 export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
   if (held?.name !== file?.name || held?.size !== file?.size) return false;
-  // A file opened from the card of an upload carries no place.
   const place = projectPlaceOf(file);
   const own = projectPlaceOf(held);
   return !place || (own?.sessionId === place.sessionId && own.file === place.file);

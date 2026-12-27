@@ -68,13 +68,11 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
-/** `above`: for marks, whose requests stand above the note. */
 function editHint({ sessionId, file, edits }: ProjectPlace, above = false): string {
-  // Told to "edit" a .docx, small models write plain text over it. Told only how to change it, they also save a new version over it.
+  // Told to "edit" a .docx, small models write plain text over it, so only text and HTML say "edit".
   const verb = isTextAttachmentName(file) || /\.x?html?$/i.test(file) ? "edit" : "save your change to";
   const change = `${verb} ${JSON.stringify(file)}${sessionId.startsWith("project-") ? " in the project" : ""}`;
   if (!edits && !above) return `; only when the user asks to change this file, ${change}; a new version gets its own file`;
-  // Small models take "Edit <file>: <question>" for a change.
   const label = edits ? `; ${JSON.stringify(edits.trim())} only says which file is meant` : "";
   const [question, order] = above
     ? ["a question or a wish for ideas above", "a request above tells you to change something"]
@@ -97,9 +95,8 @@ function withMarkedFile(attachment: unknown, sessionId?: string): unknown {
   return { ...(attachment as object), content: [...content, note], projectPlace: undefined };
 }
 
-// Small models change whichever file has the path they read. Only what Studio wrote is changed: the user can mean this folder.
+// Small models change whichever file has the path they read, so rename only paths Studio wrote: the user may mean this folder.
 function withNames(text: string, places: readonly ProjectPlace[]): string {
-  // The last pick first, so the others keep their position.
   for (const { file, at = -1 } of [...places].sort((a, b) => (b.at ?? -1) - (a.at ?? -1))) {
     const after = text.slice(at + file.length);
     if (at >= 0 && text.startsWith(file, at) && !/^\.?[\w/\\-]/.test(after)) text = text.slice(0, at) + splitProjectPath(file).name + after;

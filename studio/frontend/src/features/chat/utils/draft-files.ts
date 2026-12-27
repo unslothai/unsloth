@@ -206,7 +206,6 @@ export function moveDraftFiles(files: readonly File[], from: string, to: string)
   saveDraftPlaces(moved);
 }
 
-/** Saves the drafts that hold *files*, which look unchanged when only their place is new. */
 export function saveDraftPlaces(files: readonly File[]): void {
   for (const [key, saved] of [...kept]) {
     if (!saved.some((file) => files.includes(file))) continue;

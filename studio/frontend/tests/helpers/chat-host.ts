@@ -15,7 +15,6 @@ export const part = (source: string, from: string, to: string) => source.slice(s
 export const run = (source: string, result: string, known: Props) =>
   vm.runInNewContext(`${ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText}; ${result}`, known);
 
-/** Each call is the draft store after a reload. */
 export function draftStore() {
   const saved = new Map<string, { key: string }>();
   class Dexie {
@@ -37,7 +36,6 @@ export function draftStore() {
     });
 }
 
-/** What the chat offers the side panel, and the files it attached. */
 export async function chatHost(attached: { file?: File }[] = [], { saveDraftPlaces } = draftStore()()) {
   const page = readSrc("features/chat/chat-page.tsx");
   const source = part(page, "function useBrowserChatHost(", "// Compare keeps the base view") + part(page, "function sendDocumentAnnotations(", "\nfunction useStoredChatTitle(");

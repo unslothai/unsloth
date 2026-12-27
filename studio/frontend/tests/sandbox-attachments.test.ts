@@ -257,7 +257,6 @@ test("a file picked from the project is read and changed at its place there", as
 
 test("a project file is named only while the folder it was picked in is in use, wherever it was picked", async () => {
   const picked = await sentFromProject("letters/offer.md");
-  // As openProjectFile opens it in the side panel, and as a draft saved before places named the folder.
   const opened = { ...picked, projectPlace: { sessionId: "project-shop@1", file: "letters/offer.md" } };
   const saved = { ...picked, projectPlace: { sessionId: "project-shop", file: "letters/offer.md" } };
   const named = (sent: typeof picked, session: string) => noteOf(sent, session).includes('path = "letters/offer.md"; only when');
@@ -265,7 +264,6 @@ test("a project file is named only while the folder it was picked in is in use, 
   assert.deepEqual([picked, opened].map((sent) => named(sent, "project-shop@2")), [false, false]);
 });
 
-/** The composer after `@` picks *paths*, each after its text, with what was sent for them. */
 async function pickedInText(...picks: [text: string, path: string][]) {
   const known: Record<string, unknown> = {
     "@/features/browser": { useBrowserStore: { getState: () => ({ chat: "chat" }) } },
@@ -314,7 +312,6 @@ test("a path that an @ pick wrote becomes the name of a file from another folder
   assert.equal(textSent(asked, "project-shop@1", one.attachments), asked);
   for (const elsewhere of ELSEWHERE) {
     assert.equal(textSent(asked, elsewhere, one.attachments), `offer.md ${asked.slice(one.text.length)}`);
-    // The pick's own words were changed, so nothing says which of these the user typed.
     for (const typed of ["Copy the attachment to letters/offer.md in this new folder", 'print(Path("letters/offer.md").read_text())', "letters/offer.md.bak", ""]) {
       assert.equal(textSent(typed, elsewhere, one.attachments), typed);
     }
