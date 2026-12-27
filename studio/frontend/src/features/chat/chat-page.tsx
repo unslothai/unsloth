@@ -103,7 +103,6 @@ import {
   type NativeIntent,
   NativeAttachmentTargetContext,
   NativeAttachmentDragContext,
-  NativeAttachmentOwnerScopeContext,
   NativeModelChip,
   NativeModelDropOverlay,
   useNativeIntentStore,
@@ -3379,6 +3378,12 @@ export function ChatPage({
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
+  // Set with the new chat, not after it, or its draft first counts as the last chat's project.
+  const [shownDraft, setShownDraft] = useState(search.new);
+  if (search.new !== shownDraft) {
+    setShownDraft(search.new);
+    if (search.new) setCurrentProjectId(search.project ?? null);
+  }
   const {
     projects,
     isLoading: projectsLoading,
@@ -4172,6 +4177,12 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  const attachmentThreadId =
+    (baseView?.mode === "single" ? baseView.threadId : undefined) ?? unroutedThreadId;
+  const baseAttachmentTarget = useMemo(
+    () => ({ key: baseAttachmentTargetKey, threadId: attachmentThreadId }),
+    [baseAttachmentTargetKey, attachmentThreadId],
+  );
   const hubChatKey = hubAutoLoadChatKey(search, {
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
@@ -4194,12 +4205,6 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
-  const baseAttachmentOwnerScope =
-    baseView?.mode === "project"
-      ? baseAttachmentTargetKey
-      : nativeAttachmentScopesByThread.current.get(
-          baseView?.mode === "single" ? baseView.threadId ?? "" : "",
-        ) ?? null;
   const shownChatKey =
     view.mode === "single"
       ? `single:${view.threadId ?? newChatShownId ?? activeThreadId ?? view.newThreadNonce ?? "new"}`
@@ -5886,11 +5891,8 @@ export function ChatPage({
                   value={nativeModelDropState.status === "attach"}
                 >
                   <NativeAttachmentTargetContext.Provider
-                    value={baseAttachmentTargetKey}
+                    value={baseAttachmentTarget}
                   >
-                    <NativeAttachmentOwnerScopeContext.Provider
-                      value={baseAttachmentOwnerScope}
-                    >
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar
                           // Keyed like the adapter's run (resolvedThreadId || "__default").
@@ -5980,7 +5982,6 @@ export function ChatPage({
                           <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
-                    </NativeAttachmentOwnerScopeContext.Provider>
                   </NativeAttachmentTargetContext.Provider>
                 </NativeAttachmentDragContext.Provider>
               </ChatRuntimeProvider>
