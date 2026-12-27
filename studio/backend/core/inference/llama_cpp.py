@@ -15918,6 +15918,31 @@ def _qwen4_windows_long_launch(
     )
 
 
+# Native Windows, UD-IQ3_XXS at 32,768 tokens: 1,024 MiB left no room for one CUDA graph; later turns wrote 1.5x slower.
+_QWEN4_WINDOWS_SHORT_CTX = 32768
+_QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB = 1152
+_QWEN4_WINDOWS_SHORT_SWITCHES = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
+
+
+def _qwen4_windows_short_launch(
+    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
+) -> bool:
+    """The larger reserve without the prompt switches wrote 0.6x beside a second program, so both or neither."""
+    reads = (*_QWEN4_WINDOWS_SHORT_SWITCHES, _LM_POOL_ENV)
+    reserved = [*cmd, "--fit-target", str(_QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB)]
+    return bool(
+        lib_dir is not None
+        and _single_device_fit_margin(cmd, env) is None
+        and _qwen4_windows_short_prompts(reserved, env)
+        and not any(name in env for name in (*reads, _CUDA_GRAPH_RESERVE_ENV))
+        and all(
+            _moe_switch(name.replace("LLAMA_", "UNSLOTH_", 1)) != "off"
+            for name in _QWEN4_WINDOWS_SHORT_SWITCHES
+        )
+        and all(_lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name) for name in reads)
+    )
+
+
 def _qwen4_lean_ram_launch(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> bool:
@@ -17160,6 +17185,25 @@ def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str
         and fit_is_effectively_on(cmd, env)
         and _single_device_fit_margin(cmd, env) == 2048
         and not _lends_kv(env)
+    )
+
+
+def _qwen4_windows_short_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        384,
+        launch = (_QWEN4_WINDOWS_SHORT_CTX, 1536, "f16", "draft-mtp"),
+        pinned = True,
+        linux_only = False,
+    )
+    return (
+        not _lends_kv(env)
+        and _prompt_free_floor_launch(cmd, env, row = row)
+        and _argv_moe_cache_auto(cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _single_device_fit_margin(cmd, env) == _QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB
     )
 
 
@@ -19402,6 +19446,31 @@ _PIN_OPT_INS = (
         when = _qwen4_iq3_windows_desktop_prompts,
         host = _x86_64_windows,
         free_mib = _FREE_MIB_16_WINDOWS_DESKTOP,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_windows_short_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        sets = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "384"),),
+        markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        when = _qwen4_windows_short_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
@@ -62542,6 +62611,20 @@ class LlamaCppBackend:
                         run_cmd = [*run_cmd, *_spill_chain_batch_pair]
                         if _prompt_group_pair:
                             run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
+                        _batch, _, _batch_named, _ = _named_batch_sizes(
+                            intent.extra_args, None, intent.n_batch
+                        )
+                        _windows_short = (
+                            sys.platform == "win32"
+                            and _long_ctx is None
+                            # A hand-set batch gets the reserve only at the Auto batch; the older 2,048 has no reserve.
+                            and (not _batch_named or _batch == _QWEN4_PROMPT_GROUP_BATCH)
+                            and len(_detected_gpus or ()) == 1
+                            and self._is_qwen4_model(model_path)
+                            and _qwen4_windows_short_launch(run_cmd, env, _llama_lib_dir(binary))
+                            and (self._host_ram_budget_mib() or 0) < _QWEN4_LONG_CTX_MIN_RAM_MIB
+                            and self._qwen4_windows_lend_card(*_detected_gpus[0][:2])
+                        )
                         _prompt_group_now = (
                             _qwen4_prompt_group_batch(
                                 run_cmd,
@@ -62552,7 +62635,7 @@ class LlamaCppBackend:
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
                                 qwen4_q4 = self._is_qwen4_model(model_path)
                                 and "ud-q4_k_xl" in os.path.basename(model_path or "").lower(),
-                                lends = bool(_long_ctx),
+                                lends = bool(_long_ctx) or _windows_short,
                             )
                             if not label
                             and not _spawn_attempt
@@ -62564,6 +62647,11 @@ class LlamaCppBackend:
                             else []
                         )
                         if _prompt_group_now:
+                            if _windows_short:
+                                _prompt_group_now += [
+                                    "--fit-target",
+                                    str(_QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB),
+                                ]
                             _prompt_group_pair = _prompt_group_now
                             run_cmd = [*run_cmd, *_prompt_group_now]
                             logger.info(
