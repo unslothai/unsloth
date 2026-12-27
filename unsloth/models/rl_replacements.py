@@ -1271,7 +1271,7 @@ def rl_trainer_drop_trainer_reference(call_args, extra_args):
 
 
 def preference_trainer_private_reference_scores(function_name, function):
-    """Every rank has all scores, but only rank 0 writes them: the first rank of each distinct cache path has to."""
+    """Every rank reads the scores, so the first rank of each distinct cache path must write them, not just rank 0."""
     if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
         return function
     if "cache_file_name" not in function:  # TRL 1.6 - 1.8: the writer picks another private path

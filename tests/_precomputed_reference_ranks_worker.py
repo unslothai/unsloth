@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One rank of test_precomputed_reference_ranks_gloo.py."""
 
 import json
 import os
@@ -123,7 +122,6 @@ def run(
         ]
 
     result = dict(eval_loss = loss, scores = scores())
-    # Resuming a checkpoint scores again, now with a private file among the dataset's cache files.
     if hasattr(trainer, "_precompute_ref_logps"):
         _rescore_base_reference(trainer)
     result["scores_after_resume"] = scores()

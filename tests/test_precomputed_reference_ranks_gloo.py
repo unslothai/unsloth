@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DPO / KTO with precompute_ref_log_probs on two ranks: every rank finds the scores, wherever the dataset lives."""
 
 import json
 import os
