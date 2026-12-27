@@ -274,7 +274,7 @@ def test_an_edit_stores_its_pictures_in_that_memory(cg, monkeypatch):
 
 
 def _mapped_linear(tmp_path, monkeypatch, name, mib):
-    """A Linear over a view of a file."""
+    """A Linear on a file, listed as mapped on every OS."""
     import torch
 
     from ._sparse_file import extend_sparse
@@ -306,7 +306,7 @@ def test_weights_read_in_every_step_are_not_free(cg, tmp_path, monkeypatch):
     assert keep == 64
     assert dm._allocatable_host_memory_mib(keep) == 8_396 + 16_000 - 64
     assert diffusion_vae_oom._host_free_mib(keep) == 8_396 + 16_000 - 64
-    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # never below the plain
+    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # the floor
     monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [keep])
     monkeypatch.setattr(sys, "platform", "linux")
     assert worker._host_headroom(True)[0] >> 20 == 8_396 + 16_000 - 64
@@ -335,7 +335,7 @@ def test_whole_module_offload_reads_the_file_before_the_steps(tmp_path, monkeypa
 def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
     cg, tmp_path, monkeypatch, reserve_mib, room
 ):
-    """The backup and each written mapped page are new memory: 48 MiB each."""
+    """The backup and the written mapped pages are new memory: 48 MiB each."""
     from core.inference import diffusion_lora_quant_merge as merge
 
     _a_loaded_model(cg)

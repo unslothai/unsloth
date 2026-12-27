@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""xformers has no kernel for head_dim % 8 != 0: SDPA takes those calls."""
+"""xformers has no kernel for head_dim % 8 != 0: SDPA takes those. flash-attn pads them."""
 
 import pytest
 import torch
@@ -10,7 +10,7 @@ import unsloth
 from unsloth.utils import attention_dispatch as ad
 
 KERNELS = {ad.XFORMERS: "xformers", ad.FLASH_DENSE: "flash"}
-# The kwargs that LlamaAttention passes.
+# The kwargs each family passes.
 CONFIGS = {
     "llama": dict(flash_dense_kwargs = {"causal": True}),
     "mistral": dict(flash_dense_kwargs = {"causal": True, "window_size": (-1, -1)}),
