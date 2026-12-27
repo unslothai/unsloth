@@ -89,7 +89,7 @@ def _energy_watts(path: str) -> Optional[float]:
         if before is not None and now - before[0] < _ENERGY_MIN_WINDOW_S:
             return before[2]
         watts = None
-        # Older than this it is an average over a pause, not the draw now.
+        # Older: an average over a pause.
         recent = before is not None and now - before[0] <= _ENERGY_MAX_WINDOW_S
         if recent and joules >= before[1]:
             watts = round((joules - before[1]) / 1e6 / (now - before[0]), 1)

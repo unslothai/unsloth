@@ -103,7 +103,7 @@ export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDev
     if (backends.includes(gpu.backend ?? "")) {
       return inference.devices.filter((device) => device.index_kind === "vulkan");
     }
-    // ROCm or XPU training: the CUDA card is the extra one, and Vulkan repeats the training card.
+    // ROCm or XPU training: Vulkan repeats the training card.
     const shown = gpu.devices.map((device) => shortCardName(device.name));
     return inference.devices.filter((device) => {
       const at = device.index_kind === "vulkan" ? shown.indexOf(shortCardName(device.name)) : -1;

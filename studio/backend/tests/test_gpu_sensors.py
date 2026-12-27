@@ -10,7 +10,6 @@ import pytest
 import routes.system_live as system_live
 from utils.hardware import gpu_sensors, hardware as hw, nvidia
 
-# sysfs names like 0000:03:00.0 are not valid Windows paths.
 posix_only = pytest.mark.skipif(os.name == "nt", reason = "simulates Linux sysfs")
 
 
