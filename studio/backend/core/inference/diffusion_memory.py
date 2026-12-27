@@ -8369,6 +8369,9 @@ def hook_resident_denoiser(
                 getattr(g, "_unsloth_resident", False) for g in _offload_groups(transformer)
             ):
                 raise RuntimeError("not every offload group stayed resident")
+        from .diffusion_block_graph import keep_compiled_below_late_hooks
+
+        keep_compiled_below_late_hooks(transformer)
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         _unhook_and_return(transformer, onload, torch_hooks)
         if logger is not None:

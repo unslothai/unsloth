@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""An edit puts offload hooks on a compiled model: what is compiled already must stay in use."""
+
+from __future__ import annotations
+
+import pytest
+
+torch = pytest.importorskip("torch")
+qmod = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+pytest.importorskip("diffusers.hooks.group_offloading")
+
+from core.inference import diffusion_block_graph as bg  # noqa: E402
+from core.inference import diffusion_memory as dm  # noqa: E402
+
+LAYERS = 3
+CPU = torch.device("cpu")
+
+
+@pytest.fixture
+def compiled(monkeypatch):
+    """(model, list of graphs compiled so far); every block compiled as Studio compiles it."""
+    import diffusers.hooks as hooks
+
+    torch._dynamo.reset()
+    torch.manual_seed(0)
+    model = qmod.QwenImage21Transformer2DModel(
+        num_layers = LAYERS,
+        attention_head_dim = 16,
+        num_attention_heads = 2,
+        context_in_dim = 24,
+        in_channels = 8,
+        out_channels = 8,
+        axes_dims_rope = (4, 6, 6),
+    ).eval()
+    graphs = []
+
+    def backend(gm, _inputs):
+        graphs.append(gm)
+        return gm
+
+    model.compile_repeated_blocks(backend = backend, dynamic = True)
+    # the card's part of the on-demand hooks, played by the CPU
+    apply = hooks.apply_group_offloading
+
+    def on_cpu(
+        module,
+        onload_device,
+        offload_device,
+        offload_type,
+        num_blocks_per_group,
+        use_stream = False,
+    ):
+        apply(module, CPU, offload_device, offload_type, num_blocks_per_group)
+
+    monkeypatch.setattr(hooks, "apply_group_offloading", on_cpu)
+    monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: True)
+    monkeypatch.setattr(dm, "_streamed_pin_plan", lambda *a, **k: (True, True))
+    monkeypatch.setattr(dm, "_pin_top_level_group", lambda *a, **k: True)
+    keep = dm._keep_groups_resident
+    monkeypatch.setattr(
+        dm, "_keep_groups_resident", lambda m, room, device, *a, **k: keep(m, room, CPU, *a, **k)
+    )
+    yield model, graphs
+    torch._dynamo.reset()
+
+
+def _step(
+    model,
+    side = 8,
+    text = 6,
+    seed = 1,
+):
+    g = torch.Generator().manual_seed(seed)
+    mask = torch.zeros(1, text + side * side // 4, dtype = torch.bool)
+    mask[:, text:] = True
+    with torch.no_grad():
+        return model(
+            hidden_states = torch.randn(1, side * side, 8, generator = g),
+            encoder_hidden_states = torch.randn(1, text, 24, generator = g),
+            timestep = torch.tensor([0.5]),
+            img_shapes = [[(1, side, side)]],
+            img_mask = mask,
+            return_dict = False,
+        )[0]
+
+
+def _hook(model):
+    pipe = type("Pipe", (), {})()
+    pipe.transformer, pipe.components = model, {"transformer": model}
+    assert dm.hook_resident_denoiser(pipe, "cuda")
+    assert len(dm._offload_groups(model)) >= LAYERS
+    return pipe
+
+
+def test_the_text_form_survives_the_hooks_and_every_release(compiled):
+    model, graphs = compiled
+    want = _step(model)
+    _step(model, side = 12)
+    known = len(graphs)
+    assert known
+    pipe = _hook(model)
+    assert torch.equal(_step(model), want)
+    assert len(graphs) == known
+    restore = dm.release_resident_groups(pipe, 1 << 20)
+    assert not any(getattr(g, "_unsloth_resident", False) for g in dm._offload_groups(model))
+    assert torch.equal(_step(model), want)
+    restore()
+    assert torch.equal(_step(model), want)
+    assert len(graphs) == known
+
+
+def test_the_hooks_still_run_around_the_compiled_code(compiled):
+    model, _graphs = compiled
+    _step(model)
+    _hook(model)
+    seen = []
+    for block in model.transformer_blocks:
+        ref = bg._group_offload_hook(block).fn_ref
+        before = ref.pre_forward
+
+        def pre(
+            module,
+            *args,
+            _before = before,
+            **kwargs,
+        ):
+            seen.append(module)
+            return _before(module, *args, **kwargs)
+
+        ref.pre_forward = pre
+    _step(model)
+    assert seen == list(model.transformer_blocks)
+
+
+def test_unhooking_and_hooking_again_keeps_the_compiled_code(compiled):
+    model, graphs = compiled
+    want = _step(model)
+    known = len(graphs)
+    for _ in range(2):
+        _hook(model)
+        assert torch.equal(_step(model), want)
+        dm._unhook_and_return(model, CPU, None)
+        assert not dm._offload_groups(model)
+        assert torch.equal(_step(model), want)
+    assert len(graphs) == known
+
+
+def test_the_switch_leaves_the_hooks_inside_the_compiled_call(compiled, monkeypatch):
+    model, graphs = compiled
+    want = _step(model)
+    known = len(graphs)
+    monkeypatch.setenv(bg.COMPILE_BELOW_HOOKS_ENV, "0")
+    _hook(model)
+    assert torch.equal(_step(model), want)
+    assert len(graphs) > known
