@@ -510,7 +510,6 @@ def _int8_with_loras(
     dora = False,
     quantize = True,
 ):
-    """As the loader does it: adapters onto the dense model, then INT8 for the attention layers, modulation dense."""
     peft = pytest.importorskip("peft")
     quant = pytest.importorskip("torchao.quantization")
     model = build().to(torch.bfloat16)
@@ -544,7 +543,6 @@ _LORA_QWEN = r".*\.(to_q|to_k|img_mod\.1|txt_mod\.1)"
 
 @pytest.mark.parametrize("family", ["flux", "qwen"])
 def test_quantized_load_with_loras_frees_the_modulation_layers(family):
-    """The FLUX.1 dev INT8 load with a LoRA kept 6 GiB of modulation weights on the card that a load without one frees."""
     build, targets, calls = (
         (_flux, _LORA_FLUX, _flux_calls(torch.bfloat16))
         if family == "flux"
@@ -559,7 +557,6 @@ def test_quantized_load_with_loras_frees_the_modulation_layers(family):
     lora = [n for n, _p in model.named_parameters() if "lora_B" in n]
     assert lora == [n for n, _p in stock.named_parameters() if "lora_B" in n]
     before = ap.COUNTS["rows_computed"]
-    # the paths of a changed LoRA weight: scales held as tensors, one adapter off, all off
     for m, p in ((stock, stock_pipe), (model, pipe)):
         assert D._pin_baked_lora_scales(p, "cpu") == len(lora)
     seen = []
@@ -578,14 +575,11 @@ def test_quantized_load_with_loras_frees_the_modulation_layers(family):
 
 
 def test_loras_that_keep_the_modulation_layers(monkeypatch):
-    # the plan keeps the whole denoiser on the card: a new prompt would move every modulation weight there again
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
     assert ap.install(model, pipe, offloaded = True, resident = True) is False
     assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
-    # not quantized: the next picture may load other adapters
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX, quantize = False)
     assert ap.install(model, pipe, offloaded = True) is False
-    # an adapter on the time embedder changes the rows
     model, pipe = _int8_with_loras(_flux, r".*(to_q|timestep_embedder\.linear_1)")
     assert ap.install(model, pipe, offloaded = True) is False
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
@@ -607,7 +601,6 @@ def test_the_loader_tells_which_plans_keep_the_denoiser_resident():
     assert len(calls) == 1
     passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
     assert passed["resident"] == "plan_keeps_transformer_resident(plan)"
-    # the planner on the sizes of FLUX.1 INT8: a whole RTX 5090 keeps the denoiser there, 24 GB and 16 GB stream it
     target = types.SimpleNamespace(supports_model_cpu_offload = True)
     for total, resident in ((32607, True), (24564, False), (16303, False)):
         plan = dm.plan_diffusion_memory(
@@ -623,7 +616,6 @@ def test_the_loader_tells_which_plans_keep_the_denoiser_resident():
 
 
 def test_only_a_new_prompt_moves_the_modulation_weights():
-    """Why a resident FLUX.1 keeps them: a warm picture with a new prompt took 4.54 s instead of 4.33 s on an RTX 5090."""
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
     calls = _flux_calls(torch.bfloat16)
     assert ap.install(model, pipe, offloaded = True)
@@ -637,7 +629,6 @@ def test_only_a_new_prompt_moves_the_modulation_weights():
 
 @pytest.mark.parametrize("loras", [False, True])
 def test_an_install_that_fails_halfway_puts_the_layers_back(monkeypatch, loras):
-    """Out of host memory or Stop: the loader goes on with the model as it was."""
     if loras:
         model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
     else:
@@ -660,7 +651,6 @@ def test_an_install_that_fails_halfway_puts_the_layers_back(monkeypatch, loras):
 
 
 def test_lokr_wrappers_on_a_lora_layer_stay_live():
-    """Two wrappers on one modulation layer: the row is the innermost layer's output, at every strength."""
     from core.inference import diffusion_lora_files as lf
 
     built = [_int8_with_loras(_flux, _LORA_FLUX) for _ in range(2)]

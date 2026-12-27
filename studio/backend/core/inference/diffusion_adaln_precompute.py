@@ -20,9 +20,7 @@ from .diffusion_load_stop import raise_if_load_stopped
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
 TABLE_MB_ENV = "UNSLOTH_DIFFUSION_ADALN_TABLE_MB"
-LORA_ENV = (
-    "UNSLOTH_DIFFUSION_ADALN_LORA"  # "0": a quantized load with LoRAs keeps its modulation layers
-)
+LORA_ENV = "UNSLOTH_DIFFUSION_ADALN_LORA"
 _DEFAULT_TABLE_MB = 1024
 STATE_ATTR = "_unsloth_adaln"
 
@@ -700,7 +698,6 @@ def decline_reason(
     split: bool = False,
     loras: bool = True,
 ) -> Optional[str]:
-    """loras: attached adapters are a reason to decline; False when ``_fixed_loras`` holds for this load."""
     m = requested or mode()
     if m == MODE_OFF:
         return f"{ENV}=0"
@@ -719,7 +716,7 @@ def decline_reason(
 
 
 def _fixed_loras(model: Any, pipe: Any) -> bool:
-    """A quantized load keeps its adapter layers until it is reloaded: only their weights change, and those stay live."""
+    """A quantized load keeps its adapter layers until reload: only their weights change, and those stay live."""
     if pipe is None or not getattr(pipe, "_unsloth_loras_baked", False):
         return False
     from .diffusion_lora_quant_merge import merged
@@ -734,7 +731,6 @@ def _fixed_loras(model: Any, pipe: Any) -> bool:
 
 
 def _below_adapters(site: tuple) -> tuple:
-    """The layer under a LoRA / LoKr wrapper: the row is that layer's output, the wrapper adds the adapter to it."""
     name, parent, attr, kind = site
     mod = parent._modules.get(attr)
     while mod is not None and mod._modules.get("base_layer") is not None:
@@ -778,8 +774,7 @@ def install(
     split: bool = False,
     resident: bool = False,
 ) -> bool:
-    """resident: the plan keeps the whole denoiser on the card. With LoRAs its modulation layers then stay there too:
-    FLUX.1 moves all of them (6 GiB) over for every new prompt, 0.2 s that only a streamed denoiser earns back."""
+    """resident: the denoiser stays on the card, so LoRA modulation layers would move over (6 GiB) per prompt."""
     fixed = (
         not resident and os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
     )
@@ -847,9 +842,7 @@ def install(
             stand = AdaLNTable(orig, name, kind)
             parent._modules[attr] = stand
             stands.append(stand)
-    except (
-        BaseException
-    ):  # the load goes on without this lever: no stand-in may stay without its state
+    except BaseException:
         for (_name, parent, attr, _kind), stand in zip(sites, stands):
             parent._modules[attr] = stand._unsloth_orig
         raise
