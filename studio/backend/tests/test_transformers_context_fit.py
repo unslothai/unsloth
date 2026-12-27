@@ -179,6 +179,36 @@ def test_the_page_is_not_offered_a_request_the_model_would_refuse(
     assert last.get("reasoning_checkpoint") is (False if refused else None)
 
 
+@pytest.mark.parametrize("tools_on", [True, False])
+@pytest.mark.parametrize("reasons", [True, False], ids = ["split thought", "thought in the text"])
+def test_the_page_goes_on_where_leaving_out_the_thought_makes_room(monkeypatch, reasons, tools_on):
+    stats = {
+        "finish_reason": "length",
+        "usage": {"prompt_tokens": 1_000, "completion_tokens": 1_048},
+    }
+    said = "<think>Let me see.</think>It is"
+
+    class _Thinks(_FittedToolLoopBackend):
+        def generate_chat_completion_with_tools(self, **kwargs):
+            for event in super().generate_chat_completion_with_tools(**kwargs):
+                yield {**event, "text": said}
+
+    backend = _Thinks(_fixed(said), stats = stats)
+    backend.models["sf-model"].update(_CUTS)
+    payload = _request(stream = True, enable_tools = tools_on, context_overflow = "truncate_oldest")
+    sent = _sse_objects(
+        _collect_sse(_call(payload, monkeypatch, backend, supports_reasoning = reasons))
+    )
+
+    [last] = [c for c in sent if c.get("choices") and c["choices"][0].get("finish_reason")]
+    assert last["choices"][0]["finish_reason"] == "length"
+    assert "reasoning_checkpoint" not in last
+    thought = "".join(
+        c["choices"][0]["delta"].get("reasoning_content") or "" for c in sent if c.get("choices")
+    )
+    assert bool(thought) is reasons
+
+
 @pytest.mark.parametrize("thread_id", ["thread-1", None], ids = ["saved", "temporary"])
 @pytest.mark.parametrize("entry", [_CUTS, _COUNTS], ids = ["cuts", "reads on"])
 def test_a_long_run_keeps_its_first_results_and_room_for_new_ones(

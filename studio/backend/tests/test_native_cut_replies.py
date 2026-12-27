@@ -405,12 +405,15 @@ def test_a_model_that_only_answers_after_its_notes_ends_the_thought(monkeypatch)
 # The UI sends the window for "no limit".
 @pytest.mark.parametrize("cut_as", [{"finish_reason": "length"}, {"truncated": True}])
 @pytest.mark.parametrize("cap", [None, 2048, 2500])
-def test_the_parts_of_an_answer_read_as_one_and_share_the_callers_cap(monkeypatch, cut_as, cap):
+@pytest.mark.parametrize("mlx", [True, False], ids = ["mlx", "transformers"])
+def test_the_parts_of_an_answer_read_as_one_and_share_the_callers_cap(
+    monkeypatch, cut_as, cap, mlx
+):
     whole = _story(700)
     writer = _Writer([whole], 2048, cut_as = cut_as)
+    writer.engine.models["m"].update(is_mlx = mlx, counts_prompts = True)
     said = writer.run(monkeypatch, max_tokens = cap)[1][-1]
-    # The engine sizes a reply without a limit to the window.
-    assert len(writer.prompts) > 1 and writer.caps[0] == (None if cap == 2048 else cap)
+    assert len(writer.prompts) > 1 and writer.caps[0] == (cap if mlx or cap != 2048 else None)
     if cap == 2500:
         assert writer.caps[1] < 2500 and whole.startswith(said) and _tokens(said) == 2500
     else:
@@ -1013,10 +1016,12 @@ def _cards(writer):
 
 @pytest.mark.parametrize("window, limit", [(4096, 4096), (8192, 8192), (8192, 1500)])
 @pytest.mark.parametrize("calls", _CODE_CALLS.values(), ids = _CODE_CALLS)
+@pytest.mark.parametrize("mlx", [True, False], ids = ["mlx", "transformers"])
 def test_a_cut_list_of_code_calls_without_a_marker_is_one_card_and_answered(
-    monkeypatch, calls, window, limit
+    monkeypatch, calls, window, limit, mlx
 ):
     writer = _Writer([calls, "1. item-1"], window)
+    writer.engine.models["m"].update(is_mlx = mlx, counts_prompts = True)
     ran, shown = writer.run(
         monkeypatch, reply = _answers_next(writer), tools = [_TOOL, _TERMINAL], max_tokens = limit
     )

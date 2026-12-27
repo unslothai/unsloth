@@ -1325,7 +1325,7 @@ def run_safetensors_tool_loop(
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
             # What is on the page already gets no card too.
-            bare = None if last_emitted else lists_calls,
+            bare = lists_calls and (lambda text: None if last_emitted else lists_calls(text)),
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
