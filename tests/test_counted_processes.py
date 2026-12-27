@@ -7,9 +7,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import unsloth  # noqa: F401
-from transformers import Trainer
-from unsloth.models._utils import counted_processes
+for package in ("unsloth_zoo", "trl", "transformers"):
+    pytest.importorskip(package)
+
+import unsloth  # noqa: E402, F401
+from transformers import Trainer  # noqa: E402
+from unsloth.models._utils import counted_processes  # noqa: E402
 
 
 class _ByModel:
