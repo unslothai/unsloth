@@ -783,7 +783,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

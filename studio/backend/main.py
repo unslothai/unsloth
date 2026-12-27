@@ -1340,6 +1340,10 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
 
+    from core.inference.llama_keepwarm import purge_kv_resume
+
+    await asyncio.to_thread(purge_kv_resume)
+
     await run_lifespan_shutdown(
         terminate_hub_downloads,
         lambda: clear_compiled_cache_unless_shared(app),

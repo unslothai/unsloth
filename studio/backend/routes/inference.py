@@ -34389,6 +34389,10 @@ class _ExternalCompactionPlan:
         "summary_failed",
         "summary_error",
         "record",
+        "writer",
+        "state",
+        "by_provider",
+        "cut_off",
     )
 
 
@@ -34403,9 +34407,10 @@ def _plan_external_compaction(
     branch: Optional[list[dict]] = None,
     written: tuple[dict, ...] = (),
     anchor = None,
+    writer = None,
 ) -> _ExternalCompactionPlan:
     """force ("manual": /compact, "overflow": provider refusal) summarises before the newest user turn even if it fits."""
-    from core.inference import cloud_compaction
+    from core.inference import cloud_compaction, provider_compaction
     from core.inference.context_window import (
         estimate_message_tokens_without_unpriced_media,
         prompt_budget,
@@ -34436,11 +34441,28 @@ def _plan_external_compaction(
         plan.pins = set()
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
-    record = cloud_compaction.stored_summary(thread_id, plan.body, written) if summarise else None
+    asks_provider = writer is not None and (
+        force == "manual" or not provider_compaction.failed_before(thread_id, writer)
+    )
+    plan.writer = writer if asks_provider else None
+
+    def _readable(state: dict) -> bool:
+        return provider_compaction.reads(writer, state)
+
+    record = (
+        cloud_compaction.stored_summary(thread_id, plan.body, written, _readable)
+        if summarise
+        else None
+    )
     plan.covered = int(record["covered_messages"]) if record else 0
     plan.summary = record["summary"] if record else None
+    state = record.get("provider_state") if record else None
+    plan.by_provider = state is not None
+    plan.state = state if state and _readable(state) else None
     plan.current = (
-        cloud_compaction.apply_summary(messages, plan.summary, plan.covered, keep_ids = plan.pins)
+        cloud_compaction.apply_summary(
+            messages, plan.summary, plan.covered, keep_ids = plan.pins, state = plan.state
+        )
         if record
         else messages
     )
@@ -34455,10 +34477,10 @@ def _plan_external_compaction(
             plan.budget,
             "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
-    cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
+    plan.cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )
-    if summarise and (force or over) and cut_off:
+    if summarise and (force or over) and plan.cut_off and not plan.writer:
         plan.summary_failed = True
     elif summarise and (force or over):
         tail_tokens = 0 if force else cloud_compaction.tail_token_budget(plan.budget)
@@ -34481,6 +34503,73 @@ def _plan_external_compaction(
     return plan
 
 
+async def _compact_by_provider(
+    plan: _ExternalCompactionPlan,
+    payload,
+    *,
+    client,
+    tools: Optional[list[dict]],
+    hosted_tools: Optional[list[str]],
+    as_sent: Callable[[list[dict]], list[dict]],
+) -> bool:
+    from core.inference import cloud_compaction, provider_compaction
+
+    thread_id = str(payload.thread_id) if payload.thread_id else None
+    if any(
+        isinstance(message.get("content"), list)
+        and any(
+            isinstance(part, dict) and part.get("type") == "compaction"
+            for part in message["content"]
+        )
+        for message in plan.body
+    ):
+        return False
+    kept = {id(message) for message in plan.body[plan.cut :]}
+    older = as_sent([message for message in plan.current if id(message) not in kept])
+    prompt_tokens = plan.count(older)
+    try:
+        state = await provider_compaction.compact(
+            plan.writer,
+            older,
+            payload,
+            client = client,
+            thread_id = thread_id,
+            tools = tools,
+            hosted_tools = hosted_tools,
+            prompt_tokens = prompt_tokens,
+        )
+        summary = state["block"].get("content") or ""
+        if not summary:
+            state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, prompt_tokens)
+        current = cloud_compaction.apply_summary(
+            plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
+        )
+        beside = plan.count([message for message in current if id(message) not in kept])
+        room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
+        if beside > room or plan.count(current) >= plan.count(plan.current):
+            if plan.force != "manual":
+                provider_compaction.remember_failure(thread_id, plan.writer)
+            raise cloud_compaction.SummaryFailed("the provider's result freed too little room")
+    except cloud_compaction.SummaryFailed as exc:
+        logger.warning(
+            "external_provider.compaction_failed", error = str(exc), model = plan.writer.model
+        )
+        return False
+    plan.record = await asyncio.to_thread(
+        cloud_compaction.save_summary,
+        thread_id,
+        covered = plan.body[: plan.cut],
+        summary = summary,
+        model = plan.writer.model,
+        manual = plan.force == "manual",
+        state = state,
+    )
+    plan.summary, plan.covered, plan.current = summary, plan.cut, current
+    plan.state, plan.by_provider = state, True
+    provider_compaction.forget_failure(thread_id, plan.writer)
+    return True
+
+
 async def _finish_external_compaction(
     plan: _ExternalCompactionPlan,
     payload,
@@ -34490,6 +34579,8 @@ async def _finish_external_compaction(
     tools: Optional[list[dict]] = None,
     branch: Optional[list[dict]] = None,
     tool_loop: bool = False,
+    hosted_tools: Optional[list[str]] = None,
+    as_sent: Callable[[list[dict]], list[dict]] = lambda messages: messages,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """Summarise what the plan asked for (falling back to eviction when the call fails), then
     let the evicting fit catch whatever still does not fit."""
@@ -34502,10 +34593,21 @@ async def _finish_external_compaction(
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
     count = plan.count
+    summarised_now = bool(plan.to_summarise and plan.writer) and await _compact_by_provider(
+        plan,
+        payload,
+        client = client,
+        tools = tools,
+        hosted_tools = hosted_tools,
+        as_sent = as_sent,
+    )
     current = plan.current
     summary_failed = plan.summary_failed
-    summarised_now = False
-    if plan.to_summarise:
+    if plan.to_summarise and not summarised_now and plan.cut_off:
+        summary_failed = True
+    elif plan.to_summarise and not summarised_now:
+        if plan.covered and not plan.summary:
+            plan.to_summarise = plan.body[: plan.cut]
         reply_tokens = cloud_compaction.summary_max_tokens(plan.budget)
         # The whole window when it is known: the threshold only says when to compact.
         room = payload.context_window or plan.context_length
@@ -34586,6 +34688,7 @@ async def _finish_external_compaction(
                 manual = plan.force == "manual",
             )
             plan.summary, plan.covered = summary, plan.cut
+            plan.state, plan.by_provider = None, False
             current = cloud_compaction.apply_summary(
                 plan.messages, summary, plan.covered, keep_ids = plan.pins
             )
@@ -34641,7 +34744,7 @@ async def _finish_external_compaction(
             "boundary_messages": plan.covered,
             "fits": True,
             "summarized": True,
-            "summary_source": "unsloth",
+            "summary_source": "provider" if plan.by_provider else "unsloth",
             "prompt_tokens_before": plan.prompt_tokens,
             "prompt_tokens_after": count(current),
         }
@@ -35219,19 +35322,46 @@ async def _proxy_to_external_provider(
             from core.inference import cloud_compaction
 
             class _SummaryClient:
-                def stream_chat_completion(self, *, messages, max_tokens, **kwargs):
-                    return client.stream(
+                provider_type = "openai_codex"
+
+                async def stream_chat_completion(
+                    self,
+                    *,
+                    messages,
+                    max_tokens,
+                    tools = None,
+                    tool_choice = None,
+                    reasoning_effort = None,
+                    compact = False,
+                    read_timeout = None,
+                    **_kwargs,
+                ):
+                    stream = client.stream(
                         provider_id = payload.provider_id,
                         thread_id = payload.thread_id,
                         messages = messages,
                         model = model,
                         max_tokens = max_tokens,
-                        reasoning_effort = None,
-                        tools = None,
-                        tool_choice = "none",
+                        reasoning_effort = reasoning_effort,
+                        tools = tools,
+                        tool_choice = tool_choice,
                         cancel_event = cancel_event,
+                        **({"compact": True, "read_timeout": read_timeout} if compact else {}),
                     )
+                    try:
+                        async for line in stream:
+                            yield line
+                    finally:
+                        await stream.aclose()
+                    if cancel_event.is_set():
+                        raise CodexTransportError("The reply was stopped.")
 
+            compaction_writer = None
+            if payload.compaction_mode == "provider":
+                from core.inference import provider_compaction
+                compaction_writer = provider_compaction.writer_for(
+                    _SummaryClient, model, payload.provider_id
+                )
             manual = bool(payload.compact_context and payload.thread_id)
             checkpoint = payload.compaction_mode == "checkpoint"
             replay = False
@@ -35253,8 +35383,19 @@ async def _proxy_to_external_provider(
                 from core.inference.prompt_usage import PromptUsage
                 codex_usage = PromptUsage(_codex_window)
 
-            async def fit_turn(messages, tools, refused):
+            async def fit_turn(
+                messages,
+                tools,
+                refused,
+                block_refused = False,
+            ):
                 nonlocal manual
+                if block_refused:
+                    refused = None
+                    await asyncio.to_thread(
+                        cloud_compaction.forget_provider_state, payload.thread_id
+                    )
+                    written[:] = cloud_compaction.without_provider_state(written)
                 if refused is not None:
                     if not _codex_auto:
                         yield None
@@ -35316,6 +35457,7 @@ async def _proxy_to_external_provider(
                         branch = chat_messages,
                         written = tuple(written),
                         anchor = codex_usage,
+                        writer = compaction_writer,
                     )
                     if plan.to_summarise:
                         yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35327,6 +35469,9 @@ async def _proxy_to_external_provider(
                         tools = tools,
                         branch = chat_messages,
                         tool_loop = bool(policy),
+                        as_sent = lambda sent: _date_a_fitted_system_turn(
+                            sent, request, bool(policy)
+                        ),
                     )
                     if plan.record:
                         written.append(plan.record)
@@ -36040,6 +36185,10 @@ async def _proxy_to_external_provider(
         client.stream_chat_completion = _stream_chat_or_without_thoughts
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
+    _compaction_writer = None
+    if managed is None and payload.compaction_mode == "provider":
+        from core.inference import provider_compaction
+        _compaction_writer = provider_compaction.writer_for(client, model, payload.provider_id)
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
     _auto_summary = bool(payload.compaction_threshold) and _rolling and not _evict_only
     # /compact. A saved thread only, so the summary outlives this request.
@@ -36142,6 +36291,14 @@ async def _proxy_to_external_provider(
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
+        block_refused = force == "overflow" and cloud_compaction.compacted_block_refused()
+        if block_refused:
+            force = None
+            await asyncio.to_thread(
+                cloud_compaction.forget_provider_state,
+                str(payload.thread_id) if payload.thread_id else None,
+            )
+            _written_summaries[:] = cloud_compaction.without_provider_state(_written_summaries)
         if force == "overflow":
             # Unfitted rounds send the live conversation, leaving _last_fit stale.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
@@ -36186,6 +36343,7 @@ async def _proxy_to_external_provider(
                     branch = _request_branch,
                     written = tuple(_written_summaries),
                     anchor = _usage_anchor,
+                    writer = _compaction_writer,
                 )
             if plan.to_summarise and not _non_stream_custom_responses:
                 yield cloud_compaction.COMPACTING_SSE_LINE
@@ -36197,6 +36355,14 @@ async def _proxy_to_external_provider(
                 tools = tools,
                 branch = _request_branch,
                 tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
+                hosted_tools = (
+                    hosted_only_tools(provider_type, payload.enabled_tools)
+                    if run_studio_tool_loop and not _recall_only_loop
+                    else payload.enabled_tools
+                ),
+                as_sent = lambda sent: _date_a_fitted_system_turn(
+                    sent, request, run_studio_tool_loop
+                ),
             )
             if plan.record is not None:
                 _written_summaries.append(plan.record)
@@ -36205,7 +36371,7 @@ async def _proxy_to_external_provider(
         _refuse_what_ollama_would_cut(provider_type, truncation, payload.context_window)
         fitted = _date_a_fitted_system_turn(fitted, request, run_studio_tool_loop)
         # Measure whether the refit shrank: a replayed summary reports drops on every fit.
-        _overflow_shrunk = (
+        _overflow_shrunk = block_refused or (
             force == "overflow" and _external_token_counter(payload, tools)(fitted) < refused_tokens
         )
         _last_fit = fitted
@@ -36247,6 +36413,11 @@ async def _proxy_to_external_provider(
     async def _external_overflow_refit(messages, tools = _external_fit_tools):
         """Returns (None, None, None) if the refit is no smaller, so the refusal stands."""
         nonlocal _external_truncation
+        from core.inference.cloud_compaction import compacted_block_refused
+
+        if not _rolling and not compacted_block_refused():
+            yield (None, None, None)
+            return
         earlier, _external_truncation = _external_truncation, None
         async for step in _external_fit_steps(messages, tools, force = "overflow"):
             if isinstance(step, str):
@@ -36257,8 +36428,7 @@ async def _proxy_to_external_provider(
                 _external_truncation = earlier
             yield step if changed else (None, None, None)
 
-    # With auto-compact off, the user gets the provider's refusal as is.
-    _overflow_recovery = managed is None and _rolling
+    _overflow_recovery = managed is None and (_rolling or _compaction_writer is not None)
 
     _deferred_fit_plan = None
     # An overflow refit starts from the transcript, not a prompt already holding a summary.
@@ -36291,6 +36461,7 @@ async def _proxy_to_external_provider(
             tools = _external_fit_tools,
             auto = _auto_summary,
             force = "manual" if _manual_summary_pending else None,
+            writer = _compaction_writer,
         )
         _manual_summary_pending = False
         if _prefit_plan.to_summarise and payload.stream and not _non_stream_custom_responses:
