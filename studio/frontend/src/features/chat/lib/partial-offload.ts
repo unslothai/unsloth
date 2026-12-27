@@ -179,6 +179,7 @@ export function loadedPlacementFrom(response: {
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
   n_cpu_moe?: number | null;
+  offload_overridden?: boolean | null;
 }): LoadedPlacement | null {
   if (response.is_gguf === false) return null;
   const manualExperts =
@@ -192,6 +193,7 @@ export function loadedPlacementFrom(response: {
     hostWeightsMib: count(response.host_weights_mib),
     diskTableMib: count(response.disk_table_mib) || null,
     expertCacheMib: count(response.expert_cache_mib) || null,
+    ...(response.offload_overridden ? { layersOverridden: true } : {}),
   };
   return placement.total === null &&
     placement.gpuWeightsMib === null &&

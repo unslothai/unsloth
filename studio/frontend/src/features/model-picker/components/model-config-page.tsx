@@ -185,6 +185,7 @@ import {
   formatExtraArgs,
   parseExtraArgs,
   sanitizeStoredExtraArgs,
+  speculationSetByExtraArgs,
 } from "../model-config/llama-extra-args";
 import {
   attachedLoraAdapters,
@@ -3323,6 +3324,7 @@ export function ModelConfigPage({
     (s) => s.loadedEffectiveSpecDraftNMax,
   );
   const loadedPlacement = useChatRuntimeStore((s) => s.loadedPlacement);
+  const argsDecide = speculationSetByExtraArgs(loadedConfig?.llamaExtraArgs);
   const loadedSplitRatio = useChatRuntimeStore((s) => s.loadedSplitRatio);
   const residentModelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residentEstimateSettings = useChatRuntimeStore(
@@ -5124,16 +5126,17 @@ export function ModelConfigPage({
                           loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
                         speculativeType: loadedEffectiveSpeculativeType,
                         autoSpeculativeType:
-                          (loadedConfig?.speculativeType ?? "auto") === "auto"
+                          (loadedConfig?.speculativeType ?? "auto") === "auto" && !argsDecide.mode
                             ? loadedEffectiveSpeculativeType
                             : null,
                         draftTokens:
-                          loadedConfig?.specDraftNMax == null
+                          loadedConfig?.specDraftNMax == null && !argsDecide.draftTokens
                             ? loadedEffectiveSpecDraftNMax
                             : null,
                         placement:
-                          loadedConfig?.gpuMemoryMode !== "manual" ||
-                          (loadedConfig?.gpuLayers ?? GPU_LAYERS_AUTO) < 0
+                          !loadedPlacement?.layersOverridden &&
+                          (loadedConfig?.gpuMemoryMode !== "manual" ||
+                            (loadedConfig?.gpuLayers ?? GPU_LAYERS_AUTO) < 0)
                             ? loadedPlacement
                             : null,
                         placedByDefault: loadedConfig?.gpuMemoryMode !== "manual",

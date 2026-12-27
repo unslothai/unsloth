@@ -487,6 +487,8 @@ export type LoadedPlacement = {
   hostWeightsMib: number | null;
   diskTableMib?: number | null;
   expertCacheMib: number | null;
+  /** The user's own llama-server arguments fixed the layer split. */
+  layersOverridden?: boolean;
 };
 // x = uncached kilotokens, y = server seconds; sums: n, x, x², x³, x⁴, y, xy, x²y.
 export type LivePrefillFit = { first: number; done: number; sums: readonly number[] };

@@ -11,6 +11,9 @@ registerBundlerResolver();
 const { layersInUse, loadedPlacementFrom } = await import(
   "../src/features/chat/lib/partial-offload.ts"
 );
+const { speculationSetByExtraArgs } = await import(
+  "../src/features/model-picker/model-config/llama-extra-args.ts"
+);
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
@@ -52,12 +55,31 @@ test("Auto and Default name what the loaded model runs", () => {
 test("a value that was asked for is not credited to Auto or Default", () => {
   assert.match(
     PAGE,
-    /autoSpeculativeType:\s*\(loadedConfig\?\.speculativeType \?\? "auto"\) === "auto"\s*\? loadedEffectiveSpeculativeType\s*: null/,
+    /autoSpeculativeType:\s*\(loadedConfig\?\.speculativeType \?\? "auto"\) === "auto" && !argsDecide\.mode\s*\? loadedEffectiveSpeculativeType\s*: null/,
   );
-  assert.match(PAGE, /loadedConfig\?\.specDraftNMax == null\s*\? loadedEffectiveSpecDraftNMax\s*: null/);
+  assert.match(
+    PAGE,
+    /loadedConfig\?\.specDraftNMax == null && !argsDecide\.draftTokens\s*\? loadedEffectiveSpecDraftNMax\s*: null/,
+  );
   assert.match(PAGE, /placedByDefault: loadedConfig\?\.gpuMemoryMode !== "manual"/);
   assert.match(
     PAGE,
-    /loadedConfig\?\.gpuMemoryMode !== "manual" \|\|\s*\(loadedConfig\?\.gpuLayers \?\? GPU_LAYERS_AUTO\) < 0\s*\? loadedPlacement\s*: null/,
+    /!loadedPlacement\?\.layersOverridden &&\s*\(loadedConfig\?\.gpuMemoryMode !== "manual" \|\|\s*\(loadedConfig\?\.gpuLayers \?\? GPU_LAYERS_AUTO\) < 0\)\s*\? loadedPlacement\s*: null/,
   );
+});
+
+test("custom arguments that set the value are recognised", () => {
+  assert.match(PAGE, /argsDecide = speculationSetByExtraArgs\(loadedConfig\?\.llamaExtraArgs\)/);
+  const set = (...args: string[]) => speculationSetByExtraArgs(args);
+  assert.deepEqual(set("--spec-type", "none"), { mode: true, draftTokens: false });
+  assert.deepEqual(set("--spec-default"), { mode: true, draftTokens: false });
+  assert.deepEqual(set("--spec_draft_n_max=5"), { mode: false, draftTokens: true });
+  assert.deepEqual(set("--draft-max", "5"), { mode: false, draftTokens: true });
+  assert.deepEqual(set("--top-k", "20"), { mode: false, draftTokens: false });
+  assert.deepEqual(speculationSetByExtraArgs(undefined), { mode: false, draftTokens: false });
+
+  const pinned = loadedPlacementFrom({ is_gguf: true, offloaded_layers: 10, offload_total_layers: 29, offload_overridden: true });
+  assert.equal(pinned?.layersOverridden, true);
+  const fitted = loadedPlacementFrom({ is_gguf: true, offloaded_layers: 29, offload_total_layers: 29, offload_overridden: false });
+  assert.equal(fitted?.layersOverridden, undefined);
 });
