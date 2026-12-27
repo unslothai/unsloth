@@ -50,6 +50,7 @@ type Destination = {
   key: string;
   runtimeId: string;
   epoch?: number;
+  liveEpoch?: number;
 };
 const original: Destination = {
   key: "project:project-a:draft-one",
@@ -214,7 +215,9 @@ function harness(
       "@/features/chat/draft-attachment-adapter": {
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
-      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito }) } },
+      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({
+        incognito, draftEpoch: destination.liveEpoch ?? destination.epoch ?? 0,
+      }) } },
       "@/features/chat/utils/chat-history-storage": { isThreadIncognito: () => !saved },
       "@/features/chat/utils/image-input-support": {
         ImageInputUnavailableError,
@@ -257,6 +260,7 @@ function harness(
         {
           targetKey: destination.key,
           owner: ownerFor(destination),
+          draftEpoch: destination.epoch ?? 0,
           disabled: gated,
           cancelQueuedSendRef,
         },
@@ -424,6 +428,23 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
     }
   });
 }
+
+test("a render from before the draft switch cannot claim a project's waiting drop", async () => {
+  const h = harness("OpenDocument");
+  try {
+    await h.suspended;
+    h.mount({ key: "single:saved", runtimeId: "saved" });
+    await h.finishRead();
+    assert.equal(h.reads, 1);
+    h.mount({ ...original, key: "single:new", liveEpoch: 1 });
+    h.mount({ ...original, key: "single:new", epoch: 1 });
+    await settle();
+    assert.deepEqual(h.attached, []);
+    assert.deepEqual(h.pending(original.key), [h.intent]);
+  } finally {
+    h.cleanup();
+  }
+});
 
 test("overlapping reads release the owner's counter only after the last file", async () => {
   const h = harness("Image");

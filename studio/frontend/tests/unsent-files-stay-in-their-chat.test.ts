@@ -118,12 +118,17 @@ test("Chat about this starts a fresh draft, as it always did", async () => {
 });
 
 test("a project file picked for one unsent chat is not added to the next, but still reaches a side or a saved chat", () => {
-  const code = between(thread, "            const { id: chat, remoteId } = aui.threadListItem().getState();", "\n          }}");
-  for (const [detached, remoteId, kept] of [[false, undefined, false], [true, undefined, true], [false, "saved", true]] as const) {
+  const code = between(thread, "            const pickOwner = ", "\n          }}");
+  const drain = readSrc("components/assistant-ui/use-native-attachment-drain.ts");
+  const source = between(drain, "const sentOwners =", "export function useNativeAttachmentDrain").replace("export function", "function");
+  for (const [detached, savedAt, kept] of [[false, "never", false], [true, "never", true], [false, "before", true], [false, "during", true], [false, "later draft", false]] as const) {
+    const nativeAttachmentOwner = run(source + "return nativeAttachmentOwner;", {}) as (id: string, epoch: number, sent: boolean) => string;
+    let remoteId = savedAt === "before" ? "saved" : undefined;
     const chat = { draftEpoch: 0 };
     let shown = "local";
     let sameChat = () => true;
     run(code, {
+      nativeAttachmentOwner,
       aui: { threadListItem: () => ({ getState: () => ({ id: shown, remoteId }) }), composer: () => ({}) },
       useChatRuntimeStore: { getState: () => chat },
       pickProjectFile: async (...args: unknown[]) => void (sameChat = args[4] as typeof sameChat),
@@ -133,8 +138,13 @@ test("a project file picked for one unsent chat is not added to the next, but st
       setPlusText: () => {},
     });
     assert.equal(sameChat(), true);
+    if (savedAt === "during") {
+      remoteId = "persisted";
+      nativeAttachmentOwner(shown, chat.draftEpoch, true);
+    }
     chat.draftEpoch += 1;
-    assert.equal(sameChat(), kept, `side ${detached}, saved ${remoteId}`);
+    if (savedAt === "later draft") remoteId = "other";
+    assert.equal(sameChat(), kept, `side ${detached}, saved ${savedAt}`);
     shown = "other";
     assert.equal(sameChat(), false);
   }

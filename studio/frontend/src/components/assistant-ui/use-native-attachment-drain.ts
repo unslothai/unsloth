@@ -44,6 +44,7 @@ const DROPS = {
 interface NativeDropComposer {
   targetKey: string | null;
   owner: string;
+  draftEpoch: number | undefined;
   disabled: boolean | undefined;
   cancelQueuedSendRef: RefObject<(() => void) | null>;
 }
@@ -61,7 +62,7 @@ export function nativeAttachmentOwner(threadId: string, draftEpoch: number, sent
 
 export function useNativeAttachmentDrain(
   kind: keyof typeof DROPS,
-  { targetKey, owner, disabled, cancelQueuedSendRef }: NativeDropComposer,
+  { targetKey, owner, draftEpoch, disabled, cancelQueuedSendRef }: NativeDropComposer,
   prepare?: (file: File) => Promise<File>,
 ): boolean {
   const aui = useAui();
@@ -88,8 +89,9 @@ export function useNativeAttachmentDrain(
   }, [failureCount, cancelQueuedSendRef]);
 
   useEffect(() => {
-    // aui.composer() is the previous chat until the runtime catches up.
-    if (!targetKey || disabled) return;
+    // The switch effect can advance the epoch before this render's effects run.
+    const stale = () => draftEpoch !== undefined && draftEpoch !== useChatRuntimeStore.getState().draftEpoch;
+    if (!targetKey || disabled || stale()) return;
     const store = useNativeIntentStore.getState();
     store[`claim${gate}Attachments`](owner, targetKey);
     let disposed = false;
@@ -107,7 +109,7 @@ export function useNativeAttachmentDrain(
 
     const drain = async () => {
       const queued = useNativeIntentStore.getState()[`pending${kind}Attachments`][targetKey]?.length;
-      if (disposed || draining || !queued) return;
+      if (disposed || draining || !queued || stale()) return;
       draining = true;
       store.countReading(readingKey, 1);
       try {
@@ -143,7 +145,7 @@ export function useNativeAttachmentDrain(
               cancelQueuedSend();
               break;
             }
-            if (disposed || latest.current.targetKey !== targetKey) {
+            if (disposed || stale() || latest.current.targetKey !== targetKey) {
               requeue(intents.slice(index));
               return;
             }
@@ -182,6 +184,7 @@ export function useNativeAttachmentDrain(
     };
 
     const unsubscribe = useNativeIntentStore.subscribe((state) => {
+      if (stale()) return;
       const orphaned = Object.entries(state[`${ownedBy}DropOwners`]).some(
         ([key, noted]) => noted === owner && key !== targetKey,
       );
@@ -204,6 +207,7 @@ export function useNativeAttachmentDrain(
     failedToast,
     targetKey,
     owner,
+    draftEpoch,
     readingKey,
     disabled,
     prepare,

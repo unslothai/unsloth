@@ -4010,6 +4010,7 @@ const Composer: FC<{
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
     owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),
+    draftEpoch: threadListItemRemoteId === undefined ? draftEpoch : undefined,
     disabled,
     cancelQueuedSendRef,
   };
@@ -7912,11 +7913,13 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const { id: chat, remoteId } = aui.threadListItem().getState();
-            const { draftEpoch } = useChatRuntimeStore.getState();
-            const sameDraft = () => detached || Boolean(remoteId) || useChatRuntimeStore.getState().draftEpoch === draftEpoch;
+            const pickOwner = () => {
+              const { id, remoteId } = aui.threadListItem().getState();
+              return detached ? id : nativeAttachmentOwner(id, useChatRuntimeStore.getState().draftEpoch, remoteId !== undefined);
+            };
+            const owner = pickOwner();
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat && sameDraft());
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => pickOwner() === owner);
           }}
         />
       </PlusMenuGroup>
