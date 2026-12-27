@@ -1611,9 +1611,13 @@ class PromptUpsamplerSidecar:
                 if generated_only:
                     payload = {**payload, **GENERATED_ONLY_PENALTIES}
                 with ModelCall(LOCAL, payload) as metered:
-                    text = _post_chat(port, payload, api_key = api_key, cancel_event = cancel_event)
-                    metered.hear(text)
-                    return text
+                    return _post_chat(
+                        port,
+                        payload,
+                        api_key = api_key,
+                        cancel_event = cancel_event,
+                        metered = metered,
+                    )
             finally:
                 with self._lock:
                     self._active_requests -= 1
@@ -1941,6 +1945,7 @@ def _post_chat(
     *,
     api_key: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    metered: Optional[ModelCall] = None,
 ) -> str:
     from core.inference.stt_sidecar import _close_connection_on_cancel
 
@@ -1969,6 +1974,8 @@ def _post_chat(
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"The prompt upsampler returned HTTP {response.status}.")
         body = json.loads(raw.decode("utf-8"))
+        if metered is not None:
+            metered.read(body)
     except Exception:
         if cancel_event is not None and cancel_event.is_set():
             raise UpsamplerCancelledError("Cancelled.")

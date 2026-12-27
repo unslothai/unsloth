@@ -269,6 +269,35 @@ def test_running_totals_are_not_added_up():
     assert used() == 13
 
 
+@pytest.mark.parametrize(
+    "in_pieces, replies", [(False, ["abcd", "abcdefgh"]), (True, ["abcd", "efgh"])]
+)
+def test_a_worker_that_reports_no_usage_is_charged_for_its_whole_text(in_pieces, replies):
+    class Worker:
+        def generate(
+            self,
+            messages,
+            stats_holder = None,
+        ):
+            yield from replies
+
+    generate = usage_cap.meters_worker_reply(Worker.generate, in_pieces = in_pieces)
+    limit(1000)
+    assert list(generate(Worker(), messages = [])) == replies
+    assert used() == 1 + 2
+
+
+def test_a_call_an_agent_made_on_its_own_is_charged_too():
+    line = 'data: {"usage": {"prompt_tokens": 60, "completion_tokens": 40}}'
+    limit(50, counting = "new")
+    # Too late to refuse, and its chat was sent before.
+    usage_cap.charge_finished(CLOUD, line)
+    usage_cap.charge_finished(CLOUD, None)
+    assert used() == 40
+    change_plan({"counting": "all"})
+    assert used() == 100
+
+
 def test_a_reply_stopped_early_is_estimated():
     limit()
 
@@ -457,6 +486,15 @@ def test_only_a_signed_in_chat_reply_takes_it():
     assert settled().extra == "ready"
 
 
+def test_a_reply_already_running_when_it_was_allowed_cannot_take_it():
+    spend_the_limit()
+    with replying():
+        allow_extra_reply()
+        with pytest.raises(TokenLimitReached):
+            use(1, 1)
+    assert settled().extra == "ready"
+
+
 def test_it_is_given_back_if_the_reply_fails_before_writing():
     spend_the_limit()
     allow_extra_reply()
@@ -534,6 +572,15 @@ def test_an_open_cap_can_be_set_but_not_removed_without_the_password():
         change_plan({"cloud_cap": None})
 
 
+def test_a_password_that_is_given_has_to_be_right():
+    """Else a harmless change would tell the slow-down that a guess was good."""
+    limit(100)
+    set_password("sesame")
+    with pytest.raises(usage_cap.WrongPassword):
+        change_plan({"total_cap": 50}, "guess")
+    assert change_plan({"total_cap": 50}, "sesame").plan.total_cap == 50
+
+
 def test_the_password_guards_itself_and_the_extra_reply():
     spend_the_limit()
     set_password("sesame")
@@ -598,6 +645,7 @@ def test_the_limit_can_be_set_and_read(api):
         json = {"enabled": True, "tokens": 500, "period": "weekly", "time_zone": "Asia/Tokyo"},
     ).json()
     assert (saved["period"], saved["time_zone"], saved["tokens"]) == ("weekly", "Asia/Tokyo", 500)
+    assert saved["resets_at"] - saved["starts_at"] == 7 * 86_400_000
     use(100, 50)
     settled()
     [meter] = api.get("/limit").json()["meters"]
@@ -931,22 +979,60 @@ def test_recipe_models_are_metered_in_the_job_process(monkeypatch):
 
     module = SimpleNamespace(ModelFacade = Facade)
     monkeypatch.setitem(sys.modules, "data_designer.engine.models.facade", module)
+    monkeypatch.setattr(token_meter, "_refusal", None)
+    monkeypatch.setattr(token_meter, "_is_our_key", lambda key: key == "sk-unsloth-ours")
     limit(100)
     token_meter.install()
     question = [SimpleNamespace(to_dict = lambda: {"role": "user", "content": "hi"})]
-    cloud = Facade("https://api.example/v1", "key")
-    studio = Facade("http://127.0.0.1:8888/v1", auth_storage.API_KEY_PREFIX + "x")
+    studio = Facade("http://127.0.0.1:8888/v1", "sk-unsloth-ours")
     studio.completion(question)
     assert used() == 0  # Charged by Studio's own API.
+    # Another machine's Unsloth is a provider like any other.
+    elsewhere = Facade("https://desk.example/v1", "sk-unsloth-theirs")
     # The recipe engine calls from threads of its own.
     with ThreadPoolExecutor(1) as pool:
-        pool.submit(cloud.completion, question).result()
+        pool.submit(elsewhere.completion, question).result()
     assert used() == 110
-    for facade in (cloud, studio):
+    assert token_meter.refusal() is None
+    for facade in (elsewhere, studio):
         with pytest.raises(TokenLimitReached):
             facade.completion(question)
         with pytest.raises(TokenLimitReached):
             asyncio.run(facade.acompletion(question))
+    assert "110 of 100" in token_meter.refusal()
+
+
+def test_a_recipe_tells_why_studio_refused_its_calls_under_separate_limits(monkeypatch):
+    from core.data_recipe import token_meter
+
+    monkeypatch.setattr(token_meter, "_refusal", None)
+    monkeypatch.setattr(token_meter, "_is_our_key", lambda _key: True)
+    facade = SimpleNamespace(model_provider = SimpleNamespace(api_key = "ours", endpoint = ""))
+    limit(None, separate = True, local_cap = 100)
+    with pytest.raises(OSError), token_meter._metered(facade, []):
+        raise OSError("connection reset")
+    assert token_meter.refusal() is None
+    use(100, 0)
+    # The engine turns the 429 into an error that no longer says why.
+    with pytest.raises(OSError), token_meter._metered(facade, []):
+        raise OSError("429")
+    assert "for models on this computer" in token_meter.refusal()
+
+
+def test_scans_wait_for_the_reset_instead_of_counting_as_read(monkeypatch):
+    from core.rag import captioner, ingestion, pdf_ocr
+
+    monkeypatch.setattr(captioner, "_loaded_vision_model", lambda: ("http://127.0.0.1", "local"))
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
+    limit(100)
+    assert captioner.vision_endpoint() and captioner.out_of_tokens() is None
+    use(100, 0)
+    assert captioner.vision_endpoint() is None
+    left = {"unread_pages": json.dumps({"tried": list(ingestion._scan_readers(True, True))})}
+    error = str(pdf_ocr.unreadable_pages_error({1}, captioner.out_of_tokens()))
+    assert pdf_ocr.is_unreadable_pages_error(error) and "Token limit" in error
+    limit(1000)
+    assert ingestion.can_reread(left, True, True)
 
 
 def test_a_call_refused_after_its_route_let_it_in_is_still_a_429():

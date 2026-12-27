@@ -327,7 +327,9 @@ import {
   runningReplyTail,
   ToolCallsPausedNotice,
 } from "@/features/chat";
+import { useChatIsRefused } from "@/features/token-limit/chat-limit";
 import { LimitBanner } from "@/features/token-limit/limit-banner";
+import { offerStoppedReply } from "@/features/token-limit/stopped-reply";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -8647,13 +8649,15 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // An interrupted tool-calling turn hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  // A tool-calling turn that was cut short hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  const cutShort =
+    stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(
     () =>
-      stamped?.reason === "interrupted" && geminiReplayTurns.length === 0
+      cutShort && geminiReplayTurns.length === 0
         ? splitInterruptedToolTurn(messageContent)
         : null,
-    [stamped?.reason, messageContent, geminiReplayTurns],
+    [cutShort, messageContent, geminiReplayTurns],
   );
   const resumed = useMemo(() => {
     if (!toolTurn) return { partial, reasoning };
@@ -8768,6 +8772,29 @@ function useContinuation() {
   };
 }
 
+const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, onClick }) => {
+  const t = useT();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      className="shrink-0 gap-1.5 text-xs"
+      onClick={() => {
+        onClick();
+      }}
+    >
+      {retry ? (
+        <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
+      ) : (
+        <QueueResumeIcon className="size-3.5" />
+      )}
+      {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
+      <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
+    </Button>
+  );
+};
+
 const ContinueMessageBar: FC = () => {
   const isLast = useAuiState(({ message }) => message.isLast);
   if (!isLast) {
@@ -8784,7 +8811,18 @@ const ContinueMessageBarForLastMessage: FC = () => {
 
   const resumable = Boolean(reason) && canResume;
 
-  const remedy = reason ? incompleteRemedyKey(reason) : null;
+  // At the account's own limit there is nothing to press until it lets a reply through again.
+  const atTokenLimit = reason === "token_limit";
+  const refused = useChatIsRefused() && atTokenLimit;
+  const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
+  const retryable = atTokenLimit && !resumable && !reloadUnavailable;
+  const goOn = useCallback(
+    () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
+    [aui, resumable, retryable, startContinuation],
+  );
+  useEffect(() => (atTokenLimit ? offerStoppedReply(goOn) : undefined), [atTokenLimit, goOn]);
+
+  const remedy = reason && (refused || !atTokenLimit) ? incompleteRemedyKey(reason) : null;
 
   const parentId = useAuiState(({ thread, message }) => {
     const index = thread.messages.findIndex((m) => m.id === message.id);
@@ -8851,7 +8889,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     runThreadId,
   ]);
 
-  if (!reason || (!remedy && !resumable)) {
+  if (!reason || (!remedy && !resumable && !atTokenLimit)) {
     return null;
   }
   if (autoContinuing) {
@@ -8868,21 +8906,9 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy && !((reason === "repeating" || reason === "token_limit") && resumable) ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="shrink-0 gap-1.5 text-xs"
-          onClick={() => {
-            startContinuation();
-          }}
-        >
-          <QueueResumeIcon className="size-3.5" />
-          {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
-          <span>{t("messageActions.resume")}</span>
-        </Button>
-      )}
+      {(resumable || retryable) && (!remedy || reason === "repeating") ? (
+        <GoOnButton retry={!resumable} onClick={goOn} />
+      ) : null}
     </div>
   );
 };

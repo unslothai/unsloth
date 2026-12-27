@@ -35220,13 +35220,10 @@ async def _proxy_to_external_provider(
                     status = getattr(exc, "status", None),
                     error = str(exc),
                 )
-                yield (
-                    "data: "
-                    + json.dumps(
-                        {"error": {"message": _friendly_error(exc), "type": "server_error"}}
-                    )
-                    + "\n\n"
-                )
+                error = {"error": {"message": _friendly_error(exc), "type": "server_error"}}
+                if isinstance(exc, usage_cap.TokenLimitReached):
+                    error = _openai_stream_error_chunk(exc)
+                yield f"data: {json.dumps(error)}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
                 await client.close()

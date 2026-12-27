@@ -55,8 +55,16 @@ _ledger = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "usage-cap")
 _off_until: dict[Any, float] = {}
 _limited: set[Any] = set()
 _extra_in_flight: Counter[str] = Counter()
-_reply: ContextVar[Optional[str]] = ContextVar("usage_cap_reply", default = None)
 _input_is_old: ContextVar[bool] = ContextVar("usage_cap_input_is_old", default = False)
+
+
+@dataclass(frozen = True)
+class _Reply:
+    id: str
+    began: float
+
+
+_reply: ContextVar[Optional[_Reply]] = ContextVar("usage_cap_reply", default = None)
 
 
 class WrongPassword(Exception):
@@ -221,14 +229,18 @@ def _standing(conn: sqlite3.Connection, now: float) -> Standing:
     )
 
 
-def _runs_on_extra(conn: sqlite3.Connection, standing: Standing, reply: Optional[str]) -> bool:
+def _runs_on_extra(conn: sqlite3.Connection, standing: Standing, reply: Optional[_Reply]) -> bool:
     if reply is None or standing.extra == "available":
         return False
-    return standing.extra == "ready" or db.read(conn)["extra_reply"] == reply
+    row = db.read(conn)
+    if standing.extra == "ready":
+        # Not for a reply that was already running in another chat when it was allowed.
+        return reply.began >= row["extra_at"]
+    return row["extra_reply"] == reply.id
 
 
 def _refuse_if_reached(
-    conn: sqlite3.Connection, source: Optional[str], reply: Optional[str], now: float
+    conn: sqlite3.Connection, source: Optional[str], reply: Optional[_Reply], now: float
 ) -> tuple[Standing, bool]:
     standing = _standing(conn, now)
     meter = standing.blocked(source)
@@ -239,7 +251,7 @@ def _refuse_if_reached(
     return standing, True
 
 
-def _check(source: Optional[str], reply: Optional[str]) -> None:
+def _check(source: Optional[str], reply: Optional[_Reply]) -> None:
     with connection() as conn:
         _refuse_if_reached(conn, source, reply, time.time())
 
@@ -264,7 +276,7 @@ def change_plan(changes: dict[str, Any], password: Optional[str] = None) -> Stan
         resolve_timezone(plan.zone)
         if plan.active and not any(plan.caps().values()):
             raise ValueError("Enter how many tokens to allow.")
-        if current.loosened_by(plan):
+        if password or current.loosened_by(plan):
             _unlock(conn, password)
         db.write(conn, **vars(plan))
         after = _standing(conn, time.time())
@@ -308,21 +320,22 @@ class _Charge:
 
 
 def _open_charge(
-    source: str, input: int, new_input: int, reply: Optional[str]
+    source: str, input: int, new_input: int, reply: Optional[_Reply]
 ) -> Optional[_Charge]:
     now = time.time()
     with connection("BEGIN IMMEDIATE") as conn:
         standing, extra = _refuse_if_reached(conn, source, reply, now)
         if not standing.plan.active:
+            _limited.discard(studio_db_path())
             return None
         slot = int(now // db.SLOT_SECONDS)
         # Charged before it runs, so calls started together see each other.
         db.add_use(conn, slot, source, input, new_input, 0)
         if extra:
-            db.write(conn, extra_reply = reply)
+            db.write(conn, extra_reply = reply.id)
     if extra:
-        _extra_in_flight[reply] += 1
-    return _Charge(current_account(), slot, source, input, new_input, reply if extra else None)
+        _extra_in_flight[reply.id] += 1
+    return _Charge(current_account(), slot, source, input, new_input, reply.id if extra else None)
 
 
 def _close_charge(charge: _Charge, input: int, new_input: int, output: int) -> None:
@@ -568,26 +581,46 @@ class _FollowedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
 
 def _is_off() -> bool:
     path = studio_db_path()
+    if path in _limited:
+        return False
     if monotonic() < _off_until.get(path, 0.0):
         return True
     try:
         with connection() as conn:
             row = db.read(conn)
     except sqlite3.Error as exc:
-        # A limit nobody set must not stop a chat, but one already seen stays on.
+        # A limit nobody set must not stop a chat; one already seen is in _limited.
         logger.warning("usage_cap.unreadable", error = str(exc))
-        return path not in _limited
+        return True
     if row is not None and row["active"]:
         _limited.add(path)
         return False
-    _limited.discard(path)
     _off_until[path] = monotonic() + _OFF_FOR_SECONDS
     return True
 
 
-def check(source: str) -> None:
+def check(source: Optional[str] = None) -> None:
     if not _is_off():
         _ledger.submit(run_as, current_account(), _check, source, _reply.get()).result()
+
+
+def refusal(source: Optional[str] = None) -> Optional[str]:
+    """Why no call may start now, for work that goes on without the model or reports later."""
+    try:
+        check(source)
+    except TokenLimitReached as exc:
+        return str(exc)
+    return None
+
+
+def charge_finished(source: str, usage_line: Optional[str]) -> None:
+    """For a call an agent made on its own between two of ours: its chat was already sent."""
+    if usage_line and not _is_off():
+        call = ModelCall(source, {})
+        slot = int(time.time() // db.SLOT_SECONDS)
+        call._charge, call._share = _Charge(current_account(), slot, source, 0, 0, None), 0.0
+        call.read_line(usage_line)
+        call.settle()
 
 
 async def require(source: Optional[str] = None) -> None:
@@ -600,7 +633,7 @@ def begin_reply(in_chat: bool) -> None:
     """Names the reply this request writes. Only a signed-in person's chat reply may be the extra one."""
     account = current_account()
     signed_in = account.credential_gen is not None and not account.via_api_key
-    _reply.set(uuid.uuid4().hex if in_chat and signed_in else None)
+    _reply.set(_Reply(uuid.uuid4().hex, time.time()) if in_chat and signed_in else None)
 
 
 async def rereading_the_chat(work: Awaitable[Any]) -> Any:
@@ -655,8 +688,9 @@ def meters_chat_lines(source: Callable[[Any], Optional[str]]):
     return decorate
 
 
-def meters_worker_reply(method):
-    """For a method yielding a local worker's growing reply text, whose ``stats_holder`` ends with its usage."""
+def meters_worker_reply(method, *, in_pieces: bool = False):
+    """For a method yielding a local worker's reply so far, or its next piece with ``in_pieces``;
+    its ``stats_holder`` ends with the usage."""
 
     @functools.wraps(method)
     def generate(self, *args, **kwargs):
@@ -679,7 +713,7 @@ def meters_worker_reply(method):
                     if hasattr(text, "openai_param"):  # a GenStreamError, also a str
                         metered.read({"error": str(text)})
                     elif isinstance(text, str):
-                        written[row] = text
+                        written[row] = written.get(row, "") + text if in_pieces else text
                     yield piece
             finally:
                 metered.read_worker(kwargs["stats_holder"].get("stats"), written.values())

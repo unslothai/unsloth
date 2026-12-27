@@ -8,6 +8,7 @@ import {
   withTimeFormat,
 } from "../../lib/time-format.ts";
 import { normalizeTypedNumber } from "../../lib/typed-number.ts";
+import { isLoopbackHost } from "../library/reveal-label.ts";
 import {
   formatCompactNumber,
   formatFullNumber,
@@ -32,13 +33,23 @@ export type TokenLimit = {
   local_tokens: number | null;
   cloud_tokens: number | null;
   meters: TokenLimitMeter[];
+  starts_at: number;
   resets_at: number;
   extra_reply: "available" | "ready" | "used";
   has_password: boolean;
 };
 
+export const PERIOD_LABELS = {
+  daily: "scheduledTasks.form.daily",
+  weekly: "scheduledTasks.form.weekly",
+  monthly: "scheduledTasks.form.monthly",
+} as const satisfies Record<TokenLimit["period"], string>;
+
 export const TOKEN_LIMIT_WARNING = 0.8;
 const DAY_MS = 86_400_000;
+// Earlier than this, one long reply would look like a pace.
+const PACE_AFTER = 0.1;
+const PACE_STEP_MS = 900_000;
 
 export function usedShare({ used, limit }: TokenLimitMeter): number {
   return limit ? used / limit : 0;
@@ -49,13 +60,71 @@ export function usedPercent(meter: TokenLimitMeter): number {
   return meter.reached ? 100 : Math.min(99, Math.floor(usedShare(meter) * 100));
 }
 
-/** The meter to mention in chat: the fullest one, from 80%. */
-export function meterToShow(limit: TokenLimit | null): TokenLimitMeter | null {
-  if (!limit?.enabled) return null;
-  const [fullest] = [...limit.meters].sort(
+/** A server on this computer runs on its hardware, as the backend counts it. */
+export function scopeOfConnection(
+  baseUrl: string | undefined,
+): TokenLimitScope {
+  try {
+    return baseUrl && isLoopbackHost(new URL(baseUrl).hostname)
+      ? "local"
+      : "cloud";
+  } catch {
+    return "cloud";
+  }
+}
+
+function metersOf(
+  limit: TokenLimit | null,
+  scopes: readonly TokenLimitScope[],
+): TokenLimitMeter[] {
+  if (!limit?.enabled) return [];
+  return limit.meters.filter(
+    ({ scope }) => scope === "all" || scopes.includes(scope),
+  );
+}
+
+export function fullestMeter(
+  limit: TokenLimit | null,
+  scopes: readonly TokenLimitScope[] = ["local", "cloud"],
+): TokenLimitMeter | null {
+  const [fullest] = metersOf(limit, scopes).sort(
     (a, b) => usedShare(b) - usedShare(a),
   );
+  return fullest ?? null;
+}
+
+/** The meter to mention in a chat with these models: the fullest one, from 80%. */
+export function meterToShow(
+  limit: TokenLimit | null,
+  scopes: readonly TokenLimitScope[],
+): TokenLimitMeter | null {
+  const fullest = fullestMeter(limit, scopes);
   return fullest && usedShare(fullest) >= TOKEN_LIMIT_WARNING ? fullest : null;
+}
+
+/** When a limit is reached if use goes on as it has this period; null when that is after the reset. */
+export function reachedAtThisPace(
+  limit: TokenLimit,
+  now = Date.now(),
+): number | null {
+  const fullest = fullestMeter(limit);
+  const passed = now - limit.starts_at;
+  const share = fullest ? usedShare(fullest) : 0;
+  if (share <= 0 || share >= 1) return null;
+  if (passed < PACE_AFTER * (limit.resets_at - limit.starts_at)) return null;
+  const at = limit.starts_at + passed / share;
+  if (at >= limit.resets_at) return null;
+  return Math.round(at / PACE_STEP_MS) * PACE_STEP_MS;
+}
+
+export function isRefusing(
+  limit: TokenLimit | null,
+  scopes: readonly TokenLimitScope[],
+): boolean {
+  return (
+    limit?.extra_reply !== "ready" &&
+    metersOf(limit, scopes).some(({ reached }) => reached)
+  );
 }
 
 export function formatUsed(meter: TokenLimitMeter, locale: Locale): string {
@@ -66,9 +135,22 @@ export function formatUsed(meter: TokenLimitMeter, locale: Locale): string {
     : short;
 }
 
+export function formatPercent(meter: TokenLimitMeter, locale: Locale): string {
+  return (usedPercent(meter) / 100).toLocaleString(locale, {
+    style: "percent",
+  });
+}
+
+export const formatReset = (
+  limit: TokenLimit,
+  locale: Locale,
+  now?: number,
+): string => formatMoment(limit.resets_at, limit, locale, now);
+
 /** In the limit's own zone, named only where the viewer's clock is another one. */
-export function formatReset(
-  { resets_at, time_zone }: TokenLimit,
+export function formatMoment(
+  at: number,
+  { time_zone }: TokenLimit,
   locale: Locale,
   now = Date.now(),
 ): string {
@@ -78,7 +160,7 @@ export function formatReset(
     withTimeFormat(
       {
         weekday: "short",
-        ...(resets_at - now >= 6 * DAY_MS && {
+        ...(at - now >= 6 * DAY_MS && {
           month: "short",
           day: "numeric",
         }),
@@ -89,7 +171,7 @@ export function formatReset(
       },
       locale,
     ),
-  ).format(resets_at);
+  ).format(at);
 }
 
 export type AmountUnit = "thousand" | "million";

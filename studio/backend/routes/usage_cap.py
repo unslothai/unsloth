@@ -76,6 +76,7 @@ def _describe(standing: usage_cap.Standing) -> dict[str, Any]:
             {"scope": m.scope, "used": m.used, "limit": m.cap, "reached": m.reached}
             for m in standing.meters
         ],
+        "starts_at": int(standing.starts_at.timestamp() * 1000),
         "resets_at": int(standing.resets_at.timestamp() * 1000),
         "extra_reply": standing.extra,
         "has_password": standing.has_password,

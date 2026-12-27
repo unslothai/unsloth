@@ -10,6 +10,8 @@ import contextlib
 import logging
 from collections.abc import Callable
 
+from core.inference.usage_cap import LOCAL, ModelCall, refusal
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,16 @@ _IN_PROCESS = "in-process"
 
 
 def vision_endpoint() -> tuple[str, str] | None:
+    """At the token limit there is none, so a scan can be read again once the limit resets."""
+    endpoint = _loaded_vision_model()
+    return None if endpoint is None or refusal(LOCAL) else endpoint
+
+
+def out_of_tokens() -> str | None:
+    return refusal(LOCAL) if _loaded_vision_model() is not None else None
+
+
+def _loaded_vision_model() -> tuple[str, str] | None:
     try:
         from routes.inference import _peek_inference_backend, get_llama_cpp_backend
 
@@ -152,8 +164,6 @@ def _vision_complete(
             temperature = temperature,
         )
     import httpx
-
-    from core.inference.usage_cap import LOCAL, ModelCall
 
     data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
     payload = {

@@ -7560,21 +7560,19 @@ class ExternalProviderClient:
 
         url = _append_provider_path(self.base_url, "/chat/completions")
         headers = self._chat_headers(None)
-        async with usage_cap.ModelCall(self.token_source(), body) as metered:
+        response = await _client().post(
+            url,
+            json = body,
+            headers = headers,
+            timeout = self._timeout,
+        )
+        if "max_tokens" in body and _rejects_max_tokens(response.status_code, response.text):
             response = await _client().post(
                 url,
-                json = body,
+                json = _with_max_completion_tokens(body),
                 headers = headers,
                 timeout = self._timeout,
             )
-            if "max_tokens" in body and _rejects_max_tokens(response.status_code, response.text):
-                response = await _client().post(
-                    url,
-                    json = _with_max_completion_tokens(body),
-                    headers = headers,
-                    timeout = self._timeout,
-                )
-            metered.read_response(response)
         response.raise_for_status()
         return response.json()
 

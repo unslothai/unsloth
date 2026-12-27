@@ -465,12 +465,12 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /const remedy = reason \? incompleteRemedyKey\(reason\) : null/,
+    /const remedy = reason && \(refused \|\| !atTokenLimit\) \? incompleteRemedyKey\(reason\) : null/,
     "the bar no longer asks whether resuming can help",
   );
   assert.match(
     thread,
-    /if \(!reason \|\| \(!remedy && !resumable\)\) \{\n\s*return null;/,
+    /if \(!reason \|\| \(!remedy && !resumable && !atTokenLimit\)\) \{\n\s*return null;/,
     "the way out is gated on the turn being resumable again",
   );
   assert.match(
@@ -485,7 +485,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{remedy && !\(\(reason === "repeating" \|\| reason === "token_limit"\) && resumable\) \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
+    /\{\(resumable \|\| retryable\) && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
     "the resume button is offered again for a cut it cannot help",
   );
 });

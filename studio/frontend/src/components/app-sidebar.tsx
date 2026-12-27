@@ -105,6 +105,7 @@ import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -7255,6 +7256,7 @@ export function AppSidebar() {
               closeMobileIfOpen();
             }}
           />
+          <SidebarLimit />
           <SidebarMenuItem>
             <NonModalDropdownMenu
               side="top"

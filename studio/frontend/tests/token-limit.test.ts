@@ -10,7 +10,10 @@ import {
   amountOf,
   formatReset,
   formatUsed,
+  isRefusing,
   meterToShow,
+  reachedAtThisPace,
+  scopeOfConnection,
   tokensOf,
   usedPercent,
 } from "../src/features/token-limit/limit.ts";
@@ -45,6 +48,7 @@ const limitWith = (
   local_tokens: null,
   cloud_tokens: null,
   meters,
+  starts_at: Date.UTC(2026, 0, 5),
   resets_at: Date.UTC(2026, 0, 6),
   extra_reply: "available",
   has_password: false,
@@ -52,18 +56,55 @@ const limitWith = (
 });
 
 test("the chat mentions a limit from 80%, and only while it is on", () => {
-  assert.equal(meterToShow(null), null);
-  assert.equal(meterToShow(limitWith([meter(799, 1000)])), null);
-  assert.equal(meterToShow(limitWith([meter(800, 1000)]))?.used, 800);
-  assert.equal(
-    meterToShow(limitWith([meter(1000, 1000)], { enabled: false })),
-    null,
-  );
+  const shown = (limit: TokenLimit | null) => meterToShow(limit, ["local"]);
+  assert.equal(shown(null), null);
+  assert.equal(shown(limitWith([meter(799, 1000)])), null);
+  assert.equal(shown(limitWith([meter(800, 1000)]))?.used, 800);
+  assert.equal(shown(limitWith([meter(1000, 1000)], { enabled: false })), null);
 });
 
-test("of separate limits, the fullest one is mentioned", () => {
-  const meters = [meter(9e9, null, "local"), meter(90, 100, "cloud")];
-  assert.equal(meterToShow(limitWith(meters))?.scope, "cloud");
+test("of separate limits, only those of the picked models are mentioned", () => {
+  const limit = limitWith([meter(85, 100, "local"), meter(100, 100, "cloud")]);
+  assert.equal(meterToShow(limit, ["local"])?.scope, "local");
+  assert.equal(meterToShow(limit, ["local", "cloud"])?.scope, "cloud");
+  assert.equal(isRefusing(limit, ["local"]), false);
+  assert.equal(isRefusing(limit, ["cloud"]), true);
+
+  const open = limitWith([meter(9e9, null, "local"), meter(1, 100, "cloud")]);
+  assert.equal(meterToShow(open, ["local", "cloud"]), null);
+});
+
+test("the pace is told only when the limit would be reached before the reset", () => {
+  const at = (used: number, hour: number, limit: number | null = 1000) =>
+    reachedAtThisPace(
+      limitWith([meter(used, limit)]),
+      Date.UTC(2026, 0, 5, hour),
+    );
+  assert.equal(at(500, 6), Date.UTC(2026, 0, 5, 12));
+  assert.equal(at(500, 12), null);
+  assert.equal(at(500, 1), null);
+  assert.equal(at(1000, 6), null);
+  assert.equal(at(0, 6), null);
+  assert.equal(at(500, 6, null), null);
+});
+
+test("nothing is refused while an extra reply is allowed", () => {
+  const full = [meter(100, 100)];
+  assert.equal(isRefusing(limitWith(full), ["local"]), true);
+  assert.equal(
+    isRefusing(limitWith(full, { extra_reply: "ready" }), ["local"]),
+    false,
+  );
+  assert.equal(isRefusing(null, ["local"]), false);
+});
+
+test("a server on this computer counts as local", () => {
+  for (const url of ["http://localhost:11434/v1", "http://127.0.0.1:1234"]) {
+    assert.equal(scopeOfConnection(url), "local");
+  }
+  for (const url of ["https://api.example.com/v1", undefined, "not a url"]) {
+    assert.equal(scopeOfConnection(url), "cloud");
+  }
 });
 
 test("only a reached limit reads as full", () => {

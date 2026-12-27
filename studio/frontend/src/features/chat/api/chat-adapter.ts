@@ -563,6 +563,7 @@ import {
   LoadModelError,
   loadModel,
   newResumableStreamId,
+  endingAtTokenLimit,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -8126,15 +8127,17 @@ export function createOpenAIStreamAdapter(
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
-                : streamChatCompletions(
-                    requestPayload,
-                    runSignal,
-                    servedContextLength,
-                    kvCacheHint,
-                    runtime.keepRunningWhenTabClosed === true &&
-                      !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream() }
-                      : undefined,
+                : endingAtTokenLimit(
+                    streamChatCompletions(
+                      requestPayload,
+                      runSignal,
+                      servedContextLength,
+                      kvCacheHint,
+                      runtime.keepRunningWhenTabClosed === true &&
+                        !turnRequiresLegacyStream(requestPayload)
+                        ? { resumable: resumableLegacyStream() }
+                        : undefined,
+                    ),
                   );
             const canPublish = createStreamPublishGate();
             deferLiveArgsParse = () => canPublish.hold();

@@ -577,7 +577,11 @@ export function RegisterCompareHandle({
                 last.status.type === "incomplete" ? last.status.reason : null;
               if (live === "cancelled" || stamped === "cancelled") {
                 resolve("stopped");
-              } else if (live === "error" || stamped === "interrupted") {
+              } else if (
+                live === "error" ||
+                stamped === "interrupted" ||
+                stamped === "token_limit"
+              ) {
                 resolve("failed");
               } else {
                 resolve(null);
@@ -2859,7 +2863,9 @@ export function SharedComposer({
       <ToolCallsPausedNotice
         checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
       />
-      <LimitBanner />
+      <LimitBanner
+        checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
+      />
 
       <PromptStorageDialog
         open={promptStorageOpen}

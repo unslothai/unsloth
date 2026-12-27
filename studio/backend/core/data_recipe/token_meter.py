@@ -6,10 +6,51 @@
 from __future__ import annotations
 
 import functools
+from contextlib import contextmanager
+from typing import Optional
 
-from auth.storage import API_KEY_PREFIX
+from auth.storage import validate_api_key_account
 from core.inference import usage_cap
 from utils.account_context import arun_as, current_account, run_as
+
+_refusal: Optional[str] = None
+
+
+def refusal() -> Optional[str]:
+    """Why some calls never ran: the recipe engine only leaves their rows out."""
+    return _refusal
+
+
+@functools.lru_cache
+def _is_our_key(key: str) -> bool:
+    return validate_api_key_account(key, touch = False) is not None
+
+
+@contextmanager
+def _metered(facade, messages):
+    global _refusal
+    provider = facade.model_provider
+    # Studio's own API charges its calls, and with separate limits only it knows where a model runs.
+    ours = _is_our_key(provider.api_key or "")
+    source = None if ours else usage_cap.source_of(provider.endpoint)
+    try:
+        if ours:
+            usage_cap.check(usage_cap.EVERYTHING)
+            yield None
+        else:
+            payload = {"messages": [message.to_dict() for message in messages]}
+            with usage_cap.ModelCall(source, payload) as call:
+                yield call
+    except Exception:
+        _refusal = usage_cap.refusal(source) or _refusal
+        raise
+
+
+def _note(call, response):
+    if call is not None:
+        call.hear(response.message.content)
+        call.read({"usage": vars(response.usage) if response.usage else {}})
+    return response
 
 
 def install() -> None:
@@ -18,39 +59,19 @@ def install() -> None:
     account = current_account()  # The recipe engine's threads do not inherit it.
     complete, acomplete = ModelFacade.completion, ModelFacade.acompletion
 
-    def is_studio(facade) -> bool:
-        """Studio's own API charges its calls. Checking here too gives the reason the engine drops from its 429."""
-        if not (facade.model_provider.api_key or "").startswith(API_KEY_PREFIX):
-            return False
-        usage_cap.check(usage_cap.LOCAL)
-        return True
-
-    def metered_call(facade, messages) -> usage_cap.ModelCall:
-        source = usage_cap.source_of(facade.model_provider.endpoint)
-        return usage_cap.ModelCall(source, {"messages": [m.to_dict() for m in messages]})
-
-    def note(metered, response):
-        metered.hear(response.message.content)
-        metered.read({"usage": vars(response.usage) if response.usage else {}})
-        return response
-
     @functools.wraps(complete)
     def completion(facade, messages, *args, **kwargs):
         def run():
-            if is_studio(facade):
-                return complete(facade, messages, *args, **kwargs)
-            with metered_call(facade, messages) as metered:
-                return note(metered, complete(facade, messages, *args, **kwargs))
+            with _metered(facade, messages) as call:
+                return _note(call, complete(facade, messages, *args, **kwargs))
 
         return run_as(account, run)
 
     @functools.wraps(acomplete)
     async def acompletion(facade, messages, *args, **kwargs):
         async def run():
-            if is_studio(facade):
-                return await acomplete(facade, messages, *args, **kwargs)
-            async with metered_call(facade, messages) as metered:
-                return note(metered, await acomplete(facade, messages, *args, **kwargs))
+            with _metered(facade, messages) as call:
+                return _note(call, await acomplete(facade, messages, *args, **kwargs))
 
         return await arun_as(account, run())
 

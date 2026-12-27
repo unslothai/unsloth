@@ -191,8 +191,22 @@ type StreamErrorFrame = {
 };
 
 /** The account's own limit: waiting a few seconds and trying again cannot help. */
+export class TokenLimitReachedError extends Error {}
+
 const isTokenLimitError = (error?: { code?: unknown }) =>
   error?.code === "token_limit_reached";
+
+/** For a chat, which keeps the reply so far and shows its own notice. */
+export async function* endingAtTokenLimit(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): AsyncGenerator<OpenAIChatChunk> {
+  try {
+    yield* chunks;
+  } catch (error) {
+    if (!(error instanceof TokenLimitReachedError)) throw error;
+    yield { token_limit: true };
+  }
+}
 
 const NAMES_RATE_LIMIT =
   /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
@@ -2470,12 +2484,10 @@ export async function* streamChatCompletions(
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      if (isTokenLimitError(body?.error)) {
-        signal.removeEventListener("abort", stopStream);
-        yield { token_limit: true };
-        return;
-      }
-      throw new Error(parseErrorText(response.status, body));
+      const message = parseErrorText(response.status, body);
+      throw isTokenLimitError(body?.error)
+        ? new TokenLimitReachedError(message)
+        : new Error(message);
     }
 
     if (!response.body) {
@@ -2571,11 +2583,10 @@ export async function* streamChatCompletions(
           | OpenAIChatChunk
           | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          if (isTokenLimitError(parsed.error)) {
-            yield { token_limit: true };
-            continue;
-          }
-          throw new ProviderStreamError(parsed.error);
+          const error = new ProviderStreamError(parsed.error);
+          throw isTokenLimitError(parsed.error)
+            ? new TokenLimitReachedError(error.message)
+            : error;
         }
         const chunk = normalizeChatGenerationChunkPayload(parsed);
         if (chunk !== parsed) {

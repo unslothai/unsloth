@@ -3,14 +3,6 @@
 
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -24,29 +16,45 @@ import { ZonePicker } from "@/features/scheduled-tasks/zone-picker";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { useLocale, useT } from "@/i18n";
 import { browserTimeZone, getTimeZone } from "@/lib/time-format";
-import { type FormEvent, useState } from "react";
-import { tokenLimitErrorText } from "./error-text";
+import { useState } from "react";
+import { DialogForm } from "./dialog-form";
 import {
   type Amount,
   type AmountUnit,
+  PERIOD_LABELS,
   type TokenLimit,
   amountOf,
   tokensOf,
 } from "./limit";
-import { changeTokenLimit, setTokenLimitPassword } from "./store";
+import { CurrentPassword, ErrorText, PasswordInput } from "./password-field";
+import {
+  changeTokenLimit,
+  passwordRefused,
+  setTokenLimitPassword,
+  tokenLimitErrorText,
+} from "./store";
 
 const MIN_PASSWORD_LENGTH = 4;
+
+type Change = {
+  label: string;
+  run: (password?: string) => Promise<unknown>;
+  /** Leaves the form open with what was typed. */
+  stays?: boolean;
+};
 
 function AmountRow({
   label,
   amount,
   onChange,
   placeholder,
+  invalid,
 }: {
   label: string;
   amount: Amount;
   onChange: (amount: Amount) => void;
   placeholder?: string;
+  invalid: boolean;
 }) {
   const t = useT();
   return (
@@ -56,6 +64,7 @@ function AmountRow({
           inputMode="decimal"
           autoComplete="off"
           aria-label={label}
+          aria-invalid={invalid || undefined}
           value={amount.text}
           placeholder={placeholder}
           onChange={(event) =>
@@ -69,7 +78,7 @@ function AmountRow({
             onChange({ ...amount, unit: unit as AmountUnit })
           }
         >
-          <SelectTrigger size="sm" aria-label={label}>
+          <SelectTrigger size="sm" aria-label={t("tokenLimit.unit")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -104,29 +113,36 @@ export function TokenLimitDialog({
   const [zone, setZone] = useState(
     limit.enabled ? limit.time_zone : (getTimeZone() ?? browserTimeZone()),
   );
-  const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const noLimit = t("tokenLimit.noLimit");
+  // The change waiting for the password, once the server has asked for it.
+  const [locked, setLocked] = useState<Change | null>(null);
+  const [password, setPassword] = useState("");
 
-  const run = async (action: () => Promise<unknown>) => {
+  const backToForm = () => {
+    setLocked(null);
+    setPassword("");
+    setError("");
+  };
+
+  const make = async (change: Change) => {
     setBusy(true);
     setError("");
     try {
-      await action();
-      onClose();
+      await change.run(password || undefined);
+      if (!change.stays) return onClose();
+      backToForm();
+      setBusy(false);
     } catch (cause) {
-      setError(tokenLimitErrorText(cause));
+      const asked = passwordRefused(cause);
+      if (asked) setLocked(change);
+      setError(asked && !password ? "" : tokenLimitErrorText(cause));
       setBusy(false);
     }
   };
-  // Without one set, a typed password is a new one to save, not one to check.
-  const current = (limit.has_password && password) || undefined;
 
-  const save = (event: FormEvent) => {
-    event.preventDefault();
-    // Not the dialogs this one is opened from.
-    event.stopPropagation();
+  const save = () => {
     const caps = separate
       ? { local_tokens: tokensOf(local), cloud_tokens: tokensOf(cloud) }
       : { tokens: tokensOf(total) };
@@ -135,167 +151,182 @@ export function TokenLimitDialog({
       setError(t("tokenLimit.invalid"));
       return;
     }
-    void run(async () => {
-      await changeTokenLimit({
-        enabled: true,
-        period,
-        separate,
-        ...caps,
-        counting,
-        time_zone: zone,
-        password: current,
-      });
-      if (password && !limit.has_password)
-        await setTokenLimitPassword(password);
+    void make({
+      label: t("common.save"),
+      run: async (current) => {
+        await changeTokenLimit({
+          enabled: true,
+          period,
+          separate,
+          ...caps,
+          counting,
+          time_zone: zone,
+          password: current,
+        });
+        if (newPassword) await setTokenLimitPassword(newPassword);
+      },
     });
   };
 
+  const switchSeparate = (next: boolean) => {
+    setSeparate(next);
+    if (next && !local.text && !cloud.text) {
+      setLocal(total);
+      setCloud(total);
+    }
+  };
+
   return (
-    <Dialog open={true} onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={save}>
-          <DialogHeader>
-            <DialogTitle>{t("tokenLimit.title")}</DialogTitle>
-            <DialogDescription>{t("tokenLimit.finishes")}</DialogDescription>
-          </DialogHeader>
-          <div className="mt-4 flex flex-col">
-            <SegmentedControl
-              value={period}
-              onValueChange={setPeriod}
-              ariaLabel={t("tokenLimit.title")}
-              className="mb-2"
-              options={[
-                { value: "daily", label: t("scheduledTasks.form.daily") },
-                { value: "weekly", label: t("scheduledTasks.form.weekly") },
-                { value: "monthly", label: t("scheduledTasks.form.monthly") },
-              ]}
-            />
-            {separate ? (
-              <>
-                <AmountRow
-                  label={t("settings.connectors.kindLocal")}
-                  amount={local}
-                  onChange={setLocal}
-                  placeholder={noLimit}
-                />
-                <AmountRow
-                  label={t("tokenLimit.cloudModels")}
-                  amount={cloud}
-                  onChange={setCloud}
-                  placeholder={noLimit}
-                />
-              </>
-            ) : (
+    <DialogForm
+      title={t(locked ? "tokenLimit.enterPassword" : "tokenLimit.title")}
+      description={t(locked ? "tokenLimit.locked" : "tokenLimit.finishes")}
+      submitLabel={locked?.label ?? t(busy ? "common.saving" : "common.save")}
+      busy={busy}
+      wide={!locked}
+      footerStart={
+        limit.enabled && !locked ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="sm:-ms-3 sm:me-auto"
+            disabled={busy}
+            onClick={() =>
+              void make({
+                label: t("tokenLimit.turnOff"),
+                run: (current) =>
+                  changeTokenLimit({ enabled: false, password: current }),
+              })
+            }
+          >
+            {t("tokenLimit.turnOff")}
+          </Button>
+        ) : null
+      }
+      onSubmit={() => (locked ? void make(locked) : save())}
+      onCancel={locked ? backToForm : undefined}
+      onClose={onClose}
+    >
+      {locked ? (
+        <CurrentPassword
+          value={password}
+          onChange={setPassword}
+          error={error}
+        />
+      ) : (
+        <div className="mt-5 flex flex-col">
+          <SegmentedControl
+            value={period}
+            onValueChange={setPeriod}
+            ariaLabel={t("tokenLimit.title")}
+            className="mb-2"
+            options={[
+              { value: "daily", label: t(PERIOD_LABELS.daily) },
+              { value: "weekly", label: t(PERIOD_LABELS.weekly) },
+              { value: "monthly", label: t(PERIOD_LABELS.monthly) },
+            ]}
+          />
+          {separate ? (
+            <>
               <AmountRow
-                label={t("tokenLimit.amount")}
-                amount={total}
-                onChange={setTotal}
+                label={t("settings.connectors.kindLocal")}
+                amount={local}
+                onChange={setLocal}
+                placeholder={t("tokenLimit.noLimit")}
+                invalid={error !== ""}
               />
+              <AmountRow
+                label={t("tokenLimit.cloudModels")}
+                amount={cloud}
+                onChange={setCloud}
+                placeholder={t("tokenLimit.noLimit")}
+                invalid={error !== ""}
+              />
+            </>
+          ) : (
+            <AmountRow
+              label={t("tokenLimit.amount")}
+              amount={total}
+              onChange={setTotal}
+              invalid={error !== ""}
+            />
+          )}
+          <SettingsRow label={t("tokenLimit.separate")}>
+            <Switch
+              aria-label={t("tokenLimit.separate")}
+              checked={separate}
+              onCheckedChange={switchSeparate}
+            />
+          </SettingsRow>
+          <SettingsRow
+            label={t("tokenLimit.counting")}
+            description={t(
+              counting === "all"
+                ? "tokenLimit.countingAllHint"
+                : "tokenLimit.countingNewHint",
             )}
-            <SettingsRow label={t("tokenLimit.separate")}>
-              <Switch
-                aria-label={t("tokenLimit.separate")}
-                checked={separate}
-                onCheckedChange={setSeparate}
-              />
-            </SettingsRow>
-            <SettingsRow
-              label={t("tokenLimit.counting")}
-              hint={t("tokenLimit.countingHint")}
-            >
-              <Select
-                value={counting}
-                onValueChange={(next) =>
-                  setCounting(next as TokenLimit["counting"])
-                }
-              >
-                <SelectTrigger size="sm" aria-label={t("tokenLimit.counting")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    {t("tokenLimit.countingAll")}
-                  </SelectItem>
-                  <SelectItem value="new">
-                    {t("tokenLimit.countingNew")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </SettingsRow>
-            <SettingsRow label={t("scheduledTasks.form.timeZone")}>
-              <ZonePicker
-                value={zone}
-                onChange={setZone}
-                disabled={busy}
-                now={limit.resets_at}
-                className="h-control gap-1.5 rounded-full border border-border bg-background px-3.5 text-sm dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"
-              />
-            </SettingsRow>
-            <SettingsRow
-              label={t("settings.general.password")}
-              description={t("tokenLimit.passwordHint")}
-              below={
-                limit.has_password ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    disabled={busy || !password}
-                    onClick={() =>
-                      void run(() => setTokenLimitPassword(null, password))
-                    }
-                  >
-                    {t("tokenLimit.removePassword")}
-                  </Button>
-                ) : null
+          >
+            <Select
+              value={counting}
+              onValueChange={(next) =>
+                setCounting(next as TokenLimit["counting"])
               }
             >
-              <Input
-                type="password"
-                autoComplete={limit.has_password ? "off" : "new-password"}
-                aria-label={t("settings.general.password")}
-                minLength={MIN_PASSWORD_LENGTH}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                className="h-control w-40"
-              />
-            </SettingsRow>
-            {error ? (
-              <p role="alert" className="pt-1 text-xs text-destructive">
-                {error}
-              </p>
-            ) : null}
-          </div>
-          <DialogFooter className="mt-4">
-            {limit.enabled ? (
+              <SelectTrigger size="sm" aria-label={t("tokenLimit.counting")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">
+                  {t("tokenLimit.countingAll")}
+                </SelectItem>
+                <SelectItem value="new">
+                  {t("tokenLimit.countingNew")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow label={t("scheduledTasks.form.timeZone")}>
+            <ZonePicker
+              value={zone}
+              onChange={setZone}
+              disabled={busy}
+              now={limit.resets_at}
+              className="h-control gap-1.5 rounded-full border border-border bg-background px-3.5 text-sm dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"
+            />
+          </SettingsRow>
+          <SettingsRow
+            label={t("settings.general.password")}
+            description={t("tokenLimit.passwordHint")}
+          >
+            {limit.has_password ? (
               <Button
                 type="button"
-                variant="ghost"
-                className="sm:mr-auto"
+                size="sm"
+                variant="outline"
                 disabled={busy}
                 onClick={() =>
-                  void run(() =>
-                    changeTokenLimit({ enabled: false, password: current }),
-                  )
+                  void make({
+                    label: t("tokenLimit.removePassword"),
+                    run: (current) => setTokenLimitPassword(null, current),
+                    stays: true,
+                  })
                 }
               >
-                {t("tokenLimit.turnOff")}
+                {t("tokenLimit.removePassword")}
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onClose}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" variant="dark" disabled={busy}>
-              {t(busy ? "common.saving" : "common.save")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+            ) : (
+              <PasswordInput
+                autoComplete="new-password"
+                minLength={MIN_PASSWORD_LENGTH}
+                placeholder={t("studio.params.optional")}
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                className="w-44"
+              />
+            )}
+          </SettingsRow>
+          <ErrorText>{error}</ErrorText>
+        </div>
+      )}
+    </DialogForm>
   );
 }

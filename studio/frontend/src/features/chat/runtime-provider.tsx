@@ -1899,7 +1899,7 @@ function scheduleGenerationRecovery(
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
-      if (followStalled) notifyPromptQueueRunFailed(threadId);
+      if (followStalled || tokenLimit) notifyPromptQueueRunFailed(threadId);
       if (
         researchQuestion !== null &&
         !followStalled && !stopped &&

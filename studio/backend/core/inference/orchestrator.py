@@ -5070,7 +5070,7 @@ class InferenceOrchestrator:
         )
 
     @holds_inference
-    @meters_worker_reply
+    @functools.partial(meters_worker_reply, in_pieces = True)
     def generate_audio_input_response(
         self,
         messages,
