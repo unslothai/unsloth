@@ -25,9 +25,9 @@ def _folder(project) -> Path:
     return folder
 
 
-def _set_file(value):
+def _set_file(value, folder = None):
     from routes import chat_history
-    patch = chat_history.ChatProjectPatch(instructionsFile = value)
+    patch = chat_history.ChatProjectPatch(instructionsFile = value, instructionsFileFor = folder)
     return chat_history.patch_project("p1", patch, current_subject = "owner")
 
 
@@ -148,6 +148,8 @@ def test_links_are_not_followed(env):
 
 
 def test_changing_working_folder_clears_the_file(env, tmp_path):
+    from fastapi import HTTPException
+
     repo = tmp_path / "repo"
     repo.mkdir()
     path = str(repo.resolve())
@@ -158,13 +160,18 @@ def test_changing_working_folder_clears_the_file(env, tmp_path):
         studio_db.set_chat_project_working_folder("p1", path, identity)["instructionsFile"] is None
     )
     (repo / "rules.md").write_text("Repo {{project_name}}", encoding = "utf-8")
-    _set_file("rules.md")
+    with pytest.raises(HTTPException, match = "409"):
+        _set_file("rules.md")
+    assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
+    _set_file("rules.md", path)
     assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Repo Billing API"
     assert (
         studio_db.set_chat_project_working_folder("p1", path, identity)["instructionsFile"]
         == "rules.md"
     )
     assert studio_db.set_chat_project_working_folder("p1", None)["instructionsFile"] is None
+    with pytest.raises(HTTPException, match = "409"):
+        _set_file("rules.md", path)
 
 
 def test_missing_linked_folder_does_not_read_a_different_file(env, tmp_path):
@@ -173,7 +180,7 @@ def test_missing_linked_folder_does_not_read_a_different_file(env, tmp_path):
     repo.mkdir()
     info = repo.stat()
     studio_db.set_chat_project_working_folder("p1", str(repo.resolve()), (info.st_dev, info.st_ino))
-    _set_file("guide.md")
+    _set_file("guide.md", str(repo.resolve()))
     repo.rmdir()
     assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
 

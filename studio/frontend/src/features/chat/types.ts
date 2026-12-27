@@ -48,6 +48,7 @@ export interface ProjectRecord {
 export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   skillChoices?: Record<string, boolean | null>;
   folderSkillsFor?: string | null;
+  instructionsFileFor?: string | null;
 };
 
 export interface MovedFiles {

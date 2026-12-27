@@ -547,6 +547,7 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     instructionsFile: InstructionsFile = None
+    instructionsFileFor: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     # Merged into the saved ones; null restores the skill's switch in Settings.
     skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
@@ -1836,7 +1837,10 @@ def patch_project(
     except ProjectWorkspaceUnavailableError as exc:
         raise _project_workspace_unavailable_error(exc) from exc
     if project is not None:
-        project = update_chat_project(project_id, patch)
+        try:
+            project = update_chat_project(project_id, patch)
+        except ProjectWorkingFolderConflictError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
     if project is None:
         raise HTTPException(
             status_code = 404,

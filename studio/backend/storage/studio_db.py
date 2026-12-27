@@ -4157,12 +4157,20 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     if not assignments:
         return get_chat_project(id)
 
+    where = "id = ?"
+    values.append(id)
+    if "instructionsFile" in patch:
+        where += " AND working_folder IS ?"
+        values.append(patch.get("instructionsFileFor"))
     conn = get_connection()
     try:
-        conn.execute(
-            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE id = ?",
-            (*values, id),
+        result = conn.execute(
+            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE {where}", values
         )
+        if not result.rowcount and "instructionsFile" in patch:
+            raise ProjectWorkingFolderConflictError(
+                "The project folder changed. Choose the file again."
+            )
         conn.commit()
         row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
         return _chat_project_from_row(row) if row is not None else None
