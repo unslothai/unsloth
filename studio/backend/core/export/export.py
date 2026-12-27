@@ -706,6 +706,14 @@ def _own_core_staging():
         tempfile.mkdtemp = make
 
 
+def _temporary_merge(folder):
+    try:
+        from unsloth.save import merge_folder_is_temporary
+    except Exception:
+        return contextlib.nullcontext()
+    return merge_folder_is_temporary(folder)
+
+
 def _staging_dir(export_parent):
     """Temp dir and export filesystem are not reliably roomy or writable; only the export dir must be."""
     roomiest = []
@@ -2465,13 +2473,14 @@ class ExportBackend:
                         staging = _staging_dir(destination.parent)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
-                        self.current_model.save_pretrained_merged(
-                            str(staged),
-                            self.current_tokenizer,
-                            save_method = save_method,
-                            **consent_kw,
-                            **merged_token_kw,
-                        )
+                        with _temporary_merge(staged):
+                            self.current_model.save_pretrained_merged(
+                                str(staged),
+                                self.current_tokenizer,
+                                save_method = save_method,
+                                **consent_kw,
+                                **merged_token_kw,
+                            )
                         compressed = (
                             staged
                             if gpt_oss_mxfp4
@@ -2575,13 +2584,14 @@ class ExportBackend:
                             ):
                                 staged = stack.enter_context(_staging_dir(Path(output_path).parent))
                                 rebuilt = os.path.join(staged, "model")
-                                self.current_model.save_pretrained_merged(
-                                    rebuilt,
-                                    self.current_tokenizer,
-                                    save_method = save_method,
-                                    **consent_kw,
-                                    **merged_token_kw,
-                                )
+                                with _temporary_merge(rebuilt):
+                                    self.current_model.save_pretrained_merged(
+                                        rebuilt,
+                                        self.current_tokenizer,
+                                        save_method = save_method,
+                                        **consent_kw,
+                                        **merged_token_kw,
+                                    )
                                 upload_dir = (
                                     rebuilt if gpt_oss_mxfp4 else f"{rebuilt}-{compressed_suffix}"
                                 )
