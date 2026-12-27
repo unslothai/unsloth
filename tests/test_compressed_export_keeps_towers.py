@@ -5,7 +5,6 @@
 import importlib.util
 import json
 import re
-import shutil
 import sys
 import types
 from pathlib import Path
@@ -109,6 +108,7 @@ def _export(
     tmp_path,
     *flags,
     config = None,
+    pickled = False,
 ):
     """The modules that llm-compressor is told to skip, and those that config.json lists."""
     recipe = {}
@@ -119,10 +119,13 @@ def _export(
         monkeypatch.setitem(sys.modules, name, fake)
     model = torch.nn.Module()
     model.config, model.head = config, torch.nn.MultiheadAttention(4, 1)
-    save_file(model.state_dict(), tmp_path / "model.safetensors")
+    if pickled:
+        torch.save(model.state_dict(), tmp_path / "pytorch_model.bin")
+    else:
+        save_file(model.state_dict(), tmp_path / "model.safetensors")
 
     def save_pretrained(out, **_):
-        shutil.copy(tmp_path / "model.safetensors", out)
+        save_file(model.state_dict(), Path(out, "model.safetensors"))
         written = {"quantization_config": {"ignore": ["lm_head"]}}
         Path(out, "config.json").write_text(json.dumps(written))
 
@@ -149,7 +152,9 @@ def test_calibration_on_text_skips_the_layers_that_look_at_the_image(tmp_path, m
         assert skipped == ([3, 8] if len(flags) == 3 else [])
 
 
-def test_the_output_layer_of_a_multihead_attention_is_listed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pickled", [False, True])
+def test_the_output_layer_of_a_multihead_attention_is_listed(tmp_path, monkeypatch, pickled):
     # compressed-tensors leaves it out, and Transformers 4 then looks for quantized weights.
-    _, listed = _export(monkeypatch, tmp_path, "--scheme", "NVFP4", "--needs-calibration")
+    flags = ("--scheme", "NVFP4", "--needs-calibration")
+    _, listed = _export(monkeypatch, tmp_path, *flags, pickled = pickled)
     assert listed == ["lm_head", "head.out_proj"]
