@@ -10550,20 +10550,27 @@ def _as_strata_catalog_request(request):
     """A cached copy of a Strata catalog build loads by repo id, as the Hub picker sends it."""
     if getattr(request, "engine", None) != "strata" or getattr(request, "native_path_lease", None):
         return request
-    from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
+    from core.inference.engine_strata import (
+        QWEN4_REPO,
+        is_cached_catalog_copy,
+        is_qwen4_catalog_selection,
+    )
     from core.inference.model_ids import hf_cache_repo_id
+    from hub.utils.paths import normalize_path
 
-    path = (request.model_path or "").strip()
     # Strata refuses these files by path, and an auto-switch sends the snapshot path.
+    path = normalize_path((request.model_path or "").strip())
     if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
         return request
-    variant = request.gguf_variant
-    folder = re.search(r"models--[^/]+/snapshots/[^/]+/+([^/]+)", path.replace("\\", "/"))
-    if folder:
-        if variant and variant.lower() != folder.group(1).lower():
-            return request
-        variant = folder.group(1)
-    if not is_qwen4_catalog_selection(QWEN4_REPO, variant):
+    copy = re.match(r"(.*?models--[^/]+/snapshots/[^/]+)(?:/+([^/]+))?", path)
+    if copy is None:
+        return request
+    variant = copy.group(2) or request.gguf_variant
+    if request.gguf_variant and variant.lower() != request.gguf_variant.lower():
+        return request
+    if not is_qwen4_catalog_selection(QWEN4_REPO, variant) or not is_cached_catalog_copy(
+        Path(copy.group(1)), variant
+    ):
         return request
     logger.info("Loading the cached Strata build %s by repo id", variant)
     return request.model_copy(update = {"model_path": QWEN4_REPO, "gguf_variant": variant})
@@ -22701,7 +22708,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
-    request = _as_strata_catalog_request(request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -24316,7 +24323,7 @@ async def validate_model(
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
-    request = _as_strata_catalog_request(request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     # Validation runs before /load; offline, the remote probe would refuse the id.
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)

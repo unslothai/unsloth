@@ -305,22 +305,48 @@ def test_strata_qwen4_without_a_quant_keeps_the_repo_id_for_a_catalog_build(
 
 
 _QWEN4 = "unsloth/Qwen4-35B-A3B-GGUF"
-_QWEN4_SNAPSHOT = "C:/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc"
-_QWEN4_SHARD = f"{_QWEN4_SNAPSHOT}/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+_QWEN4_DIR = "models--unsloth--Qwen4-35B-A3B-GGUF/snapshots"
+_SHARD = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+
+@pytest.fixture
+def qwen4_cache(monkeypatch, tmp_path):
+    from core.inference import model_cache_search, stt_sidecar
+
+    def add(
+        snapshot,
+        build,
+        shards = (1, 2),
+    ):
+        (snapshot / build).mkdir(parents = True)
+        for index in shards:
+            name = f"Qwen4-35B-A3B-{build}-0000{index}-of-00002.gguf"
+            (snapshot / build / name).write_bytes(b"GGUF")
+
+    hub = tmp_path / "hub"
+    add(hub / _QWEN4_DIR / "abc", "UD-Q4_K_XL")
+    add(hub / _QWEN4_DIR / "abc", "UD-IQ1_S")
+    add(hub / _QWEN4_DIR / "abc", "UD-IQ4_XS", shards = (1,))
+    add(tmp_path / "backup" / _QWEN4_DIR / "abc", "UD-Q4_K_XL")
+    monkeypatch.setattr(stt_sidecar, "_active_hf_hub_cache", lambda: str(hub))
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_a: None)
+    return tmp_path
 
 
 @pytest.mark.parametrize(
     "path, variant, expected",
     [
-        (_QWEN4_SHARD, None, "UD-Q4_K_XL"),
-        (_QWEN4_SHARD, "UD-Q4_K_XL", "UD-Q4_K_XL"),
-        (f"{_QWEN4_SNAPSHOT}/UD-Q4_K_XL", None, "UD-Q4_K_XL"),
-        (_QWEN4_SNAPSHOT.replace("/", "\\"), "UD-IQ4_XS", "UD-IQ4_XS"),
-        (f"{_QWEN4_SNAPSHOT}/", "ud-q4_k_xl", "ud-q4_k_xl"),
+        (f"abc/{_SHARD}", None, "UD-Q4_K_XL"),
+        (f"abc/{_SHARD}", "UD-Q4_K_XL", "UD-Q4_K_XL"),
+        ("abc/UD-Q4_K_XL", None, "UD-Q4_K_XL"),
+        ("abc", "UD-Q4_K_XL", "UD-Q4_K_XL"),
+        ("abc/", "ud-q4_k_xl", "ud-q4_k_xl"),
     ],
-    ids = ["shard", "shard_and_variant", "quant_folder", "windows_snapshot", "trailing_slash"],
+    ids = ["shard", "shard_and_variant", "quant_folder", "snapshot", "trailing_slash"],
 )
-def test_strata_catalog_snapshot_loads_by_repo_id(path, variant, expected):
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_strata_catalog_snapshot_loads_by_repo_id(qwen4_cache, path, variant, expected, separator):
+    path = f"{qwen4_cache.as_posix()}/hub/{_QWEN4_DIR}/{path}".replace("/", separator)
     request = _request(model_path = path, gguf_variant = variant, engine = "strata")
     rewritten = inf._as_strata_catalog_request(request)
     assert (rewritten.model_path, rewritten.gguf_variant) == (_QWEN4, expected)
@@ -329,35 +355,61 @@ def test_strata_catalog_snapshot_loads_by_repo_id(path, variant, expected):
 @pytest.mark.parametrize(
     "path, fields",
     [
-        (_QWEN4_SHARD, {"engine": "auto"}),
-        (_QWEN4_SHARD, {"native_path_lease": "lease"}),
-        (_QWEN4_SHARD, {"gguf_variant": "UD-IQ4_XS"}),
-        (f"{_QWEN4_SNAPSHOT}/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S.gguf", {}),
-        (f"{_QWEN4_SNAPSHOT}/mmproj-BF16.gguf", {}),
-        (_QWEN4_SNAPSHOT, {}),
-        (f"{_SNAPSHOT}/UD-Q4_K_XL/Muse-Glimmer-30B-UD-Q4_K_XL.gguf", {}),
-        ("C:/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", {"gguf_variant": "UD-Q4_K_XL"}),
-        (_QWEN4, {"gguf_variant": "UD-Q4_K_XL"}),
+        (f"hub/{_QWEN4_DIR}/abc/{_SHARD}", {"engine": "auto"}),
+        (f"hub/{_QWEN4_DIR}/abc/{_SHARD}", {"engine": "vllm"}),
+        (f"hub/{_QWEN4_DIR}/abc/{_SHARD}", {"native_path_lease": "lease"}),
+        (f"hub/{_QWEN4_DIR}/abc/{_SHARD}", {"gguf_variant": "UD-IQ4_XS"}),
+        (f"hub/{_QWEN4_DIR}/abc/UD-IQ1_S", {}),
+        (f"hub/{_QWEN4_DIR}/abc/mmproj-BF16.gguf", {}),
+        (f"hub/{_QWEN4_DIR}/abc", {}),
+        (f"hub/{_QWEN4_DIR}/abc", {"gguf_variant": "UD-IQ4_XS"}),
+        (f"hub/{_QWEN4_DIR}/abc", {"gguf_variant": "UD-IQ3_XXS"}),
+        (f"hub/{_QWEN4_DIR}/deleted", {"gguf_variant": "UD-Q4_K_XL"}),
+        (f"backup/{_QWEN4_DIR}/abc", {"gguf_variant": "UD-Q4_K_XL"}),
+        ("hub/models--unsloth--Muse-Glimmer-30B-GGUF/snapshots/abc/UD-Q4_K_XL", {}),
+        ("models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", {"gguf_variant": "UD-Q4_K_XL"}),
     ],
     ids = [
+        "default_engine",
         "other_engine",
         "native_lease",
         "variant_disagrees_with_path",
         "other_quant",
         "reader_file",
         "snapshot_without_variant",
+        "half_downloaded",
+        "build_not_in_snapshot",
+        "deleted_snapshot",
+        "outside_the_known_caches",
         "other_repo",
-        "outside_the_hf_cache",
-        "already_a_repo_id",
+        "loose_file",
     ],
 )
-def test_strata_catalog_rewrite_leaves_other_requests_alone(path, fields):
+def test_strata_catalog_rewrite_leaves_other_requests_alone(qwen4_cache, path, fields):
+    path = f"{qwen4_cache.as_posix()}/{path}"
     request = _request(model_path = path, **{"engine": "strata", **fields})
     assert inf._as_strata_catalog_request(request) is request
 
 
+def test_strata_catalog_snapshot_in_another_known_cache_loads_by_repo_id(monkeypatch, qwen4_cache):
+    from core.inference import model_cache_search
+
+    backup = qwen4_cache / "backup"
+    monkeypatch.setattr(
+        model_cache_search, "search_other_locations", lambda _c, probe: probe(backup)
+    )
+    path = str(backup / _QWEN4_DIR / "abc")
+    request = _request(model_path = path, gguf_variant = "UD-Q4_K_XL", engine = "strata")
+    assert inf._as_strata_catalog_request(request).model_path == _QWEN4
+
+
+def test_strata_catalog_rewrite_leaves_a_repo_id_alone():
+    request = _request(model_path = _QWEN4, gguf_variant = "UD-Q4_K_XL", engine = "strata")
+    assert inf._as_strata_catalog_request(request) is request
+
+
 @pytest.mark.parametrize("route", ["load", "validate"])
-def test_load_and_validate_give_strata_the_repo_id(monkeypatch, route):
+def test_load_and_validate_give_strata_the_repo_id(monkeypatch, qwen4_cache, route):
     import asyncio
 
     from models.inference import ValidateModelRequest
@@ -374,7 +426,8 @@ def test_load_and_validate_give_strata_the_repo_id(monkeypatch, route):
     monkeypatch.setattr(inf, "_managed_engine_request", supported)
     monkeypatch.setattr(inf, "_owner_session", lambda fastapi_request: True)
     monkeypatch.setattr(inf, "_as_local_scan_folder_request", resolved)
-    fields = {"model_path": _QWEN4_SNAPSHOT, "gguf_variant": "UD-Q4_K_XL", "engine": "strata"}
+    snapshot = str(qwen4_cache / "hub" / _QWEN4_DIR / "abc")
+    fields = {"model_path": snapshot, "gguf_variant": "UD-Q4_K_XL", "engine": "strata"}
     call = (
         inf._load_model_impl(LoadRequest(**fields), None, "owner")
         if route == "load"
