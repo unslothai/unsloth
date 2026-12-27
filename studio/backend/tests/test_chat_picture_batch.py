@@ -9,11 +9,19 @@ import threading
 import time
 
 import pytest
-from test_chat_media_swap import KV, FakeImage, Log, _patch_adapters, server_loop  # noqa: F401
+from test_chat_media_swap import (  # noqa: F401
+    KV,
+    FakeChat,
+    FakeImage,
+    Log,
+    _patch_adapters,
+    server_loop,
+)
 from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _run_tool_loop, _sse
 
 from core.inference import chat_media_swap as swap
 from core.inference import generate_image_tool, media_chat_tools
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_loop_controller import ToolLoopController
 from utils.account_context import OWNER
 
@@ -240,6 +248,24 @@ def test_a_failed_picture_brings_chat_back(studio):
     assert studio.box["chat"].resident
     assert reply.run(1) == "Generated b"
     assert reply.end()
+
+
+def test_a_chat_model_that_does_not_come_back_is_named(monkeypatch, studio):
+    async def broken(self, snap, kv):
+        raise RuntimeError("llama-server did not start")
+
+    monkeypatch.setattr(FakeChat, "reload", broken)
+    streams = [[_sse({"tool_calls": _calls("a", "b")}), _finish("tool_calls"), _done()]]
+    backend = _make_backend(monkeypatch, streams, [])
+    monkeypatch.setattr("core.inference.tools.execute_tool", studio.execute)
+    events = []
+    with pytest.raises(LlamaStreamError, match = "could not be loaded back"):
+        for event in backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "draw"}], tools = TOOLS, max_tool_iterations = 1
+        ):
+            events.append(event)
+    results = [event["result"] for event in events if event["type"] == "tool_end"]
+    assert results == ["Generated a", "Generated b"]
 
 
 def test_other_adapters_get_their_own_load(studio):

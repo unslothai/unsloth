@@ -1669,9 +1669,12 @@ class ToolLoopController:
 
     def end_batch(self, timeout: float | None = 1.0) -> bool:
         """False while the chat model is still on its way back after the reply's pictures."""
-        if self._pictures is not None and not self._pictures.close(timeout):
+        if self._pictures is None:
+            return True
+        if not self._pictures.close(timeout):
             return False
-        self._pictures = None
+        pictures, self._pictures = self._pictures, None
+        pictures.check_chat()
         return True
 
     def is_answer_sign(self, name: Any) -> bool:

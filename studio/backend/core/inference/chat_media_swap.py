@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Optional
 
+from core.inference.stream_errors import LlamaStreamError
 from loggers import get_logger
 from pydantic import SecretStr
 
@@ -288,6 +289,14 @@ class PictureBatch:
             concurrent.futures.wait([self._future], timeout)
         return not self.chat_is_away()
 
+    def check_chat(self) -> None:
+        """The picture was handed over before the chat model failed to load, so only this can say it."""
+        if self._trip is not None and self._trip.chat_lost:
+            raise LlamaStreamError(
+                "The chat model could not be loaded back after the picture. Load it again, then "
+                "send the message once more."
+            )
+
 
 # Set in the tool's own thread by ToolLoopController.before_tool.
 picture_batch: ContextVar[Optional[PictureBatch]] = ContextVar("chat_picture_batch", default = None)
@@ -315,6 +324,7 @@ class RoundTrip:
     # The one being drawn, if its reply asks for several.
     picture: Optional[Picture] = None
     waiting: bool = False
+    chat_lost: bool = False
     no_more: threading.Event = field(default_factory = threading.Event)
     _next_lock: threading.Lock = field(default_factory = threading.Lock, repr = False)
 
@@ -510,6 +520,7 @@ class RoundTrip:
                 logger.warning(
                     "chat image swap: chat reload attempt %d failed: %s", attempt + 1, exc
                 )
+        self.chat_lost = True
         raise ChatNotRestored(f"the chat model could not be loaded back: {last}")
 
 

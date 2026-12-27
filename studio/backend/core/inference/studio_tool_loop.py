@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -33,6 +34,7 @@ from core.inference.context_window import (
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
@@ -2530,8 +2532,10 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
-        while not await asyncio.to_thread(controller.end_batch):
-            yield _SSE_KEEPALIVE
+        # This reply comes from a provider, so it goes on without the local chat model.
+        with contextlib.suppress(LlamaStreamError):
+            while not await asyncio.to_thread(controller.end_batch):
+                yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 
