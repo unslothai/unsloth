@@ -2651,6 +2651,7 @@ _PIPELINE_PROBE_FILES: dict[str, str] = {
     "Flux3ModularPipeline": "modular_pipelines/flux3/modular_pipeline.py",
     "Flux3DistilledModularPipeline": "modular_pipelines/flux3/modular_pipeline.py",
     "AnimaModularPipeline": "modular_pipelines/anima/modular_pipeline.py",
+    "MiniMaxH3Transformer3DModel": "models/transformers/transformer_minimax_h3.py",
 }
 
 

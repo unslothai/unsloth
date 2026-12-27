@@ -660,6 +660,20 @@ CPU_GGUF_ONLY_VIDEO_REPOS = frozenset(
 _LTX23_NAME = re.compile(r"ltx[-_.]?2[-_.]?3(?!\d)", re.IGNORECASE)
 
 
+def _assert_diffusers_has(fam: VideoFamily) -> None:
+    from .diffusion_families import assert_pipeline_class_available
+
+    # Closes the dynamo window before its own import diffusers.
+    assert_pipeline_class_available(fam.pipeline_class, fam.name)
+    if fam.modular_workflow:
+        import diffusers
+        if not hasattr(diffusers, fam.transformer_class):
+            raise ValueError(
+                "MiniMax-H3 needs the Diffusers revision bundled with this Unsloth "
+                "version. Reinstall Unsloth dependencies and retry."
+            )
+
+
 def refuse_cpu_dense_video_pick(
     fam: Any,
     kind: Optional[str],
@@ -9496,16 +9510,11 @@ class VideoBackend:
                     f"load asked for {h3_task}. Pick the matching checkpoint."
                 )
         else:
-            # assert_pipeline_class_available closes the dynamo window before its own import diffusers.
-            from .diffusion_families import assert_pipeline_class_available
-            assert_pipeline_class_available(fam.pipeline_class, fam.name)
-            if fam.modular_workflow:
-                import diffusers
-                if not hasattr(diffusers, fam.transformer_class):
-                    raise ValueError(
-                        "MiniMax-H3 needs the Diffusers revision bundled with this Unsloth "
-                        "version. Reinstall Unsloth dependencies and retry."
-                    )
+            from .diffusion_families import family_selectable
+
+            # The import takes seconds and leaves nothing to import beside a download: only to word a refusal.
+            if not family_selectable(fam):
+                _assert_diffusers_has(fam)
         # A lone .safetensors file is trusted per file, from any repo.
         if kind != "gguf" and not single_file_load_allowed(
             _is_trusted_video_repo(repo_id), kind, gguf_filename
@@ -14273,9 +14282,13 @@ class VideoBackend:
             text_encoder_quant = text_encoder_quant,
             h3_task = h3_task,
         )
+        from .video_minimax_h3 import is_h3_native
+
+        kind = resolve_video_model_kind(gguf_filename, model_kind)
+        if not is_h3_native(fam, kind):
+            _assert_diffusers_has(fam)
         install_single_file_fp32_buffers(logger)
         install_diffusers_pickle_guard(logger)
-        kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
         diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
@@ -14303,8 +14316,6 @@ class VideoBackend:
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
             )
-        from .video_minimax_h3 import is_h3_native
-
         if is_h3_native(fam, kind):
             self._run_load_h3_native(
                 fam = fam,
