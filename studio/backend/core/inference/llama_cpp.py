@@ -13515,6 +13515,9 @@ def _moe_spill_batch_ubatch(
 _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
+_QWEN4_SPARK_WIN_N_UBATCH = 4096
+# 4 GiB must stay free; the server takes about 2.5 GiB beyond the plan.
+_SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
@@ -13837,6 +13840,10 @@ def _is_gemma4_resident_moe(architecture: Optional[str], n_experts: Optional[int
     return architecture == "gemma4" and (n_experts or 0) >= _GEMMA4_RESIDENT_MIN_EXPERTS
 
 
+def _has_spark_win_ubatch_default(architecture: Optional[str], n_experts: Optional[int]) -> bool:
+    return architecture == "qwen4exp" or _is_gemma4_resident_moe(architecture, n_experts)
+
+
 def _resident_moe_ubatch_spark_win_default(
     architecture: Optional[str],
     n_experts: Optional[int],
@@ -13845,12 +13852,13 @@ def _resident_moe_ubatch_spark_win_default(
     env: Optional[Mapping[str, str]] = None,
     windows: Optional[bool] = None,
 ) -> bool:
-    """Default-on when the switch is unset: Gemma-4 MoE on an all-shared integrated CUDA SoC under Windows."""
     if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
         return False
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
     return bool(
-        is_windows and integrated_all_shared and _is_gemma4_resident_moe(architecture, n_experts)
+        is_windows
+        and integrated_all_shared
+        and _has_spark_win_ubatch_default(architecture, n_experts)
     )
 
 
@@ -13861,7 +13869,8 @@ def _resident_moe_ubatch_entry(
     env: Optional[Mapping[str, str]] = None,
     ext_default: bool = False,
 ) -> Optional[tuple[int, str, str]]:
-    """``ext_default``: the caller found the Spark Windows default-on cell (Gemma-4 only)."""
+    if ext_default and architecture == "qwen4exp":
+        return (_QWEN4_SPARK_WIN_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV)
     entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
     if entry is not None:
         return entry
@@ -28846,6 +28855,26 @@ class LlamaCppBackend:
         # A small PC's server takes less, so what is left is capped at a tenth of commit.
         left = max(0, min(left, commit // 10))
         return int(max(0, start - max(0, commit - left)))
+
+    def _windows_commit_after_trim_mib(
+        self,
+        gpus: Iterable[tuple],
+        need_mib: float,
+        *,
+        short_mib: int,
+        slack_mib: float,
+        trimmable_mib: float,
+    ) -> float:
+        try:
+            commit = LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(int(next(iter(gpus))[0]))
+            ram = self._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            return 0.0
+        if commit is None:
+            return 0.0
+        start = commit if ram is None else min(int(ram), commit)
+        freed = min(max(0.0, short_mib - max(0.0, slack_mib)), max(0.0, trimmable_mib))
+        return start - (need_mib - freed)
 
     @staticmethod
     def _lone_cuda_fit_probe(
@@ -54534,7 +54563,9 @@ class LlamaCppBackend:
                         and _resident_moe_ubatch_spark_win_default(
                             _res_arch,
                             _res_n_experts,
-                            integrated_all_shared = _is_gemma4_resident_moe(_res_arch, _res_n_experts)
+                            integrated_all_shared = _has_spark_win_ubatch_default(
+                                _res_arch, _res_n_experts
+                            )
                             and self._integrated_cuda_selection_is_all_shared(gpu_indices),
                         )
                     )
@@ -54745,6 +54776,40 @@ class LlamaCppBackend:
                                     )
                                 )
                             )
+                            if (
+                                _res_ext_default
+                                and _res_arch == "qwen4exp"
+                                and _res_n == 1
+                                and ctx > 0
+                                and self._can_estimate_kv()
+                                and (_res_fits or not explicit_ctx)
+                            ):
+                                # Auto gives context back further down; the micro-batch may use part of that.
+                                def _ctx_part_mib(_c: int) -> float:
+                                    return (
+                                        _kv_bytes(_c, 0)
+                                        + _mtp_bytes(_c, ubatch = _effective_ubatch)
+                                        + _cc_bytes(_c, 1)
+                                    ) / 1024**2
+
+                                _part_mib = _ctx_part_mib(ctx)
+                                _left_mib = self._windows_commit_after_trim_mib(
+                                    _detected_gpus,
+                                    _res_need_mib,
+                                    short_mib = 0
+                                    if explicit_ctx
+                                    else self._windows_commit_short_mib(
+                                        _detected_gpus, is_vulkan_backend
+                                    ),
+                                    slack_mib = _gpu_usable(_detected_gpus[0])
+                                    - model_size_fit / 1024**2
+                                    - _part_mib,
+                                    trimmable_mib = _part_mib
+                                    - _ctx_part_mib(
+                                        max(32768, int(ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT))
+                                    ),
+                                )
+                                _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB
                             if _res_fits and self._inkling2_hip_prompts:
                                 # What the ROCm prompt kernel frees buys context, not a larger micro-batch.
                                 with self._inkling2_hip_prompts_off():
@@ -54957,6 +55022,11 @@ class LlamaCppBackend:
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
                                 if _res_fits:
+                                    if (
+                                        _pre_raise[0] is None
+                                        and int(n_ubatch) <= _DEFAULT_LLAMA_N_BATCH
+                                    ):
+                                        n_batch = None
                                     logger.info(
                                         "%s on GPU: --ubatch-size %s does not fit the planned context "
                                         "%d%s; stepping down to %s.",
