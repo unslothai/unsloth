@@ -156,7 +156,6 @@ def test_which_cards_join_in_evaluation(arch, rocm, switch, joins, monkeypatch):
 @pytest.mark.parametrize("permute", [False, True])
 @pytest.mark.parametrize("timed", [False, True])
 def test_fused_kernels_outside_training(timed, permute, monkeypatch):
-    """FastLanguageModel's prompts: lora_first of the packed state."""
     layer = _gguf("Q4_K", permute).eval()
     monkeypatch.setattr(gp, "_eval_joins_lora", lambda device: timed)
     joined, dense = [], gp._cached_weight
@@ -175,7 +174,6 @@ def test_fused_kernels_outside_training(timed, permute, monkeypatch):
     assert len(joined) == (2 if timed else 0)
     kept = _kept(y, exact, delta)
     assert (0.8 < kept < 1.2) if timed else kept < 0.6
-    # The gradient of the input, and evaluation with gradients on, keep their path.
     with torch.no_grad():
         state.lora_first(dy, W.t(), XA, torch.randn(8, K).to(BF16), 1.0)
     state.lora_first(x, W, XA, Bt.to(BF16), 1.0)

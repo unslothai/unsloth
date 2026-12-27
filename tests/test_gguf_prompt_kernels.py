@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Eager inference on packed GGUF weights takes the unpacking kernels on the Radeon chips that were timed."""
-
 import types
 
 import pytest
@@ -15,7 +13,6 @@ K, N = 64, 32
 
 @pytest.fixture(params = [True, False], ids = ["timed", "other"])
 def ops(request, monkeypatch):
-    """gguf_ops() = the PyTorch reference, as on every ROCm, gguf_eager_ops() = the kernels. Counts who unpacked."""
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
     calls = []
 

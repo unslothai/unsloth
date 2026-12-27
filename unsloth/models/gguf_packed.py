@@ -263,13 +263,12 @@ def _timed_radeon(device):
 
 
 def _inference_ops(device):
-    """What eager inference unpacks with: a timed Radeon takes the kernels that training takes."""
     return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
 
 
 @functools.cache
 def _eval_joins_lora(device):
-    """Outside training the LoRA joins the base product before it is rounded."""
+    """Whether outside training the LoRA joins the base product before it is rounded."""
     switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
     return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
 
@@ -883,7 +882,7 @@ class UnslothGGUFLinear(nn.Linear):
                 or not getattr(gguf_ops(), "fused_bias_per_value", True)
             )
         ):
-            return None  # A Radeon that was not timed, or compiled. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1194,7 +1193,6 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training only timed Radeon chips give the kernels a `delta`."""
         joins = (
             not self.module.training
             and not (torch.is_grad_enabled() or _compiling())
@@ -1207,7 +1205,6 @@ class GgufPackedState:
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
         if joins:
-            # Into delta in place: with a bias, F.linear copies it first.
             weight = _cached_weight(
                 self.packed,
                 self.ggml_type,
