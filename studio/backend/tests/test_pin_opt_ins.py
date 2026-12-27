@@ -77,6 +77,7 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -2945,6 +2946,49 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     off = env_of(launch)
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switches(
+    tmp_path, linux, monkeypatch
+):
+    args = [*_from_ram("1024", IQ3_GGUF), *DFLASH[:-1], "3", "-c", "65536", "--parallel", "2"]
+    args += ["--fit", "on", "--fit-target", "2048"]
+    every = {CHAIN: "1", EXPERTS_AT: "1", POOL: "192"}
+
+    def run(extra = (), reads = tuple(every), **kw):
+        (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+        kw = {"arch": "qwen4exp", "gpu_free_mib": (15000,), "cuda_sm": 120, **kw}
+        kw = {"link_gbps": 15.752, **kw}
+        env = _run(_build(at, {"llama.dll": reads}), [*args, *extra], **kw)[1]
+        return {k: v for k, v in env.items() if k in every}
+
+    assert run() == {}  # Linux
+    monkeypatch.setattr(sys, "platform", "win32")
+    for free in (15000, 15360, 15361):
+        assert run(gpu_free_mib = (free,)) == every, free
+    for kw in (
+        {"gpu_free_mib": (14999,)},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+        {"cuda_sm": 89},
+        {"backend": "rocm"},
+        {"gpu_free_mib": (15000, 15000), "n_gpus": 2},
+        {"env": {"LLAMA_KV_LEND": "8192"}},
+        {"reads": (CHAIN, EXPERTS_AT)},
+    ):
+        assert run(**kw) == {}, kw
+    for flag, value in (
+        ("-m", Q4_GGUF),
+        ("-c", "32768"),
+        ("--fit-target", "1024"),
+        ("--ubatch-size", "2048"),
+        ("--cache-type-k", "q8_0"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "draft-mtp"),
+    ):
+        assert run((flag, value)) == {}, flag
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert run() == {}
 
 
 def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launches(tmp_path, linux, monkeypatch):

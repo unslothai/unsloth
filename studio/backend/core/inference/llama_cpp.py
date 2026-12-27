@@ -16943,6 +16943,26 @@ def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return 0 < have <= _VRAM_FLOOR_RESERVE_MIB
 
 
+def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launch timed at 15,000 MiB free: its reserve of 192 MiB and the fit margin of Windows kept 1,276 MiB free."""
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _FREE_MIB_16_WINDOWS_DESKTOP,
+        192,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
+        linux_only = False,
+    )
+    return (
+        _prompt_free_floor_launch(cmd, env, row = row)
+        and _argv_moe_cache_auto(cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _single_device_fit_margin(cmd, env) == 2048
+        and "LLAMA_KV_LEND" not in env
+    )
+
+
 def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """With the cache on and the weights mmap-loaded, spilled experts sit in a CPU_Mapped buffer."""
     if not _moe_cache_on(cmd, env):
@@ -17141,6 +17161,7 @@ _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
@@ -18830,6 +18851,20 @@ _PIN_OPT_INS = (
                 (),
             ),
         )
+    ),
+    # RTX 5090 played as a 16 GB card with a desktop on it, 15,000 MiB free: prompts 1.15x to 1.18x.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_iq3_windows_desktop_prompts,
+        host = _x86_64_windows,
+        free_mib = _FREE_MIB_16_WINDOWS_DESKTOP,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        sets = (("LLAMA_MOE_EXPERTS_AT", "1"), ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "192")),
+        markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
