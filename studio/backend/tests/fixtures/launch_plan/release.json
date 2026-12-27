@@ -397,11 +397,165 @@
 "in": [
 "cuda-linux/libggml-base.so.1.3.0",
 "cuda-linux/libggml-cpu-haswell.so",
+"cuda-linux/libggml-cuda.so",
+"cuda-linux/libllama.so.1.2.0",
+"cuda-linux/libmtmd.so.1.2.0",
+"cuda-win/ggml-base.dll",
+"cuda-win/ggml-cpu-haswell.dll",
+"cuda-win/ggml-cuda.dll",
+"cuda-win/llama.dll",
+"cuda-win/mtmd.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libggml-cpu-haswell.so",
+"rocm-linux/libggml-hip.so",
+"rocm-linux/libllama.so.1.2.0",
+"rocm-linux/libmtmd.so.1.2.0",
+"rocm-win/ggml-base.dll",
+"rocm-win/ggml-cpu-haswell.dll",
+"rocm-win/ggml-hip.dll",
+"rocm-win/llama.dll",
+"rocm-win/mtmd.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-linux/libggml-cpu-haswell.so",
+"vulkan-linux/libggml-vulkan.so",
+"vulkan-linux/libllama.so.1.2.0",
+"vulkan-linux/libmtmd.so.1.2.0",
+"vulkan-win/ggml-base.dll",
+"vulkan-win/ggml-cpu-haswell.dll",
+"vulkan-win/ggml-vulkan.dll",
+"vulkan-win/llama.dll",
+"vulkan-win/mtmd.dll"
+],
+"has": [
+"GGML_TYPE_F16",
+"GGML_TYPE_F32",
+"GGML_TYPE_I32"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libggml-cpu-haswell.so",
+"cuda-linux/libggml-cuda.so",
+"cuda-linux/libllama.so.1.2.0",
+"cuda-win/ggml-base.dll",
+"cuda-win/ggml-cpu-haswell.dll",
+"cuda-win/ggml-cuda.dll",
+"cuda-win/llama.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libggml-cpu-haswell.so",
+"rocm-linux/libggml-hip.so",
+"rocm-linux/libllama.so.1.2.0",
+"rocm-win/ggml-base.dll",
+"rocm-win/ggml-cpu-haswell.dll",
+"rocm-win/ggml-hip.dll",
+"rocm-win/llama.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-linux/libggml-cpu-haswell.so",
+"vulkan-linux/libllama.so.1.2.0",
+"vulkan-win/ggml-base.dll",
+"vulkan-win/ggml-cpu-haswell.dll",
+"vulkan-win/llama.dll"
+],
+"has": [
+"GGML_TYPE_I64"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libggml-cpu-haswell.so",
+"cuda-linux/libggml-cuda.so",
+"cuda-win/ggml-base.dll",
+"cuda-win/ggml-cpu-haswell.dll",
+"cuda-win/ggml-cuda.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libggml-cpu-haswell.so",
+"rocm-linux/libggml-hip.so",
+"rocm-win/ggml-base.dll",
+"rocm-win/ggml-cpu-haswell.dll",
+"rocm-win/ggml-hip.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-linux/libggml-cpu-haswell.so",
+"vulkan-linux/libggml-vulkan.so",
+"vulkan-win/ggml-base.dll",
+"vulkan-win/ggml-cpu-haswell.dll",
+"vulkan-win/ggml-vulkan.dll"
+],
+"has": [
+"GGML_TYPE_BF16"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libggml-cpu-haswell.so",
+"cuda-win/ggml-base.dll",
+"cuda-win/ggml-cpu-haswell.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libggml-cpu-haswell.so",
+"rocm-win/ggml-base.dll",
+"rocm-win/ggml-cpu-haswell.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-linux/libggml-cpu-haswell.so",
+"vulkan-win/ggml-base.dll",
+"vulkan-win/ggml-cpu-haswell.dll"
+],
+"has": [
+"GGML_OP_MUL_MAT_ID"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libggml-cpu-haswell.so",
 "vulkan-linux/libggml-base.so.1.3.0",
 "vulkan-linux/libggml-cpu-haswell.so"
 ],
 "has": [
 "libgomp.so.1"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libggml-cuda.so",
+"cuda-win/ggml-base.dll",
+"cuda-win/ggml-cuda.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libggml-hip.so",
+"rocm-win/ggml-base.dll",
+"rocm-win/ggml-hip.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-win/ggml-base.dll"
+],
+"has": [
+"GGML_OP_FLASH_ATTN_EXT_BANDED"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-base.so.1.3.0",
+"cuda-linux/libllama.so.1.2.0",
+"cuda-linux/libmtmd.so.1.2.0",
+"cuda-win/ggml-base.dll",
+"cuda-win/llama.dll",
+"cuda-win/mtmd.dll",
+"rocm-linux/libggml-base.so.1.3.0",
+"rocm-linux/libllama.so.1.2.0",
+"rocm-linux/libmtmd.so.1.2.0",
+"rocm-win/ggml-base.dll",
+"rocm-win/llama.dll",
+"rocm-win/mtmd.dll",
+"vulkan-linux/libggml-base.so.1.3.0",
+"vulkan-linux/libllama.so.1.2.0",
+"vulkan-linux/libmtmd.so.1.2.0",
+"vulkan-win/ggml-base.dll",
+"vulkan-win/llama.dll",
+"vulkan-win/mtmd.dll"
+],
+"has": [
+"GGML_STATUS_SUCCESS"
 ]
 },
 {
@@ -420,6 +574,8 @@
 "vulkan-win/llama.dll"
 ],
 "has": [
+"GGML_MAX_DIMS",
+"GGML_OP_NONE",
 "GGML_SCHED_PREFETCH",
 "GGML_SCHED_PREFETCH_DEPTH",
 "GGML_SCHED_PREFETCH_HEADROOM_MIB"
@@ -501,13 +657,39 @@
 "GGML_ALLOC_PLANS_COMPACT_GROW",
 "GGML_ALLOC_PLANS_TRACE",
 "GGML_ALLOC_VIEW_REUSE",
+"GGML_BACKEND_DEVICE_TYPE_CPU",
+"GGML_BACKEND_META_MAX_DEVICES",
+"GGML_BACKEND_SPLIT_AXIS_0",
+"GGML_BACKEND_SPLIT_AXIS_1",
+"GGML_BACKEND_SPLIT_AXIS_2",
+"GGML_BACKEND_SPLIT_AXIS_MIRRORED",
+"GGML_BACKEND_SPLIT_AXIS_NONE",
+"GGML_BACKEND_SPLIT_AXIS_UNKNOWN",
 "GGML_GALLOCR_RELEASE_HOST",
+"GGML_HASHSET_FULL",
+"GGML_MAX_SRC",
 "GGML_META_DEBUG",
 "GGML_NO_BACKTRACE",
+"GGML_OPT_BUILD_TYPE_GRAD",
+"GGML_OPT_BUILD_TYPE_OPT",
+"GGML_OP_ARGMAX",
+"GGML_OP_FLASH_ATTN_EXT",
+"GGML_OP_GLU",
+"GGML_OP_MUL_MAT",
+"GGML_OP_ROPE_BACK",
+"GGML_OP_SOFT_MAX",
+"GGML_OP_TRANSPOSE",
+"GGML_OP_UNARY",
+"GGML_ROPE_TYPE_VISION",
+"GGML_SCALE_MODE_BILINEAR",
+"GGML_SCALE_MODE_COUNT",
 "GGML_SCHED_DEBUG",
 "GGML_SCHED_DEBUG_REALLOC",
 "GGML_SCHED_EARLY_FA_MASK",
 "GGML_SCHED_INPUT_BATCH",
+"GGML_SCHED_MAX_BACKENDS",
+"GGML_TENSOR_FLAG_PARAM",
+"GGML_TYPE_COUNT",
 "GROUP_NORM",
 "IM2COL_3D",
 "IM2COL_BACK",
@@ -560,6 +742,23 @@
 {
 "in": [
 "cuda-linux/libggml-cpu-haswell.so",
+"cuda-linux/libggml-cuda.so",
+"cuda-win/ggml-cpu-haswell.dll",
+"cuda-win/ggml-cuda.dll",
+"rocm-linux/libggml-cpu-haswell.so",
+"rocm-linux/libggml-hip.so",
+"rocm-win/ggml-cpu-haswell.dll",
+"rocm-win/ggml-hip.dll",
+"vulkan-linux/libggml-cpu-haswell.so",
+"vulkan-win/ggml-cpu-haswell.dll"
+],
+"has": [
+"GGML_TYPE_MXFP4"
+]
+},
+{
+"in": [
+"cuda-linux/libggml-cpu-haswell.so",
 "cuda-win/ggml-cpu-haswell.dll",
 "rocm-linux/libggml-cpu-haswell.so",
 "rocm-win/ggml-cpu-haswell.dll",
@@ -573,8 +772,10 @@
 "AVX512_VNNI",
 "AVX_VNNI",
 "CPU_REPACK",
+"GGML_CPU_AVX2_Q8_K",
 "GGML_CPU_DISABLE_FUSION",
 "GGML_CPU_DOT_INIT",
+"GGML_CPU_EXPERT_CHANNEL_GUARD",
 "GGML_CPU_EXPERT_PIN",
 "GGML_CPU_EXPERT_SPIN_US",
 "GGML_CPU_EXPERT_THREADS",
@@ -594,12 +795,22 @@
 "GGML_CPU_Q8_THREE",
 "GGML_CPU_REPACK_MMID_GEMM",
 "GGML_CPU_REPACK_MMID_GEMM_MIN_ROWS",
+"GGML_CPU_REPACK_MMID_Q4K_EXACT",
 "GGML_CPU_REPACK_MMID_Q4K_MIN_ROWS",
 "GGML_CPU_REPACK_Q51",
 "GGML_CPU_SMALL_GRAPH_ELEMS",
 "GGML_CPU_SMALL_GRAPH_LOG",
 "GGML_CPU_TILED_MM",
 "GGML_CPU_TILED_MM_FORCE",
+"GGML_FA_DR_MAX",
+"GGML_TYPE_IQ4_NL",
+"GGML_TYPE_Q1_0",
+"GGML_TYPE_Q2_K",
+"GGML_TYPE_Q4_0",
+"GGML_TYPE_Q4_K",
+"GGML_TYPE_Q5_K",
+"GGML_TYPE_Q6_K",
+"GGML_TYPE_Q8_0",
 "MATMUL_INT8",
 "RVV_VLEN",
 "WASM_SIMD"
@@ -622,14 +833,6 @@
 "has": [
 "Cuda compilation tools, release 13.3, V.Build 1r/er.37862127_0",
 "Cuda compilation tools, release 13.3, V.Build r/er.37862127_0",
-"GGML_CUDA_FA_VEC_Q",
-"GGML_CUDA_HC_UPMIX",
-"GGML_CUDA_LI_LANES",
-"GGML_CUDA_MMQ_PIPE",
-"GGML_CUDA_QSA_INDEX_STEP",
-"GGML_CUDA_QSA_TOPK_SPARSE",
-"GGML_CUDA_TOPK_INDEXER_FUSED",
-"GGML_CUDA_U4_BITS",
 "NVTX_INJECTION64_PATH",
 "_Z25flash_attn_ext_banded_mmaILi128ELi1EL9ggml_type8EEvPKcS2_S2_S2_PKhS2_PKfPfS7_filllllllllmmmmmmmmmmmmmmmmlllPKiS9_S9_lli",
 "_Z25flash_attn_ext_banded_mmaILi128ELi2EL9ggml_type8EEvPKcS2_S2_S2_PKhS2_PKfPfS7_filllllllllmmmmmmmmmmmmmmmmlllPKiS9_S9_lli",
@@ -665,6 +868,7 @@
 "cuda-linux/libggml-cuda.so",
 "cuda-linux/libllama-common.so.1.2.0",
 "cuda-linux/libllama.so.1.2.0",
+"cuda-win/ggml-cuda.dll",
 "cuda-win/llama-common.dll",
 "cuda-win/llama.dll",
 "rocm-linux/libggml-hip.so",
@@ -726,6 +930,7 @@
 "Cuda compilation tools, release 13.3, V.33",
 "Cuda compilation tools, release 13.3, V13.3",
 "Cuda compilation tools, release 13.3, V3",
+"GGML_BACKEND_BUFFER_USAGE_COMPUTE",
 "GGML_CUDA_AR_P2P",
 "GGML_CUDA_CACHE_ASSIGN_QUICK",
 "GGML_CUDA_CACHE_OVERLAP",
@@ -742,17 +947,22 @@
 "GGML_CUDA_FA_Q8_VERIFY6",
 "GGML_CUDA_FA_Q8_VERIFY6_LIST",
 "GGML_CUDA_FA_SERIAL_KV",
+"GGML_CUDA_FA_VEC_Q",
 "GGML_CUDA_GDN_PREFILL_24",
 "GGML_CUDA_HC_MIX_ARCHS",
+"GGML_CUDA_HC_UPMIX",
 "GGML_CUDA_HOST_MAILBOX",
 "GGML_CUDA_INKLING_MASK_TILES",
+"GGML_CUDA_KEEPALIVE",
 "GGML_CUDA_KEEPALIVE_PROMPT_MIN",
 "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE",
 "GGML_CUDA_KEEPALIVE_YIELD",
 "GGML_CUDA_KV_RESIDENT",
 "GGML_CUDA_KV_RESIDENT_GATHER",
+"GGML_CUDA_LI_LANES",
 "GGML_CUDA_MIXER_STREAM_PAD",
 "GGML_CUDA_MMQ_EXACT_CVT",
+"GGML_CUDA_MMQ_PIPE",
 "GGML_CUDA_MMQ_PIPE_EST",
 "GGML_CUDA_MMQ_PIPE_ID",
 "GGML_CUDA_MMQ_PIPE_ID_IQ2",
@@ -765,12 +975,16 @@
 "GGML_CUDA_MOE_MISS_STREAM",
 "GGML_CUDA_PDL",
 "GGML_CUDA_Q8_1_ONCE",
+"GGML_CUDA_QSA_INDEX_STEP",
 "GGML_CUDA_QSA_OOM_RETRY",
 "GGML_CUDA_QSA_STEP_SELECT",
+"GGML_CUDA_QSA_TOPK_SPARSE",
 "GGML_CUDA_QSA_TOPK_SPARSE_MAX_NKV",
+"GGML_CUDA_TOPK_INDEXER_FUSED",
 "GGML_CUDA_TOPK_INDEXER_ONEBLOCK_MAX",
 "GGML_CUDA_TOPK_ONEBLOCK_MAX_NCOLS",
 "GGML_CUDA_TOP_K_MASK_SPLIT",
+"GGML_CUDA_U4_BITS",
 "GGML_CUDA_U4_FORCE",
 "GGML_CUDA_U4_FUSION",
 "GGML_CUDA_U4_REF",
@@ -789,8 +1003,10 @@
 "%s: GGML_HIP_FA_WMMA_512=1: head-512 prompt attention (n_q > 8, 8+ query heads per K/V head) uses WMMA on RDNA3/RDNA4",
 "FA_QUANTS",
 "GGML_CUDA_ALLREDUCE",
+"GGML_CUDA_ARGMAX_ROWS_MAX",
 "GGML_CUDA_AR_BF16_THRESHOLD",
 "GGML_CUDA_AR_COPY_CHUNK_BYTES",
+"GGML_CUDA_AR_COPY_MAX_CHUNKS",
 "GGML_CUDA_AR_COPY_THRESHOLD",
 "GGML_CUDA_BANDED_NO_QUANT_TILES",
 "GGML_CUDA_BANDED_NO_VEC",
@@ -798,20 +1014,29 @@
 "GGML_CUDA_BLAS_PREINIT",
 "GGML_CUDA_BLAS_PREINIT_COPY",
 "GGML_CUDA_CONVERT_SCRATCH",
+"GGML_CUDA_CONV_CHAIN_DEBUG",
 "GGML_CUDA_COPY_BATCH",
 "GGML_CUDA_COPY_REGIONS_KERNEL",
 "GGML_CUDA_CUBLAS_COMPUTE_TYPE",
 "GGML_CUDA_DEBUG_BALLAST_MIB",
 "GGML_CUDA_DEBUG_BALLAST_TOUCH_MS",
 "GGML_CUDA_DEPTH_MIX_DEBUG",
+"GGML_CUDA_DEPTH_MIX_MAX_ROWS",
+"GGML_CUDA_DEPTH_MIX_SHADOW",
 "GGML_CUDA_DEVICES",
 "GGML_CUDA_DISABLE_ADD_RMS_NORM_FUSION",
+"GGML_CUDA_DISABLE_BANDED_MMA",
 "GGML_CUDA_DISABLE_BLACKWELL_DC_DECODE_TUNING",
+"GGML_CUDA_DISABLE_CONCAT_FLAT",
 "GGML_CUDA_DISABLE_DEPTH_MIX_FUSION",
 "GGML_CUDA_DISABLE_DEPTH_MIX_NORM_FUSION",
 "GGML_CUDA_DISABLE_FUSION",
+"GGML_CUDA_DISABLE_GATED_NORM_FUSION",
+"GGML_CUDA_DISABLE_GATE_MUL_ADD_FUSION",
+"GGML_CUDA_DISABLE_GDN_CONV_FUSION",
 "GGML_CUDA_DISABLE_GDN_PROLOGUE_FUSION",
 "GGML_CUDA_DISABLE_GRAPHS",
+"GGML_CUDA_DISABLE_HC_MIX_FUSION",
 "GGML_CUDA_DISABLE_INKLING_SHARED_CONV",
 "GGML_CUDA_DISABLE_INKLING_SHARED_LOOP_CTRL",
 "GGML_CUDA_DISABLE_MMID_GEMM",
@@ -819,6 +1044,7 @@
 "GGML_CUDA_DISABLE_MMVQ_F32_MULTI",
 "GGML_CUDA_DISABLE_MMVQ_MULTI",
 "GGML_CUDA_DISABLE_MOE_VEC_ROWS4",
+"GGML_CUDA_DISABLE_PRODUCER_Q8_1",
 "GGML_CUDA_DISABLE_Q8_1_REUSE",
 "GGML_CUDA_DISABLE_ROW_NORM_DIV_FUSION",
 "GGML_CUDA_DISABLE_SHEXP_STREAM",
@@ -829,6 +1055,7 @@
 "GGML_CUDA_FA_HOT_KERNEL",
 "GGML_CUDA_FA_HOT_ROWS",
 "GGML_CUDA_FA_SPARSE_BATCH",
+"GGML_CUDA_FA_VEC_GQA_SHARE",
 "GGML_CUDA_FA_VEC_SKIP_MASKED",
 "GGML_CUDA_FUSE_GEMMA4_TAIL",
 "GGML_CUDA_FUSE_GEMMA4_TAIL_MULTI",
@@ -837,6 +1064,7 @@
 "GGML_CUDA_GDN_PROLOGUE_MAX_TOKENS",
 "GGML_CUDA_GEMMA4_FUSE_CENSUS",
 "GGML_CUDA_GET_ROWS_JOIN",
+"GGML_CUDA_GET_ROWS_JOIN_MAX",
 "GGML_CUDA_GRAPH_CHUNK_JOIN",
 "GGML_CUDA_GRAPH_CHUNK_SIZE",
 "GGML_CUDA_GRAPH_DEBUG",
@@ -849,6 +1077,7 @@
 "GGML_CUDA_GRAPH_STABLE",
 "GGML_CUDA_GRAPH_STABLE_MIN_FREE_MB",
 "GGML_CUDA_GRAPH_STABLE_VARIANTS",
+"GGML_CUDA_HC_MIX",
 "GGML_CUDA_HC_MIX_MULTI_GPU",
 "GGML_CUDA_HC_MIX_POST",
 "GGML_CUDA_HC_MIX_PREFETCH_KB",
@@ -859,10 +1088,16 @@
 "GGML_CUDA_HC_STEP_FUSE",
 "GGML_CUDA_HOST_MAILBOX_FALLBACK",
 "GGML_CUDA_HOST_SYNC",
+"GGML_CUDA_INPUT_BATCH",
 "GGML_CUDA_INPUT_BATCH_STATS",
 "GGML_CUDA_LI_GATHER_FUSE",
+"GGML_CUDA_LOOP_CTRL_MAX_TOKENS",
+"GGML_CUDA_MAX_DEVICES",
+"GGML_CUDA_MAX_STREAMS",
+"GGML_CUDA_MMID_LEGACY",
 "GGML_CUDA_MMQ_FEW_ARCH",
 "GGML_CUDA_MMQ_FEW_MULTI",
+"GGML_CUDA_MMQ_FIXUP_FAST",
 "GGML_CUDA_MMQ_MOE_J",
 "GGML_CUDA_MMQ_MOE_OCC",
 "GGML_CUDA_MMQ_PREC",
@@ -870,13 +1105,18 @@
 "GGML_CUDA_MMVQ_BATCH_ROWS1",
 "GGML_CUDA_MMVQ_BATCH_SMALL_K",
 "GGML_CUDA_MMVQ_F32_ACT",
+"GGML_CUDA_MMVQ_F32_WPR",
 "GGML_CUDA_MMVQ_GROUP",
 "GGML_CUDA_MMVQ_MULTI_NCOLS1",
 "GGML_CUDA_MMVQ_NVFP4_PACK",
 "GGML_CUDA_MMVQ_UNROLL",
 "GGML_CUDA_MMVQ_WPR",
 "GGML_CUDA_MMVQ_WPR_LOW",
+"GGML_CUDA_MM_IDS_PLACE_MAX",
+"GGML_CUDA_MM_IDS_SORT",
 "GGML_CUDA_MOE_COMPACT_BLOCKS",
+"GGML_CUDA_MOE_COMPACT_FETCH",
+"GGML_CUDA_MOE_REDUCE_COL_GRID",
 "GGML_CUDA_MOE_REDUCE_INPLACE",
 "GGML_CUDA_MOE_SCALE_REDUCE",
 "GGML_CUDA_MOE_STEP_TAIL",
@@ -890,9 +1130,11 @@
 "GGML_CUDA_REGISTER_HOST",
 "GGML_CUDA_ROUTER_TOPK_FUSION",
 "GGML_CUDA_SHEXP_PLAN_ALL_BATCHES",
+"GGML_CUDA_SHORT_CONV_MAX_K",
 "GGML_CUDA_SSM_CONV_FUSE_PREFILL",
 "GGML_CUDA_TOP_K_ROWS_COUNT",
-"GGML_HIP_FA_WMMA_512"
+"GGML_HIP_FA_WMMA_512",
+"GGML_TYPE_NVFP4"
 ]
 },
 {
@@ -906,6 +1148,7 @@
 ],
 "has": [
 "GGML_OP_OFFLOAD_MIN_BATCH",
+"GGML_TYPE_F8_E4M3",
 "NATIVE_FP8"
 ]
 },
@@ -916,24 +1159,7 @@
 "rocm-win/ggml-hip.dll"
 ],
 "has": [
-"GGML_CUDA_CONV_CHAIN_DEBUG",
-"GGML_CUDA_DEPTH_MIX_SHADOW",
-"GGML_CUDA_DISABLE_BANDED_MMA",
-"GGML_CUDA_DISABLE_CONCAT_FLAT",
-"GGML_CUDA_DISABLE_GATED_NORM_FUSION",
-"GGML_CUDA_DISABLE_GATE_MUL_ADD_FUSION",
-"GGML_CUDA_DISABLE_GDN_CONV_FUSION",
-"GGML_CUDA_DISABLE_HC_MIX_FUSION",
-"GGML_CUDA_DISABLE_PRODUCER_Q8_1",
-"GGML_CUDA_FA_VEC_GQA_SHARE",
-"GGML_CUDA_HC_MIX",
-"GGML_CUDA_INPUT_BATCH",
-"GGML_CUDA_MMID_LEGACY",
-"GGML_CUDA_MMQ_FIXUP_FAST",
-"GGML_CUDA_MMVQ_F32_WPR",
-"GGML_CUDA_MM_IDS_SORT",
-"GGML_CUDA_MOE_COMPACT_FETCH",
-"GGML_CUDA_MOE_REDUCE_COL_GRID"
+"GGML_PREC_Q8"
 ]
 },
 {
@@ -1189,7 +1415,8 @@
 "LLAMA_MTP_KV_WINDOW_FIRST",
 "LLAMA_MTP_OVERLAP_TARGET",
 "LLAMA_SAMPLER_DISABLE_FAST_DIST",
-"LLAMA_SPEC_STATEFUL_MATCH"
+"LLAMA_SPEC_STATEFUL_MATCH",
+"LLAMA_SPEC_TREE_N"
 ]
 },
 {
@@ -1617,6 +1844,7 @@
 "LLAMA_SERVER_PREEMPT_SWA_READ",
 "LLAMA_SERVER_PREEMPT_TRIM_CKPT",
 "LLAMA_SERVER_PROMPT_SHARE",
+"LLAMA_SERVER_RAM_GUARD",
 "LLAMA_SERVER_RAM_MARGIN_MIB",
 "LLAMA_SERVER_ROLLBACK_ERROR",
 "LLAMA_SERVER_ROLLBACK_REFUSE",
@@ -1653,23 +1881,6 @@
 ],
 "has": [
 "LLAMA_PREEMPT_PARK_HUGEPAGE"
-]
-},
-{
-"in": [
-"cuda-linux/libllama.so.1.2.0",
-"cuda-win/llama-common.dll",
-"cuda-win/llama.dll",
-"rocm-linux/libllama-common.so.1.2.0",
-"rocm-linux/libllama.so.1.2.0",
-"rocm-win/llama-common.dll",
-"rocm-win/llama.dll",
-"vulkan-linux/libllama.so.1.2.0",
-"vulkan-win/llama-common.dll",
-"vulkan-win/llama.dll"
-],
-"has": [
-"LLAMA_SPEC_TREE_N"
 ]
 },
 {
@@ -1737,6 +1948,8 @@
 "LLAMA_GRAPH_REUSE_DISABLE",
 "LLAMA_GRAPH_SMALL_CACHE",
 "LLAMA_GRAPH_SMALL_CACHE_MOE",
+"LLAMA_GRETYPE_CHAR_NOT",
+"LLAMA_GRETYPE_TOKEN_NOT",
 "LLAMA_HIP_PROMPT_DOWN_DMA",
 "LLAMA_INKLING_BANDED_CAUSAL",
 "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
@@ -1747,6 +1960,7 @@
 "LLAMA_KQ_MASK_FAST",
 "LLAMA_KVU_QSAPOOL",
 "LLAMA_KVU_RESIDENT",
+"LLAMA_KVU_RSROWS",
 "LLAMA_KV_CACHE_DEBUG",
 "LLAMA_KV_FINITE",
 "LLAMA_KV_HOST_FALLBACK",
@@ -1791,6 +2005,9 @@
 "LLAMA_LOGITS_ONCE",
 "LLAMA_LOGITS_TOPK",
 "LLAMA_LOGITS_TOPK_STATS",
+"LLAMA_MAX_EXPERTS",
+"LLAMA_MAX_LAYERS",
+"LLAMA_MAX_SEQ",
 "LLAMA_MLOCK_AVAILABLE_MIB",
 "LLAMA_MLOCK_LIMIT_MIB",
 "LLAMA_MLOCK_OVERCOMMIT",
@@ -1934,6 +2151,8 @@
 "LLAMA_QSA_VIEW",
 "LLAMA_QSA_VIEW_CHECK",
 "LLAMA_QWEN4_HC_NORM_DEVICE",
+"LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED",
+"LLAMA_ROPE_TYPE_MROPE",
 "LLAMA_RS_KEEP_OPEN_CELLS",
 "LLAMA_RS_PENDING_FIRST",
 "LLAMA_SCHED_SIZE_CACHE",
@@ -1946,7 +2165,10 @@
 "LLAMA_SWA_TYPE_NONE",
 "LLAMA_SWA_TYPE_STANDARD",
 "LLAMA_SWA_TYPE_SYMMETRIC",
+"LLAMA_TOKEN_NULL",
 "LLAMA_TREE_CHECK",
+"LLAMA_VOCAB_TYPE_BPE",
+"LLAMA_VOCAB_TYPE_NONE",
 "MSA_MAX_ELEMS",
 "indexer_sel_rows",
 "inkling2_loop: %zu cache slots exceed the maximum of %d",
@@ -1974,6 +2196,8 @@
 "has": [
 "%s: experts at their slots: not used for %ld tensors so far, the addresses of the MoE cache and of the compute buffer are too far apart",
 "LLAMA_MMAP_POPULATE",
+"LLAMA_ROPE_SCALING_TYPES",
+"LLAMA_ROPE_SECTION_ORDERS",
 "POSIX_MADV_RANDOM",
 "POSIX_MADV_WILLNEED"
 ]
@@ -2227,19 +2451,6 @@
 ],
 "has": [
 "SOFT_MAX"
-]
-},
-{
-"in": [
-"cuda-win/ggml-cpu-haswell.dll",
-"rocm-linux/libggml-cpu-haswell.so",
-"rocm-win/ggml-cpu-haswell.dll",
-"vulkan-win/ggml-cpu-haswell.dll"
-],
-"has": [
-"GGML_CPU_AVX2_Q8_K",
-"GGML_CPU_EXPERT_CHANNEL_GUARD",
-"GGML_CPU_REPACK_MMID_Q4K_EXACT"
 ]
 },
 {
@@ -3259,17 +3470,6 @@
 {
 "in": [
 "cuda-win/llama-server-impl.dll",
-"rocm-linux/libllama-server-impl.so",
-"rocm-win/llama-server-impl.dll",
-"vulkan-win/llama-server-impl.dll"
-],
-"has": [
-"LLAMA_SERVER_RAM_GUARD"
-]
-},
-{
-"in": [
-"cuda-win/llama-server-impl.dll",
 "rocm-win/llama-common.dll",
 "rocm-win/llama-server-impl.dll",
 "vulkan-win/llama-server-impl.dll"
@@ -3347,7 +3547,8 @@
 "vulkan-win/ggml-cpu-haswell.dll"
 ],
 "has": [
-"GGML_CPU_WIDTH_GENERATIONS"
+"GGML_CPU_WIDTH_GENERATIONS",
+"GGML_EXIT_ABORTED"
 ]
 },
 {
@@ -3714,15 +3915,6 @@
 },
 {
 "in": [
-"rocm-linux/libllama.so.1.2.0",
-"rocm-win/llama.dll"
-],
-"has": [
-"LLAMA_KVU_RSROWS"
-]
-},
-{
-"in": [
 "rocm-linux/libmtmd.so.1.2.0"
 ],
 "has": [
@@ -3826,6 +4018,10 @@
 "FLOATMXINT8_T",
 "FLOATUE8M0_T",
 "GELU_MUL",
+"GGML_OP_ADD_ID",
+"GGML_OP_CLAMP",
+"GGML_OP_SCALE",
+"GGML_TYPE_Q8_1",
 "GGML_VK_ALLOW_GRAPHICS_QUEUE",
 "GGML_VK_ALLOW_SYSMEM_FALLBACK",
 "GGML_VK_ASYNC_USE_TRANSFER_QUEUE",
