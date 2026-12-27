@@ -88,3 +88,30 @@ def test_a_pass_without_gradients_leaves_no_weights_behind(weights):
             assert not layer(x).requires_grad
         layer(x).sum().backward()
     assert layer.weight.grad is not None and bool(layer.weight.grad.any())
+
+
+def test_a_pass_inside_evaluation_keeps_the_cast_weights(monkeypatch):
+    import torch
+
+    from unsloth.models.rl_replacements import _unsloth_no_grad_pass
+
+    cleared = []
+    monkeypatch.setattr(torch, "clear_autocast_cache", lambda: cleared.append(1))
+    with torch.no_grad():
+        with _unsloth_no_grad_pass():
+            pass
+        assert not cleared and not torch.is_grad_enabled()
+    with _unsloth_no_grad_pass():
+        pass
+    assert cleared and torch.is_grad_enabled()
+
+
+@pytest.mark.parametrize(
+    "name", ["prediction_step", "compute_reference_log_probs", "compute_ref_log_probs"]
+)
+def test_passes_that_no_training_pass_follows_stay_as_they_are(name):
+    from unsloth.models.rl_replacements import kto_trainer_kl_pass_keeps_lora_grads as patch
+
+    source = "        with torch.no_grad():\n            pass\n"
+    assert patch(name, source) == source
+    assert "_unsloth_no_grad_pass()" in patch("_compute_kl_logps", source)

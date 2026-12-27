@@ -13876,12 +13876,17 @@ class _unsloth_no_grad_pass(torch.no_grad):
 
     def __exit__(self, *exc):
         super().__exit__(*exc)
-        torch.clear_autocast_cache()
+        if self.prev:
+            torch.clear_autocast_cache()
 
 
 def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
-    # Appended last: the patches above match TRL's own text. No training pass follows the reference log probs.
-    if function_name == "compute_reference_log_probs":
+    # Appended last: the patches above match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
         return function
     return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
 
