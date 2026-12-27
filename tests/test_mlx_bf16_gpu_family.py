@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -112,6 +113,27 @@ def test_memory_stats_describe_the_gpu(monkeypatch):
         _mlx_peak_memory_bytes = lambda: 8,
     )
     assert stats() == (("Apple M4", 64), 8.0, 64.0)
+
+
+def test_real_mlx_describes_the_gpu_while_another_thread_runs_on_the_cpu():
+    mx = pytest.importorskip("mlx.core")
+    if not mx.metal.is_available():
+        pytest.skip("needs a Metal GPU")
+    bf16 = _is_bfloat16_supported()
+    stats = _function(
+        "get_gpu_memory_stats",
+        _UnslothDeviceStats = lambda name, total: (name, total),
+        _bytes_to_gb = float,
+        _mlx_peak_memory_bytes = lambda: 0,
+    )
+    with ThreadPoolExecutor(1) as other:
+        read = lambda: other.submit(lambda: (bf16(), stats())).result()
+        want = read()
+        assert want[1][0][1] > 0
+        with mx.stream(mx.cpu):
+            # The default device is one per process: a bare call on the other thread describes the CPU.
+            assert "memory_size" not in other.submit(mx.device_info).result()
+            assert read() == want
 
 
 @pytest.mark.parametrize("info,_expected", CASES)
