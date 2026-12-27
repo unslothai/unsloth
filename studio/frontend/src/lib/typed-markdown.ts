@@ -45,6 +45,7 @@ function afterEdits(edits: TextEdit[]) {
       const [start, end, length] = edits[next++];
       shift += length - (end - start);
     }
+    // An edit across the offset cannot be split.
     if (next < edits.length && edits[next][0] < offset) return;
     return offset + shift;
   };
@@ -110,6 +111,7 @@ export function scrollToFootnote(link: Element, href: string): boolean {
   const targets = message?.querySelectorAll<HTMLElement>("[id]") ?? [];
   const element = [...targets].find((target) => target.id === `user-content-${id}`);
   if (!element) return false;
+  // Without the attribute, focus() does nothing.
   if (element.tabIndex < 0) element.tabIndex = -1;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ block: "nearest" });

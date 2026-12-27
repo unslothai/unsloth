@@ -37,7 +37,7 @@ const PLUGINS = {
 
 const DRAFT_COMPONENTS: Components = {
   a: ({ children }) => <span className="text-primary underline">{children}</span>,
-  // Never fetched: typing an address must not contact it.
+  // Never fetched: typing or sending an address must not contact it.
   img: ({ alt }) => <span className="text-muted-foreground">[{alt || "image"}]</span>,
   table: StaticMarkdownTable,
 };
