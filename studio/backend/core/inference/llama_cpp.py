@@ -13965,9 +13965,8 @@ _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
-# Below that RAM: the fixed cache with the experts read from the mapped file, never copied into RAM or page-locked.
 _QWEN4_MAPPED_CACHE_ENV = "UNSLOTH_QWEN4_MAPPED_CACHE"
-# File name start -> least available RAM (MiB). Measured on an RTX 5060 Ti 16 GB: RAM must hold most of the CPU's experts.
+# File name start -> least available RAM (MiB): RAM must hold most of the CPU's experts, which stay in the mapped file.
 _QWEN4_MAPPED_CACHE_RAM_MIB = {"qwen4-35b-a3b-ud-iq3_xxs": 9000}
 _QWEN4_MAPPED_CACHE_CARD_MIB = (14 * 1024, 16 * 1024)
 # CUDA keeps auto while RAM misses at most this share of routed experts.
@@ -35508,6 +35507,14 @@ class LlamaCppBackend:
             and _x86_64_linux()
             and self._mtp_draft_gpu_backend(binary) == "cuda"
             and self._is_qwen4_model(model_path)
+            and self._moe_cache_pageable_admits(
+                binary,
+                rocm = False,
+                is_vulkan_backend = False,
+                host_expert_bytes = 0,
+                growth_bytes = 0,
+                env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
+            )
         )
 
     def _is_qwen4_model(self, model_path: Optional[str]) -> bool:

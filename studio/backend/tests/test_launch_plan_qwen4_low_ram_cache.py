@@ -65,3 +65,14 @@ def test_the_users_own_copy_setting_keeps_its_launch(tmp_path, value):
     )
     assert on[cell][2] == off[cell][2]
     assert H.flag(on[cell][2], "--moe-cache-mib") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_without_prompt_reuse_no_cache_is_added(tmp_path):
+    cell = SMALL_CACHE[0]
+    env = {"LLAMA_MOE_CACHE_PROMPT_REUSE": "0"}
+    on, off = H.plan_variants(
+        tmp_path, [([cell], env), ([cell], {**env, SWITCH: "off"})], profiles = PROFILES
+    )
+    assert on[cell][2] == off[cell][2]
+    assert H.flag(on[cell][2], "--moe-cache-mib") is None
