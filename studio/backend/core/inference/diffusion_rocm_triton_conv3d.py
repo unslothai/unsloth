@@ -23,7 +23,6 @@ SELFCHECK_REL_L2 = 1e-2
 # Archs / VAE classes routed with the env unset.
 DEFAULT_ON_ARCHES: tuple = ("gfx1151",)
 DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
-# Decoders that run each layer once per clip or tile.
 ONE_PASS_VAES: tuple = ("AutoencoderKLLTX2Video",)
 VAE_KILL_ENVS: dict = {"AutoencoderKLLTX2Video": "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2"}
 # Archs with tuned kernel tables (ROCm/aiter PR #6973); other gfx11 archs borrow them by explicit opt-in only.
@@ -363,7 +362,6 @@ def _reraise(torch: Any, exc: BaseException) -> bool:
 def _attempt(
     mod: Any, input: Any, weight: Any, bias: Any, key: tuple, gated: bool, logger: Any
 ) -> tuple:
-    """(output or None, the COUNTS entry when None, route name)."""
     import torch
 
     x_shape, w_shape, stride, padding, dilation = key[:5]
@@ -378,7 +376,7 @@ def _attempt(
             dilation,
             contiguous = input.is_contiguous(),
         )
-    except Exception:  # noqa: BLE001 - shape the dispatcher rejects (non-positive output, ...)
+    except Exception:  # noqa: BLE001
         return None, "fallback_shape", ""
     route = route.name
     if key in _FAILED:
@@ -395,7 +393,7 @@ def _attempt(
         if weight.dim() == 4:
             return mod.conv2d_planes(input, weight, bias, padding), "", route
         return mod.conv3d(input, weight, bias, stride, padding, dilation), "", route
-    except Exception as exc:  # noqa: BLE001 - not again for this shape
+    except Exception as exc:  # noqa: BLE001
         if _reraise(torch, exc):
             raise
         if _hip_oom(exc):
@@ -480,7 +478,7 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
-            mod.ALLOW_WINOGRAD = False  # the next call checks the direct kernels alone
+            mod.ALLOW_WINOGRAD = False
             return original(input, weight, bias)
         w_shape, stride, padding, dilation = _args_3d(module)
         key = (
@@ -495,9 +493,7 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         y, why, route = _attempt(mod, x, weight, bias, key, gated, logger)
         if flat:
             y = None if y is None else y.squeeze(2)
-        elif y is None and route.startswith(
-            "WINOGRAD"
-        ):  # cold, short of memory or failed: the direct kernel
+        elif y is None and route.startswith("WINOGRAD"):
             with mod.direct_only():
                 y, why, _ = _attempt(mod, input, weight, bias, (*key, "direct"), gated, logger)
         COUNTS["routed" if y is not None else why] += 1
@@ -673,7 +669,6 @@ def _settled_sc_key(
     dtype: Any,
     arch: Optional[str] = None,
 ) -> str:
-    """The self-check that counts: once the one with Winograd failed, that of the direct kernels alone."""
     sk = _sc_key(mod, dtype, arch)
     if getattr(mod, "ALLOW_WINOGRAD", False) and _PB.get("selfcheck", {}).get(sk) is False:
         mod.ALLOW_WINOGRAD = False
@@ -906,7 +901,7 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
     _refresh()
     if vk in _READY:
         return True
-    if vk in _REFUSED or key[-1] == "direct":  # a stand-in is not worth a build
+    if vk in _REFUSED or key[-1] == "direct":
         return False
     spec = _spec(
         key[0],
@@ -1015,7 +1010,6 @@ def _kick(logger: Any = None) -> bool:
 
 
 def _release_winograd_filters() -> None:
-    """Up to 4 GiB for Wan 2.2 that the next clip's denoiser can use; the next decode makes them again."""
     prepack = sys.modules.get(f"{__package__}.rocm_triton_conv3d._prepack")
     if prepack is not None:
         prepack._PACK_CACHE_3D_WINOGRAD_HW.release()

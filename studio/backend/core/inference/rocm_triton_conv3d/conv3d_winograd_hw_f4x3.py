@@ -93,8 +93,6 @@ def _winograd_hw_f4x3_input_transform_kernel(
     BLOCK_T: tl.constexpr,
     BLOCK_C: tl.constexpr,
 ):
-    """Apply BᵀdB to every input plane, BLOCK_T neighbouring tiles at a time."""
-    # X: [C, D, H, W_in]
     stride_x_w: tl.constexpr = 1
     stride_x_h = W_in
     stride_x_d = H * W_in
@@ -156,7 +154,6 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_SIZE_M: tl.constexpr,
 ):
-    """Reduce the depth taps (three, or one for a picture) with a batched GEMM for each transform."""
     # V: [36, T_v, C_pad]; U: [TAPS, 36, K_pad, C_pad]; M: [36, T_out, K_out]
     K_pad: tl.constexpr = (K_out + BLOCK_N - 1) // BLOCK_N * BLOCK_N
     stride_v_c: tl.constexpr = 1
@@ -237,7 +234,6 @@ def _winograd_hw_f4x3_output_transform_kernel(
     HAS_BIAS: tl.constexpr,
     ACTIVATION: tl.constexpr,
 ):
-    """Apply AᵀMA with bias and activation to every output tile, BLOCK_T neighbours at a time."""
     stride_m_tile: tl.constexpr = K_out
     stride_m_alpha = T_out * K_out
     # Y: NCDHW [N, K_out, OD, P, Q]

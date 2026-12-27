@@ -92,7 +92,6 @@ def _winograd_f4x3_input_transform(
     BLOCK_T: tl.constexpr,
     BLOCK_C: tl.constexpr,
 ):
-    """Load the 6x6 input tiles, apply B-transforms, and store V."""
     INPUT_DTYPE: tl.constexpr = X.type.element_ty
     stride_v_tile: tl.constexpr = C_pad
     stride_v_alpha = T * C_pad
@@ -221,7 +220,6 @@ def _winograd_f4x3_input_transform(
                 else:
                     d55 = val
 
-    # fp32 arithmetic; every value stays within the largest input.
     t00, t10, t20, t30, t40, t50 = _b6(d00, d10, d20, d30, d40, d50)
     t01, t11, t21, t31, t41, t51 = _b6(d01, d11, d21, d31, d41, d51)
     t02, t12, t22, t32, t42, t52 = _b6(d02, d12, d22, d32, d42, d52)
@@ -294,7 +292,6 @@ def _winograd_f4x3_output_transform(
     HAS_BIAS: tl.constexpr,
     ACTIVATION: tl.constexpr,
 ):
-    """Load M, apply A-transforms with epilogue, and store the 4x4 tiles."""
     m_mask = n_valid & k_mask
     m00 = tl.load(m_base + 0 * stride_m_alpha, mask = m_mask, other = 0.0)
     m01 = tl.load(m_base + 1 * stride_m_alpha, mask = m_mask, other = 0.0)

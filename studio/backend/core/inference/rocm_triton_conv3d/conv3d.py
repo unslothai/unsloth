@@ -68,7 +68,6 @@ from ._utils import (
 )
 
 
-# When False an eligible 3x3x3 runs the cblocked kernel.
 ALLOW_WINOGRAD = False
 # Below this the direct kernel stays: ten 1024 x 1024 layers of the Wan 2.2 5B decoder do 3% of its multiplications,
 # and their transformed filters would hold 2.1 GiB (four times the plain weight pack).
@@ -80,7 +79,6 @@ _DIRECT = threading.local()
 
 @contextlib.contextmanager
 def direct_only():
-    """This thread's calls keep to the direct kernels."""
     before = getattr(_DIRECT, "on", False)
     _DIRECT.on = True
     try:
@@ -370,8 +368,7 @@ def conv3d_winograd_hw_f4x3(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """2.5D Winograd: F(4x4,3x3) on H,W plus direct depth; needs 3x3x3 or 1x3x3, stride 1, dilation 1, C>=4.
-    A Conv2d weight is passed as it is, so its transformed copy is found again."""
+    """A Conv2d weight is passed as it is, so its transformed copy is found again."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = "ncdhw")

@@ -203,7 +203,6 @@ def prepack_winograd_hw_filter_f4x3(w_oidhw: torch.Tensor, block_c: int = BLOCK_
     if kernel not in ([3, 3, 3], [1, 3, 3], [3, 3]):
         raise ValueError(f"Winograd prepack requires 3x3x3, 1x3x3 or 3x3, got {kernel}")
     C_pad = _round_up_to_block(C, block_c)
-    # Rounded first: the copies below are then half the size.
     transformed = _transform_winograd_filter_f4x3(w_oidhw)
     transformed = transformed.to(_winograd_transform_storage_dtype(w_oidhw.dtype))
     transformed = transformed.reshape(K_out, C, -1, 36).permute(2, 3, 0, 1).contiguous()

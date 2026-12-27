@@ -438,7 +438,6 @@ def _launch_3x3x3_cblocked(
 def _launch_winograd_hw_f4x3(
     x, U, bias_fp32, y, N, C, D, H, W_in, K_out, OD, P, Q, C_pad, padding, activation
 ):
-    """Launch 2.5-D Winograd F(4x4,3x3) over H/W and direct depth, one strip of tile rows after the other."""
     if N > 1:
         for n in range(N):
             item = slice(n, n + 1)

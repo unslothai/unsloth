@@ -223,7 +223,6 @@ def test_frames_that_an_upsampler_hands_over_permuted_take_the_kernel(rocm, monk
 
 
 def test_a_wan_clip_decodes_the_same_through_the_norm_pass(rocm, monkeypatch):
-    """Several latent frames, so the decoder's caches of earlier frames are used too."""
     calls = _fake_kernel(monkeypatch)
     diffusers = pytest.importorskip("diffusers")
     torch.manual_seed(0)
@@ -250,7 +249,7 @@ def test_rocm_nonfusable_input_runs_stock_and_is_counted(rocm):
     out = F.rms_norm_act_nchw(x, norm, act = True)
     assert F.ENGAGED.get("rocm_rms_stock", 0) == before + 1
     want = torch.nn.functional.silu(type(norm).forward(norm, x))
-    assert torch.allclose(out, want, atol = 1e-6)  # the frames are put in order first
+    assert torch.allclose(out, want, atol = 1e-6)
 
 
 def test_rocm_fused_planned_keeps_vae_compile_off(monkeypatch):

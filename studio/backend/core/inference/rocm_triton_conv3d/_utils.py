@@ -238,7 +238,6 @@ WINOGRAD_STRIP_BYTES = 64 << 20
 
 
 def winograd_strip_rows(C_pad, D, OD, K_out, tile_H, tile_W) -> int:
-    """Tile rows per strip: fp16 V and M within WINOGRAD_STRIP_BYTES, strips of about equal height."""
     row = 36 * tile_W * (D * C_pad + OD * K_out) * 2
     strips = -(-tile_H // max(1, WINOGRAD_STRIP_BYTES // row))
     return -(-tile_H // strips)
