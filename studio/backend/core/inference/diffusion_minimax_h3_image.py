@@ -31,6 +31,7 @@ from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
 from .diffusion_load_stop import raise_if_load_stopped
@@ -3015,6 +3016,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if not self.__dict__.pop("_unsloth_h3_keep_armed", 0):
             return False
         self.__dict__["_unsloth_h3_keep_off"] = True
+        media_load_ids.forget_key("diffusion")
         logger.warning(
             "diffusion.minimax_h3_image: a render that kept streamed DiT blocks through its denoise ran out of GPU "
             "memory: later renders stream them every step"
@@ -3120,6 +3122,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         from . import diffusion_minimax_h3_image_cards as cards
 
         self._drop_text_encoder()
+        media_load_ids.forget_key("diffusion")
         keep = int(plan.te_resident_layers or 0) - cards.OOM_STEP_LAYERS
         if keep >= cards.MIN_CARD_LAYERS:
             plan.te_resident_layers = keep
@@ -5044,7 +5047,8 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(VRAM_BUDGET_ENV):
         vram = float(os.environ[VRAM_BUDGET_ENV])
     elif dev.type == "cuda" and torch.cuda.is_available():
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
         vram = free / 1e9
     host = None
     if os.environ.get(HOST_BUDGET_ENV):
@@ -7050,6 +7054,7 @@ def demote_dit_blocks(
         f"{why}: {before} -> {keep}/{len(blocks)} DiT blocks stay on the device"
     ]
     logger.info("diffusion.minimax_h3_image: %s", plan.reasons[-1])
+    media_load_ids.forget_key("diffusion")  # nothing moves the blocks back
     return True
 
 

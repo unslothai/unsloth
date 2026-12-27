@@ -36,7 +36,13 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import finished_images, hub_replay, page_read_ahead, sd_cpp_replicas
+from core.inference import (
+    finished_images,
+    hub_replay,
+    media_load_ids,
+    page_read_ahead,
+    sd_cpp_replicas,
+)
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -3509,27 +3515,10 @@ def _unmeasured_card_free_mib(
 
 
 def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
-    import subprocess
+    from utils.hardware.nvidia import query_rows
 
-    from utils.hardware.nvidia import _nvidia_smi_executable
-
-    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
-    if not smi:
-        return None, None
-    out = subprocess.run(
-        [
-            smi,
-            "--query-gpu=memory.total,memory.used,mig.mode.current",
-            "--format=csv,noheader,nounits",
-        ],
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        errors = "replace",
-        timeout = 10,
-    )
-    rows = [r.split(",") for r in out.stdout.strip().splitlines() if r.strip()]
-    if out.returncode != 0 or len(rows) != 1 or rows[0][2].strip().lower() == "enabled":
+    rows = query_rows("memory.total,memory.used,mig.mode.current", timeout = 10)
+    if not rows or len(rows) != 1 or rows[0][2].lower() == "enabled":
         return None, None
     total, used = int(float(rows[0][0])), int(float(rows[0][1]))
     return max(total - used, 0), total
@@ -3667,6 +3656,9 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
+    if sys.platform == "win32" and spare >= 0:
+        # The weights fit without mapping, which on Windows counts them a second time.
+        mapped = _SHARED_GPU_FLAGS
     return mapped + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
 
 
@@ -6267,6 +6259,7 @@ class SdCppDiffusionBackend:
                     exc = first_exc
                     while True:
                         moved_to_cpu = False
+                        slower = True
                         vram_budget: Optional[str] = None
                         server = self._restart_server_on_cpu_backend(state, str(exc), cancel)
                         if server is None and output_shows_vulkan_device_lost(str(exc)):
@@ -6288,6 +6281,7 @@ class SdCppDiffusionBackend:
                                     steps_only, str(exc), cancel
                                 )
                                 device_respawned = server is not None
+                                slower = server is None or steps_only is not state
                                 if server is not None and steps_only is not state:
                                     state = steps_only
                                     set_request_vae_tile(
@@ -6318,7 +6312,7 @@ class SdCppDiffusionBackend:
                             )
                         if self._cpu_backend_forced:
                             payload.pop("vae_tiling_params", None)
-                        self._hand_over_replacement(state, server, old_server)
+                        self._hand_over_replacement(state, server, old_server, slower = slower)
                         # The old server's stop removed the staged adapters.
                         if lora_payload is not None:
                             lora_payload = _stage_loras(server)
@@ -6383,6 +6377,7 @@ class SdCppDiffusionBackend:
         old_server: Any,
         *,
         same_placement: bool = False,
+        slower: bool = True,
     ) -> None:
         """Moves the pending server into _state; if the old one is gone, stops it and cancels."""
         with self._lock:
@@ -6395,12 +6390,15 @@ class SdCppDiffusionBackend:
                 self._state = state
                 # Replicas on the old placement would repeat its failure; after a Stop nothing failed.
                 if not same_placement:
+                    slower = slower or self._replicas is not None
                     self._retire_replicas_locked()
             else:
                 self._reserve_stop()
         if not published:
             self._stop_reserved(server)
             raise SdCppCancelled("sd-server generation was cancelled.")
+        if slower and not same_placement:
+            media_load_ids.forget_key("diffusion")
 
     def _start_replacement(
         self, state: _SdState, server: SdCppServer, cancel: threading.Event, **start_kwargs: Any

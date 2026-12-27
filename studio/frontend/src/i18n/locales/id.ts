@@ -9133,6 +9133,7 @@ export const id = {
       mlxHint: "Balasan chat yang didekode model ini sekaligus (--parallel). Biarkan kosong untuk default. Balasan yang berbagi dekode selesai lebih cepat bersama-sama, tetapi masing-masing menahan konteksnya sendiri di memori selama berjalan, dan tidak ada yang mengurangi jumlahnya agar muat — naikkan hanya jika memorinya tersedia.",
       label: "Slot Paralel",
       aria: "Slot dekode paralel",
+      inUse: "{value} digunakan",
     },
     speculative: {
       label: "Dekode Spekulatif",

@@ -12,6 +12,7 @@ import { toast } from "@/lib/toast";
 function base64FromString(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
+  // biome-ignore lint/style/useNamingConvention: constant
   const CHUNK = 0x8000;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
@@ -33,22 +34,17 @@ export async function createFineTuneRecipeFromChats(
   const filename = `chat-finetune${suffix}-${dateLabel}.jsonl`;
   const inspected = await inspectSeedUpload({
     filename,
-    // biome-ignore lint/style/useNamingConvention: api schema
     content_base64: base64FromString(lines.join("\n")),
-    // biome-ignore lint/style/useNamingConvention: api schema
     preview_size: 10,
   });
 
   const payload = createEmptyRecipePayload();
   payload.recipe.seed_config = {
     source: {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "local",
       path: inspected.resolved_path,
     },
-    // biome-ignore lint/style/useNamingConvention: api schema
     sampling_strategy: "ordered",
-    // biome-ignore lint/style/useNamingConvention: api schema
     selection_strategy: null,
   };
   payload.ui.nodes = [{ id: "seed", x: 0, y: 0, width: 400 }];

@@ -9201,6 +9201,7 @@ export const nl = {
       mlxHint: "Aantal chatantwoorden dat dit model tegelijk decodeert (--parallel). Leeg laten voor de standaard. Antwoorden die een decodering delen, zijn samen sneller klaar, maar elk houdt zijn eigen context in het geheugen zolang het loopt, en niets verlaagt het aantal zodat het past — verhoog het alleen als het geheugen er is.",
       label: "Parallelle slots",
       aria: "Parallelle decodeerslots",
+      inUse: "{value} in gebruik",
     },
     speculative: {
       label: "Speculatieve decodering",

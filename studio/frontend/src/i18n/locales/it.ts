@@ -8811,6 +8811,7 @@ export const it = {
       mlxHint: "Risposte della chat che questo modello decodifica contemporaneamente (--parallel). Lascia vuoto per il predefinito. Le risposte che condividono una decodifica finiscono prima insieme, ma ognuna tiene in memoria il proprio contesto finché è in esecuzione, e nulla riduce il numero per farlo entrare: aumentalo solo se la memoria c'è.",
       label: "Slot paralleli",
       aria: "Slot di decodifica paralleli",
+      inUse: "{value} in uso",
     },
     speculative: {
       label: "Decodifica speculativa",

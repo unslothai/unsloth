@@ -13,7 +13,7 @@ import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 
-/** The "i" beside a setting. With `docsHref` the tooltip ends in a link, so it stays hoverable. */
+/** With `docsHref` the tooltip holds a link: stays hoverable. */
 export function FieldHint({
   text,
   label,

@@ -11,8 +11,9 @@ import { pathToFileURL } from "node:url";
 import type { rolldown } from "rolldown";
 import type { Plugin } from "vite";
 
+// Twin: preview-runtime-manifest.d.ts
 export interface PreviewRuntimeManifest {
-  /** url is relative to the app base (no leading slash); bytes is the exact UTF-8 size. */
+  /** url: relative to the app base, no leading slash; bytes: UTF-8 size. */
   files: Record<string, { url: string; bytes: number; version: string }>;
   modules: Record<string, string>;
   tailwind: string;
@@ -189,7 +190,7 @@ async function bundleOne(
         load: (id) => (id === ENTRY ? source : null),
       },
       {
-        // A CommonJS shim, so both ESM imports and require("react") reach React.
+        // A CommonJS shim, so ESM imports and require("react") reach React.
         name: "preview-runtime-shared",
         resolveId: (id) =>
           !ownsReact && SHARED.includes(id) ? `${SHARED_PREFIX}${id}` : null,
@@ -330,7 +331,7 @@ export function previewRuntime(): Plugin {
             (f) => f.fileName === `${assetsDir}/${PREVIEW_RUNTIME_DIR}/${name}`,
           );
           if (!file) {
-            // Not the SPA fallback: a stale hash must fail loudly, not load index.html.
+            // Not the SPA fallback: a stale hash must not load index.html.
             res.statusCode = 404;
             res.end();
             return;

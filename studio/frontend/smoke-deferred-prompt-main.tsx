@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DeferredTextarea } from "@/components/deferred-textarea";
-/* eslint-disable react-hooks/purity, react-hooks/immutability, react-refresh/only-export-components */
+/* eslint-disable */
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./src/index.css";

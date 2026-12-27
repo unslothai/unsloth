@@ -3,16 +3,15 @@
 
 <#
 .SYNOPSIS
-Ask AMSI whether it lets a script compile, without running it (#10805).
+Ask AMSI if a script may compile, without running it (#10805).
 .DESCRIPTION
-AMSI scans a block when it is first invoked, so this invokes a wrapper that only defines a function holding the text.
-Match the error ID, never the message: that is localised. [scriptblock]::Create is deliberate here.
+Invokes a wrapper that only defines a function holding the text. Match the error ID: the message is localised.
 .PARAMETER Path
-One script, not a list: 5.1 with -File does not split a comma list.
+One script, not a list.
 .PARAMETER Control
-Submit Microsoft's AMSI test sample. If it does not fire, nothing was measured: never read that as clean.
+Submit Microsoft's AMSI test sample. If it does not fire, nothing was measured.
 .PARAMETER OutFile
-Where to write the JSON result.
+The JSON result.
 #>
 
 [CmdletBinding()]
