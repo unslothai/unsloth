@@ -52,6 +52,7 @@ def test_only_a_github_project_is_looked_up(text, name):
 
 def test_the_setup_that_asks_least_of_the_reader_wins(monkeypatch):
     assert "npx" in mcp_project_page.setup_in(README)
+    assert "npx" in mcp_project_page.setup_in(README.replace("\n", "\r\n"))
     monkeypatch.setattr(
         mcp_start_help,
         "cannot_start",

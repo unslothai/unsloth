@@ -351,8 +351,15 @@ export function ChatSkillsDialog({
     });
   }
 
+  const asksStill = ask !== null && newDraft.instructions.includes(ask.replaces) ? ask : null;
+  const answered = (instructions: string) =>
+    asksStill && answer.trim() ? instructions.replace(asksStill.replaces, () => answer.trim()) : instructions;
+
   function revise() {
-    if (change.trim() && !writing) void write(revisePrompt(newDraft, change), newDraft.description, newDraft);
+    if (!change.trim() || writing) return;
+    // The model has to see what was typed, not the line it stands in for.
+    const current = { ...newDraft, instructions: answered(newDraft.instructions) };
+    void write(revisePrompt(current, change), current.description, current);
   }
 
   function stopWriting() {
@@ -361,7 +368,6 @@ export function ChatSkillsDialog({
     setWriting(false);
   }
 
-  const asksStill = ask !== null && newDraft.instructions.includes(ask.replaces) ? ask : null;
   const trimmedName = newDraft.name.trim();
   const nameTaken = skills.some((skill) => skill.source === "agents" && skill.name === trimmedName);
   const nameInvalid = nameTaken || (trimmedName.length > 0 && !isValidSkillName(trimmedName));
@@ -466,7 +472,7 @@ export function ChatSkillsDialog({
       const created = await createSkill({
         name: trimmedName,
         description: newDraft.description.trim(),
-        instructions: (asksStill ? newDraft.instructions.replace(asksStill.replaces, () => answer.trim()) : newDraft.instructions).trim(),
+        instructions: answered(newDraft.instructions).trim(),
       });
       setView({ kind: "ready", key: skillKey(created), example: newDraft.example });
       unsentRequest = "";

@@ -31,7 +31,7 @@ def project(text: str) -> Optional[SkillLink]:
 
 
 def _candidates(readme: str) -> Iterator[tuple[int, str]]:
-    for match in _FENCE.finditer(readme):
+    for match in _FENCE.finditer(readme.replace("\r\n", "\n")):
         block = textwrap.dedent(match[2]).strip()
         if _CONFIG.search(block):
             yield 0, block
