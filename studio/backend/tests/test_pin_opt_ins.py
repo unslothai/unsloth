@@ -33,6 +33,7 @@ ALL = (
     "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
+    "GGML_ALLOC_PLANS_COPIES",
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
@@ -1136,6 +1137,84 @@ def test_nucleus_any_model_on_cuda(tmp_path, arch):
 def test_nucleus_only_where_the_device_top_k_runs(tmp_path, backend):
     done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = "gpt-oss", backend = backend)
     assert done == [] and env == {}
+
+
+def test_qwen4_keeps_its_memory_plans_when_split_over_two_cards(tmp_path, monkeypatch, linux):
+    key = "GGML_ALLOC_PLANS_COPIES"
+    binary = _build(tmp_path, {"libggml-base.so": (key,)})
+    model = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    whole = [*model, "-ngl", "-1", "--fit", "off", *MTP]
+    two = {"arch": "qwen4exp", "n_gpus": 2}
+    on, off = ([key], {key: "1"}), ([], {})
+    assert _run(binary, whole, **two) == on
+    assert _run(binary, whole + ["--split-mode", "layer"], **two) == on
+    for change in (
+        {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 3}, {"arch": "qwen35"},
+        {"backend": "rocm"}, {"backend": "vulkan"}, {"backend": "cpu"},
+    ):  # fmt: skip
+        assert _run(binary, whole, **{**two, **change}) == off, change
+    for extra in (
+        ["--split-mode", "tensor"], ["--split-mode", "none"], ["--fit", "on"], ["-ngl", "20"],
+        ["-ot", "exps=CPU"], ["--no-kv-offload"], CACHE,
+        ["-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"], ["-m", "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"],
+    ):  # fmt: skip
+        assert _run(binary, whole + extra, **two) == off, extra
+    assert _run(binary, whole[: -len(MTP)], **two) == off
+    for value in ("0", "1"):
+        assert _run(binary, whole, env = {key: value}, **two) == ([], {key: value})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": ("GGML_ALLOC_PLANS",)}), whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "off")
+    assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert _run(binary, whole, **{**two, "backend": "rocm", "n_gpus": 3}) == on
+    assert _run(binary, whole, **{**two, "n_gpus": 1}) == off
+
+
+@pytest.mark.parametrize(
+    "names, sms, on",
+    [
+        (["NVIDIA RTX 4000 Ada Generation"] * 2, (89, 89), True),
+        (["NVIDIA RTX A4000"] * 2, (86, 86), True),
+        (["NVIDIA GeForce RTX 5070 Ti"] * 2, (120, 120), False),
+        (["NVIDIA GeForce RTX 2080 Ti"] * 2, (75, 75), False),
+        (["NVIDIA RTX A4000"] * 2, (), False),
+        (["NVIDIA RTX A4000"] * 2, (86,), False),
+        (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4080"], (89, 89), False),
+        (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce GTX 1660"], (89, 75), False),
+        ([], (89, 89), False),
+    ],
+)
+def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, names, sms, on):
+    from utils.hardware import nvidia
+
+    key = "GGML_ALLOC_PLANS_COPIES"
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _binary: "cuda", raising = False)
+    monkeypatch.setattr(nvidia, "query_rows", lambda *a, **k: [[name] for name in names])
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: dict(enumerate(sms)))
+    )
+    cmd = [
+        _build(tmp_path, {"libggml-base.so": (key,)}),
+        *("-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off", *MTP),
+    ]
+
+    def value(ids = (0, 1)):
+        return (b._pin_opt_in_spawn_env(cmd, {}, ids, no_gpu = False) or {}).get(key)
+
+    assert value() == ("1" if on else None)
+    assert value(None) is None
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert value() == "1"
 
 
 def test_nucleus_gates(tmp_path, monkeypatch):

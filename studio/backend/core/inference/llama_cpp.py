@@ -16573,6 +16573,7 @@ class _PinOptIn:
     archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
+    two_gpus: bool = False  # only launches that name two GPUs, =on: two or more
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
     when: Optional[Callable[[Sequence[str], Mapping[str, str]], bool]] = None
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
@@ -17911,6 +17912,19 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_Q4U")
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_SPEC_TREE_N")
         and _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, "GGML_CUDA_U4_FORCE")
+    )
+
+
+_MULTI_GPU_PLANS_SWITCH = "UNSLOTH_MULTI_GPU_PLANS"
+
+
+def _qwen4_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """llama.cpp works on several prompt batches at once only when whole layers fill the GPUs."""
+    return (
+        _extra_args_split_mode(cmd, env) in (None, "layer")
+        and _qwen4_q4_mtp_on_gpu(cmd, env)
+        and _x86_64_linux()
+        and not _is_wsl()
     )
 
 
@@ -19585,6 +19599,17 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,
     ),
+    # Two cards wait for each other at every new memory plan; this keeps the plans.
+    _PinOptIn(
+        "GGML_ALLOC_PLANS_COPIES",
+        _MULTI_GPU_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        single_gpu = False,
+        two_gpus = True,
+        when = _qwen4_split_by_layers,
+        gpu_only = True,
+    ),
     # Plain temperature-1 chains (Inkling 2's defaults) draw from GPU-side sums.
     _PinOptIn(
         "LLAMA_LOGITS_BSUM",
@@ -21212,6 +21237,8 @@ def _pin_opt_in_env(
         if any(env.get(req) != "1" for req in row.requires):
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
+            continue
+        if row.two_gpus and ((n_gpus or 0) < 2 or switch != "on" and n_gpus > 2):
             continue
         if switch != "on" and not _card_fits(row):
             continue
@@ -31074,6 +31101,20 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"compute_cap probe failed: {e}")
             return {}
+
+    @classmethod
+    def _two_alike_cuda_cards(cls, ids: Optional[Sequence[int]], sms: Iterable[int]) -> bool:
+        if len(ids or ()) != 2:
+            return False
+        caps = cls._cuda_compute_caps()
+        if not all(caps.get(i) in sms for i in ids):
+            return False
+        try:
+            from utils.hardware import nvidia
+            return len({row[0] for row in nvidia.query_rows("name", timeout = 10) or ()}) == 1
+        except Exception as e:  # noqa: BLE001 -- unknown cards count as different
+            logger.debug("GPU name query failed: %s", e)
+            return False
 
     @classmethod
     def _single_cuda_gpu_sm(cls, gpu_idx: int) -> Optional[int]:
@@ -46015,6 +46056,13 @@ class LlamaCppBackend:
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
             rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
+        if (
+            _arch in _QWEN4_ARCHS
+            and _moe_switch(_MULTI_GPU_PLANS_SWITCH) not in ("on", "off")
+            and not self._two_alike_cuda_cards(child_gpu_physical_ids, (86, 89))
+        ):
+            # Timed on two RTX 30 and on two RTX 40 cards of the same model.
+            rows = tuple(r for r in rows if not r.two_gpus)
         _set = _pin_opt_in_env(
             cmd,
             _env,
