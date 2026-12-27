@@ -13892,7 +13892,7 @@ def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
 
 
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
-RL_PRE_ITEMS["kto_trainer"].append(inspect.getsource(_unsloth_no_grad_pass))
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
 
 
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.
