@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""xformers and flash-attn have no GPU kernel for head_dim % 8 != 0 (tiny-Qwen2ForCausalLM: head_dim 2),
-so run_attention must send those calls to SDPA instead of raising."""
+"""xformers has no GPU kernel for head_dim % 8 != 0 (tiny-Qwen2ForCausalLM: head_dim 2), so run_attention
+must send those calls to SDPA instead of raising. flash-attn pads such heads itself and keeps them."""
 
 import pytest
 import torch
@@ -41,8 +41,8 @@ def _run(
     def fake(name):
         def kernel(Q, *args, **kwargs):
             calls.append(name)
-            if Q.shape[-1] % 8 != 0:
-                raise NotImplementedError(f"{name}: query.shape[-1] % 8 != 0")
+            if name == "xformers" and Q.shape[-1] % 8 != 0:
+                raise NotImplementedError("query.shape[-1] % 8 != 0")
             return torch.zeros_like(Q)
 
         return kernel
@@ -70,12 +70,11 @@ def _run(
     return calls, out, (Q, K, V)
 
 
-@pytest.mark.parametrize("backend", KERNELS)
 @pytest.mark.parametrize("family", CONFIGS)
 @pytest.mark.parametrize("q_len", [6, 3, 1])  # prefill, more tokens on a KV cache, one-token decode
-def test_unaligned_head_dim_runs_on_sdpa(monkeypatch, q_len, family, backend):
+def test_unaligned_head_dim_runs_on_sdpa(monkeypatch, q_len, family):
     config = CONFIGS[family]
-    calls, out, (Q, K, V) = _run(monkeypatch, head_dim = 2, q_len = q_len, backend = backend, **config)
+    calls, out, (Q, K, V) = _run(monkeypatch, head_dim = 2, q_len = q_len, **config)
     assert calls == []
     keep = torch.ones(q_len, 6, dtype = torch.bool).tril(6 - q_len)
     ref = torch.nn.functional.scaled_dot_product_attention(
@@ -84,11 +83,13 @@ def test_unaligned_head_dim_runs_on_sdpa(monkeypatch, q_len, family, backend):
     torch.testing.assert_close(out.reshape(1, q_len, 4, 2), ref.transpose(1, 2))
 
 
-@pytest.mark.parametrize("backend", KERNELS)
+@pytest.mark.parametrize(
+    "backend, head_dim",
+    [(ad.XFORMERS, 8), (ad.XFORMERS, 128), (ad.FLASH_DENSE, 2), (ad.FLASH_DENSE, 8)],
+)
 @pytest.mark.parametrize("family", CONFIGS)
 @pytest.mark.parametrize("q_len", [6, 3, 1])
-@pytest.mark.parametrize("head_dim", [8, 128])
-def test_aligned_head_dim_keeps_its_kernel(monkeypatch, head_dim, q_len, family, backend):
+def test_supported_head_dim_keeps_its_kernel(monkeypatch, q_len, family, backend, head_dim):
     calls, _, _ = _run(
         monkeypatch, head_dim = head_dim, q_len = q_len, backend = backend, **CONFIGS[family]
     )
@@ -98,8 +99,8 @@ def test_aligned_head_dim_keeps_its_kernel(monkeypatch, head_dim, q_len, family,
 @pytest.mark.parametrize(
     "case",
     [
-        dict(backend = ad.FLASH_DENSE, flash_dense_kwargs = {"softcap": 50.0}),
-        dict(backend = ad.FLASH_DENSE, flash_dense_kwargs = {"softmax_scale": 0.5}),
+        dict(xformers_kwargs = {"softcap": 50.0}),
+        dict(xformers_kwargs = {"scale": 0.5}),
         dict(xformers_kwargs = {"p": 0.1}),
         dict(causal_mask = object()),
     ],

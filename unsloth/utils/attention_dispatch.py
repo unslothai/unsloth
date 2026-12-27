@@ -1815,24 +1815,15 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
-def _sdpa_takes_unaligned_heads(config, context, backend) -> bool:
-    """The flash and xformers GPU kernels raise unless head_dim % 8 == 0: SDPA runs what it computes the same."""
-    kernel_kwargs = {
-        XFORMERS: config.xformers_kwargs,
-        FLASH_DENSE: config.flash_dense_kwargs,
-        FLASH_VARLEN: config.flash_varlen_kwargs,
-    }[backend] or {}
-    sdpa_kwargs = config.sdpa_kwargs or {}
-    scale = kernel_kwargs.get("scale", kernel_kwargs.get("softmax_scale"))
-    dropout = kernel_kwargs.get("p", kernel_kwargs.get("dropout_p"))
+def _sdpa_replaces_xformers(config, context) -> bool:
+    """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
+    xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
     return (
         _configured_softcap(config) is None
-        and scale == sdpa_kwargs.get("scale")
-        and (dropout or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
-        # Only xformers reads a caller-built bias.
+        and xformers_kwargs.get("scale") == sdpa_kwargs.get("scale")
+        and (xformers_kwargs.get("p") or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
         and (
-            backend != XFORMERS
-            or context.causal_mask is None
+            context.causal_mask is None
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
         )
@@ -2934,11 +2925,8 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
-    if (
-        backend != SDPA
-        and Q.shape[-1] % 8 != 0
-        and _sdpa_takes_unaligned_heads(config, context, backend)
-    ):
+    # xformers' GPU kernels raise unless head_dim % 8 == 0; flash-attn pads such heads itself.
+    if backend == XFORMERS and Q.shape[-1] % 8 != 0 and _sdpa_replaces_xformers(config, context):
         backend = SDPA
 
     int32_groups = None
