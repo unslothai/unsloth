@@ -12,6 +12,10 @@ import pytest
 WORKER = Path(__file__).with_name("_precomputed_reference_ranks_worker.py")
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason = "datasets flattens indices on every rank into one file, which Windows cannot replace while mapped",
+)
 @pytest.mark.parametrize("name", ["DPO", "KTO"])
 def test_every_rank_reads_the_precomputed_reference(tmp_path, name):
     for package in ("torch", "trl", "peft", "datasets"):
