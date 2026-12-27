@@ -4142,6 +4142,7 @@ _CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
 # Older Codex sends no reasoning for a model without reasoning summaries; older Pi has no samplingParams.
 _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
+_PI_MAX_LEVEL_MIN_VERSION = (0, 80, 6)
 
 
 @_remember_version
@@ -8140,19 +8141,26 @@ def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
     return "medium" if options.reasoning == "on" else None
 
 
-def _pi_reasoning(status: dict, options: ServerOptions) -> dict:
-    """The model fields without which Pi turns every thinking level into off."""
+def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
+    """The model fields without which Pi turns every level into off, and the level to start at."""
+    # A missing field is an older server, which a flag may still be right about.
+    supported = status.get("supports_reasoning")
+    if supported is False or status.get("reasoning_always_on"):
+        return {}, None
     level = _pi_thinking_level(options)
-    if level is None:
-        # auto and custom efforts live on the server, where any level Pi sends would override them.
-        if options.reasoning or options.reasoning_effort:
-            return {}
-        if status.get("supports_reasoning") is not True or status.get("reasoning_always_on"):
-            return {}
+    # auto and custom efforts live on the server, where any level Pi sends would override them.
+    if level is None and (options.reasoning or options.reasoning_effort or not supported):
+        return {}, None
     # Pi sends nothing for off, and lowers xhigh and max to high, unless the map names them.
     offered = (*(status.get("reasoning_effort_levels") or ()), level)
     levels = {"off": "none", **{name: name for name in ("xhigh", "max") if name in offered}}
-    return {"reasoning": True, "thinkingLevelMap": levels}
+    if "max" in levels and not _agent_version_at_least("pi", _PI_MAX_LEVEL_MIN_VERSION):
+        # Older Pi has no max level and rejects --thinking max, so its xhigh sends max instead.
+        del levels["max"]
+        if level == "max" or "xhigh" not in levels:
+            levels["xhigh"] = "max"
+        level = "xhigh" if level == "max" else level
+    return {"reasoning": True, "thinkingLevelMap": levels}, level
 
 
 def write_pi_config(
@@ -10940,13 +10948,12 @@ def pi(
     if launch:
         _warn_if_node_older("Pi", _PI_MIN_NODE, "@earendil-works/pi-coding-agent@legacy-node20")
     server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
-    thinking_level = _pi_thinking_level(server_options)
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
         # A thinking level needs no samplingParams, so every Pi can carry it.
         server_options = server_options._replace(
-            carried = _REASONING_FIELDS if thinking_level else frozenset()
+            carried = _REASONING_FIELDS if _pi_thinking_level(server_options) else frozenset()
         )
     base, key, entry = _connect(
         api_key,
@@ -10957,6 +10964,7 @@ def pi(
         server_options = server_options,
     )
     status = _resident_status(base, key, entry)
+    reasoning_fields, thinking_level = _pi_reasoning(status, server_options)
     request_body = server_options.request_body()
     if thinking_level:
         # Left in samplingParams, these would override the level picked later in the session.
@@ -10966,7 +10974,7 @@ def pi(
         max_tokens = max_tokens,
         request_body = request_body,
         vision = status.get("is_vision") is True,
-        reasoning = _pi_reasoning(status, server_options),
+        reasoning = reasoning_fields,
     )
     if as_subagent:
         subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
