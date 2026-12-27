@@ -665,16 +665,35 @@ def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
         grad = torch.autograd.grad(keep[:, 0].sum(), lm.get_input_embeddings().weight)[0]
         return keep.detach(), grad
 
+    fast = {}
+
+    def accepted(module, args, kwargs):
+        if kwargs.get("packed_seq_lengths") is not None:
+            ends = torch.tensor([0, 21, 25, 36, 41])
+            window = packed._sliding_window(module, kwargs)
+            mask = kwargs["attention_mask"]
+            fast[module.layer_idx] = packed._mask_is_block_causal(mask, ends, 41, window)
+
+    for layer in lm.model.language_model.layers:
+        layer.self_attn.register_forward_pre_hook(accepted, with_kwargs = True)
     expected = run()
     before = vp.ENGAGED_COUNT
     with dps.preference_prefix_share(trainer):
         actual = run()
         assert vp.ENGAGED_COUNT == before + 1
+        assert fast == dict.fromkeys(range(4), True)
         for a, b in zip(actual, expected):
-            # Changing the number of matrix rows changes fp32 rounding.
             assert (a - b).norm() < 1e-4 * b.norm()
         lm.model(input_ids = ids, attention_mask = torch.ones_like(am), use_cache = False)
         assert vp.ENGAGED_COUNT == before + 1
+    # A call that cannot pack keeps the retry one answer at a time.
+    alone = vp.ALONE_COUNT
+    with monkeypatch.context() as patch:
+        patch.setattr(vp, "rows_alone_eligible", lambda *a: True)
+        patch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "on")
+        with dps.preference_prefix_share(trainer):
+            lm.model(input_ids = ids, attention_mask = am)
+    assert (vp.ALONE_COUNT, vp.ENGAGED_COUNT) == (alone + 1, before + 1)
     # The additional document used to reach a graph bucket counts toward the limit.
     monkeypatch.setattr(dps, "_packed_bucket", lambda: lambda n: 64)
     with dps.preference_prefix_share(trainer):

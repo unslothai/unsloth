@@ -742,12 +742,11 @@ def _rows_alone_pre(
 
 
 def _before_sm80(device):
-    """T4 and RTX 20. On an RTX 3090 (bf16) the check of the first batches turned packing off, so newer cards keep padding."""
+    """T4 and RTX 20: an RTX 3090 (bf16) failed the check of the first batches."""
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8
 
 
 def _gemma4_text_varlen(trainer, model, backbone, device):
-    """Gemma 4 E2B / E4B on a text dataset: with use_cache = False it builds both masks from positions that restart."""
     if (
         type(backbone).__name__ != "Gemma4Model"
         or getattr(trainer, "_is_vision_dataset", None) is not False
@@ -773,19 +772,24 @@ def _gemma4_text_varlen(trainer, model, backbone, device):
     return enable_hf_packed_attention()
 
 
+def _masks_follow_positions(module, kwargs):
+    """Gemma 4 builds both masks from restarting positions only without a cache."""
+    return type(module).__name__ != "Gemma4Model" or (
+        kwargs.get("use_cache") is False and kwargs.get("causal_mask") is None
+    )
+
+
 def _varlen_pre(module, state, kwargs):
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
     layout = None
     if key in state.packed_layouts:
         layout = state.packed_layouts[key][0]
-    elif state.varlen and state.bucket is not None:
+    elif state.varlen and state.bucket is not None and _masks_follow_positions(module, kwargs):
         try:
             limit = None
             if type(module).__name__ == "Gemma4Model":
-                if kwargs.get("use_cache") is not False or kwargs.get("causal_mask") is not None:
-                    return None
-                # At least a quarter fewer positions, and the mask of the one row at most twice the area of the batch's.
+                # A quarter fewer positions, and one row's mask at most twice the batch's.
                 rows, width = input_ids.shape
                 limit = min(3 * rows * width // 4, 2048, math.isqrt(2 * rows * width**2))
             layout = _varlen_pack.build_varlen_layout(
