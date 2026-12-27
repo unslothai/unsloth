@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 
+# An address must be refused, not turned into another one; inline media is ASCII.
 _MEDIA_KEYS = frozenset(
     {"image_url", "video_url", "file_url", "file_data", "input_audio", "source"}
 )

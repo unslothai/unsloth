@@ -363,6 +363,7 @@ def test_windows_console_output_reaches_the_server(oem, page, shell, tmp_path, m
     from core.inference import tools
     from utils import child_stdio
 
+    # Codecs are cached by name, so each code page needs its own.
     monkeypatch.setattr(child_stdio, "CONSOLE_OUTPUT_CODEC", f"unsloth_console_test_{oem}")
     monkeypatch.setattr(child_stdio, "_registered", False)
     monkeypatch.setattr(child_stdio, "_oem_codec", lambda: f"cp{oem}")

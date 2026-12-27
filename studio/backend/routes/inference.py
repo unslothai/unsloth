@@ -55650,6 +55650,7 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
+    # Closed first: results are only put in order once every call has one.
     return _tool_results_in_call_order(
         close_open_tool_calls(_drop_empty_assistant_sentinels(merged))
     )
@@ -55675,6 +55676,7 @@ def _folded_result_ids(content) -> list[str]:
 
 def close_open_tool_calls(messages: list[dict]) -> list[dict]:
     missing: dict[int, list[dict]] = {}
+    # Backwards, so an id a server uses again in a later turn only answers the call before it.
     answered: set = set()
     unnamed = followed = False
     for i in range(len(messages) - 1, -1, -1):
