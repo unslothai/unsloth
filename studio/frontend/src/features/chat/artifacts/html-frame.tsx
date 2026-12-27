@@ -126,6 +126,7 @@ export function ArtifactHtmlFrame({
   onOutputCountChange,
   onFixWithModel,
   onFrameReady,
+  onUsedChange,
   kind = "html",
   chatPreview = false,
 }: {
@@ -143,6 +144,7 @@ export function ArtifactHtmlFrame({
   kind?: "html" | "react";
   chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
+  onUsedChange?: (used: boolean) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -254,18 +256,31 @@ export function ArtifactHtmlFrame({
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
   const pendingPostRef = useRef(true);
+  const usagePort = useRef<MessagePort | null>(null);
   useEffect(() => {
     pendingPostRef.current = true;
-  }, [src]);
+    return () => {
+      usagePort.current?.close();
+      usagePort.current = null;
+      onUsedChange?.(false);
+    };
+  }, [src, onUsedChange]);
   const postArtifactHtml = useCallback(() => {
     if (!pendingPostRef.current) return;
     pendingPostRef.current = false;
+    // A pagehide message sent through window can arrive with a null source.
+    const { port1, port2 } = new MessageChannel();
+    usagePort.current = port1;
+    port1.onmessage = ({ data }) => {
+      if (typeof data === "boolean" && usagePort.current === port1) onUsedChange?.(data);
+    };
     // The sandboxed frame's origin is opaque, so '*' is required.
     iframeRef.current?.contentWindow?.postMessage(
       { type: "unsloth:artifact-html", html: artifactHtml },
       "*",
+      [port2],
     );
-  }, [artifactHtml]);
+  }, [artifactHtml, onUsedChange]);
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {

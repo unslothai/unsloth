@@ -18235,8 +18235,8 @@ class VideoBackend:
                                     from .video_minimax_h3_te import top_up_h3_te_resident
 
                                     residency.host_top_up = (
-                                        lambda _te = _te_for_yield: top_up_h3_te_resident(
-                                            _te, logger = logger
+                                        lambda _te = _te_for_yield, _dit = denoiser: (
+                                            top_up_h3_te_resident(_te, logger = logger, denoiser = _dit)
                                         )
                                     )
                                     from .video_minimax_h3_te import h3_te_device_share
@@ -18863,7 +18863,11 @@ class VideoBackend:
                 if block_pinner is not None:
                     while not block_pinner.join(0.25):
                         stop_check()
-                keep_h3_te_resident(getattr(pipe, "text_encoder", None), logger = logger)
+                keep_h3_te_resident(
+                    getattr(pipe, "text_encoder", None),
+                    logger = logger,
+                    denoiser = getattr(pipe, denoiser_component, None),
+                )
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
             {

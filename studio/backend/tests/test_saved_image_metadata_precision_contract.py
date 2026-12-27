@@ -127,7 +127,7 @@ def stub_runtime(monkeypatch):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
     torch_nn = _stub_package("torch.nn")
     torch_nn_functional = types.ModuleType("torch.nn.functional")
     torch_nn.functional = torch_nn_functional
