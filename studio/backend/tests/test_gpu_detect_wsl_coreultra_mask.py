@@ -83,10 +83,10 @@ def test_no_nvidia_smi_anywhere_still_reports_unavailable(monkeypatch, system):
 @pytest.mark.parametrize(
     ("device_id", "xpu_class"),
     [
-        ("0x7d55", True),  # Core Ultra (Meteor Lake-H) Arc Graphics
-        ("0x7d51", True),  # Core Ultra 200H (Arrow Lake-H) Arc Graphics
-        ("0x64a0", True),  # Core Ultra 200V (Lunar Lake) Arc 140V
-        ("0xb080", True),  # Core Ultra Series 3 (Panther Lake) Arc B390
+        ("0x7d55", True),  # Meteor Lake-H Arc
+        ("0x7d51", True),  # Arrow Lake-H Arc
+        ("0x64a0", True),  # Lunar Lake Arc 140V
+        ("0xb080", True),  # Panther Lake Arc B390
         ("0x56a0", True),
         ("0xe20b", True),
         ("0x7d45", False),
