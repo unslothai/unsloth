@@ -67,14 +67,17 @@ def _plan(
     free = 11700,
     ram = 58 * 1024,
 ):
-    return lc._qwen4_long_context(
-        cmd,
-        env or {},
-        explicit_ctx = explicit,
-        total_mib = total,
-        free_mib = free,
-        available_mib = ram,
-    )
+    # Windows has its own, narrower rule.
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(sys, "platform", "linux")
+        return lc._qwen4_long_context(
+            cmd,
+            env or {},
+            explicit_ctx = explicit,
+            total_mib = total,
+            free_mib = free,
+            available_mib = ram,
+        )
 
 
 MTP = ("--spec-type", "draft-mtp", "--spec-draft-n-max", "1")
