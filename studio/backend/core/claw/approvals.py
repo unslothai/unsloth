@@ -333,6 +333,7 @@ class TurnInfo:
     refuse: bool
     user_text: str = ""
     full_access: bool = False
+    declined: set[str] = field(default_factory = set)
 
 
 @dataclass
@@ -357,6 +358,7 @@ class ApprovalRequest:
     by: Optional[str] = None
     answering: Optional[str] = None
     detail: str = ""
+    call: str = ""
     # A rule file, its text and the text a command left there: written only when the owner allows it.
     change: Optional[tuple[str, str, str]] = None
 
@@ -407,6 +409,9 @@ class ApprovalBroker:
         if kind == "tool_start" and tool.get("awaiting_confirmation") and tool.get("approval_id"):
             if turn.refuse:
                 return
+            if _call_key(tool) in turn.declined:
+                self._decline_again(str(tool["approval_id"]))
+                return
             self.open_tool(tool, turn)
         elif kind in ("tool_approved", "tool_end") and call_id:
             key = self._by_call.pop(f"{turn.thread_id}:{call_id}", None)
@@ -417,8 +422,19 @@ class ApprovalBroker:
             else:
                 outcome = _outcome_of(str(tool.get("result") or ""))
             request = self.requests.get(key)
+            if request and outcome == "denied":
+                turn.declined.add(request.call)
             by = (request.answering if request else None) or "studio"
             self.claw.spawn(self.settle(key, outcome, by), "claw-approval-settle")
+
+    def _decline_again(self, approval_id: str) -> None:
+        """The owner said no to this very call in this run: the model is told so, the owner is left alone."""
+        from core.claw import workspace
+        from state.tool_approvals import resolve_tool_decision
+        from utils.account_context import run_as
+
+        session = workspace.session_id() or ""
+        run_as(self.claw.account, resolve_tool_decision, approval_id, "deny", session)
 
     def open_tool(self, tool: dict, turn: TurnInfo) -> ApprovalRequest:
         from core.claw import workspace
@@ -443,6 +459,7 @@ class ApprovalBroker:
             created_at = now,
             expires_at = now + int(turn.timeout_s * 1000),
             detail = detail(str(tool.get("tool_name") or ""), tool.get("arguments")),
+            call = _call_key(tool),
         )
         self.requests[request.key] = request
         if request.tool_call_id:
@@ -628,6 +645,15 @@ class ApprovalBroker:
         for key, request in list(self.requests.items()):
             if request.outcome is not None and request.created_at < cutoff:
                 self.requests.pop(key, None)
+
+
+def _call_key(tool: dict) -> str:
+    from core.inference.tool_loop_controller import canonical_tool_call_key
+    arguments = tool.get("arguments")
+    return canonical_tool_call_key(
+        str(tool.get("tool_name") or ""),
+        arguments if isinstance(arguments, dict) else {"": arguments},
+    )
 
 
 def _outcome_of(result: str) -> str:

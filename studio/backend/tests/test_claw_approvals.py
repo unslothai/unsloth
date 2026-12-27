@@ -337,6 +337,76 @@ async def test_the_first_answer_stands(claw, monkeypatch, first, second):
     tool_approvals.abort_tool_decision(slot, "ap-late")
 
 
+async def _call(
+    service,
+    on_event,
+    answer: str,
+    command: str = "rm -rf out",
+    number = [0],
+) -> bool:
+    """One call as a tool loop makes it; whether the owner was asked. They answer after a look at it."""
+    number[0] += 1
+    ap, before = f"ap-once-{number[0]}", len(service.broker.requests)
+    slot = tool_approvals.begin_tool_decision("s-claw", ap)
+    frame = {**_start_frame(ap), "tool_call_id": ap, "arguments": {"command": command}}
+    on_event(frame)
+    waiting = asyncio.create_task(
+        asyncio.to_thread(tool_approvals.wait_tool_decision, slot, ap, timeout = 5)
+    )
+    for request in list(service.broker.requests.values())[before:]:
+        assert await service.broker.decide(request.key, answer, "telegram") == "done"
+    assert await asyncio.wait_for(waiting, 10) == answer
+    said = tool_approvals.TOOL_REJECTED_MESSAGE if answer == "deny" else "removed"
+    on_event({"type": "tool_end", "tool_name": "terminal", "tool_call_id": ap, "result": said})
+    return len(service.broker.requests) > before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, slug", [("chat", None), ("job", "disks")])
+async def test_a_no_holds_for_the_same_call_until_the_run_ends(claw, monkeypatch, kind, slug):
+    service, _script, _fake = claw
+    monkeypatch.setattr(workspace, "session_id", lambda: "s-claw")
+    origin = "job:disks" if slug else "chat"
+
+    def turn(context):
+        return service.turn_events(None, origin, "t-once", ["studio"], [], context)
+
+    context = service.context(kind, slug)
+    first = turn(context)
+    assert [await _call(service, first, "deny") for _ in range(10)] == [True] + [False] * 9
+    assert await _call(service, first, "deny", "rm -rf out/old")
+    # The second turn of a job without a report, or a new try after a failure.
+    second = turn(context)
+    assert not await _call(service, second, "deny")
+    assert await _call(service, second, "deny", "rm -rf /tmp/x")
+    # The next run, or the owner's next message.
+    later = turn(service.context(kind, slug))
+    assert await _call(service, later, "allow") and await _call(service, later, "deny")
+
+
+@pytest.mark.asyncio
+async def test_a_question_nobody_answered_is_no_no(claw, monkeypatch):
+    service, _script, _fake = claw
+    monkeypatch.setattr(workspace, "session_id", lambda: "s-claw")
+    context = service.context("chat")
+    on_event = service.turn_events(None, "chat", "t-late", ["studio"], [], context)
+    on_event(_start_frame("ap-unanswered"))
+    late = tool_approvals.TOOL_APPROVAL_EXPIRED_MESSAGE
+    on_event({"type": "tool_end", "tool_call_id": "c1", "result": late})
+    assert context.declined == set()
+
+
+@pytest.mark.asyncio
+async def test_both_turns_of_a_job_without_a_report_know_what_was_declined(claw):
+    service, script, _fake = claw
+    seen = []
+    script.reply = lambda messages, context, thread: seen.append(context.declined) or "Done."
+    _add_job("disks", "every 1h")
+    await _run(service, "disks", 1)
+    await _run(service, "disks", 2)
+    assert len(seen) == 4 and seen[0] is seen[1] and seen[2] is seen[3] and seen[0] is not seen[2]
+
+
 @pytest.mark.asyncio
 async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     service, gate, fake = gated

@@ -63,6 +63,8 @@ class ClawContext:
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
     # What the owner set the job to do, as it was when the run began.
     orders: str = ""
+    # Calls the owner said no to since their last message, or in this run of a job.
+    declined: set[str] = field(default_factory = set)
     # The texts of the files that the agent may change without a yes: as shown in the prompt, and as they are.
     notes: tuple[str, ...] = ()
     memory_before: str = ""

@@ -867,6 +867,7 @@ class ClawService:
                 for item in queued
                 if not (text := str(item.get("text") or "")).startswith(FORWARDED)
             ),
+            declined = context.declined if context is not None else set(),
         )
         self._turns[thread_id] = turn
         self._threads.add(thread_id)
