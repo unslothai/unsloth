@@ -182,6 +182,30 @@ def test_ddp_counts_the_masters_of_every_local_rank(ddp, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "name, cap, hidden",
+    [
+        ("NVIDIA L40S", (8, 9), 4096),
+        ("NVIDIA H100 80GB HBM3", (9, 0), 4096),
+        ("NVIDIA B200", (10, 0), 4096),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), 2048),
+        ("NVIDIA GeForce RTX 5090", (12, 1), 4096),
+    ],
+)
+def test_int8_by_name_over_stages_runs_on_cards_the_automatic_choice_skips(
+    ddp, monkeypatch, name, cap, hidden
+):
+    ddp.update(name = name, cap = cap)
+    model = _model(hidden = hidden)
+    assert f8t.int8_lora_auto_reason(model, stage = True) is not None
+    assert f8t.int8_lora_auto_reason(model, stage = True, asked = True) is None
+    ddp["vram"] = 64 << 20
+    assert "free GPU memory" in f8t.int8_lora_auto_reason(model, stage = True, asked = True)
+    ddp["vram"] = 24 * GIB
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu, device = None: "no kernels")
+    assert f8t.int8_lora_auto_reason(model, stage = True, asked = True) == "no kernels"
+
+
+@pytest.mark.parametrize(
     "key", ["ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED", "UNSLOTH_FSDP2"]
 )
 def test_sharded_backends_stay_16bit(ddp, monkeypatch, key):
