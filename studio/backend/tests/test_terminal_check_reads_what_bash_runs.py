@@ -44,6 +44,10 @@ HIDDEN = [
     "cat <<EOF\n$(# note\n{})\nEOF",
     "bash <<'EOF'\n# note\n{}\nEOF",
     "echo $((1<<2)) # note\n{}\n2",
+    "echo $(\\\n(1<<2))\n#\n{}",
+    "echo ${{x#y}} #\\\n {}",
+    "cat <<E\\\nOF\nit's\nEOF\n{}",
+    'echo "$(case a in\n# )\n a) ls\n{};; esac)"',
 ]
 
 

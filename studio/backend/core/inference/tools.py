@@ -1859,10 +1859,11 @@ _BLOCKED_WORD_RE_WITH_ASSIGNMENTS = _blocked_word_re(True)
 # With one of these, what shlex reads may not be what the shell runs.
 _HIDES_FROM_SHLEX = ("#", "<<", "\\\n", "$(", "`")
 # `$((1<<2))` is no heredoc.
-_ARITHMETIC_RE = re.compile(r"\$?\(\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\)")
+_ARITHMETIC_RE = re.compile(r"\$?\(\([^()]*(?:\([^()]*\)[^()]*)*\)(?:\\\n)*\)")
+_ANSI_C_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
 _HEREDOC_TO_A_SHELL_RE = re.compile(r"\b(?:ba|z|da|k|a|fi)?sh\b")
 _HEREDOC_START_RE = re.compile(
-    r"<<<|<<(?P<dash>-?)[ \t]*(?P<word>(?:'[^'\n]*'|\"[^\"\n]*\"|\\[^\n]|[^\s;&|()<>'\"\\$`])+)"
+    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|'[^'\n]*'|\"[^\"\n]*\"|\\[^\n]|[^\s;&|()<>'\"\\$`])+)"
 )
 
 
@@ -1911,7 +1912,9 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
     """Removes backslash-LF only where the shell does: not in single quotes, comments, or before CRLF.
 
     `only_what_runs` also leaves out comments and heredoc bodies, except what a body expands."""
-    if "\\\n" not in text and not (only_what_runs and ("#" in text or "<<" in text)):
+    if "\\\n" not in text and not (
+        only_what_runs and any(mark in text for mark in ("#", "<<", "case"))
+    ):
         return text
     out: list[str] = []
     i, n = 0, len(text)
@@ -1939,6 +1942,13 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
         ch = text[i]
         was_substitution_close, closed_substitution = closed_substitution, False
         if only_what_runs:
+            # Joined first: `$` and `(` on two lines still open a `$(`.
+            if ch not in "\\#" and not (in_single or in_comment):
+                at = i + 2 if text[i + 1 : i + 2] in ("(", "{", "<") else i + 1
+                at = i + 1 if text.startswith("\\\n", i + 1) else at
+                if text.startswith("\\\n", at):
+                    text, n = text[:at] + text[at + 2 :], n - 2
+                    continue
             if ch == "\n" and heredocs and not in_single and not in_double:
                 at = len(out)
                 while at and not out[at - 1].endswith("\n"):
@@ -1970,10 +1980,10 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                 i += 1
                 continue
             if not (in_single or in_double or in_comment):
-                verbatim = _ANSI_C_RE.match(text, i) or _ARITHMETIC_RE.match(text, i)
+                verbatim = _ANSI_C_SPAN_RE.match(text, i) or _ARITHMETIC_RE.match(text, i)
                 heredoc = None if brace_depth else _HEREDOC_START_RE.match(text, i)
                 if heredoc and heredoc["word"]:
-                    name = heredoc["word"]
+                    name = heredoc["word"].replace("\\\n", "")
                     heredocs.append(
                         (
                             re.sub(r"\\(.)|['\"]", r"\1", name),
@@ -1985,7 +1995,7 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                     i = heredoc.end()
                     continue
                 if verbatim or heredoc:
-                    out.append((verbatim or heredoc)[0])
+                    out.append((verbatim or heredoc)[0].replace("\\\n", ""))
                     i = (verbatim or heredoc).end()
                     continue
         if not in_single and not in_double and not in_comment:
@@ -2034,7 +2044,8 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
             if group_depth:
                 group_depth -= 1
             elif case_depth:
-                pass
+                # The end of a case pattern: a separator that closes nothing.
+                ch = ";" if only_what_runs else ch
             elif substitutions and (not backticks or backticks[-1] + 1 < len(substitutions)):
                 in_single, in_double, in_comment = substitutions.pop()
                 group_depth = group_depths.pop()
