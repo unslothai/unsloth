@@ -3131,6 +3131,7 @@ def get_cached_tools(server_id: str) -> Optional[list[dict]]:
 def get_cached_instructions(server_id: str) -> Optional[str]:
     return getattr(_tool_cache.get(_account_key(server_id)), "instructions", None)
 
+
 def tools_checked_at(server_id: str) -> Optional[float]:
     """Monotonic time of the last successful tool-list cache fill, or None. No probe."""
     return _tool_cached_at.get(_account_key(server_id))

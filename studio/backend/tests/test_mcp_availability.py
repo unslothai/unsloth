@@ -10,7 +10,14 @@ from core.inference import tools
 from storage import mcp_servers_db
 
 
-def _server(sid, name, *, enabled = True, builtin_id = None, url = None):
+def _server(
+    sid,
+    name,
+    *,
+    enabled = True,
+    builtin_id = None,
+    url = None,
+):
     return {
         "id": sid,
         "display_name": name,
@@ -36,17 +43,25 @@ def mcp(monkeypatch):
     }
     monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: list(state["servers"]))
     monkeypatch.setattr(tools, "_mcp_project_server_ids", lambda session_id: None)
-    monkeypatch.setattr(tools, "_mcp_server_allowed", lambda server, include_stdio = True: state["allowed"](server))
-    monkeypatch.setattr(tools, "get_cached_tools", lambda sid: [] if sid in state["cached"] else None)
+    monkeypatch.setattr(
+        tools, "_mcp_server_allowed", lambda server, include_stdio = True: state["allowed"](server)
+    )
+    monkeypatch.setattr(
+        tools, "get_cached_tools", lambda sid: [] if sid in state["cached"] else None
+    )
     monkeypatch.setattr(tools, "in_failure_cooloff", lambda sid: sid in state["cooloff"])
-    monkeypatch.setattr(tools, "probe_refusal", lambda sid: "refused" if sid in state["refused"] else None)
+    monkeypatch.setattr(
+        tools, "probe_refusal", lambda sid: "refused" if sid in state["refused"] else None
+    )
     monkeypatch.setattr(tools, "tools_checked_at", lambda sid: state["checked"].get(sid))
     monkeypatch.setattr(tools, "stdio_mcp_disabled_class", lambda: state["stdio_class"])
     monkeypatch.setattr(tools, "hosted_blender", types.SimpleNamespace(is_server = lambda s: False))
     monkeypatch.setattr(tools, "hosted_runtime", lambda s: None)
     monkeypatch.setattr(tools, "is_studio_decisions", lambda url: False)
     monkeypatch.setattr(tools, "is_studio_tools", lambda url: False)
-    monkeypatch.setattr("core.inference.studio_tools_mcp.keyless_caller", lambda account: state["keyless"])
+    monkeypatch.setattr(
+        "core.inference.studio_tools_mcp.keyless_caller", lambda account: state["keyless"]
+    )
     monkeypatch.setattr("utils.systemone_settings.get_enabled", lambda: state["decisions_enabled"])
     token = tools._MCP_SERVER_IDS.set(None)
     try:
@@ -66,7 +81,10 @@ def test_availability_reports_pending_setup_outside_the_configured_inventory(mcp
 
     block = tools.mcp_availability_summary()
 
-    assert "- State counts: configured 0; enabled 0; project-allowed 0; chat-selected 0; visible 0" in block
+    assert (
+        "- State counts: configured 0; enabled 0; project-allowed 0; chat-selected 0; visible 0"
+        in block
+    )
     assert "- Pending setup (not in the configured inventory): 1" in block
     assert "pending-one" not in block
 
@@ -86,10 +104,15 @@ def test_availability_distinguishes_each_layer_and_visible_state(mcp, monkeypatc
 
     block = tools.mcp_availability_summary()
 
-    assert "- State counts: configured 5; enabled 5; project-allowed 5; chat-selected 5; visible 5" in block
+    assert (
+        "- State counts: configured 5; enabled 5; project-allowed 5; chat-selected 5; visible 5"
+        in block
+    )
     assert "alpha — discoverable; reachable at last check (tools cached, 2m ago)" in block
     assert "beta — discoverability and reachability unknown (not verified)" in block
-    assert "gamma — connection failed at last check (cached failure state; not verified now)" in block
+    assert (
+        "gamma — connection failed at last check (cached failure state; not verified now)" in block
+    )
     assert "delta — access refused at last check (cached refusal; not verified now)" in block
     assert "visibility ≠ health" in block
     assert "Execution-verified: not tracked" in block
@@ -129,7 +152,9 @@ def test_availability_reports_project_exclusion_and_chat_selection(mcp, monkeypa
         _server("srv_prj1", "project-excluded"),
         _server("srv_cht1", "chat-excluded"),
     ]
-    monkeypatch.setattr(tools, "_mcp_project_server_ids", lambda session_id: frozenset({"srv_vis1", "srv_cht1"}))
+    monkeypatch.setattr(
+        tools, "_mcp_project_server_ids", lambda session_id: frozenset({"srv_vis1", "srv_cht1"})
+    )
     token = tools._MCP_SERVER_IDS.set(frozenset({"srv_vis1", "srv_prj1"}))
     try:
         block = tools.mcp_availability_summary(session_id = "project-demo")
@@ -144,7 +169,10 @@ def test_availability_reports_project_exclusion_and_chat_selection(mcp, monkeypa
     assert "project-excluded" not in block
     assert "chat-excluded" not in block
     assert "visible-one — discoverability and reachability unknown (not verified)" in block
-    assert "- Project allowlist: 2 entries; 2 in the configured inventory; 1 visible in this chat" in block
+    assert (
+        "- Project allowlist: 2 entries; 2 in the configured inventory; 1 visible in this chat"
+        in block
+    )
 
 
 def test_availability_allowlist_denominator_counts_configured_inventory_only(mcp, monkeypatch):
@@ -188,9 +216,15 @@ def test_availability_reports_policy_pauses_and_host_limits(mcp):
 @pytest.mark.parametrize(
     "stdio_class,expected",
     [
-        ("paused by host policy (local-command MCP)", "paused by host policy (local-command MCP): 1"),
+        (
+            "paused by host policy (local-command MCP)",
+            "paused by host policy (local-command MCP): 1",
+        ),
         ("local-command MCP disabled on this host", "local-command MCP disabled on this host: 1"),
-        ("not permitted for this account (local-command MCP)", "not permitted for this account (local-command MCP): 1"),
+        (
+            "not permitted for this account (local-command MCP)",
+            "not permitted for this account (local-command MCP): 1",
+        ),
         ("not available on this host", "not available on this host: 1"),
     ],
 )
@@ -215,9 +249,15 @@ def test_availability_marks_on_demand_services_without_calling_them_failures(mcp
 
     block = tools.mcp_availability_summary()
 
-    assert "hosted-blender — on-demand hosted service (started when used; not verified running)" in block
+    assert (
+        "hosted-blender — on-demand hosted service (started when used; not verified running)"
+        in block
+    )
     assert "unity-app — on-demand desktop app (not verified running)" in block
-    assert "godot-app — on-demand desktop app (not verified running; last connection attempt failed)" in block
+    assert (
+        "godot-app — on-demand desktop app (not verified running; last connection attempt failed)"
+        in block
+    )
     assert "connection failed at last check" not in block
 
 
@@ -232,7 +272,9 @@ def test_availability_does_not_leak_across_concurrent_chat_selections(mcp):
             tools._MCP_SERVER_IDS.reset(token)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers = 2) as pool:
-        first, second = [f.result() for f in (pool.submit(run, {"srv_a1"}), pool.submit(run, {"srv_b2"}))]
+        first, second = [
+            f.result() for f in (pool.submit(run, {"srv_a1"}), pool.submit(run, {"srv_b2"}))
+        ]
 
     assert "alpha — discoverability and reachability unknown (not verified)" in first
     assert "beta — discoverability and reachability unknown (not verified)" in second
@@ -250,7 +292,10 @@ def test_availability_is_deterministic_and_bounded(mcp):
     assert first == second
     assert "server-00 — discoverability and reachability unknown (not verified)" in first
     assert "+8 more" in first  # 20 visible, 12 shown
-    assert "- State counts: configured 20; enabled 20; project-allowed 20; chat-selected 20; visible 20" in first
+    assert (
+        "- State counts: configured 20; enabled 20; project-allowed 20; chat-selected 20; visible 20"
+        in first
+    )
 
 
 def test_availability_external_provider_omits_names_and_keeps_counts(mcp):
@@ -271,7 +316,10 @@ def test_availability_external_provider_omits_names_and_keeps_counts(mcp):
     assert "- Visible in this chat: 1 servers (names omitted for an external provider)" in external
     assert "reachable at last check: 1" in external
     assert "- Not visible in this chat: 1 — turned off in Settings → MCP servers: 1" in external
-    assert "- State counts: configured 2; enabled 1; project-allowed 2; chat-selected 2; visible 1" in external
+    assert (
+        "- State counts: configured 2; enabled 1; project-allowed 2; chat-selected 2; visible 1"
+        in external
+    )
 
 
 def test_availability_never_emits_urls_credentials_or_schemas(mcp):
@@ -285,7 +333,14 @@ def test_availability_never_emits_urls_credentials_or_schemas(mcp):
 
     block = tools.mcp_availability_summary()
 
-    for fragment in ("SUPERSECRET", "user:pass", "http://", "127.0.0.1", "srv_secret1", "inputSchema"):
+    for fragment in (
+        "SUPERSECRET",
+        "user:pass",
+        "http://",
+        "127.0.0.1",
+        "srv_secret1",
+        "inputSchema",
+    ):
         assert fragment not in block
 
 
@@ -381,7 +436,13 @@ def test_availability_never_probes_or_starts_a_server(mcp, monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("the availability summary must not probe or start a server")
 
-    for name in ("list_tools_async", "call_tool_sync", "cache_tools", "record_probe_failure", "invalidate_tool_cache"):
+    for name in (
+        "list_tools_async",
+        "call_tool_sync",
+        "cache_tools",
+        "record_probe_failure",
+        "invalidate_tool_cache",
+    ):
         monkeypatch.setattr(tools, name, fail)
 
     block = tools.mcp_availability_summary()
@@ -402,12 +463,18 @@ def test_remote_access_policy_pause_is_reported_by_the_policy_helper(monkeypatch
     monkeypatch.setattr(host_policy, "tunnel_connector_active", lambda: False)
 
     assert mcp_client.stdio_mcp_enabled() is False
-    assert mcp_client.stdio_mcp_disabled_class() == "paused while Remote Access is on (local-command MCP)"
+    assert (
+        mcp_client.stdio_mcp_disabled_class()
+        == "paused while Remote Access is on (local-command MCP)"
+    )
 
     # A public tunnel pauses local-command MCP only until the owner allows MCP.
     monkeypatch.setattr(host_policy, "lan_connector_active", lambda: False)
     monkeypatch.setattr(host_policy, "tunnel_connector_active", lambda: True)
     monkeypatch.setattr("utils.remote_access_settings.remote_access_allows_mcp", lambda: False)
-    assert mcp_client.stdio_mcp_disabled_class() == "paused while Remote Access is on (local-command MCP)"
+    assert (
+        mcp_client.stdio_mcp_disabled_class()
+        == "paused while Remote Access is on (local-command MCP)"
+    )
     monkeypatch.setattr("utils.remote_access_settings.remote_access_allows_mcp", lambda: True)
     assert mcp_client.stdio_mcp_disabled_class() is None

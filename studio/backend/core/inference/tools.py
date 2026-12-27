@@ -16419,7 +16419,10 @@ def _mcp_visible_state(server: dict, now: float) -> tuple[str, str]:
 
 
 def mcp_availability_summary(
-    *, session_id: str | None = None, include_names: bool = True, mcp_off_reason: str | None = None
+    *,
+    session_id: str | None = None,
+    include_names: bool = True,
+    mcp_off_reason: str | None = None,
 ) -> str:
     """Compact, deterministic MCP availability for this chat (UP-3).
 
@@ -16459,7 +16462,10 @@ def mcp_availability_summary(
         if reason is None:
             if not enabled:
                 reason = "turned off in Settings → MCP servers"
-            elif is_studio_decisions(server.get("url") or "") and not systemone_settings.get_enabled():
+            elif (
+                is_studio_decisions(server.get("url") or "")
+                and not systemone_settings.get_enabled()
+            ):
                 reason = "turned off in Settings → Decision API"
             elif keyless and is_studio_tools(server.get("url") or ""):
                 reason = "not offered to this chat caller"
@@ -16484,14 +16490,10 @@ def mcp_availability_summary(
         lines.append(f"- Pending setup (not in the configured inventory): {pending}")
     if visible:
         if include_names:
-            shown = [
-                f"{name} — {text}" for name, text, _ in visible[:MCP_AVAILABILITY_MAX_NAMES]
-            ]
+            shown = [f"{name} — {text}" for name, text, _ in visible[:MCP_AVAILABILITY_MAX_NAMES]]
             more = len(visible) - len(shown)
             lines.append(
-                "- Visible in this chat: "
-                + "; ".join(shown)
-                + (f"; +{more} more" if more else "")
+                "- Visible in this chat: " + "; ".join(shown) + (f"; +{more} more" if more else "")
             )
         else:
             counts: dict[str, int] = {}

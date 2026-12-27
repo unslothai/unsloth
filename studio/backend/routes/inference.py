@@ -7002,7 +7002,9 @@ def _build_tool_action_nudge(
 
     app_notes = mcp_server_notes(tools, compact = compact)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return _append_mcp_availability(" ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip), mcp_availability)
+        return _append_mcp_availability(
+            " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip), mcp_availability
+        )
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -7065,7 +7067,9 @@ def _build_tool_action_nudge(
     if has_web:
         tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # The date goes on the system prompt, so tool-less chats still get it.
-    return _append_mcp_availability(_TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts), mcp_availability)
+    return _append_mcp_availability(
+        _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts), mcp_availability
+    )
 
 
 _RAG_GROUNDING_NUDGE = (
