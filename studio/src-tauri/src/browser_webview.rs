@@ -159,7 +159,7 @@ pub struct BrowserViews {
     inner: Mutex<ViewsState>,
     /// The address poll sleeps on this rather than a timer.
     gate: watch::Sender<PollGate>,
-    /// Held from checking for a tab's view until it is open: the panel and Browser use can open one tab at once.
+    /// The panel and Browser Use can open the same tab concurrently.
     opening: tokio::sync::Mutex<()>,
 }
 
@@ -2249,7 +2249,7 @@ pub async fn browser_view_open_background<R: Runtime>(
 ) -> Result<(), String> {
     require_main(&webview)?;
     let views = webview.state::<BrowserViews>();
-    // Until the page is hidden, or it could hide one the panel just showed.
+    // Keep the lock through hide so a concurrent show wins.
     let _opening = views.opening.lock().await;
     if view(webview.app_handle(), &tab_id).is_ok() {
         return Ok(());
@@ -3230,8 +3230,11 @@ mod tests {
             .collect();
         assert_eq!(openers.len(), 3, "show, open in background and navigate");
         for body in openers {
-            let lock = body.find("let _opening = ").expect("must hold `opening`");
-            assert!(lock < body.find(" view(").unwrap(), "lock before the lookup");
+            let (before_lookup, _) = body.split_once(" view(").unwrap();
+            let held = before_lookup.lines().any(|line| {
+                line.starts_with("    let _opening = ") && line.ends_with(".opening.lock().await;")
+            });
+            assert!(held, "hold the opening lock before the lookup");
         }
     }
 
