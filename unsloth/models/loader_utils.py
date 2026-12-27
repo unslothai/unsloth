@@ -4085,7 +4085,9 @@ class _Float8TensorLinear(torch.autograd.Function):
 def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's backward-less path: an error beats a silently missing gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
-        return _Float8TensorLinear.apply(input, self.weight, self.bias)
+        out = _Float8TensorLinear.apply(input, self.weight, self.bias)
+        # Falcon adds to the result in place, which autograd refuses on a view.
+        return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
@@ -4093,18 +4095,24 @@ def _float8_tensor_linear_forward(self, input):
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves
+    from ._mamba_lora import (
+        _is_torchao,
+        decode_raw_read_leaves,
+        forward_slot,
+        runs_as_plain_linear,
+    )
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if not runs_as_plain_linear(module):
+            continue
         weight = getattr(module, "weight", None)
-        if type(module) is torch.nn.Linear and isinstance(
-            getattr(weight, "data", weight), Float8Tensor
+        own_forward = type(module).forward is not torch.nn.Linear.forward
+        if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
+            own_forward and _is_torchao(weight)
         ):
-            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
-            slots = module.__dict__
-            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
-            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
+            forward = types.MethodType(_float8_tensor_linear_forward, module)
+            setattr(module, forward_slot(module), forward)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
