@@ -870,7 +870,7 @@ export const en = {
     title: "Composer",
     draftPreview: "Formatted preview while typing",
     draftPreviewDescription:
-      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change.",
+      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change. Sent messages are shown formatted too.",
     richPaste: "Rich text paste",
     richPasteDescription: "Pastes links, tables and formatting as Markdown. {shortcut} pastes plain text. Full rich text composer coming soon.",
     showContext: "Context window usage",
@@ -3166,8 +3166,6 @@ export const en = {
           downloading: "Downloading: {done} of {total}",
           unfinished: "The download did not finish.",
           retry: "Retry",
-          loadError: "Couldn't load the reranking setting",
-          saveError: "Couldn't save the reranking setting",
         },
       },
       storage: {

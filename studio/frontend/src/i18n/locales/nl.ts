@@ -961,7 +961,7 @@ export const nl = {
     title: "Invoerveld",
     draftPreview: "Opgemaakte voorvertoning tijdens typen",
     draftPreviewDescription:
-      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet.",
+      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet. Verzonden berichten worden ook opgemaakt weergegeven.",
     richPaste: "Opgemaakte tekst plakken",
     richPasteDescription: "Plakt links, tabellen en opmaak als Markdown. {shortcut} plakt platte tekst. Volledige rich-text-editor volgt binnenkort.",
     showContext: "Gebruik van contextvenster",
@@ -3375,8 +3375,6 @@ export const nl = {
           downloading: "Downloaden: {done} van {total}",
           unfinished: "De download is niet voltooid.",
           retry: "Opnieuw proberen",
-          loadError: "Kan de instelling voor herschikken niet laden",
-          saveError: "Kan de instelling voor herschikken niet opslaan",
         },
       },
       storage: {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Model discovery and residency for agents: ``list_models``, ``load_model``, ``unload_model``."""
-
 from __future__ import annotations
 
 import asyncio
@@ -279,8 +277,7 @@ def _bare(model: str) -> bool:
 
 
 async def _catalog_row(caller: Caller, model: str) -> Optional[tuple[str, str]]:
-    """(id, kind) of the catalog row for ``model``: its exact id, else, for a bare name such as
-    "Z-Image-Turbo", the one row whose repo name it is."""
+    """(id, kind) of the catalog row with this id, or the one row with this bare repo name."""
     media, audio = await asyncio.gather(
         _listed(caller, "/api/inference/media/catalog"),
         _listed(caller, "/api/inference/audio/catalog"),
@@ -301,7 +298,7 @@ async def _catalog_row(caller: Caller, model: str) -> Optional[tuple[str, str]]:
 
 
 def _catalog_lookup(caller: Caller, model: str) -> Any:
-    """One catalog read per call: awaiting it gives the row's kind, and ``.catalog_id()`` its full id."""
+    """One catalog read per call: await it for the kind, ``.catalog_id()`` for the full id."""
     reads: list[asyncio.Future] = []
 
     async def row() -> Optional[tuple[str, str]]:
@@ -327,7 +324,6 @@ def _catalog_lookup(caller: Caller, model: str) -> Any:
 
 
 async def _full_id(model: str, catalog: Any) -> str:
-    """A bare catalog name ("FLUX.2-klein-4B") as its row's full id; any other id as given."""
     return (await catalog.catalog_id() or model) if _bare(model) else model
 
 
@@ -388,8 +384,7 @@ async def _chat_may_load(
     refused: dict[str, Any],
     kinds: bool = True,
 ) -> None:
-    """Refuses what a chat may not load; a no-op for an agent. Any set value in ``refused`` is refused;
-    ``kinds`` False lets any catalog kind through (a download never loads)."""
+    """Refuse what a chat may not load; ``kinds`` False lets any catalog kind through."""
     if caller.profile.load_kinds is None:
         return
     _no_loads(caller, model)
@@ -415,8 +410,7 @@ async def _refuse_certain_chat_unload(
     *,
     download: bool = False,
 ) -> None:
-    """Refuses, before anything downloads, a chat's image or video load that the route would refuse under
-    Keep multiple models loaded set to Off; the route decides every other case."""
+    """Before a download, refuse a load the route would refuse with keep-multiple Off."""
     if kind not in loading.MEDIA_ROUTES:
         return
     from core.inference.ensure_model import (
@@ -444,8 +438,7 @@ async def _refuse_certain_chat_unload(
 
 
 async def _refuse_llm_kind_for_media(model: str, catalog: Any) -> None:
-    """An llm load of a catalog image, video or speech-to-text model would fail only after unloading models;
-    tts and audio rows do load through the llm route."""
+    """An llm load of an image, video or STT model would fail only after unloading others."""
     found = await catalog()
     if found in ("image", "video", "stt"):
         noun = problems.WHAT.get(found, "model")
@@ -504,14 +497,13 @@ _CHAT_TEXT = {
 
 
 def describe(name: str, caller_profile: profile.CallerProfile) -> Optional[str]:
-    """The description ``name`` shows a profile with load_kinds, or None to keep its own."""
     return _CHAT_TEXT.get(name) if caller_profile.load_kinds is not None else None
 
 
 def narrow(
     name: str, parameters: dict[str, Any], caller_profile: profile.CallerProfile
 ) -> dict[str, Any]:
-    """The parameters ``name`` shows a profile with load_kinds: only those kinds, and no argument it would refuse."""
+    """Only the kinds and arguments the profile may use."""
     allowed = caller_profile.load_kinds
     if allowed is None or name not in _CHAT_HIDDEN:
         return parameters
@@ -562,16 +554,11 @@ async def list_models(
         ),
     ] = "local",
 ) -> ModelList:
-    """Models this Unsloth Studio can serve: loaded ones and those already downloaded.
-    Each entry has the id to pass <<load_model: to load_model | as a generate tool's ``model``>>, its kind and whether it is loaded.
-    ``kind`` is read from the model's task; a model with no task is reported as "llm", which also covers embedding models and unloaded text-to-speech models Unsloth Studio cannot classify yet<<load_model: , so pass the kind explicitly to load_model for those>>.
-    ``loaded_only`` returns just the resident models.
-    ``model`` narrows the list to that model (empty when it is not downloaded yet) and adds Unsloth Studio's training defaults for it, which also works for a Hugging Face repo id that is not downloaded (send X-Unsloth-HF-Token for a gated repo).
-    ``workflow`` keeps only audio models that run that Unsloth Studio Audio page (their ``audio_workflows``), such as the ids to pass to generate_audio as ``model``.
-    With source="catalog" it lists image, video and audio models Unsloth Studio can download, with size_bytes (decimal), low_vram and fits_now (whether it fits in the free memory of one GPU right now; null when unknown).
-    LLM rows are not in the catalog: list downloaded LLMs with the default source, or load a Hugging Face id.
-    <<load_model: Load a catalog row with load_model(model=id); a catalog id's kind is inferred.>>
-    """
+    """Models downloaded or loaded in Unsloth Studio: the id to pass <<load_model: to load_model | as a generate tool's ``model``>>, kind and whether loaded.
+    A model without a task is listed as "llm" (embedding and some text-to-speech models)<<load_model: ; give load_model its kind>>.
+    ``model``: only that model, or any Hugging Face repo id, with its training defaults (gated repo: X-Unsloth-HF-Token header).
+    ``workflow``: only audio models that can do it, such as "separate".
+    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>."""
     if source == "catalog":
         models = await _catalog(kind, loaded_only, workflow)
         models = [
@@ -646,15 +633,12 @@ async def load_model(
     ] = None,
     ctx: Optional[Context] = None,
 ) -> LoadResult:
-    """Load a model into Unsloth Studio, downloading it first if needed, and report progress while it loads.
-    ``kind`` unset infers the kind from the catalog or the model's task (a checkpoint or export is "llm"); "llm" covers chat, vision, embedding and audio models, and the "tts" and "audio" kinds list_models reports load the same way; "image" and "video" load the generation models and "stt" a speech-to-text model (downloaded first when needed).
-    ``model`` is an id from list_models or a Hugging Face repo id; ``variant`` picks a GGUF quantization such as Q4_K_M.
-    ``max_seq_length`` 0 lets Unsloth Studio choose the context, and ``load_in_4bit`` picks 4-bit weights (both llm only); an llm setting left unset comes from the model's saved load settings in Unsloth Studio, else its default.
-    ``hf_token`` is for gated repos.
-    The call waits up to ``wait_s`` seconds.
-    A load that is still running then returns ``loaded`` false, ``status`` "loading" and a ``job_id``: it keeps running in Unsloth Studio, and get_job(kind="load", id=job_id, wait_s=…) follows it to the same result<<cancel:  and cancel(kind="load", id=job_id) stops it>>.
-    Calling load_model again with the same arguments while that load runs follows it instead of starting another, and so does a call without ``variant`` or other load options for a chat model Unsloth Studio is already loading.
-    Loading may unload other models to make room, for example a chat model to fit an image model; ``evicted`` lists them and ``evicted_slots`` gives each one's kind."""
+    """Load a model, downloading it first if needed.
+    ``model``: an id from list_models or a Hugging Face repo id; ``variant``: a GGUF quantization such as Q4_K_M.
+    ``kind`` is inferred when unset; "llm" covers chat, vision, embedding and audio models, "stt" is speech-to-text.
+    ``max_seq_length`` 0 lets Unsloth Studio choose. An unset llm setting comes from the model's saved settings. ``hf_token``: for gated repos.
+    A load still running after ``wait_s`` seconds returns ``loaded`` false and a ``job_id``: follow it with get_job(kind="load", id=job_id, wait_s=…)<<cancel: , stop it with cancel(kind="load", id=job_id)>>. Repeating the call follows the same load.
+    It may unload other models: ``evicted`` lists them, ``evicted_slots`` their kinds."""
     caller = current_caller()
     deadline = loading.deadline_after(wait_s, caller)
     catalog = _catalog_lookup(caller, model or "")
@@ -772,12 +756,9 @@ async def load_model(
 
 
 async def unload_model(kind: UnloadKind = "llm", model: Optional[str] = None) -> ToolResult:
-    """Unload a model to free memory.
-    Without ``model`` the active one of that kind is unloaded; image and video have one slot each, so ``model`` is ignored there.
-    For "image", "video" and "stt", a load_model of that kind still running is stopped too (a speech-to-text load past its download is unloaded once it finishes, after this call if it takes longer than 240 s; an image or video load is ended by its load id, even one whose request has not reached Unsloth Studio yet, and never a newer load of the slot).
-    kind "all" unloads every chat, speech, image, video and speech-to-text model in one call, stopping the loads you started that are still running, and lists them under ``unloaded``.
-    The embedding model is managed by Unsloth Studio and is not unloaded here.
-    ``unloaded`` is false when nothing matching was loaded or loading."""
+    """Unload a model to free memory: the active one of ``kind``, or ``model`` (ignored for image and video, which have one slot).
+    "image", "video" and "stt" also stop a load of that kind. "all" unloads every kind and stops the loads you started.
+    The embedding model can't be unloaded here. ``unloaded`` is false when nothing matched."""
     caller = current_caller()
     if caller.profile.load_kinds is not None:
         _no_loads(caller, model)
@@ -823,12 +804,10 @@ async def plan_load(
     gpu_layers: GpuLayers = None,
     kv_cache_type: KvCacheType = None,
 ) -> PlanLoadResult:
-    """Preview a load_model call without loading or downloading anything.
-    ``kind`` unset is inferred as load_model infers it.
-    ``variants`` lists a GGUF repo's quantizations with their size and whether each is downloaded or only partly on disk; ``download_bytes`` is what the load would still download, and ``est_gpu_bytes`` the GPU memory a downloaded GGUF chat model is estimated to take.
-    ``residents`` are the models loaded now, and ``would_evict`` the ones this load would unload; pass the same ``device``, ``gpu_layers``, ``kv_cache_type``, ``alongside``, image or video options and ``hf_token`` you would pass to load_model.
-    Under Keep multiple models loaded set to Off the prediction is exact when it does not depend on where Unsloth Studio places the load; unloading another kind of model (which happens only when the load reaches the GPU), and every prediction under When they fit, is an upper bound (``would_evict_exact`` false).
-    Under Always nothing is unloaded and ``would_refuse`` says the load may be refused instead; unload_model(kind="all"), alongside=true or device="cpu" avoid that."""
+    """Preview a load_model call (same arguments), or list a GGUF repo's quantizations, without loading or downloading.
+    ``variants``: the quantizations, their size and whether each is downloaded. ``download_bytes``: still to download. ``est_gpu_bytes``: GPU memory of a downloaded GGUF chat model.
+    ``would_evict``: the loaded models it would unload; an upper bound when ``would_evict_exact`` is false.
+    ``would_refuse``: the load may be refused because Unsloth Studio is set to unload nothing; unload_model(kind="all"), alongside=true or device="cpu" avoid that."""
     caller = current_caller()
     catalog = _catalog_lookup(caller, model)
 
@@ -877,13 +856,10 @@ async def download_model(
     h3_task: H3Task = None,
     ctx: Optional[Context] = None,
 ) -> DownloadRef:
-    """Download a model ahead of time without loading it, so a later load starts sooner.
-    The download keeps running in Unsloth Studio's download manager after this returns.
-    ``kind`` is the kind <<load_model: load_model takes | list_models reports>>; unset, it comes from the catalog or the model's task. "llm", "tts" and "audio" fetch the repo (for a GGUF repo only ``variant``, by default the recommended one), "image" and "video" the files their load reads, and "stt" a speech-to-text model.
-    Follow it with get_job(kind="download", id=<the returned id>)<<cancel:  and stop it with cancel(kind="model_download", id=<the same id>)>>.
-    A speech-to-text download finishes before this returns, so it has no id.
-    <<load_model: load_model waits for a running download of the same model.>>
-    ``hf_token`` is for gated repos. For image and video, pass the options the later load will take: they pick the files it reads, such as a pre-cast text encoder."""
+    """Download a model without loading it; the download goes on after this returns.
+    ``kind`` as <<load_model: for load_model | list_models reports it>>, inferred when unset. A GGUF repo: only ``variant`` (default: the recommended one).
+    Follow it with get_job(kind="download", id=<the returned id>)<<cancel: , stop it with cancel(kind="model_download", id=<the same id>)>>. Speech-to-text finishes before this returns, without an id.
+    ``hf_token``: for gated repos. Image and video: pass the options of the later load, they pick the files."""
     caller = current_caller()
     catalog = _catalog_lookup(caller, model)
     model = await _full_id(model, catalog)

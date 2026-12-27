@@ -954,7 +954,7 @@ export const tr = {
     title: "Yazma alanı",
     draftPreview: "Yazarken biçimli önizleme",
     draftPreviewDescription:
-      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez.",
+      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez. Gönderilen mesajlar da biçimlendirilmiş olarak gösterilir.",
     richPaste: "Biçimli metin yapıştırma",
     richPasteDescription: "Bağlantıları, tabloları ve biçimlendirmeyi Markdown olarak yapıştırır. {shortcut} düz metin yapıştırır. Tam zengin metin düzenleyicisi yakında.",
     showContext: "Bağlam penceresi kullanımı",
@@ -3331,8 +3331,6 @@ export const tr = {
           downloading: "İndiriliyor: {done} / {total}",
           unfinished: "İndirme tamamlanmadı.",
           retry: "Yeniden dene",
-          loadError: "Yeniden sıralama ayarı yüklenemedi",
-          saveError: "Yeniden sıralama ayarı kaydedilemedi",
         },
       },
       storage: {

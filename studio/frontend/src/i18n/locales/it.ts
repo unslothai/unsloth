@@ -872,7 +872,7 @@ export const it = {
     title: "Composizione dei messaggi",
     draftPreview: "Anteprima formattata durante la digitazione",
     draftPreviewDescription:
-      "Mostra la bozza sopra la casella del messaggio con Markdown, codice e tabelle formattati. Ciò che invii non cambia.",
+      "Mostra la bozza sopra la casella del messaggio con Markdown, codice e tabelle formattati. Ciò che invii non cambia. Anche i messaggi inviati vengono mostrati formattati.",
     richPaste: "Incolla testo formattato",
     richPasteDescription: "Incolla link, tabelle e formattazione come Markdown. {shortcut} incolla testo semplice. Editor di testo formattato completo in arrivo.",
     showContext: "Mostra l’utilizzo della finestra di contesto",
@@ -2939,8 +2939,6 @@ export const it = {
           downloading: "Download in corso: {done} di {total}",
           unfinished: "Il download non è stato completato.",
           retry: "Riprova",
-          loadError: "Impossibile caricare l'impostazione di riordino",
-          saveError: "Impossibile salvare l'impostazione di riordino",
         },
       },
       storage: {

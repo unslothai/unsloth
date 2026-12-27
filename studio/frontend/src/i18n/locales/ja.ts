@@ -873,7 +873,7 @@ export const ja = {
     title: "入力欄",
     draftPreview: "入力中に書式付きプレビューを表示",
     draftPreviewDescription:
-      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。",
+      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。送信済みのメッセージも整形して表示します。",
     richPaste: "書式付きテキストの貼り付け",
     richPasteDescription: "リンク、表、書式を Markdown として貼り付けます。{shortcut} でプレーンテキスト。完全なリッチテキスト入力欄は近日公開。",
     showContext: "コンテキストウィンドウの使用量を表示",
@@ -3094,8 +3094,6 @@ export const ja = {
           downloading: "ダウンロード中: {done} / {total}",
           unfinished: "ダウンロードが完了しませんでした。",
           retry: "再試行",
-          loadError: "再ランキングの設定を読み込めませんでした",
-          saveError: "再ランキングの設定を保存できませんでした",
         },
       },
       storage: {

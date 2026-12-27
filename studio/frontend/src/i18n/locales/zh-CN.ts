@@ -872,7 +872,7 @@ export const zhCN = {
     title: "消息输入",
     draftPreview: "输入时显示格式化预览",
     draftPreviewDescription:
-      "在输入框上方显示草稿，并渲染 Markdown、代码和表格。发送的内容不会改变。",
+      "在输入框上方显示草稿，并渲染 Markdown、代码和表格。发送的内容不会改变。已发送的消息也会以渲染后的格式显示。",
     richPaste: "粘贴富文本",
     richPasteDescription: "将链接、表格和格式粘贴为 Markdown。{shortcut} 粘贴纯文本。完整的富文本输入框即将推出。",
     showContext: "显示上下文窗口使用量",
@@ -3083,8 +3083,6 @@ export const zhCN = {
           downloading: "正在下载：{done} / {total}",
           unfinished: "下载未完成。",
           retry: "重试",
-          loadError: "无法加载重新排序设置",
-          saveError: "无法保存重新排序设置",
         },
       },
       storage: {

@@ -956,7 +956,7 @@ export const vi = {
     title: "Khung soạn thảo",
     draftPreview: "Xem trước có định dạng khi gõ",
     draftPreviewDescription:
-      "Hiển thị bản nháp phía trên ô tin nhắn với Markdown, mã và bảng đã được định dạng. Nội dung gửi đi không thay đổi.",
+      "Hiển thị bản nháp phía trên ô tin nhắn với Markdown, mã và bảng đã được định dạng. Nội dung gửi đi không thay đổi. Tin nhắn đã gửi cũng được hiển thị có định dạng.",
     richPaste: "Dán văn bản có định dạng",
     richPasteDescription: "Dán liên kết, bảng và định dạng dưới dạng Markdown. {shortcut} dán văn bản thuần. Trình soạn văn bản định dạng đầy đủ sắp ra mắt.",
     showContext: "Mức sử dụng cửa sổ ngữ cảnh",
@@ -3341,8 +3341,6 @@ export const vi = {
           downloading: "Đang tải xuống: {done} / {total}",
           unfinished: "Tải xuống chưa hoàn tất.",
           retry: "Thử lại",
-          loadError: "Không thể tải cài đặt xếp hạng lại",
-          saveError: "Không thể lưu cài đặt xếp hạng lại",
         },
       },
       storage: {
