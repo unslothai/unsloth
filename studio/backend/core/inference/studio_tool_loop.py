@@ -466,6 +466,7 @@ def _result_budget_tokens(
     call_index: int,
     sent_tools: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int, bool]:
+    """Return the result budget, tokens spent and whether the entire count was measured."""
     usage = turn.usage or {}
     if _usage_int(usage, "prompt_tokens") > 0:
         # The server counted the prompt and this turn; only what the batch added since is unpriced.
