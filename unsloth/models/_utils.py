@@ -1489,14 +1489,23 @@ _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 def _rocm_short_rows_to_sdpa():
     if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
         return False
-    if _flex_large_head_dim_override() is True:
-        return False
+    return _flex_large_head_dim_override() is not True
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_card_allows_sdpa(index):
     try:
         from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
-        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        arch = torch.cuda.get_device_properties(index).gcnArchName
         return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
     except Exception:
         return False
+
+
+# Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
+@torch.compiler.assume_constant_result
+def _rocm_card_takes_short_rows(index):
+    return _rocm_card_allows_sdpa(index)
 
 
 def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
@@ -1531,7 +1540,7 @@ def _rocm_training_block_mask(query, key, value, args, kwargs):
 
 def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
     tokens = query.shape[2]
-    if tokens > _ROCM_SHORT_ROW_TOKENS:
+    if tokens > _ROCM_SHORT_ROW_TOKENS or not _rocm_card_takes_short_rows(query.device.index):
         return None
     block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
     if block_mask is None:
