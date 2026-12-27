@@ -507,3 +507,37 @@ def test_video_compile_workers_subtract_mapped_weights_once(cg, monkeypatch):
     assert host_ram._cap_compile_workers(pipe) == (24_396 - 12_000 - 6_531) // 400
     monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
     assert host_ram._cap_compile_workers(pipe) == 1
+
+
+@pytest.mark.parametrize("denoiser_mib, room_mib", [(0, 24_396), (12_000, 12_396)])
+def test_an_h3_conditioner_is_not_copied_over_a_mapped_denoiser(
+    cg, tmp_path, monkeypatch, denoiser_mib, room_mib
+):
+    from core.inference import diffusion_small_host as small_host
+    from core.inference import video_minimax_h3_te as te
+
+    _a_loaded_model(cg)
+    seen = []
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda *_a: [])
+    monkeypatch.setattr(te, "_stays_mapped_on_windows", lambda *_a: False)
+    monkeypatch.setattr(
+        small_host,
+        "encoder_resident_share_mib",
+        lambda _need, *, host_available_mib, **_k: seen.append(host_available_mib) or (0, ""),
+    )
+    monkeypatch.setattr(te, "_host_mib", lambda _hosts: 20_000)
+    encoder = types.SimpleNamespace(model = types.SimpleNamespace())
+    denoiser = _mapped_linear(tmp_path, monkeypatch, "h3", denoiser_mib) if denoiser_mib else None
+    te.keep_h3_te_resident(encoder, denoiser = denoiser)
+    te.top_up_h3_te_resident(encoder, denoiser = denoiser)
+    assert seen == [room_mib] * 2
+
+
+def test_the_engine_denoiser_is_not_pushed_out_by_the_torch_decoder(cg):
+    from core.inference import sd_cpp_torch_vae as torch_vae
+
+    _a_loaded_model(cg)
+    side = 2048  # 12.8 GB to decode, 1 GB kept: between the plain reading and the credited one
+    assert torch_vae.fits_host_ram(side, side)
+    assert not torch_vae.fits_host_ram(side, side, 12_000)
+    assert torch_vae.fits_host_ram(512, 512, 40_000)
