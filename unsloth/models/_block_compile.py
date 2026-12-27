@@ -772,16 +772,23 @@ def _install_cpp_wrapper_param_fix():
     return True
 
 
-# Gemma-2 softcapped attention grows allocated memory every step under the C++ wrapper until OOM.
 def _softcapped_attention(layer):
     cached = layer.__dict__.get("_unsloth_softcapped")
     if cached is not None:
         return cached
     attn = getattr(layer, "self_attn", None)
-    cap = getattr(attn, "attn_logit_softcapping", None)
+    cap = _config_get(attn, "attn_logit_softcapping")
     if cap is None:
-        config = getattr(attn, "config", None) or getattr(layer, "config", None)
-        cap = getattr(config, "attn_logit_softcapping", None)
+        config = getattr(attn, "config", None)
+        if config is None:
+            config = getattr(layer, "config", None)
+        cap = _config_get(config, "attn_logit_softcapping")
+    if cap is not None:
+        _rank0_note(
+            "cpp_wrapper_softcap",
+            "Unsloth: keeping Inductor's Python wrapper for softcapped attention "
+            "to avoid memory growth during training.",
+        )
     layer.__dict__["_unsloth_softcapped"] = cap is not None
     return cap is not None
 
@@ -6833,7 +6840,7 @@ def _wrap(
         "marked": False,
     }
 
-    def cpp_wanted(kwargs):
+    def cpp_wanted(self, kwargs):
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
@@ -6843,17 +6850,11 @@ def _wrap(
                 or _CUDAGRAPH_STATE["auto"]["phase"] == "off"
                 or (_packed_kwargs(kwargs) and not _packed_graphable(kwargs))
             )
+            and not _softcapped_attention(self)
         )
 
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
-        if not cpp_wanted(kwargs):
-            return False
-        if _softcapped_attention(self):
-            _rank0_note(
-                "cpp_wrapper_softcap",
-                f"Unsloth: {cls.__name__} blocks keep Inductor's Python wrapper (softcapped attention leaks "
-                "memory under the C++ wrapper).",
-            )
+        if not cpp_wanted(self, kwargs):
             return False
         if cpp["region"] is None:
             if cpp["warm"] is None:
@@ -6938,7 +6939,7 @@ def _wrap(
         return out
 
     def fast(self, kwargs):
-        if cpp["region"] is None or not cpp_wanted(kwargs) or _softcapped_attention(self):
+        if cpp["region"] is None or not cpp_wanted(self, kwargs):
             return compiled
         return cpp["region"] if cpp["marked"] else cpp_marked
 
