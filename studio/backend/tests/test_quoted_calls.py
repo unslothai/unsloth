@@ -54,6 +54,7 @@ def _quoted(
         "<tool_call><function=terminal><parameter=command>\necho one && echo 'two'\n</parameter>",
         "terminal<arg_key>command</arg_key><arg_value>echo one && echo 'two'</arg_value>",
         "[terminal(command=\"echo one && echo 'two'\")]",
+        f"to=functions.terminal<|channel|>commentary json<|message|>{json.dumps(_ARGS)}<|call|>",
     ],
 )
 def test_a_call_in_any_spelling_is_a_quote(text):
@@ -71,6 +72,7 @@ def test_a_call_in_any_spelling_is_a_quote(text):
         "In the terminal:\n```\necho one && echo 'two'\n```",
         '{"terminal": "xterm", "steps": ["ls", "echo one && echo \'two\'"]}',
         _CALL.replace("one", "three"),
+        _CALL.replace("'two'", "'two' && echo three"),
         _CALL.replace("terminal", "my_terminals"),
     ],
 )
@@ -83,6 +85,8 @@ def test_nested_and_escaped_arguments_are_compared_as_text():
     edits = {"path": "a.py", "edits": [{"old_string": "", "new_string": code}]}
     text = json.dumps({"name": "edit_file", "arguments": json.dumps(edits)})
     assert _quoted(text, edits, "edit_file")
+    turned = {"edits": [dict(reversed(edits["edits"][0].items()))], "path": "a.py"}
+    assert _quoted(json.dumps({"arguments": turned, "name": "edit_file"}), edits, "edit_file")
     assert _quoted(
         json.dumps({"name": "python", "arguments": {"code": "print('\u00e9')"}}),
         {"code": "print('\u00e9')"},
