@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Ported from OpenMOSS-Team's pipeline_moss_image.py (Apache-2.0), keeping state-dict names and numerics.
+# Ported from OpenMOSS-Team's pipeline_moss_image.py (Apache-2.0, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), keeping state-dict names and numerics.
 
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 
 import { toast } from "@/lib/toast";
 
-// 21169: must stay long.
+// 5 s is too short
 export const LOAD_FAILURE_TOAST_DURATION = 30_000;
 
 const shown = new Set<string | number>();

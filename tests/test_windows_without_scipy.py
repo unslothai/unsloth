@@ -6,6 +6,7 @@ import importlib.util
 import subprocess
 import sys
 import textwrap
+import types
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ import pytest
 
 MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_without_scipy.py"
 
-# The three packages are absent, as after an install on Windows.
+# The packages are absent, as after an install of Studio.
 WITHOUT = f"""
     import importlib.machinery, importlib.util, sys
     find = importlib.machinery.PathFinder.find_spec
@@ -46,17 +47,69 @@ def stand_ins():
     return module
 
 
-def test_only_windows_gets_them(stand_ins, monkeypatch):
-    # Without the finder that an earlier `import unsloth` left on Windows.
+@pytest.fixture
+def meta_path(monkeypatch):
+    """Without the finder that an earlier `import unsloth` left."""
     others = [f for f in sys.meta_path if not getattr(f, "unsloth_without_scipy", False)]
     monkeypatch.setattr(sys, "meta_path", others)
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert not stand_ins.install()
-    monkeypatch.setattr(sys, "platform", "win32")
-    before = len(sys.meta_path)
+    return others
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_a_second_copy_adds_nothing(stand_ins, meta_path, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    before = len(meta_path)
     assert stand_ins.install()
     assert not stand_ins.install()
-    assert len(sys.meta_path) == before + 1
+    assert len(meta_path) == before + 1
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_where_the_packages_are_installed_nothing_changes(stand_ins, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setitem(stand_ins._USERS, "json.tool", ("html", "email"))
+    finder = stand_ins._Finder()
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    assert finder.find_spec("json.tool", importlib.import_module("json").__path__) is None
+    monkeypatch.setitem(stand_ins._USERS, "json.tool", ("html", "no_such_package"))
+    spec = finder.find_spec("json.tool", importlib.import_module("json").__path__)
+    assert isinstance(spec.loader, stand_ins._Loader)
+
+
+def test_a_folder_that_an_uninstall_left_is_not_a_package(stand_ins, monkeypatch, tmp_path):
+    (tmp_path / "left_behind").mkdir()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert not stand_ins._is_installed("left_behind") and stand_ins._is_installed("json")
+
+
+def test_studio_installs_what_a_stand_in_lacks_at_its_first_use(stand_ins, meta_path, monkeypatch):
+    """Another copy of the file may have been first, as when `import unsloth` ran before Studio's call."""
+    stand_ins.install()
+    asked = []
+
+    def fetch(name):
+        asked.append(name)
+        real = types.ModuleType("scipy.sparse")
+        real.coo_matrix = lambda value: ("real", value)
+        real.coo_matrix.rvs = "real rvs"
+        monkeypatch.setitem(sys.modules, "scipy", types.ModuleType("scipy"))
+        monkeypatch.setitem(sys.modules, "scipy.sparse", real)
+        sys.modules["scipy"].sparse = real
+
+    spec = importlib.util.spec_from_file_location("second_copy", MODULE)
+    second = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(second)
+    assert not second.install(fetch)
+    coo_matrix = stand_ins._stand_in("scipy.sparse").coo_matrix
+    assert not hasattr(coo_matrix, "__wrapped__") and asked == []
+    assert coo_matrix(3) == ("real", 3) and coo_matrix.rvs == "real rvs"
+    assert set(asked) == {"scipy"}
+
+
+def test_studio_says_why_it_could_not_install(stand_ins, meta_path):
+    stand_ins.install(lambda name: f"no network, run: pip install {name}")
+    with pytest.raises(ImportError, match = "no network, run: pip install sklearn"):
+        stand_ins._stand_in("sklearn.metrics").ndcg_score([1], [1])
 
 
 def test_wrong_scale_raises_as_in_scipy(stand_ins):

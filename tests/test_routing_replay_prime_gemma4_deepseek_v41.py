@@ -59,7 +59,7 @@ def _dsv41_router():
 
 
 class _Model(torch.nn.Module):
-    """Routing replay finds routers by the model.layers.N.<router_name> layout."""
+    """Routing replay finds routers by model.layers.N.<router_name>."""
 
     def __init__(self, make_router, router_name):
         super().__init__()

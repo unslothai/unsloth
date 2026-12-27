@@ -14,7 +14,6 @@ from loggers import get_logger
 from core.inference.llama_cpp import (
     _CALLS_THAT_WRITE,
     _CONTINUE_AFTER_LENGTH_STATUS,
-    _FINAL_ANSWER_TOOL_LIMIT_MESSAGE,
     _has_answer_artifact,
     client_tool_calls_in,
 )
@@ -36,6 +35,7 @@ from core.inference.tool_call_parser import (
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
+    no_answer_message,
     parse_tool_calls_from_text,
     reprompt_to_act_message,
     strip_leading_bare_json_call,
@@ -795,8 +795,9 @@ def run_safetensors_tool_loop(
         thread_id = thread_id,
         client_tool_names = client_tool_names,
     )
-    rag_progress = RagSearchProgress()
+    rag_progress = RagSearchProgress(conversation)
     final_attempt_done = False
+    _limit_reached = False
     next_call_id = 0
     reprompt_count = 0
     # Multistep browser tasks nudge once per tool turn; other requests never nudge after tools.
@@ -813,6 +814,11 @@ def run_safetensors_tool_loop(
         return any(
             record.executed and not record.is_error and record.key.startswith(key_prefix)
             for record in tool_controller.history
+        )
+
+    def _no_answer() -> str:
+        return no_answer_message(
+            limit_reached = _limit_reached, stopped = tool_controller.force_final_answer
         )
 
     if max_tool_iterations <= 0:
@@ -1287,15 +1293,16 @@ def run_safetensors_tool_loop(
         ) and cut_replies.goes_on(
             content_accum,
             turn_stats,
-            calls_in = lambda text: parse_tool_calls_from_text(
+            calls_in = lambda text, whole = False: parse_tool_calls_from_text(
                 text,
-                allow_incomplete = auto_heal_tool_calls,
+                allow_incomplete = auto_heal_tool_calls and not whole,
                 enabled_tool_names = _enabled_names_gate,
             )
             if tool_protocol_active
             else [],
             schemas = _tool_schemas_by_name(active_tools),
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
+            runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1311,7 +1318,7 @@ def run_safetensors_tool_loop(
         content_accum = cut_replies.closed or content_accum
 
         if detect_state == _state_buffering and _only_bare_calls(content_buffer):
-            yield {"type": "content", "text": _FINAL_ANSWER_TOOL_LIMIT_MESSAGE}
+            yield {"type": "content", "text": _no_answer()}
             yield {"type": "status", "text": ""}
             return
 
@@ -1582,7 +1589,7 @@ def run_safetensors_tool_loop(
                 sep = "\n\n" if display.strip() else ""
                 yield {
                     "type": "content",
-                    "text": f"{display}{sep}{_FINAL_ANSWER_TOOL_LIMIT_MESSAGE}",
+                    "text": f"{display}{sep}{_no_answer()}",
                 }
                 yield {"type": "status", "text": ""}
                 return
@@ -1591,6 +1598,8 @@ def run_safetensors_tool_loop(
             yield {"type": "status", "text": ""}
             return
 
+        if cut_replies.drops_last:
+            tool_calls = tool_calls[:-1]
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()
@@ -1914,7 +1923,7 @@ def run_safetensors_tool_loop(
                     if provisional_match:
                         provisional_resolved = True
                     denial = decision.tool_denied_event(_decision_reason)
-                    tool_controller.record_refusal(_decision_reason)
+                    tool_controller.record_refusal(_decision_reason, decision.key)
                     yield denial
                     tool_denied = True
                     denied_message = {
@@ -2238,7 +2247,7 @@ def run_safetensors_tool_loop(
         if (
             _executed_tool_iters >= max_tool_iterations or _last_pass_next
         ) and not final_attempt_done:
-            final_attempt_done = True
+            final_attempt_done = _limit_reached = True
             if over_cap or conversation[-1].get("role") == "user":
                 conversation[-1] = {
                     **conversation[-1],

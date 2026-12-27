@@ -25,6 +25,7 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 from utils import gpu_stop
+from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
 
@@ -1481,6 +1482,7 @@ class PromptUpsamplerSidecar:
             LlamaCppBackend,
             _llama_server_api_key_enabled,
             _llama_server_key_launch,
+            keep_vulkan_kernels,
         )
 
         api_key = key_file = None
@@ -1506,6 +1508,8 @@ class PromptUpsamplerSidecar:
         log_file = open(log_path, "ab") if log_path else None
         try:
             env = {**_llama_server_child_env(binary), **key_env, **_child_device_mask(ordinal)}
+            if layers:
+                keep_vulkan_kernels(env, binary)
             # PDEATHSIG fires when the forking thread exits, so fork from the process-lifetime thread.
             process = spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
@@ -1519,6 +1523,7 @@ class PromptUpsamplerSidecar:
             )
             with self._lock:
                 self._starting_process = process
+            full_speed_without_window(process)
             adopt_pid(process.pid)
             if is_process_shutting_down():
                 _reap(process)

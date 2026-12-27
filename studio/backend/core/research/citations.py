@@ -27,7 +27,7 @@ _SOURCE_LINK = re.compile(
     r"(?:\[[^\]]+\]\(https?://[^\s<>\x00]+\)|<https?://[^\s<>\x00]+>|https?://[^\s<>\x00]+)[.,]?",
     re.IGNORECASE,
 )
-_NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
+_NUMBERED_CITATION = re.compile(r"\\sqrt\s*\[\d+]|(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 keeps masked-code placeholders out of URLs; any case, as browsers accept HTTPS://.
 _RAW_URL = re.compile(r"https?://[^\s<>\x00]+", re.IGNORECASE)
@@ -145,7 +145,7 @@ def _mask_code(text: str, placeholders: dict[str, str]) -> str:
             in_table = False
         if token.map is None:
             continue
-        # Mask only real code: a footnote's indented block is prose and a mermaid fence is an executed diagram.
+        # Mask only real code: footnote blocks are prose and mermaid fences execute.
         if token.type == "code_block" and token.map[0] in footnote_content:
             continue
         if token.type == "fence" and _MERMAID_FENCE.match((token.info or "").strip()):
@@ -315,6 +315,8 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
         return "".join(pieces)
 
     def replace_number(match: re.Match) -> str:
+        if match[1] is None:
+            return match[0]
         index = int(match.group(1)) - 1
         if 0 <= index < len(source_urls):
             return citation(source_urls[index]) or match.group(0)

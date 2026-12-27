@@ -137,9 +137,7 @@ def _lora_layers(model, packed = False):
         yield name, module, base, adapter
 
 
-# The weights llm-compressor splits a fused expert stack of transformers 5 into, in the stack's order. It uses these names
-# for every model, also where the checkpoint has others (Mixtral's w1, w2, w3). From 0.14 on, newer than the one Studio pins,
-# it splits gpt-oss's stack into even and odd columns instead of halves.
+# llm-compressor's names for the splits of a fused expert stack, in stack order, even where checkpoints differ.
 _EXPERT_PROJECTIONS = {
     "gate_up_proj": ("gate_proj", "up_proj"),
     "up_proj": ("up_proj",),
@@ -148,7 +146,7 @@ _EXPERT_PROJECTIONS = {
 
 
 def _expert_factors(name, module, adapter, A, B, scaling):
-    """Yields (name, A, B) of every expert's own weight for a LoRA on a fused expert stack; nothing for other stacks."""
+    """Yields each expert's (name, A, B) for a LoRA on a fused expert stack; nothing for other stacks."""
     projections = _EXPERT_PROJECTIONS.get(module.parameter_name)
     try:
         from unsloth_zoo.packed_experts import stack_rows_are_transposed
@@ -162,8 +160,7 @@ def _expert_factors(name, module, adapter, A, B, scaling):
         return
     if not projections or not isinstance(transposed, bool):
         return
-    # As PEFT's ParamWrapper.get_delta_weight: A is (experts, rank) x in, B is out x (rank, experts), and unless it swapped
-    # the two sides, the stack gets the transposed product. UNSLOTH_MOE_LORA_B_LAYOUT can make B out x (experts, rank).
+    # As in PEFT, A is (experts, rank) x in, B out x (rank, experts); UNSLOTH_MOE_LORA_B_LAYOUT can swap B's.
     E = module.num_experts
     A = A.detach().float().reshape(E, -1, A.shape[-1])
     B = B.detach().float() * scaling

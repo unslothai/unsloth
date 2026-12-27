@@ -2718,6 +2718,7 @@ export function useChatModelRuntime() {
               },
               {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               },
             );
@@ -2859,6 +2860,7 @@ export function useChatModelRuntime() {
             if (p !== null && (loadResponse.supports_reasoning ?? false)) {
               store.setParams({ ...store.params, ...p }, {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               });
             }

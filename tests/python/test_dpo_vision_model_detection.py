@@ -4,6 +4,7 @@
 import ast
 import inspect
 import os
+import re
 import types
 
 import pytest
@@ -11,14 +12,19 @@ import pytest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RL_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
-TRL_GATE = (
-    "self.is_vision_model = model.config.model_type in MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES.keys()"
+# TRL up to 0.23, and 0.24 to 0.28.
+TRL_GATES = tuple(
+    f"self.is_vision_model = model.config.model_type in {names}.keys()"
+    for names in (
+        "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES",
+        "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES",
+    )
 )
 
 
 def _lift():
     src = open(RL_PATH, encoding = "utf-8").read()
-    ns = {}
+    ns = {"re": re}
     for node in ast.parse(src).body:
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_unsloth_dpo_is_vision_model",
@@ -42,6 +48,7 @@ def _is_vision(patched, dpo_trainer, model_type, processing_class):
     ns.update(_lift())
     ns["model"] = types.SimpleNamespace(config = types.SimpleNamespace(model_type = model_type))
     ns["processing_class"] = processing_class
+    ns["train_dataset"] = None
     return eval(expression, ns)
 
 
@@ -57,9 +64,9 @@ class _Processor:
 
 def test_image_text_to_text_models_take_the_vision_path():
     source, patched, dpo_trainer = _patched_init()
-    if TRL_GATE not in source:
+    if not any(g in source for g in TRL_GATES):
         # This TRL has no model-type table gate: nothing to widen.
-        assert TRL_GATE not in patched
+        assert not any(g in patched for g in TRL_GATES)
         return
     from transformers.models.auto import modeling_auto
 
@@ -75,8 +82,53 @@ def test_image_text_to_text_models_take_the_vision_path():
 
 def test_text_only_use_keeps_the_text_path():
     source, patched, dpo_trainer = _patched_init()
-    if TRL_GATE not in source:
-        assert TRL_GATE not in patched
+    if not any(g in source for g in TRL_GATES):
+        assert not any(g in patched for g in TRL_GATES)
         return
     assert not _is_vision(patched, dpo_trainer, "gemma3", _Tokenizer())
     assert not _is_vision(patched, dpo_trainer, "llama", _Processor())
+
+
+@pytest.mark.parametrize("gate", TRL_GATES)
+def test_a_plain_tokenizer_on_a_vision_model_keeps_the_text_path(monkeypatch, gate):
+    from transformers.models.auto import modeling_auto
+
+    monkeypatch.setattr(
+        modeling_auto,
+        "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES",
+        {"qwen2_5_vl": "Qwen2_5_VLForConditionalGeneration"},
+        raising = False,
+    )
+    ns = _lift()
+    patched = ns["dpo_trainer_vision_model_detection"]("__init__", f"        {gate}\n")
+    assert (
+        patched.count("_unsloth_dpo_is_vision_model(model, processing_class, train_dataset)") == 1
+    )
+    for model_type in ("qwen2_5_vl", "gemma3"):
+        for processing_class, want in ((_Processor(), True), (_Tokenizer(), False)):
+            model = types.SimpleNamespace(config = types.SimpleNamespace(model_type = model_type))
+            assert ns["_unsloth_dpo_is_vision_model"](model, processing_class) is want
+
+
+@pytest.mark.parametrize("column", ["image", "images"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_pictures_with_a_plain_tokenizer_are_refused_not_dropped(column, streamed):
+    is_vision_model = _lift()["_unsloth_dpo_is_vision_model"]
+    rows = [{"prompt": "a", "chosen": "b", "rejected": "c", column: "picture"}]
+
+    class _Rows:
+        column_names = None if streamed else list(rows[0])
+
+        def __iter__(self):
+            return iter(rows)
+
+    def model(model_type):
+        return types.SimpleNamespace(config = types.SimpleNamespace(model_type = model_type))
+
+    with pytest.raises(ValueError, match = "plain tokenizer"):
+        is_vision_model(model("gemma3"), _Tokenizer(), _Rows())
+    assert is_vision_model(model("gemma3"), _Processor(), _Rows()) is True
+    assert is_vision_model(model("llama"), _Tokenizer(), _Rows()) is False
+    del rows[0][column]
+    _Rows.column_names = None if streamed else list(rows[0])
+    assert is_vision_model(model("gemma3"), _Tokenizer(), _Rows()) is False

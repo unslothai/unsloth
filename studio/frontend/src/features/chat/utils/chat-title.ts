@@ -27,6 +27,7 @@ import {
   isGeminiCustomOpenAICompatBase,
 } from "../provider-capabilities";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
+import { detailsModelId } from "../model-switch";
 import { revisionOf } from "./saved-context-usage";
 import type { MessageRecord, ThreadRecord } from "../types";
 import type {
@@ -158,7 +159,7 @@ export function threadsAwaitingImport(
   );
 }
 
-/** Repair only titles that are the exact old cut, so a user rename ending in "..." is left alone. */
+/** Repair only exact old cuts, so a user rename ending in "..." is kept. */
 export function planLegacyTitleRepairs(
   threads: ThreadRecord[],
   messagesByThreadId: Map<string, MessageRecord[]>,
@@ -289,14 +290,14 @@ export async function buildExternalRoutingFields(
 
 export function answeringCheckpoint(custom: unknown): string {
   const meta = (custom ?? {}) as {
-    responseDetails?: { modelId?: unknown };
+    responseDetails?: Record<string, unknown>;
     researchRun?: {
       status?: unknown;
       config?: { inferenceRequest?: Record<string, unknown> };
     };
   };
-  const stamped = meta.responseDetails?.modelId;
-  if (typeof stamped === "string" && stamped) return stamped;
+  const stamped = detailsModelId(meta.responseDetails);
+  if (stamped) return stamped;
 
   const run = meta.researchRun;
   if (run?.status !== "completed") return "";
@@ -318,32 +319,37 @@ export function titleCheckpoint(
   activeCheckpoint: string,
 ): string {
   if (parseExternalModelId(answeredWith) !== null) return answeredWith;
-  // A title request can evict the chat's FastFlowLM conversation cache.
+  // A title request can evict FastFlowLM's chat cache.
   if (isNpuModelId(activeCheckpoint)) return "";
   return parseExternalModelId(activeCheckpoint) === null
     ? activeCheckpoint
     : "";
 }
 
-/** Newest stamped answer's model; an external one only if every turn up to it reached it unedited. */
-export function refreshTitleSource(
+export interface TitleSource {
+  checkpoint: string;
+  turns: readonly MessageRecord[];
+}
+
+/** Models to ask, best first. A connection only sees its own unedited replies and their prompts. */
+export function refreshTitleSources(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
-): { checkpoint: string; turns: readonly MessageRecord[] } {
-  for (let i = branch.length - 1; i >= 0; i--) {
-    if (branch[i].role !== "assistant") continue;
-    const answeredWith = answeringCheckpoint(branch[i].metadata);
-    if (!answeredWith) continue;
-    const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
-    if (parseExternalModelId(checkpoint) === null) return { checkpoint, turns: branch };
-    const turns = branch.slice(0, i + 1);
-    const reachedIt = (m: MessageRecord) =>
-      !revisionOf(m.metadata) &&
-      (m.role !== "assistant" || answeringCheckpoint(m.metadata) === checkpoint);
-    if (turns.every(reachedIt)) return { checkpoint, turns };
-    break;
-  }
-  return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };
+): TitleSource[] {
+  const replies = branch.map((m) => (m.role === "assistant" ? answeringCheckpoint(m.metadata) : ""));
+  const checkpoint = replies.filter(Boolean).at(-1) ?? "";
+  const local = titleCheckpoint("", activeCheckpoint);
+  const sources = local ? [{ checkpoint: local, turns: branch }] : [];
+  const providerId = parseExternalModelId(checkpoint)?.providerId;
+  if (!providerId) return sources;
+
+  const reached = replies.map((reply) => parseExternalModelId(reply)?.providerId === providerId);
+  const turns = branch.filter(
+    (m, i) => !revisionOf(m.metadata) && (reached[i] || (m.role === "user" && reached[i + 1])),
+  );
+  const external = { checkpoint, turns };
+  const sawWholeChat = turns.length === replies.lastIndexOf(checkpoint) + 1;
+  return sawWholeChat ? [external] : [...sources, external];
 }
 
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);
@@ -364,7 +370,7 @@ function titleReasoningCaps(connection: ResolvedExternalConnection) {
   });
 }
 
-/** The Responses route turns either field into reasoning.effort, which gets a 400 on non-reasoning models. */
+/** Either field becomes reasoning.effort on Responses, a 400 for non-reasoning models. */
 function titleReasoningFields(
   connection: ResolvedExternalConnection,
 ): TitleReasoningFields {
@@ -383,7 +389,7 @@ function titleReasoningFields(
   };
 }
 
-/** Add headroom for forced reasoning; a Custom connection without a reasoning dialect can't disable it (#17332). */
+/** Headroom for forced reasoning; some Custom connections can't disable it (#17332). */
 function titleMaxTokens(connection: ResolvedExternalConnection): number {
   const { provider } = connection;
   const floor = getExternalMinOutputTokens(provider.providerType);
@@ -513,6 +519,12 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   return fallbackTitleFromUserText(title.charAt(0).toUpperCase() + title.slice(1));
 }
 
+/** Each request starts a Claude Code process, so use the local title. */
+export function isClaudeAgentCheckpoint(checkpoint: string): boolean {
+  const routing = resolveExternalRouting(checkpoint);
+  return routing.kind === "external" && routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE;
+}
+
 export function buildTitleRefreshRequest(
   checkpoint: string,
   excerpt: string,
@@ -525,16 +537,9 @@ export async function buildTitleRequest(
   prompt: string,
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
 ): Promise<OpenAIChatCompletionsRequest | null> {
-  const routing = resolveExternalRouting(checkpoint);
-  // Each request starts a Claude Code process, so use the local title.
-  if (
-    routing.kind === "external" &&
-    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
-  ) {
-    return null;
-  }
+  if (isClaudeAgentCheckpoint(checkpoint)) return null;
   const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
-  if (request && routing.kind === "local") request.unsloth_background = true;
+  if (request && parseExternalModelId(checkpoint) === null) request.unsloth_background = true;
   return request;
 }
 
@@ -546,7 +551,6 @@ export async function buildShortRequest(
   const routing = resolveExternalRouting(checkpoint);
   if (routing.kind === "unavailable") return null;
 
-  // The backend forwards sampling fields verbatim, so gate them.
   const caps =
     routing.kind === "external"
       ? getProviderCapabilities(

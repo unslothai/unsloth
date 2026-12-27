@@ -26,6 +26,12 @@ PROMPTS = [
 ]
 
 
+def same_length(enc):
+    """Cut to the shortest prompt: padded batches attend in kernels/decode_attention.py, which rounds differently."""
+    n = int(enc["attention_mask"].sum(1).min())
+    return {k: v[:, -n:] for k, v in enc.items()}
+
+
 def _load(
     name,
     load_in_4bit,
@@ -114,10 +120,15 @@ def _manual_loop(
 @cuda
 @pytest.mark.parametrize("name", MODELS)
 @pytest.mark.parametrize("load_in_4bit", [False, True])
-@pytest.mark.parametrize("bsz", [1, 4])
-def test_graph_decode_is_bitwise_eager(name, load_in_4bit, bsz, monkeypatch):
+@pytest.mark.parametrize("batch", ["1 row", "4 rows", "4 rows, padding, own kernel off"])
+def test_graph_decode_is_bitwise_eager(name, load_in_4bit, batch, monkeypatch):
     model, tok = _load(name, load_in_4bit)
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = tok(PROMPTS[: int(batch[0])], return_tensors = "pt", padding = True).to("cuda")
+    if "padding" in batch:
+        assert bool((enc.attention_mask == 0).any())
+        monkeypatch.setattr(G, "PADDED_GRAPH", False)
+    else:
+        enc = same_length(enc)
     eager = _generate(model, tok, enc, False, monkeypatch)
     before = G.stats(_causal(model)).get("replays", 0)
     graph = _generate(model, tok, enc, True, monkeypatch)
@@ -306,6 +317,34 @@ def test_lora_change_between_generations_recaptures(name, stale_control, monkeyp
             _manual_loop(model, ids, False, monkeypatch),
             _manual_loop(model, ids, True, monkeypatch),
         )
+
+
+@cuda
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_generate_decodes_a_hotswapped_adapter(enabled, load_in_4bit, monkeypatch, tmp_path):
+    from peft.utils.hotswap import hotswap_adapter
+
+    model, tok = _load(MODELS[0], load_in_4bit, lora = True)
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    lora_B = [p for n, p in model.named_parameters() if "lora_B" in n]
+    first = [p.detach().clone() for p in lora_B]
+    g = torch.Generator().manual_seed(1)
+    with torch.no_grad():
+        for p in lora_B:
+            p.copy_(torch.randn(p.shape, generator = g) * 0.05)
+    model.save_pretrained(tmp_path)
+    with torch.no_grad():
+        for p, value in zip(lora_B, first):
+            p.copy_(value)
+    old = _generate(model, tok, enc, enabled, monkeypatch)
+    hotswap_adapter(model, str(tmp_path), adapter_name = "default")
+    live = _generate(model, tok, enc, enabled, monkeypatch)
+    for p in model.parameters():
+        p.__dict__.pop("_fast_lora", None)
+    fresh = _generate(model, tok, enc, enabled, monkeypatch)
+    assert not torch.equal(old[1], fresh[1])
+    assert torch.equal(live[0], fresh[0]) and torch.equal(live[1], fresh[1])
 
 
 @cuda

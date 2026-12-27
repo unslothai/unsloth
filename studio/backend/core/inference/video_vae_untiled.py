@@ -47,6 +47,12 @@ _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
 )
 
 
+# VAE on a tight Ryzen AI load (ROCm over-allocates): decode runs whole only if generic allowance is free.
+TIGHT_POOL_ATTR = "_unsloth_tight_pool"
+# On the VAE of such a load whose text connectors stay in their file too: its tiles get a wider allowance.
+TIGHT_TILES_ATTR = "_unsloth_tight_tiles"
+
+
 def _enabled() -> bool:
     return os.environ.get(UNTILED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
@@ -81,7 +87,6 @@ def _uses_measured_margin(family: str, shape: tuple, itemsize: int, device: Any)
 
 
 def _measured_setup(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
-    """A clip no larger or longer than the measured ones, a 16-bit decoder on NVIDIA RTX 30 or newer, not WSL2."""
     if family not in _MEASURED_MARGIN or len(shape) != 5 or itemsize != 2:
         return False
     batch, _, frames, height, width = (int(x) for x in shape)
@@ -178,7 +183,6 @@ def _install_pair_layer(vae: Any) -> bool:
     return True
 
 
-# When untiled does not fit, decode the fewest tiles that fit at the stock overlap.
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WAN_WIDE_TILES"
 _STOCK_TILE = (256, 192)  # diffusers AutoencoderKLWan tile_sample_min / tile_sample_stride
 
@@ -348,9 +352,13 @@ def _free_bytes(device: Any) -> Optional[int]:
         import torch
         from utils.hardware import rocm_windows_apu_own_memory
 
-        from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
+        from .diffusion_memory import (
+            cuda_mem_get_info,
+            cuda_reusable_cache_bytes,
+            user_budget_reserve_bytes,
+        )
 
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = cuda_mem_get_info(device)
         own = rocm_windows_apu_own_memory(device)
         if own is not None:
             free, total = min(free, own[0]), own[1]
@@ -400,7 +408,6 @@ def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
     return max(0, room)
 
 
-# A decode waits this long for nvidia-smi, then keeps the generic allowance.
 _SMI_WAIT_S = 3.0
 _smi_reader: Optional[threading.Thread] = None
 
@@ -529,7 +536,7 @@ def _decode_device(vae: Any, z: Any) -> Any:
     return device
 
 
-# Plans change pixels, so a shape keeps its largest usable one for repeatable seeds. "0": pick on every decode.
+# Plans change pixels, so a shape keeps its largest usable one for repeatable seeds. "0": pick every decode.
 STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
 # A shape's first CUDA plan comes from a fixed card budget, not free memory. "0": no latch, plain sticky plan.
 TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
@@ -910,8 +917,11 @@ def install_untiled_decode(
         device: Any,
         card_budget: Optional[int],
     ) -> bool:
-        strict = _gains(need, card_budget) and _uses_measured_margin(
-            family, shape, itemsize, device
+        strict = need is not None and (
+            getattr(vae, TIGHT_POOL_ATTR, False)
+            or (
+                _gains(need, card_budget) and _uses_measured_margin(family, shape, itemsize, device)
+            )
         )
         return _plan_usable(
             plan,
@@ -1238,7 +1248,6 @@ def install_untiled_decode(
 
 
 def untiled_decode_stats(pipe: Any) -> Optional[dict]:
-    """``wide`` is a subset of ``tiled``."""
     stats = getattr(getattr(pipe, "vae", None), "_unsloth_untiled_stats", None)
     return dict(stats) if isinstance(stats, dict) else None
 

@@ -140,8 +140,11 @@ def _case_units(rank, world, tmp):
     layout(UNSLOTH_PP_SIZE = 2, WORLD_SIZE = 2)
     wrapped = tp_env.tensor_parallel_env_load(loader)
     out["refuse_vllm"] = _raised(lambda: wrapped("m", fast_inference = True))
-    out["refuse_full_ft"] = _raised(lambda: wrapped("m", False, full_finetuning = True))
+    layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_FSDP2 = 1, WORLD_SIZE = 4)
+    sharded = tp_env.tensor_parallel_env_load(loader)
+    out["refuse_full_ft"] = _raised(lambda: sharded("m", False, full_finetuning = True))
     out["refused_before_load"] = calls == []
+    layout(UNSLOTH_PP_SIZE = 2, WORLD_SIZE = 2)
 
     import transformers
 

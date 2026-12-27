@@ -3,7 +3,7 @@
 
 import type { Plugin } from "vite";
 
-/** Avoids slow WebKit restyles. */
+/** For WebKit perf */
 const GROUP_STATE = /:where\((\.(?:[\w-]|\\.)+)\):(hover|focus-within|active)(?=\s*\*)/g;
 
 export function keyedGroupStates(css: string): string {

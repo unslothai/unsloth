@@ -44,7 +44,6 @@ GLOW_BOTTOM_FLOOR = 0.25
 GLOW_BOTTOM_START = 50.0
 GLOW_BOTTOM_SPAN = 30.0
 
-# Sized like the light 16x27pt chevron in other macOS installers.
 CHEVRON_HALF_W, CHEVRON_HALF_H = 8.0, 13.5
 CHEVRON_STROKE = 6.0
 CHEVRON_COLOR = (87, 87, 87, 255)
@@ -89,7 +88,6 @@ def render_glow(canvas: np.ndarray) -> np.ndarray:
 
 
 def draw_chevron(image: Image.Image) -> None:
-    """Rounded chevron pointing from the app icon toward Applications."""
     ss = CHEVRON_SUPERSAMPLE
     layer = Image.new("RGBA", (image.width * ss, image.height * ss), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
@@ -119,7 +117,6 @@ def build() -> Image.Image:
 
 
 def report() -> None:
-    """Print how the halo sits relative to the icon and its label."""
     base = base_canvas()
     halo = np.clip(base - render_glow(base), 0.0, None).max(axis = 2)
     cx, cy = APP_X * SCALE, APP_Y * SCALE
@@ -141,7 +138,6 @@ def report() -> None:
 
 
 def write_tiff(image: Image.Image, destination: Path) -> None:
-    """Combine a base and a hidpi page into the multi-page TIFF Finder expects."""
     with tempfile.TemporaryDirectory() as workspace:
         base_page = Path(workspace) / "base.png"
         hidpi_page = Path(workspace) / "hidpi.png"

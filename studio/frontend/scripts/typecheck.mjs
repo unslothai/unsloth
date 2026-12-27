@@ -9,13 +9,10 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const withTests = process.argv.slice(2).includes("--tests");
 const tscPath = join(root, "node_modules", "typescript", "bin", "tsc");
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matches ANSI escapes
 const ansi = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 
 const tscSteps = [["-b", "--pretty", "false"]];
-// The `check` subcommand with long flags. `bun --check` is Bun's global flag: it ignores
-// --build/--project/--no-pretty, and there -b means --bun and -p means --print. `--pretty false`
-// would be read as a script name.
+// Not `bun --check`, -b, -p or `--pretty false`: Bun misreads these.
 const bunSteps = [["check", "--build", "--no-pretty"]];
 if (withTests) {
   tscSteps.push(["-p", "tsconfig.test.json", "--pretty", "false"]);
@@ -40,7 +37,6 @@ function bunOutput(args) {
   const probe = spawnSync("bun", args, {
     cwd: root,
     encoding: "utf8",
-    // biome-ignore lint/style/useNamingConvention: environment variable names
     env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
     shell: false,
     stdio: ["ignore", "pipe", "ignore"],

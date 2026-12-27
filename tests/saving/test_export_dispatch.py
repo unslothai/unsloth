@@ -244,7 +244,7 @@ def test_non_peft_gguf_uses_checkpoint_as_input_not_output(
     )
 
     staged = seen["model_directory"]
-    assert os.path.dirname(staged) == f"{requested}_gguf"
+    assert os.path.dirname(os.path.dirname(staged)) == f"{requested}_gguf"
     assert seen["gguf_directory"] == f"{requested}_gguf"
     assert result["gguf_directory"] == f"{requested}_gguf"
     assert tokenizer.saved_to == [staged]

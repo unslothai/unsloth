@@ -208,7 +208,7 @@ export function usePinnedRowDrag(
     if (!drop) return null;
     const keys = order();
     if (staysPut(keys, fromKey, drop)) return null;
-    // One line per gap: a row's bottom is drawn as the next row's top.
+    // One line per gap: a row's bottom draws as the next row's top.
     const next = drop.edge === "bottom" ? keys[keys.indexOf(drop.key) + 1] : undefined;
     return next ? { key: next, edge: "top" } : drop;
   }, []);
@@ -217,7 +217,7 @@ export function usePinnedRowDrag(
     (key: string) => ({
       [SCOPE_ATTR]: optionsRef.current.scope,
       [KEY_ATTR]: key,
-      // A native drag of the row's link or text would cancel the pointer stream.
+      // A native link or text drag in the row cancels the pointer stream.
       onDragStart: (event: React.DragEvent) => event.preventDefault(),
       onKeyDownCapture: (event: React.KeyboardEvent) => {
         if (!event.altKey || event.shiftKey || event.metaKey || event.ctrlKey) {
@@ -253,7 +253,7 @@ export function usePinnedRowDrag(
         if ((event.target as Element | null)?.closest?.(NO_DRAG_SELECTOR)) {
           return;
         }
-        // Drop a stale gesture whose release was missed, or it blocks every later drag.
+        // Drop a stale gesture with a missed release, or it blocks all later drags.
         press.current?.end();
 
         const startX = event.clientX;
@@ -305,7 +305,7 @@ export function usePinnedRowDrag(
         };
         press.current = self;
 
-        // Swallow the release's click, which would load the row it lands on.
+        // Swallow the release click, or it loads the row it lands on.
         const swallowClick = () => {
           const stop = (clicked: MouseEvent) => {
             clicked.preventDefault();
@@ -342,7 +342,7 @@ export function usePinnedRowDrag(
             try {
               document.body.setPointerCapture(pointerId);
             } catch {
-              // No capture: window listeners still carry the drag inside the window.
+              // No capture: window listeners still drag within the window.
             }
             draggingRef.current = key;
             setDraggingKey(key);
@@ -382,7 +382,7 @@ export function usePinnedRowDrag(
           }
           pressed.preventDefault();
           pressed.stopPropagation();
-          // Keep listening so the pending release is still swallowed.
+          // Keep listening to still swallow the pending release.
           escaped = true;
           clear();
         }

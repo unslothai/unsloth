@@ -561,6 +561,8 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
         workers = [ingestion._workers[job] for _, job in started]
         assert full.wait(30)
         chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
+        # Its last event precedes releasing its slot, so join it below.
+        workers += filter(None, [ingestion._workers.get(chat_job)])
         list(ingestion.job_events(chat_job))
         assert ingestion.get_job_status(chat_job)["status"] == "completed"
         states = [ingestion.get_job_status(job)["status"] for _, job in started]

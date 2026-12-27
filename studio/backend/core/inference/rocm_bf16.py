@@ -9,12 +9,12 @@ from typing import Any, Optional
 
 ROCM_BF16_ENV = "UNSLOTH_STUDIO_ROCM_BF16"
 
-# GPU archs without native bf16; gfx908 and gfx90a are left out because they have MFMA.
+# gfx908/gfx90a have MFMA: omitted.
 _NO_NATIVE_BF16_ARCH = re.compile(r"^gfx(?:[6-8][0-9a-f]{2}|90[0-79c]|10[0-3][0-9a-f])$")
 
 
 def is_rocm_torch(torch: Any) -> bool:
-    """Some AMD wheels leave torch.version.hip unset."""
+    """Some AMD wheels leave hip unset."""
     return bool(
         getattr(getattr(torch, "version", None), "hip", None)
         or "rocm" in str(getattr(torch, "__version__", "") or "").lower()
@@ -50,6 +50,10 @@ def _device_gfx_arch(torch: Any, ordinal: Optional[int]) -> str:
 
 
 def rocm_bf16_supported(torch: Any, ordinal: Optional[int] = None) -> bool:
+    """Loads ask this first."""
+    from utils.rocm_blas_env import protect_torch_matmuls
+
+    protect_torch_matmuls(torch)
     if rocm_bf16_forced_off():
         return False
     override = os.environ.get(ROCM_BF16_ENV, "").strip().lower()

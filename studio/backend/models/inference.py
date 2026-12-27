@@ -2256,6 +2256,8 @@ class _InferenceRuntimeFields(BaseModel):
             "only part of it, where the recurrent rollback copies cost more "
             "layers than the drafting wins back -- updating won't help; choose "
             "MTP in Settings to force it. "
+            "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
+            "an MTP drafter. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -2824,6 +2826,13 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
             "the permanent state of every repo but one. _runtime_matches_intent excludes "
             "it from the drafter_not_found retry arm, so an identical /load dedupes and a "
             "client need not reload for it. None on a backend too old to report it."
+        ),
+    )
+    spec_dflash_sidecar_absent: Optional[bool] = Field(
+        None,
+        description = (
+            "The repo publishes no DFlash drafter for this model, so 'drafter_not_found' is "
+            "not a network fault. None on a backend too old to report it."
         ),
     )
     tensor_parallel_dropped_by_arch_gate: Optional[bool] = Field(
@@ -3701,7 +3710,7 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, thread_id?, default_top_k?, mode?, autoinject?, "
+            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
             "autoinject_min_score?}. Candidate pools and the RRF constant come from "
             "server config. The model never sees this; the server resolves which "
             "documents to search."
@@ -4062,6 +4071,10 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
     """Count prompt tokens for a local chat without generating."""
 
     model_config = {"extra": "allow"}
+
+    # Must be declared: extra = "allow" would let a request body set what only the scheduler may.
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
     model: str = Field(
         "default",
@@ -6861,7 +6874,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway); null otherwise.",
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,

@@ -178,3 +178,28 @@ def test_planned_launches(tmp_path):
             continue
         assert LEND not in on[cell][0]["env_added"], cell
         assert on[cell][2] == off[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_picked_q8_keeps_gemma_lending(tmp_path):
+    prefix = CELL.format(4, 64)
+    auto = {"pin_oi_lib": True}
+    profiles = {}
+    for name, own in {"": {}, "_8000": {"free_mib": 8000}, "_slow_link": {"width": 4}}.items():
+        profiles["automatic" + name] = {**auto, **own}
+        profiles["picked" + name] = {**auto, **own, "kv": "q8_0"}
+    cells = [prefix + name for name in profiles]
+    before, after = H.plan_variants(
+        tmp_path, [(cells, {lc._AS_AUTO_ENV: "0"}), (cells, {})], profiles
+    )
+
+    def ctx(plan):
+        return int(H.flag(plan[2], "-c"))
+
+    assert ctx(before[prefix + "picked"]) < 2 * lc._KV_LEND_CELLS
+    for name in ("", "_8000"):
+        assert ctx(before[prefix + "picked" + name]) < ctx(after[prefix + "picked" + name])
+        assert after[prefix + "picked" + name][0]["env_added"][LEND] == "8192"
+    for name in ("", "_8000", "_slow_link"):
+        picked, automatic = after[prefix + "picked" + name], after[prefix + "automatic" + name]
+        assert picked[2] == automatic[2] and picked[1] == automatic[1], name

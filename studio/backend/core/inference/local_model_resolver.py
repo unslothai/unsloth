@@ -285,7 +285,6 @@ def _legacy_variant_aliases(variants) -> tuple[tuple[str, str], ...]:
             key = str(legacy).lower()
             if not key or key in current:
                 continue
-            # None = ambiguous: a second file claimed it.
             seen[key] = None if key in seen else str(quant)
         return tuple((legacy, quant) for legacy, quant in seen.items() if quant is not None)
     except Exception:
@@ -403,7 +402,7 @@ def _local_gguf_entry(
         # A bare id must mean what a plain load takes; the largest quant can OOM.
         from core.inference.openai_auto_download import preferred_quant
 
-        # preferred_quant is order-sensitive: rank only default_gguf_scope, or a sibling checkpoint can win.
+        # Rank only default_gguf_scope, or a sibling checkpoint can win.
         from hub.utils.gguf import default_gguf_scope
 
         scope = default_gguf_scope(
@@ -772,7 +771,6 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
         return None
     if not _advertises_this_ollama_row(info):
         return None
-    # Read the file the bare id loads, never a cloud placeholder.
     if entry.is_gguf and hasattr(info, "_scan_native_context_length"):
         from utils.models.gguf_metadata import read_gguf_context_length
         from utils.paths.path_utils import file_contents_available_locally
@@ -1205,7 +1203,6 @@ def resolve_local_gguf(
             include_companion_scope = include_companion_scope,
         )
     except Exception:
-        # A resolver failure falls through to the loaded model, never a 500.
         return None
 
 
@@ -1252,7 +1249,7 @@ def _resolve_from_index(
 
 
 def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Optional[str]:
-    """The on-disk quant repo:VARIANT pins, else None, with no preferred-quant fallback; allow_scan=False never rebuilds."""
+    """The on-disk quant repo:VARIANT pins, else None, no preferred-quant fallback; allow_scan=False never rebuilds."""
     base, sep, wanted = requested.rpartition(":")
     if not sep:
         return None
@@ -1318,7 +1315,7 @@ def local_gguf_withheld(requested: str) -> bool:
 
 
 def local_target_is_gguf(load_path: Optional[str], loader_id: Optional[str] = None) -> bool:
-    """Reads the weights the load opens so a rebuild cannot flip it, else the index, else True; call off event loop."""
+    """Reads the load's weights so a rebuild cannot flip it, else the index, else True; call off event loop."""
     from pathlib import Path
     from types import SimpleNamespace
 
