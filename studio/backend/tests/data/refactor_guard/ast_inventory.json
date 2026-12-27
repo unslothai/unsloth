@@ -1159,6 +1159,7 @@
       "_MINIMAX_INVOKE_OPEN_RE": "'<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">' flags=32",
       "_MISTRAL_V11_NAME_RE": "'\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*' flags=32",
       "_NARRATION": "'(?i)(?:^|[.!?\\\\n])\\\\s*(?:now\\\\s+)?[a-z]+ing\\\\b(?:[^.!?\\\\n]|[.!?](?=\\\\w))*[.!?…]*\\\\Z|(?:[:…]|\\\\.\\\\.\\\\.)\\\\Z' flags=34",
+      "_NOTICE": "\"(?:\\\\A|\\\\n\\\\n)(?:You\\\\ have\\\\ access\\\\ to\\\\ enabled\\\\ tools\\\\.\\\\ If\\\\ a\\\\ tool\\\\ is\\\\ needed\\\\ to\\\\ satisfy\\\\ the\\\\ user's\\\\ request\\\\ or\\\\ complete\\\\ the\\\\ action\\\\ you\\\\ described,\\\\ call\\\\ (?:an available tool|\\\\S+(?:(?: or|,) \\\\S+)*)\\\\ now\\\\.\\\\ If\\\\ no\\\\ tool\\\\ is\\\\ needed,\\\\ provide\\\\ the\\\\ final\\\\ answer\\\\ and\\\\ follow\\\\ the\\\\ user's\\\\ requested\\\\ format\\\\.|You\\\\ have\\\\ used\\\\ all\\\\ available\\\\ tool\\\\ calls\\\\.\\\\ Based\\\\ on\\\\ everything\\\\ you\\\\ have\\\\ found\\\\ so\\\\ far,\\\\ provide\\\\ your\\\\ final\\\\ answer\\\\ now\\\\.\\\\ Do\\\\ not\\\\ call\\\\ any\\\\ more\\\\ tools\\\\.|The\\\\ previous\\\\ turn\\\\ reached\\\\ the\\\\ context\\\\ limit\\\\ during\\\\ reasoning\\\\.\\\\ Continue\\\\ the\\\\ user's\\\\ task\\\\ from\\\\ the\\\\ progress\\\\ above\\\\.\\\\ Check\\\\ existing\\\\ results\\\\ before\\\\ repeating\\\\ any\\\\ work\\\\.)\\\\s*\\\\Z|\\\\A\\\\d+ more tool call\\\\(s\\\\) in this batch were not executed because [^\\\\n]* you did not receive\\\\.\\\\Z\" flags=32",
       "_ONE_STRING_ARG_CALL_RE": "'\\\\A\\\\s*\\\\{\\\\s*\"name\"\\\\s*:\\\\s*\"([\\\\w.\\\\-]+)\"\\\\s*,\\\\s*\"(?:arguments|parameters)\"\\\\s*:\\\\s*\\\\{\\\\s*\"([A-Za-z_][\\\\w\\\\-]*)\"\\\\s*:\\\\s*\"(.*)\"\\\\s*\\\\}\\\\s*\\\\}\\\\s*\\\\Z' flags=48",
       "_OPEN_CALL_WS_RE": "'\\\\s*' flags=32",
       "_OPEN_FUNCTION_OPENER_RE": "'<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>' flags=32",
@@ -1294,6 +1295,7 @@
       "re.compile(_DEEPSEEK_OPEN_RE_SRC + '|' + re.escape(_KIMI_SECTION_BEGIN) + '|' + re.escape(_KIMI_CALL_BEGIN) + '|' + re.escape(_MINIMAX_BLOCK_OPEN) + '|' + re.escape(_LFM_CALL_START))": 1,
       "re.compile(_DEEPSEEK_OPEN_RE_SRC)": 1,
       "re.compile(_GEMMA_SLOT + '(\\\\d+)' + _GEMMA_SLOT)": 1,
+      "re.compile(f'(?:\\\\A|\\\\n\\\\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\\\\S+(?:(?: or|,) \\\\S+)*){re.escape(_ACT_CLOSES)}|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\\\\s*\\\\Z|\\\\A\\\\d+ more tool call\\\\(s\\\\) in this batch were not executed because [^\\\\n]* you did not receive\\\\.\\\\Z')": 1,
       "re.match(\"[\\\\w'’-]*\", quoted[1:-1])": 1,
       "re.sub('(?s)<think>.*?(?:</think>|\\\\Z)', '', text)": 1
     },
@@ -1394,6 +1396,12 @@
         "kind": "assign"
       },
       "_ACTION_VERB": {
+        "kind": "assign"
+      },
+      "_ACT_CLOSES": {
+        "kind": "assign"
+      },
+      "_ACT_OPENS": {
         "kind": "assign"
       },
       "_ASKS_USER": {
@@ -1756,6 +1764,12 @@
         "kind": "assign"
       },
       "_NONCALL_ARGS_OTHER": {
+        "kind": "assign"
+      },
+      "_NOTICE": {
+        "kind": "assign"
+      },
+      "_NOTICE_ENDS": {
         "kind": "assign"
       },
       "_ONE_STRING_ARG_CALL_RE": {
@@ -2607,6 +2621,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "reasoning: str"
+      },
+      "without_loop_notice": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str"
       }
     }
   },

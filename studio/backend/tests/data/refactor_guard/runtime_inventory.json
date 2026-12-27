@@ -17,6 +17,8 @@
       "TOOL_ERROR_PREFIXES",
       "TOOL_XML_SIGNALS",
       "_ACTION_VERB",
+      "_ACT_CLOSES",
+      "_ACT_OPENS",
       "_ASKS_USER",
       "_ATTR_FUNC_OPEN_RE",
       "_BACKTICK_RUN_RE",
@@ -127,6 +129,8 @@
       "_MinimaxValueIndex",
       "_NARRATION",
       "_NONCALL_ARGS_OTHER",
+      "_NOTICE",
+      "_NOTICE_ENDS",
       "_ONE_STRING_ARG_CALL_RE",
       "_OPEN_BODY_TRIGGERS",
       "_OPEN_BODY_TRIGGER_MAX_LEN",
@@ -327,7 +331,8 @@
       "strip_segment",
       "strip_tool_markup",
       "thinking_exhausted_message",
-      "unfinished_thought_progress"
+      "unfinished_thought_progress",
+      "without_loop_notice"
     ],
     "functions": {
       "_acted_on": "core.inference.tool_call_parser._acted_on(text: 'str') -> 'bool'",
@@ -468,7 +473,8 @@
       "strip_segment": "core.inference.tool_call_parser.strip_segment(segment: 'str', *, seg_final: 'bool', enabled_tool_names: 'Optional[set]' = None) -> 'str'",
       "strip_tool_markup": "core.inference.tool_call_parser.strip_tool_markup(text: 'str', *, final: 'bool' = False, enabled_tool_names: 'Optional[set]' = None) -> 'str'",
       "thinking_exhausted_message": "core.inference.tool_call_parser.thinking_exhausted_message(context_length: 'Optional[int]' = None) -> 'str'",
-      "unfinished_thought_progress": "core.inference.tool_call_parser.unfinished_thought_progress(reasoning: 'str') -> 'str'"
+      "unfinished_thought_progress": "core.inference.tool_call_parser.unfinished_thought_progress(reasoning: 'str') -> 'str'",
+      "without_loop_notice": "core.inference.tool_call_parser.without_loop_notice(text: 'str') -> 'str'"
     }
   },
   "core.tool_healing": {

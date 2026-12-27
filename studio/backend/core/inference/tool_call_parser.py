@@ -355,13 +355,17 @@ def is_reprompt_restatement(text: str, previous: str) -> bool:
     return bool(a) and a == b
 
 
+_ACT_OPENS = (
+    "You have access to enabled tools. If a tool is needed to satisfy "
+    "the user's request or complete the action you described, call "
+)
+_ACT_CLOSES = (
+    " now. If no tool is needed, provide the final answer and follow the user's requested format."
+)
+
+
 def reprompt_to_act_message(tool_hint: str) -> str:
-    return (
-        "You have access to enabled tools. If a tool is needed to satisfy "
-        "the user's request or complete the action you described, call "
-        f"{tool_hint} now. If no tool is needed, provide the final answer "
-        "and follow the user's requested format."
-    )
+    return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
 
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
@@ -438,6 +442,25 @@ def continue_after_length_message() -> str:
         "The previous turn reached the context limit during reasoning. Continue the user's "
         "task from the progress above. Check existing results before repeating any work."
     )
+
+
+_NOTICE = re.compile(
+    rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\S+(?:(?: or|,) \S+)*){re.escape(_ACT_CLOSES)}"
+    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
+    r"|\A\d+ more tool call\(s\) in this batch were not executed because [^\n]* you did not receive\.\Z",
+)
+
+
+_NOTICE_ENDS = (
+    _ACT_CLOSES,
+    BUDGET_EXHAUSTED_NUDGE,
+    continue_after_length_message(),
+    " you did not receive.",
+)
+
+
+def without_loop_notice(text: str) -> str:
+    return _NOTICE.sub("", text) if text.rstrip().endswith(_NOTICE_ENDS) else text
 
 
 _TC_JSON_START_RE = re.compile(r"<tool_call>\s*\{")

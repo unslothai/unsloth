@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A repeat get_peft_model on a sequence classification model must allow for the modules PEFT adds itself."""
+"""Repeat get_peft_model allows for the modules PEFT adds itself."""
 
 import pytest
 
-import unsloth  # noqa: F401
+import unsloth
 from unsloth.models.llama import FastLlamaModel, _peft_classifier_modules
 
 

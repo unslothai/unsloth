@@ -1214,3 +1214,34 @@ def test_edit_only_generator_leaves_chat_loaded(monkeypatch):
     with pytest.raises(swap.SwapUnavailable, match = "only edits images"):
         asyncio.run(trip.run())
     assert chat.resident and not events
+
+
+def test_a_beside_load_with_adapters_is_not_kept():
+    log = Log()
+    chat, media = FakeChat(log), FakeImage(log)
+    media.loras = [{"id": "style", "weight": 1.0}]
+    asyncio.run(_trip(chat, media, beside_first = True).run())
+    assert "image.unload" in [e[0] for e in log] and chat.resident
+
+
+@pytest.mark.parametrize("loras", [None, [{"id": "style", "weight": 0.8}]])
+def test_the_swap_load_names_its_adapters(monkeypatch, loras):
+    from core.inference import media_auto_switch, media_locality
+    from core.inference.media_model_index import MediaModelPick
+    from routes import inference
+
+    pick = MediaModelPick("local/z", "/models/z", None, "pipeline")
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *args: pick)
+    monkeypatch.setattr(media_locality, "is_edit_only", lambda candidate: False)
+    requests = []
+
+    async def load(request, subject, **_kwargs):
+        requests.append(request)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(inference, "load_diffusion_model_gated", load)
+    image = swap.StudioImage("unsloth", None, loras)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        asyncio.run(image.load(pick.model_id, lambda: False))
+    named = requests[0].loras
+    assert (named and [spec.model_dump() for spec in named]) == loras

@@ -122,7 +122,7 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
             lines = result.stdout.strip().splitlines()
             if gpu_rows_only:
                 rows = [line for line in lines if line.startswith("GPU ")]
-                # Callers use 0..count-1 as ids, so only an NPU after the cards can be left out.
+                # Ids are 0..count-1, so only an NPU after the cards can be left out.
                 while rows and _is_npu(rows[-1].partition(": ")[2].partition(" (UUID")[0].strip()):
                     rows.pop()
                 return len(rows)
@@ -586,7 +586,7 @@ def _fp8_tensorwise_backend_available() -> bool:
                     re.M,
                 )
                 return bool(match and "tensorwise" in match.group(1))
-    except Exception:  # noqa: BLE001 -- unknown counts as absent
+    except Exception:  # unknown counts as absent
         pass
     return False
 
@@ -779,7 +779,7 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
 def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
     try:
         memory = get_cuda_memory()
-    except Exception as e:  # noqa: BLE001 - torch can still answer
+    except Exception as e:  # torch can still answer
         logger.debug("CUDA memory child failed: %s", e)
         return {}
     if memory is None or len(memory) != count:
