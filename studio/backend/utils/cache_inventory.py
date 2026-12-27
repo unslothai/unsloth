@@ -124,14 +124,14 @@ def _uv_dirs() -> list[Path]:
     return roots
 
 
-# The lock spans the probe, so a cold request never reads a pending miss as failure.
+# Each lock spans its tool's probe, so a cold request never reads a pending miss as failure.
 _probed_cache_dirs: dict[str, Optional[Path]] = {}
-_probe_lock = threading.Lock()
+_probe_locks = {"pip": threading.Lock(), "npm": threading.Lock()}
 
 
 def _probe_tool_cache_dir(name: str, command: list[str]) -> Optional[Path]:
     from utils.child_stdio import utf8_child_env
-    with _probe_lock:
+    with _probe_locks[name]:
         if name in _probed_cache_dirs:
             return _probed_cache_dirs[name]
         answer: Optional[Path] = None
@@ -181,6 +181,20 @@ def _npm_dirs() -> list[Path]:
     if configured is None:
         configured = _local_app_data() / "npm-cache" if _is_windows() else _home() / ".npm"
     return [configured / child for child in _NPM_CACHE_CHILDREN]
+
+
+def _probe_tools_together() -> None:
+    "Each probe is a child process that mostly starts up, so a cold read should not wait for one, then the other."
+    if "pip" in _probed_cache_dirs:
+        return
+    npm = threading.Thread(target = _npm_dirs, name = "cache-dir-npm", daemon = True)
+    try:
+        npm.start()
+    except RuntimeError as exc:  # no thread left: the read asks npm itself, as it reaches it
+        logger.debug(f"Could not ask npm for its cache directory early: {exc}")
+        return
+    _pip_dirs()
+    npm.join()
 
 
 def _bun_dirs() -> list[Path]:
@@ -368,7 +382,6 @@ def _compiled_cache_refusal() -> Optional[str]:
 def _purge_unsloth_compiled() -> PurgeOutcome:
     from utils.cache_cleanup import (
         LOCK_BUSY,
-        _cleanable_cache_dirs,
         clear_unsloth_compiled_cache,
         compiled_cache_lock,
     )
@@ -399,6 +412,46 @@ def _purge_unsloth_compiled() -> PurgeOutcome:
 _GENERATED_MODULE_PATTERNS = ("unsloth_compiled_module_*.py",)
 
 
+def _fp8_copies():
+    """unsloth/_fp8_copies.py by path: importing unsloth would start the GPU stack."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("unsloth")
+    for root in list(spec.submodule_search_locations or []) if spec else []:
+        path = os.path.join(root, "_fp8_copies.py")
+        if os.path.isfile(path):
+            module_spec = importlib.util.spec_from_file_location("_unsloth_fp8_copies", path)
+            module = importlib.util.module_from_spec(module_spec)
+            module_spec.loader.exec_module(module)
+            return module
+    return None
+
+
+def _fp8_copy_dirs() -> list[Path]:
+    copies = _fp8_copies()
+    return _first(Path(copies.cache_path()) if copies is not None else None)
+
+
+def _purge_fp8_copies() -> PurgeOutcome:
+    outcome = PurgeOutcome()
+    for root in _fp8_copy_dirs():
+        if not root.is_dir():
+            continue
+        try:
+            assert_purgeable_root(root, keep = sheltered_roots("unsloth_fp8"))
+        except CachePurgeRefused as exc:
+            outcome.errors.append(str(exc))
+            continue
+        before, entries = _measure_root(root)
+        left = _fp8_copies().clear(str(root))
+        after, remaining = _measure_root(root)
+        outcome.freed_bytes += max(0, before - after)
+        outcome.removed_entries += max(0, entries - remaining)
+        if left:
+            outcome.errors.append(f"Still in use, so left in place: {', '.join(left)}")
+    return outcome
+
+
 def _npu_model_dirs() -> list[Path]:
     from core.inference.npu_backend import npu_model_dir
     return [npu_model_dir()]
@@ -426,6 +479,49 @@ def _purge_npu_models() -> PurgeOutcome:
     return PurgeOutcome(freed_bytes = max(0, before - after), removed_entries = deleted, errors = errors)
 
 
+def _mlx_diffusion_dirs() -> list[Path]:
+    from core.inference.mlx_diffusion_copies import copies_root
+    return [copies_root()]
+
+
+def _mlx_diffusion_refusal() -> Optional[str]:
+    try:
+        for root in _mlx_diffusion_dirs():
+            assert_purgeable_root(root, keep = sheltered_roots("mlx_diffusion"))
+    except CachePurgeRefused as exc:
+        return str(exc)
+    return None
+
+
+def _measure_mlx_diffusion() -> tuple[int, int]:
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies
+    copies = [copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)]
+    return copy_bytes(copies), len(copies)
+
+
+def _purge_mlx_diffusion() -> PurgeOutcome:
+    from core.inference.mlx_diffusion_copies import copy_bytes, list_copies, remove_copy
+
+    refusal = _mlx_diffusion_refusal()
+    if refusal is not None:
+        return PurgeOutcome(errors = [refusal])
+    outcome = PurgeOutcome()
+    for copy in (copy for root in _mlx_diffusion_dirs() for copy in list_copies(root)):
+        before = copy_bytes([copy])
+        try:
+            if remove_copy(copy):
+                outcome.removed_entries += 1
+            else:
+                outcome.errors.append(
+                    "A loaded image model is using its converted copy, so it was left in place."
+                )
+        except OSError as exc:
+            outcome.errors.append(f"Could not remove {copy}: {exc}")
+        outcome.freed_bytes += max(0, before - copy_bytes([copy]))
+    outcome.errors = list(dict.fromkeys(outcome.errors))
+    return outcome
+
+
 CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
     CacheDefinition("uv", GROUP_PACKAGES, False, _uv_dirs),
     CacheDefinition("pip", GROUP_PACKAGES, False, _pip_dirs),
@@ -447,6 +543,18 @@ CACHE_DEFINITIONS: tuple[CacheDefinition, ...] = (
         custom_purge = _purge_unsloth_compiled,
         custom_measure = _measure_unsloth_compiled,
         custom_block = _compiled_cache_refusal,
+    ),
+    CacheDefinition(
+        "mlx_diffusion",
+        GROUP_MODELS,
+        False,
+        _mlx_diffusion_dirs,
+        custom_purge = _purge_mlx_diffusion,
+        custom_measure = _measure_mlx_diffusion,
+        custom_block = _mlx_diffusion_refusal,
+    ),
+    CacheDefinition(
+        "unsloth_fp8", GROUP_MODELS, False, _fp8_copy_dirs, custom_purge = _purge_fp8_copies
     ),
     CacheDefinition("hf_xet", GROUP_MODELS, False, _hf_xet_dirs),
     CacheDefinition("hf_assets", GROUP_MODELS, False, _hf_assets_dirs),
@@ -1223,6 +1331,7 @@ def _described(
     refresh: bool,
     deferred: Optional[list] = None,
     asked_at: Optional[float] = None,
+    defer_after: float = _BACKGROUND_WALK_SECONDS,
 ) -> dict:
     started = time.monotonic()
     asked = started if asked_at is None else asked_at
@@ -1231,7 +1340,7 @@ def _described(
     if remembered is not None:
         if started - remembered[1] < _INVENTORY_TTL_SECONDS:
             return remembered[2]
-        if remembered[3] >= _BACKGROUND_WALK_SECONDS:
+        if remembered[3] >= defer_after:
             if deferred is not None:
                 deferred.append(definition)
                 return remembered[2]
@@ -1251,11 +1360,22 @@ def _described(
         return _walk_and_remember(definition, epoch)
 
 
-def cache_inventory(*, refresh: bool = False) -> dict:
+def cache_inventory(*, refresh: bool = False, group: Optional[str] = None) -> dict:
+    """group limits the refresh; other caches return their last size, and expired ones rewalk in the background."""
     deferred: list = []
     asked_at = time.monotonic()
+    _probe_tools_together()
+    if refresh:
+        from utils.system_disk import expire_models_disk_reading
+        expire_models_disk_reading()
     entries = [
-        _described(definition, refresh = refresh, deferred = deferred, asked_at = asked_at)
+        _described(
+            definition,
+            refresh = refresh and group in (None, definition.group),
+            deferred = deferred,
+            asked_at = asked_at,
+            defer_after = 0.0 if refresh and group else _BACKGROUND_WALK_SECONDS,
+        )
         for definition in CACHE_DEFINITIONS
     ]
     for definition in deferred:
@@ -1397,7 +1517,7 @@ def _release_downloads(reserved: Iterable) -> None:
 
 
 # Spawned trainers read these via HF_HUB_CACHE and HF_XET_CACHE outside every registry here, so clearing could cost a run.
-_WORKER_SENSITIVE_KEYS = frozenset({"hf_hub", "hf_xet", "hf_datasets"})
+_WORKER_SENSITIVE_KEYS = frozenset({"hf_hub", "hf_xet", "hf_datasets", "unsloth_fp8"})
 
 
 def _any_training_active() -> bool:
@@ -1535,7 +1655,6 @@ def _purge_result(definition: CacheDefinition, outcome: PurgeOutcome) -> dict:
 
 
 _HF_SCANNED_KEYS = frozenset({"hf_hub", "hf_datasets"})
-_HF_ROOTED_KEYS = frozenset({"hf_hub", "hf_xet", "hf_datasets"})
 
 
 def _invalidate_hf_scans() -> None:
@@ -1548,8 +1667,8 @@ def _invalidate_hf_scans() -> None:
 
 
 def invalidate_hf_rooted_sizes() -> None:
-    "Memo keys omit paths, so moving models must invalidate cached sizes."
-    for key in _HF_ROOTED_KEYS:
+    "Memo keys omit paths, and no cache that holds the models may be cleared, so a move forgets every size."
+    for key in CACHE_KEYS:
         invalidate_cache_size(key)
 
 
@@ -1566,6 +1685,9 @@ def purge_caches(keys: Iterable[str]) -> dict:
             invalidate_cache_size(definition.key)
     if any(definition.key in _HF_SCANNED_KEYS for definition in definitions):
         _invalidate_hf_scans()
+    from utils.system_disk import expire_models_disk_reading
+
+    expire_models_disk_reading()
     return {
         "results": results,
         "freed_bytes": sum(result["freed_bytes"] for result in results),

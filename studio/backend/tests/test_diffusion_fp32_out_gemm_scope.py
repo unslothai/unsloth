@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 GEMMs with an fp32 output under allow_fp16_accumulation (CPU: cuBLAS's refusal is emulated)."""
-
 import types
 
 import pytest
@@ -30,7 +28,7 @@ def fp16_accum_on():
 
 
 def _cublas_like(real):
-    """``real`` that refuses half inputs with a float32 output while the flag is on, as CUDABlas.cpp does."""
+    """Refuses half inputs with float32 output while the flag is on, as CUDABlas.cpp does."""
     seen = []
 
     def gemm(
@@ -95,7 +93,6 @@ def test_vae_attention_fp16_runs_under_fp16_accumulation_and_restores_it(
     q, k, v = _qkv(torch.float16)
     out = F.single_head_attention(q, k, v)
     assert torch.allclose(out.float(), _reference(q, k, v).float(), atol = 2e-3, rtol = 2e-3)
-    # both GEMMs ran with the flag off (fp32 accumulation, as on a card where it is never set)
     assert fake_attention and all(not on for _, _, on in fake_attention)
     assert matmul.allow_fp16_accumulation is True
 
@@ -140,20 +137,20 @@ def test_scope_is_a_noop_while_this_thread_compiles(monkeypatch, fp16_accum_on):
 
 
 def test_scope_is_entered_while_another_thread_compiles(monkeypatch, fp16_accum_on):
-    # torch 2.13 to 2.15 report a background compile on every thread; the render thread still needs the scope
+    # torch 2.13 to 2.15 report a background compile on every thread.
     from core.inference import diffusion_compiling as C
 
     entered = _entered(monkeypatch)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     monkeypatch.setattr(C, "_OPEN", [1])
-    monkeypatch.setitem(C._STATE, "per_thread", False)  # torch before 2.16
+    monkeypatch.setitem(C._STATE, "per_thread", False)
     with S.fp32_out_gemm_scope(torch.float16):
         pass
     assert entered == [False]
 
 
 def test_scope_is_entered_even_when_the_flag_reads_off(monkeypatch):
-    # another thread's scope may hold it off now and restore it mid-body; only an own token keeps it off
+    # Another thread's scope may restore the flag mid-body; only an own token keeps it off.
     entered = _entered(monkeypatch)
     before = matmul.allow_fp16_accumulation
     matmul.allow_fp16_accumulation = False
@@ -170,7 +167,7 @@ def test_overlapping_scope_closing_first_keeps_the_flag_off(fp16_accum_on):
     outer.__enter__()
     inner = S.fp32_out_gemm_scope(torch.float16)
     inner.__enter__()
-    outer.__exit__(None, None, None)  # the other owner closes first
+    outer.__exit__(None, None, None)
     assert matmul.allow_fp16_accumulation is False
     inner.__exit__(None, None, None)
     assert matmul.allow_fp16_accumulation is True
@@ -180,5 +177,5 @@ def test_overlapping_scope_closing_first_keeps_the_flag_off(fp16_accum_on):
 def test_scope_writes_during_it_go_to_the_restored_value(fp16_accum_on):
     with S.fp32_out_gemm_scope(torch.float16):
         assert matmul.allow_fp16_accumulation is False
-        S._write_fp16_accum(matmul, False)  # a render turning it off meanwhile is kept
+        S._write_fp16_accum(matmul, False)
     assert matmul.allow_fp16_accumulation is False

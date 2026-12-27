@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic GPU placement probes: failures are cached, comma names parse, MIG discovery is shared."""
-
 import subprocess
 
 from utils.hardware import gpu_query, hardware as hw, nvidia

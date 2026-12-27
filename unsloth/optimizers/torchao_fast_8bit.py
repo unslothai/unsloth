@@ -68,6 +68,11 @@ def _kernels(device, dtypes):
     return stand_in._triton_kernels(device)
 
 
+def _floors():
+    from .own_8bit import floors_second_moment
+    return floors_second_moment()
+
+
 def _collect(optimizer):
     if len(optimizer.param_groups) > 4 or torch.compiler.is_compiling():
         return None
@@ -205,9 +210,8 @@ def _fast_step(optimizer):
                 # default generator, not a private one: the Trainer seeds it per step, so resumes draw the same bits.
                 seeds = torch.randint(0, 2**62, (len(part),)).tolist()
             plan.set_seeds(seeds)
-            plan.launch(
-                group_scalars, decay_before = True
-            )  # torchao's AdamW order, not bitsandbytes'
+            # decay_before: torchao's AdamW order, not bitsandbytes'. v_floor: see torchao_8bit_floor.
+            plan.launch(group_scalars, decay_before = True, v_floor = _floors())
             kernels.bump_versions(
                 [m[2] for m in part]
             )  # raw-pointer writes, as an in-place op (#21446)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 per-row fp8 Q / K / V through the merged act quant + GEMM (#20848's helper): fused on Blackwell
-only, bit-identical to the three projections, untouched on other cards, under int8 rules, and with either switch off."""
-
 from __future__ import annotations
 
 import copy
@@ -51,7 +48,7 @@ def _fp8(model: torch.nn.Module) -> torch.nn.Module:
 
 @pytest.fixture()
 def card(monkeypatch):
-    """A stub CUDA card of the given capability; the tiny model's fp8 weights stay on the CPU."""
+    """The tiny model's fp8 weights stay on the CPU."""
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV, raising = False)
     monkeypatch.delenv(A.FUSED_QKV_ENV, raising = False)
     _cpu_rowwise_scaled_mm(torch, monkeypatch)

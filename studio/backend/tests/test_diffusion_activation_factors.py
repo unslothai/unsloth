@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The newer image families resolve to their own measured activation rows, not the flat 8 GiB per megapixel default. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -13,7 +11,7 @@ import core.inference.diffusion as diffusion
 import core.inference.diffusion_memory as dm
 from core.inference.diffusion_families import _FAMILIES
 
-# family -> (text encoder, denoise, untiled decode, tiled decode, 2048^2 worst) MiB, B200 measurements
+# Columns: text encoder, denoise, untiled decode, tiled decode, 2048^2 worst, in MiB.
 MEASURED = {
     "qwen-image-2.1": (1_849, 2_489, 7_648, 1_697, 9_602),
     "moss-image": (1_940, 528, 3_666, 3_662, 3_750),

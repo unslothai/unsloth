@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm bf16 is gated by gfx arch: torch.cuda.is_bf16_supported() is True on every HIP build, so
-RDNA2-and-older / Vega cards (no bf16 MFMA / WMMA / dot) must resolve float16, while CDNA (gfx908+),
-RDNA3+, gfx1151 and every NVIDIA card keep their previous pick."""
+"""torch.cuda.is_bf16_supported() is True on every HIP build, so ROCm bf16 is gated by gfx arch."""
 
 from __future__ import annotations
 
@@ -153,7 +151,7 @@ def test_laya_precision_by_arch(monkeypatch, arch, expected):
 
 @pytest.mark.parametrize("arch", ["gfx1030", "gfx906", "gfx90a", "gfx1151"])
 def test_flow_trainers_stay_admitted_on_rocm(monkeypatch, arch):
-    # DiT / MiniMax-H3 train in bf16 only: an emulated-bf16 ROCm card keeps training (slowly) as before the gate.
+    # DiT / MiniMax-H3 train in bf16 only, so emulated-bf16 ROCm cards must stay admitted.
     torch = _fake_torch(hip = "6.4", arch = arch)
     _install(monkeypatch, torch, is_rocm = True)
     assert tc.flow_bf16_trainable() is True
@@ -187,7 +185,7 @@ def test_real_rocm_device_arch_is_read():
 
 @pytest.mark.parametrize("arch,expected", [("gfx1030", FP16), ("gfx906", FP16), ("gfx1151", BF16)])
 def test_rocm_wheel_without_version_hip(monkeypatch, arch, expected):
-    # AMD SDK / Radeon wheels leave torch.version.hip unset; the rocm tag is in __version__ and the capability is gfx.
+    # AMD SDK / Radeon wheels leave torch.version.hip unset; the rocm tag is in __version__.
     torch = _fake_torch(hip = None, arch = arch, capability = (10, 3))
     torch.__version__ = "2.9.0+rocmsdk20251116"
     _install(monkeypatch, torch, is_rocm = True)

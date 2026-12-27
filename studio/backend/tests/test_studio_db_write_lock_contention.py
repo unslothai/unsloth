@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""studio.db must not turn one slow writer into a stream of database-is-locked failures."""
 
 import asyncio
 import hashlib
@@ -29,13 +28,11 @@ FULL, NORMAL = 2, 1
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    """A studio.db in a temp dir, with the per-process schema latch reset."""
     monkeypatch.setattr(studio_db, "studio_db_path", lambda: tmp_path / "studio.db")
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     conn = studio_db.get_connection()
     conn.close()
     yield tmp_path / "studio.db"
-    # A keeper left open would hold this temp database past the test that made it.
     studio_db.close_wal_keeper()
 
 
@@ -86,7 +83,6 @@ def _hold_writer_lock(conn) -> None:
 
 
 def test_wal_database_drops_to_normal(db):
-    """synchronous=FULL fsyncs under the writer lock; NORMAL is the WAL-safe pairing."""
     assert _journal_mode(db) == "wal"
     conn = studio_db.get_connection()
     try:
@@ -97,7 +93,6 @@ def test_wal_database_drops_to_normal(db):
 
 @pytest.mark.parametrize("mode", ["delete", "truncate", "persist", "memory"])
 def test_non_wal_journal_keeps_full(db, monkeypatch, mode):
-    """WAL silently declines on mounts without shared memory; those keep synchronous FULL, not NORMAL."""
     setup = sqlite3.connect(str(db))
     try:
         setup.execute(f"PRAGMA journal_mode={mode}")
@@ -119,8 +114,6 @@ def test_non_wal_journal_keeps_full(db, monkeypatch, mode):
     [None, (None,), ("",), (123,), sqlite3.OperationalError("pragma unavailable")],
 )
 def test_unreadable_journal_mode_is_not_treated_as_wal(answer):
-    """An unexpected or failing journal_mode answer keeps the safe default rather than raising."""
-
     class Connection:
         def __init__(self):
             self.executed = []
@@ -137,7 +130,6 @@ def test_unreadable_journal_mode_is_not_treated_as_wal(answer):
 
 
 def test_committed_rows_survive_a_reopen(db):
-    """NORMAL changes fsync timing, not correctness."""
     conn = studio_db.get_connection()
     try:
         _seed_message(conn, "t-durable", "m-durable")
@@ -173,8 +165,7 @@ def test_concurrent_openers_all_get_normal(db):
 
 
 def test_studio_db_factories_serialize_connection_close(db, monkeypatch):
-    """#10022, #9008: every studio.db, auth.db and rag.db opener shares one open/close gate
-    (SQLite 3.51.0-3.51.1 deadlock wedges the process-wide VFS mutex, so every database hangs)."""
+    """#10022, #9008: SQLite 3.51.0-3.51.1 can deadlock without one shared open/close gate."""
     import auth.storage as auth_storage
     from storage import (
         credential_secrets,
@@ -282,7 +273,7 @@ def test_inventory_trigger_scope(db, sql, dirties, why):
 
 
 def test_upgrade_replaces_the_unscoped_trigger(tmp_path, monkeypatch):
-    """Existing installs carry the unscoped trigger, which IF NOT EXISTS would keep, so drop it first."""
+    """IF NOT EXISTS would keep the old unscoped trigger, so it must be dropped first."""
     path = tmp_path / "studio.db"
     monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
     monkeypatch.setattr(studio_db, "_schema_ready", set())
@@ -349,7 +340,7 @@ def _legacy_unscoped_trigger(conn) -> None:
 
 
 def test_eight_processes_upgrading_at_once_all_succeed(db):
-    """Legacy sqlite3 opens no transaction for DDL, so a DROP and CREATE pair can interleave and fail."""
+    """Legacy sqlite3 opens no transaction for DDL, so DROP and CREATE can interleave."""
     setup = studio_db.get_connection()
     try:
         _legacy_unscoped_trigger(setup)
@@ -385,7 +376,6 @@ def test_eight_processes_upgrading_at_once_all_succeed(db):
 
 
 def test_the_migration_is_skipped_once_the_scoped_trigger_is_installed(db):
-    """Skipping re-drop and re-create avoids taking the writer lock on every connection."""
     conn = studio_db.get_connection()
     try:
         assert (
@@ -398,7 +388,6 @@ def test_the_migration_is_skipped_once_the_scoped_trigger_is_installed(db):
         held = sqlite3.connect(str(db), timeout = 0.2)
         try:
             _hold_writer_lock(held)
-            # No writer lock is taken, so this returns even while one is held elsewhere.
             studio_db._replace_inventory_update_trigger(conn)
         finally:
             held.rollback()
@@ -408,7 +397,6 @@ def test_the_migration_is_skipped_once_the_scoped_trigger_is_installed(db):
 
 
 def test_a_lost_create_race_cannot_raise(db):
-    """Racing threads cannot hit the drop/create window, since DDL takes the writer lock; force it."""
     setup = studio_db.get_connection()
     try:
         _legacy_unscoped_trigger(setup)
@@ -424,8 +412,7 @@ def test_a_lost_create_race_cannot_raise(db):
         first.execute(studio_db._INVENTORY_UPDATE_TRIGGER_SQL)
         first.commit()
 
-        # Without IF NOT EXISTS this raises out of get_connection, so the second process
-        # cannot open the database at all.
+        # Without IF NOT EXISTS, a second process could not open the database at all.
         unguarded = studio_db._INVENTORY_UPDATE_TRIGGER_SQL.replace("IF NOT EXISTS ", "")
         with pytest.raises(sqlite3.OperationalError, match = "already exists"):
             second.execute(unguarded)
@@ -448,8 +435,6 @@ def test_a_lost_create_race_cannot_raise(db):
 
 
 def test_the_drop_and_the_create_share_one_writer_lock():
-    """The drop and create share one writer lock, so no opener sees the table without its trigger."""
-
     class Connection:
         in_transaction = False
 
@@ -478,9 +463,7 @@ def test_the_drop_and_the_create_share_one_writer_lock():
 
 
 def test_downgrade_still_sees_attachment_changes(db):
-    """An older Unsloth run against an upgraded database keeps the scoped trigger, since
-    its CREATE TRIGGER IF NOT EXISTS finds the name taken. That is safe: the scoped
-    trigger still fires for everything the inventory derives from."""
+    """Older Unsloth keeps the scoped trigger, which still covers what the inventory needs."""
     conn = studio_db.get_connection()
     try:
         conn.execute(
@@ -543,7 +526,6 @@ def _make_run(
 
 
 def test_idle_poll_takes_no_write_lock(db):
-    """The original failure reproduced: this used to raise after the 5s busy timeout."""
     holder = studio_db.get_connection()
     try:
         _hold_writer_lock(holder)
@@ -596,7 +578,6 @@ def test_expired_lease_becomes_claimable_again(db):
 
 
 def test_run_without_a_thread_claim_is_invisible(db):
-    """The probe must reproduce the transaction's join, not just its WHERE clause."""
     _make_run()
     conn = studio_db.get_connection()
     try:
@@ -648,7 +629,7 @@ def test_api_usage_db_shares_one_definition():
 
 
 class _Ladder:
-    """Mirrors ResearchSupervisor._loop's except ladder, since the regression was in its control flow."""
+    """Mirrors the except ladder of ResearchSupervisor._loop."""
 
     def __init__(self, raises, logger):
         self._raises = list(raises)
@@ -690,9 +671,7 @@ def test_lock_contention_is_six_warnings_not_six_tracebacks(caplog):
 
 
 def test_a_real_sqlite_fault_does_not_stop_the_supervisor(caplog):
-    """Re-raising here would escape the while loop, because a sibling `except Exception`
-    cannot catch a raise from its own ladder. The supervisor would stop for the life of
-    the process, silently, which is worse than the log noise this change removes."""
+    """Re-raising would escape the while loop and silently stop the supervisor."""
     logger = logging.getLogger("test.supervisor.fault")
     ladder = _Ladder([sqlite3.OperationalError("no such table: research_runs"), None, None], logger)
     with caplog.at_level(logging.ERROR, logger = logger.name):
@@ -729,7 +708,6 @@ class _RecordingLogger:
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 422, 429])
 def test_client_errors_log_one_warning_without_a_traceback(status):
-    """One streamed generation put 54 rejected saves in the log, each with a full stack."""
     from utils.utils import log_and_http_error
 
     log = _RecordingLogger()
@@ -755,7 +733,6 @@ def _digest(path: Path) -> str:
 
 
 def _short_lived_write(path: Path, value: str) -> None:
-    """One writer with the lifetime every studio_db accessor gives its connection."""
     conn = studio_db.get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -770,7 +747,7 @@ def _short_lived_write(path: Path, value: str) -> None:
 
 
 def test_wal_keeper_keeps_short_lived_writers_out_of_the_main_database(db):
-    """The #9934 write amplification: without a keeper every close rewrites studio.db."""
+    """#9934: without a keeper every close rewrites studio.db."""
     wal = Path(f"{db}-wal")
 
     for index in range(5):
@@ -811,7 +788,6 @@ def test_a_second_database_gets_its_own_keeper(db, tmp_path, monkeypatch):
 
 
 def test_the_replaced_keeper_is_not_left_open(db):
-    """Replacing must release the old connection, not merely drop the reference."""
     assert studio_db.open_wal_keeper() is True
     stale = studio_db._wal_keepers[studio_db.studio_db_path().resolve()]
     assert studio_db.open_wal_keeper() is True
@@ -822,7 +798,7 @@ def test_the_replaced_keeper_is_not_left_open(db):
 
 
 def test_a_keeper_left_by_a_dead_thread_is_replaced(db):
-    """sqlite refuses a cross-thread close, so replacing has to survive that failing."""
+    """sqlite refuses a cross-thread close, so replacing must survive that failure."""
     opened = threading.Thread(target = studio_db.open_wal_keeper)
     opened.start()
     opened.join()
@@ -839,7 +815,6 @@ def test_a_keeper_left_by_a_dead_thread_is_replaced(db):
 
 
 def test_wal_keeper_declines_when_the_filesystem_refused_wal(db, caplog):
-    """A rollback-journal install has nothing to hold open, and must still boot."""
     conn = sqlite3.connect(str(db))
     conn.execute("PRAGMA journal_mode=DELETE")
     conn.close()
@@ -852,7 +827,6 @@ def test_wal_keeper_declines_when_the_filesystem_refused_wal(db, caplog):
 
 
 def test_the_lifespan_holds_the_keeper_across_every_writer():
-    """Open the keeper before the lifespan yields; release it only at shutdown, covering every writer."""
     import main
 
     source = inspect.getsource(main.lifespan)

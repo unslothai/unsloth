@@ -847,8 +847,6 @@ def test_strip_result_for_model_removes_frontend_image_sentinel():
 
 
 def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
-    """Only a structurally valid trailing envelope is stripped, the way
-    `_strip_files_sentinel` and `_strip_mcp_image_suffix` beside it already are."""
     quoted = 'tools.py:16134:        out += f"\\n__IMAGES__:{_json.dumps(images)}"\nsecond hit\nthird hit'
     for name in (None, "terminal", "mcp__fs__read"):
         assert strip_result_for_model(quoted, name) == quoted
@@ -873,9 +871,7 @@ def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
 
 
 def test_two_plots_in_one_code_execution_turn_replay_no_base64():
-    """A Gemini `code_execution` turn that draws two figures stacks one envelope per
-    `inlineData` part (external_provider re-appends to the result it just emitted), so
-    peeling once would hand the model the earlier plot's whole data URI."""
+    """Gemini code_execution can stack one image envelope per figure, so peel more than once."""
     first = "data:image/png;base64," + "A" * 64
     second = "data:image/png;base64," + "B" * 64
     stacked = (
@@ -953,8 +949,7 @@ def test_only_the_tools_that_emit_an_envelope_have_one_taken_off():
 
 
 def test_the_card_text_keeps_digits_the_browser_would_round():
-    """`JSON.parse` reads 9007199254740993 back as ...992, so a card that re-encodes the
-    parsed arguments in the browser would show a record the tool is not being run with."""
+    """`JSON.parse` rounds 9007199254740993 to ...992."""
     exact = 9007199254740993
     controller = ToolLoopController(tools = [_tool("del_rec")])
     decision = controller.prepare_call(_call("del_rec", {"id": exact}))
@@ -1243,6 +1238,22 @@ def test_tool_call_limit_nudge_keeps_long_arguments_whole():
         [{"function": {"name": "python", "arguments": json.dumps({"code": code})}}], 8
     )
     assert json.dumps({"code": code}) in notice["content"]
+
+
+def test_tool_call_limit_nudge_counts_what_is_too_much_to_list():
+    def skipped(count):
+        calls = [
+            {"function": {"name": "web_search", "arguments": json.dumps({"query": f"word {n}"})}}
+            for n in range(count)
+        ]
+        return tool_call_limit_nudge(calls, 8)["content"]
+
+    assert '"word 39"' in skipped(40) and "more." not in skipped(40)
+    long = skipped(400)
+    assert len(long) < 4_500
+    assert long.startswith("400 more tool call(s)") and '"word 40"' in long
+    listed = long.count("web_search {")
+    assert f"; and {400 - listed} more. Call them again" in long
 
 
 def test_cap_tool_text_passes_results_at_or_under_the_floor_through_unchanged():

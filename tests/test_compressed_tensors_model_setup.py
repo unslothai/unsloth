@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""A Gemma 4 26B-A4B NVFP4 checkpoint loads: clipped vision layers, per-layer heads, a KV cache scheme, 128 experts
-stored one by one that no transformers converter fuses."""
 
 import json
 import os
@@ -97,7 +95,7 @@ def e2b_checkpoint(tmp_path_factory):
 
 
 def _packed_int8(weight):
-    """`pack-quantized` with 8 bits and one scale per row: four codes in an int32, the lowest first."""
+    """One scale per row; four codes (offset by 128) per int32, the lowest first."""
     scale = (weight.abs().amax(1, keepdim = True) / 127.5).clamp(min = 1e-8)  # the padding row is zero
     codes = (weight / scale).round().clamp(-128, 127)
     packed = (codes + 128).to(torch.uint8).contiguous().view(torch.int32)
@@ -105,8 +103,6 @@ def _packed_int8(weight):
 
 
 def _checkpoint(folder, kind):
-    """As the released repositories: FP8 attention, NVFP4 MLPs and experts, a packed int8 per-layer embedding (E2B),
-    FP8 cache scales; the vision tower plain. Returns the folder and the decoded weights to compare."""
     gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
     from safetensors.torch import save_file
 
@@ -230,7 +226,6 @@ def test_gemma4_nvfp4_loads_with_the_experts_of_the_file(checkpoint, packed_expe
 
 @pytest.mark.parametrize("kind", ["checkpoint", "e2b_checkpoint"])
 def test_every_tensor_of_the_file_has_a_place_but_the_cache_scales(kind, request, packed_experts):
-    """By name and shape, with layers that match two groups; the cache scales are dropped by name, nothing else is."""
     from safetensors import safe_open
     from transformers import AutoModelForImageTextToText
 
@@ -245,14 +240,13 @@ def test_every_tensor_of_the_file_has_a_place_but_the_cache_scales(kind, request
         names = set(file.keys())
     patterns = model._keys_to_ignore_on_load_unexpected or ()
     dropped = {name for name in names if any(re.search(p, name) for p in patterns)}
-    # Unsloth fills the experts itself: test_gemma4_nvfp4_loads_with_the_experts_of_the_file compares their values.
+    # Unsloth fills the experts itself, so they are not counted as dropped.
     dropped = {name for name in dropped if ".experts." not in name}
     cache = {name for name in names if name.endswith((".k_scale", ".v_scale"))}
     assert dropped == cache and len(cache) == 4
 
 
 def test_a_packed_embedding_keeps_its_scale(e2b_checkpoint):
-    """Gemma 4 E2B / E4B: weight init read a `weight` the packed embedding does not have, and the load stopped."""
     from unsloth.models.loader_utils import _decompress_like_a_full_load
 
     folder, decoded = e2b_checkpoint
@@ -269,7 +263,6 @@ def test_a_packed_embedding_keeps_its_scale(e2b_checkpoint):
 
 
 def test_a_packed_embedding_is_decoded_a_few_rows_at_a_time(e2b_checkpoint, monkeypatch):
-    """E4B's table takes 10.5 GiB in float32: decoded in one piece it did not fit a 16 GB card."""
     from unsloth.models import loader_utils
 
     folder, _ = e2b_checkpoint
@@ -311,7 +304,6 @@ def test_the_route_without_kernels_decodes_the_embedding_the_same_way(e2b_checkp
 
 
 def test_a_table_without_room_is_named_with_its_size(e2b_checkpoint, monkeypatch):
-    """The load stops there: decoding every other layer instead took 3.5 GiB more and failed again."""
     from unsloth.models import loader_utils
 
     model, _ = _load(e2b_checkpoint[0])
@@ -383,7 +375,7 @@ def test_other_models_keep_the_cache_scheme(checkpoint):
 
 
 def test_ignored_layers_are_found_after_a_rename():
-    """Gemma 3 FP8 files ignore `vision_tower.vision_model.encoder...`; transformers 5.27 has no `vision_model`."""
+    """transformers 5.27 has no `vision_model`, which Gemma 3 FP8 ignore lists name."""
     from compressed_tensors.quantization import QuantizationConfig, apply_quantization_config
     from unsloth.import_fixes import _ct_config_for_unsloth
 
@@ -443,7 +435,7 @@ def _setup_config(groups, ignore = ()):
 @pytest.mark.parametrize("prefix", ["model.", "model.language_model."])
 @pytest.mark.parametrize("stored", ["nvfp4", "fp8", "no file"])
 def test_the_file_decides_the_group_only_where_it_disagrees(tmp_path, stored, prefix):
-    """`Linear` beside a pattern: compressed-tensors takes the pattern, whichever group comes first."""
+    """compressed-tensors takes a pattern over `Linear`, whichever group comes first."""
     from compressed_tensors.quantization import apply_quantization_config
     from safetensors.torch import save_file
     from unsloth.import_fixes import _ct_config_for_unsloth

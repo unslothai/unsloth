@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO's inlined fallback is lifted out with ast and must match detect_logit_transforms."""
+"""The inlined fallback is lifted out with ast and must match detect_logit_transforms."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ GUARD = "detect_logit_transforms is not None"
 
 
 def _fallback_blocks():
-    """Every `else:` arm of an `if detect_logit_transforms is not None:` in the file."""
     tree = ast.parse(SOURCE)
     blocks = {}
     for node in ast.walk(tree):
@@ -40,7 +39,7 @@ BLOCKS = _fallback_blocks()
 
 
 def test_every_call_site_was_found():
-    """A rename would otherwise make this whole file silently vacuous. Two GRPO bodies plus the GKD chunked loss."""
+    """A rename would otherwise make this whole file silently vacuous."""
     assert len(BLOCKS) == 3, f"expected three fallback arms, found {sorted(BLOCKS)}"
     assert any(site.startswith("_unsloth_gkd_logit_transforms:") for site in BLOCKS), sorted(BLOCKS)
 

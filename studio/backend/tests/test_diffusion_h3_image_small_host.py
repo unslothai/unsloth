@@ -50,6 +50,30 @@ def test_a_30gib_host_loads_with_the_mapped_int8_encoder():
     assert plan.as_dict()["te_mapped"] is True
 
 
+def test_an_input_image_past_the_free_ram_names_the_cause(monkeypatch):
+    from types import SimpleNamespace
+
+    from routes import inference as routes
+
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: None)
+    # RTX 5070 Ti: at 19.0 GB the model loads, and one input image needs three more blocks in system memory.
+    plan = h3i.plan_placement(
+        vram_gb = 16.36, host_gb = 19.0, h2d_gib_s = 26.5, block_tops = 218.0, te_mapped = True, **INT8
+    )
+    pipe = SimpleNamespace(
+        _unsloth_h3_plan = plan,
+        _unsloth_h3_streamers = [SimpleNamespace(_unsloth_role = "transformer")],
+        text_encoder = None,
+    )
+    assert h3i.MiniMaxH3ImagePipeline._fit_render(pipe, 2048, 2048, 0) == {
+        "resident": plan.dit_resident_blocks
+    }
+    with pytest.raises(RuntimeError) as err:
+        h3i.MiniMaxH3ImagePipeline._fit_render(pipe, 2048, 2048, 1)
+    detail = routes._generate_failure_detail(str(err.value))
+    assert "more system memory than is free" in detail and "fewer input images" in detail
+
+
 def test_a_12gb_card_on_the_rented_3060_box_loads_too():
     # section 6 of the C8 report: 26.9 GB available
     with pytest.raises(RuntimeError, match = "free system memory"):

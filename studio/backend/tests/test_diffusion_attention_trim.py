@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real-torch trim tests, kept apart so test_diffusion_attention.py stays collectable without torch."""
+"""Kept apart so test_diffusion_attention.py stays collectable without torch."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ def test_trim_stream_drops_trailing_padding():
 
 
 def test_trim_stream_layout_agnostic_drops_only_global_padding():
-    # any(dim=0) keeps columns valid for any element, regardless of padding side.
     states = torch.arange(4.0).reshape(1, 4, 1)
     mask = torch.tensor([[0, 0, 1, 1]])
     out_s, out_m, all_valid = att._trim_stream(states, mask)
@@ -45,7 +44,6 @@ def test_trim_stream_none_mask_passthrough():
 
 
 def test_trim_stream_mixed_batch_not_all_valid():
-    # A column valid for only one element stays padded -> all_valid False -> keep the dense mask.
     states = torch.ones(2, 4, 1)
     mask = torch.tensor([[1, 1, 0, 0], [1, 1, 1, 0]])
     out_s, out_m, all_valid = att._trim_stream(states, mask)
@@ -75,7 +73,6 @@ def test_trim_pre_hook_empties_t2v_image_and_trims_and_flags():
 
 
 def test_trim_stream_all_invalid_yields_empty_but_valid():
-    # A fully padded secondary stream trims to 0 length with all_valid True (vacuous).
     states = torch.ones(1, 5, 2)
     mask = torch.zeros(1, 5, dtype = torch.long)
     out_s, out_m, all_valid = att._trim_stream(states, mask)
@@ -144,7 +141,6 @@ def test_trim_pre_hook_never_raises_sets_flag_false():
 
 
 def test_trim_pre_hook_restores_inputs_on_midtrim_failure():
-    # The fallback must restore the ORIGINAL kwargs, never a half-trimmed mix.
     dit = _fake_dit()
     img = torch.zeros(1, 5, 3)
     mllm = torch.arange(4.0).reshape(1, 4, 1)
@@ -198,7 +194,6 @@ def test_set_and_post_hook_clear_null_mask_flag():
 
 
 def test_post_hook_always_clears_flag_after_forward_and_on_exception():
-    # The flag is True only during the hooked forward; always_call clears it even when forward raises.
     class _DiT(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -278,7 +273,7 @@ def test_trim_pre_hook_makes_no_host_wait_after_the_first_step():
 
 
 def test_the_null_mask_flag_keys_the_cuda_graph():
-    # The flag picks the attention branch inside the forward: the graph layer keys on it (GRAPH_KEY_EXTRA_ATTR).
+    # The flag picks the attention branch inside forward, so the CUDA graph must key on it.
     import core.inference.diffusion_cuda_graph as cg
 
     dit = _fake_dit()

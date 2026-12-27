@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Densify FP8 bases for merge (PEFT's add raises on float8); round final merges so that they keep the LoRA: 16-bit weights
-as merged_16bit does, bitsandbytes weights on the grid they already have."""
-
 import contextvars
 import functools
 import math
@@ -16,6 +13,8 @@ __all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
 _FP8_MERGED = "_unsloth_fp8_merged"
+_FP8_STACKS = "_unsloth_fp8_merged_stacks"
+_PARAM_WRAPPER_MERGE = {}
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
@@ -102,6 +101,85 @@ def _restore_fp8(base):
         base.register_parameter(name, param)
 
 
+def _densify_fp8_stack(experts, name, dtype):
+    """Make one FP8Experts stack dense, its codes kept in `_FP8_STACKS`. False for any other parameter."""
+    weight, scale = (experts._parameters.get(n) for n in (name, f"{name}_scale_inv"))
+    if weight is None or scale is None or weight.dim() != 3 or weight.element_size() != 1:
+        return False
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils_fp8
+    except ImportError:
+        return False
+    info = moe_utils_fp8._get_moe_weight_and_quant_info(experts, name)
+    with torch.no_grad():
+        dense = moe_utils_fp8._dequantize_full_expert_weights(*info[:2], dtype, info[2])
+    names = (name, f"{name}_scale_inv", f"{name}_activation_scale")
+    saved = {n: experts._parameters.pop(n) for n in names if n in experts._parameters}
+    experts.__dict__.setdefault(_FP8_STACKS, {})[name] = saved
+    experts.register_parameter(name, nn.Parameter(dense.detach(), requires_grad = False))
+    return True
+
+
+def _float32_stack(experts, name):
+    """Returns (what was there, the 16-bit dtype to round to), or None if not replaced."""
+    from ._qat_lora_merged_experts import is_lora_merged_expert_stack
+    from .lora_rounding import keep_lora_enabled
+
+    param = experts._parameters.get(name)
+    if _FINAL_MERGE.get() is None or not keep_lora_enabled() or param is None:
+        return None
+    # Merged QAT-LoRA: the sum is the trained quantized weight already, only nearest gives it back.
+    if is_lora_merged_expert_stack(experts, name):
+        return None
+    try:
+        from unsloth_zoo.packed_experts import is_packed_expert_param, packed_param_dtype
+        packed = is_packed_expert_param(param)
+    except ImportError:
+        packed = False
+    if packed:
+        dtype = packed_param_dtype(param)
+        # A GGUF stack goes back onto its own grid elsewhere.
+        if getattr(param, "packed_format", None) == "gguf" or dtype not in _HALF:
+            return None
+    else:
+        dtype = param.dtype
+        if dtype not in _HALF or param.dim() != 3 or type(param.data) is not torch.Tensor:
+            return None
+        if param.device.type == "meta" or getattr(param, "quant_state", None) is not None:
+            return None
+    try:
+        weight = param.dequantize(torch.float32) if packed else param.data.float()
+    except torch.OutOfMemoryError:
+        return None
+    experts._parameters[name] = nn.Parameter(weight, requires_grad = False)
+    return param, dtype
+
+
+def _restore_fp8_stack(experts, name):
+    stacks = experts.__dict__.get(_FP8_STACKS) or {}
+    saved = stacks.get(name)
+    if not saved:  # {}: a final merge freed the codes, the stack stays dense
+        return
+    del stacks[name]
+    if not stacks:
+        del experts.__dict__[_FP8_STACKS]
+    device = experts._parameters.pop(name).device
+    for key, param in saved.items():
+        if param is not None and param.device != device:
+            param.data = param.data.to(device)
+        experts.register_parameter(key, param)
+
+
+def _finish_fp8_stacks(experts, dtype):
+    """After a final merge, densify the stacks without a LoRA too: a quantization config skips whole modules only."""
+    if not experts.__dict__.get(_FP8_STACKS):
+        return False
+    for name in list(experts._parameters):
+        _densify_fp8_stack(experts, name, dtype)
+    del experts.__dict__[_FP8_STACKS]
+    return True
+
+
 def _is_plain_lora(layer, adapters):
     variants, biases = getattr(layer, "lora_variant", {}), getattr(layer, "lora_bias", {})
     if not adapters or getattr(layer, "fan_in_fan_out", False):
@@ -135,8 +213,7 @@ def _peft_rounding_keeps_lora(layer, weight, adapters, safe_merge):
 
 
 def _bnb_merge(layer, merge_weight, adapters):
-    """Whether `layer`'s bitsandbytes base took the plain LoRA of `adapters`. `merge_weight(base, delta_rows,
-    key)` returns the merged packed weight, or None where PEFT has to merge."""
+    """`merge_weight(base, delta_rows, key)` returns the packed weight, or None where PEFT has to merge."""
     from .gguf_stream_merge import _float32_math, _lora_delta
     from .lora_rounding import keep_lora_enabled
 
@@ -176,8 +253,7 @@ def _merge_nf4(base, delta_rows, key):
 
 
 def merge_nf4_stack(weight, delta, layer):
-    """For unsloth_zoo's bitsandbytes expert stacks: new packed NF4 data of `weight` + `delta` [experts, rows, columns] in a
-    final merge of the PEFT layer `layer`, or None where the caller has to quantize the sum again."""
+    """None means the caller has to quantize the sum again; `delta` is [experts, rows, columns]."""
     from .lora_rounding import keep_lora_enabled, merge_bnb_4bit
 
     names, state = _FINAL_MERGE.get(), getattr(weight, "quant_state", None)
@@ -215,6 +291,22 @@ def _merge_int8(base, delta_rows, key):
     return merged
 
 
+def _keep_4bit_dtype(call):
+    """PEFT quantizes a float32 sum, and the new 4-bit weight then decodes to float32 in a bf16 or fp16 model."""
+
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        base = self.get_base_layer()
+        dtype = getattr(getattr(base.weight, "quant_state", None), "dtype", None)
+        out = call(self, *args, **kwargs)
+        state = getattr(base.weight, "quant_state", None)
+        if dtype is not None and state is not None:
+            state.dtype = dtype
+        return out
+
+    return wrapper
+
+
 def _patch_bnb_merge():
     try:
         from peft.tuners.lora import bnb as peft_bnb
@@ -239,6 +331,8 @@ def _patch_bnb_merge():
                 return None
             return _original(self, safe_merge = safe_merge, adapter_names = adapter_names)
 
+        if name == "Linear4bit":
+            merge, cls.unmerge = _keep_4bit_dtype(merge), _keep_4bit_dtype(cls.unmerge)
         merge._unsloth_lora_merge_patched = True
         cls.merge = merge
 
@@ -271,6 +365,82 @@ def _mark_dense_in_quant_config(model, names):
     elif hasattr(config, "modules_to_not_convert"):
         skip = list(config.modules_to_not_convert or [])
         config.modules_to_not_convert = skip + [n for n in names if n not in skip]
+
+
+def _patch_param_wrapper():
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:  # PEFT before 0.17
+        return
+    original_merge, original_unmerge = ParamWrapper.merge, ParamWrapper.unmerge
+    if original_merge is _PARAM_WRAPPER_MERGE.get("merge"):
+        return
+
+    @functools.wraps(original_merge)
+    def merge(self, *args, **kwargs):
+        from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
+
+        experts, name = self.get_base_layer(), self.parameter_name
+        # Float32, so that base + LoRA is rounded once.
+        fp8 = _densify_fp8_stack(experts, name, torch.float32)
+        previous, dtype = None, None
+        if fp8:
+            dtype = _merge_dtype(self, experts)
+        elif (stack := _float32_stack(experts, name)) is not None:
+            previous, dtype = stack
+        else:
+            return original_merge(self, *args, **kwargs)
+
+        def restore():
+            if fp8:
+                _restore_fp8_stack(experts, name)
+            else:
+                experts._parameters[name] = previous
+
+        names = _FINAL_MERGE.get()
+        merged_before, out_of_memory = list(self.merged_adapters), False
+        try:
+            before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
+            result = original_merge(self, *args, **kwargs)
+            weight = experts._parameters[name]
+            if names is not None and dtype in _HALF and keep_lora_enabled():
+                rows = weight.data.flatten(0, 1)
+                key = f"{names.get(id(self), '')}.{name}"
+                weight.data = round_16bit(rows, before, dtype, key).view(weight.shape)
+            else:
+                weight.data = weight.data.to(dtype)
+            # PEFT's safe_merge saw float32 values, which can overflow float16.
+            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+            if safe_merge and not torch.isfinite(weight).all():
+                raise ValueError(
+                    f"NaNs detected in the merged weights. The adapters {self.merged_adapters} seem to be broken"
+                )
+        except BaseException as error:
+            # With several adapters some were added before the error.
+            self.merged_adapters[:] = merged_before
+            weight = rows = None  # frees the float32 stack
+            restore()
+            if fp8 or not isinstance(error, torch.OutOfMemoryError):
+                raise
+            out_of_memory = True
+        if out_of_memory:
+            return original_merge(self, *args, **kwargs)  # the smaller merge in 16 bit
+        if self.merged_adapters == merged_before:
+            restore()
+            return result
+        if fp8 and names is not None:
+            experts.__dict__[_FP8_STACKS][name] = {}  # frees the codes layer by layer
+        return result
+
+    @functools.wraps(original_unmerge)
+    def unmerge(self, *args, **kwargs):
+        result = original_unmerge(self, *args, **kwargs)
+        if not self.merged_adapters:
+            _restore_fp8_stack(self.get_base_layer(), self.parameter_name)
+        return result
+
+    _PARAM_WRAPPER_MERGE["merge"] = merge
+    ParamWrapper.merge, ParamWrapper.unmerge = merge, unmerge
 
 
 def patch_peft_lora_merge() -> bool:
@@ -374,9 +544,12 @@ def patch_peft_lora_merge() -> bool:
         merging = kwargs.get("merge", args[0] if args else True)
         token = None
         if merging:
+            # unsloth_zoo wraps the same method while a model loads: this one has to see its packed stacks first.
+            _patch_param_wrapper()
             names = {id(m): n for n, m in self.model.named_modules() if isinstance(m, LoraLayer)}
             token = _FINAL_MERGE.set(names)
-        dtype_token = _MODEL_DTYPE.set(_model_dtype(self.model))
+        model_dtype = _model_dtype(self.model)
+        dtype_token = _MODEL_DTYPE.set(model_dtype)
         try:
             model = original_unload(self, *args, **kwargs)
         finally:
@@ -386,7 +559,8 @@ def patch_peft_lora_merge() -> bool:
         dense = []
         for name, module in model.named_modules():
             stashed = module.__dict__.pop(_FP8_MERGE_STATE, None)
-            if module.__dict__.pop(_FP8_MERGED, False) or stashed is not None:
+            stacks = _finish_fp8_stacks(module, model_dtype or torch.bfloat16)
+            if module.__dict__.pop(_FP8_MERGED, False) or stashed is not None or stacks:
                 dense.append(name)
         _mark_dense_in_quant_config(model, dense)
         return model
@@ -402,6 +576,7 @@ def patch_peft_lora_merge() -> bool:
     for fn in (merge, unmerge, _unload_and_optionally_merge, merge_adapter):
         fn._unsloth_lora_merge_patched = True
     _patch_bnb_merge()
+    _patch_param_wrapper()
     LoraLinear.merge = merge
     LoraLinear.unmerge = unmerge
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge

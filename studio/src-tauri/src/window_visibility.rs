@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Tells WebView2 when nobody can see the main window: unlike the macOS and Linux webviews, it does not follow it.
-//! Minimised or hidden, the page is hidden too. Covered by other windows it stays shown, and only holds its
-//! decorations still (features/holiday/window-cover.ts), so uncovering it never shows an empty window.
+//! WebView2, unlike the macOS and Linux webviews, does not follow window visibility.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +64,6 @@ impl Rect {
     }
 }
 
-/// Whether the windows `above` leave nothing of `window` in sight.
 fn covered_by(window: Rect, above: impl IntoIterator<Item = Rect>) -> bool {
     let mut free = vec![window];
     for rect in above {
@@ -143,8 +140,7 @@ mod follower {
     use super::{covered_by, Page, Rect, COVERED, COVERED_EVENT};
 
     const SUBCLASS_ID: usize = 0x756e_736c;
-    /// Nothing tells a window that others cover it, so an inactive one looks: once a second in sight, and four
-    /// times while covered, so its decorations move again as soon as it can be seen.
+    /// Nothing tells a window that others cover it, so an inactive one polls, faster while covered.
     const COVER_TIMER: usize = SUBCLASS_ID;
     const COVER_CHECK_MS: u32 = 1000;
     const COVERED_CHECK_MS: u32 = 250;
@@ -220,7 +216,7 @@ mod follower {
         {
             return false;
         }
-        // Overlays, whose see-through parts no style tells (Chromium ignores every popup for that).
+        // Overlays have see-through parts that no style tells.
         if GetWindowLongW(window, GWL_STYLE) as u32 & WS_POPUP != 0
             && style & (WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP) != 0
         {
@@ -319,7 +315,6 @@ mod follower {
             }
         }
 
-        /// Returns whether that is news.
         fn tell_covered(&self, covered: bool) -> bool {
             if COVERED.swap(covered, Ordering::SeqCst) == covered {
                 return false;
@@ -468,7 +463,6 @@ mod tests {
         ] {
             assert!(!covered_by(own, [one_px_short]), "{one_px_short:?}");
         }
-        // Together, in any order, and with a third one that does not matter.
         let (left, right) = (rect(0, 0, 500, 1800), rect(500, 0, 2880, 1800));
         assert!(covered_by(own, [left, rect(3000, 0, 3100, 10), right]));
         assert!(covered_by(own, [right, left]));

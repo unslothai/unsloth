@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The libraries and the page builder load on first use (preview-document.ts); this part is small.
-
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { useEffect, useState } from "react";
@@ -17,7 +15,6 @@ export type PreparedReactPreview =
   | { status: "compile-error"; html: string }
   | { status: "unavailable"; reason: UnavailableReason };
 
-/** Compile, load the libraries it imports and build the page. Never runs the code. */
 export async function prepareReactPreview({
   source,
   lang,
@@ -36,7 +33,7 @@ export async function prepareReactPreview({
     if (result.status === "error") {
       return { status: "compile-error", html: document.buildCompileErrorDocument(result.diagnostics, title) };
     }
-    // Refused here, not only in the frame: the default-browser page has no error UI.
+    // Refused here too: the default-browser page has no error UI.
     const unknown = document.unknownImportDiagnostics(result.deps);
     if (unknown.length > 0) {
       return { status: "compile-error", html: document.buildCompileErrorDocument(unknown, title) };
@@ -75,8 +72,7 @@ export function ReactPreview({
   const key = `${lang}\u0000${source}`;
   const [state, setState] = useState<PreviewState>(null);
 
-  // Run again prepares again too, so a missing library or Node gets retried; a page already
-  // showing stays up meanwhile and the frame re-runs it from reloadNonce.
+  // Run again retries preparation; a shown page stays up meanwhile.
   useEffect(() => {
     const controller = new AbortController();
     void prepareReactPreview({ source, lang, title, signal: controller.signal })
@@ -95,7 +91,7 @@ export function ReactPreview({
 
   const prepared = state?.key === key ? state.prepared : null;
   const unavailable = prepared?.status === "unavailable";
-  // No frame reports for this state, so clear what the previous one counted.
+  // No frame reports when unavailable, so clear the previous counts.
   useEffect(() => {
     if (unavailable) onOutputCountChange?.({ errors: 0, total: 0 });
   }, [unavailable, onOutputCountChange]);

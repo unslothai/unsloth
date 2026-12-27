@@ -24,7 +24,6 @@ def _write_good_model(
     model = "good",
     blob = "sha256:abc123",
 ):
-    """A manifest whose model layer resolves to a real blob, i.e. one the scan must surface."""
     blobs = root / "blobs"
     blobs.mkdir(exist_ok = True)
     (blobs / blob.replace(":", "-")).write_bytes(b"GGUF fake weights")

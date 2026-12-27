@@ -45,7 +45,7 @@ class StudioToolAccess(Middleware):
         from mcp_server import tool_names
 
         name = context.message.name
-        # An unregistered name falls through to fastmcp's own "Unknown tool".
+        # fastmcp reports unknown names.
         if name in tool_names() and _off(name, await _disabled()):
             raise tool_error(disabled_message(name), tag = TAG)
         return text_without_nulls(await call_next(context))

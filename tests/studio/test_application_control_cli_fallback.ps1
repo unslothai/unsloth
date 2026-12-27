@@ -1,25 +1,13 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The installer must not depend on the generated unsloth.exe console script (#8490).
-#
-# On Windows, packaging materializes `unsloth = unsloth_cli:app` as an unsigned launcher .exe.
-# AppLocker, WDAC and Smart App Control deny it while the venv's python.exe -- a copy of the
-# signed CPython binary -- still runs, so the install died at "running unsloth studio setup"
-# with no exit code to report and no diagnostic worth reading.
-#
-# These checks pin the three things that fix has to get right: the failure is classified off the
-# exception (1260 or 4551), never off $LASTEXITCODE, which no process was created to set; the CLI is
-# reached through the interpreter with the trampoline intact as ONE argument; and the .cmd
-# companion is byte-stable, so a re-run rewrites nothing.
-# Run: pwsh -NoProfile -File tests/studio/test_application_control_cli_fallback.ps1
+# An `unsloth = unsloth_cli:app` exe can be policy-blocked at "running unsloth studio setup" (#8490).
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
 $install = Join-Path $repo "install.ps1"
 
-# Canonical spellings, also in install.ps1, process.rs and unsloth_cli/commands/studio.py.
-# Written out, not read, so an edit on any side fails a check. The marker gates a recursive delete.
+# Kept in sync by hand with install.ps1, process.rs and studio.py; the marker gates a recursive delete.
 $ShimMarker = "unsloth-studio-managed-launcher"
 $Trampoline = "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; sys.argv[0] = 'unsloth'; from unsloth_cli import app; sys.exit(app())"
 
@@ -35,8 +23,7 @@ function Get-FunctionText {
     return $fn[0].Extent.Text
 }
 
-# Every installer function the extracted ones call must be in the harness, or a path dies
-# with CommandNotFound and the check passes for the wrong reason.
+# Callees missing from the harness raise CommandNotFound, which can pass a check wrongly.
 function Assert-HarnessComplete {
     param([string] $Extracted, [string[]] $Provided, [string] $Label)
     $installerFunctions = @([regex]::Matches(
@@ -67,7 +54,6 @@ $preferFn   = Get-FunctionText $install "Test-UnslothCmdShimPreferred"
 $sacOff     = 'function Test-SmartAppControlOn { $false }'
 $sacOn      = 'function Test-SmartAppControlOn { $true }'
 
-# An empty extraction would make every case below pass vacuously.
 Check "extraction kept the policy code"    ($blockFn -match '1260')
 Check "extraction kept the code integrity code"       ($blockFn -match '4551')
 Check "extraction kept the utf8 pin"       ($cmdlineFn -match '-X')
@@ -83,7 +69,6 @@ Check "the classifier never reads LASTEXITCODE" (-not ($blockFn -match 'LASTEXIT
 Check "a blocked launch is not an exit code" ($invokeFn -match '\$script:ManagedUnslothCliExit = \$null')
 Check "a non-policy launch failure rethrows" ($invokeFn -match 'if \(-not \(Test-ApplicationControlBlock \$_\)\) \{ throw \}')
 
-# The 1260 is only reachable by walking InnerException.
 function Invoke-Block {
     param($Record)
     $sb = [scriptblock]::Create(@"
@@ -121,17 +106,16 @@ $sacHresultOnly.GetType().GetField("_HResult", "Instance,NonPublic").SetValue($s
 Check "HRESULT 0x800711C7 only"   (Invoke-Block $sacHresultOnly)
 
 Write-Host "and nothing else is mistaken for one"
-# 5 is ERROR_ACCESS_DENIED, owned by Test-AccessDeniedError, not a policy block.
 Check "access denied is not a policy block" (-not (Invoke-Block (New-Win32 5)))
 Check "file not found is not a policy block" (-not (Invoke-Block (New-Win32 2)))
-# 577 is a bad image hash, which can be a damaged file rather than a policy verdict.
+# 577 (bad image hash) can be a damaged file, not a policy verdict.
 Check "a bad image hash is not a policy block" (-not (Invoke-Block (New-Win32 577)))
 Check "a plain exception"          (-not (Invoke-Block (New-Object System.Exception("boom"))))
 Check "a plain ErrorRecord"        (-not (Invoke-Block (New-Record (New-Object System.Exception("boom")))))
 Check "null"                       (-not (Invoke-Block $null))
 Check "an exit code of 1260 is not a block" (-not (Invoke-Block 1260))
 
-# Start-Process joins -ArgumentList with spaces and quotes nothing, so build the line here.
+# Start-Process joins -ArgumentList without quoting, so the line is built here.
 function Invoke-CommandLine {
     param([string[]] $Arguments = @())
     $sb = [scriptblock]::Create(@"
@@ -149,7 +133,7 @@ Write-Host "the interpreter command line survives Start-Process"
 Check "the trampoline is one quoted token" ($line.Contains('"' + $Trampoline + '"'))
 Check "-X utf8 leads"               ($line.StartsWith("-X utf8 "))
 Check "-c follows the utf8 flag"    ($line.IndexOf("-X utf8") -lt $line.IndexOf("-c"))
-# -I would also drop PYTHONPATH and user site-packages, which the console script honours.
+# -I would drop PYTHONPATH and user site-packages, which the console script honours.
 Check "the interpreter is not isolated" (-not ($line -match '(^|\s)-I(\s|$)'))
 Check "caller arguments come last"  ($line.EndsWith("studio -p 8888"))
 Check "no arguments still builds"   ((Invoke-CommandLine).Trim().EndsWith('sys.exit(app())"'))
@@ -157,7 +141,6 @@ $spaced = Invoke-CommandLine @("studio", "run", "--model", "C:\my models\a b.ggu
 Check "a spaced argument is quoted"  ($spaced.EndsWith('studio run --model "C:\my models\a b.gguf"'))
 Check "and unspaced ones are not"    ($spaced -match '\srun\s--model\s')
 
-# Runs against this host's python3 with a stub trampoline: the plumbing is under test.
 $python = (Get-Command python3 -ErrorAction SilentlyContinue)
 if (-not $python) { $python = (Get-Command python -ErrorAction SilentlyContinue) }
 
@@ -185,7 +168,6 @@ if ($python) {
     Check "a clean exit is reported as 0"     ($r[-1].Exit -eq 0)
     $r = Invoke-Managed $python.Source 'import sys; sys.exit(0 if sys.argv[1] == "a b c" else 9)' @("a b c")
     Check "a spaced argument stays whole"     ($r[-1].Exit -eq 0)
-    # The child's stdout must reach the pipeline, so the exit code is published in a variable.
     $r = Invoke-Managed $python.Source 'print("hello from the child")' @()
     Check "the child's stdout is not swallowed" (($r | Where-Object { "$_" -eq "hello from the child" }).Count -eq 1)
     Check "and the exit code is still separate" ($r[-1].Exit -eq 0)
@@ -217,7 +199,6 @@ Check "spaces in the path"  ((Invoke-Relative "C:\Users\Jane Doe\.unsloth\studio
 Check "deeper base"         ((Invoke-Relative "C:\a\b\c\bin" "C:\a\python.exe") -eq "..\..\..\python.exe")
 Check "different volume -> null" ($null -eq (Invoke-Relative "C:\s\bin" "D:\v\Scripts\python.exe"))
 Check "empty input -> null"      ($null -eq (Invoke-Relative "" "C:\s\python.exe"))
-# A descending range counts backwards in PowerShell, so an unguarded tail would answer "a\C:".
 Check "target above the base -> null" ($null -eq (Invoke-Relative "C:\a\b\bin" "C:\a"))
 Check "identical paths -> null"       ($null -eq (Invoke-Relative "C:\a\bin" "C:\a\bin"))
 
@@ -241,11 +222,10 @@ $body = Invoke-Content $shimDir $shimPy
 Write-Host "the .cmd is a pure function of %~dp0"
 Check "it starts with echo off"     ($body.StartsWith("@echo off`r`n"))
 Check "it reaches python via %~dp0" ($body -match '"%~dp0\.\.\\unsloth_studio\\Scripts\\python\.exe"')
-# %~dp0 means the install path is never written, so it never needs escaping.
 Check "the install path is absent"  (-not ($body -match 'Jane Doe'))
 Check "the trampoline is quoted"    ($body.Contains('-X utf8 -c "' + $Trampoline + '" %*'))
 Check "the shim is not isolated"    (-not ($body -match '\s-I\s'))
-# Delayed expansion would eat a '!' from every argument.
+# Delayed expansion would eat a '!' from arguments.
 Check "delayed expansion is off"    ($body.Contains("`r`nsetlocal DisableDelayedExpansion`r`n"))
 Check "it forwards every argument"  ($body -match '%\*')
 Check "it propagates the exit code" ($body -match '@exit /b %errorlevel%')
@@ -291,7 +271,6 @@ try {
     Write-Host "the .cmd is written once and then left alone"
     Check "the file appears"        (Test-Path -LiteralPath $cmdPath -PathType Leaf)
     $firstBytes = [System.IO.File]::ReadAllBytes($cmdPath)
-    # cmd.exe reads a UTF-8 BOM as part of the first command.
     Check "no BOM"                  (-not ($firstBytes.Length -ge 3 -and $firstBytes[0] -eq 0xEF -and $firstBytes[1] -eq 0xBB -and $firstBytes[2] -eq 0xBF))
     Check "ASCII only"              (-not ($firstBytes | Where-Object { $_ -gt 127 }))
 
@@ -299,10 +278,9 @@ try {
     Start-Sleep -Milliseconds 50
     Invoke-Write $binDir $pyPath | Out-Null
     $stampAfter = (Get-Item -LiteralPath $cmdPath).LastWriteTimeUtc
-    # Same bytes means no write at all, so the timestamp does not churn.
     Check "a re-run rewrites nothing" ($stampBefore -eq $stampAfter)
     Check "the bytes are unchanged"   (-not (Compare-Object $firstBytes ([System.IO.File]::ReadAllBytes($cmdPath))))
-    # Filtered by name: -Filter "unsloth.cmd.*" uses 8.3 semantics and matches unsloth.cmd too.
+    # -Filter "unsloth.cmd.*" uses 8.3 semantics and matches unsloth.cmd too.
     Check "no leftover temp file"     (@(Get-ChildItem -LiteralPath $binDir | Where-Object { $_.Name -ne "unsloth.cmd" }).Count -eq 0)
 
     [System.IO.File]::WriteAllText($cmdPath, "@echo off`r`nrem stale`r`n")
@@ -315,12 +293,11 @@ try {
     Invoke-Write $binDir $pyPath | Out-Null
     Check "a BOM-prefixed shim is rewritten" (-not (Compare-Object ([System.IO.File]::ReadAllBytes($cmdPath)) $firstBytes))
 
-    # -eq ignores case, but the trampoline is Python, where SYS is not sys.
+    # -eq ignores case, but Python does not.
     [System.IO.File]::WriteAllText($cmdPath, ((Get-Content -Raw -LiteralPath $cmdPath).ToUpperInvariant()))
     Invoke-Write $binDir $pyPath | Out-Null
     Check "an upper-cased shim is rewritten"  (-not (Compare-Object ([System.IO.File]::ReadAllBytes($cmdPath)) $firstBytes))
 
-    # A run killed before the rename leaves an orphan temp under another PID.
     $orphan = Join-Path $binDir "unsloth.cmd.999999.tmp"
     [System.IO.File]::WriteAllText($orphan, "half written")
     Invoke-Write $binDir $pyPath | Out-Null
@@ -356,11 +333,10 @@ Check "a blocked launch is reported, not printed as an empty exit code" (
 Check "autostart goes through python"         ($installText -match 'Start-Process -FilePath \$VenvPython')
 Check "the shortcuts launcher takes python"   ($installText -match 'New-StudioShortcuts -ManagedPythonPath \$VenvPython')
 Check "the generated launcher runs the interpreter" ($installText -match '\$studioPython -replace')
-# Only the executing forms: the exe is still generated and shimmed, just never started.
+# The exe is still generated and shimmed, so only executing forms are forbidden.
 Check "no call operator on the exe"    (-not ($installText -match '&\s*\$UnslothExe'))
 Check "no Start-Process on the exe"    (-not ($installText -match 'Start-Process -FilePath \$UnslothExe'))
 
-# Antivirus may quarantine the launcher; its absence must not abort the install.
 Write-Host "a quarantined launcher does not abort the install"
 Check "absence asks the interpreter first" (
     $installText -match '(?s)if \(-not \(Test-Path -LiteralPath \$UnslothExe\)\) \{.*?Invoke-ManagedUnslothCli -Python \$VenvPython -Arguments @\("--version"\)')
@@ -368,19 +344,16 @@ Check "and only then gives up" (
     $installText -match '(?s)if \(\$cliImportable\) \{.*?\} else \{.*?Exit-InstallFailure "unsloth CLI was not installed correctly"')
 Check "a venv with no interpreter at all still fails" (
     $installText -match '(?s)\$cliImportable = \$false\s*\n\s*if \(Test-Path -LiteralPath \$VenvPython\)')
-# Anti-vacuity: the guidance for a genuinely CLI-less wheel must survive.
 Check "the older-unsloth guidance is still there" (
     $installText -match 'an older unsloth version was installed that does not include the Unsloth CLI')
 
-# A foreign bin\unsloth.cmd can survive a run, so only our own .cmd counts toward PATH.
-# Anchored to the assignment: the bare Test-Path remains inside Test-UnslothCmdShimFile.
+# Anchored to the assignment: Test-UnslothCmdShimFile still has the bare Test-Path.
 Check "PATH counts only our own .cmd" (
     -not ($installText -match '\$ShimUsable = .*Test-Path -LiteralPath \$ShimCmd'))
 Check "the exe is still hardlinked"    ($installText -match 'New-Item -ItemType HardLink -Path \$ShimExe -Target \$UnslothExe')
 Check "the exe existence gate remains" ($installText -match '\$UnslothExe = Join-Path \$VenvDir "Scripts\\unsloth\.exe"')
 
 Write-Host "the launcher and the shortcuts are rewritten only when they change"
-# Compared as bytes including the BOM, which Windows PowerShell 5.1 needs.
 Check "launch-studio.ps1 is compared as bytes" (
     $installText -match '(?s)\$launcherUnchanged =\s*\(@\(Compare-Object \$existingLauncher \$desiredLauncher -SyncWindow 0\)\.Count -eq 0\)')
 Check "the BOM is part of what is compared"    ($installText -match '\$utf8Bom\.GetPreamble\(\) \+ \$utf8Bom\.GetBytes\(\$launcherContent\)')
@@ -390,26 +363,23 @@ Check "the .lnk is saved only when changed"   ($installText -match '(?s)if \(-no
 Write-Host "the escape hatch reaches installs that only ever run an update"
 # `unsloth studio update` uses -ShortcutsOnly, which returns before the main shim block.
 Check "-ShortcutsOnly writes the .cmd" ($installText -match '(?s)if \(\$ShortcutsOnly\) \{.*?Write-UnslothCmdShim -ShimDir \$ShortcutShimDir.*?New-StudioShortcuts')
-# Installs older than the shim directory have none, and update is their only route back.
 Check "-ShortcutsOnly creates the bin dir first" (
     $installText -match '(?s)if \(\$ShortcutsOnly\) \{.*?\[System\.IO\.Directory\]::CreateDirectory\(\$ShortcutShimDir\).*?Write-UnslothCmdShim -ShimDir \$ShortcutShimDir')
 Check "PATH accepts either launcher"   ($installText -match '(?s)\$ShimUsable = \(Test-Path -LiteralPath \$ShimExe -PathType Leaf\) -or\s*\(Test-UnslothCmdShimFile -Path \$ShimCmd\)')
 Check "and the env-mode export too"    ($installText -match "StudioRedirectMode -eq 'env' -and \`$ShimUsable")
 
 Write-Host "the launch instructions are probed, not assumed"
-# PATHEXT resolves .EXE before .CMD, so the .cmd hint is gated on the probe.
+# PATHEXT resolves .EXE before .CMD.
 Check "the decline branch probes"      ($installText -match 'if \(Test-UnslothCmdShimPreferred -ShimExe \$ShimExe -ShimCmd \$ShimCmd\) \{\n\s*substep "unsloth\.cmd studio -p 8888"')
 Check "the manual branch probes"       ($installText -match '\$_shimBlocked = Test-UnslothCmdShimPreferred -ShimExe \$ShimExe -ShimCmd \$ShimCmd')
 Check "and prints the bare form otherwise" ($installText -match '\$_bareLaunch = if \(\$_shimBlocked\) \{ "unsloth\.cmd studio -p 8888" \} else \{ "unsloth studio -p 8888" \}')
 
 Write-Host "the trampoline is the one the desktop already uses"
-# WINDOWS_CLI_ENTRYPOINT lives in process.rs; update.rs only calls the builder.
 $processRs = Join-Path $repo "studio/src-tauri/src/process.rs"
 $rsText = Get-Content -Raw $processRs
 $studioPy = Join-Path $repo "unsloth_cli/commands/studio.py"
 # Join adjacent Python string literals so a rewrap does not fail the compare.
 $pyText = (Get-Content -Raw $studioPy) -replace '"\s*\r?\n\s*"', ''
-# All three spellings are checked against the literal at the top of this file.
 Check "install.ps1 carries the trampoline" ($installText.Contains('$script:UnslothCliTrampoline = "' + $Trampoline + '"'))
 Check "process.rs agrees"                  ($rsText.Contains($Trampoline))
 Check "studio.py agrees"                   ($pyText.Contains($Trampoline))
@@ -423,7 +393,7 @@ $setupText = Get-Content -Raw (Join-Path $repo "studio/setup.ps1")
 Check "setup.ps1 guards the same way"   ($setupText -match 'Test-UnslothCmdShimFile \(Join-Path \$StudioHome "bin\\unsloth\.cmd"\)')
 Check "install.ps1 guards the same way" ($installText -match 'Test-UnslothCmdShimFile \(Join-Path \$StudioHome "bin\\unsloth\.cmd"\)')
 
-# A right-named file with wrong contents must not qualify: callers delete directories on it.
+# Callers delete directories based on this check.
 function Invoke-ShimFileCheck {
     param([string] $Path)
     $sb = [scriptblock]::Create(@"
@@ -450,7 +420,6 @@ try {
     $asDir = Join-Path $ownTmp "dir.cmd"
     $null = New-Item -ItemType Directory -Path $asDir -Force
     Check "a directory does not"        (-not (Invoke-ShimFileCheck $asDir))
-    # Bounded read: a huge unsloth.cmd is not our shim.
     $huge = Join-Path $ownTmp "huge.cmd"
     [System.IO.File]::WriteAllText($huge, ("x" * 9000) + "from unsloth_cli import app")
     Check "an oversized file does not"  (-not (Invoke-ShimFileCheck $huge))
@@ -458,7 +427,7 @@ try {
     Remove-Item -LiteralPath $ownTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Both pipes are redirected, so an undrained chatty launcher deadlocks the probe until timeout.
+# Both pipes are redirected, so an undrained chatty launcher deadlocks the probe.
 $probeTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-probe-" + [guid]::NewGuid().ToString("N"))
 $null = New-Item -ItemType Directory -Path $probeTmp
 try {
@@ -503,7 +472,7 @@ Test-ShimLaunchBlocked -Path `$Path
     Remove-Item -LiteralPath $probeTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Test-ShimLaunchBlocked returns $false for a missing file, so a quarantined .exe needs this.
+# Test-ShimLaunchBlocked returns $false for a missing file.
 $prefTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("unsloth-pref-" + [guid]::NewGuid().ToString("N"))
 $null = New-Item -ItemType Directory -Path $prefTmp
 try {
@@ -605,7 +574,6 @@ try {
     Remove-Item -LiteralPath $dirTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# The .cmd marker proves ownership for _IsStudioRoot, which gates a recursive delete.
 $markerSb = [scriptblock]::Create(@"
 param(`$Path)
 `$script:UnslothCmdShimMarker = "$ShimMarker"
