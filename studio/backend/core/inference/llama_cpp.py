@@ -13576,7 +13576,7 @@ _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
-# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts; above 24200 Auto runs four chats, untimed at 8-bit.
+# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts. Timed with two chats: a little more free memory starts four.
 _QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
 _QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
@@ -54516,7 +54516,10 @@ class LlamaCppBackend:
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
                                 else _QWEN4_4090_PICKED_Q8_MIN_KEPT
-                                if ub == _MOE_SPILL_N_UBATCH and _block_draft_path and _q8_like_auto
+                                if ub == _MOE_SPILL_N_UBATCH
+                                and _block_draft_path
+                                and _q8_like_auto
+                                and n_parallel <= _CARD24_ONE_KEY_MAX_SLOTS
                                 else _QWEN4_4090_UBATCH_MIN_KEPT
                                 if ub == _MOE_SPILL_N_UBATCH
                                 and _block_draft_path

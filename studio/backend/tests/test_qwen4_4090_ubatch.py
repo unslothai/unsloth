@@ -106,6 +106,7 @@ def plans(tmp_path_factory):
         "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
         "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
         "q8": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"),
+        "q8_4chats": _card("GeForce RTX 4090", "8.9", 24564, 24180, kv = "q8_0"),
         "q8_3090": _card("GeForce RTX 3090", "8.6", 24576, 24126, kv = "q8_0"),
         "q4": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q4_0"),
         "auto": _card("GeForce RTX 4090", "8.9", 24564, 24100),
@@ -150,10 +151,16 @@ def test_picked_8_bit_kv_on_a_fuller_card_is_what_auto_picks_there(plans):
     assert picked[2] == auto[2] and picked[0]["env_added"] == auto[0]["env_added"]
 
 
-@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win", "q8_3090", "q4"])
+@pytest.mark.parametrize(
+    "cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q8_3090", "q4"]
+)
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+def test_the_untimed_cell_starts_four_chats(plans):
+    assert H.flag(plans["q8_4chats"][0][2], "--parallel") == "4"
 
 
 @pytest.fixture(scope = "module")
