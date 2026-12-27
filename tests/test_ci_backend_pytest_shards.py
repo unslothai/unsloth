@@ -205,14 +205,14 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
     def test_a_name_matching_both_discovery_patterns_falls_out_of_every_shard(self):
         """A known limit: names matching both discovery patterns land in no shard."""
-        assert _claiming_shards("tests/test_api_test.py", _shards()) == [], (
+        assert _claiming_shards("tests/test_model_test.py", _shards()) == [], (
             "this is a known limitation; if it now lands in a shard the patterns have "
             "changed and the naming rule below can be relaxed"
         )
 
     def test_a_subdirectory_named_like_a_test_file_falls_out_of_every_shard(self):
         """A known limit: a subdirectory named like a test file is in no shard."""
-        assert _claiming_shards("tests/test_api/test_auth.py", _shards()) == [], (
+        assert _claiming_shards("tests/test_model/test_load.py", _shards()) == [], (
             "this is a known limitation of the split; if it now lands in a shard the "
             "patterns have changed and the naming rule below can be dropped"
         )
