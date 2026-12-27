@@ -558,7 +558,7 @@ export function QuantOptionsMenu({
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          variant="destructive"
+          variant={deleteBlocked ? "default" : "destructive"}
           disabled={deleteBlocked !== null}
           className="data-[disabled]:opacity-100"
           onSelect={(e) => {
@@ -572,7 +572,7 @@ export function QuantOptionsMenu({
             className={cn("size-icon", deleteBlocked && "opacity-50")}
           />
           <span className="flex min-w-0 flex-col">
-            <span className={cn(deleteBlocked && "opacity-50")}>Delete</span>
+            <span className={deleteBlocked ? "opacity-50" : undefined}>Delete</span>
             {deleteBlocked && (
               <span className="text-xs text-muted-foreground">{deleteBlocked}</span>
             )}

@@ -355,9 +355,8 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {(isDownloaded ||
-              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
-              !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
+            {!/^([/\\~.]|[A-Za-z]:)/.test(repoId) &&
+              (isDownloaded || isPartial || companionPrefetch || holdsFolders) && (
               <QuantOptionsMenu
                 repoId={repoId}
                 label={repoId}
