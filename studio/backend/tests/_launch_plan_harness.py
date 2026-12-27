@@ -2330,8 +2330,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                     return
                 if PROFILES[cell["profile"]].get("server_runs"):
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    log = PROFILES[cell["profile"]].get("server_log", "")
                     super().__init__(
-                        [sys.executable, "-c", "import time; time.sleep(60)"], *pa, **kw
+                        [
+                            sys.executable,
+                            "-c",
+                            f"import time; print({log!r}, flush=True); time.sleep(60)",
+                        ],
+                        *pa,
+                        **kw,
                     )
                     return
                 raise SystemExit(0)
@@ -2339,6 +2346,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     sp.Popen = _PlanOnly
     L.subprocess.Popen = _PlanOnly
+    server_log = PROFILES[cell["profile"]].get("server_log")
+    if server_log:
+
+        def _log_was_read(self, *x, **k):
+            last = server_log.splitlines()[-1]
+            deadline = time.monotonic() + 30
+            while not any(last in line for line in list(self._stdout_lines)):
+                assert time.monotonic() < deadline, "the server log never arrived"
+                time.sleep(0.01)
+            return True
+
+        B._wait_for_health = _log_was_read
     if retry_mode:
         _start = B._start_llama_process
 

@@ -22142,6 +22142,13 @@ class LlamaCppBackend:
             return self.n_moe_layers or None
         return self._placement_value("overflow_layers")
 
+    def _weights_left_the_gpu(self) -> bool:
+        """What llama-server logged, not the plan. False when the log does not say."""
+        if self._placement_value("all_experts_in_ram") or (self.overflow_layers or 0) > 0:
+            return True
+        counts = self._gpu_offload_layers
+        return counts is not None and counts[0] < counts[1]
+
     @property
     def expert_cache_mib(self) -> Optional[float]:
         return self._placement_value("expert_cache_mib")
@@ -45329,6 +45336,7 @@ class LlamaCppBackend:
                 _host_ram_slots_asked: Optional[int] = None
                 # (slots set by hand, slots the card surely holds): a part of the model may run from RAM for them.
                 _slots_kept: Optional[tuple[int, int]] = None
+                _kv_step_for_slots = False
                 # --no-mmproj-offload gates clip.cpp's whole GPU backend, so a pinned projector uses no VRAM.
                 _mmproj_cpu_pinned = bool(
                     launch_mmproj_path
@@ -51293,11 +51301,12 @@ class LlamaCppBackend:
                             )
 
                         _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
+                        # A trial plan may carry Studio's own slots as not default, so ask the intent too.
                         if (
-                            not _slots_from_default
+                            not (_slots_from_default or intent.n_parallel_from_default)
                             or _extra_args_n_parallel(extra_args, env = {}) is not None
                         ) and _moe_switch(_KEEP_SLOTS_ENV) != "off":
-                            # Slots set by hand stay: what does not fit runs from RAM, and the user is told.
+                            # Slots set by hand stay: what does not fit runs from RAM.
                             if not _uf_slots:
                                 _slots_kept = (n_parallel, _slots)
                             if (
@@ -51308,6 +51317,7 @@ class LlamaCppBackend:
                                 and _kv_can_step()
                             ):
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen = "q8_0"
+                                _kv_step_for_slots = True
                                 _gi_kept, _uf_kept, _ = _slot_fit(
                                     cache_type_kv, include_requested = True, exact = True
                                 )
@@ -55628,6 +55638,7 @@ class LlamaCppBackend:
                     if _kv_step_chosen is not None:
                         cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
                         _kv_step_chosen = None
+                    _slots_kept, _kv_step_for_slots = None, False
                     if _mtp_slots_asked is not None:
                         n_parallel = _mtp_slots_asked
                         _mtp_slots_asked = _mtp_slots_target_ctx = None
@@ -56592,7 +56603,10 @@ class LlamaCppBackend:
                     self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
-                    if _kv_step_chosen is not None and explicit_ctx:
+                    if _kv_step_for_slots:
+                        # The context fits with f16 and fewer slots: no notice about the context.
+                        _kv_step_note = None
+                    elif _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (
                             f"The {requested_ctx:,}-token context does not fit with an f16 KV "
                             f"cache, so the KV cache was set to {cache_type_kv}; long-context "
@@ -59431,16 +59445,6 @@ class LlamaCppBackend:
                     self._record_memory_state(cmd, env)
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
-                if _slots_kept is not None and fit_is_effectively_on(cmd, env):
-                    _kept_note = (
-                        f"{_slots_kept[0]} parallel slots are kept as you set them. If the graphics card is too "
-                        "small for them and the whole model, a part of the model runs from RAM, which is slower. "
-                        f"With {_slots_kept[1]} the whole model fits."
-                    )
-                    if self._last_load_warning is None:
-                        self._record_load_warning(_kept_note)
-                    elif _kept_note not in self._last_load_warning:
-                        self._last_load_warning += " " + _kept_note
 
                 if server_caps.get("supports_no_repack") and (
                     _child_has_no_gpu
@@ -61786,7 +61790,9 @@ class LlamaCppBackend:
                     else:
                         self._record_load_warning(_unmeasured_ctx_notice)
 
-                if _cuda_ctx_notice and use_fit:  # slot reduction may have re-pinned it
+                if (
+                    _cuda_ctx_notice and use_fit and _slots_kept is None
+                ):  # slot reduction may have re-pinned it
                     if self._last_load_warning:
                         self._amend_load_warning(" " + _cuda_ctx_notice)
                     else:
@@ -63486,6 +63492,20 @@ class LlamaCppBackend:
                     if self._gguf_path
                     else None,
                 )
+                if (
+                    _slots_kept is not None
+                    and n_parallel == _slots_kept[0]
+                    and self._weights_left_the_gpu()
+                    and fit_is_effectively_on(_last_spawn_cmd or cmd, env)
+                ):
+                    _kept_note = (
+                        f"{_slots_kept[0]} parallel slots are kept as you set them, so a part of the model "
+                        f"runs from RAM, which is slower. With {_slots_kept[1]} the whole model fits."
+                    )
+                    if self._last_load_warning:
+                        self._amend_load_warning(" " + _kept_note)
+                    else:
+                        self._record_load_warning(_kept_note)
                 self._gpu_backend_unavailable = bool(
                     _detected_gpus or _unusable_gpus or _metal_capable_host()
                 ) and (llama_saw_gpu_device(self._stdout_lines) is False)
