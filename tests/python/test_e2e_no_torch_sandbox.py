@@ -80,11 +80,12 @@ def _run_in_sandbox(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
+    # Studio's real modules answer whatever a test does not stub.
     return subprocess.run(
         [str(py), "-c", code],
         capture_output = True,
         timeout = timeout,
-        env = env,
+        env = env or {**os.environ, "PYTHONPATH": str(BACKEND_DIR)},
     )
 
 
@@ -139,7 +140,9 @@ def _write_structlog_stub(sandbox: Path) -> None:
 def _write_hardware_stub(sandbox: Path) -> None:
     hw_dir = sandbox / "utils" / "hardware"
     hw_dir.mkdir(parents = True, exist_ok = True)
-    (sandbox / "utils" / "__init__.py").write_text("", encoding = "utf-8")
+    (sandbox / "utils" / "__init__.py").write_text(
+        f"__path__.append({str(BACKEND_DIR / 'utils')!r})\n", encoding = "utf-8"
+    )
     (hw_dir / "__init__.py").write_text(
         "def dataset_map_num_proc(n=None): return n\n",
         encoding = "utf-8",
