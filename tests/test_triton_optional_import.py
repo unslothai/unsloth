@@ -214,8 +214,9 @@ def test_the_triton_extra_brings_the_setuptools_old_tritons_import():
             for r in map(Requirement, extras["triton"])
             if r.name == "setuptools" and (r.marker is None or r.marker.evaluate(env))
         ]
-        # No version limit: torch 2.11 and 2.12 want setuptools<82, torch 2.13 and newer >=77.
-        assert not any(r.specifier for r in found), found
+        # torch 2.11 and 2.12 want setuptools<82, torch 2.13 and newer >=77.0.3. If 82 were allowed, uv could
+        # take it and go back to torch 2.10.
+        assert all("81.0.0" in r.specifier and "82.0.0" not in r.specifier for r in found), found
         return bool(found)
 
     for python in ("3.9", "3.10", "3.11"):
