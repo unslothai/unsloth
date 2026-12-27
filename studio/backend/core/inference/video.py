@@ -5309,11 +5309,11 @@ def _h3_dense_demote(
         )
         if denoiser is None or not hooks or device is None or name is None:
             return False
-        from .diffusion_memory import _available_system_memory_mib
+        from .diffusion_memory import _allocatable_host_memory_mib
         from .diffusion_prequant import tensor_payload_bytes
 
         need_mib = sum(tensor_payload_bytes(t) for t in denoiser.parameters()) >> 20
-        available_mib = _available_system_memory_mib()
+        available_mib = _allocatable_host_memory_mib()
         if available_mib is None or available_mib < need_mib + max(4096, need_mib // 10):
             return False
         from diffusers.modular_pipelines.components_manager import custom_offload_with_hook

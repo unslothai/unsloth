@@ -22,7 +22,7 @@ export function LogDetails({
 
   const text = lines.join("\n");
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: text is the trigger, not a read - new lines changed the DOM, which is what there is to react to
+  // biome-ignore lint/correctness/useExhaustiveDependencies: text is the trigger: new lines changed the DOM
   useLayoutEffect(() => {
     if (!following.current) {
       return;
