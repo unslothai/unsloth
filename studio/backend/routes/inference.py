@@ -25600,6 +25600,7 @@ async def estimate_memory(
             config_repo,
             request.gguf_variant or getattr(config, "gguf_variant", None),
             gguf_path,
+            request.llama_extra_args,
         )
         if engram_precision:
             from core.inference.engram_tables import estimate_table_bytes

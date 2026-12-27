@@ -6997,8 +6997,13 @@ def _resolve_variant_gguf_files(
 
 
 def _default_engram_precision(
-    hf_repo: Optional[str], hf_variant: Optional[str], gguf_path: Optional[str]
+    hf_repo: Optional[str],
+    hf_variant: Optional[str],
+    gguf_path: Optional[str],
+    extra_args: Optional[Sequence[str]] = None,
 ) -> Optional[str]:
+    if _extra_args_set_any_flag(extra_args, {"--ple", "--shard"}):
+        return None
     repo = hf_repo or hf_cache_repo_id(gguf_path)
     quant = hf_variant
     if not quant and repo and gguf_path:
@@ -43969,7 +43974,9 @@ class LlamaCppBackend:
         # A cached Hub quant loaded by path keeps its repo's tables.
         engram_repo = hf_repo or hf_cache_repo_id(intent.gguf_path)
         if not engram_precision:
-            engram_precision = _default_engram_precision(hf_repo, hf_variant, intent.gguf_path)
+            engram_precision = _default_engram_precision(
+                hf_repo, hf_variant, intent.gguf_path, intent.extra_args
+            )
             if engram_precision:
                 intent = replace(intent, engram_precision = engram_precision)
         _fetched = getattr(_AS_AUTO_PLAN.plan, "fetched", None)
@@ -64985,7 +64992,7 @@ class LlamaCppBackend:
             return False
         # Engram table is weight data; load_model already maps the quant's own table to none.
         wanted_engram = intent.engram_precision or _default_engram_precision(
-            intent.hf_repo, intent.hf_variant, intent.gguf_path
+            intent.hf_repo, intent.hf_variant, intent.gguf_path, intent.extra_args
         )
         if (wanted_engram or "").upper() != (
             getattr(self, "_engram_precision", None) or ""

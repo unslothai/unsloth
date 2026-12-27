@@ -375,6 +375,9 @@ class TestVariantsListing:
         (cache / "refs" / "main").write_text("abc", encoding = "utf-8")
         sizes = {name: (snap / name).stat().st_size for name in (IQ3_XXS, BF16_TABLE, Q8_TABLE)}
         siblings = _siblings(sizes)
+        monkeypatch.setattr(
+            "huggingface_hub.HfApi.model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
+        )
         variant = GgufVariantInfo(filename = IQ3_XXS, quant = "IQ3_XXS", size_bytes = sizes[IQ3_XXS])
         monkeypatch.setattr(gv, "list_gguf_variants", lambda *a, **k: ([variant], False, siblings))
         monkeypatch.setattr(gv, "_llama_loads_engram_tables", lambda: True)
@@ -450,9 +453,12 @@ class TestLoadWithoutAListing:
         )
         return backend, gguf, table
 
-    @pytest.mark.parametrize("variant", [None, "IQ3_XXS"])
-    def test_a_cached_quant_loaded_by_its_path_reads_its_default_table(
-        self, monkeypatch, cached_quant, variant
+    @pytest.mark.parametrize(
+        "variant, manual",
+        [(None, None), ("IQ3_XXS", None), (None, "--ple"), ("IQ3_XXS", "--shard")],
+    )
+    def test_a_cached_quant_respects_manual_shards_before_defaulting(
+        self, monkeypatch, cached_quant, variant, manual
     ):
         from core.inference import llama_cpp as lc
         from core.inference.engram_tables import EngramTable
@@ -478,7 +484,13 @@ class TestLoadWithoutAListing:
         monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
         probe = backend.probe_server_capabilities
         backend.probe_server_capabilities = lambda b: {**probe(b), "supports_ple": True}
-        cmd = _launch(backend, gguf, hf_variant = variant)["cmd"]
+        args = (manual, table) if manual else None
+        cmd = _launch(backend, gguf, hf_variant = variant, extra_args = args)["cmd"]
+        if manual:
+            assert not seen
+            assert cmd[cmd.index(manual) + 1] == table
+            assert backend._engram_precision is None
+            return
         assert seen == {"repo": REPO, "precision": "BF16", "load_path": gguf}
         assert cmd[cmd.index("--ple") + 1] == table
         assert backend._engram_precision == "BF16"
