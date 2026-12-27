@@ -1030,6 +1030,22 @@ def _defer_module_pins(
     return True
 
 
+def _follow_renamed_weights(mod: Any, state: dict) -> None:
+    """A LoRA renames the weights below it (``x.base_layer.weight``, ``x.weight``) but keeps the Parameter objects, so
+    their host copies and pinned chunks stay theirs. ``owner`` holds each object, so its id is never reused."""
+    now = {id(p): name for name, p in mod.named_parameters()}
+    names = {old: now.get(id(p)) for old, p in state["owner"].items()}
+    if all(old == new for old, new in names.items()):
+        return
+    for kept in (state["host"], state["owner"]):
+        # list: a background pin may still add to host
+        moved = {names[old]: value for old, value in list(kept.items()) if names.get(old)}
+        kept.clear()
+        kept.update(moved)
+    for _buf, entries in state.get("pin_layout") or ():
+        entries[:] = [(names.get(entry[0]) or entry[0], *entry[1:]) for entry in entries]
+
+
 def _wrap_cpu_offload_hook(
     hook: Any,
     module: Any,
@@ -1046,6 +1062,7 @@ def _wrap_cpu_offload_hook(
     buffer_version = state.setdefault("buffer_version", {})
 
     def _capture(mod: Any) -> None:
+        _follow_renamed_weights(mod, state)  # diffusers adds a LoRA between two enables
         host.clear()
         owner.clear()
         buffer_host.clear()
@@ -1119,6 +1136,7 @@ def _wrap_cpu_offload_hook(
             pinner = ref() if ref is not None else None
             if pinner is not None:
                 pinner.wait(mod)  # never read weights a background pin is replacing
+            _follow_renamed_weights(mod, state)
             for name, p in mod.named_parameters():
                 kept = host.get(name)
                 if kept is not None and (
