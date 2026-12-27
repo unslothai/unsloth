@@ -633,8 +633,7 @@ def test_fp4_spawn_env(tmp_path, x86):
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
 
 
-def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, monkeypatch):
     tree, compact = "LLAMA_SPEC_TREE_N", "LLAMA_Q4U"
     model = ("libllama.so.1.1.1", (tree, compact))
     common = ("libllama-common.so.1.1.1", (tree, "draft trees of up to"))
@@ -666,6 +665,9 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeyp
     binary = _build(tmp_path, dict([model, common, cuda]))
     off = ([], {})
     assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    for value in ("auto", "-1"):
+        assert _run(binary, [*args, "--spec-draft-ngl", value], **card)[0] == [tree]
+    assert _run(binary, [*args, "--spec-draft-ngl", "0"], **card) == off
     for change in (
         dict(cuda_sm = 89),
         dict(gpu_free_mib = [22000]),
