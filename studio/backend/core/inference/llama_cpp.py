@@ -20637,6 +20637,12 @@ def _report_live_llama_timings(callback, chunk) -> None:
 
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
+# llama-server takes up to 5 GiB of commit no estimate holds; Windows fails allocations when commit runs out.
+_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB = 4096
+_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV = "UNSLOTH_WINDOWS_IGPU_COMMIT_LEFT_MIB"
+_WINDOWS_INTEGRATED_CUDA_CTX_KEPT = 0.7
+# Under --fit a partly mapped model puts less on the GPU, and mapped weights take no commit.
+_WINDOWS_INTEGRATED_CUDA_SPILL_CTX_SHARE = 0.25
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
 _LISTED_ROCM_FREE_TIMEOUT_S = 10.0
 # WDDM fails HIP past about 2/3 of an APU's SharedSystemMemory.
@@ -28117,6 +28123,36 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB[idx] = max(
             0, int(driver_free_mib) - int(commit[0])
         ) // max(1, shared_count)
+
+    def _windows_commit_short_mib(
+        self,
+        gpus: Iterable[tuple],
+        is_vulkan_backend: bool,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> int:
+        """MiB that Auto plans to take on a lone integrated CUDA GPU although Windows' commit should keep them; 0 elsewhere."""
+        rows = list(gpus)
+        if sys.platform != "win32" or is_vulkan_backend or len(rows) != 1:
+            return 0
+        try:
+            idx = int(rows[0][0])
+            commit = LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(idx)
+            if commit is None or idx not in (LlamaCppBackend._integrated_cuda_gpu_ids() or ()):
+                return 0
+            left = int(
+                (os.environ if env is None else env).get(_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV)
+                or _WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB
+            )
+            ram = self._available_system_memory_mib()
+        except (TypeError, ValueError):
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Windows commit left by Auto could not be read: %s", exc)
+            return 0
+        start = commit if ram is None else min(int(ram), commit)
+        # A small PC's server takes less, so what is left is capped at a tenth of commit.
+        left = max(0, min(left, commit // 10))
+        return int(max(0, start - max(0, commit - left)))
 
     @staticmethod
     def _lone_cuda_fit_probe(
@@ -45754,6 +45790,7 @@ class LlamaCppBackend:
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = 0
+                _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -54524,6 +54561,64 @@ class LlamaCppBackend:
                             _sidecar_fit_reserve_eligible_mib = 0
                             _sidecar_fit_reserve_mib = 0
                             _sidecar_reserve_reprice = None
+                    _commit_short_mib = (
+                        0
+                        if explicit_ctx
+                        else self._windows_commit_short_mib(_detected_gpus, is_vulkan_backend)
+                    )
+                    if _commit_short_mib and self._can_estimate_kv():
+
+                        def _ctx_mib(ctx: int) -> float:
+                            return (
+                                _kv_bytes(ctx, 0)
+                                + _mtp_bytes(ctx, ubatch = _effective_ubatch)
+                                + _cc_bytes(ctx, 1)
+                            ) / 1024**2
+
+                        _planned_mib = _ctx_mib(effective_ctx)
+                        _ctx_pays_mib = (
+                            _commit_short_mib * _WINDOWS_INTEGRATED_CUDA_SPILL_CTX_SHARE
+                            if use_fit
+                            else _commit_short_mib
+                            - max(
+                                0.0,
+                                _gpu_usable(_detected_gpus[0])
+                                - model_size_fit / 1024**2
+                                - _planned_mib,
+                            )
+                        )
+                        _ctx_floor = math.ceil(
+                            max(32768, effective_ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT) / 256
+                        )
+                        _ctx_steps = effective_ctx // 256
+                        if _ctx_pays_mib > 0 and _ctx_floor < _ctx_steps:
+                            _ctx_steps = (
+                                self._largest_fitting_ctx(
+                                    _ctx_floor,
+                                    _ctx_steps,
+                                    lambda i: _planned_mib - _ctx_mib(i * 256) >= _ctx_pays_mib,
+                                )
+                                or _ctx_floor
+                            )
+                            logger.info(
+                                "Windows integrated GPU: context %d -> %d, so that %d MiB more of what "
+                                "Windows can promise stay free for the server's own memory and saved "
+                                "chat states (%s=0 turns it off).",
+                                effective_ctx,
+                                _ctx_steps * 256,
+                                int(_planned_mib - _ctx_mib(_ctx_steps * 256)),
+                                _WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV,
+                            )
+                            effective_ctx = _ctx_steps * 256
+                        if use_fit:
+                            # Else the fitter fills the room again.
+                            _commit_fit_left_mib = _commit_short_mib
+                            _fit_target_delta_mib += _commit_short_mib
+                            if _fit_target_delta_by_idx:
+                                _fit_target_delta_by_idx = {
+                                    _idx: _delta + _commit_short_mib
+                                    for _idx, _delta in _fit_target_delta_by_idx.items()
+                                }
                     if _mtp_will_engage:
                         _mtp_note = self._mtp_reserve_note(
                             _mtp_reserve_bytes,
@@ -57053,7 +57148,7 @@ class LlamaCppBackend:
                         )
                         if _unified_fit_floor_mib:
                             # Priced from the reduced row; the fitter starts from the driver's.
-                            _unified_fit_floor_mib += _amd_others_mib
+                            _unified_fit_floor_mib += _amd_others_mib + _commit_fit_left_mib
                         if _windows_commit_gap_mib and _unified_fit_floor_mib:
                             _host_cap = _unified_ram_cap_mib(
                                 True, _ram_now, extra_host_mib = _pinned_host_mib
