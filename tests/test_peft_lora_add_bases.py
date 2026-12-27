@@ -129,6 +129,10 @@ def test_detaching_the_int8_base_removes_it(tensors):
         ("gfx1201", "0", False, False),
         ("gfx1200", "auto", False, False),  # not timed
         ("", "auto", False, False),
+        # A Ryzen processor brings its own Radeon graphics (gfx1036).
+        (("gfx1201", "gfx1036"), "auto", False, True),
+        (("gfx1036", "gfx1201"), "auto", False, True),
+        (("gfx1036", "gfx1200"), "auto", False, False),
     ],
 )
 def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward, lora_add):
@@ -138,20 +142,23 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
     O.uninstall_bnb_nf4_override()
     before = Linear4bit.forward
     monkeypatch.setattr(O, "_LINEAR", linear)
-    chip = card if isinstance(card, str) else None
-    monkeypatch.setattr(O, "_ROCM", chip is not None)
-    monkeypatch.setattr(O, "is_rocm_torch", lambda _: chip is not None)
+    chips = (card,) if isinstance(card, str) else card if isinstance(card[0], str) else ()
+    monkeypatch.setattr(O, "_ROCM", bool(chips))
+    monkeypatch.setattr(O, "_ROCM_ADDS", {})
+    monkeypatch.setattr(O, "is_rocm_torch", lambda _: bool(chips))
     monkeypatch.setattr(O, "_bnb_has_fused_gemm", lambda: True)
     monkeypatch.setattr(O._U, "_USE_NF4_KERNELS", True)
     monkeypatch.setattr(O._U, "_SHIM_ROWS", False)
-    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(chips) or 1)
     monkeypatch.setattr(
         torch.cuda,
         "get_device_capability",
-        lambda index = None: (11, 5) if chip is not None else card,
+        lambda index = None: (11, 5) if chips else card,
     )
     monkeypatch.setattr(
-        torch.cuda, "get_device_properties", lambda index = 0: types.SimpleNamespace(gcnArchName = chip)
+        torch.cuda,
+        "get_device_properties",
+        lambda index = 0: types.SimpleNamespace(gcnArchName = chips[index]),
     )
     try:
         assert O.install_bnb_nf4_override() is forward
@@ -162,13 +169,26 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
     assert Linear4bit.forward is before and not hasattr(Linear4bit, "_unsloth_lora_add")
 
 
-@pytest.mark.parametrize("chip", [None, "gfx1151", "gfx1201"])
-def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chip):
+@pytest.mark.parametrize(
+    "chips, index, adds",
+    [
+        ((), 0, True),
+        (("gfx1151",), 0, False),
+        (("gfx1201",), 0, True),
+        (("gfx1201", "gfx1036"), 0, True),
+        (("gfx1201", "gfx1036"), 1, False),
+        (("gfx1036", "gfx1201"), 0, False),
+        (("gfx1036", "gfx1201"), 1, True),
+        ((None, "gfx1201"), 0, False),  # a card that cannot be read
+        ((None, "gfx1201"), 1, True),
+    ],
+)
+def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chips, index, adds):
     from unsloth.kernels import dora
     from unsloth.models import _block_compile as B
 
     bnb = pytest.importorskip("bitsandbytes")
-    device = types.SimpleNamespace(type = "cuda", index = 0)
+    device = types.SimpleNamespace(type = "cuda", index = index)
     qs = types.SimpleNamespace(
         quant_type = "nf4", shape = (N, K), dtype = BF16, blocksize = 64, nested = False, state2 = None
     )
@@ -181,19 +201,25 @@ def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chip):
     x = types.SimpleNamespace(
         device = device, dtype = BF16, shape = (M, K), numel = lambda: M * K, to = lambda dtype: x
     )
-    rocm = chip is not None
+    rocm, reads = bool(chips), []
+
+    def properties(i):
+        reads.append(i)
+        if chips[i] is None:
+            raise RuntimeError("unreadable")
+        return types.SimpleNamespace(gcnArchName = chips[i])
+
     monkeypatch.setattr(BNB, "_ROCM", rocm)
+    monkeypatch.setattr(BNB, "_ROCM_ADDS", {})
     monkeypatch.setattr(BNB, "is_rocm_torch", lambda _: rocm)
-    monkeypatch.setattr(
-        torch.cuda, "get_device_properties", lambda index = 0: types.SimpleNamespace(gcnArchName = chip)
-    )
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
     monkeypatch.setattr(BNB, "_LINEAR", "auto")
     monkeypatch.setattr(BNB._U, "_USE_NF4_KERNELS", True)
     monkeypatch.setitem(BNB._FALLBACK, "forward", lambda module, x: "bitsandbytes")
     monkeypatch.setattr(BNB, "_linear", lambda *args: types.SimpleNamespace(to = lambda _: "ours"))
     theirs = "bitsandbytes" if rocm else "ours"
-    assert BNB._nf4_lora_add(layer, x) is not None
+    assert (BNB._nf4_lora_add(layer, x) is not None) is adds
     assert BNB._forward(layer, x) == theirs
 
     for name in ("_TRACE", "_TRACE_BF16", "_CACHEABLE"):
@@ -204,9 +230,29 @@ def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chip):
     monkeypatch.setattr(B, "_IN_BLOCK", [B._FULL])
     monkeypatch.setattr(bnb.nn.Linear4bit, "forward", lambda self, x: "bitsandbytes")
     B._nf4_in_blocks()
-    assert BNB._nf4_lora_add(layer, x) is not None
+    assert (BNB._nf4_lora_add(layer, x) is not None) is adds
     assert (dora._traced_nf4(layer, x) is None) is rocm
     assert bnb.nn.Linear4bit.forward(layer, x) == theirs
+    assert reads == [index] * rocm  # only this layer's own card, once
+
+
+def test_the_card_is_a_constant_in_a_compiled_graph(monkeypatch):
+    monkeypatch.setattr(BNB, "_ROCM_ADDS", {0: True, 1: False})
+
+    def step(x):
+        return x + 1 if BNB._rocm_adds(0) and not BNB._rocm_adds(1) else x - 1
+
+    names = []
+
+    def backend(graph, inputs):
+        names.extend(str(node.target) for node in graph.graph.nodes if node.op == "call_function")
+        return graph
+
+    assert torch.compile(step, backend = backend, fullgraph = True)(torch.ones(2)).tolist() == [
+        2.0,
+        2.0,
+    ]
+    assert len(names) == 1, names
 
 
 @pytest.mark.parametrize("gfx12", [False, True])
@@ -233,6 +279,7 @@ def test_every_layer_of_a_radeon_model_adds_the_term_first(monkeypatch, tmp_path
         layers.append(layer)
     padded, tokens_mm = [], rocm_gemm_ktail.tokens_mm
     monkeypatch.setattr(BNB, "_ROCM", True)
+    monkeypatch.setattr(BNB, "_rocm_adds", lambda index: True)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
     monkeypatch.setattr(BNB, "_eligible", lambda module, x, weight, qs, lora_add = False: lora_add)
     monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: dense[id(qs)])
