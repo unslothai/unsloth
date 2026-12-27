@@ -19093,7 +19093,7 @@ async def _validate_reasoning_budget_preflight(
     request: LoadRequest | ValidateModelRequest,
 ) -> None:
     """Only explicit config counts; an inherited LLAMA_ARG_THINK_BUDGET* env must not reject a load."""
-    if not config.is_gguf:
+    if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return
     effective_budget = resolve_reasoning_budget(extra_args, request.reasoning_budget)
     effective_message = resolve_reasoning_budget_message(

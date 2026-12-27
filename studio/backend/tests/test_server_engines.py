@@ -1203,6 +1203,37 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", ["strata", "auto"])
+@pytest.mark.parametrize("diffusion_kind", [False, None])
+def test_a_strata_gguf_skips_the_llama_server_reasoning_budget_check(
+    monkeypatch, engine, diffusion_kind
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    def no_llama_server(*_args, **_kwargs):
+        raise ValueError("llama-server not found")
+
+    backend = SimpleNamespace(
+        _find_llama_server_binary = lambda: None,
+        validate_reasoning_budget_capabilities = no_llama_server,
+    )
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, reasoning_budget = 512)
+
+    check = api._validate_reasoning_budget_preflight(config, diffusion_kind, None, request)
+    if engine == "auto":
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(check)
+        assert refused.value.status_code == 400
+        return
+    asyncio.run(check)
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
 def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
     import asyncio
     from unittest.mock import patch
