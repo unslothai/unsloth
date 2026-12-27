@@ -1114,19 +1114,20 @@ def _is_unresolved_command_glob(base: str) -> bool:
     return any(ch.isalnum() for ch in base)
 
 
-def _blocked_matching_glob(base: str) -> "set[str]":
-    if not _is_unresolved_command_glob(base):
+def _names_matching_glob(names, base: str) -> "set[str]":
+    # A `[` behind the last `]` is plain text, and in no name. fnmatch reads on to the end for each.
+    if not _is_unresolved_command_glob(base) or base.rfind("[") > base.rfind("]"):
         return set()
-    return {name for name in _BLOCKED_COMMANDS if fnmatch.fnmatchcase(name, base)}
+    return {name for name in names if fnmatch.fnmatchcase(name, base)}
+
+
+def _blocked_matching_glob(base: str) -> "set[str]":
+    return _names_matching_glob(_BLOCKED_COMMANDS, base)
 
 
 def _is_sed_command(base: str) -> bool:
     """Bash resolves `/usr/bin/s[e]d` to sed after this scan, so a matching glob counts."""
-    if base in _SED_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _SED_COMMANDS
-    )
+    return base in _SED_COMMANDS or bool(_names_matching_glob(_SED_COMMANDS, base))
 
 
 def _sed_short_flag(token: str) -> "tuple[str, str] | None":
@@ -1677,11 +1678,8 @@ def _sed_program_is_a_placeholder(program: str) -> bool:
 
 
 def _forwards_exec_flags(base: str) -> bool:
-    if base in _EXEC_FLAG_FORWARDING_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _EXEC_FLAG_FORWARDING_COMMANDS
-    )
+    names = _EXEC_FLAG_FORWARDING_COMMANDS
+    return base in names or bool(_names_matching_glob(names, base))
 
 
 def _exec_scan_layout(
@@ -8317,6 +8315,8 @@ _SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
 _SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+_CASE_WORD_RE = re.compile(r"\bcase\b", re.IGNORECASE)
+_CASE_IN_RE = re.compile(r"\bin\b", re.IGNORECASE)
 _CASE_ARM_RE = re.compile(r"\)\s*")
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
     r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
@@ -8410,11 +8410,21 @@ def _separator_ends(command: str, separator: "re.Pattern"):
             yield match.end(1)
 
 
+def _case_regions(command: str):
+    """The matches of _CASE_REGION_RE. A `case` behind the last `in` has none, and looking takes to the end."""
+    last_in = max((match.start() for match in _CASE_IN_RE.finditer(command)), default = -1)
+    at = 0
+    while (opener := _CASE_WORD_RE.search(command, at)) and opener.start() < last_in:
+        region = _CASE_REGION_RE.match(command, opener.start())
+        yield region
+        at = region.end()
+
+
 def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
     arms = [
         arm
-        for region in _CASE_REGION_RE.finditer(command)
+        for region in _case_regions(command)
         for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
     ]
     if not arms:
