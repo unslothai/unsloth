@@ -22,13 +22,11 @@ _mcp_polls: set[str] = set()
 _mcp_media: set[str] = set()
 _mcp_reads: set[str] = set()
 
-# "A different approach" to a refused picture sent a small model to a code tool.
 MEDIA_ERROR_NUDGE = (
     "\n\nIf the message says how to put it right, do that and call this tool once more. "
     "Otherwise tell the user in plain words why it did not work. Do not try to make the "
     "picture, clip or sound with code, files or commands instead."
 )
-# Without it, a small model mostly repeated the same call as text.
 MEDIA_GIVES_UP_NOTE = (
     "\n\nIt failed twice in the same way, so there are no more tool calls in this reply. "
     "Tell the user now, in plain words, that it did not work and why."

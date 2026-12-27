@@ -345,7 +345,6 @@ class ToolCallCompletion:
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
-            # Replays read this suffix from the saved chat, never from today's tools.
             content += self.decision.provenance.get("model_suffix") or TOOL_ERROR_NUDGE
         message: dict[str, Any] = {
             "role": "tool",
@@ -2128,7 +2127,6 @@ class ToolLoopController:
         )
 
     def _media_refused_again(self, decision: ToolCallDecision, output: int, text: str) -> bool:
-        # Wording changes correct nothing unless the refusal names that setting.
         settings = {
             k: v for k, v in decision.arguments.items() if k not in _MEDIA_WORDING or k in text
         }
