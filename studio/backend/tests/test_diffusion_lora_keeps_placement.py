@@ -416,6 +416,21 @@ def test_a_lora_diffusers_streamed_leaves_no_copy_behind(rig, monkeypatch, why):
     assert _adapters_in_groups(rig, base) == 0
 
 
+def test_a_larger_picture_makes_more_room_for_a_kept_lora(rig, monkeypatch):
+    from core.inference import diffusion_lora_memory as lm
+
+    extra = lambda side, n = 1: lm.request_extra_mib(  # noqa: E731
+        rig.pipe, width = side, height = side, batch_size = n
+    )
+    monkeypatch.setattr(lm, "forward_mib", lambda _m: 0)
+    lm.note_kept_forward(rig.pipe, 256)
+    assert extra(1024) == 0 and extra(2048) == 640 and extra(1024, 4) == 768
+    rig.apply([("a", 1.0)])
+    assert extra(2048) == 0
+    rig.apply([])
+    assert lm.KEPT_ATTR not in vars(rig.pipe)
+
+
 def test_a_copy_made_for_another_reason_stays_in_ram(rig):
     _drop_resident_copies(rig.encoder)
     rig.apply([("a", 1.0)])

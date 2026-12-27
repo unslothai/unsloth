@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
 PRICED_ATTR = "_unsloth_lora_priced"
+KEPT_ATTR = "_unsloth_lora_kept"
 _DENOISERS = ("transformer", "transformer_2", "unconditional_transformer", "unet")
 # DiT: one image token per 16x16 pixels plus joint text tokens
 _DIT_PIXELS_PER_TOKEN = 16 * 16
@@ -243,6 +244,12 @@ def forward_mib(module: Any) -> Optional[int]:
     return None if per is None else _mib(per, False, 1, None, None, 1)
 
 
+def note_kept_forward(pipe: Any, mib: int) -> None:
+    """The room made for a LoRA added after the load: a larger request releases more by the same measure."""
+    per = (mib << 20) // _tokens(False, None, None)
+    setattr(pipe, KEPT_ATTR, LoraPricing((), per, False, 1, mib))
+
+
 def priced(pipe: Any) -> Optional[LoraPricing]:
     pricing = getattr(pipe, PRICED_ATTR, None)
     if not isinstance(pricing, LoraPricing):
@@ -265,7 +272,7 @@ def request_extra_mib(
     batch_size: int = 1,
     extra_pixels: int = 0,
 ) -> int:
-    pricing = priced(pipe)
+    pricing = priced(pipe) or getattr(pipe, KEPT_ATTR, None)
     if pricing is None:
         return 0
     need = _mib(
