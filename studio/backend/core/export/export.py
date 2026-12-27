@@ -1649,6 +1649,13 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if self._merge_refusal:
+                        # Windows pages other programs off the card, so they alone never refuse an export.
+                        from core.inference.diffusion_memory import other_programs_mib
+                        free_vram, free_ram = budget
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
+                            weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
+                        )
 
             if self._audio_type == "csm":
                 from unsloth import FastModel

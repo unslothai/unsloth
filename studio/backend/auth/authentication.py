@@ -18,6 +18,7 @@ from .storage import (
     get_user_record,
     API_KEY_PREFIX,
     DEFAULT_ADMIN_USERNAME,
+    DESKTOP_SESSION_ID,
     credential_generation,
     get_jwt_secret,
     get_user_and_secret,
@@ -43,7 +44,7 @@ _KEYLESS_CREDENTIALS = HTTPAuthorizationCredentials(
 
 
 class _RoutedCredentials(HTTPAuthorizationCredentials):
-    """A bearer plus its route; with no route, an inference only key is refused."""
+    """Bearer plus route; with no route, an inference only key is refused."""
 
     route: Optional[Tuple[str, str, str]] = None
 
@@ -182,7 +183,7 @@ class _BearerOrKeyless(HTTPBearer):
         return await super().__call__(request)
 
 
-# scheme_name pinned so the OpenAPI securitySchemes entry keeps its published name
+# Pinned scheme_name keeps the published OpenAPI securitySchemes name
 security = _BearerOrKeyless(scheme_name = "HTTPBearer")
 
 
@@ -200,17 +201,34 @@ def _get_secret_for_subject(subject: str) -> str:
     return secret
 
 
-def _decode_subject_without_verification(token: str) -> Optional[str]:
+def _decode_claims_without_verification(token: str) -> dict:
     try:
         payload = jwt.decode(
             token,
             options = {"verify_signature": False, "verify_exp": False},
         )
     except jwt.InvalidTokenError:
-        return None
+        return {}
+    return payload
 
-    subject = payload.get("sub")
+
+def _decode_subject_without_verification(token: str) -> Optional[str]:
+    subject = _decode_claims_without_verification(token).get("sub")
     return subject if isinstance(subject, str) else None
+
+
+def _session_claim(claims: dict) -> Optional[str]:
+    session_id = claims.get("sid")
+    return session_id if isinstance(session_id, str) else None
+
+
+async def current_session_id(request: Request) -> Optional[str]:
+    """Only for routes that also authenticate the caller: the claim is not verified here."""
+    _scheme, token = get_authorization_scheme_param(request.headers.get("authorization"))
+    claims = _decode_claims_without_verification(token)
+    if claims.get("desktop") is True:
+        return DESKTOP_SESSION_ID
+    return _session_claim(claims)
 
 
 def create_access_token(
@@ -219,11 +237,14 @@ def create_access_token(
     *,
     desktop: bool = False,
     secret: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> str:
     """Pass the verified secret so a mid-request rotation cannot sign the JWT."""
     to_encode = {"sub": subject}
     if desktop:
         to_encode["desktop"] = True
+    elif session_id is not None:
+        to_encode["sid"] = session_id
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes = ACCESS_TOKEN_EXPIRE_MINUTES)
     )
@@ -270,6 +291,9 @@ def create_refresh_token(
     *,
     desktop: bool = False,
     secret: Optional[str] = None,
+    session_id: Optional[str] = None,
+    browser: Optional[str] = None,
+    system: Optional[str] = None,
 ) -> str:
     token, expires_at = new_refresh_token_value()
     save_refresh_token(
@@ -278,6 +302,9 @@ def create_refresh_token(
         expires_at,
         is_desktop = desktop,
         secret_gen = credential_generation(secret) if secret is not None else None,
+        session_id = session_id,
+        browser = browser,
+        system = system,
     )
     return token
 
@@ -290,7 +317,7 @@ async def get_current_subject(credentials: HTTPAuthorizationCredentials = Depend
     return subject
 
 
-# For routes that store a credential: a concurrent reset may have revoked this one.
+# For routes storing a credential: a concurrent reset may have revoked this one.
 async def get_current_credential(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Tuple[str, Optional[str]]:
@@ -303,7 +330,7 @@ async def get_current_credential(
 async def authenticated_via_api_key(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
-    """True for keyless callers too, so every API-key guard also covers keyless access."""
+    """True for keyless callers too, so every API-key guard covers them."""
     if is_keyless(credentials):
         return True
     return bool(credentials and credentials.credentials.startswith(API_KEY_PREFIX))
@@ -351,7 +378,7 @@ async def authenticated_without_credential(
 
 
 def require_ui_session_for_local_commands(via_api_key: bool) -> None:
-    """stdio MCP runs host commands outside the sandbox, so require a UI session."""
+    """stdio MCP runs host commands outside the sandbox: require a UI session."""
     if via_api_key:
         raise HTTPException(
             status_code = status.HTTP_403_FORBIDDEN,
@@ -384,7 +411,7 @@ API_KEY_PLACEHOLDER = f"{API_KEY_PREFIX}YOUR_KEY"
 
 
 def _invalid_api_key_detail(token: str) -> str:
-    """Only the placeholder gets a specific message, so no real key's existence leaks."""
+    """Only the placeholder gets a specific message: no real key's existence leaks."""
     if token == API_KEY_PLACEHOLDER:
         return (
             "This is the placeholder key from the example. Create an API key in "
@@ -394,7 +421,7 @@ def _invalid_api_key_detail(token: str) -> str:
 
 
 def _admin_credential() -> Tuple[str, Optional[str]]:
-    """Resolve the local admin for a keyless caller, without the UI password gate."""
+    """Local admin for a keyless caller, without the UI password gate."""
     record = get_user_and_secret(DEFAULT_ADMIN_USERNAME)
     if record is None:
         raise HTTPException(
@@ -408,7 +435,7 @@ def _admin_credential() -> Tuple[str, Optional[str]]:
 async def _get_current_credential(
     credentials: HTTPAuthorizationCredentials, *, allow_password_change: bool
 ) -> Tuple[str, Optional[str]]:
-    """Routes persisting credentials must bind to this generation, or a mid-request reset blesses them."""
+    """Routes storing credentials must bind to this generation, or a mid-request reset blesses them."""
     if credentials.scheme == KEYLESS_SCHEME:
         _bind_owner(via_api_key = True)
         return await run_in_threadpool(_admin_credential)
@@ -449,7 +476,7 @@ async def _get_current_credential(
                 keep_web_search = record.get("key_purpose") == CLAUDE_DESKTOP_API_KEY_PURPOSE
             )
         generation = credential_generation(secret)
-        # A second lookup by username could bind a deleted and re-created namesake.
+        # A second username lookup could bind a deleted and re-created namesake.
         bind_account(
             AccountContext(
                 record["account_id"],
@@ -470,15 +497,16 @@ async def _get_current_credential(
         )
         return record["username"], generation
 
-    subject = _decode_subject_without_verification(token)
-    if subject is None:
+    claims = _decode_claims_without_verification(token)
+    subject = claims.get("sub")
+    if not isinstance(subject, str):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid token payload",
         )
 
-    record = await run_in_threadpool(get_user_record, subject)
-    if record is None or not record.get("is_active", 1):
+    record = await run_in_threadpool(get_user_record, subject, _session_claim(claims))
+    if record is None or not record.get("is_active", 1) or record.get("session_revoked"):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid or expired token",

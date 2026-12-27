@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Media an agent hands to a tool: by Unsloth Studio id, as inline data, or as a file path. A path makes the server read a file on the Unsloth Studio computer, so it is honoured only when the agent itself runs there (a direct loopback /mcp request); anyone else gets told to send the bytes or an id, and the file is never touched."""
+"""A path is read only from an agent on this computer (direct loopback /mcp), else bytes or an id."""
 
 from __future__ import annotations
 
@@ -65,7 +65,6 @@ def sniff_image(data: bytes) -> Optional[str]:
 
 
 def read_local(caller: Caller, path: str, max_bytes: int) -> bytes:
-    """A file named by the agent, read only for a caller on this computer and only when within ``max_bytes``."""
     if not caller.reads_host_files:
         raise ToolError(PATH_REMOTE)
     file = Path(path).expanduser()
@@ -99,7 +98,6 @@ async def resolve_image(
     max_bytes: int = MAX_IMAGE_BYTES,
     mimes: tuple[str, ...] = IMAGE_MIMES,
 ) -> tuple[bytes, str]:
-    """The image's bytes and type."""
     if image.path is not None:
         data = read_local(caller, image.path, max_bytes)
     elif image.data_url is not None:
@@ -132,7 +130,6 @@ async def resolve_image(
 async def resolve_images(
     caller: Caller, images: list[ImageInput], *, total_cap: int, too_large: str, **limits: Any
 ) -> list[str]:
-    """Each image as a data URL, refused with ``too_large`` as soon as their bytes together pass ``total_cap``."""
     urls, total = [], 0
     for image in images:
         data, mime = await resolve_image(caller, image, **limits)
@@ -197,14 +194,13 @@ class AudioInput(BaseModel):
 
 
 def audio_bytes(caller: Caller, audio: AudioInput) -> tuple[bytes, str]:
-    """The bytes and a display name of an audio input given as a path or inline data."""
     if audio.path is not None:
         return read_local(caller, audio.path, MAX_AUDIO_BYTES), Path(audio.path).name
     return decode_base64(audio.data_base64, MAX_AUDIO_BYTES, "data_base64"), audio.filename
 
 
 async def upload_audio(caller: Caller, data: bytes, name: str) -> str:
-    """Store audio with Unsloth Studio and return its input id. Raw bytes, so the upload route sees a Content-Length; a re-upload of the same audio answers 200 with the existing id."""
+    """Raw bytes, so the route sees Content-Length."""
     if len(data) > MAX_AUDIO_BYTES:
         raise ToolError("Audio is larger than 200 MiB")
     response = await forward(
@@ -217,7 +213,6 @@ async def upload_audio(caller: Caller, data: bytes, name: str) -> str:
 
 
 async def audio_ref(caller: Caller, audio: AudioInput) -> dict[str, str]:
-    """The ``{input_id|clip_id|voice_id}`` reference an Unsloth Studio audio route takes, uploading first when needed."""
     if audio.is_upload:
         data, name = audio_bytes(caller, audio)
         return {"input_id": await upload_audio(caller, data, name)}

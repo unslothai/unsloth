@@ -660,7 +660,11 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     kind = device.split(":", 1)[0]
     room: Optional[int] = None
     try:
-        free, total = getattr(torch, kind).mem_get_info(torch.device(device))
+        if kind == "cuda":
+            from core.inference.diffusion_memory import cuda_mem_get_info as reading
+        else:
+            reading = torch.xpu.mem_get_info
+        free, total = reading(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
     except Exception:  # noqa: BLE001
@@ -908,6 +912,8 @@ _BOUNCED = {"bytes": 0}
 
 
 def _bounce_for_encode(model: Any, device: Any) -> bool:
+    if _shared_memory_bounce_wanted(device):
+        return True
     if not _rocm_bounce_wanted(device):
         return False
     if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in (
@@ -939,6 +945,17 @@ def _onload_host_tensors(model: Any) -> list:
             seen.add(id(tensor))
             out.append(tensor)
     return out
+
+
+def _shared_memory_bounce_wanted(device: Any) -> bool:
+    """Integrated CUDA (DGX Spark): direct copies from file-backed pages run at about 0.13 GB/s, cached or not."""
+    if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if not sys.platform.startswith("linux"):
+        return False
+    from core.inference.host_pinning import cuda_is_integrated
+
+    return cuda_is_integrated(device)
 
 
 def _rocm_bounce_wanted(device: Any) -> bool:
@@ -1099,6 +1116,8 @@ _OWN_PARTIAL_MIN_BYTES = 256 << 20
 # Server anon-RSS share (unevictable) past which a partial copy keeps the full pin reserve.
 _SERVER_ANON_HEAVY_SHARE = 0.25
 _SERVER_ANON_MIB: list = [None]
+# The server's mapped denoiser weights: it reads them in every step, so their pages are not free for a copy here.
+_SERVER_MAPPED_MIB: list = [0]
 # On the model: data_ptr -> bytes of each host tensor this process owns.
 _OWNED_ATTR = "_unsloth_ltx25_owned_host"
 
@@ -1355,12 +1374,13 @@ def _host_headroom(floor_only: bool) -> Optional[tuple[int, int]]:
     from core.inference.diffusion_memory import (
         _PIN_RESERVE_FRACTION,
         _PIN_RESERVE_MIN_BYTES,
-        _available_system_memory_mib,
+        _allocatable_host_memory_mib,
         _host_ram_capacity_mib,
         _windows_commit_headroom_mib,
     )
 
-    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    available = _allocatable_host_memory_mib(_SERVER_MAPPED_MIB[0])
+    total = _host_ram_capacity_mib()
     if available is None or total is None:
         return None
     if sys.platform == "win32":
@@ -2160,7 +2180,10 @@ def _run_encode_on(
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
     # Restores by repointing; on unified memory Module.to("cpu") would replace the file view with a private copy.
-    repoints = _discrete_card(device) or _staged_from_file(config) or _shares_ram(device)
+    # Module.to would also skip the bounce buffer.
+    repoints = (
+        _discrete_card(device) or _staged_from_file(config) or _shares_ram(device) or _BOUNCE["on"]
+    )
     whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:
@@ -2540,6 +2563,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             config["_pin_host"] = bool(msg.get("pin_host"))
             anon = msg.get("server_anon_mib")
             _SERVER_ANON_MIB[0] = int(anon) if anon is not None else None
+            _SERVER_MAPPED_MIB[0] = int(msg.get("server_mapped_mib") or 0)
             config["_compact"] = bool(msg.get("compact"))
             rows = bool(msg.get("rows"))
             with _stop_checks():

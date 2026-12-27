@@ -20,19 +20,12 @@ export type UploadLimitSettings = {
 };
 
 type ApiUploadLimitSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_upload_size_mb: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_upload_size_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_upload_size_label: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_upload_size_mb: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_upload_size_mb: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_allowed_upload_size_mb: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   audio_input_max_bytes?: number | null;
 };
 
@@ -109,7 +102,6 @@ export async function updateUploadLimitSettings(
   const res = await authFetch("/api/settings/upload-limit", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
     body: JSON.stringify({ max_upload_size_mb: maxUploadSizeMb }),
   });
   if (!res.ok) {

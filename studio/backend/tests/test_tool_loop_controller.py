@@ -1240,6 +1240,22 @@ def test_tool_call_limit_nudge_keeps_long_arguments_whole():
     assert json.dumps({"code": code}) in notice["content"]
 
 
+def test_tool_call_limit_nudge_counts_what_is_too_much_to_list():
+    def skipped(count):
+        calls = [
+            {"function": {"name": "web_search", "arguments": json.dumps({"query": f"word {n}"})}}
+            for n in range(count)
+        ]
+        return tool_call_limit_nudge(calls, 8)["content"]
+
+    assert '"word 39"' in skipped(40) and "more." not in skipped(40)
+    long = skipped(400)
+    assert len(long) < 4_500
+    assert long.startswith("400 more tool call(s)") and '"word 40"' in long
+    listed = long.count("web_search {")
+    assert f"; and {400 - listed} more. Call them again" in long
+
+
 def test_cap_tool_text_passes_results_at_or_under_the_floor_through_unchanged():
     assert cap_tool_text("short result") == "short result"
     exact = "x" * MAX_TOOL_TEXT_CHARS

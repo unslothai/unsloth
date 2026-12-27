@@ -539,3 +539,37 @@ def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
         assert us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
     finally:
         us._FP32_OUT.clear()
+
+
+def test_the_kept_scale_is_one_normal_tensor_and_never_leaks_from_a_trace():
+    from torch._subclasses.fake_tensor import FakeTensorMode, is_fake
+    us._ONES.clear()
+    try:
+        with FakeTensorMode():
+            assert is_fake(us.unit_scale(torch.empty(2)))
+        assert not us._ONES
+        with torch.inference_mode():
+            one = us.unit_scale(torch.empty(2))
+        assert not one.is_inference() and float(one) == 1.0
+        assert us.unit_scale(torch.empty(3)) is one
+    finally:
+        us._ONES.clear()
+
+
+def test_eager_fallback_products_share_the_kept_scale(monkeypatch):
+    from core.inference import diffusion_fp8_triton_gemm as tg
+
+    seen = []
+
+    def spy(*args, **kwargs):
+        seen.append((kwargs["scale_a"], kwargs["scale_b"]))
+        return _emulated_scaled_mm(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "_scaled_mm", spy)
+    a, b = (
+        torch.randn(4, 16).to(torch.float8_e4m3fn),
+        torch.randn(8, 16).to(torch.float8_e4m3fn).t(),
+    )
+    for _ in range(2):
+        tg._tensorwise(a, torch.ones(4, 1), b, torch.ones(1, 8), None, torch.bfloat16, False, True)
+    assert len(seen) == 2 and all(s is us.unit_scale(a) for pair in seen for s in pair)

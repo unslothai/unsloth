@@ -30,7 +30,7 @@ export type ContainmentFlag = {
   ) => boolean;
 };
 
-/** Unset is the ship default; an unrecognised value deliberately is "off". */
+/** Unknown is "off". */
 export function defineContainmentFlag({
   attribute,
   global,
@@ -88,7 +88,7 @@ export function defineContainmentFlag({
   };
 }
 
-/** `readBuildFlag` must name its VITE_ variable literally for Vite. */
+/** `readBuildFlag` must spell out VITE_ variable. */
 export function bindContainmentFlag(
   flag: ContainmentFlag,
   readBuildFlag: () => string | undefined,

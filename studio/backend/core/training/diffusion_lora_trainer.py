@@ -1042,9 +1042,11 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
                     "ts": time.time(),
                 }
             )
+        from core.inference.safetensors_pread import shared_memory_loads
+
         from .diffusion_download_progress import TrainingDownloadProgress
 
-        with TrainingDownloadProgress(on_event) as report:
+        with TrainingDownloadProgress(on_event) as report, shared_memory_loads():
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
         import traceback

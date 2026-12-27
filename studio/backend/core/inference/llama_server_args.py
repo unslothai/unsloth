@@ -315,6 +315,242 @@ def iter_flag_values(
             yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
 
 
+_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
+# Flags that change no memory, placement or speed a plan counts on.
+_NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--samplers",
+        "-s",
+        "--seed",
+        "--sampler-seq",
+        "--sampling-seq",
+        "--temp",
+        "--temperature",
+        "--top-k",
+        "--top-p",
+        "--min-p",
+        "--top-nsigma",
+        "--top-n-sigma",
+        "--xtc-probability",
+        "--xtc-threshold",
+        "--typical",
+        "--typical-p",
+        "--repeat-last-n",
+        "--repeat-penalty",
+        "--presence-penalty",
+        "--frequency-penalty",
+        "--dry-multiplier",
+        "--dry-base",
+        "--dry-allowed-length",
+        "--dry-penalty-last-n",
+        "--dry-sequence-breaker",
+        "--adaptive-target",
+        "--adaptive-decay",
+        "--dynatemp-range",
+        "--dynatemp-exp",
+        "--mirostat",
+        "--mirostat-lr",
+        "--mirostat-ent",
+        "-l",
+        "--logit-bias",
+        "-n",
+        "--predict",
+        "--n-predict",
+        "--log-colors",
+        "-lv",
+        "--verbosity",
+        "--log-verbosity",
+        "--tags",
+        "-to",
+        "--timeout",
+        "--sse-ping-interval",
+        "--threads-http",
+        "--chat-template",
+        "--chat-template-file",
+        "--chat-template-kwargs",
+        "--reasoning-format",
+        "-rea",
+        "--reasoning",
+        "--reasoning-budget",
+        "--reasoning-budget-message",
+        # The planner prices its value, as it does for the setting.
+        *_CACHE_RAM_FLAGS,
+    }
+)
+_NEUTRAL_SWITCHES: frozenset[str] = frozenset(
+    {
+        "--metrics",
+        "--no-metrics",
+        "--props",
+        "--slots",
+        "--no-slots",
+        "--perf",
+        "--no-perf",
+        "--ignore-eos",
+        "--jinja",
+        # Studio passes it itself.
+        "--no-context-shift",
+        "--skip-chat-parsing",
+        "--no-skip-chat-parsing",
+        "--prefill-assistant",
+        "--no-prefill-assistant",
+        "-v",
+        "--verbose",
+        "--log-verbose",
+        "--log-prefix",
+        "--no-log-prefix",
+        "--log-timestamps",
+        "--no-log-timestamps",
+    }
+)
+# They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
+_FREE_SWITCHES: frozenset[str] = frozenset({"--offline", "--warmup", "--no-warmup"})
+
+
+def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
+    return split_neutral_args(args)[0]
+
+
+def split_neutral_args(
+    args: Optional[Iterable[str]],
+    switches: frozenset[str] = _NEUTRAL_SWITCHES,
+    value_flags: frozenset[str] = _NEUTRAL_VALUE_FLAGS,
+) -> tuple[list[str], list[str]]:
+    tokens = [str(a) for a in args or ()]
+    left: list[str] = []
+    neutral: list[str] = []
+    i = 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        inline = "=" in tokens[i]
+        if flag in switches and not inline:
+            neutral.append(tokens[i])
+            i += 1
+            continue
+        value = tokens[i].partition("=")[2] if inline else "".join(tokens[i + 1 : i + 2])
+        # Studio turns flash attention on itself.
+        same = flag in ("-fa", "--flash-attn") and value.strip().lower() == "on"
+        given = inline or (i + 1 < len(tokens) and _flag_name(tokens[i + 1]) is None)
+        if given and (flag in value_flags or same):
+            end = i + (1 if inline else 2)
+            neutral += tokens[i:end]
+            i = end
+            continue
+        left.append(tokens[i])
+        i += 1
+    return left, neutral
+
+
+_SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
+    frozenset(group)
+    for group in (
+        {"-c", "--ctx-size"},
+        {"-ctk", "--cache-type-k"},
+        {"-ctv", "--cache-type-v"},
+        {"-b", "--batch-size"},
+        {"-ub", "--ubatch-size"},
+        {"-ngl", "--gpu-layers", "--n-gpu-layers"},
+        {"-fit", "--fit"},
+        {"-fitt", "--fit-target"},
+        {"-fitc", "--fit-ctx"},
+        {"-fa", "--flash-attn"},
+        {"-sm", "--split-mode"},
+        {"-ts", "--tensor-split"},
+        {"-dev", "--device"},
+        {"-devd", "--device-draft", "--spec-draft-device"},
+        {"-mm", "--mmproj"},
+        {"-md", "--model-draft", "--spec-draft-model"},
+        {"-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--spec-draft-ngl"},
+        {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"},
+        {"-ctvd", "--cache-type-v-draft", "--spec-draft-type-v"},
+        {"-td", "--threads-draft", "--spec-draft-threads"},
+        {"-tbd", "--threads-batch-draft", "--spec-draft-threads-batch"},
+        {"-t", "--threads"},
+        {"-tb", "--threads-batch"},
+        {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"},
+        {"-lm", "--load-mode"},
+        {"-cram", "--cache-ram"},
+        {"-lzm", "--lazy-mode"},
+        {"-ot", "--override-tensor"},
+        {"-otd", "--override-tensor-draft", "--spec-draft-override-tensor"},
+    )
+)
+_SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
+    (frozenset(on), frozenset(off))
+    for on, off in (
+        ({"-kvu", "--kv-unified"}, {"-no-kvu", "--no-kv-unified"}),
+        ({"--mmproj-offload"}, {"--no-mmproj-offload"}),
+        ({"--mmproj-auto"}, {"--no-mmproj", "--no-mmproj-auto"}),
+        ({"--repack"}, {"-nr", "--no-repack"}),
+        ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
+    )
+)
+_ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
+
+
+def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
+    values: dict[Any, list[str]] = {}
+    tokens = [str(a) for a in args]
+    for i, token in enumerate(tokens):
+        flag = _flag_name(token)
+        if flag is None:
+            continue
+        key: Any = next((g for g in _SAME_VALUE_FLAGS if flag in g), flag)
+        inline = token.partition("=")
+        if inline[1]:
+            value = [inline[2]]
+        else:
+            value = []
+            for text in tokens[i + 1 :]:
+                if _flag_name(text) is not None:
+                    break
+                value.append(text)
+        for on, off in _SAME_SWITCHES:
+            if flag in on or flag in off:
+                key, value = on, [*value, str(flag in on)]
+        values.setdefault(key, []).append(" ".join(v.strip() for v in value))
+    return values
+
+
+def last_arguments(command: Iterable[str]) -> dict[Any, str]:
+    return {
+        key: "\n".join(sorted(set(values))) if key in _ADDING_FLAGS else values[-1]
+        for key, values in _argument_values(command).items()
+    }
+
+
+def _same_value(a: str, b: str) -> bool:
+    try:
+        return float(a) == float(b)
+    except ValueError:
+        return a == b
+
+
+def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
+    has = _argument_values(command)
+    by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
+    for key, typed in _argument_values(by_hand).items():
+        there = has.get(key)
+        if not there:
+            return False
+        if key in _ADDING_FLAGS:
+            if not all(any(_same_value(t, h) for h in there) for t in typed):
+                return False
+        elif not _same_value(typed[-1], there[-1]):
+            return False
+    return True
+
+
+def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
+    """The arguments that may keep Auto from its own launch: also a prompt cache size, which Auto then leaves as it is."""
+    return split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[0]
+
+
+def args_beside_auto(args: Optional[Iterable[str]]) -> tuple[list[str], list[str]]:
+    neutral = split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[1]
+    return neutral, split_neutral_args(args_that_plan(args), _FREE_SWITCHES)[1]
+
+
 def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Optional[str]:
     value: Optional[str] = None
     for _flag, value in iter_flag_values(args, flags):
@@ -592,7 +828,6 @@ _UBATCH_FLAGS: frozenset[str] = frozenset({"-ub", "--ubatch-size"})
 _CTX_CHECKPOINTS_FLAGS: frozenset[str] = frozenset(
     {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"}
 )
-_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
 # One control sets both, so an inherited K/V pair is stripped whole.
 _SPEC_DRAFT_CACHE_K_FLAGS: frozenset[str] = frozenset(
     {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"}

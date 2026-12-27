@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -297,6 +298,33 @@ def test_routed_experts_train_only_when_named(checkpoint, monkeypatch, capsys, r
     assert "stay frozen" not in adapters(target_modules = names[:4])[1]
 
 
+def test_packed_experts_take_a_lora_without_the_patches_of_a_gpu_load(checkpoint):
+    """The CPU loader runs none of them: PEFT refused the packed experts."""
+    code = """
+import sys, torch, unsloth
+from peft import LoraConfig, get_peft_model
+from transformers import AutoModelForCausalLM
+from unsloth._cpu_init import _import_without_triton
+_import_without_triton("models.nemochonk").register_nemochonk()
+assert not hasattr(sys.modules["unsloth.models"], "FastLanguageModel")
+model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype = torch.float32)
+names = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"], target_parameters = names))
+ids = torch.arange(24)[None]
+model(input_ids = ids, labels = ids).loss.backward()
+grads = [p.grad for n, p in model.named_parameters() if ".experts." in n and "lora_B" in n]
+assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
+"""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1")
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK"):
+        env.pop(name, None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    command = [sys.executable, "-c", code, checkpoint[1]]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
 def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path):
     """A merged stack is saved as a plain tensor while the config still says MXFP4: it must be read, not left random."""
     import shutil
@@ -412,6 +440,7 @@ def test_offloading_can_read_the_routed_experts(checkpoint):
 
 def _expert_step(
     experts,
+    wanted = (True, True),
     dtype = torch.float32,
     tokens = 48,
 ):
@@ -420,10 +449,10 @@ def _expert_step(
     x = (
         (3 * torch.randn(tokens, experts.hidden_dim, generator = generator))
         .to(dtype)
-        .requires_grad_()
+        .requires_grad_(wanted[0])
     )
     index = torch.rand(tokens, experts.num_experts, generator = generator).topk(3, dim = -1)[1]
-    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_()
+    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_(wanted[1])
     out = experts(x, index, weights)
     out.backward(torch.randn(out.shape, generator = generator).to(dtype))
     return out.detach(), x.grad, weights.grad
@@ -452,6 +481,53 @@ def test_frozen_experts_run_as_one_step_with_the_same_gradients(checkpoint, monk
     assert modeling.NEMOCHONK_STATS["experts_whole"] == whole + 1
     for a, b in zip(got, want):
         assert (a - b).norm() <= 1e-6 * b.norm()
+
+
+@pytest.mark.parametrize("wanted", [(True, False), (False, True)])
+def test_frozen_experts_give_one_gradient_alone(checkpoint, wanted):
+    from unsloth.models.nemochonk import modeling
+
+    experts = next(
+        m for m in load(checkpoint[1]).modules() if isinstance(m, modeling.NemoChonkExperts)
+    )
+    want = _expert_step(experts)[1:]
+    got = _expert_step(experts, wanted)[1:]
+    for a, b, on in zip(got, want, wanted):
+        assert torch.equal(a, b) if on else a is None
+
+
+def test_the_backward_kernel_also_gives_each_rows_product(tmp_path):
+    pytest.importorskip("triton")
+    script = tmp_path / "interpret.py"
+    script.write_text(_INTERPRETED)
+    env = {
+        **os.environ,
+        "TRITON_INTERPRET": "1",
+        "UNSLOTH_ALLOW_CPU": "1",
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    done = subprocess.run(
+        [sys.executable, str(script)], env = env, capture_output = True, text = True, timeout = 600
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+_INTERPRETED = """
+import contextlib
+import types
+import torch
+import triton.language as tl
+from unsloth.models.nemochonk import frozen_experts as fe
+torch.cuda.device = lambda *a, **k: contextlib.nullcontext()
+fe.libdevice = types.SimpleNamespace(tanh = lambda x: 1 - 2 / (tl.exp(2 * x) + 1))  # the interpreter has no libdevice
+torch.manual_seed(0)
+for rows, n in ((3, 64), (2, 100), (1, 5000)):
+    x, dy = (torch.randn(rows, n) * 20).half(), torch.randn(rows, n).half()
+    dx, dot = fe._launch_dot(x, dy, 16.0)
+    a = fe._forward_reference(x, 16.0)
+    assert torch.allclose(dx.float(), fe._backward_reference(dy, x, 16.0).float(), rtol = 2e-3, atol = 1e-6), n
+    assert torch.allclose(dot, (a.float() * dy.float()).sum(-1), rtol = 1e-4), n
+"""
 
 
 class _HostRam:
@@ -940,3 +1016,48 @@ def test_lora_gguf_export_needs_no_llama_cpp(checkpoint, tmp_path, monkeypatch):
     assert got.keys() == want.keys() and len(got) > 20
     for name in want:
         assert (got[name] == want[name]).all(), name
+
+
+@pytest.mark.parametrize("lengths", [(23, 5, 1), (10, 3), (31,) + (2,) * 20, (23, 22)])
+def test_compact_document_training(checkpoint, monkeypatch, lengths):
+    _, converted, tokens, _ = checkpoint
+    model = _lora_model(converted, checkpointing = True)
+    ids = torch.cat([tokens[:, :n] for n in lengths], dim = 1)
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    experts = next(m for m in model.modules() if type(m).__name__ == "NemoChonkExperts")
+    layers = [m for m in model.modules() if type(m).__name__ == "NemoChonkDecoderLayer"]
+
+    def run(flag):
+        monkeypatch.setenv("UNSLOTH_NEMOCHONK_COMPACT", flag)
+        model.zero_grad(set_to_none = True)
+        rows, cells = [], dict.fromkeys(layers, 0)
+
+        def count(layer, args):
+            cells[layer] += args[0].shape[0] * args[0].shape[1]
+
+        hooks = [experts.register_forward_pre_hook(lambda m, args: rows.append(args[0].size(0)))]
+        hooks += [layer.register_forward_pre_hook(count) for layer in layers]
+        try:
+            out = model(ids, position_ids = positions, use_cache = False, output_hidden_states = True)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert set(cells.values()) == {sum(rows)}
+        out.logits.square().mean().backward()
+        grads = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+        assert grads
+        return sum(rows), (out.logits, out.hidden_states, grads)
+
+    before, padded = run("0")
+    after, compact = run("1")
+    torch.testing.assert_close(compact, padded, rtol = 1e-8, atol = 1e-10)
+    if lengths == (23, 22):
+        assert before == after == 46
+    else:
+        assert after == sum(lengths) < before
+
+
+def test_pipeline_parallel_finds_the_layer_loop(checkpoint):
+    """Pipeline parallelism reads the loop from the source of the model's forward."""
+    from unsloth.models.pp_native import _layer_call_format
+    assert _layer_call_format(load(checkpoint[1]).model, "layers") == "tensor"

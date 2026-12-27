@@ -29,8 +29,9 @@ APU_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT"
 _ENGINE_COMPUTE_MIB = 2048
 _ENGINE_GPU_MARGIN_MIB = 512
 
-# Hosted INT8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
+# Hosted INT8 or FP8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
 _HOSTED_COMPANIONS_MIB = {
+    "flux.1-kontext": 6273,
     "flux.2-dev": 23491,
     "flux.3-klein": 5164,
     "flux.3-klein-base": 5164,
@@ -38,15 +39,24 @@ _HOSTED_COMPANIONS_MIB = {
     "qwen-image": 8801,
     "qwen-image-2.1": 9560,
     "qwen-image-edit": 8801,
+    "qwen-image-layered": 8672,
 }
 _TABLE_ROUNDING_MIB = 64
 
+# (Q4_K_M, default, BF16 if larger) where the quant can be chosen, else one size.
 _ENGINE_ENCODER_MIB = {
+    "flux.1": (9318,),
+    "flux.1-kontext": (9318,),
+    "flux.2-dev": (13670, 23894, 44969),
     "flux.2-klein": (2382, 7678),
     "flux.2-klein-9b": (4795, 15629),
     "flux.3-klein": (4082,),
     "flux.3-klein-base": (4082,),
+    "krea-2": (4082,),
+    "qwen-image": (4466,),
     "qwen-image-2.1": (6015,),
+    "qwen-image-edit": (5757,),
+    "qwen-image-layered": (4466,),
     "z-image": (2382, 7678),
 }
 
@@ -141,7 +151,10 @@ def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
     sizes = _ENGINE_ENCODER_MIB.get(name)
     if sizes is None:
         return None
-    return sizes[0 if "Q4_K_M" == sd_cpp_text_encoder_quant() else -1]
+    tag = sd_cpp_text_encoder_quant()
+    if tag in ("Q4_K_M", "BF16"):
+        return sizes[0 if tag == "Q4_K_M" else -1]
+    return sizes[:2][-1]
 
 
 def _native_holds(
@@ -222,6 +235,11 @@ def gguf_outgrows_torch(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
+        if not (base_repo or "").strip():
+            from core.inference.diffusion_compat import klein_base_for_pick
+            base = klein_base_for_pick(
+                fam, base, repo_id, gguf_filename, hf_token, allow_network = allow_network
+            )
         best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
         if target.backend != "mps" and best is None:
             return False
