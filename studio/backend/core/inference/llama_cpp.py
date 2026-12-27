@@ -32051,7 +32051,6 @@ class LlamaCppBackend:
             if advice is None:
                 return
             if sys.platform == "win32" and not _env_switch_off(_WINDOWS_VULKAN_IGPU_COMMIT_ENV):
-                # A bigger carve-out is commit Windows can no longer give the model: no advice if it then would not fit.
                 room_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
                 moved_mib = max(0.0, advice["suggested_gb"] * 1024 - carve_out / 1024**2)
                 if room_mib is not None and (
@@ -32944,7 +32943,6 @@ class LlamaCppBackend:
         room_mib = self._windows_commit_room_mib()
         if room_mib is None:
             return None
-        # llama-server takes more than its buffers, as on an RTX Spark.
         left_mib = min(_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB, room_mib // 10)
         return max(0, room_mib - left_mib - _IGPU_HOST_RESERVE_MIB)
 
@@ -56802,7 +56800,6 @@ class LlamaCppBackend:
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                         and _vulkan_igpu_ids.issuperset(row[0] for row in _detected_gpus)
                     ):
-                        # On Windows, saved chats and an iGPU's memory draw on the same commit.
                         _igpu_commit_mib = self._windows_vulkan_igpu_commit_mib(
                             _detected_gpus, is_vulkan_backend
                         )

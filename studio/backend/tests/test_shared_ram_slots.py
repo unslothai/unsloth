@@ -93,12 +93,10 @@ def _gpu_mib(profile, argv):
 def test_fewer_chats_do_not_get_ram_that_is_not_there(plans, profile, model):
     argv = plans[_id(profile, model)][2]
     assert H.flag(argv, "--fit") == "on"
-    # llama-server takes 1.0 to 1.6 GB more.
     gpu = _gpu_mib(profile, argv)
     assert PROFILES[profile]["avail_mib"] - gpu >= 3072
     share = gpu / PROFILES[profile]["avail_mib"]
     assert 0.35 < share <= (0.7 if profile.startswith("win") else 0.85)
-    # Unmapped, the weights that the GPU does not hold would fill the same RAM.
     assert H.flag(argv, "--load-mode") == "mmap"
 
 

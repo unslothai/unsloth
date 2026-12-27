@@ -3995,7 +3995,6 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
     )
     assert probes == [[0]]
     monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
-    # A 128 GB PC keeps the measured headroom; on a small one the GPU gets 70% of the free RAM.
     for ram_mib, usable_mib, margin in ((110_000, 100_000, 16_384), (20_000, 21_293, 8_317)):
         monkeypatch.setattr(
             LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda _r = ram_mib: _r)

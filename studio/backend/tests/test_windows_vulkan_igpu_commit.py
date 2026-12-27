@@ -23,7 +23,6 @@ STRIX = "AMD Radeon(TM) 8060S Graphics"
 
 
 def _pc(gb, own, used, card, growth, **extra):
-    """gb of memory, own MiB of it set aside for the GPU, a 2 GB page file that can grow by growth MiB."""
     ram = gb * 1024 - own
     shared = ram // 2
     pc = dict(
@@ -107,7 +106,6 @@ def test_memory_set_aside_for_the_gpu_is_not_promised_twice(plans):
     assert 32768 < int(H.flag(on, "-c")) < 262144
     assert H.flag(on, "--parallel") == H.flag(off, "--parallel")
     assert H.flag(on, "--cache-ram") == "0"
-    # 17 GB of weights are more than this PC can promise: a part stays mapped from the file.
     on, off = (_of(rows, "half", GEMMA)[2] for rows in plans)
     assert H.flag(off, "--fit") == "off" and H.flag(on, "--fit") == "on"
     commit = PROFILES["half"]["commit_mib"][0]
