@@ -56,18 +56,21 @@ test("tool calls and thinking are collapsed by default", () => {
   assert.equal(initial.thinkingVisibility, "collapsed");
 });
 
-test("a saved copy of the old thinking default moves to collapsed once", async () => {
-  const load = async (thinkingVisibility: string, version: number) => {
-    store.set(
-      PREFERENCES_KEY,
-      JSON.stringify({ state: { ...LEGACY_STATE, thinkingVisibility }, version }),
-    );
+test("reading an old tab's defaults never writes a new storage version back", async () => {
+  const load = async (thinkingVisibility: string) => {
+    const record = JSON.stringify({ state: { ...LEGACY_STATE, thinkingVisibility }, version: 1 });
+    store.set(PREFERENCES_KEY, record);
     await useChatPreferencesStore.persist.rehydrate();
+    assert.equal(store.get(PREFERENCES_KEY), record);
     return useChatPreferencesStore.getState().thinkingVisibility;
   };
-  assert.equal(await load("auto", 1), "collapsed");
-  assert.equal(await load("expanded", 1), "expanded");
-  assert.equal(await load("auto", 2), "auto");
+  assert.equal(await load("auto"), "collapsed");
+  assert.equal(await load("expanded"), "expanded");
+  useChatPreferencesStore.getState().setThinkingVisibility("auto");
+  const saved = JSON.parse(store.get(PREFERENCES_KEY)!);
+  assert.equal(saved.version, 1);
+  assert.equal(saved.state.thinkingDefault, 1);
+  assert.equal(await load("auto"), "auto");
   await rehydrateFrom(LEGACY_STATE);
 });
 

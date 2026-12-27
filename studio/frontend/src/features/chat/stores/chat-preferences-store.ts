@@ -58,6 +58,7 @@ export interface ChatPreferencesState {
   showInlineEditResponse: boolean;
   setShowInlineEditResponse: (value: boolean) => void;
   thinkingVisibility: DisplayVisibility;
+  thinkingDefault: number;
   setThinkingVisibility: (value: DisplayVisibility) => void;
   toolVisibility: DisplayVisibility;
   setToolVisibility: (value: DisplayVisibility) => void;
@@ -143,6 +144,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowInlineEditResponse: (showInlineEditResponse) =>
         set({ showInlineEditResponse }),
       thinkingVisibility: DEFAULT_THINKING_VISIBILITY,
+      thinkingDefault: 1,
       setThinkingVisibility: (thinkingVisibility) =>
         set({ thinkingVisibility }),
       toolVisibility: DEFAULT_TOOL_VISIBILITY,
@@ -177,17 +179,12 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
     }),
     {
       name: "unsloth_chat_preferences",
-      // Each record stores every default, so an old default cannot be told from a choice.
-      version: 2,
-      migrate: (persisted, version) => {
-        if (!persisted || typeof persisted !== "object") return persisted;
-        const next: Record<string, unknown> = { ...persisted };
-        if (version < 1) next.showInlineEditResponse = true;
-        if (version < 2 && next.thinkingVisibility === "auto") {
-          next.thinkingVisibility = DEFAULT_THINKING_VISIBILITY;
-        }
-        return next;
-      },
+      // Changing this version makes old and new tabs rewrite each other's records.
+      version: 1,
+      migrate: (persisted, version) =>
+        version < 1 && persisted && typeof persisted === "object"
+          ? { ...persisted, showInlineEditResponse: true }
+          : persisted,
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
         const legacy = persisted as { collapseToolActivityByDefault?: unknown } | undefined;
@@ -206,10 +203,10 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
             saved?.generationStatsUpdates,
           ),
           showInlineEditResponse: saved?.showInlineEditResponse ?? true,
-          thinkingVisibility: normaliseDisplayVisibility(
-            saved?.thinkingVisibility,
-            DEFAULT_THINKING_VISIBILITY,
-          ),
+          thinkingVisibility:
+            saved?.thinkingVisibility === "auto" && saved.thinkingDefault == null
+              ? current.thinkingVisibility
+              : normaliseDisplayVisibility(saved?.thinkingVisibility, DEFAULT_THINKING_VISIBILITY),
           toolVisibility: migrateVisibility(
             saved?.toolVisibility,
             legacy?.collapseToolActivityByDefault,
