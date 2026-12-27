@@ -134,6 +134,7 @@ def test_eval_declines_on_radeon_and_with_an_older_zoo(training, monkeypatch):
         ("gfx1201", True, None, True),
         ("gfx1201:xnack-", True, "1", True),
         ("gfx1151", True, None, True),
+        ("gfx1200", True, None, True),
         ("gfx1201", True, "0", False),
         ("gfx1100", True, None, False),
         ("", False, None, False),

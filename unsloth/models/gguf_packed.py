@@ -251,7 +251,7 @@ IN_RECORDED_STEP = [False]
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
 # Radeon chips where prompts and evaluation of GGUF models were timed.
-_TIMED_RADEON = ("gfx1151", "gfx1201")
+_TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache

@@ -48,7 +48,7 @@ def ops(request, monkeypatch):
     [
         ("gfx1201", True, True),
         ("gfx1151:xnack-", True, True),
-        ("gfx1200", True, False),
+        ("gfx1200", True, True),
         ("gfx1100", True, False),
         ("", False, False),
     ],
