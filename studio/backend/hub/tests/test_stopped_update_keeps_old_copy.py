@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hub.services.models import gguf_variants
+from hub.services.models import cache_inventory, gguf_variants
 from hub.utils import download_manifest, gguf_sources, inventory_scan, state_dir
 
 REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
@@ -56,13 +56,13 @@ class _Cache:
         commit = OLD,
     ):
         snapshot = self.repo / "snapshots" / commit
-        snapshot.mkdir(parents = True, exist_ok = True)
+        (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
         if copy:
             (snapshot / name).write_bytes(data)
             return
         blob = self.repo / "blobs" / _sha(data)
         blob.write_bytes(data)
-        (snapshot / name).symlink_to(os.path.relpath(blob, snapshot))
+        (snapshot / name).symlink_to(os.path.relpath(blob, (snapshot / name).parent))
 
     def manifest(
         self,
@@ -96,7 +96,22 @@ class _Cache:
 
     def transfer_some(self):
         (self.repo / "snapshots" / NEW).mkdir()
-        (self.repo / "blobs" / f"{_sha(NEW_FILES[MAIN])}.incomplete").write_bytes(b"GGUF")
+        unfinished = _sha(next(iter(self.listing.values())))
+        (self.repo / "blobs" / f"{unfinished}.incomplete").write_bytes(b"GGUF")
+
+    def surfaces(self):
+        """How the Model Hub card, the chat picker and the On Device row each show the quant."""
+
+        def label(row):
+            return "partial" if row.partial else "downloaded" if row.downloaded else "absent"
+
+        inventory_scan.invalidate_hf_cache_scans()
+        (row,) = asyncio.run(cache_inventory.list_cached_gguf_response())["cached"]
+        return {
+            "hub": label(self.row()),
+            "picker": label(self.row(prefer_local_cache = True)),
+            "row": "partial" if row["partial"] else "downloaded",
+        }
 
     def row(self, **kwargs):
         gguf_variants._VARIANT_REQUIREMENT_CACHE.clear()
@@ -109,16 +124,35 @@ def cache(monkeypatch, tmp_path):
     from utils import hf_cache_settings
 
     built = _Cache(tmp_path)
-    paths = SimpleNamespace(hub_cache = built.hub)
+    paths = SimpleNamespace(hub_cache = built.hub, source = "environment")
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
-    monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda: [built.hub])
+    monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda *_a, **_k: [built.hub])
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda *_a, **_k: [built.hub])
+    # Copied files carry no hash of their own, so Studio asks the Hub about their revision.
+    monkeypatch.setattr(
+        gguf_variants,
+        "_snapshot_file_hashes",
+        lambda _repo, commit, _token: {
+            name: _sha(data)
+            for name, data in (OLD_FILES if commit == OLD else built.listing).items()
+        },
+    )
     monkeypatch.setattr("huggingface_hub.HfApi.model_info", _no_network)
     monkeypatch.setattr(
         gguf_variants,
         "list_gguf_variants",
         lambda *_args, **_kwargs: (
-            [SimpleNamespace(filename = MAIN, quant = QUANT, display_label = None, size_bytes = 120)],
+            [
+                SimpleNamespace(
+                    filename = next(iter(built.listing)),
+                    quant = QUANT,
+                    display_label = None,
+                    size_bytes = sum(
+                        len(data) for name, data in built.listing.items() if QUANT in name
+                    ),
+                )
+            ],
             True,
             [
                 SimpleNamespace(
@@ -175,39 +209,59 @@ def test_an_older_copy_missing_its_own_file_stays_partial(cache, recorded):
     assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is True
 
 
+_NEW_MAIN = NEW_FILES[MAIN]
+_PROJECTOR = {MMPROJ: OLD_FILES[MMPROJ]}
+UPDATES = {
+    "changed": NEW_FILES,
+    "same-size": {MAIN: b"GGUF" + b"s" * 96, **_PROJECTOR},
+    "renamed": {MAIN.replace("-Q4", "-v2-Q4"): _NEW_MAIN, **_PROJECTOR},
+    "split": {
+        MAIN.replace(".gguf", f"-0000{part}-of-00002.gguf"): _NEW_MAIN + bytes([part])
+        for part in (1, 2)
+    }
+    | _PROJECTOR,
+    "adds-drafter": WITH_DRAFTER,
+}
+
+
 @pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
-def test_an_older_copy_damaged_after_the_update_stopped_is_partial(cache, copies):
+@pytest.mark.parametrize(
+    ("update", "stopped"),
+    [(update, stopped) for update in UPDATES for stopped in ("before-transfer", "mid-transfer")]
+    + [("adds-drafter", "after-main-file")],
+)
+def test_every_surface_judges_the_older_copy_by_its_own_files(cache, update, stopped, copies):
+    cache.listing = UPDATES[update]
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
-    cache.manifest(NEW_FILES, NEW)
-    assert cache.row(prefer_local_cache = True).downloaded is True
+    cache.manifest(cache.listing, NEW)
+    if stopped == "mid-transfer":
+        cache.transfer_some()
+    elif stopped == "after-main-file":
+        for name, data in NEW_FILES.items():
+            cache.place(name, data, copy = copies, commit = NEW)
 
+    intact = dict.fromkeys(("hub", "picker", "row"), "downloaded")
+    damaged = dict.fromkeys(intact, "partial")
+    assert cache.surfaces() == intact
     with open(cache.old / MAIN, "r+b") as main:
         main.truncate(25)
+    assert cache.surfaces() == damaged
+    cache.cancel()
+    assert cache.surfaces() == damaged
+    (cache.old / MAIN).write_bytes(OLD_FILES[MAIN])
+    assert cache.surfaces() == intact
+    assert cache.row().update_available is True
 
-    for row in (cache.row(prefer_local_cache = True), cache.row()):
-        assert (row.partial, row.downloaded) == (True, False)
-    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is True
 
-
-@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
-def test_an_update_stopped_after_its_main_file_keeps_the_older_copy(cache, copies):
-    """The finished new file must not hide that the older copy is out of date."""
-    cache.listing = WITH_DRAFTER
-    for name, data in OLD_FILES.items():
-        cache.place(name, data, copy = copies)
+def test_an_older_copy_whose_projector_moved_to_a_newer_snapshot_stays_ready(cache):
+    cache.place(MAIN, OLD_FILES[MAIN])
     cache.manifest(OLD_FILES, OLD)
-    cache.manifest(WITH_DRAFTER, NEW)
-    for name, data in NEW_FILES.items():
-        cache.place(name, data, copy = copies, commit = NEW)
+    cache.place(MMPROJ, OLD_FILES[MMPROJ], commit = NEW)
 
     assert cache.row(prefer_local_cache = True).downloaded is True
-    card = cache.row()
-    assert (card.partial, card.downloaded, card.update_available) == (False, True, True)
-    # The On Device row names the newest snapshot whose weights are whole.
-    newest = cache.repo / "snapshots" / NEW
-    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo, snapshot_dir = newest) is False
+    assert gguf_sources.cached_gguf_source_partial(REPO, QUANT, cache.old) is False
 
 
 def test_a_stopped_drafter_only_update_still_offers_just_the_drafter(cache):

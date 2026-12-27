@@ -1763,16 +1763,23 @@ def is_variant_partial(
     )
 
 
-def whole_copy_left_by_update(
+class QuantCopies(NamedTuple):
+    # A snapshot whose copy is whole by its own revision's file list.
+    whole: Optional[Path]
+    # Every copy is known to have weights that differ from its own revision's.
+    damaged: bool
+
+
+def judge_quant_copies(
     repo_id: str,
     variant: str,
     repo_cache_dir: Optional[Path],
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
-) -> Optional[Path]:
-    """The snapshot a failed or cancelled update was replacing, if it is still whole by its own revision.
+) -> QuantCopies:
+    """Judges each copy by its own revision, whatever a later update left behind.
 
-    Judges only snapshot_dir when given, else every snapshot of the repo.
+    Looks only at snapshot_dir when given, else at every snapshot of the repo.
     """
     from hub.utils import download_manifest
 
@@ -1784,22 +1791,56 @@ def whole_copy_left_by_update(
         )
     )
     if manifest is None or manifest.commit_hash is None:
-        return None
+        return QuantCopies(None, False)
     wants_projector = any(is_mmproj_filename(file.path) for file in manifest.expected_files)
+    verdicts: list[Optional[bool]] = []
     for snapshot in (
         [snapshot_dir]
         if snapshot_dir is not None
         else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
     ):
+        if variant.lower() not in {q.lower() for q in _completed_gguf_variants(snapshot)}:
+            continue
         own = manifest.for_snapshot(snapshot.name)
         if own is not None:
-            whole = download_manifest.verify_against_disk(own, snapshot).ok
+            check = download_manifest.verify_against_disk(own, snapshot)
+            # A missing companion does not damage the weights: another snapshot may hold it.
+            weights_differ = any(
+                not (is_mmproj_filename(name) or is_mtp_drafter_path(name))
+                for name in (*check.missing, *check.size_mismatched)
+            )
+            verdict = True if check.ok else False if weights_differ else None
         else:
             # Manifests from before older_copies existed: the projector is the one companion to ask for.
-            whole = not wants_projector or snapshot_has_gguf_projector(snapshot)
-        if whole and variant.lower() in {q.lower() for q in _completed_gguf_variants(snapshot)}:
-            return snapshot
-    return None
+            verdict = True if not wants_projector or snapshot_has_gguf_projector(snapshot) else None
+        if verdict:
+            return QuantCopies(snapshot, False)
+        verdicts.append(verdict)
+    return QuantCopies(None, bool(verdicts) and None not in verdicts)
+
+
+def is_quant_partial(
+    repo_id: str,
+    variant: str,
+    snapshot_dir: Optional[Path] = None,
+    *,
+    repo_cache_dir: Optional[Path] = None,
+    repo_signal_applies: bool = True,
+    only_snapshot: Optional[Path] = None,
+    variant_state = None,
+) -> bool:
+    """is_variant_partial, minus what a failed or cancelled update says about an older copy that is still whole."""
+    if repo_signal_applies and not is_variant_partial(
+        repo_id,
+        variant,
+        snapshot_dir,
+        repo_cache_dir = repo_cache_dir,
+        variant_state = variant_state,
+    ):
+        return False
+    copies = judge_quant_copies(repo_id, variant, repo_cache_dir, only_snapshot, variant_state)
+    # Without a repo signal nothing has checked the copy's files yet.
+    return copies.whole is None if repo_signal_applies else copies.damaged
 
 
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
@@ -1884,7 +1925,7 @@ def is_gguf_repo_partial(
     has_clean = False
     has_broken = has_legacy_partial
     for variant in variants:
-        if is_variant_partial(
+        if is_quant_partial(
             repo_id,
             variant,
             snapshot_dir,
@@ -1892,8 +1933,6 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
-        ) and not whole_copy_left_by_update(
-            repo_id, variant, repo_cache_dir, variant_state = variant_state
         ):
             has_broken = True
         else:

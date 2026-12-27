@@ -39,7 +39,7 @@ def cached_gguf_source_partial(repo_id: str, quant: str, snapshot: Path) -> bool
     from hub.utils import inventory_scan
 
     repo_cache_dir = snapshot.parent.parent
-    return inventory_scan.is_variant_partial(
+    return inventory_scan.is_quant_partial(
         repo_id,
         quant,
         snapshot,
@@ -47,7 +47,8 @@ def cached_gguf_source_partial(repo_id: str, quant: str, snapshot: Path) -> bool
         repo_signal_applies = inventory_scan.repo_signal_applies_to_snapshot(
             repo_cache_dir, snapshot
         ),
-    ) and not inventory_scan.whole_copy_left_by_update(repo_id, quant, repo_cache_dir, snapshot)
+        only_snapshot = snapshot,
+    )
 
 
 def _prefer_duplicate(

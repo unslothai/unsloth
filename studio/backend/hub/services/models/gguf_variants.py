@@ -2374,7 +2374,7 @@ async def get_gguf_variants_answer(
                     variants.append(detail)
                     continue
                 try:
-                    is_partial = hf_cache_scan.is_variant_partial(
+                    is_partial = hf_cache_scan.is_quant_partial(
                         repo_id,
                         detail.quant,
                         snapshot_dir,
@@ -2383,11 +2383,7 @@ async def get_gguf_variants_answer(
                         repo_signal_applies = (
                             repo_signal_applies if key in complete_here else not detail.downloaded
                         ),
-                    ) and not (
-                        detail.downloaded
-                        and hf_cache_scan.whole_copy_left_by_update(
-                            repo_id, detail.quant, repo_cache_dir, snapshot_scope
-                        )
+                        only_snapshot = snapshot_scope,
                     )
                 except Exception as e:
                     logger.warning(
@@ -3080,8 +3076,18 @@ async def get_gguf_variants_answer(
                 try:
                     snapshot_dir = snap.resolve(strict = True)
                     blobs_dir = (snap.parent.parent / "blobs").resolve()
+                    manifest = download_manifest.read_manifest(
+                        "model", repo_id, quant, hub_cache = snap.parent.parent.parent
+                    )
+                    own = manifest.for_snapshot(snap.name) if manifest else None
+                    if own is not None and own.commit_hash != snap.name:
+                        own = None
+                    # Upstream may have renamed the files since, so look for that revision's names.
+                    main_filenames = (
+                        own and plan_from_expected_files(quant, own.expected_files).main_filenames
+                    ) or requirement.main_filenames
                     copied_sizes = None
-                    for name in requirement.main_filenames:
+                    for name in main_filenames:
                         cached = snap / name
                         blob = cached.resolve(strict = True)
                         size = files.get(name.lower(), 0)
@@ -3106,13 +3112,8 @@ async def get_gguf_variants_answer(
                                 break
                         else:
                             if copied_sizes is None:
-                                manifest = download_manifest.read_manifest(
-                                    "model", repo_id, quant, hub_cache = snap.parent.parent.parent
-                                )
-                                own = manifest.for_snapshot(snap.name) if manifest else None
                                 if (
                                     own is None
-                                    or own.commit_hash != snap.name
                                     or not download_manifest.verify_against_disk(own, snap).ok
                                 ):
                                     break
@@ -3149,17 +3150,20 @@ async def get_gguf_variants_answer(
             requirement = requirements_by_quant.get(variant.quant.lower())
             if variant.quant not in partial_quants or requirement is None:
                 continue
-            kept = hf_cache_scan.whole_copy_left_by_update(
+            kept = hf_cache_scan.judge_quant_copies(
                 repo_id, variant.quant, repo_cache_dir, snapshot_scope
-            )
+            ).whole
+            if kept is None:
+                continue
             # That copy's own blobs: the update may have finished some of its files already.
-            if kept is not None and _is_whole_but_outdated(
-                variant,
-                requirement,
-                _local_main_gguf_blobs_by_quant(
-                    repo_id, repo_cache_dir, hf_token, commit = kept.name
-                ),
-            ):
+            kept_blobs = _local_main_gguf_blobs_by_quant(
+                repo_id, repo_cache_dir, hf_token, commit = kept.name
+            )
+            # A main file it lacks was renamed or split again upstream.
+            replaced = not requirement.main_filenames <= kept_blobs.get(
+                variant.quant.lower(), {}
+            ).keys() and _has_previous_download(variant.quant, requirement)
+            if replaced or _is_whole_but_outdated(variant, requirement, kept_blobs):
                 kept_by_update.add(variant.quant)
                 partial_quants.discard(variant.quant)
                 partial_quant_transports.pop(variant.quant, None)
