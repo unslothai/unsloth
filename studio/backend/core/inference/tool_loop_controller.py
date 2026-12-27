@@ -1400,20 +1400,24 @@ def unrun_calls_card(calls: Sequence[str]) -> tuple[str, dict, str]:
             lines.append(f"and {len(calls) - listed} more")
             break
         listed += times
+        call = call[:_UNRUN_CALLS_CHARS] + "..." * (len(call) > _UNRUN_CALLS_CHARS)
         lines.append(f"{call} ({times} times)" if times > 1 else call)
     try:
         first = json.loads(calls[0])
     except ValueError:
         first = {}
     # Read from the text: the call may be spelled too badly to parse.
-    name = re.search(r'"(?:name|function)"\s*:\s*"([^"]+)"', calls[0])
+    written = re.search(r'"(?:name|function)"\s*:\s*"([^"]+)"', calls[0])
+    name = first.get("name") or first.get("function") or (written[1] if written else "tool")
     arguments = first.get("parameters") or first.get("arguments")
+    if not isinstance(arguments, dict) or len(calls[0]) > _UNRUN_CALLS_CHARS:
+        arguments = {}
     result = (
         f"None of these {len(calls)} calls ran, because they were written as plain text:\n"
         + "\n".join(lines)
         + "\n\nDo not write them again. Answer the user's request yourself now, in the format the user asked for."
     )
-    return name[1] if name else "tool", arguments if isinstance(arguments, dict) else {}, result
+    return name, arguments, result
 
 
 def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:

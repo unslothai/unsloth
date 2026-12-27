@@ -3717,11 +3717,17 @@ def bare_calls_alone(text: str, enabled_tool_names: Optional[set]) -> Optional[l
     while _call_begins(rest) and (end := _balanced_brace_end(rest, 0)) is not None:
         calls.append(rest[: end + 1])
         rest = rest[end + 1 :].lstrip(" \t\n\r;")
-    if (
-        rest
-        and not rest.startswith("{")
-        or any('"parameters"' not in call and '"arguments"' not in call for call in calls)
+    if rest and not _call_begins(rest):
+        # Only an object that is cut ahead of its name may still be a call.
+        if not rest.startswith("{") or _top_level_bare_json_name(rest):
+            return None
+        if _balanced_brace_end(rest, 0) is not None:
+            return None
+    if any(
+        '"parameters"' not in call and '"arguments"' not in call or '"properties"' in call
+        for call in calls
     ):
+        # No arguments, or the schema of the tool.
         return None
     # A call that is spelled too badly to end hides the ones behind it.
     begins = [

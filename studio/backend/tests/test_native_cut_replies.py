@@ -11,11 +11,12 @@ from core.inference.context_refusal import ContextBudgetExceeded
 from core.inference.cut_replies import CutReplies, _closed, _half_written
 from core.inference.orchestrator import InferenceOrchestrator
 from core.inference.tool_call_parser import (
+    bare_calls_alone,
     MAX_ACT_REPROMPTS,
     continue_after_length_message,
     parse_tool_calls_from_text,
 )
-from core.inference.tool_loop_controller import TRUNCATED_TOOL_TURN_MESSAGE
+from core.inference.tool_loop_controller import TRUNCATED_TOOL_TURN_MESSAGE, unrun_calls_card
 
 _LINES = [f'<p class="row{n}">row {n} \u2600 "quoted" \\ done</p>' for n in range(400)]
 _PAGE = "\n".join(["<!doctype html>", *_LINES, "</html>"])
@@ -1069,6 +1070,14 @@ def test_a_model_that_writes_such_calls_again_ends(monkeypatch):
     assert len(_cards(writer)) == 4
 
 
+def test_a_card_takes_no_step_of_the_loop():
+    cut, taken = CutReplies(None), []
+    for step in cut.steps(2):
+        taken.append(step)
+        cut.unrun = ["call"] if len(taken) == 1 else []
+    assert taken == [0, 0, 1]
+
+
 _THREE = "; ".join(_call("llama", f"echo {n}", "terminal") for n in range(3))
 
 
@@ -1091,13 +1100,52 @@ def test_a_whole_list_of_such_calls_is_one_card_too(monkeypatch, window):
         _THREE.replace("terminal", "shell"),
         "[" + _THREE.replace(";", ",") + "]",
         "; ".join(['{"name": "terminal", "version": 3}'] * 3),
+        f'{_THREE}\n{{"result": 5}}',
+        f"{_THREE}; {_call('llama', 'ls', 'shell')}\n\nThese are four calls.",
+        "\n".join(['{"name": "terminal", "parameters": {"type": "object", "properties": {}}}'] * 3),
     ],
-    ids = ["words before", "words after", "a fence", "other tools", "an array", "no calls"],
+    ids = [
+        "words before",
+        "words after",
+        "a fence",
+        "other tools",
+        "an array",
+        "no calls",
+        "another object",
+        "one other tool",
+        "schemas",
+    ],
 )
 def test_calls_in_an_answer_stay_the_text_they_are(monkeypatch, answer):
     writer = _Writer([answer], 4096)
     ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
     assert ran == [] and _cards(writer) == [] and shown[-1] == answer and len(writer.prompts) == 1
+
+
+@pytest.mark.parametrize(
+    "ahead", ["\n\ncall", '\n{"result": 5}'], ids = ["the word call", "another object"]
+)
+def test_words_behind_such_a_call_come_as_they_are_written(monkeypatch, ahead):
+    ahead = _call("llama", "echo", "terminal") + ahead
+    writer = _Writer([ahead + "ing this runs the command. " * 20], 4096)
+    monkeypatch.setattr(writer, "pieces", 4)
+    writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    first = next(event["text"] for event in writer.events if event["type"] == "content")
+    assert len(first) <= len(ahead) + 8
+
+
+def test_the_card_of_a_long_first_call_is_short_and_has_its_name():
+    long = json.dumps({"parameters": {"name": "Bob", "command": "x" * 9000}, "name": "terminal"})
+    name, arguments, result = unrun_calls_card([long, *_THREE.split("; ")])
+    assert name == "terminal" and arguments == {} and len(result) < 1600
+
+
+@pytest.mark.parametrize(
+    "rest, count", [("", 3), ('{"na', 3), ('{"name": "sh', 3), ('{"name": "shell", "pa', None)]
+)
+def test_the_object_the_end_cuts_may_be_no_other_tool(rest, count):
+    calls = bare_calls_alone(f"{_THREE}; {rest}", {"terminal"})
+    assert (calls and len(calls)) == count
 
 
 @pytest.mark.parametrize("count", [1, 2])
@@ -1124,11 +1172,11 @@ def test_only_the_calls_that_may_run_do_in_a_mixed_list(monkeypatch):
 
 
 @pytest.mark.parametrize("style", _LISTED)
-def test_a_list_cut_at_the_callers_limit_ends_like_one_cut_at_the_window(monkeypatch, style):
-    writer = _Writer([_list_of_calls(style, 2000), "Eight are read."], 8192)
-    ran, shown = writer.run(monkeypatch, reply = _answers_next(writer), max_tokens = 1500)
-    assert [call["content"].strip() for call in ran] == [f"page {n}" for n in range(8)]
-    assert shown[-1] == "Eight are read." and writer.caps == [1500, 1500]
+def test_no_call_of_a_list_cut_at_the_callers_limit_runs(monkeypatch, style):
+    writer = _Writer([_list_of_calls(style, 2000)], 8192)
+    ran, shown = writer.run(monkeypatch, max_tokens = 1500)
+    assert ran == [] and _cards(writer) == [] and writer.caps == [1500]
+    assert shown[-1].endswith(TRUNCATED_TOOL_TURN_MESSAGE)
 
 
 def test_a_callers_own_tools_keep_the_length_of_the_callers_limit():

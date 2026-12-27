@@ -1189,10 +1189,9 @@ def run_safetensors_tool_loop(
                 if _balanced_brace_end(bare_probe, 0) is None:
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
                         continue
-                    elif (
-                        _looks_like_enabled_bare_json(bare_probe, _enabled_tool_names)
-                        or bare_calls_alone(bare_probe, _enabled_tool_names) is not None
-                    ):
+                    elif _looks_like_enabled_bare_json(
+                        bare_probe, _enabled_tool_names
+                    ) or bare_calls_alone(bare_probe, _enabled_tool_names):
                         # Oversized open enabled-tool call: drain rather than leak the raw prefix.
                         detect_state = _state_draining
                         continue
@@ -1204,12 +1203,12 @@ def run_safetensors_tool_loop(
                 ):
                     detect_state = _state_draining
                     continue
-                elif blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names) or (
+                elif (
                     # Also where the first call is spelled too badly to parse.
-                    lists_calls and lists_calls(content_buffer) is not None
-                ):
+                    is_list := lists_calls and lists_calls(content_buffer) is not None
+                ) or blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names):
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
-                        in_a_call = stripped.rstrip(" \t\n\r;")[-1] != "}"
+                        in_a_call = is_list and stripped.rstrip(" \t\n\r;")[-1] != "}"
                         continue
                     # Overflow fails closed; a later peer could make streamed text executable.
                     detect_state = _state_draining

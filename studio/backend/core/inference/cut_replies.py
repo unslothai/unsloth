@@ -196,11 +196,11 @@ class CutReplies:
         return cuts <= _CUTS or max(self._tokens, cuts * _reply_floor(self._window)) < _TOKENS
 
     def steps(self, count: int) -> Iterator[int]:
-        """The rest of a cut reply is no step of its own."""
+        """The rest of a cut reply is no step of its own, nor is a card."""
         step = 0
         while step < count:
             yield step
-            step += not (self.text or self.stopped)
+            step += not (self.text or self.stopped or self.unrun)
 
     def joined(self, stream: Iterable) -> Iterator:
         try:
@@ -326,7 +326,7 @@ class CutReplies:
                 # The calls repeat, not the text of one long call.
                 and len(listed) - len(calls_in(said[:half]) if earlier is None else earlier) > 1
             )
-            if different >= runs or again:
+            if (has_room or not whole) and (different >= runs or again):
                 stats.update(truncated = False, finish_reason = "tool_calls")
                 self.was_cut, self.stopped = True, 0
                 self.drops_last = 0 < len(whole) < len(calls)
