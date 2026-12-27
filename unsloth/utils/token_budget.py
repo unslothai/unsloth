@@ -644,7 +644,12 @@ def _image_extent(image):
         from io import BytesIO
         from PIL import Image
         with Image.open(BytesIO(image) if isinstance(image, bytes) else image) as opened:
-            return tuple(opened.size)
+            width, height = opened.size
+            try:  # the collator turns these on their side
+                turned = Image.Image.getexif(opened).get(0x0112) in (5, 6, 7, 8)
+            except Exception:
+                turned = False
+            return (height, width) if turned else (width, height)
     except Exception:
         return None
 
