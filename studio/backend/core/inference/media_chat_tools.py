@@ -57,9 +57,10 @@ def _workflows_after_swap() -> list[str]:
 def offered_media_chat_tools(enabled_tools) -> list[dict]:
     from core.inference.chat_media_swap import request_image_model
     from core.inference.generate_image_tool import (
-        connected_can_edit,
+        connected_edit_workflow,
         connected_image_schema,
         edit_picture_schema,
+        edit_workflow,
         generate_image_schema,
         offers_txt2img,
     )
@@ -73,7 +74,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name not in enabled_tools:
             continue
         if name == "generate_image" and connected is not None:
-            edits = connected_can_edit(*connected)
+            edits = connected_edit_workflow(*connected) is not None
             tools.append(connected_image_schema(connected[1], edits))
             if editing and edits:
                 tools.append(editing)
@@ -90,7 +91,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name == "generate_image":
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
-            if editing and "edit" in (status.get("workflows") or ()):
+            if editing and edit_workflow(status.get("workflows")):
                 tools.append(editing)
         elif status.get("h3_task") != "ref2va":
             # The Ref2VA partition needs a reference, which this text-only tool never sends.
