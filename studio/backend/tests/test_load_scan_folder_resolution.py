@@ -314,10 +314,11 @@ _QWEN4_SHARD = f"{_QWEN4_SNAPSHOT}/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-
     [
         (_QWEN4_SHARD, None, "UD-Q4_K_XL"),
         (_QWEN4_SHARD, "UD-Q4_K_XL", "UD-Q4_K_XL"),
+        (f"{_QWEN4_SNAPSHOT}/UD-Q4_K_XL", None, "UD-Q4_K_XL"),
         (_QWEN4_SNAPSHOT.replace("/", "\\"), "UD-IQ4_XS", "UD-IQ4_XS"),
         (f"{_QWEN4_SNAPSHOT}/", "ud-q4_k_xl", "ud-q4_k_xl"),
     ],
-    ids = ["shard", "shard_and_variant", "windows_snapshot", "trailing_slash"],
+    ids = ["shard", "shard_and_variant", "quant_folder", "windows_snapshot", "trailing_slash"],
 )
 def test_strata_catalog_snapshot_loads_by_repo_id(path, variant, expected):
     request = _request(model_path = path, gguf_variant = variant, engine = "strata")

@@ -10557,16 +10557,13 @@ def _as_strata_catalog_request(request):
     # Strata refuses these files by path; an auto-switch resolves a bare repo id to its snapshot.
     if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
         return request
-    layout = re.search(r"models--[^/]+/snapshots/[^/]+/?(.*)$", path.replace("\\", "/"))
-    inside = layout.group(1).split("/") if layout and layout.group(1) else []
     variant = request.gguf_variant
-    if inside:
-        # A file path names its build by folder; any other file is not a catalog build.
-        if len(inside) != 2 or not inside[1].lower().endswith(".gguf"):
+    folder = re.search(r"models--[^/]+/snapshots/[^/]+/+([^/]+)", path.replace("\\", "/"))
+    if folder:
+        # The quant folder names the build.
+        if variant and variant.lower() != folder.group(1).lower():
             return request
-        if variant and variant.lower() != inside[0].lower():
-            return request
-        variant = inside[0]
+        variant = folder.group(1)
     if not is_qwen4_catalog_selection(QWEN4_REPO, variant):
         return request
     logger.info("Loading the cached Strata build %s by repo id", variant)
