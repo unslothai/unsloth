@@ -174,7 +174,9 @@ function CardFrame({
           aria-label={t("library.selectItem", { name: label })}
           className={cn(
             OVERLAY_CONTROL,
-            "absolute bottom-4 right-4 size-5 rounded-full border-0 opacity-0 transition-opacity group-hover/library-card:opacity-100 focus-visible:opacity-100 data-checked:bg-white data-checked:text-foreground dark:data-checked:bg-neutral-200 dark:data-checked:text-neutral-900 [&_svg]:size-3.5",
+            "absolute size-5 rounded-full border-0 opacity-0 transition-opacity group-hover/library-card:opacity-100 focus-visible:opacity-100 data-checked:bg-white data-checked:text-foreground dark:data-checked:bg-neutral-200 dark:data-checked:text-neutral-900 [&_svg]:size-3.5",
+            // On pictures it sits where the gallery has it.
+            glass ? "left-3 top-3" : "bottom-4 right-4",
             glass && GLASS_CONTROL,
             // The hover outline is lost on a dimmed selected card, so a checked one draws it darker.
             glass && "data-checked:ring-neutral-300",
@@ -212,6 +214,24 @@ function PlayButton({ item }: { item: LibraryItem }) {
         <PlayIcon strokeWidth={2} className="size-3.5 [&_path]:fill-current" />
       )}
     </button>
+  );
+}
+
+/** Moves over for the selection dot. */
+function UnfinishedMark({ selectKey }: { selectKey: string }) {
+  const t = useT();
+  const selected = useCardSelection(selectKey)?.selected;
+  return (
+    <span
+      title={t("imageEdit.unfinishedHint")}
+      className={cn(
+        GLASS_SURFACE,
+        "absolute top-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none transition-transform group-hover/library-card:translate-x-7 motion-reduce:transition-none",
+        selected && "translate-x-7",
+      )}
+    >
+      {t("imageEdit.unfinished")}
+    </span>
   );
 }
 
@@ -265,14 +285,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
       {thumb ? (
         <>
           <ImageThumb item={item} square={square || fileKind(item) !== "image"} />
-          {item.unfinished && (
-            <span
-              title={t("imageEdit.unfinishedHint")}
-              className={cn(GLASS_SURFACE, "absolute top-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none")}
-            >
-              {t("imageEdit.unfinished")}
-            </span>
-          )}
+          {item.unfinished && <UnfinishedMark selectKey={`item:${item.id}`} />}
           {showTime && (
             <span
               className={cn(

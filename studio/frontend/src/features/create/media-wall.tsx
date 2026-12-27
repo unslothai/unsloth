@@ -26,7 +26,11 @@ import {
 } from "react";
 
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
-import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
+import {
+  StripSelectionBar,
+  TileDot,
+  TileTick,
+} from "@/components/gallery-strip-parts";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -144,6 +148,7 @@ const TILE_SHADE =
   "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden";
 const ON_HOVER =
   "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
+const DOT_ON_HOVER = cn(ON_HOVER, "pointer-coarse:opacity-100");
 const HOVER_PLAY_MS = 180;
 const VIEWER_DRAW_MS = 400;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
@@ -402,6 +407,7 @@ const WallTile = memo(function WallTile({
   active,
   stop,
   onPress,
+  onPick,
   fresh,
   tileAction,
   menuItems,
@@ -415,6 +421,7 @@ const WallTile = memo(function WallTile({
   active: boolean;
   stop: boolean;
   onPress: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
+  onPick: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
   tileAction: (item: LibraryItem) => WallAction | null;
   menuItems?: (item: LibraryItem) => ReactNode;
 }) {
@@ -514,7 +521,21 @@ const WallTile = memo(function WallTile({
               className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)}
             />
           )}
-          <span className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden">
+          {visual && (
+            <TileDot
+              label={`Select: ${name || media}`}
+              tabIndex={tabIndex}
+              onPick={(event) => onPick(item, event)}
+              className={DOT_ON_HOVER}
+            />
+          )}
+          <span
+            className={cn(
+              "pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden",
+              visual &&
+                "transition-transform group-hover/tile:translate-x-7.5 group-data-[keyboard]/tile:translate-x-7.5 pointer-coarse:translate-x-7.5 motion-reduce:transition-none",
+            )}
+          >
             {visual && media === "video" && seconds ? (
               <span className={TILE_NOTE}>{clockText(seconds)}</span>
             ) : null}
@@ -625,8 +646,8 @@ export interface ExamplePick {
   ticked: boolean;
   /** Whether the press was a selection, rather than an opening. */
   press: (event: MouseEvent<HTMLElement>) => boolean;
-  /** Starts a selection, where no menu does. */
-  start?: ReactNode;
+  /** Pressed on its dot. */
+  onPick: (event: MouseEvent<HTMLElement>) => void;
 }
 
 export function ExampleTile({
@@ -693,9 +714,16 @@ export function ExampleTile({
         )}
       />
       {picking && <TileTick ticked={pick.ticked} />}
-      {!picking && pick?.start}
       {!picking && (
         <span className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)} />
+      )}
+      {!picking && pick && (
+        <TileDot
+          label={`Select: ${example.name}`}
+          tabIndex={tabIndex}
+          onPick={pick.onPick}
+          className={DOT_ON_HOVER}
+        />
       )}
       <div
         className={cn(
@@ -963,20 +991,15 @@ export function MediaWall({
     () => [...order, ...(offered ?? []).map((example) => exampleKey(example))],
     [order, offered],
   );
-  const offersExamples = active && offered !== undefined;
-  useEffect(() => {
-    if (!offersExamples) return;
-    useCreateView.setState({ examplesShown: true });
-    return () => {
-      useCreateView.setState({ examplesShown: false });
-    };
-  }, [offersExamples]);
   useEffect(() => {
     if (!active) return;
-    const now =
-      picked.on && places.length === 0 ? NO_SELECTION : kept(picked, places);
-    if (now !== picked) setPicked(now);
-  }, [active, picked, places, setPicked]);
+    const now = kept(picked, places);
+    // Clips are selected from the menu, which starts with none.
+    const over =
+      places.length === 0 || (now.ids.size === 0 && kind !== "audio");
+    if (picked.on && over) setPicked(NO_SELECTION);
+    else if (now !== picked) setPicked(now);
+  }, [active, picked, places, kind, setPicked]);
   useEffect(
     () => (active ? () => setPicked(NO_SELECTION) : undefined),
     [active, setPicked],
@@ -1004,14 +1027,14 @@ export function MediaWall({
     },
     [navigate],
   );
-  /** Whether the press was a selection, rather than an opening. */
+  /** Whether the press was a selection, rather than an opening; on the dot it always is. */
   const pick = useCallback(
-    (id: string, event: MouseEvent<HTMLElement>) => {
+    (id: string, event: MouseEvent<HTMLElement>, onDot = false) => {
       const { picked: now } = useCreateView.getState();
       // Safari does not focus a clicked button.
       event.currentTarget.focus();
       if (event.shiftKey) setPicked(extended(now, id, places, null));
-      else if (now.on || event.metaKey || event.ctrlKey)
+      else if (onDot || now.on || event.metaKey || event.ctrlKey)
         setPicked(toggled(now, id));
       else return false;
       return true;
@@ -1023,6 +1046,11 @@ export function MediaWall({
       if (!pick(item.id, event)) setViewing(item.id);
     },
     [pick, setViewing],
+  );
+  const pickOnDot = useCallback(
+    (item: LibraryItem, event: MouseEvent<HTMLElement>) =>
+      void pick(item.id, event, true),
+    [pick],
   );
   const pickedItems = stacks
     .filter((stack) => picked.ids.has(stack.item.id))
@@ -1290,6 +1318,8 @@ export function MediaWall({
                           on: picked.on,
                           ticked: picked.ids.has(exampleKey(example)),
                           press: (event) => pick(exampleKey(example), event),
+                          onPick: (event) =>
+                            void pick(exampleKey(example), event, true),
                         }}
                       />
                     </li>
@@ -1332,6 +1362,7 @@ export function MediaWall({
                         fresh={fresh.has(item.id)}
                         tileAction={tileAction}
                         onPress={press}
+                        onPick={pickOnDot}
                         menuItems={tileMenu}
                       />
                     )}

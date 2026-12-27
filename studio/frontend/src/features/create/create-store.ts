@@ -35,8 +35,6 @@ interface CreateView {
   showNew: () => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
-  /** The wall shows examples, which can be selected like anything else on it. */
-  examplesShown: boolean;
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
   dictating: boolean;
@@ -71,7 +69,6 @@ export const useCreateView = create<CreateView>()(
         set({ starred: false, origin: "all", favorites: false, query: "" }),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
-      examplesShown: false,
       viewing: null,
       setViewing: (viewing) => set({ viewing }),
       dictating: false,

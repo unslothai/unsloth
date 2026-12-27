@@ -7,12 +7,8 @@ import { create } from "zustand";
 
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import type { LibraryItem } from "@/features/library/api";
-import { Checkbox } from "@/components/ui/checkbox";
 import { useCardSelection } from "@/features/library/components/card-selection";
 import { Masonry } from "@/features/library/components/library-cards";
-import { GLASS_CONTROL, OVERLAY_CONTROL } from "@/features/library/surface";
-import { useT } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { useLibraryStore } from "@/features/library/store";
 import { blobToDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
@@ -78,7 +74,6 @@ function LibraryExampleTile({
   example: WallExample;
   onUse: (example: WallExample, how: ExampleUse) => void;
 }) {
-  const t = useT();
   const select = useCardSelection(exampleSelectKey(example.id));
   return (
     <ExampleTile
@@ -97,21 +92,7 @@ function LibraryExampleTile({
                 select.toggle(shiftKey);
                 return true;
               },
-              start: (
-                <Checkbox
-                  checked={false}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    select.toggle(event.shiftKey);
-                  }}
-                  aria-label={t("library.selectItem", { name: example.name })}
-                  className={cn(
-                    OVERLAY_CONTROL,
-                    GLASS_CONTROL,
-                    "absolute top-2.5 left-2.5 z-10 size-5.5 rounded-full border-0 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-                  )}
-                />
-              ),
+              onPick: (event) => select.toggle(event.shiftKey),
             }
           : undefined
       }

@@ -313,13 +313,12 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setEverything,
     setPicked,
     favorites,
-    examplesShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const tab = favorites && kind === "images";
   const origin = originOn(everything && !tab ? null : WALL[kind], asked);
   const shelf = SHELF[kind];
-  const any = useWallStacks(true, WALL[kind]).length > 0 || examplesShown;
+  const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
   return (
     <StripMenu
@@ -371,8 +370,9 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
               },
             ]),
       ]}
+      // Pictures and videos have a dot of their own for it.
       onSelect={
-        any ? () => setPicked({ ...NO_SELECTION, on: true }) : undefined
+        kind === "audio" && any ? () => setPicked({ ...NO_SELECTION, on: true }) : undefined
       }
       onOpenArchive={() =>
         useSettingsDialogStore.getState().openArchivedMedia(shelf)

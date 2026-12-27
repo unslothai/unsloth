@@ -10,7 +10,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,44 @@ export function TileTick({ ticked }: { ticked: boolean }) {
     >
       {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3.5" />}
     </span>
+  );
+}
+
+/** The same dot before anything is selected: it comes up on hover and starts a selection. */
+export function TileDot({
+  label,
+  tabIndex,
+  onPick,
+  className,
+}: {
+  label: string;
+  tabIndex?: number;
+  onPick: (event: MouseEvent<HTMLElement>) => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={tabIndex}
+      aria-label={label}
+      onClick={(event) => {
+        onPick(event);
+        // The dot gives way to a tick, so the tile takes the focus.
+        event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-open]")?.focus();
+      }}
+      className={cn(
+        "group/dot absolute left-1.5 top-1.5 z-10 grid size-7.5 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
+        className,
+      )}
+    >
+      <span className="grid size-5.5 place-items-center rounded-full bg-black/35 ring-[1.5px] ring-white/85 transition-colors group-hover/dot:bg-black/60">
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          strokeWidth={2.5}
+          className="size-3.5 opacity-0 transition-opacity group-hover/dot:opacity-100"
+        />
+      </span>
+    </button>
   );
 }
 
