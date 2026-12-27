@@ -1079,6 +1079,12 @@ class ImageReplicaPool(ReplicaPool):
             return True
         return server is not None and not server.is_alive()
 
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        from .diffusion_lora import LoraReloadRequiredError
+
+        # Another copy would refuse for the same reason.
+        return isinstance(exc, LoraReloadRequiredError)
+
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib

@@ -1529,7 +1529,13 @@ def test_replica_child_load_binds_the_loading_account_context(monkeypatch):
 class _MergedLoraRig:
     """Both cards hold a quantized single file with its LoRAs merged into the weights; only the renders are stand-ins."""
 
-    def __init__(self, cr, monkeypatch, loras):
+    def __init__(
+        self,
+        cr,
+        monkeypatch,
+        loras,
+        cards = (1,),
+    ):
         import test_diffusion_lora_replace_in_place as host
         from core.inference import diffusion as d
         from core.inference.diffusion_families import (
@@ -1582,7 +1588,7 @@ class _MergedLoraRig:
         self.pool = cr.ImageReplicaPool(
             primary,
             self.state,
-            cr.ReplicaLoadPlan(0, (1,), "auto", "test plan"),
+            cr.ReplicaLoadPlan(0, cards, "auto", "test plan"),
             cr.child_load_kwargs({**KLEIN, "loras": loras}),
             1,
         )
@@ -1674,6 +1680,67 @@ def test_a_second_card_that_cannot_take_the_new_lora_leaves_the_picture_to_the_f
         assert rig.beside_a_slow_render(**rig.default("after")) == "cuda:0"
         d = rig.pool.describe()
         assert d["failovers"] == 1 and d["cards"][1]["status"] == "dead"
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+def test_a_refused_lora_goes_to_the_first_card_and_not_to_another_copy(monkeypatch):
+    from core.inference.diffusion_lora import LoraReloadRequiredError
+
+    cr = _cr()
+    rig = _MergedLoraRig(cr, monkeypatch, [X], cards = (1, 2))
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) in ("cuda:1", "cuda:2")
+        assert _until(lambda: all(lane.status == "ready" for lane in rig.pool.lanes))
+        rig.pool.run_request({"prompt": "change", "loras": [Y]})
+
+        def refuse(kw):
+            raise LoraReloadRequiredError("no room")
+
+        rig.before_child = refuse
+        assert rig.beside_a_slow_render(**rig.default("after")) == "cuda:0"
+        assert [lane.status for lane in rig.pool.lanes] == ["dead", "ready"]
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+def test_a_change_on_the_first_card_after_the_check_leaves_the_request_its_own_lora(monkeypatch):
+    from core.inference import diffusion as d
+
+    cr = _cr()
+    rig = _MergedLoraRig(cr, monkeypatch, [X])
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+        rig.pool.run_request({"prompt": "change", "loras": [Y]})
+        rig.before_child = lambda kw: rig.host._apply(rig.state, [Z])
+        assert rig.beside_a_slow_render(**rig.default("after")) == "cuda:1"
+        assert d._load_lora_specs(rig.child._state.pipe) == [{"id": "y", "weight": 0.8}]
+        rig.before_child = lambda kw: None
+        assert rig.beside_a_slow_render(**rig.default("next")) == "cuda:1"
+        rig.assert_second_card_holds_the_same()
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+def test_a_request_for_a_lora_that_needs_a_reload_still_says_so_and_keeps_the_copy(monkeypatch):
+    from core.inference.diffusion_lora import LoraReloadRequiredError
+
+    cr = _cr()
+    rig = _MergedLoraRig(cr, monkeypatch, [X])
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+
+        def refuse(**kw):
+            raise LoraReloadRequiredError("needs a reload")
+
+        monkeypatch.setattr(rig.pool._owner, "_primary", refuse)
+        with pytest.raises(LoraReloadRequiredError, match = "needs a reload"):
+            rig.pool.run_request({"prompt": "other", "loras": [Y]})
+        d = rig.pool.describe()
+        assert d["failovers"] == 0 and d["cards"][1]["status"] == "ready"
     finally:
         rig.gate.release()
         cr.stop_pool(rig.pool)
