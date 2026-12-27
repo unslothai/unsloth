@@ -115,27 +115,20 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
 
 
 def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
-    # MiMo-VL's F16 projector overflows, so F32 must win whatever the blobs hash to.
-    snap = _snapshot(tmp_path)
-    identity = {"general.base_model.0.repo_url": "https://huggingface.co/XiaomiMiMo/MiMo-VL-7B"}
-    fields = {
-        **identity,
-        **_WEIGHT,
-        "general.architecture": "qwen2vl",
-        "general.name": "MiMo-VL-7B",
-    }
-    _cached(snap, "unsloth/Q4_K_M/MiMo-VL-7B-Q4_K_M.gguf", fields)
-    paths = {
-        tag: _cached(
-            snap,
-            f"vendor/{name}.gguf",
-            {**identity, **_PROJECTOR, "general.name": "MiMo VL 7B", "general.description": tag},
-        )
-        for tag, name in (("F16", "mmproj-MiMo-VL-7B-F16"), ("F32", "mmproj-F32"))
-    }
-
-    config = ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M")
-    assert config.gguf_mmproj_file == str(paths["F32"].resolve())
+    url = {"general.base_model.0.repo_url": "https://huggingface.co/XiaomiMiMo/MiMo-VL-7B"}
+    for folder, identity in (("weights", {}), ("vendor", url)):
+        snap = _snapshot(tmp_path / folder)
+        fields = {
+            **identity,
+            **_WEIGHT,
+            "general.architecture": "qwen2vl",
+            "general.name": "MiMo-VL-7B",
+        }
+        weight = _cached(snap, "weights/MiMo-VL-7B-Q4_K_M.gguf", fields)
+        proj = {**identity, **_PROJECTOR, "general.name": "MiMo VL 7B"}
+        _cached(snap, f"{folder}/mmproj-MiMo-VL-7B-F16.gguf", proj)
+        safe = _cached(snap, f"{folder}/mmproj-F32.gguf", {**proj, "general.description": "F32"})
+        assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(safe.resolve())
 
 
 def test_same_family_and_size_do_not_make_a_text_model_multimodal(tmp_path):
@@ -172,6 +165,21 @@ def test_another_sizes_projector_is_refused(tmp_path):
     )
     config = ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M")
     assert config.gguf_mmproj_file == str(own.resolve())
+
+
+def test_smolvlm_projectors_are_not_interchangeable(tmp_path):
+    snap = _snapshot(tmp_path)
+    shared = {"general.basename": "SmolVLM"}
+    weight = _cached(
+        snap,
+        "256M/SmolVLM-256M-Instruct-Q4_K_M.gguf",
+        {**shared, "general.type": "model", "general.architecture": "smolvlm"},
+    )
+    proj = {**shared, "general.type": "mmproj", "general.architecture": "clip"}
+    _cached(snap, "500M/mmproj-SmolVLM-500M-Instruct-F16.gguf", proj)
+    assert not is_vision_model(str(weight))
+    own = _cached(snap, "vendor/mmproj-SmolVLM-256M-Instruct-F16.gguf", proj)
+    assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(own.resolve())
 
 
 def test_native_grant_never_opens_a_sibling_folder(tmp_path, monkeypatch):

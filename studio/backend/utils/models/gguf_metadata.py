@@ -955,13 +955,18 @@ def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optiona
     return True, ""
 
 
-_SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?b", re.IGNORECASE)
+_SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?[bm]", re.IGNORECASE)
 
 
 def _model_size_tokens(path: str) -> frozenset[str]:
     meta = read_gguf_general_metadata(path) or {}
     text = " ".join(
-        (meta.get("general.name") or "", meta.get("general.basename") or "", Path(path).stem)
+        (
+            meta.get("general.name") or "",
+            meta.get("general.basename") or "",
+            meta.get("general.size_label") or "",
+            Path(path).stem,
+        )
     )
     return frozenset(
         token.lower() for token in re.split(r"[\s_\-]+", text) if _SIZE_TOKEN_RE.fullmatch(token)
