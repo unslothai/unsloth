@@ -2909,8 +2909,10 @@ def _recall_transcript(branch_messages, thread_id: str):
     return entry[0], entry[1], entry[2]
 
 
-# Beside a found turn, in place of its weakest match: they may correct it.
+# Beside a found turn, before its weaker matches: they may correct it.
 _LATER_TURNS = 2
+# And this many where the passages leave room.
+_LATER_TURNS_IN_FREE_ROOM = 20
 
 
 def _asks_by_words(conn, scope: str, query: str, on_branch) -> bool:
@@ -2973,7 +2975,7 @@ def _candidates(
     return list(hits.values())[:fetch]
 
 
-def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch, most: int) -> dict:
+def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch) -> dict:
     """The later turns most like the best match by meaning: a correction seldom repeats the question's words."""
     best = max(
         (hit for hit in hits if hit.dense_score is not None),
@@ -3003,21 +3005,27 @@ def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch,
             and on_branch(later["document_id"])
         ):
             found[chunk_id] = retrieval.Hit(chunk_id, score, dense_score = score), later
-            if len(found) == most:
+            if len(found) == _LATER_TURNS_IN_FREE_ROOM:
                 break
     return found
 
 
-def _no_longer_than(plain: list, best, hits: list, size) -> list:
-    """What of ``hits`` fits where words alone would show ``plain``: the best match first, then in order."""
+def _no_longer_than(plain: list, best, later: list, hits: list, size) -> list:
+    """What fits where words alone would show ``plain``: the best match by meaning and the best by words,
+    then the later turns, then the others. Room that is left goes to more later turns: most are short."""
     room = size(plain)
-    ids = {hit.chunk_id for hit in hits}
-    found = [*hits, *(hit for hit in plain if hit.chunk_id not in ids)]
-    kept: list = []
-    for hit in [best, *found]:
-        if hit not in kept and len(kept) <= len(plain) and size([*kept, hit]) <= room:
-            kept.append(hit)
-    return [hit for hit in found if hit in kept]
+    kept: dict = {}
+
+    def keep(some: list, most: int) -> None:
+        for hit in some:
+            if len(kept) == most:
+                return
+            if hit.chunk_id not in kept and size([*kept.values(), hit]) <= room:
+                kept[hit.chunk_id] = hit
+
+    keep([best, plain[0], *later[:_LATER_TURNS], *hits, *plain], len(plain) + 1)
+    keep(later, len(plain) + 1 + len(later))
+    return list(kept.values())
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3620,27 +3628,17 @@ def _recall(
         if plain is not None:
             hits = hits if hits and plain else plain
         if plain:
-            # Before the later turns come in: they are scored by likeness to this match.
             best = max(hits, key = lambda hit: hit.dense_score or 0.0)
-            after = limit > 2 and _what_came_after(
-                conn,
-                scope,
-                query,
-                hits,
-                model,
-                on_branch,
-                min(_LATER_TURNS, limit - 2),
-            )
-            if after:
-                for hit in hits:
-                    after.pop(hit.chunk_id, None)
-                first = hits[: limit + 1 - len(after)]
-                if best not in first:
-                    first[-1] = best
-                hits = first + [hit for hit, _ in after.values()]
-                rows.update((chunk_id, row) for chunk_id, (_, row) in after.items())
+            later = {}
+            if limit > 1:
+                later = _what_came_after(conn, scope, query, hits, model, on_branch)
+                rows.update((chunk_id, row) for chunk_id, (_, row) in later.items())
             hits = _no_longer_than(
-                plain, best, hits, lambda some: len(without_image_names(shown(some)[0]))
+                plain,
+                best,
+                [hit for hit, _ in later.values()],
+                hits,
+                lambda some: len(without_image_names(shown(some)[0])),
             )
         if not hits:
             return None

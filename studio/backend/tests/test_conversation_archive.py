@@ -5951,8 +5951,8 @@ def test_the_later_statement_about_the_same_thing_comes_with_the_older_one(conn,
 
     text, _ = conversation_archive.recall(THREAD, asked, top_k = 4)
     assert "340 euros" in text and "410 euros" in text
-    # With little room it stays at the best matches.
-    assert len(conversation_archive.recall(THREAD, asked, top_k = 2)[1]) == 2
+    # With little room the best match stays.
+    assert "340 euros" in conversation_archive.recall(THREAD, asked, top_k = 2)[0]
 
 
 def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypatch):
@@ -6012,6 +6012,55 @@ def test_a_later_turn_does_not_take_the_place_of_the_best_match(conn, monkeypatc
     assert fact in found[0]
 
 
+def test_the_correction_comes_before_chance_matches_in_a_chat_of_short_turns(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ())
+    near = {
+        "teeth": (1.0, 0.0),
+        "340 euros": (0.8, 0.6),
+        "410 euros": (0.5, 0.8),
+        "lamp": (0.4, 0.86),
+    }
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            first, second = next((v for word, v in near.items() if word in text), (0.0, 0.0))
+            rest = max(0.0, 1.0 - first**2 - second**2) ** 0.5
+            out.append([first, second, *[0.0] * 29, rest])
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    _archive(_turn("What does the letter say?", "It is the offer of your dentist: 340 euros."))
+    _archive(_turn("How much should I pay for mowing the lawn?", "Ten is common."))
+    _archive(_turn("Can I repair a cracked pot?", "Yes, with epoxy."))
+    _archive(_turn("There is a second letter.", "Dr Brandt now asks 410 euros."))
+    _archive(_turn("What is a fair price for my old lamp?", "Look at three like it."))
+    _talk(30)
+    for index in range(4):
+        _archive(_turn(f"Do I have to pay to park in street {index}?", "Yes."))
+
+    asked = "How much will I have to pay to repair my teeth?"
+    text = conversation_archive.recall(THREAD, asked, top_k = 4)[0]
+    assert "340 euros" in text and "410 euros" in text
+
+
+def test_room_left_by_short_turns_goes_to_more_later_turns():
+    from types import SimpleNamespace
+
+    hits = [SimpleNamespace(chunk_id = str(n), chars = n) for n in range(100)]
+    sizes = lambda some: sum(hit.chars for hit in some)  # noqa: E731
+    keep = conversation_archive._no_longer_than
+    plain, later = [hits[50], hits[48]], hits[5:15]
+
+    def ids(best, others):
+        return [hit.chars for hit in keep(plain, best, later, others, sizes)]
+
+    # The best match, the best by words and later turns; room that is left goes to later turns too.
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
+    # A best match that is too long leaves its place.
+    assert ids(hits[99], [hits[99], hits[30]]) == [50, 5, 6, 7, 8, 9, 10]
+
+
 @pytest.mark.parametrize("left", [False, True])
 def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkeypatch, left):
     import random
@@ -6045,8 +6094,8 @@ def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkey
     keep = conversation_archive._no_longer_than
     lost = []
 
-    def checked(plain, best, hits, size):
-        kept = keep(plain, best, hits, size)
+    def checked(plain, best, later, hits, size):
+        kept = keep(plain, best, later, hits, size)
         lost.append(size([best]) <= size(plain) and best not in kept)
         return kept
 
