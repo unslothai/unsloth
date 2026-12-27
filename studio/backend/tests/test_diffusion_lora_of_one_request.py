@@ -38,7 +38,7 @@ def engine(tmp_path, monkeypatch):
     from safetensors.torch import save_file
 
     if i8._int8_tensor_api() is None:
-        pytest.skip("this PyTorch has no INT8 weights")
+        pytest.skip(reason = "torchao's INT8 tensor class is missing in this PyTorch build")
     install_peft_torchao_dispatch_guard()
     base, model = tmp_path / "base", _transformer()
     _write_base(base, model)

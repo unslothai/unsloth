@@ -211,6 +211,40 @@ def test_the_loads_pair_comes_back_after_its_small_one_sat_in_the_large_place():
     assert torch.equal(_picture(state), first) and _where(state) == where
 
 
+@pytest.mark.parametrize("ends", ["no fit", "stop", "error"])
+def test_dealing_all_out_again_ends_after_one_more_try(monkeypatch, ends):
+    pair = [("one", 1.0), ("small", 0.5)]
+    state = _load(pair)
+    for loras in ([("two", 1.0), ("mini", 1.0)], [("small", 1.0)]):
+        _apply(state, loras)
+    before, held = _picture(state), state.pipe._unsloth_loras
+    real, cancel, tries = slot.plan, threading.Event(), []
+
+    def plan(*args):
+        tries.append(1)
+        if len(tries) == 2 and ends == "stop":
+            cancel.set()
+        if len(tries) == 2 and ends == "no fit":
+            raise slot.NoFit("too wide")
+        return real(*args)
+
+    def write(*_args):
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(slot, "plan", plan)
+    if ends == "error":
+        monkeypatch.setattr(slot, "write", write)
+    refusal = RuntimeError if ends == "stop" else dl.LoraReloadRequiredError
+    with pytest.raises(refusal, match = diff.DIFFUSION_CANCELLED_MSG if ends == "stop" else None):
+        _apply(state, pair, cancel)
+    assert len(tries) == 2
+    if ends == "error":
+        assert torch.equal(_picture(state), _picture(types.SimpleNamespace(pipe = _flux())))
+    else:
+        assert torch.equal(_picture(state), before) and state.pipe._unsloth_loras == held
+    monkeypatch.undo()
+
+
 @pytest.mark.parametrize("beside", [[], [("two", 0.5)]])
 def test_a_smaller_lora_equals_its_file_filled_up_with_zeros(files, monkeypatch, beside):
     from safetensors.torch import load_file
