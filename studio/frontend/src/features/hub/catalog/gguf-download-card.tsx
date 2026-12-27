@@ -101,6 +101,7 @@ import {
   CardDivider,
   DeleteConfirmDialog,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
   useConfigureIntent,
   UpdateConfirmDialog,
@@ -1172,6 +1173,8 @@ export function GgufDownloadCard({
         job={job}
         tone="danger"
         message={error ?? "No GGUF quantizations found in this repository."}
+        actionLabel={error ? "Reload" : undefined}
+        onAction={error ? () => void refresh() : undefined}
       />
     );
   }
@@ -1179,7 +1182,13 @@ export function GgufDownloadCard({
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !selected?.downloaded ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloadingThisVariant ? progress : null}
         dialogs={

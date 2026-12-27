@@ -8,7 +8,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# run_pwsh treats this as the verdict, so a real result is never retried as a startup crash.
+# run_pwsh takes this as the verdict, so a real result is not retried as a crash.
 _VERDICT = "All Get-UvSafeRequirementsPath checks passed"
 INSTALL_PS1 = REPO_ROOT / "install.ps1"
 

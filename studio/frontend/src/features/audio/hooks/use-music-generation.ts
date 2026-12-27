@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { runAudio } from "../api";
-import { reportAudioFailure } from "../audio-failure-actions";
 import {
   type AudioOptionSpec,
   type AudioOptionValues,
-  audioOptionLabel,
   audioOptionsForRequest,
-  missingRequiredAudioOptions,
 } from "../audio-options";
 import { selectionExpired } from "../audio-run-request";
 import type { AudioSourceInputHandle } from "../components/audio-source-input";
@@ -35,9 +31,7 @@ import { useAudioMusicStore } from "../stores/audio-music-store";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
 import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
-import type { AudioGallery } from "./use-audio-gallery";
-import type { AudioModelSlot } from "./use-audio-model-slot";
-import { showRunResult } from "./use-clone-generation";
+import type { RunGeneration } from "./use-generation-run";
 
 const MUSIC_PREVIEW_CAPABILITIES: MusicCapabilities = {
   modes: [
@@ -65,21 +59,7 @@ function requestedVariations(
 
 export function useMusicGeneration({
   status,
-  busyRef,
-  setBusy,
-  updateGenerationPhase,
-  generateAbort,
-  setMode,
-  setAdvancedOpen,
-  refreshStatus,
-  activeRef,
-  modeRef,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-  pendingTranscribeRelease,
-  replayQueuedTtsPick,
+  runGeneration,
   lyrics,
   description,
   advancedOptionSpecs,
@@ -88,33 +68,17 @@ export function useMusicGeneration({
   toolBlocker,
   modelName,
   musicLoaded,
-}: Pick<
-  AudioHostState,
-  | "status"
-  | "busyRef"
-  | "setBusy"
-  | "updateGenerationPhase"
-  | "generateAbort"
-  | "setMode"
-  | "setAdvancedOpen"
-  | "refreshStatus"
-  | "activeRef"
-  | "modeRef"
-> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
-  > &
-  Pick<AudioModelSlot, "pendingTranscribeRelease" | "replayQueuedTtsPick"> & {
-    lyrics: string;
-    description: string;
-    advancedOptionSpecs: AudioOptionSpec[];
-    audioOptionValues: AudioOptionValues;
-    toolOptions: AudioOptionValues | undefined;
-    toolBlocker: string | null;
-    modelName: string | null;
-    musicLoaded: boolean;
-  }) {
+}: Pick<AudioHostState, "status"> & {
+  runGeneration: RunGeneration;
+  lyrics: string;
+  description: string;
+  advancedOptionSpecs: AudioOptionSpec[];
+  audioOptionValues: AudioOptionValues;
+  toolOptions: AudioOptionValues | undefined;
+  toolBlocker: string | null;
+  modelName: string | null;
+  musicLoaded: boolean;
+}) {
   const pickedMode = useAudioMusicStore((state) => state.mode);
   const song = useAudioMusicStore((state) => state.song);
   const sfx = useAudioMusicStore((state) => state.sfx);
@@ -189,111 +153,65 @@ export function useMusicGeneration({
 
   const handleGenerate = useCallback(async () => {
     if (!rule || blocker) return;
-    if (busyRef.current) return;
-    busyRef.current = "generating";
-    setBusy("generating");
-    updateGenerationPhase("preparing");
-    const releaseInFlight = pendingTranscribeRelease.current;
-    if (releaseInFlight && !(await releaseInFlight)) {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      setMode("transcribe");
-      return;
-    }
-    const missingOptions = missingRequiredAudioOptions(
-      advancedOptionSpecs,
-      audioOptionValues,
-    );
-    if (missingOptions.length > 0) {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      setAdvancedOpen(true);
-      toast.error(
-        `Set ${missingOptions.map((spec) => audioOptionLabel(spec.name)).join(", ")} in Advanced before generating.`,
-      );
-      return;
-    }
-    const request = buildMusicRunRequest({
-      rule,
-      description,
-      lyrics,
-      song,
-      sfx,
-      edit,
-      // Panel options override Advanced: panels own their options.
-      options: {
-        ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
-        ...toolOptions,
-      },
-    });
     const reloads = notice !== null;
-    setRunStatus(
-      reloads
-        ? `Reloading ${modelName ?? "the model"} for ${variations} variations…`
-        : rule.id === "edit"
-          ? "Editing the clip…"
-          : variations > 1
-            ? `Making ${variations} variations…`
-            : rule.id === "sfx"
-              ? "Making the sound…"
-              : "Making the music…",
-    );
-    const controller = new AbortController();
-    generateAbort.current = controller;
-    updateGenerationPhase("generating");
-    try {
-      await runMusicTakes({
-        request,
-        count: variations,
-        how: rule.variations?.how ?? null,
-        signal: controller.signal,
-        run: (take) => runAudio(take, controller.signal),
-        onStatus: setRunStatus,
-        onTake: (response) =>
-          showRunResult({
-            response,
-            text: request.text || request.music?.lyrics || "",
-            workflow: "music",
-            refreshGallery,
-            selectClip,
-            setFallbackClip,
-            setSelectedId,
-          }),
-      });
-      updateGenerationPhase("finishing");
-      if (reloads) await refreshStatus();
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        reportAudioFailure(error);
-        updateGenerationPhase("finishing");
-        const message =
-          error instanceof Error ? error.message : "Music generation failed.";
-        setGenerationError(message);
-        toast.error(message);
-        await refreshStatus();
-      }
-    } finally {
-      setRunStatus(null);
-      generateAbort.current = null;
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      if (activeRef.current && modeRef.current === "speak")
-        replayQueuedTtsPick();
-    }
+    await runGeneration({
+      requiredOptions: {
+        specs: advancedOptionSpecs,
+        values: audioOptionValues,
+        before: "generating",
+      },
+      run: async ({ signal, finishing, show }) => {
+        const request = buildMusicRunRequest({
+          rule,
+          description,
+          lyrics,
+          song,
+          sfx,
+          edit,
+          // Panel options override Advanced: panels own their options.
+          options: {
+            ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
+            ...toolOptions,
+          },
+        });
+        setRunStatus(
+          reloads
+            ? `Reloading ${modelName ?? "the model"} for ${variations} variations…`
+            : rule.id === "edit"
+              ? "Editing the clip…"
+              : variations > 1
+                ? `Making ${variations} variations…`
+                : rule.id === "sfx"
+                  ? "Making the sound…"
+                  : "Making the music…",
+        );
+        await runMusicTakes({
+          request,
+          count: variations,
+          how: rule.variations?.how ?? null,
+          signal,
+          run: (take) => runAudio(take, signal),
+          onStatus: setRunStatus,
+          onTake: (response) =>
+            show({
+              response,
+              text: request.text || request.music?.lyrics || "",
+              workflow: "music",
+            }),
+        });
+        finishing();
+      },
+      refreshAfter: reloads ? ["success"] : [],
+      failed: "Music generation failed.",
+      setError: setGenerationError,
+      onEnd: () => setRunStatus(null),
+    });
   }, [
     rule,
     blocker,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    pendingTranscribeRelease,
-    setMode,
+    runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
-    setAdvancedOpen,
     description,
     lyrics,
     song,
@@ -303,15 +221,6 @@ export function useMusicGeneration({
     notice,
     modelName,
     variations,
-    generateAbort,
-    refreshGallery,
-    selectClip,
-    setFallbackClip,
-    setSelectedId,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    replayQueuedTtsPick,
   ]);
 
   return {

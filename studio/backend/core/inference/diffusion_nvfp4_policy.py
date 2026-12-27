@@ -9,6 +9,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 PRECISION_NVFP4 = "nvfp4"
 PRECISION_FP8 = "fp8"
 PRECISION_BF16 = "bf16"
@@ -419,13 +421,19 @@ def quantize_with_policy(
     fp8_fqns = {fqn for fqn, precision in assignment.items() if precision == PRECISION_FP8}
 
     def nvfp4_filter(module: Any, fqn: str = "") -> bool:
-        return fqn in nvfp4_fqns
+        if fqn not in nvfp4_fqns:
+            return False
+        raise_if_load_stopped()
+        return True
 
     def fp8_filter(module: Any, fqn: str = "") -> bool:
         if fqn not in fp8_fqns:
             return False
         weight = getattr(module, "weight", None)
-        return type(weight) is torch.nn.Parameter and weight.dtype == torch.bfloat16
+        if not (type(weight) is torch.nn.Parameter and weight.dtype == torch.bfloat16):
+            return False
+        raise_if_load_stopped()
+        return True
 
     quantize_(transformer, _make_quant_config(TQ_NVFP4), filter_fn = nvfp4_filter)
     quantize_(

@@ -85,7 +85,7 @@ _INT8_PREVERIFY_ROWS = 256
 
 
 class MlxCancelled(Exception):
-    """Raised in the mflux step callback to stop at the next step."""
+    """Raised at a weight slice or denoising step when Studio cancels the operation."""
 
 
 def clear_exception_locals(exc: Optional[BaseException]) -> None:
@@ -819,13 +819,24 @@ class MfluxRuntime:
     """The only code that imports mlx / mflux; tests replace it through backend.runtime_factory."""
 
     def build(
-        self, model_path: str, *, model_config: str, precision: str, te_bits: Optional[int]
+        self,
+        model_path: str,
+        *,
+        model_config: str,
+        precision: str,
+        te_bits: Optional[int],
+        cancel_event: Optional[threading.Event] = None,
     ) -> Any:
         import mlx.core as mx
         import mlx.nn as nn
         from mflux.models.common.config.model_config import ModelConfig
         from mflux.models.z_image import ZImage
 
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise MlxCancelled("cancelled")
+
+        check_cancelled()
         config = getattr(ModelConfig, model_config.replace("-", "_"))()
         model = ZImage(
             model_config = config,
@@ -833,6 +844,7 @@ class MfluxRuntime:
             quantize = None,
             compute_precision = mx.float16 if precision == "float16" else None,
         )
+        check_cancelled()
         if te_bits:
             _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
@@ -841,7 +853,9 @@ class MfluxRuntime:
         for component in (model.transformer, model.vae, model.text_encoder):
             arrays = [a for _name, a in tree_flatten(component.parameters())]
             for start in range(0, len(arrays), 32):
+                check_cancelled()
                 mx.eval(arrays[start : start + 32])
+        check_cancelled()
         mx.eval(model.parameters())
         model._unsloth_te_bits = te_bits
         try:  # mflux without this module cannot rebuild the encoder, so never release it
@@ -1160,6 +1174,8 @@ class _MlxState:
     load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
+    # Dropped with the last user of this state, so a render that outlives an unload keeps its files.
+    copy_lease: Any = None
 
 
 @dataclass
@@ -1387,7 +1403,9 @@ def resolve_variant_base(
 ) -> str:
     """Same base as the diffusers loader: trusted base_model tag, variant name, default; cache-only: recorded first."""
     if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
-        return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        from core.inference.diffusion_compat import klein_base_for_pick
+        base = _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        return klein_base_for_pick(fam, base, repo_id, gguf_filename, allow_network = False)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
         if named:
@@ -1666,7 +1684,7 @@ class MlxDiffusionBackend:
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
-        model = state = displaced = None
+        model = state = displaced = lease = None
         building = published = False
         try:
             from utils.torch_warmup import hand_media_imports_to_load
@@ -1725,13 +1743,15 @@ class MlxDiffusionBackend:
             if revision is None:
                 st = os.stat(gguf_path)
                 revision = f"local-{st.st_size}-{int(st.st_mtime)}"
-            out_dir = convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits)
+            out_dir, lease = convert.claim_copy(
+                convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits),
+                source_path = gguf_path,
+            )
             self._set_phase(_load_token, "finalizing", 0.0)
             t1 = time.perf_counter()
             if convert.conversion_complete(out_dir, source_path = gguf_path):
                 timings["convert_cached"] = True
             else:
-                out_dir.mkdir(parents = True, exist_ok = True)
 
                 def _progress(done: int, total: int) -> None:
                     self._set_phase(_load_token, "finalizing", (done / total) if total else 0.0)
@@ -1778,7 +1798,10 @@ class MlxDiffusionBackend:
                 model_config = model_config,
                 precision = precision,
                 te_bits = te_bits,
+                cancel_event = _cancel_event,
             )
+            if _cancel_event.is_set():
+                return
             runtime.cache_text_encodings(model)
             timings["build_s"] = round(time.perf_counter() - t2, 3)
             t3 = time.perf_counter()
@@ -1802,6 +1825,7 @@ class MlxDiffusionBackend:
                 load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
+                copy_lease = lease,
             )
             with self._lock:
                 if self._load_token != _load_token:
@@ -1829,6 +1853,7 @@ class MlxDiffusionBackend:
                 int8_info,
                 timings,
             )
+            convert.remove_replaced_copies(out_dir, source_path = gguf_path)
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             clear_exception_locals(exc)
             if self._load_token != _load_token or _cancel_event.is_set():
@@ -1851,7 +1876,7 @@ class MlxDiffusionBackend:
                     self._loading.error = redact_native_paths(str(exc))
         finally:
             # A cached exception can retain this frame, keeping any model in its locals alive.
-            model = state = displaced = int8_scope = None
+            model = state = displaced = lease = int8_scope = None
             if building and not published and self._runtime is not None:
                 self._runtime.free()
 
@@ -2237,7 +2262,7 @@ class MlxDiffusionBackend:
                 # Barrier: on return the cancelled generation has released the model.
                 with self._generate_lock:
                     pass
-                # A build cannot be interrupted, and callers treat this return as "memory is free".
+                # Wait for the active build slice and cleanup before reporting memory free.
                 if worker is not None and worker is not threading.current_thread():
                     worker.join()
                 with self._lock:

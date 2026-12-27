@@ -68,12 +68,13 @@ export function catalogById(
   return map;
 }
 
-/** Without an ASR tag, More picks load as speech, not speech-to-text. */
+const CHAT_TAGS: readonly string[] = ["text-generation", "image-text-to-text"];
+
 export function withCatalogPipelineTag<
   M extends { pipelineTag?: string | null },
 >(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {
-  if (meta.pipelineTag || byId.get(id.trim().toLowerCase())?.task !== "asr")
-    return meta;
+  if (meta.pipelineTag && !CHAT_TAGS.includes(meta.pipelineTag)) return meta;
+  if (byId.get(id.trim().toLowerCase())?.task !== "asr") return meta;
   return { ...meta, pipelineTag: "automatic-speech-recognition" };
 }
 

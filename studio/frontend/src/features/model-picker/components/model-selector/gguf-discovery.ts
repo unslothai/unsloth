@@ -20,7 +20,7 @@ function withHubState<V extends GgufVariantDetail>(
           download_size_bytes: published.download_size_bytes,
         }
       : {}),
-    // A newer revision's value wins, even 0.
+    // An update's value wins, even 0.
     lookup_table_bytes: published?.update_available
       ? (published.lookup_table_bytes ?? 0)
       : published
@@ -67,6 +67,7 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
       variants: [...variants.values()],
       has_vision: cached.has_vision || remote.has_vision,
       default_variant: remote.default_variant ?? cached.default_variant,
+      extras_pending: cached.extras_pending || remote.extras_pending,
     };
   } catch {
     return cached;

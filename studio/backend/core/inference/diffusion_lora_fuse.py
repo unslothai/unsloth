@@ -105,7 +105,6 @@ def _lora_layers(module: Any) -> list:
 
 
 def _plan(denoisers: list) -> Optional[list]:
-    """None when any layer cannot fold exactly."""
     import torch
 
     plan = []
@@ -288,7 +287,8 @@ def _backup_on_device(device: Any, nbytes: int) -> bool:
         return True
     try:
         import torch
-        free, total = torch.cuda.mem_get_info(device)
+        from .diffusion_memory import cuda_mem_get_info
+        free, total = cuda_mem_get_info(device)
     except Exception:  # noqa: BLE001 - unreadable: the host
         return False
     return int(free) - int(nbytes) >= max(_DEVICE_BACKUP_MIN_FREE, int(total) // 4)

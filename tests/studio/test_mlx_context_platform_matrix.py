@@ -22,7 +22,7 @@ if str(STUDIO_BACKEND) not in sys.path:
 
 pytest.importorskip("torch", reason = "the studio backend imports torch at module scope")
 
-# Imported before any fake torch, or the test would measure the spoof.
+# Import before any fake torch, or the test measures the spoof.
 from core.inference.inference import runtime_context_length  # noqa: E402
 from core.inference.mlx_inference import MLXInferenceBackend  # noqa: E402
 from core.inference.orchestrator import _mirrored_model_entry  # noqa: E402
@@ -30,12 +30,15 @@ import routes.inference as routes_inference  # noqa: E402
 
 WORKER_SOURCE = (STUDIO_BACKEND / "core" / "inference" / "worker.py").read_text(encoding = "utf-8")
 HARDWARE_PACKAGE = STUDIO_BACKEND / "utils" / "hardware"
-# Restored before every spoof so a later cell does not build on the previous fake.
+# Restored before each spoof so no cell builds on the previous fake.
 _REAL_TORCH = sys.modules.get("torch")
 
 
 def _code_without_comments(path: Path) -> str:
-    text = path.read_text(encoding = "utf-8")
+    return _without_comments(path.read_text(encoding = "utf-8"))
+
+
+def _without_comments(text: str) -> str:
     return "".join(
         token.string if token.type != tokenize.COMMENT else ""
         for token in tokenize.generate_tokens(io.StringIO(text).readline)
@@ -205,11 +208,11 @@ def spoof_cell(monkeypatch, spoof_hardware):
             "torch",
             _OS_MATRIX._fake_torch(_devices_for(vendor), vendor = vendor),
         )
-        # An inherited ZE_AFFINITY_MASK plus a CPU-only torch would route the cell to XPU.
+        # An inherited ZE_AFFINITY_MASK plus CPU-only torch would route the cell to XPU.
         for var in ("ZE_AFFINITY_MASK", "UNSLOTH_FORCE_XPU", "CUDA_VISIBLE_DEVICES"):
             monkeypatch.delenv(var, raising = False)
         hw = _DISPATCH._import_studio_hardware_module()
-        # A real sysctl on Apple Silicon would turn a spoofed Intel Mac into Rosetta.
+        # A real Apple Silicon sysctl would turn a spoofed Intel Mac into Rosetta.
         monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)
         return hw
 
@@ -362,8 +365,17 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
         "uname",
         "is_wsl",
     )
+    # Only sizes the memory of an RTX Spark, which no row here has.
+    known = "_integrated_dedicated_gb"
+    source = (HARDWARE_PACKAGE / "hardware.py").read_text(encoding = "utf-8")
+    (spark,) = (
+        ast.get_source_segment(source, node)
+        for node in ast.parse(source).body
+        if getattr(node, "name", None) == known
+    )
+    assert "is_wsl" in spark
     for path in sorted(HARDWARE_PACKAGE.rglob("*.py")):
-        code = _code_without_comments(path)
+        code = _code_without_comments(path).replace(_without_comments(spark), "")
         for marker in markers:
             assert marker not in code, (
                 f"{path.relative_to(REPO_ROOT)} names {marker!r}: WSL is no longer "
@@ -394,7 +406,7 @@ def test_windows_on_arm_with_a_healthy_mlx_stack_is_still_cpu(spoof_cell):
 
 
 def test_the_apple_silicon_gate_is_a_conjunction():
-    """Source-level: the runtime answer cannot tell AND from OR here."""
+    """Source-level: runtime results can't tell AND from OR here."""
     source = (HARDWARE_PACKAGE / "hardware.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     (gate,) = [

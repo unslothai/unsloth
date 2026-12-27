@@ -18,7 +18,7 @@ PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
 MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
 GiB = 1 << 30
-# ROCm iGPU: pread if the load would leave available memory below the larger of this floor and RAM fraction.
+# ROCm iGPU: pread if the load would leave available memory below the larger of these two.
 PRESSURE_FLOOR_BYTES = 16 * GiB
 PRESSURE_FRACTION = 0.25
 
@@ -35,6 +35,17 @@ last_reader_decision: Optional[dict[str, Any]] = None
 
 def _active_rules() -> tuple[tuple[Any, ...], ...]:
     return getattr(_local, "rules", ())
+
+
+@contextlib.contextmanager
+def folders_stay_mapped(names: Iterable[str]) -> Iterator[None]:
+    """Shards in these folders stay memory-mapped in this thread's load, for weights that stay in their file."""
+    previous = getattr(_local, "mapped", frozenset())
+    _local.mapped = previous | frozenset(names)
+    try:
+        yield
+    finally:
+        _local.mapped = previous
 
 
 def reader_mode() -> str:
@@ -91,7 +102,7 @@ def _system_memory() -> Optional[tuple[int, int]]:
 
 
 def checkpoint_bytes(shard: Any) -> int:
-    """Bytes of all .safetensors in the snapshot root or shard dir; variants count too, erring towards pread."""
+    """Sums .safetensors in the snapshot root or shard dir; variants count too, erring towards pread."""
     from pathlib import Path
 
     path = Path(shard)
@@ -206,7 +217,9 @@ def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
 
     path = Path(filename)
     rules = _active_rules()
-    if any(path.parent.name in rule[1] for rule in rules):
+    if path.parent.name in getattr(_local, "mapped", ()) or any(
+        path.parent.name in rule[1] for rule in rules
+    ):
         return "keep"
     if diffusers:
         return "pread" if any(all(_rule_reads_all(rule, path)) for rule in rules) else None
@@ -331,7 +344,7 @@ def _tensor_spans(filename: Any) -> dict[str, tuple[int, int]]:
 
 
 def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[str, Any]:
-    """Drops clean file pages so a cold load does not leave the checkpoint cached in the GPU's shared pool."""
+    """Drops clean file pages so a cold load does not fill the GPU's shared pool."""
     global fadvise_calls
     fd = None
     try:
@@ -381,7 +394,6 @@ def _install_diffusers() -> None:
         current = getattr(module, "load_state_dict", None)
         if module is None or module in _diffusers_original or not callable(current):
             continue
-        # imported inside a scope, it copied its sibling's wrapper
         original = ours.get(id(current), current)
         wrapper = _with_pread_state_dict(original)
         _diffusers_original[module] = (original, wrapper)
@@ -405,7 +417,6 @@ def pread_safetensors(
     integrated_cuda: bool = False,
     integrated_rocm: bool = False,
 ) -> Iterator[bool]:
-    """Route transformers (and on integrated GPUs diffusers) shard reads through pread; yields whether it did."""
     global _depth, _original
     installed = False
     previous_rules = None

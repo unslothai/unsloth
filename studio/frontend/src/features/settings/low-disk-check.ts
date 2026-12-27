@@ -38,7 +38,7 @@ async function readDisk(): Promise<DiskReadingResponse | null> {
   } catch {
     return null;
   } finally {
-    // Dispose once settled, or abort listeners pile up.
+    // Dispose, or abort listeners pile up.
     timeout.dispose();
   }
 }
@@ -54,7 +54,7 @@ function runCheck(): Promise<void> {
     try {
       notifier(level, disk);
     } catch {
-      // The crossing is already spent; swallow so a throwing notifier is not an unhandled rejection.
+      // Already spent.
     }
   })().finally(() => {
     inFlight = null;

@@ -27,6 +27,7 @@ from core.project_files import (
     _worktree_args,
     relative_parts,
 )
+from utils.log_redaction import redact_url_logins
 
 LOCAL_SECONDS = 120.0
 CHECKOUT_SECONDS = 600.0
@@ -316,7 +317,7 @@ def _run(
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+    return redact_url_logins(text)
 
 
 _REFUSALS = (
@@ -543,6 +544,17 @@ def _status(repo: Repo) -> _Status:
         elif kind == "u":
             found.files[rest.split(" ", 9)[9]] = "conflicted"
     return found
+
+
+def untracked_folders(root: str, folders: list[str]) -> list[str]:
+    options = ("--no-literal-pathspecs", "--icase-pathspecs")
+    listed = _run(open_repo(root), *options, "ls-files", "-z", "--", *folders)
+    tracked = listed.text.casefold().split("\0")
+    return [
+        folder
+        for folder in folders
+        if not any(f"{path}/".startswith(f"{folder}/".casefold()) for path in tracked)
+    ]
 
 
 def _hidden(path: str) -> bool:
@@ -1452,7 +1464,12 @@ def _reader(root: str) -> Callable[..., bytes]:
     if not git or not os.path.lexists(os.path.join(root, ".git")):
         raise GitRefused("unsupported")
     deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
-    config = ["log.showSignature=false", *project_files._disabled_filters(git, root, deadline)]
+    try:
+        filters = project_files._disabled_filters(git, root, deadline)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, project_files.GitUnconfinable) else ""
+        raise GitRefused("failed", detail) from exc
+    config = ["log.showSignature=false", *filters]
 
     def read(*args: str, max_bytes: Optional[int] = None) -> bytes:
         deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS

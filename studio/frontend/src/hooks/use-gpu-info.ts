@@ -21,6 +21,7 @@ import {
 import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
+  largestCardMemoryGb,
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
@@ -51,7 +52,10 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
+  imageGgufVulkan?: boolean;
+  largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -65,7 +69,7 @@ export interface GpuInfo {
   memorySharedGb: number;
   dedicatedMemoryTotalGb: number;
   maxDeviceMemoryGb: number;
-  /** Lowest visible ordinal's card, where bare "cuda" diffusion lands. */
+  /** Lowest visible ordinal: where bare "cuda" diffusion lands. */
   loadDeviceMemoryGb: number;
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
@@ -124,7 +128,7 @@ function appleUnifiedLoadBudgetGb(
     const usedGb = finiteNonNegative(device.vram_used_gb);
     freeGb = freeGb !== null && usedGb !== null ? freeGb + usedGb : null;
   }
-  // Floored to 0.25 GiB so drifting free memory does not re-render pickers.
+  // Floored to 0.25 GiB so pickers don't re-render on drift.
   return (
     Math.floor(
       Math.min(workingSetGb, freeGb ?? workingSetGb) *
@@ -134,10 +138,23 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** vram_used_gb is system-wide on shared pools, so no unload is credited. */
+function dedicatedPoolFreeGb(devices: readonly GpuDevice[], afterUnload: boolean): number | null {
+  let poolGb = 0;
+  for (const device of devices) {
+    const freeGb = finiteNonNegative(device.vram_free_gb);
+    const usedGb = finiteNonNegative(device.vram_used_gb);
+    if (device.vram_dedicated_gb == null || freeGb === null || usedGb === null) return null;
+    poolGb += afterUnload ? freeGb + usedGb : freeGb;
+  }
+  return poolGb;
+}
+
+/** vram_used_gb is system-wide on shared pools, so only a dedicated part credits an unload. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
+  devices: readonly GpuDevice[],
+  afterUnload: boolean,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
@@ -146,6 +163,7 @@ function sharedPoolLoadBudgetGb(
   );
   const usableGb = Math.min(
     totals.total,
+    dedicatedPoolFreeGb(devices, afterUnload) ?? totals.total,
     totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
   );
   return Math.max(0, Math.floor(usableGb * 4) / 4);
@@ -210,9 +228,11 @@ function toGpuInfo(
 ): GpuInfo {
   const base = {
     backend: data?.device_backend ?? "",
+    imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
+    mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -250,7 +270,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
+  // A Linux APU's carve-out reads as dedicated, but the OS lives in the pool.
   const sharedPool =
     !appleHost &&
     memoryTotals.shared > 0 &&
@@ -259,9 +279,9 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals)
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
-  // Use raw rows: folding first would collapse multi-socket pools.
+  // Raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
@@ -282,6 +302,7 @@ function toGpuInfo(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
+    largestCardMemoryGb: largestCardMemoryGb(runnable),
     loadDeviceMemoryGb: loadDevice?.memory_total_gb ?? 0,
     loadDeviceSharedMemory: loadDevice?.shared_memory === true,
     loadDeviceSharesHostMemory: sharesHostMemory({
@@ -321,6 +342,7 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: picksAccepted && d.index_kind === "vulkan",
         diffusionPinnable: false,
@@ -342,12 +364,12 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: true,
         diffusionPinnable: false,
       }));
   }
-  // An absent gguf_gpu_ids_supported means pinnable.
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
   const diffusionBackend =
     data?.device_backend === "cuda" || data?.device_backend === "rocm";
@@ -366,6 +388,7 @@ function toGpuDevices(
       ...deviceFreeMemory(d),
       sharedMemory: d.shared_memory === true,
       sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+      dedicatedMemoryReported: d.vram_dedicated_gb != null,
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
@@ -393,7 +416,7 @@ function sameSchemes(
   );
 }
 
-/** Consumers memoise on array identity, so keep it when unchanged. */
+/** Keep array identity: consumers memoise on it. */
 export function withStableSchemes(current: GpuInfo, fresh: GpuInfo): GpuInfo {
   const keepCards =
     current.mediaCards !== fresh.mediaCards &&
@@ -449,7 +472,7 @@ function useGpuInfoSource(
   );
   useEffect(() => {
     if (!enabled) return;
-    // No early return on cachedSystem: a consumer mounting as the cache fills would stay default.
+    // No early return on cachedSystem: consumers mounting as it fills would stay default.
     let cancelled = false;
     const sync = (data: SystemInfoResponse) => {
       if (cancelled) return;
@@ -505,7 +528,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
     const sync = (data: SystemInfoResponse | null) => {
       if (cancelled) return;
       const next = toGpuDevices(data, forDiffusion);
-      // Compare by value, or the 3s Vulkan retry would re-render forever.
+      // Compare by value, or the 3s Vulkan retry re-renders forever.
       const serialized = JSON.stringify(next);
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
@@ -525,7 +548,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
 
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays made the GGUF picker re-POST download plans every poll.
+  // Memoized: fresh arrays re-POST GGUF download plans every poll.
   return useMemo(() => {
     const context = pinnableGpuContext(devices, true);
     return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
@@ -580,7 +603,7 @@ export function reconcileCachedGpuSelection(
   forDiffusion = false,
   forGguf = false,
 ): ReconciledGpuSelection {
-  // An explicit GGUF pick skips the loader's arch gate, so drop unrunnable cards.
+  // A GGUF pick skips the loader's arch gate: drop unrunnable cards.
   const context = cachedPinnableGpuContext(forDiffusion, undefined, forGguf);
   return reconcileGpuSelection(
     ids,

@@ -181,7 +181,7 @@ if platform.system() == "Windows":
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """AMD torch wheels ship an unsigned hipinfo.exe that Smart App Control blocks; skip our own."""
+    """AMD torch wheels' unsigned hipinfo.exe trips Smart App Control; skip ours."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))
@@ -2208,6 +2208,7 @@ def pinned_published_release_bundle(
 ) -> PublishedReleaseBundle:
     bundle = next(iter_published_release_bundles(repo, published_release_tag), None)
     if bundle is None:
+        # Fail closed: ggml-org source could pair the prebuilt with a mismatched tree.
         raise PrebuiltFallback(
             f"published release {repo}@{published_release_tag} did not expose a usable llama.cpp manifest"
         )
@@ -6196,6 +6197,7 @@ def _native_linux_system_rocm_lib_dirs(binary_dir: str = "") -> list[str]:
     return out
 
 
+# Never handed to a downloaded binary.
 _SECRET_ENV_EXACT_NAMES = frozenset(
     {
         "HF_TOKEN",

@@ -18,8 +18,8 @@ pub use types::{DesktopPreflightDisposition, DesktopPreflightResult, ExternalBac
 #[cfg(test)]
 pub(crate) use version::DESKTOP_MANAGEABILITY_VERSION;
 pub(crate) use version::{
-    backend_version_stale_reason, expected_backend_version, DESKTOP_BACKEND_MANAGEABILITY_VERSION,
-    DESKTOP_PROTOCOL_VERSION,
+    backend_version_stale_reason, compare_versions, expected_backend_version, parse_version,
+    DESKTOP_BACKEND_MANAGEABILITY_VERSION, DESKTOP_PROTOCOL_VERSION,
 };
 
 #[cfg(test)]
@@ -244,8 +244,7 @@ pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> b
     )
 }
 
-/// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
-/// that, so its CLI is not started here.
+/// Never starts the managed install's CLI.
 pub async fn attached_backend_port() -> Option<u16> {
     match probe_existing_backends(&[]).await {
         BackendProbe::Ready { port } => Some(port),
@@ -701,6 +700,18 @@ mod tests {
             assert_eq!(
                 backend_version_outdated_reason(version, "2026.8.5").as_deref(),
                 Some(reason)
+            );
+        }
+        for older in ["2026.8.5-rc2", "2026.8.5rc2"] {
+            assert_eq!(
+                backend_version_outdated_reason(Some(older), "2026.8.5-rc10").as_deref(),
+                Some("desktop_backend_version_outdated"),
+                "{older}"
+            );
+            assert_eq!(
+                backend_version_outdated_reason(Some("2026.8.5-rc10"), older),
+                None,
+                "{older}"
             );
         }
         assert_eq!(expected_backend_version(), MIN_DESKTOP_BACKEND_VERSION);

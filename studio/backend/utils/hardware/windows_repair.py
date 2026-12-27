@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows: whether to repair an install onto the managed PyTorch. Torch-free, so /api/system may poll it."""
+"""Windows: whether to repair onto managed PyTorch; torch-free so /api/system may poll."""
 
 from __future__ import annotations
 
-import functools
 import os
 import platform as _platform
 import re
@@ -15,7 +14,7 @@ from typing import Callable, Optional
 # Oldest torch supporting RTX 50-series.
 WINDOWS_MANAGED_TORCH_FLOOR = (2, 13)
 _SM120 = 12
-# install.ps1 uses cu130 only with a CUDA 13.0 driver.
+# install.ps1 uses cu130 only on CUDA 13.0 drivers.
 _MANAGED_ROUTE_DRIVER_CUDA = (13, 0)
 
 
@@ -40,32 +39,12 @@ def _capabilities() -> dict:
         return {}
 
 
-@functools.lru_cache(maxsize = 1)
-def _driver_cuda_version() -> Optional[tuple[int, int]]:
-    try:
-        from utils.hardware import gpu_query
-        from utils.hardware.nvidia import _nvidia_smi_executable
-        from utils.native_path_leases import child_env_without_native_path_secret
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable()],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **windows_hidden_subprocess_kwargs(),
-        )
-        match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", result.stdout or "")
-        return (int(match.group(1)), int(match.group(2))) if match else None
-    except Exception:  # noqa: BLE001 -- unknown driver
-        return None
+def _driver_cuda_version() -> Optional[tuple[int, ...]]:
+    from utils.hardware.nvidia import driver_versions
+    return _release(driver_versions()[1])
 
 
 def _repair_python_minor(environ = os.environ) -> str:
-    """UNSLOTH_TORCH_UPGRADE=1 does not keep the existing venv's Python minor."""
     match = re.match(r"\s*(3\.\d+)", environ.get("UNSLOTH_PYTHON") or "")
     return match.group(1) if match else "3.13"
 
@@ -160,13 +139,12 @@ def windows_repair_recommendation(
     dist_version: Callable[[str], Optional[str]] = _dist_version,
     capabilities: Callable[[], dict] = _capabilities,
     managed_route_host: Callable[[], bool] = _managed_route_host,
-    driver_cuda_version: Callable[[], Optional[tuple[int, int]]] = _driver_cuda_version,
+    driver_cuda_version: Callable[[], Optional[tuple[int, ...]]] = _driver_cuda_version,
 ) -> Optional[dict]:
-    """xFormers is never a reason to repair: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
+    """Never repair for xFormers: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
     if platform != "win32":
         return None
     torch_version = dist_version("torch")
-    # A CPU wheel is a different repair.
     if not torch_version or "+cu" not in torch_version:
         return None
     if not any(int(cap[0]) >= _SM120 for cap in capabilities().values()):

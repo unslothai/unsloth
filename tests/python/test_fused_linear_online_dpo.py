@@ -17,6 +17,7 @@ import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
 import unsloth.models.rl_replacements as rl
+from tests._flag_blind import flag_blind
 
 fused_linear = pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
 
@@ -115,7 +116,7 @@ def _model(dtype = torch.float64, honour = True):
         torch.manual_seed(0)
         _BASE["m"] = AutoModelForCausalLM.from_pretrained(TINY, torch_dtype = torch.float64)
     model = copy.deepcopy(_BASE["m"]).to(dtype)
-    return _honour_hidden_states(model) if honour else model
+    return _honour_hidden_states(model) if honour else flag_blind(model)
 
 
 def _inputs(left_pad = True, vocab = 1000):
