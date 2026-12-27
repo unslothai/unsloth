@@ -4159,6 +4159,8 @@ export const th = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "กำลังรอหน่วยความจำ: แชทอื่นที่กำลังทำงานใช้บริบทร่วมจนเต็ม แชทนี้จะดำเนินต่อเอง",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "คำตอบ" },

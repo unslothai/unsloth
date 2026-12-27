@@ -4102,6 +4102,8 @@ export const es = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Esperando memoria: los otros chats en curso llenan el contexto compartido. Este chat continuará solo.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },

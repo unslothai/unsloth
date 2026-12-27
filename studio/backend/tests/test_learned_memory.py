@@ -21,6 +21,7 @@ def db(tmp_path, monkeypatch):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chat_projects(id TEXT PRIMARY KEY, archived INTEGER DEFAULT 0)"
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY)")
         return conn
 
     monkeypatch.setattr(memory.studio_db, "get_connection", connect)

@@ -48,6 +48,7 @@ import {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  namesModel,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
@@ -323,13 +324,12 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       ),
     ];
   }, [host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
-  const isLoaded = (c: ImageModelChoice) =>
-    loaded !== null &&
-    (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());
+  const isLoaded = (c: ImageModelChoice) => loaded !== null && (c.localLoaded ?? namesModel(c, loaded));
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),
     downloaded,
+    deviceModels,
   );
 
   useEffect(() => {
@@ -369,13 +369,12 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   }, []);
 
   const onPick = (pick: CreateImagePick) => {
-    const local = choices.find(
-      (c) => c.localLoaded !== undefined && c.repoId === pick.repoId && c.filename === pick.filename,
-    );
+    const rows = choices.filter((c) => c.repoId === pick.repoId);
+    const local = rows.find((c) => c.localLoaded !== undefined && c.filename === pick.filename);
     const same =
       loaded !== null &&
       (local?.localLoaded ??
-        (loaded.repoId.toLowerCase() === pick.repoId.toLowerCase() &&
+        (rows.some((c) => namesModel(c, loaded)) &&
           (!pick.filename || !loaded.filename || loaded.filename === pick.filename)));
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });
