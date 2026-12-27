@@ -3,7 +3,6 @@
 
 export type OnceLoader<T> = {
   current: () => T | null;
-  /** Failures retry on the next call. */
   load: () => Promise<T>;
 };
 

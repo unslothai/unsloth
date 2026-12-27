@@ -1145,3 +1145,14 @@ def test_a_whole_segment_gguf_name_routes_to_llama_server(monkeypatch):
     for model in ("owner/GGUF-model", "owner/model-GGUF-Q8", "owner/model-GGUF"):
         assert rag_embeddings._resolve_auto_for_model(model) == "llama-server", model
     assert rag_embeddings._resolve_auto_for_model("owner/bigguf") == "sentence-transformers"
+
+
+def test_a_model_on_disk_reports_the_size_of_its_file(monkeypatch, tmp_path):
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    path = tmp_path / "embed-F16.gguf"
+    path.write_bytes(b"x" * 7)
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_cached_gguf", staticmethod(lambda repo, **_: str(path))
+    )
+    assert settings._cached_embedding_gguf_size("org/embed") == 7

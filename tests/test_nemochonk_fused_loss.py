@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""NemoChonk trains with the fused loss: no logits of every token over the 262,144 word vocabulary."""
 
 import importlib.metadata
 import json
@@ -16,7 +15,7 @@ VOCAB, HIDDEN = 512, 64
 
 
 def _script():
-    """In a process of its own: the compiler swaps the model classes for all that follows."""
+    """Own process: the compiler swaps model classes."""
     import types
 
     import unsloth  # noqa: F401
@@ -86,7 +85,7 @@ def _script():
         "stock_head": stock_shapes,
         "head": shapes,
         "same_grads": grads.keys() == want_grads.keys(),
-        # Against the largest one: some gradients here are 1e-6, all rounding.
+        # Relative to the largest: some are rounding.
         "grad_error": (
             max((grads[n] - g).norm() for n, g in want_grads.items())
             / max(g.norm() for g in want_grads.values())
@@ -98,7 +97,7 @@ def _script():
         result["hidden"] = list(model(input_ids = ids, logits_to_keep = 5).logits.shape)
         del os.environ["UNSLOTH_RETURN_HIDDEN_STATES"]
 
-    # The last stage of a pipeline has its own loss; the compiled copy must find it.
+    # The compiled copy must find a last pipeline stage's own loss.
     stage = types.SimpleNamespace(loss_scaler = None)
     type(model).forward.__globals__["_pipeline_stage"] = lambda model: stage
     pp_native._fused_stage_loss = lambda *args: torch.tensor(3.0)
@@ -108,7 +107,7 @@ def _script():
 
 def test_the_fused_loss_is_used_and_equals_the_loss_of_the_logits(tmp_path):
     try:
-        importlib.metadata.version("triton")  # conftest.py may have put a stand-in into sys.modules
+        importlib.metadata.version("triton")  # conftest.py may stub it in sys.modules
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("the GPU loader needs triton")
     env = dict(
@@ -117,9 +116,7 @@ def test_the_fused_loss_is_used_and_equals_the_loss_of_the_logits(tmp_path):
         UNSLOTH_DISABLE_STATISTICS = "1",
         PYTHONPATH = os.pathsep.join(p for p in sys.path if p),
     )
-    env.pop(
-        "UNSLOTH_DISABLE_CPU_FALLBACK", None
-    )  # conftest.py sets it; this process has no spoofed GPU
+    env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)  # conftest.py sets it; no spoofed GPU here
     done = subprocess.run(
         [sys.executable, os.path.abspath(__file__)],
         env = env,

@@ -2078,6 +2078,11 @@ def fast_darwin_check(monkeypatch):
     monkeypatch.setattr(lan_access, "_REACH_TTL", 0.0)
     monkeypatch.setattr(lan_access, "_REACH_SILENT_TTL", 0.0)
     monkeypatch.setattr(lan_access, "_REACH_TIMEOUT", 0.5)
+    yield
+    # With no TTL the last status read starts one more check, which would run on into the next test.
+    for thread in threading.enumerate():
+        if thread.name == "lan-access-reach":
+            thread.join(10)
 
 
 @pytest.mark.allow_network

@@ -50,7 +50,7 @@ export function markDragging(box: Element | null, on: boolean) {
   }
 }
 
-/** A persistent layer: removing body children restyles the whole page. */
+/** Persistent: removing body children restyles the whole page. */
 export function dragLayer(): HTMLElement {
   let layer = document.getElementById(DRAG_LAYER_ID);
   if (!layer) {
@@ -103,13 +103,13 @@ function zonesUnder(x: number, y: number): ZoneHit[] {
         rect: element.getBoundingClientRect(),
       });
     } catch {
-      // A zone that cannot be read is one the pointer passes through.
+      // The pointer passes through an unreadable zone.
     }
   }
   return hits;
 }
 
-/** Recents is always last, so empty sidebar below it acts as its end strip. */
+/** Recents is always last: empty sidebar below it is its end strip. */
 function zonePastRecents(x: number, y: number, list: Element | null): ZoneHit | null {
   if (typeof document === "undefined") return null;
   const tail = document.querySelector(
@@ -274,7 +274,7 @@ function zoneOf(element: Element): SidebarDropZone | null {
 }
 
 function settleRow(item: SidebarDragItem, from: number) {
-  // Two frames: the drop re-renders the sidebar before the row can be measured.
+  // Two frames: the drop re-renders before the row can be measured.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       let row: HTMLElement | null = null;
@@ -305,7 +305,7 @@ function settleRow(item: SidebarDragItem, from: number) {
       const to = (row.querySelector(ROW_FACE_SELECTOR) ?? row).getBoundingClientRect().top;
       const delta = from - to;
       if (Math.abs(delta) < 2) return;
-      // Move only the outermost spots, or a nested spot would move twice.
+      // Move only outermost spots, or nested ones move twice.
       const all = [row, ...moving.filter((element) => element !== row)];
       const slide = all.filter(
         (element) => !all.some((other) => other !== element && other.contains(element)),
@@ -427,7 +427,6 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           context,
         );
         if (!outcome) continue;
-        // One line per gap when both neighbours land the drop identically.
         if (outcome !== STAY && "line" in outcome.cue) {
           const { rowKey: key, edge } = outcome.cue.line;
           const tail = key.startsWith(`${SIDEBAR_TAIL_SCOPE}:`);
@@ -455,7 +454,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
     [],
   );
 
-  /** Edge-scroll step from the frame loop: a resting pointer sends no moves. */
+  /** Edge-scroll from the frame loop: a resting pointer sends no moves. */
   const edgeScroll = useCallback((y: number) => {
     const list = scroller.current;
     if (!list) return;
@@ -504,7 +503,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
         if ((event.target as Element | null)?.closest?.(NO_DRAG_SELECTOR)) {
           return;
         }
-        // Abandon, not refuse: a release the window never saw would block later drags.
+        // Abandon, not refuse: an unseen release would block later drags.
         press.current?.end();
 
         const startX = event.clientX;
@@ -524,13 +523,13 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onCancel);
           window.removeEventListener("keydown", onKey, true);
-          // Captured on the body, which no re-render can unmount mid-gesture.
+          // Captured on body: no re-render can unmount it mid-gesture.
           if (document.body.hasPointerCapture?.(pointerId)) {
             document.body.releasePointerCapture(pointerId);
           }
         };
         const onFrame = () => {
-          // Self-terminating, so an unmount mid-drag cannot leave the loop running.
+          // Self-terminating: an unmount mid-drag can't leave the loop running.
           if (!sidebarDragSource()) {
             frame = 0;
             return;
@@ -584,7 +583,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
             try {
               document.body.setPointerCapture(pointerId);
             } catch {
-              // No capture: window listeners still carry the drag inside the window.
+              // No capture: window listeners still carry in-window drags.
             }
             setSidebarDragSource(item);
             setDrag(item);

@@ -63,6 +63,14 @@ test("on screen <body> already has the lock's overflow and position, so a lock t
   assert.ok(lock.includes("overflow: hidden !important;") && lock.includes("position: relative !important;"));
 });
 
+test("#root is never the first or last child of <body>, so portals and focus guards leave its styles alone", () => {
+  const body = /<body>([\s\S]*)<\/body>/.exec(readText("../index.html").replace(/<!--[\s\S]*?-->/g, ""));
+  assert.ok(body, "index.html lost its <body>");
+  // The build moves the script to <head>; it is not a neighbour.
+  const tags = body[1].replace(/<script[\s\S]*?<\/script>/g, "").match(/<[a-z]+[^>]*>/g);
+  assert.deepEqual(tags, ["<template>", '<div id="root">', "<template>"]);
+});
+
 test("the login and change-password pages scroll in their own <main>, now that <body> never does", () => {
   const hiddenRouteMain = /<main className="([^"]*--studio-hidden-route-top-inset[^"]*)"/.exec(
     readSrc("app/routes/__root.tsx"),

@@ -948,8 +948,7 @@ def _fp8_fixed_tile_ok(device):
 
 
 def _fp8_block_tile(device, M, N, K, block_n, block_k):
-    """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
-    along N or a part of one, never several along K."""
+    """(tile rows, tile columns, launch options); a tile may span or split scale blocks on N, never span them on K"""
     tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
     if not _fp8_fixed_tile_ok(device):
         # The default 4 warps starve 128x128 tiles; smaller decode tiles gain nothing from 8.

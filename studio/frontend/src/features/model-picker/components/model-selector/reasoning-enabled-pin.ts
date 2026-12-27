@@ -9,7 +9,7 @@ function readPin(modelId: string): boolean | null {
     if (raw === "true") return true;
     if (raw === "false") return false;
   } catch {
-    // Private mode, or storage is full.
+    // ok
   }
   return null;
 }
@@ -31,11 +31,11 @@ export function persistReasoningEnabled(
       String(enabled),
     );
   } catch {
-    // Private mode, or storage is full.
+    // ok
   }
 }
 
-// Mirrors llama_cpp.py: Qwen3.5/3.6 at 9B or below default Think off.
+// Mirrors llama_cpp.py: Qwen3.5/3.6 to 9B default Think off.
 export function reasoningDefaultOnLoad(
   modelId: string,
   supportsReasoning: boolean,
@@ -69,7 +69,7 @@ export function resolveReasoningEnabledOnLoad(options: {
   if (options.reasoningAlwaysOn) return true;
   if (!options.supportsReasoning) return options.reasoningDefault;
   if (!options.supportsReasoningOff) return true;
-  // On a same-model reload the previous value beats the pin: a chat switch restores without writing the pin.
+  // A switch writes no pin.
   if (options.reloadingSameModel) return options.previousEnabled;
   if (options.pinned !== null) return options.pinned;
   return options.reasoningDefault;

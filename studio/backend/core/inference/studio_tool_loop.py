@@ -23,6 +23,8 @@ from core.inference import tools as tools_module
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
+    LoopNotice,
+    with_content,
     _reply_floor,
     estimate_messages_tokens_conservative,
     messages_without_unpriced_media,
@@ -70,6 +72,7 @@ from core.inference.tool_loop_controller import (
     provisional_tool_provenance,
     restore_replayed_tool_results,
     with_appended_text,
+    RagSearchProgress,
     strip_result_for_model,
 )
 from core.inference.tool_tasks import offers_background_tasks
@@ -1320,12 +1323,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
         return
     last = conversation[-1] if conversation else None
     if isinstance(last, dict) and last.get("role") == "user":
-        conversation[-1] = {
-            **last,
-            "content": with_appended_text(last.get("content") or "", f"\n\n{content}"),
-        }
+        text = with_appended_text(last.get("content") or "", f"\n\n{content}")
+        conversation[-1] = with_content(last, text)
         return
-    conversation.append({"role": "user", "content": content})
+    conversation.append(LoopNotice(role = "user", content = content))
 
 
 async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
@@ -1620,6 +1621,7 @@ async def _stream_with_studio_tools(
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
+    rag_progress = RagSearchProgress(conversation)
     controller = ToolLoopController(
         tools = tools,
         auto_heal_tool_calls = policy.auto_heal is not False,
@@ -2225,7 +2227,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
-                controller.record_refusal(denied_reason)
+                controller.record_refusal(denied_reason, decision.key)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2441,6 +2443,7 @@ async def _stream_with_studio_tools(
                 await _drain_step_task(step_task, cancel_event)
                 tool_stream.close()
 
+            result = rag_progress.number(decision.tool_name, result)
             completion = controller.record_result(decision, result)
             # Counted even on failure, since a failed call may have had side effects.
             if not unlimited:

@@ -125,6 +125,7 @@ def _writer(
         "tempfile": tempfile,
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
+        "gguf_folder_name": lambda name: name,
         "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
@@ -474,7 +475,7 @@ def test_expert_adapter_exports_once_the_converter_can_map_it(tmp_path):
 
 _CONVERTER_CHECKS_PER_EXPERT_INPUT = """
 import os, sys
-assert os.path.basename(sys.argv[1]) == "experts", sys.argv[1]
+assert os.path.basename(sys.argv[1]) == "export", sys.argv[1]
 assert open(os.path.join(sys.argv[1], "adapter_model.safetensors")).read() == "per-expert"
 out = sys.argv[sys.argv.index("--outfile") + 1]
 open(out, "wb").write(b"GGUF")

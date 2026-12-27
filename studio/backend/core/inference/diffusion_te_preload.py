@@ -24,7 +24,7 @@ FAMILY_TE_READ_DEPTH: dict[str, dict[str, tuple[int, int]]] = {
     "z-image": {"text_encoder": (36, 35)},
 }
 
-# Per family, the text_encoder class whose untied lm_head is skipped; encoders of other classes keep theirs.
+# The text_encoder class whose untied lm_head is skipped; other classes keep theirs.
 FAMILY_TE_HEAD_CLASS: dict[str, str] = {
     "flux.2-dev": "Mistral3ForConditionalGeneration",
     "qwen-image-2.1": "Qwen3VLForConditionalGeneration",
@@ -34,7 +34,6 @@ FAMILY_TE_HEAD_CLASS: dict[str, str] = {
     "hunyuanimage-2.1": "Qwen2_5_VLForConditionalGeneration",
 }
 
-# Shared with diffusion_te_truncate.
 _NON_LANGUAGE_TOKENS = ("visual", "vision", "audio", "image_encoder", "patch_embed")
 _LAYER_KEY = re.compile(r"^(?P<stack>(?:[\w]+\.)*?layers)\.(?P<index>\d+)\.")
 
@@ -200,7 +199,7 @@ def _on_build(model: Any) -> None:
     family = (frame or {}).get("family")
     if not family or not preload_enabled():
         return
-    # Skip only in from_pretrained or direct_build; any other build fits a full checkpoint and must stay whole.
+    # Any build outside from_pretrained or direct_build fits a full checkpoint and must stay whole.
     in_load = frame.get("loads", 0) > 0
     if not in_load and not frame.get("direct"):
         return
@@ -370,7 +369,7 @@ def restore_full(
     except Exception:  # noqa: BLE001
         prepared = False
     if prepared:
-        # The small-host route already cast / mapped this encoder; a plain reload would bypass it.
+        # A plain reload would bypass the small-host route's cast / mapping.
         raise RuntimeError(
             f"{attr} was built without its dead tail and the small-host route already prepared it ({reason}); "
             f"set {PRELOAD_ENV}=0"

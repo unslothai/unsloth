@@ -212,8 +212,6 @@ def _race_name(
 
 
 class Int8Route(str):
-    """cards maps each passing CUDA index to its token floor."""
-
     def __new__(
         cls,
         incumbent: Any,
@@ -451,7 +449,7 @@ def original_dispatch() -> Any:
 
 
 def install_dispatch_route() -> int:
-    """Processors read dispatch_attention_fn from module globals at call time: patch loaded diffusers/Studio modules."""
+    """Processors read dispatch_attention_fn from module globals, so each loaded module is patched."""
     original = original_dispatch()
     if original is None:
         return 0
@@ -891,10 +889,19 @@ def _ltx2_int8(dit: Any, index: int) -> bool:
     from . import diffusion_gguf_w8a8
     from . import diffusion_int8_attention as I8
 
-    card = (I8._gfx_arch(index), sys.platform)
     if _native_int8(dit):
-        return card in LTX2_ROCM_CARDS
-    return card in LTX2_GGUF_ROCM_CARDS and diffusion_gguf_w8a8.whole(dit)
+        return (I8._gfx_arch(index), sys.platform) in LTX2_ROCM_CARDS
+    return _ltx2_gguf_card(index) and diffusion_gguf_w8a8.whole(dit)
+
+
+def _ltx2_gguf_card(index: int) -> bool:
+    from . import diffusion_int8_attention as I8
+    return (I8._gfx_arch(index), sys.platform) in LTX2_GGUF_ROCM_CARDS
+
+
+def ltx2_gguf_int8_but_for_a_lora(dit: Any, target: Any) -> bool:
+    from . import diffusion_gguf_w8a8 as w8
+    return bool(getattr(dit, w8._WHOLE, False)) and _ltx2_gguf_card(w8._card_index(target))
 
 
 def install_ltx2_gguf(

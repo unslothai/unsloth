@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The payloads this CI can run, and what each one is FOR.
-
-A Kaggle session is 2xT4 and the account allows 2 concurrent batch kernels, so four payloads at once is the ceiling. Each entry is a *leg*: an install recipe, a script and its arguments; `build_kernel.py` turns a list of legs into kernel notebooks.
-
-**control** and **canary** are a matched pair: the SAME payload, seed, dataset and step count on the same card, differing only in the transformers/trl/peft/accelerate/bitsandbytes versions. Control pins them (tests/kaggle/t4_smoke/pins/control.txt); canary takes the newest release Unsloth's declared constraints allow. Canary red with control green means a library RELEASE broke Unsloth, and the canary's report names every resolved version; both red means the base image, the model download, Kaggle or Unsloth's own code; control red with canary green means the pins no longer resolve. All three readings break at once if the legs differ in anything but versions, which is why `--smoke-args` and the reference are shared rather than per leg.
-
-**gptoss** covers `torch.compile` and the forced-float32 path (gpt-oss is in FORCE_FLOAT32 precisely because this card has no bf16). **grpo** covers vLLM, which `fast_inference=True` puts on the same 16GB card as the training loop.
-
-To add a leg, append an entry and name it in a `KERNELS` kernel. tests/kaggle/test_t4_smoke_harness.py builds every leg and parses every generated cell, so a leg that cannot produce valid Python never reaches Kaggle.
+"""The payloads (legs) this CI can run. Kaggle allows 2 concurrent batch kernels of 2xT4. control
+and canary differ only in library versions: canary red with control green means a library
+release broke Unsloth. To add a leg, append an entry and name it in a `KERNELS` kernel.
 """
 
 from __future__ import annotations
@@ -44,17 +38,17 @@ class Leg:
         "unsloth",
         "unsloth_zoo",
     )
-    # Measured peak_reserved_gb on a T4; the driver uses it to decide card sharing.
+    # Measured T4 peak_reserved_gb; driver decides card sharing by it.
     vram_gb: float = 1.0
-    # Pure-Python pins, installed --no-deps in a dir prepended to PYTHONPATH; can't replace torch/triton/bitsandbytes.
+    # Pure-Python --no-deps pins in a dir prepended to PYTHONPATH; can't replace torch/triton/bitsandbytes.
     overlay: tuple[str, ...] = ()
-    # FlashInfer cannot link on Kaggle (no libcuda.so stub).
+    # FlashInfer can't link on Kaggle (no libcuda.so stub).
     uninstall: tuple[str, ...] = ()
     reference: str = ""
     env: dict = field(default_factory = dict)
     # False for legs replacing torch: image NVIDIA packages would make it unimportable.
     system_site_packages: bool = True
-    # DEVICE_COUNT > 1 code paths only run when every card is visible.
+    # DEVICE_COUNT > 1 paths run only with every card visible.
     all_cards: bool = False
 
 
@@ -65,7 +59,6 @@ COMMON_FILES = (
     "phase_timers.py",
 )
 
-# unsloth resolves its own dependencies, so pyproject.toml is tested.
 BASE_INSTALL = ((ZOO,), (UNSLOTH,), ("bitsandbytes",))
 
 PACKAGE_UNDER_TEST = UNSLOTH.split("@", 1)[0].strip()
@@ -84,7 +77,7 @@ LEGS: dict[str, Leg] = {
         vram_gb = 0.7,
         name = "control",
         summary = "tiny SFT determinism run, pinned library set",
-        # Pins go last so they beat what earlier groups resolved.
+        # Pins go last to beat earlier groups' resolutions.
         install = BASE_INSTALL + ((PINS.format(file = "control.txt"),),),
         entry = "run_t4_smoke.py",
         files = SMOKE_FILES + ("pins/control.txt",),
@@ -95,11 +88,11 @@ LEGS: dict[str, Leg] = {
         vram_gb = 0.7,
         name = "canary",
         summary = "the same SFT run on the newest permitted library set",
-        # One resolution with zoo present so pip respects zoo's constraints.
+        # One resolution with zoo, so pip respects its constraints.
         install = BASE_INSTALL + ((("--upgrade", ZOO) + CANARY_UPGRADES),),
         entry = "run_t4_smoke.py",
         files = SMOKE_FILES,
-        # No reference: different library sets do not share one fp16 trajectory.
+        # No reference: library sets differ in fp16 trajectory.
         reference = "",
     ),
     "latest_compile": Leg(
@@ -117,12 +110,11 @@ LEGS: dict[str, Leg] = {
             "--max-steps",
             "10",
             "--compare-naive-trl",
-            # The plain arm OOMs at load on a T4; training OOMs still fail.
+            # Plain arm OOMs at load on T4; training OOMs still fail.
             "--control-oom-is-ok",
         ),
         reference = "",
     ),
-    # Not wired; see UNWIRED.
     "vision_fla_compile": Leg(
         vram_gb = 2.84,
         name = "Vision_FLA_compile",
@@ -162,7 +154,7 @@ LEGS: dict[str, Leg] = {
         args = (
             "--model",
             "unsloth/Qwen3-0.6B",
-            # At 10 steps the model does not learn to stop after the canary.
+            # At 10 steps the model doesn't learn to stop after the canary.
             "--max-steps",
             "20",
             "--export-gguf",
@@ -170,7 +162,7 @@ LEGS: dict[str, Leg] = {
         reference = "",
     ),
     "multi_gpu": Leg(
-        # Small on purpose: this leg reserves its share on every card.
+        # Small on purpose: reserves its share on every card.
         vram_gb = 1.2,
         name = "Multi_GPU",
         summary = "Qwen3-0.6B with BOTH T4s visible: unsloth's DEVICE_COUNT > 1 bindings",
@@ -186,7 +178,7 @@ LEGS: dict[str, Leg] = {
             "--require-multi-gpu",
             "--expected-cards",
             "2",
-            # Sharding across both cards currently fails.
+            # Sharding over both cards currently fails.
             "--single-device",
             # No --export-gguf: the bundled llama.cpp is backend CPU, so a tensor-split check could not fail.
         ),
@@ -199,7 +191,7 @@ LEGS: dict[str, Leg] = {
         # No triton_kernels: load_in_4bit redirects to `unsloth/gpt-oss-20b-unsloth-bnb-4bit`, so MXFP4 is never reached.
         install = BASE_INSTALL,
         entry = "run_gptoss_t4.py",
-        # gguf_export.py is imported lazily, so declare it.
+        # gguf_export.py is imported lazily: declare it.
         files = COMMON_FILES + ("run_gptoss_t4.py", "gguf_export.py"),
         args = (
             "--max-steps",
@@ -208,12 +200,11 @@ LEGS: dict[str, Leg] = {
             "1024",
         ),
     ),
-    # Not wired; see UNWIRED.
     "grpo": Leg(
         vram_gb = 13.8,
         name = "grpo",
         summary = "Qwen3-4B GRPO through a vLLM engine on the same card",
-        # vLLM first: it pins torch, and 0.19.1 is the newest pinning the image's torch 2.10.0.
+        # vLLM first: it pins torch; 0.19.1 is the newest pinning the image's torch 2.10.0.
         install = (("vllm==0.19.1",),) + BASE_INSTALL,
         entry = "run_grpo_t4.py",
         files = COMMON_FILES + ("run_grpo_t4.py",),
@@ -228,7 +219,7 @@ LEGS: dict[str, Leg] = {
             "unsloth",
             "unsloth_zoo",
         ),
-        # All five values are load-bearing on a 14.56 GB card.
+        # All five values are needed on a 14.56 GB card.
         args = (
             "--max-steps",
             "3",
@@ -246,7 +237,7 @@ LEGS: dict[str, Leg] = {
             "UNSLOTH_VLLM_STANDBY": "1",
             "VLLM_ATTENTION_BACKEND": "TRITON_ATTN",
             "VLLM_USE_FLASHINFER_SAMPLER": "0",
-            # unsloth_zoo's patch_vllm overwrites the two settings above unless this is set.
+            # Without it unsloth_zoo's patch_vllm overwrites both settings above.
             "UNSLOTH_VLLM_NO_FLASHINFER": "1",
         },
         uninstall = ("flashinfer-python", "flashinfer-cubin", "flashinfer-jit-cache"),
@@ -421,10 +412,10 @@ KERNELS: tuple[tuple[str, ...], ...] = (
 )
 
 
-# Must match what legs LOAD after redirects, not the declared names.
+# Must match the repos legs load post-redirect.
 PREFETCH_REPOS: tuple[str, ...] = (
     "unsloth/Qwen3.5-2B",
-    # Both names, because FLOAT_TO_INT_MAPPER redirects at load time.
+    # Both names: FLOAT_TO_INT_MAPPER redirects at load.
     "unsloth/Qwen3-0.6B",
     "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
     "unsloth/Qwen2.5-0.5B-Instruct",
@@ -433,7 +424,7 @@ PREFETCH_REPOS: tuple[str, ...] = (
 
 LOAD_REDIRECTS: dict[str, str] = {
     "unsloth/gpt-oss-20b": "unsloth/gpt-oss-20b-unsloth-bnb-4bit",
-    # Case matters: the HF cache keys on the literal string (measured: unsloth/Qwen3-0.6B-unsloth-bnb-4bit).
+    # Case matters to the HF cache (measured: unsloth/Qwen3-0.6B-unsloth-bnb-4bit).
     "unsloth/Qwen3-0.6B": "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
 }
 
