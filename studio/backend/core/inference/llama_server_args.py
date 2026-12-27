@@ -373,7 +373,7 @@ _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
         "--reasoning",
         "--reasoning-budget",
         "--reasoning-budget-message",
-        # How a draft is made and when it is dropped: its longest length and its memory stay Auto's.
+        # How a draft is made and dropped; its longest length and memory stay Auto's.
         "--spec-draft-p-min",
         "--draft-p-min",
         "--spec-draft-p-split",
