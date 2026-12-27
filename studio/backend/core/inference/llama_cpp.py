@@ -17228,7 +17228,6 @@ def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The 32-node tree and compact weights were timed together with Muse's own drafter."""
     if "LLAMA_Q4U" in env or any(
         key.startswith(("LLAMA_SPEC_TREE_", "GGML_CUDA_U4_")) for key in env
     ):
@@ -17250,7 +17249,7 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _cpu_fa_f16_kv_on(cmd, env)
     ):
         return False
-    # The mask and weight loader live in libllama. The tree builder in common is checked separately.
+    # Mask and weight loader live in libllama; the tree builder in common is checked separately.
     lib_dir = _llama_lib_dir(cmd[0])
     return (
         _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_Q4U")
