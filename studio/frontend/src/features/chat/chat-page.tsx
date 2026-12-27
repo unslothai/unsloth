@@ -109,6 +109,7 @@ import {
   useNativeModelDrop,
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
+import { nativeDropElementAt } from "@/features/native-intents/native-drop-targets";
 import { useMarkChatCompare } from "@/features/chat-background";
 import { isNpuModelId } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
@@ -4580,34 +4581,34 @@ export function ChatPage({
     [hasActiveModel, loadNativeModelIntent],
   );
   const handleNativeImageDrop = useCallback(
-    (intents: NativeIntent[]) => {
+    (intents: NativeIntent[], targetKey = nativeAttachmentTargetKey) => {
       useNativeIntentStore
         .getState()
-        .addImageAttachments(nativeAttachmentTargetKey, intents);
+        .addImageAttachments(targetKey, intents);
     },
     [nativeAttachmentTargetKey],
   );
   const handleNativeDocumentDrop = useCallback(
-    (intents: NativeIntent[]) => {
+    (intents: NativeIntent[], targetKey = nativeAttachmentTargetKey) => {
       useNativeIntentStore
         .getState()
-        .addOpenDocumentAttachments(nativeAttachmentTargetKey, intents);
+        .addOpenDocumentAttachments(targetKey, intents);
     },
     [nativeAttachmentTargetKey],
   );
   const handleNativeAudioDrop = useCallback(
-    (intents: NativeIntent[]) => {
+    (intents: NativeIntent[], targetKey = nativeAttachmentTargetKey) => {
       useNativeIntentStore
         .getState()
-        .addAudioAttachments(nativeAttachmentTargetKey, intents);
+        .addAudioAttachments(targetKey, intents);
     },
     [nativeAttachmentTargetKey],
   );
   const handleNativeVideoDrop = useCallback(
-    (intents: NativeIntent[]) => {
+    (intents: NativeIntent[], targetKey = nativeAttachmentTargetKey) => {
       useNativeIntentStore
         .getState()
-        .addVideoAttachments(nativeAttachmentTargetKey, intents);
+        .addVideoAttachments(targetKey, intents);
     },
     [nativeAttachmentTargetKey],
   );
@@ -4620,6 +4621,10 @@ export function ChatPage({
         : undefined,
     attachmentScope,
     attachmentTargetKey: nativeAttachmentTargetKey,
+    attachmentTargetAt: (point) =>
+      splitThreadId && nativeDropElementAt(point)?.closest("[data-split-chat-pane]")
+        ? chatKeyOfThread(splitThreadId)
+        : undefined,
     nativePathLeasesSupported,
     hasActiveModel,
     isModelLoading: Boolean(loadingModel) || modelLoading,

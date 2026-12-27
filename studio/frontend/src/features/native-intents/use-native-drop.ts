@@ -22,16 +22,17 @@ interface NativeModelDropOptions {
   enabled?: boolean;
   attachmentScope?: string;
   attachmentTargetKey?: string;
+  attachmentTargetAt?: (point: { x: number; y: number }) => string | undefined;
   /** Refuses droppable payloads with this sentence instead of swallowing them. */
   dropsUnsupportedReason?: string;
   nativePathLeasesSupported: boolean;
   hasActiveModel: boolean;
   isModelLoading: boolean;
   onAutoLoad?: (intent: NativeIntent) => Promise<void> | void;
-  onAttachImages?: (intents: NativeIntent[]) => Promise<void> | void;
-  onAttachDocuments?: (intents: NativeIntent[]) => Promise<void> | void;
-  onAttachAudio?: (intents: NativeIntent[]) => Promise<void> | void;
-  onAttachVideo?: (intents: NativeIntent[]) => Promise<void> | void;
+  onAttachImages?: (intents: NativeIntent[], targetKey?: string) => Promise<void> | void;
+  onAttachDocuments?: (intents: NativeIntent[], targetKey?: string) => Promise<void> | void;
+  onAttachAudio?: (intents: NativeIntent[], targetKey?: string) => Promise<void> | void;
+  onAttachVideo?: (intents: NativeIntent[], targetKey?: string) => Promise<void> | void;
 }
 
 function canAttachDocs(options: NativeModelDropOptions): boolean {
@@ -265,6 +266,11 @@ export function useNativeModelDrop(
           publish({ status: "idle" });
           const dropped = classifyDropPaths(event.payload.paths);
           if (dropped.kind === "none") return;
+          const dropKey = currentOptions.attachmentTargetAt?.(event.payload.position);
+          if (dropKey && dropped.kind === "model") {
+            toast.error("Drop a model on the main chat");
+            return;
+          }
           if (dropped.kind === "unsupported") {
             toast.error(SUPPORTED_DROP_HINT);
             return;
@@ -359,25 +365,25 @@ export function useNativeModelDrop(
                 ...registered.images,
               ];
               if (registered.docs.length > 0) {
-                await attachOptions.onAttachDocuments?.(composerAttachments);
+                await attachOptions.onAttachDocuments?.(composerAttachments, dropKey);
               } else if (registered.images.length > 0) {
-                await attachOptions.onAttachImages?.(registered.images);
+                await attachOptions.onAttachImages?.(registered.images, dropKey);
               }
               if (registered.audio.length > 0) {
-                await attachOptions.onAttachAudio?.(registered.audio);
+                await attachOptions.onAttachAudio?.(registered.audio, dropKey);
               }
               if (registered.video.length > 0) {
-                await attachOptions.onAttachVideo?.(registered.video);
+                await attachOptions.onAttachVideo?.(registered.video, dropKey);
               }
               if (registered.failures.length > 0) {
-                failRegistration(attachOptions.attachmentTargetKey);
+                failRegistration(dropKey ?? attachOptions.attachmentTargetKey);
                 toast.error("Could not attach these files", {
                   description: registered.failures.join("\n"),
                   classNames: { description: "max-h-[40vh] overflow-y-auto" },
                 });
               }
             } catch (error) {
-              failRegistration(currentOptions.attachmentTargetKey);
+              failRegistration(dropKey ?? currentOptions.attachmentTargetKey);
               toast.error("Could not attach dropped files", {
                 description:
                   error instanceof Error ? error.message : String(error),

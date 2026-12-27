@@ -122,10 +122,8 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
     /!splitPane && \(\s*<>[\s\S]*?<ThreadScopedSettingsSync[\s\S]*?<ThreadContextUsageRecount[\s\S]*?<\/>/,
   );
   const pane = readSrc("features/chat/split-chat-pane.tsx");
-  assert.match(
-    pane,
-    /useNativeFileDrop\([\s\S]*?aui\.composer\(\)\.addAttachment\(file\)[\s\S]*?<section\s+ref=\{ref\}/,
-  );
+  assert.doesNotMatch(pane, /useNativeFileDrop/);
+  assert.match(pane, /NativeAttachmentTargetContext\.Provider value=\{\{ key: chatKeyOfThread\(threadId\), threadId \}\}/);
   assert.match(
     provider,
     /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\)\)[\s\S]*?local\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,

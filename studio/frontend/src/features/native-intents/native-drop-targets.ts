@@ -18,14 +18,18 @@ let hovered: HTMLElement | null = null;
 let listening = false;
 let ready = !isTauri;
 
+export function nativeDropElementAt(position: { x: number; y: number }) {
+  const { x, y } = nativeDropPointToCss(position, scaleFactor);
+  return document.elementFromPoint(x, y);
+}
+
 export function nativeDropTargetAt(position: {
   x: number;
   y: number;
 }): HTMLElement | null {
   if (!ready || targets.size === 0 || typeof document === "undefined")
     return null;
-  const { x, y } = nativeDropPointToCss(position, scaleFactor);
-  let node: Element | null = document.elementFromPoint(x, y);
+  let node = nativeDropElementAt(position);
   while (node !== null) {
     if (node instanceof HTMLElement && targets.has(node)) return node;
     node = node.parentElement;

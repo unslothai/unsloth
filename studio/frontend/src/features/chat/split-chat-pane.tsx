@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
-import { useAui, useAuiState } from "@assistant-ui/react";
+import { chatKeyOfThread } from "@/features/browser/store";
+import { NativeAttachmentTargetContext } from "@/features/native-intents/attachment-target";
+import { useAuiState } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -88,20 +89,12 @@ export function SplitChatPane(props: PaneProps): ReactElement {
 }
 
 function SplitContent({ split, focused, status }: PaneProps): ReactElement {
-  const aui = useAui();
   const running = useAuiState(({ thread }) => thread.isRunning);
   useLayoutEffect(() => {
     if (!running) return;
     useChatSplitStore.setState({ runtimeRunning: true });
     return () => useChatSplitStore.setState({ runtimeRunning: false });
   }, [running]);
-  const { ref } = useNativeFileDrop({
-    onFiles: async (files) => {
-      await Promise.all(
-        files.map((file) => aui.composer().addAttachment(file)),
-      );
-    },
-  });
   const t = useT();
   const { title, threadId } = split;
   const [pendingClose, setPendingClose] = useState(false);
@@ -152,7 +145,6 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
     : t("shell.splitView.close");
   return (
     <section
-      ref={ref}
       data-split-chat-pane=""
       data-focused={focused ? "true" : undefined}
       aria-label={title ?? t("shell.splitView.paneLabel")}
@@ -213,7 +205,9 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
         data-thread-scroll-host=""
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
-        <Thread hideWelcome={true} targetThreadId={split.threadId} />
+        <NativeAttachmentTargetContext.Provider value={{ key: chatKeyOfThread(threadId), threadId }}>
+          <Thread hideWelcome={true} targetThreadId={split.threadId} />
+        </NativeAttachmentTargetContext.Provider>
       </div>
     </section>
   );
