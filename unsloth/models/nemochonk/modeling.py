@@ -531,19 +531,51 @@ class NemoChonkExperts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        ready = []
         for name in ("gate_up", "down"):
             raw = [self._parameters.get(f"{name}_{kind}") for kind in ("blocks", "scales")]
             if any(p is None or p.is_meta for p in raw):
                 continue
-            blocks, scales = raw
+            ready.append((name, raw[0], raw[1]))
+        # Validate and restore all disk-backed stacks before deleting any raw parameters.
+        prepared = []
+        block_swap_disk = None
+        for name, blocks, scales in ready:
+            blocks_ref = getattr(blocks, "_unsloth_disk", None)
+            scales_ref = getattr(scales, "_unsloth_disk", None)
+            scales_data = scales.data
+            if blocks_ref is not None or scales_ref is not None:
+                if block_swap_disk is None:
+                    from unsloth_zoo import block_swap_disk as _block_swap_disk
+                    block_swap_disk = _block_swap_disk
+                if blocks_ref is not None:
+                    blocks_ref = block_swap_disk.disk_ref(blocks)
+                if scales_ref is not None:
+                    scales_ref = block_swap_disk.disk_ref(scales)
+                if scales_ref is not None:
+                    raw_scales, _owner = block_swap_disk.read_bytes(
+                        scales_ref.store, scales_ref.offset, scales_ref.nbytes
+                    )
+                    scales_data = raw_scales.clone().view(scales_ref.dtype).reshape(scales_ref.shape)
+                    if scales.device != scales_data.device:
+                        scales_data = scales_data.to(scales.device)
+            prepared.append((name, blocks, blocks_ref, scales_data))
+        for name, blocks, blocks_ref, scales_data in prepared:
             for kind in ("blocks", "scales"):
                 del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales_data,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if blocks_ref is not None:
+                param._unsloth_disk = blocks_ref
+                if block_swap_disk.disk_ref(param) is not blocks_ref:
+                    raise RuntimeError(
+                        "Unsloth: a NemoChonk MXFP4 expert weight spilled to disk at load was changed "
+                        "by finalize_packed."
+                    )
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             if getattr(blocks, "_unsloth_pp_placeholder", False):
