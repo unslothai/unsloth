@@ -947,6 +947,11 @@ _H3_IMAGE_NOT_VIDEO = (
 )
 _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
     (
+        r"(?:^|[/\\])pika[-_ .]h3[-_ .]flex(?:[-_ .]turbo[-_ .]lora)?[/\\]*$",
+        "Pika H3 Flex is an add-on (LoRA) for MiniMax-H3, not a model of its own: loaded by itself it would run "
+        "without the add-on. Load MiniMaxAI/MiniMax-H3 and add this repo under LoRAs.",
+    ),
+    (
         r"(?:^|[/\\])(?=[^/\\]*minimax[-_ .]?h3[-_ .]?image)[^/\\]*[/\\]*$",
         _H3_IMAGE_NOT_VIDEO,
     ),

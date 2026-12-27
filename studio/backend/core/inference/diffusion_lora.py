@@ -566,6 +566,10 @@ class LoraSelectionError(ValueError):
     """A LoRA selection the loaded model cannot take; the caller's to fix."""
 
 
+class LoraFileChoiceError(LoraSelectionError):
+    """A repo named without a file, where the file is the user's choice."""
+
+
 _CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "diffusion_lora_cache_only", default = False
 )
@@ -612,6 +616,7 @@ def _lora_source(
     hf_token: Optional[str],
     catalog: dict[str, LoraCatalogEntry],
     local_files_only: bool,
+    task: Optional[str] = None,
 ) -> LoraCatalogEntry:
     """Select the same adapter files for a preview and a load, without fetching weights."""
     entry = catalog.get(spec_id)
@@ -641,8 +646,10 @@ def _lora_source(
             ):
                 raise ValueError(f"invalid LoRA weight file path '{weight_name}'")
         if weight_name is None:
-            weight_name = _pick_repo_weight_file(
-                repo_id, hf_token, local_files_only = local_files_only
+            weight_name = (
+                _pick_task_weight_file(repo_id, hf_token, local_files_only, task)
+                if task
+                else _pick_repo_weight_file(repo_id, hf_token, local_files_only = local_files_only)
             )
         ext = os.path.splitext(weight_name)[1].lower()
         if ext not in _ALL_EXTS:
@@ -662,7 +669,11 @@ def _lora_source(
 
 
 def lora_plan_files(
-    specs: Any, *, family: Optional[str], hf_token: Optional[str]
+    specs: Any,
+    *,
+    family: Optional[str],
+    hf_token: Optional[str],
+    task: Optional[str] = None,
 ) -> dict[str, list[str]]:
     catalog = _catalog_by_id()
     files: dict[str, list[str]] = {}
@@ -676,6 +687,7 @@ def lora_plan_files(
             hf_token = hf_token,
             catalog = catalog,
             local_files_only = _CACHE_ONLY.get(),
+            task = task,
         )
         if entry.source == "local":
             continue
@@ -691,7 +703,11 @@ def lora_plan_files(
 
 
 def lora_sources(
-    loras: Any, *, family: Optional[str], hf_token: Optional[str]
+    loras: Any,
+    *,
+    family: Optional[str],
+    hf_token: Optional[str],
+    task: Optional[str] = None,
 ) -> list[tuple[str, str] | str]:
     """Files a load of loras opens, nothing downloaded: a Hub file as (repo, name), else a path on disk."""
     hf_token = (hf_token or "").strip() or None
@@ -702,14 +718,16 @@ def lora_sources(
             continue
         hub_error: Optional[Exception] = None
         try:
-            files = lora_plan_files([spec], family = family, hf_token = hf_token)
+            files = lora_plan_files([spec], family = family, hf_token = hf_token, task = task)
+        except LoraFileChoiceError:
+            raise
         except Exception as exc:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
             files, hub_error = {}, exc
         if files:
             out += [(repo, name) for repo, names in files.items() for name in names]
             continue
         try:
-            resolved = resolve_specs([spec], family = family, local_files_only = True)
+            resolved = resolve_specs([spec], family = family, local_files_only = True, task = task)
         except Exception as exc:  # noqa: BLE001
             raise hub_error or exc
         out += [r.path for r in resolved]
@@ -772,6 +790,7 @@ def resolve_one(
     cancel_event: Optional[threading.Event] = None,
     catalog: Optional[dict[str, LoraCatalogEntry]] = None,
     local_files_only: bool = False,
+    task: Optional[str] = None,
 ) -> ResolvedLora:
     """Enforces family tags here, not only in the picker, so direct API calls cannot skip them."""
     local_files_only = local_files_only or _CACHE_ONLY.get()
@@ -785,6 +804,7 @@ def resolve_one(
         hf_token = hf_token,
         catalog = catalog,
         local_files_only = local_files_only,
+        task = task,
     )
     if entry.source == "local":
         path = entry.local_path or ""
@@ -813,14 +833,10 @@ def resolve_one(
     return ResolvedLora(spec_id, alias, path, entry.fmt, weight, path_2)
 
 
-def _pick_repo_weight_file(
-    repo_id: str,
-    hf_token: Optional[str],
-    local_files_only: bool = False,
-) -> str:
+def _repo_file_names(repo_id: str, hf_token: Optional[str], local_files_only: bool) -> list[str]:
     from huggingface_hub import HfApi
 
-    from hub.utils.gguf import drop_shadowed_appledouble_names, is_imatrix_filename
+    from hub.utils.gguf import drop_shadowed_appledouble_names
 
     if local_files_only:
         from huggingface_hub import snapshot_download
@@ -834,14 +850,47 @@ def _pick_repo_weight_file(
                 root = snapshot_download(
                     repo_id, token = hf_token, local_files_only = True, cache_dir = cache_dir
                 )
-                listed.extend(os.listdir(root))
+                listed.extend(
+                    Path(folder, name).relative_to(root).as_posix()
+                    for folder, _dirs, names in os.walk(root)
+                    for name in names
+                )
             except FileNotFoundError:
                 if cache_dir is None and not listed:
                     raise
         listed = sorted(set(listed))
     else:
         listed = sorted(HfApi(token = hf_token).list_repo_files(repo_id))
-    files = drop_shadowed_appledouble_names(listed)
+    return drop_shadowed_appledouble_names(listed)
+
+
+def _no_weight_file(repo_id: str) -> FileNotFoundError:
+    return FileNotFoundError(f"no .safetensors/.gguf LoRA file found in '{repo_id}'")
+
+
+def _pick_task_weight_file(
+    repo_id: str, hf_token: Optional[str], local_files_only: bool, task: str
+) -> str:
+    from .lora_repo_files import choose_for_task
+
+    name, why = choose_for_task(
+        repo_id, _repo_file_names(repo_id, hf_token, local_files_only), task
+    )
+    if name:
+        return name
+    raise LoraFileChoiceError(why) if why else _no_weight_file(repo_id)
+
+
+def _pick_repo_weight_file(
+    repo_id: str,
+    hf_token: Optional[str],
+    local_files_only: bool = False,
+) -> str:
+    from hub.utils.gguf import is_imatrix_filename
+
+    from .lora_repo_files import choose_in_subfolders
+
+    files = _repo_file_names(repo_id, hf_token, local_files_only)
     safes = [f for f in files if f.lower().endswith(".safetensors") and "/" not in f]
     if len(safes) == 1:
         return safes[0]
@@ -857,7 +906,10 @@ def _pick_repo_weight_file(
     ]
     if ggufs:
         return ggufs[0]
-    raise FileNotFoundError(f"no .safetensors/.gguf LoRA file found in '{repo_id}'")
+    name, why = choose_in_subfolders(repo_id, files)
+    if name:
+        return name
+    raise LoraFileChoiceError(why) if why else _no_weight_file(repo_id)
 
 
 def _scrub_hub_url(msg: str) -> str:
@@ -872,6 +924,7 @@ def resolve_specs(
     hf_token: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     local_files_only: bool = False,
+    task: Optional[str] = None,
 ) -> list[ResolvedLora]:
     """Maps not-found and gated Hub errors to 400, but not base HfHubHTTPError, so a Hub 5xx stays 500."""
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -893,6 +946,7 @@ def resolve_specs(
                     cancel_event = cancel_event,
                     catalog = catalog,
                     local_files_only = local_files_only,
+                    task = task,
                 )
             except LocalEntryNotFoundError as exc:
                 if not cache_only:

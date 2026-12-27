@@ -511,6 +511,7 @@ def _hub_curve_replaced_target(
     family: Optional[str],
     hf_token: Optional[str],
     find: Any = _curve_replaced_module,
+    task: Optional[str] = None,
 ) -> Optional[str]:
     """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time."""
     from .diffusion_lora import lora_file_keys, lora_sources
@@ -522,7 +523,7 @@ def _hub_curve_replaced_target(
         try:
             names = (
                 find(lora_file_keys(source, hf_token))
-                for source in lora_sources(loras, family = family, hf_token = hf_token)
+                for source in lora_sources(loras, family = family, hf_token = hf_token, task = task)
             )
             out["target"] = next(filter(None, names), None)
         except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
@@ -611,6 +612,7 @@ def planned_side_branch_quant(
     hf_token: Optional[str],
     local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
+    task: Optional[str] = None,
 ) -> Optional[str]:
     """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
@@ -619,6 +621,8 @@ def planned_side_branch_quant(
         _precision_unset(transformer_quant) or str(transformer_quant).strip().lower() == "int8"
     ):
         return transformer_quant
+    from .diffusion_lora import LoraFileChoiceError
+
     planning = local_files_only is None
     family = getattr(fam, "name", None)
     hub_error: Optional[Exception] = None
@@ -626,7 +630,9 @@ def planned_side_branch_quant(
         from .hub_reachability import offline_mode
         if not offline_mode():
             try:
-                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token)
+                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token, task = task)
+            except LoraFileChoiceError:
+                raise
             except Exception as exc:  # noqa: BLE001 - the cached copies decide
                 hub_error = exc
             else:
@@ -639,6 +645,7 @@ def planned_side_branch_quant(
             cancel_event = cancel_event,
             local_files_only = True if planning else local_files_only,
             expert_pair = bool(getattr(fam, "is_moe", False)),
+            task = task,
         )
     except Exception:
         if not planning:
@@ -689,6 +696,7 @@ def resolve(
     cancel_event: Optional[threading.Event] = None,
     local_files_only: bool = False,
     expert_pair: bool = False,
+    task: Optional[str] = None,
 ) -> tuple[tuple[str, str, float, Optional[str]], ...]:
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
@@ -699,6 +707,7 @@ def resolve(
         hf_token = hf_token,
         cancel_event = cancel_event,
         local_files_only = local_files_only,
+        task = task,
     )
     bad = [r.id for r in resolved if r.fmt != "safetensors"]
     if bad:
@@ -717,6 +726,8 @@ def resolve(
         seen.add(name)
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
+            if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
+                _fetch_beside(path, "manifest.json", hf_token, local_files_only)
             unsupported = _unbakeable_feature(path)
             if unsupported:
                 raise diffusion_lora.LoraSelectionError(
@@ -802,7 +813,11 @@ def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
 
 def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_only: bool) -> None:
     """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads only weights."""
-    if Path(str(path)).with_name("adapter_config.json").is_file():
+    _fetch_beside(path, "adapter_config.json", hf_token, local_files_only)
+
+
+def _fetch_beside(path: str, name: str, hf_token: Optional[str], local_files_only: bool) -> None:
+    if Path(str(path)).with_name(name).is_file():
         return
     where = _hub_cache_location(path)
     if where is None:
@@ -813,13 +828,13 @@ def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_on
         from huggingface_hub import hf_hub_download
         hf_hub_download(
             repo_id,
-            folder + "adapter_config.json",
+            folder + name,
             revision = revision,
             token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-    except Exception:  # noqa: BLE001 - no config in the repo (or offline): the file's own metadata decides
+    except Exception:  # noqa: BLE001 - no such file in the repo (or offline): the file's own metadata decides
         pass
 
 
