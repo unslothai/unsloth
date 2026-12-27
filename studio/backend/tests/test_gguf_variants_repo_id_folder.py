@@ -313,6 +313,28 @@ def test_a_folder_made_by_hand_stays_the_whole_answer(cached_repo):
     assert _on_device(response) == {"Q4_K_M": True}
 
 
+def test_folder_scans_are_shared_only_within_a_role(folder_size, monkeypatch):
+    from hub.utils import hf_tokens
+    from utils.account_context import AccountContext, run_as
+
+    keys = []
+    scan = GV._shared_variants_scan
+
+    async def record(key, *args, **kwargs):
+        keys.append(key)
+        return await scan(key, *args, **kwargs)
+
+    monkeypatch.setattr(GV, "_shared_variants_scan", record)
+    monkeypatch.setattr(hf_tokens, "public_cache_read_authorized", lambda **kw: True)
+    monkeypatch.setattr(GV.account_access, "require_model_access", lambda *a, **kw: None)
+    sam = AccountContext("s" * 32, "sam")
+    owner = _variants(REPO, hf_token = False, offline = True)
+    managed = run_as(sam, _variants, REPO, hf_token = False, offline = True)
+    assert set(_on_device(owner)) == {"Q4_K_M", "Q8_0"}
+    assert set(_on_device(managed)) == {"Q4_K_M"}
+    assert keys[0] != keys[1]
+
+
 def test_nothing_changes_for_another_account(folder_size):
     from utils.account_context import AccountContext, run_as
     from utils.models.model_config import ModelConfig, is_hf_gguf_folder

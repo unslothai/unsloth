@@ -3479,6 +3479,7 @@ async def get_gguf_variants_answer(
 
     inflight_key = (
         repo_id,
+        account_access.managed_account(),
         bool(prefer_local_cache),
         bool(offline),
         bool(include_cache_locations),
