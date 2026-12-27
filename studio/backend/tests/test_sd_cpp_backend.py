@@ -3399,8 +3399,10 @@ def _repeated_device_loss_backend(
 def test_a_vulkan_device_lost_again_after_the_respawn_renders_this_load_on_cpu(monkeypatch):
     # A driver resetting every render (Windows TDR) moves only this load to CPU; nothing is persisted.
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 2)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
-    assert len(images) == 1
+    assert len(images) == 1 and forgotten == ["diffusion"]
     starts = [e for e in events if e[0] == "start"]
     assert [s[2] for s in starts] == [(), ("--backend", "cpu")]
     assert b._cpu_backend_forced is True
@@ -3450,7 +3452,10 @@ def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatc
     flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
     object.__setattr__(b._state, "offload_flags", flags)
     b._gen = bk._SdGen(total_steps = 4, step = step)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert bool(forgotten) is moves
     assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
     assert ("--vae-on-cpu" in b._state.offload_flags) is moves
     assert moves or b._state.offload_flags == flags

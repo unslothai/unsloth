@@ -65,6 +65,20 @@ _UV_INDEX_LINE = re.compile(
 )
 
 
+# The mirror the installers switch to by themselves; a Studio they start inherits the variable, with
+# _UNSLOTH_MIRROR_PROBED "1", or "user" when the index was the user's.
+_INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
+
+
+def _user_index_in_env(environ) -> bool:
+    default = environ.get("UV_DEFAULT_INDEX")
+    if default == _INSTALLER_PYPI_MIRROR and environ.get("_UNSLOTH_MIRROR_PROBED") == "1":
+        default = None
+    return bool(default) or any(
+        environ.get(name) for name in ("UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
+    )
+
+
 def _uv_config_files(environ) -> list[str]:
     """Must match install.ps1 Test-MirrorConfigured's uv config files and precedence."""
     home = environ.get("USERPROFILE")
@@ -108,10 +122,7 @@ def _installer_admits_managed_torch(environ = os.environ) -> bool:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
         return False
-    if any(
-        environ.get(name)
-        for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
-    ):
+    if _user_index_in_env(environ):
         return False
     for path in _uv_config_files(environ):
         try:

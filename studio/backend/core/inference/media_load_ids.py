@@ -135,7 +135,7 @@ def rejoin(
 
 
 def forget_key(modality: str) -> None:
-    """After a failed render the next load is a real one: it may be the repair."""
+    """After a failed render, or one that left the model on a slower path, the next load is a real one."""
     with _lock:
         record = _current.get(modality)
         if record is not None:

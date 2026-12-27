@@ -49,9 +49,13 @@ _NOT_COUNTED = {"SKIPPED", "NEUTRAL"}
 _ROLLUP = {"SUCCESS": "passed", "PENDING": "pending", "EXPECTED": "pending"}
 
 
-def _gh() -> Optional[str]:
+def find_program(program: str) -> Optional[str]:
     folders = [os.environ.get("PATH", ""), *map(os.path.expandvars, _FOLDERS)]
-    return shutil.which("gh", path = os.pathsep.join(folders))
+    return shutil.which(program, path = os.pathsep.join(folders))
+
+
+def _gh() -> Optional[str]:
+    return find_program("gh")
 
 
 def _head(repo: Repo) -> Optional[tuple[str, str, str]]:

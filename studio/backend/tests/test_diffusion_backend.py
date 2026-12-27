@@ -11877,8 +11877,11 @@ def test_generate_upscale_that_was_refused_runs_with_the_vae_tiled(
     fake_runtime, tmp_path, monkeypatch
 ):
     backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match = "2048x2048"):
+    with pytest.raises(ValueError, match = "2048x2048") as refusal:
         backend.generate(prompt = "a sloth", steps = 4, seed = 1, init_image = _png_b64(1024), upscale = 2.0)
+    upload = int(re.search(r"source image, such as (\d+)x", str(refusal.value)).group(1))
+    assert upload < 1024
+    backend.generate(prompt = "a sloth", steps = 4, seed = 1, init_image = _png_b64(upload), upscale = 2.0)
     out, vae, seen = _upscale_with_tiling_vae(backend, monkeypatch)
     assert len(out["images"]) == 1
     assert _FakeImg2ImgPipe.last_kwargs["image"].size == (2048, 2048)
