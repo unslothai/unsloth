@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--local needs the checkout root, not __file__, which points into site-packages after reinstall."""
+"""--local needs the checkout root; __file__ points into site-packages after reinstall."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ class _NoopLauncherUpdate:
 
 
 def _neutered(monkeypatch):
-    """Stub everything update does after resolving the repo root."""
     studio = _studio()
     seen = {}
     monkeypatch.setattr(studio, "_ensure_studio_env_exported", lambda *a, **k: None)
@@ -130,7 +129,7 @@ def test_a_blank_override_falls_back_to_the_derived_root(monkeypatch):
 
 
 def test_the_override_runs_that_checkouts_setup_script(monkeypatch, tmp_path):
-    """The checkout's own setup script must run, since the installed copy builds the frontend elsewhere."""
+    """The installed copy's setup script would build the frontend elsewhere."""
     import platform as _platform
 
     checkout = tmp_path / "unsloth"
@@ -189,7 +188,6 @@ def test_windows_is_shown_a_powershell_assignment(monkeypatch, tmp_path):
 
 
 def test_a_checkout_without_a_setup_script_is_refused(monkeypatch, tmp_path):
-    """A checkout without a setup script is refused; it must not fall back to the installed copy's."""
     checkout = tmp_path / "unsloth"
     checkout.mkdir()
     (checkout / "pyproject.toml").write_text("[project]\nname = 'unsloth'\n")

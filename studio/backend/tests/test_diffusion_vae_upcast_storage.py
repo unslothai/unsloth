@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An fp32 run of a force_upcast 16-bit VAE keeps its stored (pinned) tensors and matches stock fp32 output."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,7 +18,7 @@ CUDA = types.SimpleNamespace(device = "cuda")
 
 
 def _vu():
-    # Imported per test, so the behavioural tests below also run (and fail) against a tree without the helper.
+    # Imported per test so behavioural tests still run, and fail, without the helper.
     from core.inference import diffusion_vae_upcast
     return diffusion_vae_upcast
 
@@ -139,7 +137,7 @@ def test_fp16_decode_fp32_encode_keeps_encoder_storage():
 
 @pytest.fixture(scope = "module")
 def tiny_sdxl_path():
-    """Resolved at module scope, before the per-test empty hub cache and the outbound-network block apply."""
+    """Module scope: resolve before the per-test empty hub cache and network block."""
     import sys
     from pathlib import Path
 
@@ -167,8 +165,6 @@ def _cuda_or_skip():
 
 
 def test_sdxl_model_offload_vae_stays_pinned_cuda(monkeypatch, tiny_sdxl_path):
-    """Stock: the decode's upcast lands before the VAE's first onload, so it is never pinned and every onload copies
-    every tensor pageable. Here it is pinned after the first render and stays so; output bit-identical."""
     from core.inference import diffusion_memory as dm
 
     _cuda_or_skip()
@@ -210,7 +206,7 @@ def test_sdxl_model_offload_vae_stays_pinned_cuda(monkeypatch, tiny_sdxl_path):
 
 
 def test_nested_load_dtype_casts_still_restore_the_original_tensors():
-    # diffusers < 0.37 upcast_vae(): whole VAE to fp32, then these submodules back to the load dtype.
+    # diffusers < 0.37 upcast_vae() casts some submodules back to the load dtype.
     vu = _vu()
     vae = _tiny_vae()
     before = _storage(vae)
@@ -308,7 +304,6 @@ def _peak_upcast_bytes(fn):
 
 
 def test_device_upcast_frees_each_16bit_tensor_as_it_goes_cuda():
-    """Stock ``vae.to(float32)`` never holds the whole 16-bit and fp32 copies at once; neither may the upcast."""
     if not torch.cuda.is_available():
         pytest.skip("CUDA only")
     vu = _vu()
@@ -320,7 +315,7 @@ def test_device_upcast_frees_each_16bit_tensor_as_it_goes_cuda():
     peak, token = _peak_upcast_bytes(lambda: vu.upcast_keeping_storage(vae))
     try:
         assert {p.dtype for p in vae.parameters()} == {torch.float32}
-        # Above the existing 16-bit weights: the extra fp32 half plus one tensor in flight, not 2x.
+        # The limit is the extra fp32 half plus one tensor in flight, not 2x.
         assert peak <= half + largest + _slack(vae), (peak, half)
         out = vae.decode(z).sample
     finally:
@@ -330,7 +325,6 @@ def test_device_upcast_frees_each_16bit_tensor_as_it_goes_cuda():
 
 
 def test_offloaded_upcast_frees_the_pinned_onload_and_stays_pinned_cuda(monkeypatch):
-    """The kept hook's onload chunk is freed before the fp32 copies land; offload still re-points to pinned fp16."""
     from core.inference import diffusion_memory as dm
 
     _cuda_or_skip()
@@ -349,7 +343,7 @@ def test_offloaded_upcast_frees_the_pinned_onload_and_stays_pinned_cuda(monkeypa
         peak, token = _peak_upcast_bytes(lambda: vu.upcast_keeping_storage(vae))
         try:
             assert {(p.device.type, p.dtype) for p in vae.parameters()} == {("cuda", torch.float32)}
-            # The fp32 copies (2x the 16-bit bytes) plus one tensor in flight, not the 16-bit onload chunk on top.
+            # fp32 copies are 2x the 16-bit bytes; the 16-bit onload chunk must not add.
             assert peak <= 2 * half + largest + _slack(vae), (peak, half)
             out = vae.decode(z).sample
         finally:

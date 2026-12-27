@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Post-training save shows as finalizing, not completed; reaching total_steps must not imply done."""
-
 from __future__ import annotations
 
 import ast
@@ -41,13 +39,13 @@ def _progress(step = 0, total_steps = 0):
 @pytest.mark.parametrize(
     "step, total, msg, expected",
     [
-        (126, 126, "training in progress...", True),  # the reported symptom
+        (126, 126, "training in progress...", True),
         (127, 126, "training in progress...", True),
         (125, 126, "training in progress...", False),
         (0, 126, "training in progress...", False),
-        (0, 0, "training in progress...", False),  # total unknown -> inert
+        (0, 0, "training in progress...", False),
         (5, 0, "training in progress...", False),
-        (0, 0, "saving model...", True),  # MLX/embedding say so
+        (0, 0, "saving model...", True),
         (10, 126, "saving stopped model...", True),
         (10, 126, "merging weights into 16bit", True),
         (10, 126, "ready to train", False),
@@ -58,7 +56,6 @@ def test_is_finalizing(step, total, msg, expected):
 
 
 def test_is_finalizing_tolerates_missing_attributes():
-    """A progress object may be None or partial early in a run."""
     fn = _load_is_finalizing()
     assert fn(None, "training") is False
     assert fn(SimpleNamespace(), "training") is False
@@ -92,7 +89,7 @@ def test_every_emitted_phase_is_in_the_response_literal():
     """A phase missing from the Literal makes /api/train/status 500, not degrade."""
     src = _ROUTES_TRAINING.read_text(encoding = "utf-8")
     tree = ast.parse(src)
-    # The phase derivation moved into _build_training_status, so scan both, not just inline.
+    # The phase derivation is in _build_training_status, so scan both functions.
     fns = [
         n
         for n in ast.walk(tree)
@@ -119,7 +116,6 @@ def test_finalizing_is_declared():
 
 
 def test_completion_still_comes_only_from_is_completed():
-    """100% must not be promoted to a terminal state."""
     src = _ROUTES_TRAINING.read_text(encoding = "utf-8")
     fn_src = next(
         seg
@@ -137,12 +133,10 @@ def test_completion_still_comes_only_from_is_completed():
     assert (
         "is_completed" in preceding.rsplit("elif", 1)[-1]
     ), "the `completed` phase is no longer gated on progress.is_completed"
-    # And `finalizing` must sit inside the is_active branch, never after it.
     assert fn_src.index('phase = "finalizing"') < completed_branch.start()
 
 
 def test_frontend_phase_union_covers_the_backend_literal():
-    """A backend phase missing from the union is a compile error the frontend never sees."""
     runtime_ts = (
         _BACKEND_DIR.parent / "frontend" / "src" / "features" / "training" / "types" / "runtime.ts"
     )

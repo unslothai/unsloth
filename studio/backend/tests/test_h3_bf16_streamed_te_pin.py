@@ -204,8 +204,7 @@ def _demote_fixture(monkeypatch, available_mib):
     import sys
     import types
 
-    # A stand-in module, not importorskip: an earlier diffusers import that cached xformers as available
-    # makes the real import raise under hide_xformers_built_for_another_torch, which skipped these tests.
+    # Stubbed: a cached xformers check can make the real import raise.
     cm = types.ModuleType("diffusers.modular_pipelines.components_manager")
     cm.custom_offload_with_hook = None
     monkeypatch.setitem(sys.modules, cm.__name__, cm)
@@ -234,7 +233,10 @@ def _demote_fixture(monkeypatch, available_mib):
 
 def test_a_request_past_the_pin_budget_returns_the_denoiser_to_the_rotation(monkeypatch):
     vid, pipe, manager, denoiser = _demote_fixture(monkeypatch, 200_000)
+    forgotten = []
+    monkeypatch.setattr(vid.media_load_ids, "forget_key", forgotten.append)
     assert vid._h3_dense_demote(pipe, denoiser)
+    assert forgotten == ["video"]
     added = manager.model_hooks[-1]
     assert added.model is denoiser and added.offloaded
     assert added in manager.model_hooks[0].others and manager.model_hooks[0] in added.others

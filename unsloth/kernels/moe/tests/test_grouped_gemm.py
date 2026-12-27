@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 from dataclasses import asdict
@@ -249,8 +249,7 @@ def _test_grouped_gemm_forward(
     if permute_y:
         ref_output = unpermute(ref_output, gather_indices)
     if fuse_mul_post:
-        # Without permute_y the test output is permuted with topk weights applied, so the reference output
-        # must be unpermuted before multiplying by topk weights, which are in token order.
+        # topk_weights are in token order, so unpermute outputs before multiplying.
         if not permute_y:
             ref_output = unpermute(ref_output, gather_indices)
             test_output = unpermute(test_output, gather_indices)
@@ -596,9 +595,7 @@ def _test_grouped_gemm_backward_dX(
         test_output.backward(grad_output)
         assert X_.grad is not None
 
-        # Grad needs different handling here: Xperm's grad unpermuted and reduced across topk matches
-        # X_.grad, but both differ numerically from ref_grad because autograd handles unpermute and sum
-        # reduction differently. See discuss.pytorch.org/t/permute-unpermute-gradient/219557
+        # Autograd reduces unpermute and sum differently from ref_grad, so compare Xperm.grad to X_.grad.
         if permute_x and use_W1:
             X_grad_unperm = unpermute(Xperm.grad, gather_indices)
             manual_grad_check = X_grad_unperm.view(num_tokens, topk, K).sum(dim = 1)
@@ -637,8 +634,7 @@ def _test_grouped_gemm_backward_dX(
             flatten = flatten,
         )
 
-    # With permute_x and use_W1 (first grouped GEMM) the kernel has already unpermuted dX, so unpermute
-    # ref_grad to compare.
+    # With permute_x and use_W1 the kernel has already unpermuted dX.
     if permute_x and use_W1:
         ref_grad = unpermute(ref_grad, gather_indices)
 
@@ -662,8 +658,6 @@ def _test_grouped_gemm_backward_dX(
         )
 
 
-# The Llama4 model configs are shrunk to prevent OOM; at the full size (5120, 8192) the tests do
-# show diffs on the order of 1e-2.
 @pytest.mark.parametrize(
     "kernel_config",
     KERNEL_CONFIGS_BWD_dX,

@@ -12,7 +12,6 @@ import {
 
 export type { AudioApiModel, OpenAIModel };
 
-/** Chat-capable only: /v1/models also lists image, video and STT models. */
 export async function listOpenAIModels(): Promise<OpenAIModel[]> {
   const res = await authFetch("/v1/models");
   if (!res.ok) {
@@ -21,7 +20,6 @@ export async function listOpenAIModels(): Promise<OpenAIModel[]> {
   return chatModelsFromCatalog(await res.json());
 }
 
-/** The downloaded speech and transcription models, for the Audio API examples. */
 export async function listOpenAIAudioModels(): Promise<AudioApiModel[]> {
   const res = await authFetch("/v1/models");
   if (!res.ok) {

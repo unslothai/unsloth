@@ -2,12 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
-import { fetchWithTimeout } from "../lib/network";
 import type { HubModelType } from "../types";
 import { listDatasets } from "@huggingface/hub";
 import { datasetModalities, datasetSizeBucket } from "../lib/dataset-filters";
 import { useCallback, useMemo } from "react";
 
+import { makeSortFetch } from "./use-hub-model-search";
 import { useHubPaginatedSearch } from "./use-hub-paginated-search";
 
 interface DatasetInfoSplit {
@@ -126,43 +126,6 @@ type DatasetSortKey =
   | "lastModified"
   | "createdAt";
 type DatasetSortDirection = "desc" | "asc";
-
-const DESC_ONLY_DATASET_SORTS = new Set<DatasetSortKey>(["trendingScore"]);
-const HF_DATASET_SEARCH_TIMEOUT_MS = 15_000;
-
-function makeDatasetSortFetch(
-  sortBy: DatasetSortKey,
-  direction: DatasetSortDirection,
-  signal?: AbortSignal,
-): typeof fetch {
-  return (input, init) => {
-    const rawUrl =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    const url = new URL(rawUrl);
-
-    if (!url.searchParams.has("sort")) {
-      url.searchParams.set("sort", sortBy);
-    }
-    const effectiveSort = (url.searchParams.get("sort") ?? sortBy) as
-      | DatasetSortKey
-      | undefined;
-    const effectiveDir =
-      effectiveSort && DESC_ONLY_DATASET_SORTS.has(effectiveSort)
-        ? "desc"
-        : direction;
-    url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
-
-    return fetchWithTimeout(
-      url,
-      signal ? { ...init, signal } : init,
-      HF_DATASET_SEARCH_TIMEOUT_MS,
-    );
-  };
-}
 
 type DatasetRelevance = "incompatible" | "neutral" | "boosted";
 
@@ -436,7 +399,7 @@ export function useHubDatasetSearch(
       return listDatasets({
         search: hasQuery ? { query } : {},
         additionalFields: ["cardData", "tags", "createdAt", "downloadsAllTime"],
-        fetch: makeDatasetSortFetch(sortBy, sortDirection, signal),
+        fetch: makeSortFetch(sortBy, sortDirection, signal),
         hubUrl: getHfEndpoint(),
         ...(accessToken ? { credentials: { accessToken } } : {}),
       }) as AsyncGenerator<unknown>;

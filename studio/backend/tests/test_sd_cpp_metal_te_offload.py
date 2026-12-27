@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offload load on Apple Metal runs the text encoder on the GPU for the families measured faster there, when host
-RAM still has room after the VAE decode buffer; otherwise it keeps --clip-on-cpu."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -31,7 +28,6 @@ def _files(tmp_path) -> SimpleNamespace:
 
 @pytest.fixture
 def mac(monkeypatch):
-    """Pixel-unit build; returns a setter for (on Apple Metal, available host RAM MiB)."""
     monkeypatch.delenv(GPU_VAE_ENV, raising = False)
     monkeypatch.delenv(GPU_TE_ENV, raising = False)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda b: True)
@@ -87,7 +83,7 @@ def test_other_families_keep_the_cpu_text_encoder(mac, tmp_path, family):
 
 
 def test_metal_text_encoder_needs_room_after_the_vae_decode(mac, tmp_path):
-    # Spare 7000 MiB: the 1024 px tile (2 x 320 VAE + 5632 decode) fits, leaving 728 MiB, short of the allowance.
+    # Spare 7000 MiB fits the 1024 px VAE decode but leaves too little for the text encoder.
     spare = 7000
     mac(True, available_mib = spare + VAE_MIB + RESERVE_MIB)
     flags = _flags(tmp_path, "flux.2-klein")
@@ -96,7 +92,7 @@ def test_metal_text_encoder_needs_room_after_the_vae_decode(mac, tmp_path):
 
 
 def test_metal_text_encoder_with_just_enough_room(mac, tmp_path):
-    # The VAE takes the 1536 px whole decode first; the text encoder needs METAL_TE_SPARE_MIB beside it.
+    # The 1536 px whole VAE decode is sized first; the text encoder needs spare room beside it.
     whole = dict(args_mod.whole_vae_tiles("flux.2-klein", "metal", "/bin/sd-server"))
     decode = int(whole[1536] * args_mod.GPU_WHOLE_VAE_MARGIN)
     spare = 2 * VAE_MIB + decode + args_mod.METAL_TE_SPARE_MIB

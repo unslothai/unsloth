@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FP8 on a torch build without the row-wise _scaled_mm (Windows wheels): the load path must route every fp8 GEMM to
-the tensorwise unit-scale fallback, and leave builds with the row-wise kernel exactly as they were (CPU, emulated)."""
-
 from __future__ import annotations
 
 import pytest
@@ -26,7 +23,6 @@ def _clean(monkeypatch):
     compile_config._reset_for_tests()
     monkeypatch.delenv(us.UNIT_SCALE_ENV, raising = False)
     monkeypatch.delenv(us.MIN_ROWS_ENV, raising = False)
-    # The tensorwise route under test; the fused Triton GEMM on these cards has its own tests.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_FP8_TRITON_GEMM", "0")
     for k in us._COUNTS:
         us._COUNTS[k] = 0
@@ -41,8 +37,7 @@ def _clean(monkeypatch):
     ):
         if hasattr(us, name):
             monkeypatch.setattr(us, name, stub)
-    # The fake card is a CUDA build whatever torch runs the suite: a ROCm host torch (Studio's Windows AMD install)
-    # would otherwise turn the fallback off for every test. The ROCm refusal has its own tests.
+    # Fake a CUDA build: a ROCm host torch would turn the fallback off in every test.
     from core import _torchao_stub
 
     monkeypatch.setattr(_torchao_stub, "torch_is_rocm", lambda: False)
@@ -62,8 +57,6 @@ class _FakeDevice:
 
 
 class _Dev:
-    """A CPU tensor that reports cuda:0, so the dispatcher's device checks see a GPU operand."""
-
     def __init__(self, t):
         self.t = t
         self.device = _FakeDevice()
@@ -74,9 +67,6 @@ class _Dev:
 
 
 def _fake_scaled_mm(rowwise_ok: bool, calls: list):
-    """torch._scaled_mm as a Windows build has it (``rowwise_ok=False``): tensorwise (scalar scales) runs, row-wise
-    (2-D scales) raises the error the Windows wheels raise."""
-
     def scaled_mm(
         a,
         b,
@@ -109,8 +99,6 @@ def _fake_card(
     rowwise_ok: bool,
     cards = (0,),
 ):
-    """One or more sm_``cap`` CUDA cards on a CPU host, with a torch._scaled_mm that has (or lacks) row-wise scaling.
-    The per-card probe runs for real against the stub, so the routing decision is what the load path would make."""
     calls: list = []
     monkeypatch.setattr(us, "_device_caps", lambda: {i: cap for i in cards})
     monkeypatch.setattr(torch, "_scaled_mm", _fake_scaled_mm(rowwise_ok, calls))
@@ -142,7 +130,6 @@ def _reference(
     sb,
     bias = None,
 ):
-    """Dequantise, then matmul in fp32: what the fp8 linear approximates."""
     out = (a.float() * sa.float()) @ (b.float() * sb.float())
     return out + bias.float() if bias is not None else out
 
@@ -151,8 +138,6 @@ def _reference(
 @pytest.mark.parametrize("m", [1, 32, 4096])
 @pytest.mark.parametrize("bias", [False, True])
 def test_fp8_load_path_runs_without_the_rowwise_kernel(monkeypatch, cap, m, bias):
-    # Studio's FP8 load quantizes with _make_quant_config(TQ_FP8) at Auto (fast accumulate): that must select the
-    # fallback, and every GEMM after it (the 32-row smoke probe included) must avoid the row-wise kernel.
     calls = _fake_card(monkeypatch, cap, rowwise_ok = False)
     tq._make_quant_config(tq.TQ_FP8)
     assert us.stats()["installed"] is True
@@ -162,7 +147,6 @@ def test_fp8_load_path_runs_without_the_rowwise_kernel(monkeypatch, cap, m, bias
     got = f8t.addmm_float8_unwrapped_inference(
         _Dev(a), sa, b, sb, torch.bfloat16, bias = bv, use_fast_accum = True
     )
-    # fp32 accumulator: no bf16 rounding before the scales, only the one bf16 rounding of the output.
     assert calls == ["tensorwise32"]
     want = _reference(a, sa, b, sb, bv)
     err = (got.float() - want).abs().max()
@@ -194,7 +178,6 @@ def test_status_names_the_fallback_path(monkeypatch):
 
 
 def test_only_cards_in_use_are_probed_and_each_keeps_its_own_verdict(monkeypatch):
-    # No card has a CUDA context: only the current device is probed, and its verdict is not copied to its siblings.
     calls = _fake_card(monkeypatch, (12, 0), rowwise_ok = False, cards = (0, 1, 2))
     stored = {}
     monkeypatch.setattr(
@@ -209,7 +192,6 @@ def test_only_cards_in_use_are_probed_and_each_keeps_its_own_verdict(monkeypatch
     assert ccfg.cache_key_tag.endswith("unsloth_fp8_unit_scale=256:rowwise-missing=0:acc32=0")
     us.uninstall()
     assert "unsloth_fp8_unit_scale" not in ccfg.cache_key_tag
-    # A later process reads the verdict back instead of probing.
     us._ROWWISE.clear()
     calls.clear()
     monkeypatch.setattr(us, "_persisted_rowwise", lambda index: stored.get(index))
@@ -247,8 +229,7 @@ CUBLAS_ROWWISE_ERROR = (
 
 
 def test_the_torch_210_cublas_rowwise_refusal_is_a_missing_kernel(monkeypatch):
-    # torch 2.10 routes sm_12x row-wise scales to cuBLASLt (major == 10 check), which refuses them: a real RTX 5090 on
-    # the Windows torch 2.10.0+cu130 wheel. That is a missing kernel, so the card takes the tensorwise fallback.
+    # torch 2.10 routes sm_12x row-wise scales to cuBLASLt, which refuses them: a missing kernel.
     calls = _fake_card(monkeypatch, (12, 0), rowwise_ok = True)
     inner = torch._scaled_mm
 
@@ -272,8 +253,7 @@ def test_the_torch_210_cublas_rowwise_refusal_is_a_missing_kernel(monkeypatch):
     ],
 )
 def test_a_transient_rowwise_failure_is_no_verdict(monkeypatch, error):
-    # Only torch's "not supported" means the kernel is missing; an OOM or any other error is neither cached nor
-    # persisted, and the card keeps torchao's own path until a later probe settles it.
+    # Only "not supported" means a missing kernel; other errors are neither cached nor persisted.
     calls = _fake_card(monkeypatch, (12, 0), rowwise_ok = True)
     stored = {}
     monkeypatch.setattr(
@@ -296,7 +276,6 @@ def test_a_transient_rowwise_failure_is_no_verdict(monkeypatch, error):
     tq._make_quant_config(tq.TQ_FP8)
     assert stored == {} and 0 not in us._ROWWISE
     assert us.stats()["installed"] is False and f8t.addmm_float8_unwrapped_inference is before
-    # Memory freed: the next load probes again and finds the kernel.
     monkeypatch.setattr(torch, "_scaled_mm", inner)
     tq._make_quant_config(tq.TQ_FP8)
     assert stored == {0: True} and us._ROWWISE[0] is True
@@ -311,8 +290,7 @@ def test_legacy_tuple_returning_scaled_mm_still_detects_a_missing_rowwise_kernel
 
 
 def test_traced_epilogue_does_not_specialize_on_the_row_count():
-    # AOTAutograd traces torchao's subclass at dispatch level, where is_compiling() is False: the eager chunk loop
-    # would bake the traced row count into the graph (a recompile per M, a ConstraintViolation under mark_dynamic).
+    # AOTAutograd traces with is_compiling() False; an eager chunk loop would bake in the row count.
     from torch.fx.experimental.proxy_tensor import make_fx
 
     def fn(acc, sa, sb):
@@ -329,7 +307,6 @@ def test_traced_epilogue_does_not_specialize_on_the_row_count():
 
 
 def test_smoke_probe_verdicts_are_rekeyed_on_the_dispatcher_source():
-    # A pre-fix "fp8 unusable" verdict persisted on Windows must not outlive this change.
     from core.inference import diffusion_probe_cache
     assert "diffusion_fp8_unit_scale.py" in diffusion_probe_cache._PROBE_SOURCES
 
@@ -337,7 +314,6 @@ def test_smoke_probe_verdicts_are_rekeyed_on_the_dispatcher_source():
 @pytest.mark.parametrize("cap", [(12, 0), (10, 0), (9, 0)])
 @pytest.mark.parametrize("fast_accum", [None, True, False])
 def test_rowwise_builds_are_untouched(monkeypatch, cap, fast_accum):
-    # Linux wheels have the row-wise kernel: nothing installs, torchao's GEMM and the compile cache key stay as-is.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
@@ -354,7 +330,7 @@ def test_rowwise_ada_keeps_its_precise_accumulate_install(monkeypatch):
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
     calls = _fake_card(monkeypatch, (8, 9), rowwise_ok = True)
-    tq._make_quant_config(tq.TQ_FP8)  # Auto = fast accumulate: stays on torchao, as before
+    tq._make_quant_config(tq.TQ_FP8)
     assert us.stats()["installed"] is False
     tq._make_quant_config(tq.TQ_FP8, fast_accum = False)
     assert us.stats()["installed"] is True
@@ -371,14 +347,13 @@ def test_rowwise_ada_keeps_its_precise_accumulate_install(monkeypatch):
 
 
 def test_fallback_env_forces_the_windows_route_where_rowwise_works(monkeypatch):
-    # The correctness A/B on Linux: UNSLOTH_DIFFUSION_FP8_UNIT_SCALE=fallback runs exactly the Windows dispatch.
     from core.inference import diffusion_compile_cache as cc
 
     calls = _fake_card(monkeypatch, (12, 0), rowwise_ok = True)
     monkeypatch.setenv(us.UNIT_SCALE_ENV, "fallback")
     assert cc.graph_switches().get(us.UNIT_SCALE_ENV) == "fallback"
     tq._make_quant_config(tq.TQ_FP8)
-    assert calls == ["tensorwise32"]  # no row-wise probe, only the accumulator check
+    assert calls == ["tensorwise32"]
     assert us.fallback_cards() == frozenset({0})
     assert us.gemm_path(0)["reason"].endswith("=fallback")
     a, sa, b, sb = _operands(32)
@@ -387,7 +362,6 @@ def test_fallback_env_forces_the_windows_route_where_rowwise_works(monkeypatch):
 
 
 def test_no_fp8_gemm_at_all_does_not_install(monkeypatch):
-    # Neither kernel runs (a card the probe cannot use): nothing to fall back to, torchao's error stands.
     monkeypatch.setattr(us, "_device_caps", lambda: {0: (12, 0)})
     monkeypatch.setattr(us, "_probe_rowwise", lambda index: None)
     tq._make_quant_config(tq.TQ_FP8)
@@ -395,8 +369,7 @@ def test_no_fp8_gemm_at_all_does_not_install(monkeypatch):
 
 
 def test_fallback_keys_the_compile_cache_apart_from_every_other_install(monkeypatch):
-    # The Dynamo graph is the same on every route, so the tag is what keeps a compiled row-wise / bf16-accumulator
-    # graph from being reused here (a G4 A/B reused one across processes before the accumulator was in the tag).
+    # The Dynamo graph is the same on every route; the tag prevents reusing another route's graph.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
@@ -433,7 +406,7 @@ def test_fallback_keeps_a_bf16_accumulator_where_fp32_output_fails(monkeypatch):
 
 @pytest.mark.parametrize("refusal", ["rocm", "stubbed_torchao"])
 def test_rocm_and_stubbed_torchao_are_never_probed(monkeypatch, refusal):
-    # Studio keeps ROCm on GGUF; a gfx capability (11, 5) must not reach an fp8 GEMM probe that may not fail cleanly.
+    # A gfx capability (11, 5) must not reach an fp8 probe that may not fail cleanly.
     from core import _torchao_stub
 
     calls = _fake_card(monkeypatch, (11, 5), rowwise_ok = False)
@@ -446,8 +419,6 @@ def test_rocm_and_stubbed_torchao_are_never_probed(monkeypatch, refusal):
 
 
 def test_status_reports_the_card_of_the_fp8_component(monkeypatch):
-    # FP8 text encoder on fallback card 1, INT8 denoiser on card 0: the status is the encoder's card, not the
-    # denoiser's, since the dispatcher routes by operand device.
     from types import SimpleNamespace
 
     from core.inference.diffusion import _fp8_gemm_status
@@ -474,8 +445,7 @@ def test_status_reports_the_card_of_the_fp8_component(monkeypatch):
 
 
 def test_accumulator_check_waits_for_an_idle_fallback_card_to_be_used(monkeypatch):
-    # cuda:1 (another arch) is a fallback card only through a persisted verdict and has no CUDA context: no fp32
-    # GEMM may run there (it would open a context on a card the load never uses) until it is used.
+    # No fp32 GEMM on a card without a CUDA context: it would open one the load never uses.
     _fake_card(monkeypatch, (12, 0), rowwise_ok = False, cards = (0, 1))
     monkeypatch.setattr(us, "_device_caps", lambda: {0: (12, 0), 1: (10, 0)})
     monkeypatch.setattr(us, "_persisted_rowwise", lambda index: False)
@@ -484,7 +454,7 @@ def test_accumulator_check_waits_for_an_idle_fallback_card_to_be_used(monkeypatc
     real = us._fp32_out_runs
 
     def recording(index):
-        if index not in us._FP32_OUT:  # a GEMM actually runs, not a cached answer
+        if index not in us._FP32_OUT:
             checked.append(index)
         return real(index)
 
@@ -493,7 +463,6 @@ def test_accumulator_check_waits_for_an_idle_fallback_card_to_be_used(monkeypatc
     assert us.fallback_cards() == frozenset({0, 1})
     assert checked == [0]
     assert us.gemm_path(0)["accumulator"] == "fp32" and us.gemm_path(1)["accumulator"] == "bf16"
-    # cuda:1 is used now: the next install rebuilds the dispatcher with its own accumulator check.
     monkeypatch.setattr(us, "_has_context", lambda index: True)
     tq._make_quant_config(tq.TQ_FP8)
     assert checked == [0, 1]
@@ -501,7 +470,6 @@ def test_accumulator_check_waits_for_an_idle_fallback_card_to_be_used(monkeypatc
 
 
 def test_a_rocm_torch_keeps_the_fallback_off(monkeypatch):
-    # The real ROCm check, not a stub: torch.version.hip set, as on Studio's Windows AMD torch (2.11.0+rocm7.14.0).
     from core import _torchao_stub
 
     monkeypatch.undo()

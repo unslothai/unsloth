@@ -52,7 +52,6 @@ const MLX = {
 };
 
 test("an MLX response carries a window without a native one", () => {
-  // A non-GGUF response with no native_context_length used to be discarded.
   assert.deepEqual(loadedContextFields({ is_gguf: false, is_mlx: true, context_length: 8192 }), {
     loadedContextLength: 8192,
     maxContextLength: 8192,
@@ -317,7 +316,7 @@ test("a cap never lands below the Max Tokens control's own minimum", () => {
 });
 
 test("a load keeps the pin it was built from, wherever the record held it", () => {
-  // resolveLoadMaxSeqLength reads the pre-move field for unpinned MLX, so pin the same number.
+  // resolveLoadMaxSeqLength reads the pre-move field for unpinned MLX, so pin that number.
   assert.equal(loadRequestContextPin(null, true, 8192), 8192);
   assert.equal(loadRequestContextPin(32768, true, 8192), 32768, "the live field leads");
   // llama.cpp's maxSeqLength is not a context pin, so only MLX admits it.
@@ -401,7 +400,6 @@ test("a blank GGUF runtime field shows the value the loaded model runs at", () =
   for (const field of ["served", "served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
     assert.match(source, new RegExp(`\\{\\.\\.\\.autoFieldProps\\(${field}\\)\\}`));
   }
-  // Only the loaded model's page gets values; any other page keeps "auto".
   assert.match(source, /served=\{\s*isActiveModel\s*\?/);
   // A field loaded with an explicit value does not claim that value as Auto once cleared.
   for (const [field, loaded] of [

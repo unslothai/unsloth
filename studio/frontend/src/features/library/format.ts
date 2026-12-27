@@ -26,6 +26,11 @@ function startOfDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+/** Changes when a card's date may read differently: at midnight or in another time zone. */
+export function currentDay(): string {
+  return `${displayDay(Date.now()).toDateString()} ${new Date().getTimezoneOffset()}`;
+}
+
 export function formatCardTime(ts: number, locale: Locale, now: number = Date.now()): string {
   if (!Number.isFinite(ts)) return "";
   const day = displayDay(ts);

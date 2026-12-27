@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Times Hub calls in-process, since a shared cache filled concurrently by legs can't be diffed."""
-
 from __future__ import annotations
 
 import os
 import threading
 import time
 
-# transformers.utils.hub binds its own huggingface_hub names at import, so its aliases must be
-# patched too; missing cached_files' snapshot_download hides the largest (sharded) fetch.
+# transformers.utils.hub binds its own names.
 _TARGETS = (
     ("huggingface_hub", "hf_hub_download"),
     ("huggingface_hub", "snapshot_download"),
@@ -20,7 +17,7 @@ _TARGETS = (
 
 
 class FetchTimer:
-    """Re-entrant: snapshot_download nests hf_hub_download, so only the outermost call adds to seconds."""
+    """Only outermost calls add to seconds."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -45,7 +42,6 @@ class FetchTimer:
                     self._depth -= 1
                     if outermost:
                         self._seconds += time.time() - started
-            # A warm cache reports the existing path's size, not zero; `seconds` is the meaningful number.
             try:
                 self.bytes += _path_bytes(result)
             except Exception:  # noqa: BLE001
@@ -82,13 +78,12 @@ class FetchTimer:
 
     @property
     def seconds(self):
-        """None when nothing was patched, so a dead timer cannot read as 0.0."""
+        """None, not 0.0, when nothing was patched."""
         if not self.patched:
             return None
         return round(self._seconds, 1)
 
     def record(self, total_seconds: float) -> dict:
-        """The split, plus enough context to distrust it if it deserves that."""
         fetch = self.seconds
         out = {
             "patched": list(self.patched),
@@ -104,7 +99,6 @@ class FetchTimer:
                 "the split; do not read the absence as 'no download happened'"
             )
             return out
-        # Clamped at zero: rounding can produce a tiny negative.
         out["weight_load_seconds"] = round(max(total_seconds - self._seconds, 0.0), 1)
         if self.bytes and self._seconds > 0:
             out["fetch_mb_s"] = round(self.bytes / 1024**2 / self._seconds, 1)

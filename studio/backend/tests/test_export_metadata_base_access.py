@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local merged vision export builds its processor from the base_model in export_metadata.json,
-so a managed load must be allowed that base too, as it must for an adapter's base."""
-
 from __future__ import annotations
 
 import json
@@ -55,8 +52,7 @@ def test_reachable_bases_and_the_owner_are_unchanged(monkeypatch, tmp_path):
 
 
 def test_a_self_contained_text_export_does_not_need_its_metadata_base(monkeypatch, tmp_path):
-    # Only the vision path reads export_metadata.json's base (for the processor); a merged text export
-    # copied from another machine names a base path nobody here has and still loads.
+    # Only the vision path reads export_metadata.json's base, so a text export loads without it.
     monkeypatch.setattr(routes.account_access, "managed_account", lambda: True)
     monkeypatch.setattr(routes.account_access, "require_model_access", _deny_owner_paths)
     routes._require_resolved_base_access(

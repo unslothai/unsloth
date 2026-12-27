@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Status polls resolve defaults every 5s: the first resolution logs at info, repeats at debug."""
-
 from __future__ import annotations
 
 import logging
@@ -18,7 +16,7 @@ from utils.models.model_config import load_model_defaults  # noqa: E402
 
 
 class _RecordingLogger:
-    """Stand-in for the module's structlog logger; caplog cannot see structlog."""
+    """caplog cannot see structlog."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []

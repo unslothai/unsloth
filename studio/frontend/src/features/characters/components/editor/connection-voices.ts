@@ -17,7 +17,6 @@ export function useSpeechConnections(): ExternalProviderConfig[] {
   return useMemo(() => (enabled ? providers.filter((c) => !isDecisionConnection(c)) : []), [enabled, providers]);
 }
 
-/** Speech models first; the rest stay pickable (except direct OpenAI), since the name heuristic misses some (Maya1, Supertonic). */
 export function speechModelOptions(
   connection: ExternalProviderConfig | undefined,
   current?: string,
@@ -49,9 +48,8 @@ export function useSpeechCatalog(connection: ExternalProviderConfig | undefined)
 }
 
 export function useConnectionVoices(providerId: string, model: string): ConnectionVoice[] {
-  // The off switch is browser-only, so the backend would still contact the endpoint.
+  // Backend ignores the browser-only off switch.
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
-  // An edited connection (endpoint, key) offers other voices under the same id.
   const revision = useExternalProvidersStore((s) => {
     const c = s.providers.find((p) => p.id === providerId);
     return c ? `${c.updatedAt}\n${c.baseUrl}\n${c.hasApiKey}` : "";

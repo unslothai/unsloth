@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Guards a vision run from quietly training on text; `remove_unused_columns=False` must stay set."""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +47,6 @@ def test_the_measured_shape_passes():
 
 
 def test_a_batch_with_no_pixels_is_the_headline_failure():
-    """The costume. Everything else about this run is healthy."""
     broken = vision_failures(
         _good(pixels = {"columns": ["input_ids", "labels"], "pixel_keys": [], "pixel_sizes": {}}),
         _args(),
@@ -66,7 +63,6 @@ def test_an_empty_pixel_tensor_is_a_failure():
 
 
 def test_a_lora_that_never_reached_the_vision_tower_is_a_failure():
-    """`finetune_vision_layers=True` is a request, not a result."""
     broken = vision_failures(
         _good(vision_lora = {"vision_module_count": 0, "language_modules": 112}), _args()
     )
@@ -83,7 +79,6 @@ def test_the_vision_lora_rule_can_be_turned_off_for_a_language_only_run():
 
 
 def test_an_adapter_that_did_not_move_is_a_failure():
-    """Starts at exactly zero by construction, so any movement is a real optimizer step."""
     broken = vision_failures(
         _good(adapter_update = {"before": 0.0, "after": 0.0, "tensors": 864, "changed": False}),
         _args(),
@@ -122,7 +117,6 @@ def test_the_export_rule_only_fires_when_the_export_was_requested():
 
 
 def test_an_export_that_reported_ok_and_wrote_nothing_is_a_failure():
-    """The gpt-oss lesson: an export can succeed and leave no file anywhere."""
     broken = vision_failures(
         _good(export = {"ok": True, "files": [], "dir": "/tmp/x"}), _args(export = True)
     )
@@ -130,7 +124,6 @@ def test_an_export_that_reported_ok_and_wrote_nothing_is_a_failure():
 
 
 def test_the_conversation_shape_matches_the_notebook():
-    """Uses the notebook's own convert_to_conversation; any other shape matches no notebook."""
     rows = build_conversations([{"image": "IMG", "text": "x^2"}])
     assert len(rows) == 1
     messages = rows[0]["messages"]
@@ -142,9 +135,7 @@ def test_the_conversation_shape_matches_the_notebook():
 
 
 def test_the_four_settings_vision_training_needs_are_all_present():
-    """Dropping `remove_unused_columns = False` is the exact edit that turns
-    this into a text run: TRL removes the image column before the collator sees
-    it, and nothing raises."""
+    """Without remove_unused_columns=False, TRL drops the image column and trains on text."""
     assert "remove_unused_columns = False" in SRC
     assert 'dataset_text_field = ""' in SRC
     assert 'dataset_kwargs = {"skip_prepare_dataset": True}' in SRC
@@ -152,18 +143,15 @@ def test_the_four_settings_vision_training_needs_are_all_present():
 
 
 def test_the_pixel_evidence_is_read_before_training():
-    """After `trainer.train()` the dataloader has been consumed, and a
-    re-created one is not necessarily the object the trainer used."""
+    """train() consumes the dataloader, so pixels are read first."""
     pixels_at = SRC.index('result["pixels"] = pixel_evidence(trainer)')
     train_at = SRC.index("stats = trainer.train()")
     assert pixels_at < train_at
 
 
 def test_the_export_does_not_land_in_the_artifact_volume():
-    """/kaggle/working is 21GB and a merged 2B is a meaningful fraction of it."""
     assert 'tempfile.mkdtemp(prefix = "vision_export_")' in SRC
-    # Scoped to the export block, anchored on mkdtemp: `if args.export:` appears first in
-    # vision_failures(), and args.outdir is legitimately used in main().
+    # Scoped from mkdtemp: `if args.export:` appears first in vision_failures().
     block = SRC.split("export_dir = tempfile.mkdtemp", 1)[1].split('result["export"] = record', 1)[
         0
     ]
@@ -172,7 +160,7 @@ def test_the_export_does_not_land_in_the_artifact_volume():
 
 
 def test_the_train_dataset_is_a_dataset_and_its_images_stay_pil():
-    """Dataset.from_list turns PIL images into bytes dicts; `with_transform` keeps them as PIL images."""
+    """Dataset.from_list turns PIL images into bytes dicts; with_transform keeps PIL."""
     from datasets import Dataset as HFDataset
     from PIL import Image
 
@@ -189,9 +177,6 @@ def test_the_train_dataset_is_a_dataset_and_its_images_stay_pil():
 
 
 def test_from_list_would_have_corrupted_the_images():
-    """The negative control. Without it, the test above passes for a
-    `with_transform` that happens to work and says nothing about why the
-    obvious alternative was rejected."""
     from datasets import Dataset as HFDataset
     from PIL import Image
 
@@ -207,7 +192,6 @@ def test_from_list_would_have_corrupted_the_images():
 
 
 def test_a_marker_that_matched_nothing_is_refused_rather_than_answered_no():
-    """A marker that matches no tensors must be refused; 0 over 0 and 0 over 864 read identically."""
     broken = vision_failures(
         _good(adapter_update = {"before": 0.0, "after": 0.0, "tensors": 0, "changed": False}),
         _args(),
@@ -221,7 +205,7 @@ def test_a_marker_that_matched_nothing_is_refused_rather_than_answered_no():
 
 
 def test_adapter_sum_finds_the_capital_b_peft_names():
-    """Runs the real adapter_sum; hand-written dicts let the capital-B PEFT name bug through."""
+    """Runs the real adapter_sum: hand-written dicts missed PEFT's capital-B names."""
     import torch
 
     from run_vision_t4 import adapter_sum
@@ -247,7 +231,6 @@ def test_adapter_sum_finds_the_capital_b_peft_names():
 
 
 def test_the_leg_actually_DRIVES_the_vision_run():
-    """Asserts the leg runs run_vision_t4.py: a file copied but never executed gives false coverage."""
     import sys as _sys
 
     _sys.path.insert(0, str(ROOT / ".github" / "scripts" / "kaggle_t4_ci"))
@@ -262,8 +245,7 @@ def test_the_leg_actually_DRIVES_the_vision_run():
 
 
 def test_the_parent_spawns_the_vision_run_after_the_cycles():
-    """The vision run is spawned after the text cycles so two 4bit models are never resident on the
-    14.56GB T4, which avoids an OOM and keeps vision failures separate."""
+    """Two 4bit models must not share the T4."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert '"run_vision_t4.py"' in src
     cycles_at = src.index("runs.append(json.loads(report_file.read_text")
@@ -272,19 +254,15 @@ def test_the_parent_spawns_the_vision_run_after_the_cycles():
 
 
 def test_a_vision_run_that_wrote_no_report_is_a_failure_not_a_silence():
-    """ "the vision run did not happen" and "the vision run passed" are opposite
-    outcomes, and an absent report must not read as the second."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert '"the vision process wrote no report"' in src
     assert 'failures += report["vision_failures"]' in src
 
 
 def test_the_vision_step_count_is_pinned_low_rather_than_inherited():
-    """Pinned low, since inheriting --max-steps would add about half an hour to the T4 leg."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     spawn = src[src.index('"run_vision_t4.py"') :]
     spawn = spawn[: spawn.index("subprocess.run(vision_cmd)")]
-    # Whitespace-insensitive: the formatter reflows this list.
     flat = "".join(spawn.split())
     assert '"--max-steps","3",' in flat
     assert "args.max_steps" not in flat, "the text step count must not reach the vision run"

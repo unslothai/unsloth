@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cold probes must check capture on the operand's card, not the current one. CPU: CUDA device API faked."""
+"""The CUDA device API is faked, so this runs on CPU."""
 
 from __future__ import annotations
 

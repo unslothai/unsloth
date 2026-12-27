@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Caching is safe only for content-addressed downloads, never the venv or a cold-install lane."""
 
 from __future__ import annotations
 
@@ -29,7 +28,6 @@ def _own_steps(action: Path = ACTION) -> list[dict]:
 
 
 def _steps() -> list[dict]:
-    """Steps of this action plus those of every local action it delegates to, so no cache goes unseen."""
     flat: list[dict] = []
     for step in _own_steps():
         uses = str(step.get("uses", ""))
@@ -50,14 +48,11 @@ def _index_of(predicate) -> int:
     return -1
 
 
-# Allowed cache paths. .uv-cache is content-addressed, so a stale entry can only miss.
-# studio/frontend/dist is static assets keyed on setup.sh's rebuild inputs; see
-# tests/studio/test_frontend_dist_cache.py.
+# .uv-cache is content-addressed; dist is keyed on setup.sh's rebuild inputs.
 CACHEABLE_PATHS = (".uv-cache", "studio/frontend/dist")
 
 
 def test_the_cache_holds_downloads_and_build_output_but_never_the_venv() -> None:
-    """Caches may hold downloads and build output, never the venv (editable overlay, absolute paths)."""
     for step in _steps():
         if "cache" not in str(step.get("uses", "")):
             continue
@@ -75,7 +70,6 @@ def test_the_cache_holds_downloads_and_build_output_but_never_the_venv() -> None
 
 
 def test_uv_cache_dir_is_set_before_the_install_runs() -> None:
-    """Set afterwards it configures nothing, and the step would still look right."""
     setter = _index_of(lambda s: "UV_CACHE_DIR" in str(s.get("run", "")))
     install = _index_of(lambda s: "install.sh --local --no-torch" in str(s.get("run", "")))
     assert setter != -1, "the action no longer points UV_CACHE_DIR anywhere"
@@ -93,7 +87,6 @@ def test_the_restore_happens_before_the_install_too() -> None:
 
 
 def test_a_near_miss_still_supplies_most_wheels() -> None:
-    """Restore-keys fallback is correct only for content-addressed entries; on a venv it would be a bug."""
     restore = next(s for s in _steps() if "cache/restore" in str(s.get("uses", "")))
     assert (restore.get("with") or {}).get("restore-keys"), (
         "no restore-keys, so any change to requirements or pyproject drops the "
@@ -102,7 +95,7 @@ def test_a_near_miss_still_supplies_most_wheels() -> None:
 
 
 def test_the_cache_is_saved_on_main_only() -> None:
-    """Saved on main only: PR entries serve only their PR, and PR saves evict main's copy."""
+    """PR-saved caches serve only that PR and can evict main's copy."""
     saves = [s for s in _steps() if "cache/save" in str(s.get("uses", ""))]
     assert saves, "the cache is never saved, so it can never be restored either"
     for step in saves:
@@ -114,7 +107,7 @@ def test_the_cache_is_saved_on_main_only() -> None:
 
 @pytest.mark.parametrize("name", COLD_INSTALL_WORKFLOWS)
 def test_cold_install_lanes_never_adopt_this_action(name: str) -> None:
-    """Cold lanes must not adopt this action: GITHUB_ENV's UV_CACHE_DIR outranks a job-level env."""
+    """GITHUB_ENV's UV_CACHE_DIR outranks a job-level env."""
     path = WORKFLOWS / name
     if not path.exists():
         pytest.skip(f"{name} no longer exists")
@@ -123,7 +116,7 @@ def test_cold_install_lanes_never_adopt_this_action(name: str) -> None:
         f"{name} uses install-unsloth-local, which warms uv's cache. A cached "
         f"cold-install test proves nothing and still goes green."
     )
-    # The Windows jobs adopt the dist cache without this action, so check it separately.
+    # Windows jobs adopt the dist cache without this action.
     assert "frontend-dist-" not in text, (
         f"{name} restores a prebuilt frontend. A cold-install lane handed a bundle built "
         f"on another machine last week is not testing a cold install."
@@ -131,7 +124,6 @@ def test_cold_install_lanes_never_adopt_this_action(name: str) -> None:
 
 
 def test_the_action_is_actually_used() -> None:
-    """Otherwise every assertion above guards something nothing runs."""
     users = [
         p.name
         for p in WORKFLOWS.glob("*.yml")
@@ -140,13 +132,11 @@ def test_the_action_is_actually_used() -> None:
     assert len(users) >= 5, f"only {len(users)} workflows use the action: {users}"
 
 
-# Windows jobs skip install-unsloth-local, so the uv-cache restore and save are separate actions.
-
 ACTIONS = REPO_ROOT / ".github" / "actions"
 UV_RESTORE = ACTIONS / "uv-cache-restore" / "action.yml"
 UV_SAVE = ACTIONS / "uv-cache-save" / "action.yml"
 
-# Cold at job level; mirrors the list in tests/studio/test_frontend_dist_cache.py.
+# Mirrors the list in tests/studio/test_frontend_dist_cache.py.
 COLD_INSTALL_JOBS = (("studio-windows-inference-smoke.yml", "no-vs-cpu"),)
 
 # An invocation, not a mention: mlx-ci.yml's comment names `install.sh --local`.
@@ -155,7 +145,6 @@ _HELPER = re.compile(r"\.github/scripts/([A-Za-z0-9_.-]+\.sh)")
 
 
 def _runs_installer(step: dict) -> bool:
-    """Also follows one level into a helper script the step runs, since installs can sit one file away."""
     run = str(step.get("run", ""))
     if _INSTALLER.search(run):
         return True
@@ -176,7 +165,6 @@ def _jobs():
 
 
 def _produces_on_main(name: str) -> bool:
-    """Same rule as the dist guard: `push` to main or `schedule`, never `workflow_dispatch`."""
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     on = doc.get("on", doc.get(True)) or {}
     if isinstance(on, str):
@@ -193,7 +181,6 @@ def _produces_on_main(name: str) -> bool:
 
 
 def test_the_uv_cache_key_has_exactly_one_definition() -> None:
-    """A second copy agrees today and drifts silently, with the cache still hitting."""
     definers = []
     for path in sorted(list(ACTIONS.rglob("action.yml")) + list(WORKFLOWS.glob("*.yml"))):
         if re.search(r"key:\s*uv-\$\{\{", path.read_text(encoding = "utf-8")):
@@ -214,7 +201,7 @@ def test_install_unsloth_local_delegates_the_uv_cache() -> None:
 
 
 def test_the_uv_actions_nest_nothing() -> None:
-    """The uv cache actions stay leaves, so a job with a nested checkout can still call them."""
+    """Leaf actions, so a job with a nested checkout can still call them."""
     for action in (UV_RESTORE, UV_SAVE):
         nested = [
             str(s.get("uses", ""))
@@ -225,7 +212,6 @@ def test_the_uv_actions_nest_nothing() -> None:
 
 
 def test_every_warm_installer_job_restores_the_uv_cache() -> None:
-    """Every installer job must restore the uv cache, unless it is a named cold-install exception."""
     offenders = []
     for name, jid, job in _jobs():
         if name in COLD_INSTALL_WORKFLOWS or (name, jid) in COLD_INSTALL_JOBS:
@@ -248,7 +234,6 @@ def test_every_warm_installer_job_restores_the_uv_cache() -> None:
 
 
 def test_every_uv_restore_is_paired_with_a_save_wired_to_it() -> None:
-    """A restore without a save fills nothing; save flags come from triggers, not an allowlist."""
     offenders = []
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
@@ -309,7 +294,6 @@ def test_cold_install_jobs_never_adopt_the_uv_actions(name: str, jid: str) -> No
 
 
 def test_the_uv_actions_are_actually_used_directly() -> None:
-    """The Windows jobs are the reason the pair exists; if none calls it, it is dead code."""
     direct = [
         p.name
         for p in WORKFLOWS.glob("*.yml")

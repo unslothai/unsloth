@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dictation model byte transfer in its own process; SIGTERM cancel shows as negative returncode and
-costs only the chunk in flight, since HF partials resume byte-exact"""
-
 from __future__ import annotations
 
 import argparse
@@ -17,15 +14,15 @@ from typing import Optional, Sequence
 
 from hub.utils.hf_tokens import apply_token_to_child_env
 
-# Fresh spawned interpreter: re-apply the process-wide network injections.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
+from utils.subprocess_compat import survive_refused_windows_libraries
 
 activate_native_tls()
 activate_happy_eyeballs()
+survive_refused_windows_libraries(("_windows_hub_refs",))
 
 
-# How long a cancelled worker gets to exit on SIGTERM before it is killed.
 TERMINATE_GRACE_SECONDS = 15.0
 
 
@@ -39,7 +36,7 @@ def spawn_download(
     *,
     hub_cache: Optional[Path] = None,
 ) -> subprocess.Popen:
-    """The token is passed in the environment, never argv, so it does not show in ps."""
+    """Keep the token out of argv: ps shows it."""
     cwd = backend_dir()
     from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -48,11 +45,11 @@ def spawn_download(
         env["HF_HUB_CACHE"] = str(hub_cache)
     env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    # Xet's out-of-order chunks do not provide steady partial-file progress.
+    # Xet's out-of-order chunks break partial-file progress.
     env["HF_HUB_DISABLE_XET"] = "1"
-    # Parallel Range chunks leave sparse partials a resumed download cannot reuse.
+    # Parallel Range chunks leave sparse partials a resume cannot reuse.
     env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
-    # None keeps the ambient login; False must be scrubbed from the child env, or the child downloads a repo the caller only had to name.
+    # False must be scrubbed from the child env; None keeps the ambient login.
     apply_token_to_child_env(env, hf_token)
     existing_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{cwd}{os.pathsep}{existing_path}" if existing_path else str(cwd)
@@ -64,15 +61,13 @@ def spawn_download(
         cwd = str(cwd),
         stdout = subprocess.DEVNULL,
         stderr = subprocess.PIPE,
-        # Die with Unsloth so a detached worker cannot keep downloading after exit.
         **child_popen_kwargs(),
     )
-    adopt_pid(process.pid)  # terminate_all backstop for graceful exits
+    adopt_pid(process.pid)
     return process
 
 
 def terminate_download(process: subprocess.Popen) -> None:
-    """SIGTERM, then SIGKILL after a grace, so a worker that ignores SIGTERM cannot block repo writes."""
     try:
         process.terminate()
     except Exception:  # noqa: BLE001
@@ -90,7 +85,7 @@ def terminate_download(process: subprocess.Popen) -> None:
 
 
 def reap_download(process: subprocess.Popen) -> bytes:
-    """Reap every spawn: a PID kept after exit can be reused and signalled by terminate_all."""
+    """A PID kept after exit can be reused and signalled by terminate_all."""
     from utils.process_lifetime import forget_pid
 
     try:
@@ -105,7 +100,6 @@ def reap_download(process: subprocess.Popen) -> bytes:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description = "Download one dictation model.")
     parser.add_argument("--repo-id", required = True)
-    # Explicit filenames prevent repository patterns from widening the download.
     parser.add_argument("--filename", action = "append", required = True)
     parser.add_argument("--revision")
     args = parser.parse_args(argv)
