@@ -6188,6 +6188,15 @@ def fork_chat_thread(
             "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
             ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
         )
+        # The same remembered facts keep the shared prefix of the fork in the prompt cache.
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'learned_memory_snapshots'"
+        ).fetchone():
+            conn.execute(
+                "INSERT OR REPLACE INTO learned_memory_snapshots (thread_id, snapshot) "
+                "SELECT ?, snapshot FROM learned_memory_snapshots WHERE thread_id = ?",
+                (new_thread_id, source_thread_id),
+            )
         for row in ancestry:
             _replace_chat_attachment_inventory(
                 conn,
