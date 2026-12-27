@@ -17917,11 +17917,6 @@ _MOE_CACHE_PLACED_MARKER = (
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
-_RADEON_ROOM_ENVS = (
-    _LM_GROW_FLOOR_ENV,
-    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    "GGML_CUDA_GRAPH_RESERVE_MIB",
-)
 _LM_LEND_RETRY_ENV = "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY"
 _LM_POOL_ENV = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
 # llama.cpp's own floor on cards of 15 GiB and more; smaller ones have none.
@@ -28359,7 +28354,7 @@ class LlamaCppBackend:
             or len(detected_gpus or ()) != 1
             or not binary
             # Set by the user, these leave the launch without the room.
-            or any(name in os.environ for name in _RADEON_ROOM_ENVS)
+            or any(name in os.environ for name in (_LM_GROW_FLOOR_ENV, *_PROMPT_ROOM_ENVS))
         ):
             return False
         name = os.path.basename(model_path or "").lower()
