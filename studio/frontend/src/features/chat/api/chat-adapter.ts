@@ -604,6 +604,7 @@ import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
 import type { CreateResearchRunInput, ResearchMessageMetadata } from "../types/research";
 import {
+  askChatGenerationSupport,
   cancelChatGenerationRun,
   ChatGenerationStalledError,
   chatGenerationStopPlan,
@@ -5747,6 +5748,14 @@ export function createOpenAIStreamAdapter(
       ) {
         throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
       }
+      const chatRunsSupported =
+        resolvedThreadId &&
+        unstable_assistantMessageId &&
+        !isThreadIncognito(resolvedThreadId)
+          ? askChatGenerationSupport(resolvedThreadId)
+          : undefined;
+      // Fills the cache the instructions read below.
+      void resolveAgentsMd(composerProjectIdAtSend);
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,
         readThreadRecord,
@@ -8054,9 +8063,9 @@ export function createOpenAIStreamAdapter(
                 generationDecision = "legacy";
               } else {
                 const admission = explicitStopSignal(runSignal);
-                const supported = await supportsChatGenerationRuns(
-                  resolvedThreadId!,
-                  admission.signal,
+                const supported = await (
+                  chatRunsSupported?.(admission.signal) ??
+                  supportsChatGenerationRuns(resolvedThreadId!, admission.signal)
                 ).finally(admission.dispose);
                 if (!supported) {
                   generationDecision = "legacy";
