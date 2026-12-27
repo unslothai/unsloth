@@ -11361,6 +11361,7 @@ def _unsloth_gkd_jsd_counts(self, device):
 
 
 def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
+    """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
     labels = inputs["labels"] if "labels" in inputs else None
     if labels is None or num_items_in_batch is None or getattr(self.args, "n_gpu", 1) > 1:
         return inputs, None
