@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/conftest.py gives each xdist worker one share of the CPUs for torch.
-
-Without it every worker's torch pool is as wide as the machine, and CPU training tests
-thrash each other on CI's 4 vCPU runners (test_decision_model's Clef training went past
-the 330 s timeout). The end-to-end check only means something under xdist; the rules it
-relies on (explicit settings win, cgroup quotas count) are checked directly below.
-"""
-
 import importlib.util
 import os
 from pathlib import Path
@@ -54,8 +46,7 @@ def test_serial_runs_are_left_alone():
 
 @pytest.mark.parametrize("var", share_mod.THREAD_VARS)
 def test_one_explicit_thread_setting_keeps_all_of_them_unset(var):
-    # MKL_NUM_THREADS outranks OMP_NUM_THREADS in torch, so filling the others in beside an
-    # explicit one would silently override it.
+    # MKL_NUM_THREADS outranks OMP_NUM_THREADS, so filling the rest overrides an explicit one.
     env = {"PYTEST_XDIST_WORKER_COUNT": "4", var: "3"}
     assert share_mod.apply(env, cpus = 16) == "explicit"
     assert env[var] == "3"

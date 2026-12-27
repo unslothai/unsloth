@@ -1,0 +1,5 @@
+# Apple Silicon below macOS 14 or Python 3.10 has no wheel for these; install.sh writes the same lines.
+mlx; sys_platform == "never"
+mlx-lm; sys_platform == "never"
+mlx-vlm; sys_platform == "never"
+bitsandbytes; sys_platform == "never"

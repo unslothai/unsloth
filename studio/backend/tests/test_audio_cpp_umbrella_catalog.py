@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every folder of the audio.cpp-gguf repo lands on the Audio pages its family runs on, and the
-Audio pickers offer exactly the folders Studio runs under the pinned runtime."""
-
 from __future__ import annotations
 
 import re
@@ -13,12 +10,11 @@ import pytest
 
 from core.inference import audio_cpp_models as acm
 
-# Folder -> (family its GGUF header names, Audio pages), audio-cpp/audio.cpp-gguf at f861648c;
-# VibeVoice-ASR-Streaming from the spec-refresh-v0.9.2 branch at 95ab5a44.
+# Folder -> (GGUF header family, Audio pages), from audio-cpp/audio.cpp-gguf at f861648c.
 UMBRELLA = {
     "ACE-Step1.5-GGUF": ("ace_step", ["music"]),
-    "Apollo-GGUF": ("apollo", []),
-    "AudioSR-GGUF": ("audiosr", []),
+    "Apollo-GGUF": ("apollo", ["separate"]),
+    "AudioSR-GGUF": ("audiosr", ["separate"]),
     "AST-AudioSet-GGUF": ("ast_audioset", []),
     "BS-RoFormer-ep368-GGUF": ("bs_roformer", ["separate"]),
     "Breeze-TTS-2-GGUF": ("breeze_tts", ["speak", "clone"]),
@@ -76,7 +72,7 @@ UMBRELLA = {
     "MioCodec-25Hz-44.1kHz-v2-GGUF": ("miocodec", []),
     "MioTTS-1.7B-GGUF": ("miotts", ["clone"]),
     "Moonshine-Streaming-GGUF": ("moonshine_asr", ["transcribe"]),
-    "MossFormer2-GGUF": ("mossformer2", []),
+    "MossFormer2-GGUF": ("mossformer2", ["separate"]),
     "MuScriptor-Small-GGUF": ("muscriptor", []),
     "Nemotron-3.5-ASR-Streaming-0.6B-GGUF": ("nemotron_asr", ["transcribe"]),
     "NeuTTS-2E-GGUF": ("neutts", ["speak"]),
@@ -101,18 +97,18 @@ UMBRELLA = {
     "Samsone-GGUF": ("samsone", []),
     "SeedVC-MLX-GGUF": ("seed_vc", ["convert"]),
     "Sherpa-KWS-GGUF": ("sherpa_kws", []),
-    "Sidon-GGUF": ("sidon", []),
+    "Sidon-GGUF": ("sidon", ["separate"]),
     "Smart-Turn-v3-GGUF": ("smart_turn", []),
     "Sortformer-Diar-4spk-v1-GGUF": ("sortformer_diar", []),
     "Stable-Audio-3-Medium-GGUF": ("stable_audio", ["music"]),
     "Stable-Audio-3-Small-Music-GGUF": ("stable_audio", ["music"]),
     "Stable-Audio-3-Small-SFX-GGUF": ("stable_audio", ["music"]),
     "Supertonic-3-GGUF": ("supertonic", ["speak"]),
-    "TF-GridNet-GGUF": ("tf_gridnet", []),
+    "TF-GridNet-GGUF": ("tf_gridnet", ["separate"]),
     "Tone-Color-VC-GGUF": ("tone_color_vc", ["convert"]),
-    "UniverSR-GGUF": ("universr", []),
+    "UniverSR-GGUF": ("universr", ["separate"]),
     "Vevo2-GGUF": ("vevo2", ["clone", "edit", "convert"]),
-    "VibeVoice-1.5B-GGUF": ("vibevoice", ["speak"]),
+    "VibeVoice-1.5B-GGUF": ("vibevoice", ["speak", "clone"]),
     "VibeVoice-ASR-GGUF": ("vibevoice_asr", ["transcribe"]),
     "VibeVoice-ASR-Streaming-7B-GGUF": ("vibevoice_asr_streaming", ["transcribe"]),
     "VoxCPM1-GGUF": ("voxcpm1", ["speak", "clone"]),
@@ -130,7 +126,6 @@ SPEC_TASKS = {
     "kugelaudio": ["tts"],
     "owsm": ["asr"],
     "owsm_ctc": ["asr"],
-    "sidon": ["s2s"],
     "smart_turn": ["turn"],
     "voxtral_tts": ["tts"],
 }
@@ -146,8 +141,7 @@ def pinned_runtime(monkeypatch):
     monkeypatch.setattr(acm, "runtime_knows_family", lambda family: True)
 
 
-# Variants of a family the pinned runtime knows that only a newer runtime loads: the pickers leave
-# them out, but a load by id still resolves through the family, so they skip the per-folder check.
+# Newer-runtime variants: pickers hide them, but loading by id still resolves them.
 NEWER_RUNTIME_VARIANTS = {"Phonon-2-GGUF"}
 
 
@@ -193,7 +187,6 @@ def test_the_pickers_offer_every_runnable_folder_on_its_pages():
     "folder", sorted(f for f, (_, pages) in UMBRELLA.items() if "transcribe" in pages)
 )
 def test_dictation_routes_every_transcribe_folder_to_audiocpp(folder):
-    """every Transcribe folder in Settings > Voice must route dictation to the audio runtime."""
     from core.inference.stt_audiocpp_sidecar import resolve_audio_cpp_stt_model_id
     from routes.inference import _stt_engine_for_model
 

@@ -4,6 +4,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   memo,
   useCallback,
+  useMemo,
   useRef,
   useState,
   type FC,
@@ -80,7 +81,7 @@ function ToolGroupRoot({
   ...props
 }: ToolGroupRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  // Without this sync, a hand-expanded group stays open while every card inside it closes.
+  // Unsynced, a hand-expanded group stays open while its cards close.
   const visibility = useChatPreferencesStore((state) => state.toolVisibility);
   const [uncontrolledState, setUncontrolledState] = useState(() => ({
     visibility,
@@ -102,7 +103,6 @@ function ToolGroupRoot({
     ? controlledOpen
     : toolActivityOpen(syncedUncontrolledState);
 
-  // Opening by hand grows the group downward; see the same note in reasoning.tsx.
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
@@ -168,7 +168,6 @@ function ToolGroupTrigger({
     <CollapsibleTrigger
       data-slot="tool-group-trigger"
       className={cn(
-        // Muted like the tool rows it summarises, so only the answer is at full foreground.
         "aui-tool-group-trigger group/trigger flex w-full cursor-pointer items-center gap-2 text-trace-foreground text-sm transition-colors hover:text-foreground",
         "group-data-[variant=outline]/tool-group-root:px-4",
         "group-data-[variant=muted]/tool-group-root:px-4",
@@ -258,6 +257,12 @@ type ToolGroupComponent = FC<
   Content: typeof ToolGroupContent;
 };
 
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  return (
+    a.length === b.length && a.every((value, index) => value === b[index])
+  );
+}
+
 const ToolGroupImpl: FC<
   PropsWithChildren<{ startIndex: number; endIndex: number }>
 > = ({ children, startIndex, endIndex }) => {
@@ -267,7 +272,6 @@ const ToolGroupImpl: FC<
       message.parts.slice(startIndex, endIndex + 1).some(holdsOwnOutput),
     [startIndex, endIndex],
   );
-  // Force the group open while any call awaits confirmation, so the prompt is never hidden.
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const hasPendingConfirmation = useMessageMemo(
     (message) =>
@@ -279,8 +283,7 @@ const ToolGroupImpl: FC<
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
   );
-  // Still working: a part inherits the message status until it has a result, so the group goes
-  // quiet once every call in it has one, without waiting for the rest of the turn.
+  // A part with a result is done, even while the message runs.
   const groupRunning = useMessageMemo(
     (message) =>
       message.status?.type === "running" &&
@@ -293,34 +296,37 @@ const ToolGroupImpl: FC<
         ),
     [startIndex, endIndex],
   );
-  // Only collapsed suppresses the forced opens below. Auto and expanded want it open anyway.
   const collapseByDefault = useChatPreferencesStore(
     (state) => state.toolVisibility === "collapsed",
   );
-  const toolLiveOutput = useChatRuntimeStore((s) => s.toolLiveOutput);
   const paneScope = useToolPaneScope();
   const unresolvedScope = useUnresolvedToolPaneScope();
-  const hasLiveOutput = useMessageMemo(
+  const toolCallIds = useMessageMemo(
     (message) =>
       message.parts
         .slice(startIndex, endIndex + 1)
-        .some(
-          (part) =>
-            part.type === "tool-call" &&
-            // Either scope: a first turn writes under the unresolved scope for its whole life.
-            (Object.prototype.hasOwnProperty.call(
-              toolLiveOutput,
-              toolOutputKey(paneScope, part.toolCallId),
-            ) ||
-              Object.prototype.hasOwnProperty.call(
-                toolLiveOutput,
-                toolOutputKey(unresolvedScope, part.toolCallId),
-              )),
+        .flatMap((part) =>
+          part.type === "tool-call" ? [part.toolCallId] : [],
         ),
-    [startIndex, endIndex, toolLiveOutput, paneScope, unresolvedScope],
+    [startIndex, endIndex],
+    sameStrings,
   );
-  // Keep the group open once forced so allow/deny does not snap it shut between calls. Only latch
-  // what could have forced it, or turning collapsed off would snap them all open.
+  // Either scope: a first turn writes under the unresolved scope all its life.
+  const liveKeys = useMemo(
+    () =>
+      toolCallIds.flatMap((id) => [
+        toolOutputKey(paneScope, id),
+        toolOutputKey(unresolvedScope, id),
+      ]),
+    [toolCallIds, paneScope, unresolvedScope],
+  );
+  // Select a boolean, or each tool_output re-renders every group.
+  const hasLiveOutput = useChatRuntimeStore((s) =>
+    liveKeys.some((key) =>
+      Object.prototype.hasOwnProperty.call(s.toolLiveOutput, key),
+    ),
+  );
+  // Latch only what can force open, else turning collapsed off snaps all groups open.
   const forcedOpenRef = useRef(false);
   if (hasPendingConfirmation || (hasLiveOutput && !collapseByDefault)) {
     forcedOpenRef.current = true;
@@ -331,8 +337,6 @@ const ToolGroupImpl: FC<
       ((hasLiveOutput && messageRunning) ||
         (forcedOpenRef.current && messageRunning)));
 
-  // With the fold preference on, this run shows only while the turn's first thinking block is open;
-  // own-output and awaiting calls are never folded.
   const foldToolActivity = useChatPreferencesStore((state) =>
     foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
   );
@@ -350,19 +354,21 @@ const ToolGroupImpl: FC<
   );
   const underThinking = foldToolActivity && roundKey !== null;
   const exempt = containsUngroupedTool || hasPendingConfirmation;
-  // Last thing under the block, with the answer right after: close the trace with a rule.
   const closesTrace = useMessageMemo(
     (message) => endsFoldedSpan(message.parts, endIndex),
     [endIndex],
   );
 
-  // Render these directly so their persistent content never hides in a collapsed group.
   const group =
     toolCount <= 1 || containsUngroupedTool ? (
       <>{children}</>
     ) : (
       <ToolGroupRoot open={forceOpen ? true : undefined} defaultOpen={groupRunning}>
-        <ToolGroupTrigger count={toolCount} />
+        <ToolGroupTrigger
+          count={toolCount}
+          data-chat-part-start={startIndex}
+          data-chat-part-end={endIndex}
+        />
         <ToolGroupContent>{children}</ToolGroupContent>
       </ToolGroupRoot>
     );
@@ -371,7 +377,7 @@ const ToolGroupImpl: FC<
     return group;
   }
 
-  // Hidden rather than unmounted, so opening keeps cards, scroll positions and live output intact.
+  // Hidden, not unmounted, to keep cards, scroll and live output.
   return (
     <div
       data-slot="tool-run-under-thinking"

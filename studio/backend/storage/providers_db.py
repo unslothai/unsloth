@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 from models.providers import (
     ProviderReasoningConfig,
+    normalize_auto_compact_percent_by_model,
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
 )
@@ -111,6 +112,20 @@ def _encode_extra_headers(headers) -> Optional[str]:
     return json.dumps(normalized)
 
 
+def _encode_auto_compact_by_model(limits) -> Optional[str]:
+    normalized = normalize_auto_compact_percent_by_model(limits)
+    return json.dumps(normalized) if normalized else None
+
+
+def _decode_auto_compact_by_model(raw) -> dict[str, int]:
+    if not raw:
+        return {}
+    try:
+        return normalize_auto_compact_percent_by_model(json.loads(raw))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
 def _decode_extra_headers(raw) -> dict[str, str]:
     if not raw:
         return {}
@@ -120,11 +135,14 @@ def _decode_extra_headers(raw) -> dict[str, str]:
         return {}
 
 
-def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str]]:
+def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str], list[str]]:
     return (
         _decode_models_json(row["models_json"] if "models_json" in row.keys() else None),
         _decode_models_json(
             row["available_models_json"] if "available_models_json" in row.keys() else None
+        ),
+        _decode_models_json(
+            row["manual_models_json"] if "manual_models_json" in row.keys() else None
         ),
     )
 
@@ -151,6 +169,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE llm_providers ADD COLUMN available_models_json TEXT NOT NULL DEFAULT '[]'"
         )
+    if "manual_models_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN manual_models_json TEXT NOT NULL DEFAULT '[]'"
+        )
     added_api_type = "api_type" not in existing_cols
     if added_api_type:
         conn.execute(
@@ -161,6 +183,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN max_output_tokens INTEGER")
     if "auto_compact_tokens" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_tokens INTEGER")
+    if "first_token_timeout_minutes" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN first_token_timeout_minutes INTEGER")
+    if "auto_compact_percent" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent INTEGER")
+    if "auto_compact_percent_by_model_json" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent_by_model_json TEXT")
     if "compaction_mode" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN compaction_mode TEXT")
     if "reasoning_config_json" not in existing_cols:
@@ -169,6 +197,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN extra_headers_json TEXT")
     if "shared" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
+    if "request_usage" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN request_usage INTEGER NOT NULL DEFAULT 0"
+        )
+    if "remote_tools_only" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN remote_tools_only INTEGER NOT NULL DEFAULT 0"
+        )
     # ALTER TABLE persists independently in SQLite, but its one-time data migration does not.
     conn.commit()
 
@@ -231,12 +267,20 @@ def create_provider(
     shared: bool = False,
     auto_compact_tokens: Optional[int] = None,
     compaction_mode: Optional[str] = None,
+    auto_compact_percent: Optional[int] = None,
+    auto_compact_percent_by_model: Optional[dict] = None,
+    manual_models: Optional[list[str]] = None,
+    request_usage: bool = False,
+    first_token_timeout_minutes: Optional[int] = None,
+    remote_tools_only: bool = False,
+    *,
+    connection: sqlite3.Connection | None = None,
 ) -> None:
     """Insert a new provider configuration."""
     reasoning_json = _encode_reasoning_config(reasoning_config)
     extra_headers_json = _encode_extra_headers(extra_headers)
     now = datetime.now(timezone.utc).isoformat()
-    conn = get_connection()
+    conn = connection or get_connection()
     try:
         conn.execute(
             """
@@ -244,9 +288,11 @@ def create_provider(
                 id, provider_type, display_name, base_url,
                 models_json, available_models_json, max_output_tokens, api_type,
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
-                compaction_mode, created_at, updated_at
+                compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
+                manual_models_json, request_usage, first_token_timeout_minutes,
+                remote_tools_only, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -262,13 +308,21 @@ def create_provider(
                 1 if shared else 0,
                 auto_compact_tokens,
                 compaction_mode,
+                auto_compact_percent,
+                _encode_auto_compact_by_model(auto_compact_percent_by_model),
+                _encode_models_json(manual_models),
+                1 if request_usage else 0,
+                first_token_timeout_minutes,
+                1 if remote_tools_only else 0,
                 now,
                 now,
             ),
         )
-        conn.commit()
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def update_provider(
@@ -287,58 +341,57 @@ def update_provider(
     shared: bool | None = None,
     auto_compact_tokens: int | None | object = _UNSET,
     compaction_mode: str | None | object = _UNSET,
+    auto_compact_percent: int | None | object = _UNSET,
+    auto_compact_percent_by_model: dict | None | object = _UNSET,
+    manual_models: Optional[list[str]] = None,
+    request_usage: bool | None = None,
+    first_token_timeout_minutes: int | None | object = _UNSET,
+    remote_tools_only: bool | None = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
-    updates = []
-    params = []
-    if display_name is not None:
-        updates.append("display_name = ?")
-        params.append(display_name)
-    if base_url is not None:
-        updates.append("base_url = ?")
-        params.append(base_url)
-    if api_type is not None:
-        updates.append("api_type = ?")
-        params.append(api_type)
-    if is_enabled is not None:
-        updates.append("is_enabled = ?")
-        params.append(1 if is_enabled else 0)
-    if models is not None:
-        updates.append("models_json = ?")
-        params.append(_encode_models_json(models))
-    if available_models is not None:
-        updates.append("available_models_json = ?")
-        params.append(_encode_models_json(available_models))
-    if max_output_tokens is not _UNSET:
-        updates.append("max_output_tokens = ?")
-        params.append(max_output_tokens)
-    if auto_compact_tokens is not _UNSET:
-        updates.append("auto_compact_tokens = ?")
-        params.append(auto_compact_tokens)
-    if compaction_mode is not _UNSET:
-        updates.append("compaction_mode = ?")
-        params.append(compaction_mode)
-    if reasoning_config is not _UNSET:
-        updates.append("reasoning_config_json = ?")
-        params.append(_encode_reasoning_config(reasoning_config))
-    if extra_headers is not _UNSET:
-        updates.append("extra_headers_json = ?")
-        params.append(_encode_extra_headers(extra_headers))
-    if shared is not None:
-        updates.append("shared = ?")
-        params.append(1 if shared else 0)
-    if not updates:
+    values: dict[str, Any] = {}
+    for column, value, encode in (
+        ("display_name", display_name, None),
+        ("base_url", base_url, None),
+        ("api_type", api_type, None),
+        ("is_enabled", is_enabled, bool),
+        ("models_json", models, _encode_models_json),
+        ("available_models_json", available_models, _encode_models_json),
+        ("manual_models_json", manual_models, _encode_models_json),
+        ("shared", shared, bool),
+        ("request_usage", request_usage, bool),
+        ("remote_tools_only", remote_tools_only, bool),
+    ):
+        if value is not None:
+            values[column] = encode(value) if encode else value
+    # None clears these, so only _UNSET means "not sent".
+    for column, value, encode in (
+        ("max_output_tokens", max_output_tokens, None),
+        ("auto_compact_tokens", auto_compact_tokens, None),
+        ("first_token_timeout_minutes", first_token_timeout_minutes, None),
+        ("compaction_mode", compaction_mode, None),
+        ("auto_compact_percent", auto_compact_percent, None),
+        (
+            "auto_compact_percent_by_model_json",
+            auto_compact_percent_by_model,
+            _encode_auto_compact_by_model,
+        ),
+        ("reasoning_config_json", reasoning_config, _encode_reasoning_config),
+        ("extra_headers_json", extra_headers, _encode_extra_headers),
+    ):
+        if value is not _UNSET:
+            values[column] = encode(value) if encode else value
+    if not values:
         return False
-    updates.append("updated_at = ?")
-    params.append(datetime.now(timezone.utc).isoformat())
-    params.append(id)
+    values["updated_at"] = datetime.now(timezone.utc).isoformat()
+    assignments = ", ".join(f"{column} = ?" for column in values)
 
     owns_connection = connection is None
     conn = connection or get_connection()
     try:
         cursor = conn.execute(
-            f"UPDATE llm_providers SET {', '.join(updates)} WHERE id = ?",
-            params,
+            f"UPDATE llm_providers SET {assignments} WHERE id = ?",
+            [*values.values(), id],
         )
         if owns_connection:
             conn.commit()
@@ -348,26 +401,40 @@ def update_provider(
             conn.close()
 
 
-def delete_provider(id: str) -> bool:
+def delete_provider(id: str, *, connection: sqlite3.Connection | None = None) -> bool:
     """Delete a provider by ID. Returns True if a row was deleted."""
-    conn = get_connection()
+    conn = connection or get_connection()
     try:
         cursor = conn.execute("DELETE FROM llm_providers WHERE id = ?", (id,))
-        conn.commit()
+        if connection is None:
+            conn.commit()
         return cursor.rowcount > 0
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def _row_to_provider(row: sqlite3.Row) -> dict:
     data = dict(row)
     data["reasoning_config"] = _decode_reasoning_config(data.pop("reasoning_config_json", None))
     data["extra_headers"] = _decode_extra_headers(data.pop("extra_headers_json", None))
-    models, available_models = _row_models(row)
+    data["auto_compact_percent_by_model"] = _decode_auto_compact_by_model(
+        data.pop("auto_compact_percent_by_model_json", None)
+    )
+    models, available_models, manual_models = _row_models(row)
     data["models"] = models
     data["available_models"] = available_models
+    data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
+    data["request_usage"] = bool(data.get("request_usage"))
+    data["remote_tools_only"] = bool(data.get("remote_tools_only"))
     return data
+
+
+def runs_tools_only_on_peer(row: Optional[dict]) -> bool:
+    return bool(
+        row and row.get("provider_type") == "unsloth_studio" and row.get("remote_tools_only")
+    )
 
 
 def _own_rows(where: str = "", params: tuple = ()) -> list[dict]:

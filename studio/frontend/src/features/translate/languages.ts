@@ -4,11 +4,13 @@
 export type TranslateLanguage = {
   code: string;
   name: string;
-  /** BCP 47 tag for `Intl.DisplayNames`, when it differs from `code`. */
+  /** BCP 47 tag for Intl.DisplayNames, if not `code`. */
   intl?: string;
+  /** Not in Hy-MT2: only offered with a chat model. */
+  chatOnly?: true;
 };
 
-/** The languages Hy-MT2 was trained on (its model card), most used first. */
+/** Most used first, chat-only last. */
 export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
   { code: "en", name: "English" },
   { code: "zh", name: "Chinese", intl: "zh-Hans" },
@@ -48,6 +50,15 @@ export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
   { code: "kk", name: "Kazakh" },
   { code: "mn", name: "Mongolian" },
   { code: "ug", name: "Uyghur" },
+  { code: "hmn", name: "Hmong", chatOnly: true },
+  { code: "am", name: "Amharic", chatOnly: true },
+  { code: "sw", name: "Swahili", chatOnly: true },
+  { code: "ha", name: "Hausa", chatOnly: true },
+  { code: "yo", name: "Yoruba", chatOnly: true },
+  { code: "ig", name: "Igbo", chatOnly: true },
+  { code: "zu", name: "Zulu", chatOnly: true },
+  { code: "af", name: "Afrikaans", chatOnly: true },
+  { code: "so", name: "Somali", chatOnly: true },
 ];
 
 export const DEFAULT_TARGET_LANGUAGE = "en";
@@ -58,6 +69,19 @@ export function findTranslateLanguage(
   return TRANSLATE_LANGUAGES.find((language) => language.code === code);
 }
 
+export function translateLanguagesFor(
+  dedicated: boolean,
+): readonly TranslateLanguage[] {
+  return dedicated
+    ? TRANSLATE_LANGUAGES.filter((language) => !language.chatOnly)
+    : TRANSLATE_LANGUAGES;
+}
+
+export function translatesLanguage(code: string, dedicated: boolean): boolean {
+  const language = findTranslateLanguage(code);
+  return language !== undefined && !(dedicated && language.chatOnly);
+}
+
 export function translateLanguageLabel(
   language: TranslateLanguage,
   locale: string,
@@ -66,10 +90,10 @@ export function translateLanguageLabel(
     const label = new Intl.DisplayNames([locale], { type: "language" }).of(
       language.intl ?? language.code,
     );
-    // An unknown tag comes back unchanged.
+    // Unknown tags return unchanged.
     if (label && label !== (language.intl ?? language.code)) return label;
   } catch {
-    // Older engines throw on a tag they cannot parse.
+    // Older engines throw on unparseable tags.
   }
   return language.name;
 }
@@ -108,12 +132,19 @@ export function translateSpeechTag(
   return own ?? SPEECH_REGIONS[code] ?? code;
 }
 
+export function translateTranscriptionTag(
+  code: string,
+  preferred?: readonly string[],
+): string {
+  return code === "yue" ? code : translateSpeechTag(code, preferred);
+}
+
 export function suggestedTargetLanguage(preferred: readonly string[]): string {
   for (const tag of preferred) {
     const lower = tag.toLowerCase();
     if (/^zh-(tw|hk|mo)\b|hant/.test(lower)) return "zh-Hant";
     const primary = lower.split("-")[0];
-    const match = TRANSLATE_LANGUAGES.find(
+    const match = translateLanguagesFor(true).find(
       (language) => language.code === primary || language.intl === primary,
     );
     if (match) return match.code;

@@ -2,7 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth/api";
+import { type TranslationKey, translate } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { NpuCompat } from "./compat";
 import { npuSearchText } from "./display-name";
@@ -41,9 +47,8 @@ export interface NpuStatus {
   loaded_model: string | null;
   context_length: number | null;
   loading_model: string | null;
-  /** Installed runtime versions; absent from servers that predate them. */
+  /** Installed runtime versions; absent from older servers. */
   versions?: { lemonade: string | null; fastflowlm: string | null };
-  /** About how much memory this PC can give the NPU, in GB; null when unknown. */
   memory_window_gb?: number | null;
 }
 
@@ -59,15 +64,29 @@ export interface NpuModel {
   supports_tools: boolean;
   max_context_length: number | null;
   resume_percent: number | null;
-  /** FastFlowLM's Hugging Face repo (owner/name) and revision; absent from older servers. */
   hf_repo?: string | null;
   hf_revision?: string | null;
-  /** Size plus load overhead, in GB. */
   memory_needed_gb?: number | null;
-  /** false when the model is larger than the NPU memory window; null when unknown. */
   fits_memory?: boolean | null;
-  /** A Q4NX folder converted on the Export page; absent from servers that predate them. */
   local?: NpuLocalModel | null;
+  /** "flm" is FastFlowLM, "ryzenai-llm" is ONNX Runtime GenAI. */
+  recipe?: string | null;
+  /** "hybrid": ONNX prefills on NPU, decodes on iGPU. */
+  execution?: "npu" | "hybrid" | null;
+}
+
+export const NPU_ONNX_RECIPE = "ryzenai-llm";
+
+/** FastFlowLM's settings do not apply to ONNX models. */
+export function isNpuOnnxModel(model: Pick<NpuModel, "recipe">): boolean {
+  return model.recipe === NPU_ONNX_RECIPE;
+}
+
+export function npuEngineLabel(
+  model: Pick<NpuModel, "recipe" | "execution">,
+): string {
+  if (!isNpuOnnxModel(model)) return "NPU";
+  return model.execution === "hybrid" ? "NPU + iGPU (ONNX)" : "NPU (ONNX)";
 }
 
 export interface NpuLocalModel {
@@ -87,20 +106,20 @@ export function npuRowsFor(
     query: string;
   },
 ): NpuModel[] {
-  const needle = query.trim().toLowerCase();
+  const terms = compactSearchTerms(query);
   return (models ?? [])
     .filter(
       (model) =>
         (!onDevice || model.downloaded) &&
-        (!needle ||
-          `${npuSearchText(model)} ${model.local?.folder ?? ""}`
-            .toLowerCase()
-            .includes(needle)),
+        (terms.length === 0 ||
+          compactHaystackHasTerms(
+            compactSearchHaystack(npuSearchText(model), model.local?.folder),
+            terms,
+          )),
     )
     .sort((a, b) => npuRank(a.checkpoint) - npuRank(b.checkpoint));
 }
 
-// The popular NPU models, pinned first in every NPU list; the backend's order follows.
 const NPU_POPULAR = [
   "qwen3.6-moe:35b-a3b",
   "qwen3.8-mtp:27b",
@@ -143,12 +162,11 @@ export function npuSizeLabel(sizeGb: number | null): string | null {
     : `${sizeGb.toFixed(1)} GB`;
 }
 
-/** Row tag for a model the backend says is larger than the NPU memory window. */
 export function npuMemoryTag(model: NpuModel): string | null {
   return model.fits_memory === false ? "May not fit NPU memory" : null;
 }
 
-/** The full warning for such a model, or null. It only warns: the window is an estimate. */
+/** Only warns: the memory window is an estimate. */
 export function npuMemoryWarning(
   model: NpuModel,
   status: Pick<NpuStatus, "memory_window_gb">,
@@ -162,7 +180,7 @@ export function npuMemoryWarning(
   return `Needs about ${Math.round(needed)} GB of NPU memory; this PC can give the NPU about ${Math.round(window)} GB.`;
 }
 
-/** FastFlowLM pins repos by branch, which moves; only a commit revision matches the hash-checked files. */
+/** FastFlowLM pins by branch, which moves; only a commit matches the hashed files. */
 export function npuReadmeNote(model: NpuModel): string | null {
   return model.hf_repo && !/^[0-9a-f]{40}$/i.test(model.hf_revision ?? "")
     ? "Latest on Hugging Face (may be newer than the installed files)"
@@ -177,7 +195,7 @@ export function npuResumeLabel(model: NpuModel): string | null {
 
 export function npuRowDetails(model: NpuModel): string[] {
   return [
-    "NPU",
+    npuEngineLabel(model),
     model.local ? "Converted" : null,
     npuSizeLabel(model.size_gb),
     npuMemoryTag(model),
@@ -188,31 +206,56 @@ export function npuRowDetails(model: NpuModel): string[] {
 export function npuRowTooltip(model: NpuModel): string | null {
   if (!model.local) return null;
   const { folder, problem } = model.local;
-  // A folder saved outside the exports root comes as its full path.
+  // A folder outside the exports root comes as a full path.
   const where = /^(\/|[A-Za-z]:\/)/.test(folder) ? folder : `exports/${folder}`;
   return problem
-    ? `Can't load ${folder}: ${problem}`
-    : `Converted on the Export page, from ${where}`;
+    ? translate("composerModelPicker.npu.cantLoad", { folder, problem })
+    : translate("composerModelPicker.npu.convertedFrom", { where });
 }
 
 export function npuDeleteDescription(model: NpuModel): string {
-  return model.local
-    ? "This removes the model from the NPU list. Your exported folder stays on disk."
-    : "This removes the model's NPU files from this device.";
+  return translate(
+    model.local ? "composerModelPicker.npu.deleteConverted" : "composerModelPicker.npu.deleteFiles",
+  );
 }
 
-/** Rehashing kept files before a resume, or Lemonade registering the files after the download. */
+/** "verifying" rehashes kept files; "finishing" is Lemonade registering them. */
 export type NpuDownloadPhase = "verifying" | "finishing";
+
+const NPU_PROGRESS = {
+  reconnecting: {
+    plain: "composerModelPicker.npu.progress.reconnecting",
+    percent: "composerModelPicker.npu.progress.reconnectingPercent",
+  },
+  verifying: {
+    plain: "composerModelPicker.npu.progress.verifying",
+    percent: "composerModelPicker.npu.progress.verifyingPercent",
+  },
+  downloading: {
+    plain: "composerModelPicker.npu.progress.downloading",
+    percent: "composerModelPicker.npu.progress.downloadingPercent",
+  },
+} as const satisfies Record<
+  string,
+  { plain: TranslationKey; percent: TranslationKey }
+>;
 
 export function npuDownloadLabel(
   percent: number | null | undefined,
   reconnecting = false,
   phase?: NpuDownloadPhase,
 ): string {
-  const done = percent == null ? "" : ` ${Math.round(percent)}%`;
-  if (reconnecting) return `Reconnecting${done}`;
-  if (phase === "finishing") return "Finishing";
-  return phase === "verifying" ? `Verifying${done}` : `Downloading${done}`;
+  if (phase === "finishing" && !reconnecting) {
+    return translate("composerModelPicker.npu.progress.finishing");
+  }
+  const state = reconnecting
+    ? "reconnecting"
+    : phase === "verifying"
+      ? "verifying"
+      : "downloading";
+  return percent == null
+    ? translate(NPU_PROGRESS[state].plain)
+    : translate(NPU_PROGRESS[state].percent, { percent: Math.round(percent) });
 }
 
 export interface NpuDownloadEvent {

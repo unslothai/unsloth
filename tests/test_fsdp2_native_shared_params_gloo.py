@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 must keep parameters shared across layers (Zamba2's shared transformer) tied."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -167,7 +165,7 @@ def _worker(
             if frozen == "explicit":
                 config.units = list(layers)
             if frozen == "fit":
-                # The fit layout replicates frozen weights on its own; keep per-block trainable units.
+                # The fit layout replicates frozen weights itself; keep per-block trainable units.
                 config.fit_layout = True
                 os.environ["UNSLOTH_FSDP2_TRAINABLE_UNITS"] = "blocks"
             else:

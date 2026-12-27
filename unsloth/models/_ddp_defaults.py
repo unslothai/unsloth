@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""DDP defaults for Unsloth trainers.
-
-transformers' Trainer passes ``find_unused_parameters=True`` to DDP whenever the model is not a
-``PreTrainedModel`` and ``ddp_find_unused_parameters`` is None, which is every PEFT model. Under reentrant
-gradient checkpointing that crashes on the first backward ("marked as ready twice"): the checkpointed
-forward runs without grad, DDP marks every LoRA weight unused, then the recompute marks them again.
-transformers already picks False for a ``PreTrainedModel`` under checkpointing; this does the same for a
-plain LoRA adapter on a dense text model, where every trainable parameter gets a gradient each step,
-including continued pretraining's trainable embed_tokens / lm_head copies (modules_to_save).
-Without checkpointing True works (and tolerates an adapter a step never runs), so it is left alone.
-
-Conversely a fully finetuned VLM gets False from transformers, and a text-only batch leaves its
-trainable tower without gradients; Unsloth checkpoints VLMs non-reentrantly, so True is picked (as TRL).
-Gemma 4 / Gemma 3N stay reentrant, where True crashes: with False their towers are kept out of DDP and averaged
-after each synced backward instead.
-"""
+"""DDP defaults for Unsloth trainers; under reentrant checkpointing find_unused_parameters=True crashes."""
 
 import os
 
@@ -25,13 +10,13 @@ import torch
 __all__ = [
     "unsloth_default_ddp_find_unused_parameters",
     "install_unsloth_ddp_comm_defaults",
+    "install_ddp_skip_anchor",
+    "install_layer_skip_scaler_guard",
 ]
 
 _AUTO_FLAG = "_unsloth_auto_ddp_find_unused_parameters"
-# LoRA tensors that are used whenever their base layer runs.
 _LORA_PARAM_MARKERS = (".lora_A.", ".lora_B.", ".lora_magnitude_vector.")
-# Modules a step can skip (unrouted experts, a vision tower on a text batch, MTP heads), or that
-# Unsloth's fused loss / embedding paths may read by weight and bypass the LoRA forward.
+# Modules a step can skip, or read by weight in fused loss/embedding code, bypassing LoRA.
 _SKIPPABLE_NAME_MARKERS = (
     "expert",
     "vision",
@@ -43,7 +28,7 @@ _SKIPPABLE_NAME_MARKERS = (
     "lm_head",
     "embed",
 )
-# PEFT's SEQ_CLS modules_to_save default; PEFT >= 0.22 adds DistilBERT's pre_classifier, which also runs every forward.
+# PEFT's SEQ_CLS modules_to_save default; PEFT >= 0.22 adds DistilBERT's pre_classifier.
 _CLASSIFIER_HEADS = ("score", "classifier", "pre_classifier")
 _SUBMODEL_CONFIG_KEYS = ("vision_config", "audio_config", "vision_tower", "speech_config")
 _MOE_CONFIG_KEYS = (
@@ -95,13 +80,15 @@ def _config_may_skip(config):
             value = getattr(c, key, None)
             if isinstance(value, int) and not isinstance(value, bool) and value > 0:
                 return True
-        # Optional cross-attention (GPT-2 style) only runs when encoder states are passed.
+    return _config_skips_layers(config)
+
+
+def _config_skips_layers(config):
+    for c in _configs(config):
         if getattr(c, "add_cross_attention", False) and not getattr(c, "is_encoder_decoder", False):
             return True
-        # Mllama text: its cross-attention decoder layers are skipped without image states.
         if getattr(c, "cross_attention_layers", None):
             return True
-        # layerdrop, encoder_layerdrop, decoder_layerdrop, speech_encoder_layerdrop, ...
         for key, value in getattr(c, "__dict__", {}).items():
             if (
                 "layerdrop" in key
@@ -114,7 +101,7 @@ def _config_may_skip(config):
 
 
 def _gradient_checkpointing_on(args, model):
-    """True unless checkpointing is off both in the args (Trainer turns it on in train()) and on the model."""
+    """Checks args and model: Trainer turns checkpointing on only in train()."""
     if getattr(args, "gradient_checkpointing", False):
         return True
     try:
@@ -161,7 +148,7 @@ def _lora_uses_every_trainable_param(model):
         return False
     base = getattr(model, "get_base_model", lambda: None)()
     classifier = type(base).__name__.endswith("ForSequenceClassification")
-    # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head (continued pretraining).
+    # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head.
     always_run = set(_CLASSIFIER_HEADS) if classifier else set()
     always_run |= _embedding_leaf_names(base)
     for attr in ("modules_to_save", "target_parameters", "trainable_token_indices"):
@@ -171,7 +158,7 @@ def _lora_uses_every_trainable_param(model):
         if value:
             return False
     config = getattr(base, "config", None) or getattr(model, "config", None)
-    # Decoder-only causal LMs only: encoder-decoder and speech models can leave adapters idle (t2u_model).
+    # Decoder-only causal LMs only: encoder-decoder and speech models can leave adapters idle.
     if getattr(config, "is_encoder_decoder", False) or not (
         classifier or type(base).__name__.endswith(("ForCausalLM", "LMHeadModel"))
     ):
@@ -213,7 +200,6 @@ def _module_param_ids(base, getter):
 
 
 def _embedding_leaf_names(base):
-    """Leaf names (embed_tokens, lm_head, wte, ...) of the input / output embeddings."""
     targets = []
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         try:
@@ -235,7 +221,6 @@ def _embedding_leaf_names(base):
 
 
 def _modules_to_save_copy_ids(base, getters):
-    """Parameters of PEFT's trainable modules_to_save copies of the input / output embeddings."""
     ids = set()
     for getter in getters:
         try:
@@ -307,9 +292,7 @@ def _vlm_tower_needs_unused_search(args, model):
 
 
 def _reentrant_vlm_text_lora(model):
-    """Dense VLM only: text LoRA gets False (True crashes under reentrant checkpointing); tower
-    adapters are kept out of DDP and averaged by _all_reduce_tower_grads; experts and heads keep
-    the default"""
+    """Dense Gemma 4 text LoRA needs find_unused_parameters=False: True crashes under reentrant checkpointing."""
     from transformers import PreTrainedModel
 
     if isinstance(model, PreTrainedModel):
@@ -354,20 +337,12 @@ def _reentrant_vlm_text_lora(model):
 
 
 def unsloth_default_ddp_find_unused_parameters(args, model):
-    """Set ``args.ddp_find_unused_parameters = False`` for a plain LoRA model under DDP with gradient
-    checkpointing when the user left it None.
-
-    Kept at None (transformers' True) for anything a step may skip: MoE / expert LoRA, vision or audio
-    towers, MTP heads, lm_head / embedding LoRA adapters, modules_to_save other than a classifier head or
-    the embed_tokens / lm_head copies, several adapters, non-LoRA PEFT.
-    False too for a LoRA on Gemma 4, which checkpoints reentrantly (True crashes there).
-    Set to True for a VLM with a trainable tower under non-reentrant checkpointing. Returns the value now on ``args``.
-    """
+    """Set args.ddp_find_unused_parameters under DDP with checkpointing when the user left it None; return it."""
     if args is None or not hasattr(args, "ddp_find_unused_parameters"):
         return None
     auto = getattr(args, _AUTO_FLAG, None)
     if isinstance(auto, tuple):
-        # Reused args object: our earlier value is not a user choice, re-decide; a value set since then wins.
+        # Reused args object: our earlier value is not a user choice, but a value set since then wins.
         if args.ddp_find_unused_parameters is auto[0]:
             args.ddp_find_unused_parameters = None
         object.__setattr__(args, _AUTO_FLAG, None)
@@ -423,7 +398,6 @@ def _is_full_finetune(model):
 
 
 def _tower_params(model):
-    """Trainable vision / audio tower weights of a VLM."""
     config = getattr(_unwrapped_models(model)[-1], "config", None)
     if not any(
         getattr(c, key, None) is not None for c in _configs(config) for key in _SUBMODEL_CONFIG_KEYS
@@ -437,12 +411,22 @@ def _tower_params(model):
     return names, params
 
 
+def _token_selector_params(model):
+    """Sparse attention indexers pick tokens with an integer top-k, so their weights never get a gradient."""
+    named = [
+        (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
+    ]
+    return [name for name, _ in named], [p for _, p in named]
+
+
 def _exclude_towers_from_ddp(model):
-    """Without unused-parameter search (reentrant checkpointing cannot use it) a skipped tower stalls DDP's
-    reduction. Keep the towers out of DDP; ``_all_reduce_tower_grads`` averages them after each synced backward."""
+    """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
     if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
         return False
     names, params = _tower_params(model)
+    selector_names, selector_params = _token_selector_params(model)
+    n_towers = len(params)
+    names, params = names + selector_names, params + selector_params
     if not params:
         return False
     from torch.nn.parallel import DistributedDataParallel
@@ -453,17 +437,17 @@ def _exclude_towers_from_ddp(model):
         model, ignored + [n for n in names if n not in seen]
     )
     model._unsloth_ddp_tower_params = params
-    _note(
-        "tower",
-        f"Unsloth: DDP averages {len(params)} vision / audio tower weights itself "
-        "(a text-only batch leaves them unused).",
-    )
+    if n_towers:
+        _note(
+            "tower",
+            f"Unsloth: DDP averages {n_towers} vision / audio tower weights itself "
+            "(a text-only batch leaves them unused).",
+        )
     return True
 
 
 def _exclude_frozen_from_ddp(model):
-    """DDP start broadcast buckets every param (a second copy of the largest tensor, OOM on T4);
-    skip frozen LoRA weights, which get no gradient"""
+    """DDP broadcast buckets every param (2nd copy, OOM on T4); skip frozen LoRA (no gradient)."""
     if os.environ.get("UNSLOTH_DDP_SYNC_FROZEN", "0") == "1":
         return 0
     if getattr(model, "peft_config", None) is None:
@@ -482,8 +466,7 @@ def _exclude_frozen_from_ddp(model):
 
 
 def _no_dynamo_ddp_graph_split():
-    """DDP graph split breaks non-reentrant recompute: CheckpointError. UNSLOTH_DDP_GRAPH_SPLIT=1
-    keeps it."""
+    """DDP graph split breaks non-reentrant recompute; UNSLOTH_DDP_GRAPH_SPLIT=1 keeps it."""
     if os.environ.get("UNSLOTH_DDP_GRAPH_SPLIT", "0") == "1":
         return False
     try:
@@ -501,9 +484,136 @@ def _no_dynamo_ddp_graph_split():
     return True
 
 
+DDP_SKIP_ANCHOR_STATS = {"installed": 0, "anchored": 0}
+
+
+def _reaches_any(tensor, wanted):
+    """Breadth first, so a normal step stops at the last layer's adapter."""
+    from collections import deque
+
+    if id(tensor) in wanted:
+        return True
+    fn = tensor.grad_fn
+    if fn is None:
+        return False
+    seen = {fn}
+    queue = deque((fn,))
+    while queue:
+        node = queue.popleft()
+        variable = getattr(node, "variable", None)
+        if variable is not None and id(variable) in wanted:
+            return True
+        for nxt, _ in node.next_functions:
+            if nxt is not None and nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+class _UndefinedGradAnchor(torch.autograd.Function):
+    """Backward returns None: DDP's hook fires but grad stays None, so AdamW does not step the anchor."""
+
+    @staticmethod
+    def forward(ctx, anchor):
+        return anchor.new_zeros(())
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None
+
+
+def install_ddp_skip_anchor(model):
+    """A loss reaching no reduced parameter never finalizes DDP's reducer, so tie an exact zero to one."""
+    if os.environ.get("UNSLOTH_DDP_SKIP_ANCHOR", "1") == "0" or model is None:
+        return False
+    if getattr(model, "_unsloth_ddp_skip_anchor", None) is not None:
+        return False
+    try:
+        if not _config_skips_layers(getattr(model, "config", None)):
+            return False
+    except Exception:
+        return False
+    from torch.nn.parallel import DistributedDataParallel
+
+    active = getattr(DistributedDataParallel, "_get_active_ddp_module", None)
+    if active is None:
+        return False
+
+    def _anchor_hook(module, args, output):
+        if not module.training or not torch.is_grad_enabled() or torch.compiler.is_compiling():
+            return output
+        ddp = active()
+        if (
+            ddp is None
+            or ddp.module is not module
+            or not getattr(ddp, "find_unused_parameters", False)
+            or getattr(ddp, "static_graph", False)
+        ):
+            return output
+        params = ddp.__dict__.get("_unsloth_skip_anchor_params")
+        if params is None:
+            ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
+            params = [
+                p for n, p in module.named_parameters() if p.requires_grad and n not in ignored
+            ]
+            params = (params[0], frozenset(id(p) for p in params)) if params else ()
+            ddp.__dict__["_unsloth_skip_anchor_params"] = params
+        if not params:
+            return output
+        anchor, wanted = params
+        for key in ("loss", "logits"):
+            try:
+                value = output[key] if isinstance(output, dict) else getattr(output, key, None)
+            except (KeyError, IndexError, TypeError):
+                value = None
+            if not torch.is_tensor(value) or not value.is_floating_point():
+                continue
+            if _reaches_any(value, wanted):
+                return output
+            output[key] = value + _UndefinedGradAnchor.apply(anchor).to(value.dtype)
+            DDP_SKIP_ANCHOR_STATS["anchored"] += 1
+            return output
+        return output
+
+    model._unsloth_ddp_skip_anchor = model.register_forward_hook(_anchor_hook)
+    DDP_SKIP_ANCHOR_STATS["installed"] += 1
+    return True
+
+
+LAYER_SKIP_SCALER_STATS = {"installed": 0, "empty_steps": 0}
+
+
+def install_layer_skip_scaler_guard(trainer):
+    """float16: GradScaler asserts when no parameter got a gradient (layers skipped); record a finite inf check."""
+    if os.environ.get("UNSLOTH_LAYER_SKIP_SCALER_GUARD", "1") == "0":
+        return False
+    scaler = getattr(getattr(trainer, "accelerator", None), "scaler", None)
+    unscale_grads = getattr(scaler, "_unscale_grads_", None)
+    if not callable(unscale_grads):
+        return False
+    if getattr(unscale_grads, "_unsloth_layer_skip_guard", False):
+        return True
+    try:
+        if not _config_skips_layers(getattr(getattr(trainer, "model", None), "config", None)):
+            return False
+    except Exception:
+        return False
+
+    def _unscale_grads_(optimizer, inv_scale, found_inf, allow_fp16):
+        per_device = unscale_grads(optimizer, inv_scale, found_inf, allow_fp16)
+        if isinstance(per_device, dict) and not per_device and torch.is_tensor(found_inf):
+            per_device[found_inf.device] = found_inf
+            LAYER_SKIP_SCALER_STATS["empty_steps"] += 1
+        return per_device
+
+    _unscale_grads_._unsloth_layer_skip_guard = True
+    scaler._unscale_grads_ = _unscale_grads_
+    LAYER_SKIP_SCALER_STATS["installed"] += 1
+    return True
+
+
 def _all_reduce_tower_grads(params, group = None):
-    """Average tower gradients across ranks like DDP(find_unused_parameters = True): a weight no rank used
-    keeps ``grad = None``; one used on some rank is averaged with zeros from the others."""
+    """Average like DDP: a weight no rank used keeps grad = None; ranks that did not use it contribute zeros."""
     import torch
     import torch.distributed as dist
 
@@ -569,7 +679,90 @@ def _install_tower_grad_sync(accelerator, ddp_model):
     accelerator.backward = _backward_tower_sync
 
 
-def _prepare_ddp_handler(accelerator, model):
+_LAZY_KWARG = "lazy_bucket_allocation"
+_LAZY_HANDLER_CLASSES = {}
+
+
+def _ddp_has_lazy_buckets():
+    """None when this torch's DDP takes lazy_bucket_allocation (torch >= 2.15), else why not."""
+    import inspect
+
+    try:
+        parameters = inspect.signature(
+            torch.nn.parallel.DistributedDataParallel.__init__
+        ).parameters
+    except (TypeError, ValueError):
+        return "torch DDP signature unavailable"
+    if _LAZY_KWARG not in parameters:
+        return f"torch {torch.__version__} DDP has no {_LAZY_KWARG} (torch >= 2.15)"
+    return None
+
+
+def _ddp_lazy_buckets_reason(full_finetune = True, grad_accum = 1):
+    """Why DDP must not get lazy_bucket_allocation = True, or None when it should."""
+    mode = os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower()
+    if mode in ("0", "false", "off", "no"):
+        return "off"
+    if mode not in ("1", "true", "on", "yes"):
+        if not full_finetune:
+            return "off"  # LoRA: the buckets hold only the adapters' gradients (MBs)
+        try:
+            grad_accum = int(grad_accum or 1)
+        except (TypeError, ValueError):
+            grad_accum = 1
+        if grad_accum < 2:
+            # One micro-batch: the bucket-view gradients are the buckets, nothing to free.
+            return "off"
+        if os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") == "0":
+            return "off"
+        # Unsupported torch is silent by default; a forced =1 says why it did not apply.
+        return "off" if _ddp_has_lazy_buckets() is not None else None
+    return _ddp_has_lazy_buckets()
+
+
+def _grad_accum_steps(trainer, accelerator):
+    for source in (getattr(trainer, "args", None), accelerator):
+        value = getattr(source, "gradient_accumulation_steps", None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 1
+
+
+def _lazy_buckets_handler(handler):
+    """accelerate's DDP kwargs dataclass has no lazy_bucket_allocation field, so a to_kwargs subclass adds it."""
+    from accelerate.utils import DistributedDataParallelKwargs
+
+    if not isinstance(handler, DistributedDataParallelKwargs):
+        return handler
+    if _LAZY_KWARG in getattr(type(handler), "__dataclass_fields__", {}):
+        setattr(handler, _LAZY_KWARG, True)
+        return handler
+    cls = type(handler)
+    if getattr(cls, "_unsloth_lazy_buckets", False):
+        return handler
+    subclass = _LAZY_HANDLER_CLASSES.get(cls)
+    if subclass is None:
+
+        def to_kwargs(self):
+            kwargs = super(subclass, self).to_kwargs()
+            kwargs[_LAZY_KWARG] = True
+            return kwargs
+
+        subclass = type(
+            cls.__name__,
+            (cls,),
+            {"to_kwargs": to_kwargs, "_unsloth_lazy_buckets": True, "__module__": cls.__module__},
+        )
+        _LAZY_HANDLER_CLASSES[cls] = subclass
+    handler.__class__ = subclass
+    return handler
+
+
+def _prepare_ddp_handler(
+    accelerator,
+    model,
+    grad_accum = 1,
+):
     from accelerate.utils import DDPCommunicationHookType, DistributedDataParallelKwargs
 
     handler = accelerator.ddp_handler
@@ -601,12 +794,24 @@ def _prepare_ddp_handler(accelerator, model):
         _note("hook", f"Unsloth: DDP gradient all-reduce in {hook} (UNSLOTH_DDP_COMM_HOOK={hook}).")
     elif hook and hook not in _COMM_HOOKS and hook not in ("0", "none", "off"):
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
+    # torch >= 2.15: lazy buckets are freed after backward, not held beside the next micro-batch's gradients.
+    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum)
+    if lazy is None:
+        handler = _lazy_buckets_handler(handler)
+        changed = True
+        _note(
+            "lazy",
+            f"Unsloth: DDP lazy_bucket_allocation = True (gradient accumulation {grad_accum}; "
+            "UNSLOTH_DDP_LAZY_BUCKETS=0 to disable).",
+        )
+    elif lazy != "off":
+        _note("lazy_bad", f"Unsloth: DDP lazy_bucket_allocation = False ({lazy}).")
     if changed:
         accelerator.ddp_handler = handler
 
 
 def install_unsloth_ddp_comm_defaults(trainer):
-    """Wrap ``accelerator.prepare_model``: transformers 4.x replaces ``ddp_handler`` in ``_wrap_model``."""
+    """Wrap accelerator.prepare_model: transformers 4.x replaces ddp_handler in _wrap_model."""
     accelerator = getattr(trainer, "accelerator", None)
     try:
         if accelerator is None or not _plain_ddp(accelerator):
@@ -620,11 +825,17 @@ def install_unsloth_ddp_comm_defaults(trainer):
             # Native FSDP2 shards in Trainer.__init__; accelerate never builds DDP for it.
             if getattr(model, "_unsloth_fsdp2_native", False) is not True:
                 try:
-                    _prepare_ddp_handler(accelerator, model)
+                    _prepare_ddp_handler(
+                        accelerator, model, _grad_accum_steps(trainer, accelerator)
+                    )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
             out = prepare_model(*args, **kwargs)
             ddp = getattr(out, "_orig_mod", out)
+            try:
+                install_ddp_skip_anchor(getattr(ddp, "module", None))
+            except Exception as e:
+                _note("err_anchor", f"Unsloth: DDP layer-skip anchor skipped ({e}).")
             if (
                 getattr(model, "_unsloth_ddp_tower_params", None)
                 and getattr(ddp, "module", None) is model

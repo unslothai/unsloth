@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which module is a decoder block's FSDP2 unit. accelerate <= 1.15 shards the block inside an activation checkpoint
-wrapper; accelerate >= 1.16 shards the wrapper itself, so the block is no FSDPModule and only its wrapper is. Both
-shapes must count every block, or the last block is resharded after forward and gathered again for backward."""
+"""accelerate >=1.16 shards the checkpoint wrapper, not blocks"""
 
 import torch
 

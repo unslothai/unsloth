@@ -7,22 +7,21 @@ import { loadLanAccess, publishLanUrls } from "../api/lan-access";
 import { loadRemoteAccess } from "../api/remote-access";
 import { remoteAccessPollDelay } from "../api/remote-access-state";
 
-/**
- * Publishes the tunnel and LAN URLs the API examples build on, without the Remote & LAN panels.
- */
 export function usePublishAccessUrls(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
     let timer: number | undefined;
     let settling = false;
-    // Re-read only mid-transition: a Start left on another tab publishes its URL once the tunnel is up.
-    // A failed read while settling retries too, or the last transitional state would stick.
+    // Settle re-reads catch another tab's Start; failed reads must retry.
     const readRemote = () => {
       loadRemoteAccess()
         .then((next) => {
           if (cancelled) return;
-          usePlatformStore.setState({ cloudflareUrl: next.url });
+          usePlatformStore.setState({
+            cloudflareUrl: next.url,
+            toolCallsPaused: next.toolCallsPaused,
+          });
           settling = next.state === "starting" || next.state === "stopping";
           if (settling) {
             timer = window.setTimeout(readRemote, remoteAccessPollDelay(next));

@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """On MLX, trl.__all__ is filtered on first read: resolving every name at import pulled torch in."""
 
 import importlib.metadata
@@ -348,6 +335,46 @@ assert trl.DPOTrainer(model=model, args=raw, train_dataset=[]).args.max_seq_leng
 for length, expected in ((64, 64), (512, 96)):
     raw = zoo.MLXDPOConfig(max_steps=1, max_seq_length=length)
     assert trl.DPOTrainer(model=model, args=raw, train_dataset=[]).args.max_seq_length == expected
+""")
+
+
+@_needs_real_mlx
+def test_sft_ends_only_plain_completions_with_eos():
+    _run_shim_probe("""
+from datasets import Dataset
+def append_eos(rows, config = None, **kwargs):
+    config = config or trl.SFTConfig(output_dir = "o")
+    trainer = trl.SFTTrainer(model = model, args = config, train_dataset = rows, **kwargs)
+    return trainer.args.append_eos
+plain = [{"prompt": "q", "completion": "a"}]
+turn = lambda role: [{"role": role, "content": "hi"}]
+chat = [{"prompt": turn("user"), "completion": turn("assistant")}]
+text = [{"text": "<|im_start|>user"}]
+for rows in (plain, Dataset.from_list(plain), Dataset.from_list(plain).to_iterable_dataset()):
+    assert append_eos(rows) is True, type(rows)
+# Chat templates and formatted text end their own turns.
+for rows in (chat, text, []):
+    assert append_eos(rows) is False, rows
+assert append_eos(plain, formatting_func = lambda row: row["completion"]) is False
+assert append_eos(plain, trl.SFTConfig(output_dir = "o", append_eos = False)) is False
+assert append_eos(text, trl.SFTConfig(output_dir = "o", append_eos = True)) is True
+# A reused config follows each trainer's own rows.
+config = trl.SFTConfig(output_dir = "o")
+assert (append_eos(plain, config), append_eos(text, config)) == (True, False)
+""")
+
+
+@_needs_real_mlx
+def test_sft_full_sequence_loss_does_not_end_a_text_column_twice():
+    _run_shim_probe("""
+rows = [{"prompt": "q", "completion": "a", "text": "<|im_start|>user"}]
+def append_eos(**kwargs):
+    config = trl.SFTConfig(output_dir = "o", **kwargs)
+    return trl.SFTTrainer(model = model, args = config, train_dataset = rows).args.append_eos
+# Full-sequence loss renders "text", which ends its own turns.
+assert append_eos(completion_only_loss = False) is False
+# The default loss renders prompt + completion.
+assert append_eos() is True
 """)
 
 

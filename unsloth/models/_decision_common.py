@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Checkpoint lookup, gold labels and calibration shared by FastDecisionModel's torch and MLX paths.
-# Imports torch only inside functions: the MLX path loads this file by path, without unsloth.models.
+# Import torch only inside functions: the MLX path loads this file by path, without unsloth.models.
 
 __all__ = [
     "TRAIN_MAX_LEN",
@@ -19,6 +18,8 @@ __all__ = [
     "_VENDORED_LAYA",
     "HEAD_TEMPERATURE_RANGE",
     "DecisionDataError",
+    "_TokenIds",
+    "_MemoTokenizer",
     "_laya",
     "is_decision_checkpoint",
     "is_clef_checkpoint",
@@ -28,6 +29,8 @@ __all__ = [
     "_checkpoint_folder",
     "_lm_subfolder",
     "_parsed",
+    "_reads_apart_from_its_object",
+    "_report_json_text_states",
     "_row_images",
     "_internal",
     "_option_keys",
@@ -136,8 +139,6 @@ def _is_clef_adapter(folder) -> bool:
 
 
 def _is_clef_repo(model_name, prefix, token, revision) -> Optional[bool]:
-    # Asked up front: Unsloth's download wrapper rejects a snapshot that lacks an exact file it was
-    # asked for, so a Laya pattern on a Clef repo (or the reverse) would fail as "incomplete".
     from huggingface_hub import HfApi, constants
 
     if constants.HF_HUB_OFFLINE:
@@ -246,9 +247,63 @@ def _parsed(value):
     if isinstance(value, str) and value.strip()[:1] in ("{", "["):
         try:
             return json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             return value
     return value
+
+
+def _object_form(value, d1: bool) -> str:
+    # How a served d1 (mlx-vlm's json_only style) and a served Clef write an object state.
+    if d1:
+        return json.dumps(value, ensure_ascii = False, indent = 2)
+    return json.dumps(value, ensure_ascii = False, separators = (",", ":"), sort_keys = True)
+
+
+def _has_media_parts(value, d1: bool) -> bool:
+    # The chat-message parts llama.cpp's parse_state (server-decision.cpp) takes out of an object.
+    kinds = ("image_url", "input_audio", "video_url") if d1 else ("image_url", "input_audio")
+    messages = value.get("messages") if isinstance(value, dict) else value
+    return any(
+        isinstance(part, dict) and part.get("type") in kinds and part["type"] in part
+        for message in (messages if isinstance(messages, list) else [])
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
+
+
+def _reads_apart_from_its_object(state, d1: bool = False) -> bool:
+    if not isinstance(state, str):
+        return False
+    value = _parsed(state)
+    if not isinstance(value, (dict, list)):
+        return False
+    try:
+        # Servers take the media parts out of an object state, never out of text.
+        return _object_form(value, d1) != state or _has_media_parts(value, d1)
+    except RecursionError:
+        # json.dumps with indent recurses in Python, so some depths decode yet cannot be written.
+        return False
+
+
+def _report_json_text_states(
+    count: int,
+    total: int,
+    report: dict,
+    d1: bool = False,
+) -> None:
+    # `count` of the `total` states that reached the encoder, fitting or not: as text one can stop fitting.
+    report["json_text_states"] = count
+    if count:
+        form = "indent = 2" if d1 else "separators = (',', ':'), sort_keys = True"
+        media = "image, audio or video" if d1 else "image or audio"
+        print(
+            f"Unsloth: {count:,} of {total:,} states are JSON text that a request sending "
+            "the state as an object reads differently. Like the Decision API, training reads a "
+            "text state as written. To train on what an object request reads, store the state as "
+            f"an object, or, with no {media} parts, as "
+            f"json.dumps(state, {form}, ensure_ascii = False). Training still reads media parts "
+            "in an object state as text, except image parts on Apple Silicon."
+        )
 
 
 def _row_images(row: dict) -> list:
@@ -256,8 +311,17 @@ def _row_images(row: dict) -> list:
     images = _parsed(row.get("images"))
     if images is None:
         return []
+    try:
+        from unsloth_zoo.vision_utils import _refuse_network_share_image
+    except ImportError:
+        _refuse_network_share_image = None
     found = []
     for image in images if isinstance(images, (list, tuple)) else [images]:
+        if _refuse_network_share_image is not None:
+            if isinstance(image, str):
+                _refuse_network_share_image(image)
+            elif isinstance(image, dict) and image.get("bytes") is None and image.get("path"):
+                _refuse_network_share_image(image["path"])
         if isinstance(image, dict) and set(image) <= {"bytes", "path"}:
             import io
 
@@ -277,6 +341,49 @@ def _row_images(row: dict) -> list:
         if image is not None:
             found.append(image)
     return found
+
+
+class _TokenIds(dict):
+    @property
+    def input_ids(self):
+        return self["input_ids"]
+
+
+class _MemoTokenizer:
+    """Tokenizes each text once. Shared token ints stop every stored id from holding its own int object."""
+
+    MAX_CACHED_CHARS = 512
+    MAX_ENTRIES = 16384
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.cache, self.ints = {}, {}
+        # The last text past MAX_CACHED_CHARS: the state of the row being read.
+        self.long = (None, ())
+
+    def __getattr__(self, name):
+        return getattr(self.tokenizer, name)
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+        **kwargs,
+    ):
+        if add_special_tokens or kwargs or not isinstance(text, str):
+            return self.tokenizer(text, add_special_tokens = add_special_tokens, **kwargs)
+        ids = self.long[1] if self.long[0] == text else self.cache.get(text)
+        if ids is None:
+            raw = self.tokenizer(text, add_special_tokens = False)["input_ids"]
+            ids = tuple(map(self.ints.setdefault, raw, raw))
+            if len(text) > self.MAX_CACHED_CHARS:
+                self.long = (text, ids)
+            else:
+                if len(self.cache) >= self.MAX_ENTRIES:
+                    self.cache.clear()
+                self.cache[text] = ids
+        # A fresh list every call: encode_record extends the first one it gets.
+        return _TokenIds(input_ids = list(ids))
 
 
 def _internal(question, name = "") -> dict:
@@ -517,8 +624,7 @@ HEAD_TEMPERATURE_RANGE = (0.05, 20.0)
 
 
 def _calibrate_clef(config: dict, logits, items) -> dict:
-    # Hard gold: Clef's confidence is the chance an answer is right; soft targets made it
-    # underconfident.
+    # Hard gold: soft targets made Clef's confidence underconfident.
     common = _laya().common
     hard = [
         {**item, "target": [float(j == item["label"]) for j in range(len(z))]}

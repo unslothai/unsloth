@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { enText } from "./helpers/en-text.ts";
 
 const source = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../src/${path}`, import.meta.url)), "utf8");
@@ -39,7 +40,7 @@ test("NPU run settings pin customContextLength and offer nothing FastFlowLM igno
   const npuAware = configPage.match(/contextPinPatch\(\w+, pinsContextLength[,)]/g) ?? [];
   assert.ok(writers.length > 0);
   assert.equal(npuAware.length, writers.length);
-  assert.match(configPage, /!target\.isGguf && !targetIsMlx && !targetIsNpu && /);
+  assert.match(configPage, /\{!targetIsMlx && !targetIsNpu && /);
   assert.match(configPage, /target\.isGguf \|\| pinsContextLength\s+\? effectiveRuntimeConfig/);
 });
 
@@ -55,8 +56,12 @@ test("NPU run settings show Auto until a load sizes the window, then the residen
     configPage,
     /const npuServedWindow =\s+targetIsNpu && isActiveModel \? servedWindow\(loadedContextLength\) : null;/,
   );
-  assert.match(configPage, /unknownLabel=\{targetIsNpu \? "Auto" : undefined\}/);
-  assert.match(configPage, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}/);
+  assert.match(
+    configPage,
+    /unknownLabel=\{targetIsNpu \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
+  );
+  assert.equal(enText("modelConfigPage.common.auto"), "Auto");
+  assert.match(configPage, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}\s*formatValue=\{formatCount\}/);
 });
 
 test("a pinned or Auto window above the known NPU fit warns", () => {
@@ -64,5 +69,6 @@ test("a pinned or Auto window above the known NPU fit warns", () => {
   assert.doesNotMatch(warning.split("</p>")[0], /savedContextPin/);
   assert.match(warning, /npuContextFit != null/);
   assert.match(warning, /maxSeqLengthValue > npuContextFit/);
-  assert.match(warning, /free-memory estimate/);
+  assert.match(warning, /t\("modelConfigPage\.context\.npuExceedsEstimate"/);
+  assert.match(enText("modelConfigPage.context.npuExceedsEstimate"), /free-memory estimate/);
 });

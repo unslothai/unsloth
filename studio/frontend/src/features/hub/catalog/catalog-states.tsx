@@ -22,13 +22,12 @@ import {
 } from "../lib/network";
 import { useIsAccountOwner } from "@/features/auth";
 import { updateHubSource, useSettingsDialogStore } from "@/features/settings";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import { useHubName, useHubSource } from "@/lib/hf-endpoint";
 
 // Only navigator offline earns "You're offline"; DNS filters and blockers are not offline.
 function describeFailure(
   failure: HubFailure | null | undefined,
-  online: boolean,
   resourceLabel: "models" | "datasets",
   hub: string,
   offersModelScope: boolean,
@@ -41,47 +40,43 @@ function describeFailure(
   switch (failure?.kind) {
     case "browser-offline":
       return {
-        title: "You're offline",
-        body: `Reconnect to the internet to browse ${resourceLabel} from ${hub}.`,
+        title: translate("picker.offlineTitle"),
+        body: translate(
+          resourceLabel === "datasets"
+            ? "composerModelPicker.hubFailure.offlineDatasets"
+            : "composerModelPicker.hubFailure.offlineModels",
+          { hub },
+        ),
         offlineLike: true,
       };
     case "timeout":
       return {
-        title: `${hub} timed out`,
+        title: translate("composerModelPicker.hubFailure.timedOut", { hub }),
         body: failure.message,
-        offlineLike: false,
-      };
-    case "network-opaque":
-    case "unknown":
-      return {
-        title: `Can't reach ${hub}`,
-        body:
-          failure.kind === "network-opaque" && offersModelScope
-            ? `Unable to reach ${hub}. Check your network connection or try ModelScope instead.`
-            : failure.message,
         offlineLike: false,
       };
     case "auth-rejected":
       return {
-        title: `${hub} rejected your token`,
+        title: translate("composerModelPicker.hubFailure.tokenRejected", { hub }),
         body: failure.message,
         offlineLike: false,
         tokenRejected: true,
       };
+    case "network-opaque":
+    case "unknown":
     default:
       break;
   }
-  return online
-    ? {
-        title: `Couldn't reach ${hub}`,
-        body: "The discovery feed couldn't load. Check your connection or try again.",
-        offlineLike: false,
-      }
-    : {
-        title: `Can't reach ${hub}`,
-        body: `Unsloth couldn't load ${resourceLabel} from ${hub}.`,
-        offlineLike: false,
-      };
+  return {
+    title: translate("composerModelPicker.hubFailure.unreachable", { hub }),
+    body: translate(
+      offersModelScope
+        ? "composerModelPicker.hubFailure.unreachableModelScope"
+        : "composerModelPicker.hubFailure.unreachableRetry",
+      { hub },
+    ),
+    offlineLike: false,
+  };
 }
 
 function useOffersModelScope(): boolean {
@@ -137,25 +132,23 @@ function UpdateTokenButton() {
 }
 
 export function NetworkErrorState({
-  online,
   message,
   failure,
   onRetry,
   onSwitchDevice,
   resourceLabel = "models",
 }: {
-  online: boolean;
   message: string;
   failure?: HubFailure | null;
   onRetry: () => void;
   onSwitchDevice?: () => void;
   resourceLabel?: "models" | "datasets";
 }) {
+  const t = useT();
   // An SDK 401 error carries only text, so the refusal is recovered from the message.
   const shown = failure ?? hubAuthFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     shown,
-    online,
     resourceLabel,
     useHubName(),
     useOffersModelScope(),
@@ -180,7 +173,7 @@ export function NetworkErrorState({
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         {tokenRejected ? <UpdateTokenButton /> : null}
-        {shown && !offlineLike && !tokenRejected ? <UseModelScopeButton /> : null}
+        {!offlineLike && !tokenRejected ? <UseModelScopeButton /> : null}
         {onSwitchDevice ? (
           <button
             type="button"
@@ -200,7 +193,7 @@ export function NetworkErrorState({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </button>
       </div>
     </div>
@@ -214,11 +207,11 @@ export function HubFailureHint({
   message: string | null;
   onRetry: () => void;
 }) {
+  const t = useT();
   const { phase, failure: availabilityFailure } = useHubAvailability();
   const failure = availabilityFailure ?? hubAuthFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     failure,
-    phase === "available",
     "models",
     useHubName(),
     useOffersModelScope(),
@@ -234,7 +227,7 @@ export function HubFailureHint({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {tokenRejected ? <UpdateTokenButton /> : null}
-        {failure && !offlineLike && !tokenRejected ? <UseModelScopeButton /> : null}
+        {!offlineLike && !tokenRejected ? <UseModelScopeButton /> : null}
         <Button
           variant="ghost"
           size="sm"
@@ -249,7 +242,7 @@ export function HubFailureHint({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </Button>
       </div>
     </div>
@@ -336,10 +329,7 @@ export function DiscoverFetchMoreFooter({
           Some results may be hidden by your filters.
         </p>
       )}
-      {/* Rows stay on screen when the feed fails, so without this the outage is
-          invisible and there is nothing left to click once the toast goes. The
-          cause goes here too: naming it is the whole point, and the toast is
-          transient, so reducing this to "out of date" threw it away again. */}
+      {/* Rows stay on screen when the feed fails, so show the cause here; the toast is transient. */}
       {failed && (
         <p className="max-w-md text-ui-11p5 leading-4 text-muted-foreground">
           {failureText || "These results may be out of date."}
@@ -372,7 +362,11 @@ export function InventoryErrorState({
   return (
     <div className="flex min-h-[calc(260px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-3 px-6 text-center">
       <div className="inline-flex size-11 items-center justify-center rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">
-        <HugeiconsIcon icon={CloudOffIcon} strokeWidth={1.6} className="size-5" />
+        <HugeiconsIcon
+          icon={CloudOffIcon}
+          strokeWidth={1.6}
+          className="size-5"
+        />
       </div>
       <div className="space-y-1">
         <p className="text-ui-14 font-semibold tracking-tight text-foreground">
@@ -389,7 +383,11 @@ export function InventoryErrorState({
         onClick={onRetry}
         className="inline-flex h-8 items-center gap-1.5 rounded-full bg-transparent px-3 text-ui-12 font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
       >
-        <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
+        <HugeiconsIcon
+          icon={Refresh01Icon}
+          strokeWidth={1.75}
+          className="size-3.5"
+        />
         Try again
       </button>
     </div>

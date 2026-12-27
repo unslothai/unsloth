@@ -155,7 +155,7 @@ test("the audio catalog is relisted until a model is resident, then more slowly"
     await flush();
     assert.equal(calls, 3);
     assert.equal(seen.length, 2);
-    // Something is resident: the next relist waits the slower beat.
+    // A resident model slows the relist beat.
     mock.timers.tick(15000);
     await flush();
     assert.equal(calls, 3);
@@ -208,6 +208,21 @@ test("a saved voice also counts a loaded clone-only model", () => {
   };
   // The server runs a saved voice as a clone, so a clone-only model can read it.
   assert.equal(loadedSpeechModelId([cloneOnly], true), "qwen3-tts-base");
-  // Without a saved voice it cannot speak plain text.
   assert.equal(loadedSpeechModelId([cloneOnly], false), null);
+});
+
+test("Read aloud sees a loaded chat decoder without removing it from chat", () => {
+  const chat = {
+    id: "org/LFM3-Audio",
+    loaded: true,
+    audio_workflows: ["speak"],
+    audio_voices: ["female", "male"],
+  };
+  const body = { data: [{ id: "org/Chat", loaded: true }, chat] };
+  assert.deepEqual(chatModelsFromCatalog(body).map((m) => m.id), ["org/Chat", chat.id]);
+  const speakers = audioModelsFromCatalog(body);
+  assert.equal(loadedSpeechModelId(speakers), chat.id);
+  assert.deepEqual(speakers[0].voices, chat.audio_voices);
+  const dedicated = { ...chat, id: "org/TTS", task: "text-to-speech" };
+  assert.equal(loadedSpeechModelId(audioModelsFromCatalog({ data: [chat, dedicated] })), dedicated.id);
 });

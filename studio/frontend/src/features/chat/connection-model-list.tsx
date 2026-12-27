@@ -8,7 +8,13 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   isOlderModel,
@@ -36,7 +42,6 @@ const INPUT_LABELS: Record<string, string> = {
   pdf: "PDF",
 };
 
-/** Label and value pairs for a model's hover card; empty when the catalog does not know it. */
 export function modelDetails(
   providerType: string,
   modelId: string,
@@ -65,20 +70,11 @@ export function modelDetails(
   return details;
 }
 
-/** Fades the list's top or bottom edge while more rows lie beyond it. */
 export function fadeScrollEdges(list: HTMLElement | null) {
   if (!list) return;
   const update = () => {
-    // The Older models header pins to either edge and stays crisp: no fade over it.
-    const header = list.querySelector("[data-fold-header]");
-    const box = list.getBoundingClientRect();
-    const at = header?.getBoundingClientRect();
-    const pinnedTop = at !== undefined && at.top - box.top < 1;
-    const pinnedBottom = at !== undefined && box.bottom - at.bottom < 1;
-    header?.toggleAttribute("data-stuck", pinnedTop || pinnedBottom);
-    const above = list.scrollTop > 1 && !pinnedTop;
-    const below =
-      list.scrollTop + list.clientHeight < list.scrollHeight - 1 && !pinnedBottom;
+    const above = list.scrollTop > 1;
+    const below = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
     const mask =
       above || below
         ? `linear-gradient(to bottom, ${above ? "transparent" : "#000"} 0, #000 32px, #000 calc(100% - 32px), ${below ? "transparent" : "#000"} 100%)`
@@ -88,7 +84,6 @@ export function fadeScrollEdges(list: HTMLElement | null) {
   };
   update();
   list.addEventListener("scroll", update, { passive: true });
-  // Rows come and go with the search and the Older models fold.
   const observer = new MutationObserver(update);
   observer.observe(list, { childList: true });
   return () => {
@@ -114,13 +109,12 @@ export function ConnectionModelList({
 }: {
   providerType: string;
   panelKey: string;
-  /** Rows after the search. */
   models: string[];
   totalCount: number;
   selectedIds: string[];
   query: string;
   onQueryChange: (query: string) => void;
-  /** Unticked models released over a year ago; folded away unless searched for or shown. */
+  /** Unticked models over a year old, folded away unless searched for or shown. */
   olderCount: number;
   showOlder: boolean;
   onShowOlderChange: (showOlder: boolean) => void;
@@ -128,7 +122,7 @@ export function ConnectionModelList({
   onSelectAll: () => void;
   onClear: () => void;
 }) {
-  // Subscribed so the names and facts follow a catalog refresh or a fresh listing.
+  // Subscribed so names and facts follow a catalog refresh or a fresh listing.
   useSyncExternalStore(
     subscribeModelCatalog,
     modelCatalogVersion,
@@ -157,7 +151,6 @@ export function ConnectionModelList({
     left: number;
     top: number;
   } | null>(null);
-  // Beside the name, 24px clear of the text.
   const showCard = (
     row: { name: string; details: [string, string][] },
     label: HTMLElement,
@@ -188,7 +181,7 @@ export function ConnectionModelList({
       >
         <Checkbox
           id={`provider-model-${panelKey}-${row.id}`}
-          // Solid fill and a firmer edge: the default box vanishes into the row's hover pill.
+          // Solid fill and firmer edge: the default box vanishes into the row's hover pill.
           className="border-muted-foreground/60 bg-background dark:bg-background"
           checked={selected.has(row.id)}
           onCheckedChange={() => onToggle(row.id)}
@@ -204,6 +197,36 @@ export function ConnectionModelList({
         </span>
       </label>
     </li>
+  );
+  // The toggle remounts when the fold flips, so focus follows it.
+  const foldToggleRef = useRef<HTMLButtonElement>(null);
+  const refocusFoldToggle = useRef(false);
+  useLayoutEffect(() => {
+    if (refocusFoldToggle.current) foldToggleRef.current?.focus();
+    refocusFoldToggle.current = false;
+  }, [showOlder]);
+  const foldToggle = (
+    <button
+      ref={foldToggleRef}
+      type="button"
+      aria-expanded={showOlder}
+      onClick={(event) => {
+        refocusFoldToggle.current =
+          document.activeElement === event.currentTarget;
+        setKeptAtOpen(selected);
+        onShowOlderChange(!showOlder);
+      }}
+      className="flex min-h-9 w-full items-center gap-2 rounded-full px-3 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      {`Older models · ${foldCount}`}
+      <HugeiconsIcon
+        icon={ChevronDownStandardIcon}
+        className={cn(
+          "ml-auto size-4 shrink-0 transition-transform",
+          !showOlder && "-rotate-90",
+        )}
+      />
+    </button>
   );
   return (
     <>
@@ -275,12 +298,9 @@ export function ConnectionModelList({
         <ul
           ref={fadeScrollEdges}
           className={cn(
-            // Scrolls past 10 rows.
             "hover-scrollbar flex flex-col gap-0.5 pr-1",
             rows.length > 10 &&
               "max-h-[calc(var(--spacing)*90+10px)] overflow-y-auto",
-            // Rows reached by Tab scroll clear of the pinned header.
-            grouped && "scroll-py-12",
           )}
         >
           {rows.length === 0 && !grouped ? (
@@ -290,35 +310,27 @@ export function ConnectionModelList({
           ) : (
             <>
               {recentRows.map(renderRow)}
-              {grouped ? (
+              {grouped && showOlder ? (
                 <li
                   data-fold-header={true}
-                  className="sticky top-0 bottom-0 z-10 mt-1 border-t border-border/60 bg-background pt-1"
+                  className="mt-1 border-t border-border/60 pt-1"
                 >
-                  <button
-                    type="button"
-                    aria-expanded={showOlder}
-                    onClick={() => {
-                      setKeptAtOpen(selected);
-                      onShowOlderChange(!showOlder);
-                    }}
-                    className="flex min-h-9 w-full items-center gap-2 rounded-full px-3 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    {`Older models · ${foldCount}`}
-                    <HugeiconsIcon
-                      icon={ChevronDownStandardIcon}
-                      className={cn(
-                        "ml-auto size-4 shrink-0 transition-transform",
-                        !showOlder && "-rotate-90",
-                      )}
-                    />
-                  </button>
+                  {foldToggle}
                 </li>
               ) : null}
               {olderRows.map(renderRow)}
             </>
           )}
         </ul>
+        {grouped && !showOlder ? (
+          // Outside the scroller, so rows never pass under it.
+          <div
+            data-fold-header={true}
+            className="mt-1 mr-1 border-t border-border/60 pt-1"
+          >
+            {foldToggle}
+          </div>
+        ) : null}
       </div>
       {filtered && rows.length > 0 ? (
         <p className="text-xs text-muted-foreground">

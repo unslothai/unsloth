@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Epic's Unreal MCP hides ~50 toolsets behind call_tool. Models pass the dotted ``<toolset>.<tool>`` as tool_name
-(rewritten), omit optional parameters Epic still rejects (filled from the schema, retried once), and guess names
-(real names appended to the error)."""
+"""Epic's Unreal MCP hides ~50 toolsets behind call_tool: rewrites <toolset>.<tool> names, fills
+omitted params Epic rejects from the schema (retried once), lists real names on bad guesses."""
 
 import json
 import re
@@ -23,14 +22,12 @@ _MISSING_PARAM = re.compile(
     r'input param "(?P<p>[^"]+)" is required by the function input schema Json, but is missing'
 )
 
-# (server url, toolset) -> (fetched at, {tool short name: input schema}); toolset list per server url.
+# (server url, toolset) -> (fetched at, {tool short name: input schema})
 _schemas: dict[tuple[str, str], tuple[float, dict[str, dict]]] = {}
 _toolsets: dict[str, tuple[float, list[str]]] = {}
 _lock = threading.Lock()
 
-Describe = Callable[
-    [str, dict], str
-]  # (meta tool name, arguments) -> raw result text from the same server
+Describe = Callable[[str, dict], str]
 
 
 def prepare(arguments: dict) -> dict:
@@ -122,7 +119,7 @@ def repair(
                 arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else {}
             )
             filled = _fill_optional(schema or {}, inner)
-            # Retry only when the parameter Epic named is one we can supply; a truly required one is the model's to send.
+            # Retry only if we can supply the parameter Epic named.
             if filled is not None and missing.group("p") in filled:
                 return {**arguments, "arguments": filled}, ""
         return None, ""

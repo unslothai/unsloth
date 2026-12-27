@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frames of portal ScreenCast streams, read from PipeWire through ctypes.
-
-libpipewire runs in a helper process (this file run as a script, stdlib only), so a fault in
-it can never take the Studio server down. The helper holds each stream's newest buffer and
-copies it out only when asked: a screen that does not change sends no new buffers.
-"""
+"""Runs in a helper process so a PipeWire fault cannot kill the Studio server."""
 
 from __future__ import annotations
 
@@ -23,8 +18,7 @@ from typing import Any, Callable, Optional
 
 _LIBRARY = "libpipewire-0.3.so.0"
 
-# spa/utils/type.h, spa/param/param.h, spa/param/format.h, spa/param/video/raw.h,
-# spa/param/buffers.h, spa/buffer/buffer.h, spa/pod/pod.h
+# Values from PipeWire's spa/ headers.
 _POD_INT, _POD_ID, _POD_RECTANGLE, _POD_FRACTION = 4, 3, 10, 11
 _POD_OBJECT, _POD_CHOICE = 15, 19
 _CHOICE_NONE, _CHOICE_RANGE, _CHOICE_ENUM, _CHOICE_FLAGS = 0, 1, 3, 4

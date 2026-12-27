@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL DPOTrainer(ref_model = None) on a tp PeftModel, 2 gloo CPU ranks: the "ref" adapter copy died with
-"mixed torch.Tensor and DTensor"; a fresh adapter now uses the disabled-adapter reference, a trained one raises."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -48,7 +46,7 @@ def _case(rank, world, tmp, trained):
 
     import transformers
 
-    # What `import unsloth` installs under UNSLOTH_TP_SIZE: the Trainer runs a tp model without DDP.
+    # Mimic `import unsloth` under UNSLOTH_TP_SIZE: the Trainer runs a tp model without DDP.
     patch_gradient_accumulation_fix(transformers.Trainer)
     res = {"unsloth_file": unsloth.__file__}
     from unsloth.models import _utils
@@ -166,9 +164,9 @@ def test_tp_dpo_fresh_adapter_uses_disabled_adapter_reference():
         assert res["init_error"] is None, res["init_error"]
         assert res["trainer_class"].startswith("Unsloth"), res["trainer_class"]
         assert res["adapters"] == ["default"], res["adapters"]
-        assert res["skip_off_tp"] is False
+        assert res["skip_off_tp"] is True
         assert isinstance(res["train_loss"], float), res["train_loss"]
-        # Fresh adapter: policy == reference at step 0, so the DPO loss is -log(sigmoid(0)) = log 2.
+        # Fresh adapter equals the reference at step 0, so the DPO loss is log 2.
         assert res["train_loss"] == pytest.approx(0.6931, abs = 1e-3), res["train_loss"]
 
 
@@ -219,7 +217,7 @@ def test_tp_dpo_fresh_check_sees_embedding_and_saved_modules(monkeypatch, change
             _utils._unsloth_tp_skip_dpo_ref_adapter(model)
 
 
-# DPOTrainer.__init__ "ref" adapter copy as TRL 1.0 - 1.6 (peft_config["default"]) and 1.7+ (default_config) write it.
+# TRL's "ref" adapter copy as 1.0-1.6 (peft_config["default"]) and 1.7+ (default_config) write it.
 _TRL_1_0_REF_COPY = """
     def __init__(self, model, ref_model = None):
         if is_peft_available() and is_peft_model(model) and ref_model is None:
@@ -257,8 +255,8 @@ def test_tp_dpo_ref_copy_guard_matches_every_trl_1_x_spelling(source):
 
     from unsloth.models import rl
 
-    guarded = rl._guard_dpo_ref_adapter_for_tp(textwrap.dedent(source))
-    assert guarded.count("_unsloth_tp_skip_dpo_ref_adapter(model)") == 1
+    guarded = rl._guard_ref_adapter_for_tp(textwrap.dedent(source))
+    assert guarded.count("_unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')") == 1
     added = []
     model = SimpleNamespace(
         peft_config = {"default": object()}, add_adapter = lambda *a: added.append(a[0])
@@ -268,7 +266,7 @@ def test_tp_dpo_ref_copy_guard_matches_every_trl_1_x_spelling(source):
         scope = {
             "is_peft_available": lambda: True,
             "is_peft_model": lambda m: True,
-            "_unsloth_tp_skip_dpo_ref_adapter": lambda m, skip = skip: skip,
+            "_unsloth_tp_skip_ref_adapter": lambda m, t, skip = skip: skip,
         }
         exec(guarded, scope)
         model.named_parameters = lambda: []

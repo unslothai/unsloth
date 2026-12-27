@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Eager int8 / stored-fp8 widening without full float32 temporaries: bitwise equal to the whole-layer formula on
-the chunked torch path and the Triton kernel (under TRITON_INTERPRET=1), kill switch, compile unchanged."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +21,7 @@ BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(nq.__
 ENV = "UNSLOTH_DIFFUSION_FP8_DEQUANT_FUSED"
 FP8 = ("float8_e4m3fn", "float8_e5m2")
 DTYPES = (torch.bfloat16, torch.float16, torch.float32)
-# 1, extremes, the e4m3 max-ish, non-powers of two (rounding), a subnormal scale, a negative one (signed zero)
+# Includes non-powers of two (rounding), subnormals and a negative scale (signed zero).
 SCALES = (1.0, 2.0**-20, 2.0**20, 448.0, 1 / 448, 0.7, 3.3e-3, 1e-40, 2.0**-140, -1.5, 2.0**100)
 
 
@@ -34,7 +31,6 @@ def _fd():
 
 
 def test_imports_own_tree():
-    """The modules under test are this test's own tree."""
     root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     for mod in (nq, cq):
         assert os.path.realpath(mod.__file__).startswith(root + os.sep), mod.__file__
@@ -99,13 +95,11 @@ def test_every_code_and_scale_is_bitwise_on_the_chunked_path(tiny_chunks, fmt, d
     layer = _layer(store, scale, nq.NATIVE_FP8 if fmt else nq.NATIVE_INT8)
     ref = _old(codes, scale, dtype, fmt)
     _assert_bitwise(layer._stored_weight(dtype), ref)
-    # Same per-element ops as today, so NaN bits match too.
     assert torch.equal(_bits(layer._stored_weight(dtype)), _bits(ref))
 
 
 @pytest.mark.parametrize("fmt", FP8)
 def test_integer_decode_matches_torch_cast_bits(fmt):
-    """The bit decode the kernel mirrors: fp8_bits_to_float32 for every value, torch's NaN bits in the kernel."""
     codes = torch.arange(256, dtype = torch.uint8)
     cast = codes.view(getattr(torch, fmt)).float()
     _assert_bitwise(nq.fp8_bits_to_float32(codes, fmt), cast)
@@ -168,14 +162,14 @@ def test_triton_kernel_is_bitwise_under_the_interpreter():
     )
     line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
     if not line and "interpret" in proc.stderr.lower() and "not supported" in proc.stderr.lower():
-        # skip because this Triton build has no interpreter for the op; the GPU check covers the kernel
+        # This Triton build has no interpreter for the op; the GPU check covers the kernel.
         pytest.skip(f"Triton interpreter cannot run here: {proc.stderr[-400:]}")
     assert line, proc.stderr[-4000:]
     res = json.loads(line[0][len("RESULT ") :])
     print(json.dumps(res, indent = 1))
     for r in res:
         assert r["nan_pos"] and r["values"], r
-    # NaN bits too, against CPU torch (the bfloat16 NaN constant is chosen per backend).
+    # The bfloat16 NaN constant is chosen per backend; here it must match CPU torch.
     for r in res:
         if r["fmt"] != "tail":
             assert r["nan_bits_equal"], r
@@ -234,7 +228,6 @@ def test_kill_switch_takes_the_old_path(monkeypatch):
 
 
 def test_triton_failure_latches_and_falls_back(monkeypatch):
-    """A launch failure never reaches the caller: chunked torch, and Triton is not tried again."""
     fd = _fd()
     tries = []
 
@@ -254,8 +247,6 @@ def test_triton_failure_latches_and_falls_back(monkeypatch):
 
 
 class _Fp32Full(torch.utils._python_dispatch.TorchDispatchMode):
-    """Counts op outputs that are full-size float32 [rows, cols] matrices."""
-
     def __init__(self, numel):
         super().__init__()
         self.numel, self.hits = numel, 0
@@ -276,7 +267,6 @@ class _Fp32Full(torch.utils._python_dispatch.TorchDispatchMode):
 
 @pytest.mark.parametrize("scheme", (nq.NATIVE_FP8, nq.NATIVE_INT8))
 def test_eager_widen_holds_no_full_fp32_matrix(monkeypatch, scheme):
-    """Base: the float32 codes and their float32 product (2 full matrices). Head: one bounded chunk."""
     monkeypatch.delenv(ENV, raising = False)
     rows, cols = 2048, 4096  # 32 MiB of float32 per matrix, over the 16 MiB CPU budget
     g = torch.Generator().manual_seed(0)
@@ -326,7 +316,7 @@ def test_comfy_dequant_chunked_is_bitwise_and_charges_the_true_peak(monkeypatch,
 
 
 def test_comfy_convrot_dequant_is_unchanged(monkeypatch):
-    """ConvRot (group > 0) is not row-chunked: same expression, same charge, either setting."""
+    """ConvRot (group > 0) is not row-chunked."""
     monkeypatch.setattr(_fd(), "CHUNK_SCRATCH_BYTES_CPU", 4)
     import core.inference.diffusion_single_file_converters as sfc
 
@@ -372,7 +362,6 @@ def _compile_counts(layer, x, backend):
 
 @pytest.mark.parametrize("backend", ("aot_eager", "inductor"))
 def test_compiled_stored_fp8_layer_graph_is_unchanged(monkeypatch, backend):
-    """The compiled branch is today's: one fullgraph frame, the same op count with the switch on or off."""
     lin = torch.nn.Linear(64, 32, bias = True, dtype = torch.float32)
     layer = nq.native_linear_class()(lin, nq.NATIVE_FP8)
     x = torch.randn(4, 64)
@@ -383,7 +372,7 @@ def test_compiled_stored_fp8_layer_graph_is_unchanged(monkeypatch, backend):
             frames, ops, out, out2 = _compile_counts(layer, x, backend)
         except Exception as exc:  # noqa: BLE001 - no C++ toolchain for CPU inductor
             if backend == "inductor":
-                # skip because CPU inductor needs a C++ toolchain; the aot_eager leg still runs
+                # CPU inductor needs a C++ toolchain; the aot_eager leg still runs.
                 pytest.skip(f"CPU inductor unavailable: {exc!r}"[:300])
             raise
         assert frames == 1
@@ -395,7 +384,7 @@ def test_compiled_stored_fp8_layer_graph_is_unchanged(monkeypatch, backend):
 
 
 def test_cuda_graph_capture_takes_only_a_warm_kernel(monkeypatch):
-    """No first-launch JIT / NaN probe sync inside a capture: chunked torch until the specialisation ran eager."""
+    """No first-launch JIT or NaN probe sync may happen inside a capture."""
     import types
 
     fd = _fd()
@@ -442,8 +431,7 @@ def test_the_triton_widen_on_the_gpu_matches_the_old_formula(monkeypatch, fmt, d
 
 
 def test_the_triton_capture_probe_and_launch_run_on_the_operands_device(monkeypatch):
-    """Triton launches on the current device's current stream: both the capture probe and the launch must see the
-    codes' GPU current, not the one the caller left current."""
+    """Triton launches on the current device's stream, so the codes' GPU must be current."""
     import contextlib
     import types
 
@@ -511,8 +499,7 @@ def test_the_triton_widen_of_a_layer_on_a_non_current_gpu(monkeypatch, fmt):
 
 
 def test_one_element_scale_broadcasts_on_kernel_and_chunked_paths(monkeypatch):
-    # A per-tensor scale (ComfyUI scaled checkpoints) must reach the kernel as one value per row, since it reads
-    # scale[row]; a 1-element buffer there would be read out of bounds on CUDA / ROCm.
+    # The kernel reads scale[row], so a 1-element scale must be expanded or CUDA reads out of bounds.
     import core.inference.diffusion_fp8_dequant as fd
 
     codes = torch.randint(-127, 127, (6, 5), dtype = torch.int8)
@@ -534,3 +521,134 @@ def test_one_element_scale_broadcasts_on_kernel_and_chunked_paths(monkeypatch):
     assert torch.equal(got, want)
     with pytest.raises(ValueError):
         fd.dequant_rows(codes, torch.ones(3), torch.bfloat16, lambda c: c.float(), triton_ok = False)
+
+
+def test_rocm_gfx11_dequant_writes_pitched_weight_and_honors_guards(monkeypatch):
+    import types
+
+    from core.inference import diffusion_rocm_weight_pitch as rwp
+
+    fd = _fd()
+    fd._ROCM_ARCH_CACHE.clear()
+    monkeypatch.delenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV, raising = False)
+    monkeypatch.delenv(rwp.PITCH_ENV, raising = False)
+    monkeypatch.setattr(fd, "is_rocm_torch", lambda _t: True)
+    monkeypatch.setattr(rwp, "_arch", lambda dev: "gfx1151")
+    monkeypatch.setattr(rwp, "table_shapes", lambda: None)
+
+    def fake_codes(rows, cols):
+        return types.SimpleNamespace(
+            is_cuda = True,
+            dim = lambda: 2,
+            shape = (rows, cols),
+            device = types.SimpleNamespace(type = "cuda", index = 0),
+        )
+
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 64
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.float16) == 64
+    assert fd._rocm_out_pitch(fake_codes(32, 512), torch.bfloat16) == 0
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.float32) == 0
+
+    monkeypatch.setattr(rwp, "table_shapes", lambda: {(32, 1024)})
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    assert fd._rocm_out_pitch(fake_codes(64, 1024), torch.bfloat16) == 64
+    monkeypatch.setattr(rwp, "table_shapes", lambda: None)
+
+    monkeypatch.setenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV, "0")
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    monkeypatch.delenv(fd.FP8_DEQUANT_ROCM_PITCH_ENV)
+
+    monkeypatch.setenv(rwp.PITCH_ENV, "0")
+    assert fd._rocm_out_pitch(fake_codes(32, 1024), torch.bfloat16) == 0
+    monkeypatch.delenv(rwp.PITCH_ENV)
+
+    codes = torch.randint(-127, 127, (8, 1024), dtype = torch.int8)
+    scale = torch.linspace(0.25, 1.5, 8, dtype = torch.float32)
+    want = (codes.float() * scale[:, None]).to(torch.bfloat16)
+
+    monkeypatch.setattr(fd, "_rocm_out_pitch", lambda c, dt: 64)
+    monkeypatch.setattr(fd, "chunk_rows", lambda *a, **k: 3)
+    got_chunked = fd.dequant_rows(
+        codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = False
+    )
+    assert got_chunked.shape == (8, 1024) and got_chunked.stride() == (1088, 1)
+    assert torch.equal(_bits(got_chunked.contiguous()), _bits(want))
+
+    monkeypatch.setattr(fd, "chunk_rows", lambda *a, **k: 0)
+    got_whole = fd.dequant_rows(codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = False)
+    assert got_whole.stride() == (1088, 1)
+    assert torch.equal(_bits(got_whole.contiguous()), _bits(want))
+
+    got_one_pass = fd.int8_one_pass(codes, scale, torch.bfloat16, pitch = 64)
+    assert got_one_pass.shape == (8, 1024) and got_one_pass.stride() == (1088, 1)
+    assert torch.equal(_bits(got_one_pass.contiguous()), _bits(want))
+
+    seen_strides = []
+
+    def fake_launch(c, s, out, fmt):
+        seen_strides.append(out.stride())
+        out.copy_((c.float() * s[:, None]).to(out.dtype))
+
+    monkeypatch.setattr(fd, "_triton_ok", lambda *a: True)
+    monkeypatch.setattr(fd, "launch_triton", fake_launch)
+    got_triton = fd.dequant_rows(codes, scale, torch.bfloat16, lambda c: c.float(), triton_ok = True)
+    assert seen_strides == [(1088, 1)]
+    assert got_triton.shape == (8, 1024) and got_triton.stride() == (1088, 1)
+    assert torch.equal(_bits(got_triton.contiguous()), _bits(want))
+
+
+_INTERP_PITCHED = textwrap.dedent(
+    """
+    import json, os, sys
+    os.environ["TRITON_INTERPRET"] = "1"
+    sys.path.insert(0, sys.argv[1])
+    import torch
+    import core.inference.diffusion_fp8_dequant as fd
+    res = []
+    for fmt in ("float8_e4m3fn", "float8_e5m2", None):
+        for cols in (1024, 1025):
+            codes = torch.randint(0, 256, (4, cols), dtype = torch.uint8).contiguous()
+            if fmt is None:
+                codes = codes.view(torch.int8)
+            scales = torch.tensor([0.5, 1.25, 2.0**-10, -0.75], dtype = torch.float32)
+            wide = codes.to(torch.float32) if fmt is None else codes.view(getattr(torch, fmt)).to(torch.float32)
+            for dt in (torch.bfloat16, torch.float16):
+                ref = (wide * scales[:, None]).to(dt)
+                buf = torch.full((4, cols + 64), 7, dtype = dt)
+                out = buf[:, :cols]
+                fd.launch_triton(codes, scales, out, fmt)
+                nan = torch.isnan(ref)
+                pad_intact = bool(torch.equal(buf[:, cols:], torch.full((4, 64), 7, dtype = dt)))
+                res.append(dict(
+                    fmt = fmt, cols = cols, dtype = str(dt),
+                    stride = list(out.stride()),
+                    nan_pos = bool(torch.equal(torch.isnan(out), nan)),
+                    values = bool(torch.equal(out.contiguous().view(torch.int16)[~nan], ref.view(torch.int16)[~nan])),
+                    pad_intact = pad_intact,
+                ))
+    print("RESULT " + json.dumps(res))
+    """
+)
+
+
+def test_triton_kernel_pitched_out_stride_is_bitwise_under_interpreter():
+    pytest.importorskip("triton")
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = "")
+    proc = subprocess.run(
+        [sys.executable, "-c", _INTERP_PITCHED, backend_dir],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 600,
+    )
+    line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
+    if not line and "interpret" in proc.stderr.lower() and "not supported" in proc.stderr.lower():
+        pytest.skip(
+            reason = f"this Triton build has no interpreter for the kernel: {proc.stderr[-400:]}"
+        )
+    assert line, proc.stderr[-4000:]
+    res = json.loads(line[0][len("RESULT ") :])
+    for r in res:
+        assert r["stride"] == [r["cols"] + 64, 1], r
+        assert r["nan_pos"] and r["values"] and r["pad_intact"], r

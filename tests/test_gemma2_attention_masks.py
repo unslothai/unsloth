@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma2 decode and prefill masks: padding, single-row decode and unwindowed global layers."""
-
 import types
 
 import pytest
@@ -37,7 +35,6 @@ def _masks_reaching_attention(
     monkeypatch.setattr(g2, "Gemma2Attention_fast_forward_inference", attention)
     monkeypatch.setattr(g2, "fast_rms_layernorm_inference_gemma", lambda ln, x, w: x)
     monkeypatch.setattr(g2, "fast_geglu_inference", lambda mlp, x: x)
-    # No per-device fp32 buffers on CPU; the stubbed norms never read them.
     monkeypatch.setattr(
         g2, "per_layer_device", lambda layer: (torch.device(layer.device), slice(None))
     )

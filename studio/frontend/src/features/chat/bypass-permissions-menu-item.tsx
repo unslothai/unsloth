@@ -4,10 +4,10 @@
 import { ShieldBanIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
+import { afterPlusPanelCloses, PlusItemText, PLUS_ITEM_DESCRIPTIONS, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import {
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -17,7 +17,6 @@ import {
   PermissionModeMenuItems,
 } from "./permission-mode-select";
 
-// Fallback while recording hides the composer pill, the normal permission-mode control.
 export function BypassPermissionsMenuItem() {
   const setBypassConfirmOpen = useChatRuntimeStore(
     (s) => s.setBypassConfirmOpen,
@@ -27,22 +26,19 @@ export function BypassPermissionsMenuItem() {
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
         <HugeiconsIcon icon={ShieldBanIcon} strokeWidth={2} />
-        Tool permissions
+        <PlusItemText label="Tool permissions" description={PLUS_ITEM_DESCRIPTIONS.permissions} />
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="unsloth-plus-menu w-[calc(330px*var(--ui-space-scale,1))]">
+      <PlusSubContent className="unsloth-plus-menu w-[calc(330px*var(--ui-space-scale,1))]">
         <PermissionMenuLabel sandboxControls />
         <PermissionModeMenuItems
-          // Defer past Radix focus restoration, or the dropdown steals focus from the dialog trap.
-          onRequestFullAccess={() =>
-            setTimeout(() => setBypassConfirmOpen(true), 0)
-          }
+          onRequestFullAccess={() => afterPlusPanelCloses(() => setBypassConfirmOpen(true))}
         />
-      </DropdownMenuSubContent>
+      </PlusSubContent>
     </DropdownMenuSub>
   );
 }
 
-// Mounted once at the chat-page root and store-driven, so it never duplicates in Compare.
+// Mounted once at the chat-page root, so it never duplicates in Compare.
 export function BypassPermissionsConfirmDialog() {
   const open = useChatRuntimeStore((s) => s.bypassConfirmOpen);
   const setOpen = useChatRuntimeStore((s) => s.setBypassConfirmOpen);

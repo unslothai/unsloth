@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 import {
   NPU_CATALOG_TAG,
@@ -21,13 +22,18 @@ export const FLM_1_0_12 = JSON.parse(
 const tag = (arch: string, name: string) => npuFit(FLM_1_0_12, arch, name).tag;
 
 test("the four tags read the same everywhere", () => {
-  assert.deepEqual(NPU_TAG_TEXT, {
-    runs: "Runs on NPU",
-    convertRuns: "Convert, then runs",
-    convertOnly: "Converts, won't run",
-    unsupported: "Not supported",
-  });
-  assert.equal(NPU_TAG_TEXT[NPU_CATALOG_TAG], "Runs on NPU");
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(NPU_TAG_TEXT).map(([tag, key]) => [tag, enText(key)]),
+    ),
+    {
+      runs: "Runs on NPU",
+      convertRuns: "Convert, then runs",
+      convertOnly: "Converts, won't run",
+      unsupported: "Not supported",
+    },
+  );
+  assert.equal(enText(NPU_TAG_TEXT[NPU_CATALOG_TAG]), "Runs on NPU");
 });
 
 test("a size FastFlowLM has kernels for and the converter takes converts, then runs", () => {
@@ -86,13 +92,15 @@ test("an unread FastFlowLM or converter, or no architecture, gives no tag", () =
   assert.equal(npuFit(FLM_1_0_12, null, "x").tag, null);
 });
 
-test("the composer picker and the Hub tag each FastFlowLM catalog row with the same text", () => {
-  for (const path of [
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-    "features/hub/catalog/npu-catalog-list.tsx",
-  ]) {
-    assert.match(readSrc(path), /NPU_TAG_TEXT\[NPU_CATALOG_TAG\]/, path);
-  }
+test("the Hub tags each FastFlowLM catalog row; the composer picker tags only rows outside its NPU section", () => {
+  assert.match(
+    readSrc("features/hub/catalog/npu-catalog-list.tsx"),
+    /NPU_TAG_TEXT\[NPU_CATALOG_TAG\]/,
+  );
+  assert.match(
+    readSrc("components/assistant-ui/composer-model-picker/composer-model-picker.tsx"),
+    /listSections\.includes\("npu"\)\) \? \([\s\S]{0,200}NPU_TAG_TEXT\[NPU_CATALOG_TAG\]/,
+  );
 });
 
 test("a basename-routed model is judged by its file name too, not only its repo", () => {

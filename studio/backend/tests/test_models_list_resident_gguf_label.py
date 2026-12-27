@@ -115,14 +115,16 @@ def test_already_resident_load_response_never_echoes_the_snapshot_path(monkeypat
     assert resp.model == _POSIX_SNAPSHOT
 
 
-def test_an_explicit_display_name_still_wins(monkeypatch):
+def test_load_response_keeps_the_explicit_display_name_and_reports_the_loaded_quant(monkeypatch):
     import routes.inference as inf_route
 
     monkeypatch.setattr(inf_route, "_llama_runtime_fields", lambda backend: {})
     monkeypatch.setattr(inf_route, "load_inference_config", lambda identifier: {})
 
+    backend = _FakeLlama(_POSIX_SNAPSHOT)
+    backend.hf_variant = "UD-IQ2_M"
     resp = inf_route._gguf_load_response(
-        _FakeLlama(_POSIX_SNAPSHOT),
+        backend,
         "loaded",
         _POSIX_SNAPSHOT,
         display_name = "DeepSeek-V4-Flash-0731 (UD-IQ2_M)",
@@ -130,6 +132,7 @@ def test_an_explicit_display_name_still_wins(monkeypatch):
     )
 
     assert resp.display_name == "DeepSeek-V4-Flash-0731 (UD-IQ2_M)"
+    assert resp.gguf_variant == "UD-IQ2_M"
 
 
 def test_a_hub_repo_id_ending_in_gguf_keeps_its_suffix(monkeypatch):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deadline handler shuts down only while the seeded admin password is unchanged."""
-
 import time
 from types import SimpleNamespace
 
@@ -201,7 +199,6 @@ def test_an_expired_deadline_floors_at_zero_rather_than_going_negative():
 
 
 def test_arming_publishes_the_deadline():
-    """Arming is the only thing that starts the clock, so it must be what records it."""
     clear_bootstrap_deadline()
     timer = arm_bootstrap_timeout(
         _fake_storage(requires_change = True),
@@ -232,7 +229,7 @@ def _flaky_storage(failures: int, requires_change: bool):
 
 
 def test_deadline_retries_an_unreadable_storage(monkeypatch):
-    # A failed read is not "changed": the timer is one-shot, so giving up would drop the deadline for good.
+    # A failed read is not a change; the timer is one-shot, so giving up would drop the deadline.
     monkeypatch.setattr("auth.bootstrap_timeout.STORAGE_RETRY_SECONDS", 0)
     calls = []
     result = enforce_bootstrap_password_deadline(

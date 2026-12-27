@@ -12,12 +12,13 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { audioCppSizeLabel } from "@/features/audio/audio-cpp-catalog";
 import { startSttDownload } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import {
   hfApiToken,
   useHfTokenStore,
 } from "@/features/hub/stores/hf-token-store";
+// eslint-disable-next-line no-restricted-imports -- The hub index would put the Hub pages in the startup bundle.
+import { formatBytes } from "@/features/hub/lib/format";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { useT } from "@/i18n";
 import { MicIcon } from "@/lib/mic-icon";
@@ -34,7 +35,6 @@ import {
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
 
-/** emphasise the model name in translated copy; use plain text if absent */
 function highlightModel(text: string, model: string): ReactNode {
   const at = model ? text.indexOf(model) : -1;
   if (at === -1) return text;
@@ -47,7 +47,6 @@ function highlightModel(text: string, model: string): ReactNode {
   );
 }
 
-/** app-level confirmation mounted once so the mic can raise it before Voice settings opens */
 export function SttDownloadPrompt() {
   const t = useT();
   const pending = useSttDownloadPromptStore((s) => s.pending);
@@ -55,7 +54,7 @@ export function SttDownloadPrompt() {
   const hfToken = useHfTokenStore((state) => state.token);
   const pendingModel = pending?.model ?? null;
   const variant = pending?.ggufVariant ?? null;
-  // a package folder has no curated size, so read its quant's from the cached listing
+  // Package folders have no curated size, so read the cached listing.
   const [listedSize, setListedSize] = useState<{
     model: string;
     variant: string | null;
@@ -74,7 +73,7 @@ export function SttDownloadPrompt() {
         setListedSize({
           model: pendingModel,
           variant,
-          size: audioCppSizeLabel(row.download_size_bytes ?? row.size_bytes),
+          size: formatBytes(row.download_size_bytes ?? row.size_bytes),
         });
       })
       .catch(() => {});
@@ -84,7 +83,7 @@ export function SttDownloadPrompt() {
   }, [pendingModel, variant, hfToken]);
 
   const confirm = async (request: SttDownloadRequest) => {
-    // change the engine only on accept because cancel must leave it unchanged
+    // Change the engine only on accept; cancel must leave it unchanged.
     if (request.selectLocalEngine) {
       useVoiceSettingsStore.getState().setDictationEngine("model");
     }
@@ -95,7 +94,6 @@ export function SttDownloadPrompt() {
         undefined,
         request.ggufVariant,
       );
-      // progress uses the shared download panel; the model loads when the download finishes
       trackSttDownload(request.model, {
         ggufVariant: request.ggufVariant ?? null,
         downloadId: download.download_id,
@@ -122,7 +120,6 @@ export function SttDownloadPrompt() {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          {/* the glyph fills its viewBox, unlike the padded hugeicons, so size both together */}
           <AlertDialogMedia className="size-12">
             <MicIcon className="text-muted-foreground size-5" />
           </AlertDialogMedia>

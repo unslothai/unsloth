@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-checkpoint preview endpoints: /p/{run}[/{checkpoint}]/v1/..."""
-
 from __future__ import annotations
 
 import asyncio
@@ -168,8 +166,8 @@ async def _serve_chat(
         )
     is_lora = (path / "adapter_config.json").exists()
     payload = _sanitize_preview_payload(payload, is_lora)
-    # An external::<provider>::<model> id would route to a saved connection and spend its key.
-    if isinstance(payload.model, str) and payload.model.startswith("external::"):
+    # Public preview links always serve the selected checkpoint.
+    if isinstance(payload.model, str) and payload.model.startswith(("external::", "connection::")):
         payload = payload.model_copy(
             update = {"model": run if not checkpoint else f"{run}/{checkpoint}"}
         )
@@ -282,14 +280,19 @@ _PREVIEW_ASSET_MEDIA_TYPES = {
 
 @router.get("/_assets/{asset_path:path}")
 async def preview_asset(asset_path: str):
-    target = (_FRONTEND_DIST / asset_path).resolve()
+    from utils.datasets.remote_images import is_network_share
+
+    joined = _FRONTEND_DIST / asset_path
+    # Unauthenticated: resolve() on a share path makes Windows sign in to that host (NTLM).
+    if is_network_share(asset_path) or is_network_share(str(joined)):
+        raise HTTPException(status_code = 404, detail = "Not found")
+    target = joined.resolve()
     media_type = _PREVIEW_ASSET_MEDIA_TYPES.get(target.suffix.lower())
     if media_type is None or not target.is_relative_to(_FRONTEND_DIST) or not target.is_file():
         raise HTTPException(status_code = 404, detail = "Not found")
     return FileResponse(target, media_type = media_type)
 
 
-# Self-contained public page; only the title is interpolated.
 _PREVIEW_PAGE_HTML = (
     Path(__file__).resolve().parent.parent / "assets" / "preview_page.html"
 ).read_text(encoding = "utf-8")

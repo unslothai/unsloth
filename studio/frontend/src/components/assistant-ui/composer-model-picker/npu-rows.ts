@@ -11,7 +11,6 @@ import { DEVICE_TAB, type PickerRow, RECOMMENDED_TAB } from "./picker-model";
 
 export type NpuPickerRow = PickerRow & { npu: NpuModel };
 
-/** The Hub's NPU names and order; `id` stays the `lemonade:` path that loads. */
 export function npuPickerRows(
   models: NpuModel[] | null,
   onDevice: boolean,
@@ -24,7 +23,7 @@ export function npuPickerRows(
       label: npuDisplayName(model),
       tab: onDevice ? DEVICE_TAB : RECOMMENDED_TAB,
       kind: "npu",
-      section: "npu",
+      section: model.local ? "exported" : "npu",
       npu: model,
       rank,
       sizeBytes:
@@ -32,7 +31,20 @@ export function npuPickerRows(
     }));
 }
 
-/** Org whose Hugging Face avatar marks an NPU row: its repo's owner, else FastFlowLM. */
+/** Show the notice while loading, else it vanishes after Enable. */
+export function npuNoticeShown(
+  catalog: {
+    ready: boolean;
+    listError: string | null;
+    models: readonly unknown[] | null;
+  } | null,
+): boolean {
+  return (
+    catalog !== null &&
+    (!catalog.ready || catalog.listError !== null || catalog.models === null)
+  );
+}
+
 export function npuMarkOwner(row?: {
   kind?: string;
   id?: string;

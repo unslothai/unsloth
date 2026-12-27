@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for DeepSeek on CPU gloo ranks: V2 / V3 MLA on main's generic route, V3.2 (DSA
-indexer) and V4 (sink attention) on their own forwards. transformers' own forwards are the single-rank reference."""
-
 import os
+import sys
 import tempfile
 import types
 
@@ -13,6 +11,8 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn.functional as F
+from autograd_fork import fork_can_backward
+from real_accelerator import has_real_accelerator
 
 import unsloth  # noqa: F401
 from unsloth import context_parallel as cp
@@ -46,7 +46,6 @@ YARN = {
 
 
 def _mla(**extra):
-    # YaRN mscale makes the softmax scale non-default; value heads (16) are narrower than q / k (24).
     return dict(
         vocab_size = VOCAB,
         hidden_size = 64,
@@ -128,8 +127,7 @@ def _build(kind):
 def _model(kind):
     torch.manual_seed(0)
     model = _build(kind).float().train()
-    # The V3.2 / V4 Ulysses forwards reproduce transformers' eager attention, and Unsloth runs
-    # DeepSeek-V4 eager only; V2 / V3 go through the attention registry, so sdpa is exercised.
+    # V3.2 / V4 Ulysses forwards mirror eager attention; V2 / V3 use the registry, so test sdpa.
     model.config._attn_implementation = "eager" if kind in ("v32", "v4") else "sdpa"
     model.config.use_cache = False
     for module in model.modules():
@@ -137,6 +135,40 @@ def _model(kind):
         if hasattr(module, "set_experts_implementation"):
             module.set_experts_implementation("eager")
     return model
+
+
+def _stock_shard_forward(module):
+    from unsloth.utils import ulysses_deepseek as ud
+
+    orig = module._unsloth_cp_orig_forward
+    compressor = getattr(sys.modules[type(module).__module__], "DeepseekV4Compressor", None)
+    if type(module).__name__ != "DeepseekV4Attention" or compressor is None:
+        return orig
+    if not ud._compressor_takes_mask(compressor.forward):
+        return orig
+
+    def forward(
+        hidden_states,
+        position_embeddings,
+        position_ids,
+        attention_mask = None,
+        *args,
+        **kwargs,
+    ):
+        if attention_mask is None:
+            batch, seq = hidden_states.shape[:2]
+            idx = torch.arange(seq, device = hidden_states.device)
+            diff = idx[:, None] - idx[None, :]
+            keep = (diff >= 0) & (diff < module.sliding_window)
+            sliding = hidden_states.new_zeros((batch, 1, seq, seq))
+            sliding = sliding.masked_fill(~keep, torch.finfo(hidden_states.dtype).min)
+            counts = torch.arange(seq + 1, device = hidden_states.device).expand(batch, -1)
+            attention_mask = {"sliding_attention": sliding, "compression": counts.contiguous()}
+        return orig(
+            hidden_states, position_embeddings, position_ids, attention_mask, *args, **kwargs
+        )
+
+    return forward
 
 
 def _manager(size, rank):
@@ -160,8 +192,7 @@ def _parity_worker(rank, world, kind, control):
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     model = _model(kind)
-    # V3.2 / V4 indexers are not invariant to appended tokens, so the reference must match the CP
-    # length.
+    # V3.2 / V4 indexers are not invariant to appended tokens, so match the CP length.
     seq = 16 if kind in ("v32", "v4") else 15
     ids = torch.randint(0, VOCAB, (2, seq), generator = torch.Generator().manual_seed(1))
     shift = F.pad(ids, (0, 1), value = -100)[:, 1:]
@@ -175,10 +206,9 @@ def _parity_worker(rank, world, kind, control):
     if control:
         for module in model.modules():
             if getattr(module, "_unsloth_cp_orig_forward", None) is not None:
-                module.forward = module._unsloth_cp_orig_forward
+                module.forward = _stock_shard_forward(module)
     calls = []
     if not control:
-        # The new path provably runs: once per layer, no silent fallback to the stock forward.
         owner, fn_name = uh, "_ulysses_hf_attention"
         if kind in ("v32", "v4"):
             from unsloth.utils import ulysses_deepseek as ud
@@ -208,16 +238,17 @@ def _parity_worker(rank, world, kind, control):
 
 
 def _spawn(fn, world, *args):
-    # Fork: a spawned child would re-import unsloth without the conftest CUDA spoof.
+    # Fork keeps the conftest CUDA spoof; spawn on real GPUs once this process has run a backward.
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("needs the fork start method")
+    start_method = "fork" if not has_real_accelerator() or fork_can_backward() else "spawn"
     with tempfile.TemporaryDirectory() as d:
         mp.start_processes(
             _entry,
             args = (world, os.path.join(d, "init"), fn, args),
             nprocs = world,
             join = True,
-            start_method = "fork",
+            start_method = start_method,
         )
 
 
@@ -237,14 +268,12 @@ def test_ulysses_deepseek_gradients_match_one_rank(kind):
 
 @pytest.mark.parametrize("kind", [k for k in KINDS if k in ("v32", "v4")])
 def test_ulysses_deepseek_chunked_attention_matches(kind, monkeypatch):
-    # Chunks of 4 query rows: the checkpointed chunk loop instead of one dense block.
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "4")
     _spawn(_parity_worker, 2, kind, False)
 
 
 @pytest.mark.skipif("v4" not in KINDS, reason = "transformers without DeepSeek-V4")
 def test_shard_local_deepseek_v4_is_wrong():
-    # Negative control: the stock V4 forward on a shard sees neither earlier keys nor full blocks.
     with pytest.raises(Exception, match = "AssertionError"):
         _spawn(_parity_worker, 2, "v4", True)
 
@@ -252,7 +281,6 @@ def test_shard_local_deepseek_v4_is_wrong():
 @pytest.mark.skipif("v4" not in KINDS, reason = "transformers without DeepSeek-V4")
 def test_deepseek_v4_gates():
     model = _model("v4")
-    # Its own Ulysses forward builds the sliding / compressed masks; the ring backend cannot.
     assert cp._unsupported_attention(model.config, "ulysses") is None
     assert cp._unsupported_attention(model.config, "ring") is not None
     assert cp._supports_context_parallel(model, "ulysses")
@@ -261,8 +289,7 @@ def test_deepseek_v4_gates():
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_ulysses_deepseek_route(kind):
-    # V3.2 / V4 need their own forward: the generic route gives the indexer one shard and drops
-    # top-k.
+    # V3.2 / V4 need their own forward: the generic route gives the indexer one shard and drops top-k.
     model = _model(kind)
     _manager(2, 0).attach_attention_hooks(model)
     layers = [m for n, m in model.named_modules() if n.endswith("self_attn")]
@@ -280,17 +307,25 @@ def test_ulysses_deepseek_route(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_deepseek_model_checks_as_main_does(kind):
-    # SFT accepts every DeepSeek generation under Ulysses; DPO / GRPO refuse it like any generic Hugging Face
-    # attention model; ring and the router auxiliary loss stay refused.
     model = _model(kind)
     if any(isinstance(getattr(m, "experts", None), torch.nn.ModuleList) for m in model.modules()):
-        # transformers 4.x: per-expert modules stall DDP's reduction under CP (find_unused_parameters off).
         with pytest.raises(NotImplementedError, match = "per-expert modules"):
             cp._check_cp_model(model, 2, "ulysses", allow_hybrids = True)
         return
     cp._check_cp_model(model, 2, "ulysses", allow_hybrids = True)
-    with pytest.raises(NotImplementedError, match = "verified for SFTTrainer"):
-        cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    cp._check_cp_model(model, 2, "ulysses", allow_hybrids = False)
+    from unsloth import parallel_capabilities as caps
+
+    query = caps.Query(
+        trainer = "dpo",
+        family = model.config.model_type,
+        moe = True,
+        cp = 2,
+        cp_backend = "ulysses",
+        torch = (2, 13),
+    )
+    with pytest.raises(NotImplementedError, match = "no numeric parity"):
+        caps.check(query)
     with pytest.raises(NotImplementedError):
         cp._check_cp_model(model, 2, "ring", allow_hybrids = True)
     model.config.output_router_logits = True
@@ -300,8 +335,6 @@ def test_deepseek_model_checks_as_main_does(kind):
 
 @pytest.mark.parametrize("wrap", ["none", "checkpoint"])
 def test_chunked_attention_gradients_match_and_nest_in_checkpointing(wrap, monkeypatch):
-    # The chunked V4 / V3.2 attention recomputes chunks inside one autograd op, so it must give the
-    # dense gradients and also run inside activation checkpointing of the whole layer.
     from torch.utils.checkpoint import checkpoint
 
     from unsloth.utils import ulysses_deepseek as ud
@@ -365,8 +398,7 @@ class _KwargsModel(torch.nn.Module):
 
 @pytest.mark.parametrize("kind", [k for k in KINDS if k in ("v32", "v4")])
 def test_ulysses_sft_turns_padding_free_off_for_attention_that_refuses_packing(kind, monkeypatch):
-    """V3.2 / V4 Ulysses forwards refuse packed batches, so SFT must not pick padding-free under
-    Ulysses CP: the automatic choice turned it on and the first CP step raised (Colab L4, i6)."""
+    """V3.2 / V4 Ulysses forwards refuse packed batches, so SFT must not pick padding-free."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer_module
@@ -395,7 +427,6 @@ def test_ulysses_sft_turns_padding_free_off_for_attention_that_refuses_packing(k
     module.SFTTrainer(model = refusing, args = args)
     assert args.padding_free is False and args.packing is False
     assert args.eval_packing is False
-    # Ulysses attention that takes packed batches keeps the automatic padding-free choice.
     args = config("ulysses")
     module.SFTTrainer(model = plain, args = args)
     assert args.padding_free is not False
@@ -407,8 +438,7 @@ def test_ulysses_sft_turns_padding_free_off_for_attention_that_refuses_packing(k
 
 @pytest.mark.parametrize("name", ["DeepseekV32Attention", "DeepseekV4Attention"])
 def test_ulysses_deepseek_forward_runs_eager_inside_compiled_layers(name, monkeypatch):
-    """Traced in a compiled layer, V3.2 / V4 Ulysses forwards segfaulted at CP=2 on torch 2.14 and
-    2.8; they must run eagerly"""
+    """Traced in a compiled layer, V3.2 / V4 Ulysses forwards segfaulted at CP=2 on torch 2.14 and 2.8."""
     from unsloth.utils import ulysses_deepseek as ud
 
     seen = []
@@ -465,15 +495,12 @@ def _ddp_worker(rank, world, kind):
 
 @pytest.mark.parametrize("kind", [k for k in KINDS if k in ("v32", "v4")])
 def test_ulysses_deepseek_ddp_steps_with_trainable_indexer(kind):
-    """The DSA indexer only picks keys (a discrete top-k), so its weights never get a gradient. With
-    LoRA on them (V3.2 indexer.wq_b, V4 compressor.indexer.q_b_proj) and DDP's find_unused_parameters
-    off under CP, the second CP=2 SFT step on L4 failed with "Expected to have finished reduction"."""
+    """The DSA indexer's discrete top-k leaves its LoRA weights without gradients, which broke DDP under CP."""
     _spawn(_ddp_worker, 2, kind)
 
 
 @pytest.mark.parametrize("kind", [k for k in KINDS if k in ("v32", "v4")])
 def test_ulysses_deepseek_layers_stay_out_of_block_compile(kind):
-    """The eager Ulysses forward is a graph break inside each decoder layer's compiled region."""
     from unsloth.models import _block_compile as bc
 
     model = _model(kind)
@@ -486,8 +513,6 @@ _FAILING_FAKE_LIB = []
 
 
 def _failing_fake_op():
-    """An op whose fake (compile-time) kernel raises, called from an autograd Function: what fp32
-    experts hit on CUDA (torch._grouped_mm has no fp32 kernel for fake tensors)."""
     if not _FAILING_FAKE_LIB:
         lib = torch.library.Library("unsloth_test_cp_block", "FRAGMENT")
         lib.define("ident(Tensor x) -> Tensor")
@@ -514,13 +539,12 @@ def _failing_fake_op():
 def _block_compile_checkpoint_worker(rank, world):
     from unsloth.models import _block_compile as bc
 
-    # Other test modules set these at import (e.g. UNSLOTH_COMPILE_DISABLE=1) and spawned ranks inherit them.
+    # Other test modules set these at import and spawned ranks inherit them.
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         os.environ.pop(key, None)
     ad.HAS_FLASH_ATTENTION = False
     ad.HAS_XFORMERS = False
     model = _model("v32")
-    # Layer 0 is dense, layer 1 MoE; only the MoE layer fails to compile after the attention break.
     ident = _failing_fake_op()
     moe = model.model.layers[1].mlp
     moe_forward = moe.forward
@@ -548,15 +572,12 @@ def _block_compile_checkpoint_worker(rank, world):
 
 @pytest.mark.skipif("v32" not in KINDS, reason = "transformers without DeepSeek-V3.2")
 def test_ulysses_deepseek_checkpointing_with_block_compile():
-    """fp32 V3.2 CP=2: eager Ulysses split compiled layers; a failed MoE tail compile gave
-    CheckpointError (62 vs 61 saved tensors)"""
     _spawn(_block_compile_checkpoint_worker, 2)
 
 
 @pytest.mark.parametrize("packing", [False, True])
 @pytest.mark.parametrize("kind", [k for k in KINDS if k in ("v3", "v32", "v4")])
 def test_ulysses_sft_string_model_gets_the_instance_outcome(kind, packing, monkeypatch, caplog):
-    """A model ID string defers the walk, so Ulysses packing must classify its resolved config."""
     import logging
     from types import SimpleNamespace
 
@@ -606,6 +627,10 @@ def test_ulysses_sft_string_model_gets_the_instance_outcome(kind, packing, monke
         else:
             assert outcomes[0][1] is False
         args = config(1)
+        if kind == "v32":
+            with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
+                module.SFTTrainer(model = path, args = args)
+            return
         module.SFTTrainer(model = path, args = args)
         if kind != "v4":
             assert args.padding_free is not False
@@ -627,8 +652,7 @@ def _load_ulysses_deepseek_copy(path, name):
 
 @pytest.mark.parametrize("device", ["cuda", "xpu"])
 def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkeypatch):
-    """torch.amp.custom_fwd needs 2.4+, but import unsloth loads this module: fall back to
-    torch.cuda.amp."""
+    """torch.amp.custom_fwd needs 2.4+, but import unsloth loads this module."""
     import unsloth.device_type as device_type
     from unsloth.utils import ulysses_deepseek as ud
 
@@ -653,7 +677,6 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
 
     monkeypatch.delattr(torch.amp, "custom_fwd")
     monkeypatch.delattr(torch.amp, "custom_bwd")
-    # torch 2.1 - 2.3: torch.cuda.amp holds the real decorators (newer ones forward to torch.amp).
     legacy_fwd, legacy_bwd = (lambda fn: fn), (lambda fn: fn)
     monkeypatch.setattr(torch.cuda.amp, "custom_fwd", legacy_fwd)
     monkeypatch.setattr(torch.cuda.amp, "custom_bwd", legacy_bwd)
@@ -662,3 +685,86 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
     for module in (modern, legacy):
         assert issubclass(module._ChunkedSinkAttention, torch.autograd.Function)
         assert issubclass(module._ChunkedSparseMLA, torch.autograd.Function)
+
+
+@pytest.mark.parametrize("chunk", ["100", "4"])
+def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sparse_attention = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sparse_attention, "sparse_gqa_attn"):
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", chunk)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    # Early rows list future keys, as the indexer's fill-in does; the kernel route must drop them.
+    rows = []
+    for i in range(12):
+        rest = torch.randperm(12, generator = g)
+        rows.append(torch.cat([torch.tensor([i]), rest[rest != i][:4]]))
+    topk = torch.stack(rows).unsqueeze(0).int()
+
+    def run(route):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        if route:
+
+            def fn(*args, backend = None):
+                return sparse_attention.sparse_gqa_attn(*args, backend = "torch")
+
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (fn, lambda *a: True))
+            monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+        else:
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+        return out.detach(), [x.grad for x in leaves]
+
+    out_ref, grads_ref = run(False)
+    out, grads = run(True)
+    torch.testing.assert_close(out, out_ref, rtol = 1e-5, atol = 1e-6)
+    for got, want in zip(grads, grads_ref):
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_sparse_mla_kernel_failure_falls_back_to_chunked(monkeypatch):
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sa = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sa, "sparse_gqa_attn"):
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
+    monkeypatch.delenv("UNSLOTH_SPARSE_ATTN_BACKEND", raising = False)
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "4")
+    monkeypatch.setattr(sa, "_FAILED", {})
+    monkeypatch.setattr(sa, "SPARSE_ATTN_STATS", dict.fromkeys(sa.SPARSE_ATTN_STATS, 0))
+    monkeypatch.setattr(ud, "_SPARSE_MLA_KERNEL_FAILED", {}, raising = False)
+    calls = []
+
+    def broken_flex(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("No valid triton configs")
+
+    monkeypatch.setattr(sa, "_flex_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(sa, "_sparse_gqa_flex", broken_flex)
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (sa.sparse_gqa_attn, lambda *a: True))
+    monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    topk = torch.stack([torch.randperm(12, generator = g)[:5] for _ in range(12)]).unsqueeze(0)
+    topk = torch.minimum(topk, torch.arange(12).view(-1, 1)).int()
+    for _ in range(2):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+    assert sa.SPARSE_ATTN_STATS["torch"] == 0
+    assert len(calls) == 1
+    ref_leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+    ref = ud._sparse_mla_attention(*ref_leaves, topk, 0.3, 0.0, True)
+    ref.square().sum().backward()
+    torch.testing.assert_close(out, ref)
+    for got, want in zip(leaves, ref_leaves):
+        torch.testing.assert_close(got.grad, want.grad)

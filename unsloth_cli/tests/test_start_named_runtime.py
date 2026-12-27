@@ -198,6 +198,7 @@ def test_another_quant_of_the_resident_repo_loads_with_its_saved_settings(monkey
 
 @pytest.mark.parametrize("effective", [2, 4])
 def test_named_resident_slot_count_stays_defaulted(monkeypatch, effective):
+    monkeypatch.setattr(start, "_server_default_slots", lambda base, key: 4)
     status = {
         "is_gguf": True,
         "gguf_variant": "Q4_K_M",

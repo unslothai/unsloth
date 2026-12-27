@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-account flow on a disposable Studio; skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
+"""Skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
 
 from __future__ import annotations
 
@@ -50,10 +50,7 @@ def api(
 
 
 def open_login(page: Page) -> None:
-    """After a log-out the redirect to /login (redirectToAuth) can abort this navigation with
-    ERR_ABORTED: reuse /login if it already loaded, else retry once; a CI timeout (a request
-    never finishes) records the open requests before retrying; aborts and timeouts each get one
-    retry, so neither uses up the other's."""
+    """The post-logout redirect can abort this navigation; aborts and timeouts each get one retry."""
     url = f"{BASE_URL}/login"
     aborts = timeouts = 0
     while True:
@@ -187,7 +184,7 @@ def run(page: Page, context) -> None:
         assert local(page, "chat-draft:e2e") is None
         assert local(page, "theme") is not None, "the account switch cleared the theme"
         assert local(page, "unsloth_chat_permission_mode") != "full"
-        # evaluate() raises when the reload destroys the context; wait_for_function re-runs in the new one.
+        # evaluate() raises if a reload destroys the context; wait_for_function re-runs.
         try:
             second_tab.wait_for_function(
                 "() => window.oldAccountDocument === undefined", timeout = STEP_TIMEOUT_MS

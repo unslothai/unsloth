@@ -20,6 +20,8 @@ const {
   buildTitleRefreshRequest,
   buildTitleRequest,
   heuristicChatTitle,
+  refreshTitleSources,
+  requestTitle,
   titleCheckpoint,
   titleRefreshExcerpt,
 } = await import("../src/features/chat/utils/chat-title.ts");
@@ -61,7 +63,6 @@ test("a refresh reads the latest turns, oldest first, not the opening exchange",
   assert.match(lines.at(-2) ?? "", /^User: what about clause 10 of the contract$/);
   for (const line of lines) {
     assert.ok(line.length <= 300 + "Assistant: ".length, line);
-    // A message is sent whole, or cut to at least 40 characters, never as a stub.
     const body = line.replace(/^(User|Assistant): /, "");
     assert.ok(body.length >= 40 || /^what about clause \d+ of the contract$/.test(body), line);
   }
@@ -100,6 +101,7 @@ test("an empty chat has nothing to title", () => {
 
 test("a refresh is as cheap as the automatic title, with its own prompt", async () => {
   const automatic = await buildTitleRequest(LOCAL, "User: hi");
+  assert.equal(automatic?.unsloth_background, true);
   const refresh = await buildTitleRefreshRequest(LOCAL, "User: hi");
   assert.equal(
     automatic?.messages?.[0]?.content,
@@ -125,44 +127,38 @@ test("a refresh follows the connection that answered, and asks a local model onl
     source.indexOf("async function titleModelServing"),
     source.indexOf("export async function regenerateChatTitle"),
   );
-  // An idle-unloaded local model is reloaded by any completion naming it, so residency is read first,
-  // bounded: a stalled status check must still reach the heuristic fallback.
-  // With the WebKitGTK-safe helper (no AbortSignal.timeout before 2.38), disposed once settled.
+  assert.match(serving, /if \(parseExternalModelId\(checkpoint\) !== null\) return !isClaudeAgentCheckpoint\(checkpoint\);/);
+  // An idle-unloaded model reloads on any completion, so residency is read first, with a timeout.
   assert.match(serving, /const wait = disposableTimeoutSignal\(TITLE_STATUS_WAIT_MS\);/);
   assert.match(serving, /const status = await Promise\.race\(\[getInferenceStatus\(wait\.signal, checkpoint\), timedOut\]\);/);
   assert.match(serving, /finally \{ wait\.dispose\(\); \}/);
   assert.doesNotMatch(source, /AbortSignal\.timeout\(/);
   assert.match(serving, /if \(!status\.active_model \|\| status\.is_audio \|\| status\.is_diffusion\) return false;/);
-  // The model's wait covers building the request (a stored key is encrypted through the backend) as well as the stream.
   const fromModel = source.slice(
     source.indexOf("async function titleFromModel"),
     source.indexOf("async function titleModelServing"),
   );
   assert.match(fromModel, /await Promise\.race\(\[buildTitleRefreshRequest\(checkpoint, excerpt\), timedOut\]\)/);
-  assert.match(fromModel, /await Promise\.race\(\[titleFromStream\(streamChatCompletions\(request, controller\.signal\)\), timedOut\]\)/);
+  assert.match(
+    fromModel,
+    /await Promise\.race\(\[ requestTitle\(request, \(attempt\) => streamChatCompletions\(attempt, controller\.signal\)\), timedOut, \]\)/,
+  );
   const body = source.slice(
     source.indexOf("export async function regenerateChatTitle"),
     source.indexOf("/** The sandbox"),
   );
   assert.match(body, /const selected = !modelLoading \? params\.checkpoint : "";/);
-  // The latest answer on the branch names the connection; never the live selection alone.
-  assert.match(body, /const lastMessage = branch\.at\(-1\);/);
+  assert.match(body, /of refreshTitleSources\(branch, selected\)\) \{ const excerpt = titleRefreshExcerpt\(turns\); if \(!excerpt \|\| !\(await titleModelServing\(checkpoint\)\)\) continue;/);
   assert.match(
     body,
-    /lastMessage\?\.role === "assistant" \? answeringCheckpoint\(lastMessage\.metadata\?\.custom\) : "";/,
+    /const title = serving \? await titleFromModel\(serving\.checkpoint, serving\.excerpt\) : heuristicChatTitle\(branch\); if \(!title\) return serving \? "failed" : "empty";/,
   );
-  assert.match(body, /const checkpoint = titleCheckpoint\(answeredWith, selected\);/);
-  assert.match(
-    body,
-    /\(serving \? await titleFromModel\(checkpoint, excerpt\) : null\) \?\? heuristicChatTitle\(branch\)/,
-  );
-  // One deadline over the whole regeneration releases the busy mark whichever step stalls.
+  assert.doesNotMatch(body, /metadata\?\.custom/);
   assert.match(body, /return await Promise\.race\(\[regenerateChatTitleNow\(item, run\), deadline\]\);/);
   // A run that lost the race never writes: a retry may already own the chat.
   assert.match(body, /run\.expired = true; resolve\("failed"\);/);
   assert.match(body, /if \(run\.expired\) return "failed"; const targets = panes/);
   assert.match(body, /finally \{ clearTimeout\(timer\); regeneratingTitles\.delete\(item\.id\); \}/);
-  // Unchanged only when every pane already has the title.
   assert.match(body, /if \(panes \? panes\.every\(\(pane\) => pane\.title === title\) : title === startTitle\) return "unchanged";/);
   // Each pane is guarded with its own starting title: a comparison's panes can differ.
   assert.match(body, /item\.type === "single" \? Promise\.resolve\(null\) : listStoredChatThreads\(\{ pairId: item\.id, includeArchived: true \}\)/);
@@ -172,13 +168,128 @@ test("a refresh follows the connection that answered, and asks a local model onl
 test("a locally answered chat is never sent to a selected external provider", () => {
   const external = buildExternalModelId("prov-1", "gpt-x");
   assert.notEqual(parseExternalModelId(external), null);
-  // Local answer, external selected: no model asked, the messages pick the title.
   assert.equal(titleCheckpoint(LOCAL, external), "");
   assert.equal(titleCheckpoint("", external), "");
-  // Local answer, local selected: unchanged.
   assert.equal(titleCheckpoint(LOCAL, LOCAL), LOCAL);
-  // External answer: the connection that already has these messages.
   assert.equal(titleCheckpoint(external, LOCAL), external);
+});
+
+const EXTERNAL = buildExternalModelId("prov-1", "qwen-think");
+const OTHER = buildExternalModelId("prov-2", "claude");
+const user = (index: number, metadata?: object) =>
+  ({ ...message(index, "user", text(`question ${index}`)), metadata }) as MessageRecord;
+const answered = (index: number, modelId: string, extra?: object) =>
+  ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId }, ...extra } }) as MessageRecord;
+const recovered = (index: number, providerId = "prov-1") =>
+  ({
+    ...message(index, "assistant", text("Par")),
+    metadata: { incomplete: { reason: "cancelled" }, responseDetails: { modelId: "qwen-think", providerId } },
+  }) as MessageRecord;
+const sources = (branch: MessageRecord[], active: string) =>
+  refreshTitleSources(branch, active).map(({ checkpoint, turns }) => [
+    checkpoint,
+    turns.map((m) => m.id).join(" "),
+  ]);
+
+test("a refresh asks the connection that answered, past a trailing user turn or failed reply (#22391)", () => {
+  for (const active of [EXTERNAL, LOCAL]) {
+    assert.deepEqual(sources([user(0), answered(1, EXTERNAL)], active), [[EXTERNAL, "m0 m1"]]);
+    assert.deepEqual(
+      sources([user(0), answered(1, EXTERNAL), user(2), message(3, "assistant", [])], active),
+      [[EXTERNAL, "m0 m1"]],
+    );
+    assert.deepEqual(
+      sources([user(0), answered(1, EXTERNAL), user(2), answered(3, EXTERNAL)], active),
+      [[EXTERNAL, "m0 m1 m2 m3"]],
+    );
+  }
+});
+
+test("one stopped, failed, edited or other-model turn does not cost the chat its connection (#22391)", () => {
+  const mixed = [user(2), answered(3, EXTERNAL)];
+  for (const [between, turns] of [
+    [message(1, "assistant", []), "m2 m3"],
+    [recovered(1), "m0 m1 m2 m3"],
+    [recovered(1, "prov-2"), "m2 m3"],
+    [answered(1, LOCAL), "m2 m3"],
+    [answered(1, OTHER), "m2 m3"],
+    [answered(1, buildExternalModelId("prov-1", "qwen-large")), "m0 m1 m2 m3"],
+    [answered(1, EXTERNAL, { revision: 1 }), "m0 m2 m3"],
+  ] as Array<[MessageRecord, string]>) {
+    assert.deepEqual(sources([user(0), between, ...mixed], EXTERNAL), [[EXTERNAL, turns]]);
+  }
+  assert.deepEqual(sources([user(0), recovered(1)], EXTERNAL), [[EXTERNAL, "m0 m1"]]);
+});
+
+test("a connection is only shown turns it already had", () => {
+  assert.deepEqual(sources([user(0), answered(1, EXTERNAL, { revision: 1 })], EXTERNAL), [[EXTERNAL, "m0"]]);
+  assert.deepEqual(sources([user(0, { revision: 2 }), answered(1, EXTERNAL)], EXTERNAL), [[EXTERNAL, "m1"]]);
+  assert.deepEqual(sources([user(0), message(1, "assistant", [])], EXTERNAL), []);
+  assert.deepEqual(sources([user(0), answered(1, LOCAL)], EXTERNAL), []);
+  assert.deepEqual(sources([user(0), answered(1, EXTERNAL), user(2), answered(3, LOCAL)], EXTERNAL), []);
+});
+
+test("a selected local model titles a mixed chat first, from all of it", () => {
+  const branch = [user(0), answered(1, LOCAL), user(2), answered(3, EXTERNAL)];
+  assert.deepEqual(sources(branch, LOCAL), [
+    [LOCAL, "m0 m1 m2 m3"],
+    [EXTERNAL, "m2 m3"],
+  ]);
+  assert.deepEqual(sources([user(0), answered(1, LOCAL), user(2)], LOCAL), [[LOCAL, "m0 m1 m2"]]);
+});
+
+type Chunk = import("../src/features/chat/types/api.ts").OpenAIChatChunk;
+type TitleRequest = import("../src/features/chat/types/api.ts").OpenAIChatCompletionsRequest;
+
+function titleServer(replies: Array<{ reasoning?: string; content?: string; finish: string; throwAfter?: boolean }>) {
+  const budgets: Array<number | undefined> = [];
+  const send = (request: TitleRequest) => {
+    const reply = replies[budgets.length];
+    budgets.push(request.max_tokens);
+    return (async function* (): AsyncGenerator<Chunk> {
+      if (reply.reasoning) yield { choices: [{ delta: { reasoning_content: reply.reasoning } }] } as unknown as Chunk;
+      if (reply.content) yield { choices: [{ delta: { content: reply.content } }] } as Chunk;
+      yield { choices: [{ delta: {}, finish_reason: reply.finish }] } as Chunk;
+      if (reply.throwAfter) throw new Error("reasoning-only length stop");
+    })();
+  };
+  return { budgets, send };
+}
+
+test("a thinking model that spends the title budget reasoning is retried with more room (#22391)", async () => {
+  const request: TitleRequest = { model: "m", stream: true, max_tokens: 1024, messages: [] };
+  const retried = titleServer([
+    { reasoning: "thinking", finish: "length", throwAfter: true },
+    { reasoning: "thinking", content: "Capital of France", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, retried.send), "Capital of France");
+  assert.deepEqual(retried.budgets, [1024, 4096]);
+
+  const stillThinking = titleServer([
+    { reasoning: "thinking", finish: "length" },
+    { reasoning: "thinking", finish: "length" },
+  ]);
+  assert.equal(await requestTitle(request, stillThinking.send), null);
+  assert.deepEqual(stillThinking.budgets, [1024, 4096]);
+
+  const answered = titleServer([{ content: "Capital of France", finish: "stop" }]);
+  assert.equal(await requestTitle(request, answered.send), "Capital of France");
+  assert.deepEqual(answered.budgets, [1024]);
+
+  const cut = titleServer([{ content: "Inverting A Three By Three Matri", finish: "length" }]);
+  assert.equal(await requestTitle({ ...request, max_tokens: 24 }, cut.send), null);
+  assert.deepEqual(cut.budgets, [24]);
+});
+
+test("an external title refresh keeps the first nonblank line after thinking", async () => {
+  const checkpoint = buildExternalModelId("fixture", "reasoning-model");
+  const request: TitleRequest = { model: checkpoint, stream: true, max_tokens: 1024, messages: [] };
+  const provider = titleServer([
+    { reasoning: "checking topic", finish: "length", throwAfter: true },
+    { content: "<think>Topic found.</think>\n\nMatrix Inversion Basics\nExtra text", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, provider.send), "Matrix Inversion Basics");
+  assert.deepEqual(provider.budgets, [1024, 4096]);
 });
 
 test("a chat on the NPU is titled without asking the NPU model", () => {
@@ -219,6 +330,55 @@ test("without a model a closing thanks or nudge does not become the title", () =
     ]),
     "Dragon who loves baking bread",
   );
+});
+
+test("without a model a closing thanks in another language does not become the title", () => {
+  for (const thanks of [
+    "Muchas gracias",
+    "Merci beaucoup",
+    "Vielen Dank",
+    "Muito obrigado",
+    "Grazie mille",
+    "Большое спасибо",
+    "बहुत बहुत धन्यवाद",
+  ]) {
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("## LoRA fine-tuning on one GPU\nUse **QLoRA** with 4-bit quantization.")),
+        message(2, "user", text(thanks)),
+      ]),
+      "LoRA on a single GPU",
+      thanks,
+    );
+  }
+});
+
+test("without a model a newest message that is more than a thanks still names the chat", () => {
+  for (const [last, title] of [
+    ["Mille Miglia race history and cars", "Mille Miglia race history and cars"],
+    ["Grazie mille restaurant reviews", "Grazie mille restaurant reviews"],
+    ["Dank memes generator in Python", "Dank memes generator in Python"],
+    ["बहुत अच्छा गाना लिखो", "बहुत अच्छा गाना लिखो"],
+    ["Dank memes", "Dank memes"],
+    ["Docker? Docker!", "Docker"],
+    ["Kubernetes kubernetes", "Kubernetes kubernetes"],
+    ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
+    ['Explain "merci beaucoup"', "Merci beaucoup"],
+    ['How do I use "vielen Dank"?', "Vielen Dank"],
+    ['Is "merci beaucoup" OK?', "Merci beaucoup"],
+    ["Merci beaucoup vs vielen Dank", "Merci beaucoup vs vielen Dank"],
+  ]) {
+    assert.equal(heuristicChatTitle([message(0, "user", text(last))]), title);
+    assert.equal(
+      heuristicChatTitle([
+        message(0, "user", text("How do I fine-tune Llama 3 with LoRA on a single GPU?")),
+        message(1, "assistant", text("Use QLoRA with 4-bit quantization.")),
+        message(2, "user", text(last)),
+      ]),
+      title,
+    );
+  }
 });
 
 test("without a model text with no spaced words keeps its first line", () => {
@@ -290,19 +450,29 @@ test("a second Regenerate title while one runs leaves the running request's toas
   assert.match(fn, /if \(outcome === "busy"\) return; if \(outcome === "empty"\)/);
 });
 
-test("the chat header menu offers Regenerate title like the Library, off while generating", () => {
+test("the chat Rename dialog offers Regenerate title like the Library, off while generating", () => {
   const menu = readFileSync(
     new URL("../src/features/chat/components/chat-header-menu.tsx", import.meta.url),
     "utf8",
   );
+  assert.doesNotMatch(menu, /regenerateTitle|regenerateChatTitleWithToast/);
+  const sidebar = readFileSync(
+    new URL("../src/components/app-sidebar.tsx", import.meta.url),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  const start = sidebar.indexOf('{renamingTarget?.kind === "chat" && (');
+  assert.ok(start >= 0, "the button is gated to chat targets");
+  const button = sidebar.slice(start, sidebar.indexOf("</Button>", start));
+  assert.match(button, /onClick=\{\(\) => regenerateRenamingChatTitle\(renamingTarget\.item\)\}/);
   assert.match(
-    menu,
-    /icon=\{Refresh01Icon\}\s*onSelect=\{\(\) => void regenerateChatTitleWithToast\(menu\.item\)\}\s*disabled=\{generating\}/,
+    button,
+    /disabled=\{getSidebarItemThreadIds\(renamingTarget\.item\)\.some\(\(id\) => Boolean\(runningByThreadId\[id\]\),? ?\)\}/,
   );
-  assert.match(menu, /t\("library\.menu\.regenerateTitle"\)/);
+  assert.match(button, /\{t\("library\.menu\.regenerateTitle"\)\} $/);
+  // The dialog closes before the title is written, so no stale draft can overwrite it.
   assert.match(
-    menu,
-    /getSidebarItemThreadIds\(menu\.item\)\.some\(\(id\) => Boolean\(s\.runningByThreadId\[id\]\)\)/,
+    sidebar,
+    /function regenerateRenamingChatTitle\(item: SidebarItem\) \{ setRenamingTarget\(null\); void regenerateChatTitleWithToast\(item\); \}/,
   );
   const library = readFileSync(
     new URL("../src/features/library/chats/chats-library.tsx", import.meta.url),

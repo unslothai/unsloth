@@ -19,7 +19,7 @@ test("the Export page puts each flow behind its own tab", async () => {
   const page = await readSrcAsync("features/export/export-page.tsx");
   for (const tab of ["llm", "diffusion-lora", "q4nx"]) {
     assert.match(page, new RegExp(`<TabsTrigger value="${tab}"`));
-    // Each tab owns a panel, kept mounted so a running export survives a switch.
+    // Panels stay mounted so a running export survives a tab switch.
     assert.match(
       page,
       new RegExp(
@@ -29,9 +29,7 @@ test("the Export page puts each flow behind its own tab", async () => {
   }
   assert.equal(page.match(/<ImageLoraExportCard /g)?.length, 1);
   assert.equal(page.match(/<Q4nxConvertCard /g)?.length, 1);
-  // An image LoRA deep link opens on its tab.
   assert.match(page, /preselectImageLora \? "diffusion-lora" : "llm"/);
-  // A training run deep link fills the LLM form, so it opens that tab.
   assert.match(
     page,
     /appliedRunRef\.current = preselectRun;\s*setExportTab\("llm"\);/,

@@ -2,8 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::OnceLock;
 
 pub(crate) const PORT_ENV: &str = "UNSLOTH_DESKTOP_PORT";
+pub(crate) const SETTING_FILE: &str = "desktop-port-v1";
+static LAUNCH_SAVED_PORT: OnceLock<Option<u16>> = OnceLock::new();
 // Fetch forbids these HTTP ports: https://fetch.spec.whatwg.org/#port-blocking
 const BROWSER_BLOCKED_PORTS: &[u16] = &[
     1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
@@ -24,16 +28,42 @@ pub(crate) fn configured_port(value: Option<&OsStr>) -> Result<Option<u16>, Stri
     value
         .parse::<u16>()
         .ok()
-        .filter(|&port| {
-            (1024..=65515).contains(&port)
-                && fallback_ports(port).all(|candidate| !BROWSER_BLOCKED_PORTS.contains(&candidate))
-        })
+        .filter(|&port| is_allowed(port))
         .map(Some)
         .ok_or_else(invalid)
 }
 
+pub(crate) fn is_allowed(port: u16) -> bool {
+    (1024..=65515).contains(&port)
+        && fallback_ports(port).all(|candidate| !BROWSER_BLOCKED_PORTS.contains(&candidate))
+}
+
+pub(crate) fn read_saved_port(config_dir: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(config_dir.join(SETTING_FILE)).ok()?;
+    text.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|&port| is_allowed(port))
+}
+
+pub(crate) fn init_launch_saved_port(config_dir: Option<&Path>) {
+    let _ = LAUNCH_SAVED_PORT.set(config_dir.and_then(read_saved_port));
+}
+
+pub(crate) fn launch_saved_port() -> Option<u16> {
+    LAUNCH_SAVED_PORT.get().copied().flatten()
+}
+
+fn env_or_saved(value: Option<&OsStr>, saved: Option<u16>) -> Result<Option<u16>, String> {
+    Ok(configured_port(value)?.or(saved))
+}
+
+pub(crate) fn configured_or_saved(value: Option<&OsStr>) -> Result<Option<u16>, String> {
+    env_or_saved(value, launch_saved_port())
+}
+
 pub(crate) fn resolve_port(requested: u16, value: Option<&OsStr>) -> Result<u16, String> {
-    Ok(configured_port(value)?.unwrap_or(requested))
+    Ok(configured_or_saved(value)?.unwrap_or(requested))
 }
 
 pub(crate) fn fallback_ports(start: u16) -> std::ops::RangeInclusive<u16> {
@@ -114,6 +144,37 @@ mod tests {
                 assert!(configured_port(Some(OsStr::new(&(port - offset).to_string()))).is_err());
             }
         }
+    }
+
+    #[test]
+    fn saved_port_reads_only_allowed_values() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_saved_port(dir.path()), None);
+        for (text, expected) in [
+            ("9123\n", Some(9123)),
+            (" 19000 ", Some(19000)),
+            ("", None),
+            ("80", None),
+            ("65535", None),
+            ("6000", None),
+            ("abc", None),
+        ] {
+            std::fs::write(dir.path().join(SETTING_FILE), text).unwrap();
+            assert_eq!(read_saved_port(dir.path()), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn environment_wins_over_the_saved_port() {
+        for value in [None, Some(OsStr::new("")), Some(OsStr::new("  "))] {
+            assert_eq!(env_or_saved(value, Some(19000)), Ok(Some(19000)));
+            assert_eq!(env_or_saved(value, None), Ok(None));
+        }
+        assert_eq!(
+            env_or_saved(Some(OsStr::new("9123")), Some(19000)),
+            Ok(Some(9123))
+        );
+        assert!(env_or_saved(Some(OsStr::new("80")), Some(19000)).is_err());
     }
 
     #[test]
