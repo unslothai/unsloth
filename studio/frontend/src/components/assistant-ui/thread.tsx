@@ -3632,6 +3632,7 @@ function claimPortaledDrop(event: ReactDragEvent): void {
 // Never a thread id, so entering or leaving a temporary chat counts as a chat switch.
 const INCOGNITO_DRAFT_SCOPE = "\u0000incognito";
 
+const pasteOwners = new WeakMap<File, string>();
 const MAX_RICH_PASTE_CHARS = 4 * 1024 * 1024;
 
 const Composer: FC<{
@@ -4439,7 +4440,7 @@ const Composer: FC<{
       if (text === undefined) continue;
       const at = missing.indexOf(text);
       if (at !== -1) missing.splice(at, 1);
-      else if (shareDraft) {
+      else if (shareDraft || (file && pasteOwners.get(file) === pasteDraftKey)) {
         removing = true;
         void composer.attachment({ id }).remove();
       }
@@ -4484,7 +4485,9 @@ const Composer: FC<{
       .composer()
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
+        const file = (attachment as { file?: File }).file;
+        const text = draftPasteOf(file, Boolean(draftQueryId));
+        if (file && text !== undefined) pasteOwners.set(file, pasteDraftKey);
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);

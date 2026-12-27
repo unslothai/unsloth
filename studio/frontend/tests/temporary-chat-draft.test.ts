@@ -208,6 +208,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     ...drafts,
     ...draftFiles,
     ...guards,
+    pasteOwners: new WeakMap(),
     ...accept,
     ...draftPick,
     ...react,

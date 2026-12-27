@@ -18,6 +18,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   const restored = useRef<string | null>(null);
   const restoring = useRef<{ scope: string; adding: boolean } | null>(null);
   const reading = useRef(false);
+  const refreshShared = useRef(false);
   const adding = useRef<{ scope: string; files: File[] }>({ scope, files: [] });
   const refused = useRef<File[]>([]);
   const shown = useCallback(
@@ -75,10 +76,8 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     if (adding.current.scope !== scope) adding.current = { scope, files: [] };
     if (restoring.current?.scope !== scope || key === null) reading.current = false;
     const here = shown();
-    if (paused && shared) {
-      restored.current = null;
-      restoring.current = null;
-    }
+    if (refreshShared.current && !paused) restored.current = null;
+    refreshShared.current = paused && shared;
     if (paused && key && restored.current !== scope && !restoring.current?.adding) reading.current = true;
     waitFor(adding.current.files.filter((file) => !here.some((other) => sameFile(other, file))));
     if (key === null) {
@@ -94,7 +93,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       else if (file) once.add(file);
     }
     if (restored.current === scope) {
-      save(key);
+      if (!refreshShared.current) save(key);
       return;
     }
     if (paused) {

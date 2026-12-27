@@ -59,6 +59,8 @@ type Props = {
 };
 type Effect = { deps: unknown[]; cleanup?: () => void };
 
+const pasteOwners = new WeakMap<object, string>();
+
 async function harness(
   initial: Partial<Props> = {},
   seed: (drafts: typeof import("../src/features/chat/utils/composer-draft.ts")) => void = () => {},
@@ -127,6 +129,7 @@ async function harness(
   const deps = {
     ...drafts,
     ...guards,
+    pasteOwners,
     isTextReplacement: () => false,
     isDeliberateWrite: () => false,
     isCompositionWrite: () => false,
@@ -293,6 +296,17 @@ test("a draft edited in Compare drops the send held for this one", async (t) => 
   await h.update();
   assert.equal(h.props.text, "something else");
   assert.equal(h.heldSendDrops(), 1);
+});
+
+test("a cached composer cannot restore a paste removed in split view", async (t) => {
+  const id = { threadId: "B", runtimeId: "B", remoteId: "B", nonce: undefined };
+  const first = await harness(id);
+  await first.paste("removed");
+  first.close();
+  const fresh = { id: "new", file: { paste: "just pasted" } };
+  const next = await harness({ ...id, attachments: [...first.props.attachments, fresh] });
+  t.after(next.close);
+  assert.deepEqual(next.props.attachments, [fresh]);
 });
 
 test("refocusing a shared draft drops sent pastes and restores new ones once", async () => {

@@ -2638,6 +2638,7 @@ function ProjectLanding({
           ref={syncThreadScroll}
           data-wallpaper-reading-surface=""
           data-header-fade-scroller=""
+          data-project-landing=""
           className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-y-auto px-5"
           style={
             {
@@ -5723,7 +5724,7 @@ export function ChatPage({
     };
     apply();
   };
-  const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures";
+  const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures, [data-project-landing]";
   const focusMainPane = (event: { target: EventTarget }) => {
     if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false);
   };

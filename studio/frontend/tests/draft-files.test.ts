@@ -123,12 +123,14 @@ test("focus restores the latest shared files instead of saving an idle composer"
     addAttachment: async (file: File) => { attachments.push({ file }); },
   };
   const renderDraft = draftHook(composer);
+  const gate: boolean[] = [];
   const render = async (paused: boolean) => {
-    renderDraft("shared", "A", "", () => {}, () => {}, false, paused, true);
+    renderDraft("shared", "A", "", (waiting) => gate.push(waiting), () => {}, false, paused, true);
     await new Promise(setImmediate);
   };
   await render(false);
   await render(true);
+  assert.equal(gate.at(-1), false, "an idle pane isn't waiting for a file read");
   await keepDraftFiles("shared", [shared]);
   await render(false);
   assert.deepEqual(await draftFiles("shared"), [shared]);
