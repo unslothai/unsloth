@@ -229,8 +229,7 @@ def _values(arguments: Any, keys: set) -> tuple[list[str], list[str]]:
 
 def _same(new: Any, old: Any, exact: bool) -> bool:
     if isinstance(new, Mapping) and isinstance(old, Mapping):
-        keys = {*new, *old} if exact else new
-        return all(_same(new.get(key), old.get(key), exact) for key in keys)
+        return all(_same(new.get(key), old.get(key), exact) for key in {*new, *old})
     if isinstance(new, (list, tuple)) and isinstance(old, (list, tuple)):
         return len(new) == len(old) and all(_same(*pair, exact) for pair in zip(new, old))
     if any(isinstance(item, (Mapping, list, tuple)) for item in (new, old)):
@@ -238,7 +237,7 @@ def _same(new: Any, old: Any, exact: bool) -> bool:
     if not exact and not isinstance(new, str):
         return not isinstance(old, str)
     new, old = (item if isinstance(item, str) else json.dumps(item) for item in (new, old))
-    return _tight(new) == _tight(old)
+    return new == old
 
 
 def ran_before(
