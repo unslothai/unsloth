@@ -544,3 +544,27 @@ def test_a_message_without_questions_sends_the_same_tools_and_tip(no_question, w
     plain, held = asyncio.run(sent()), asyncio.run(sent(no_questions = why))
     assert plain[:2] == held[:2]
     assert plain[2] and held[2] is (why is None)
+
+
+def test_the_safetensors_loop_goes_on_with_the_same_tools(no_question):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    no_question("skipped")
+    call = '<tool_call>{"name": "ask_user", "arguments": ' + json.dumps(QUESTION) + "}</tool_call>"
+    turns, offered = iter([call, "I chose React."]), []
+
+    def single_turn(_messages, active_tools = None):
+        offered.append(active_tools)
+        yield next(turns)
+
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "Build me a frontend."}],
+            tools = [ASK_USER_TOOL],
+            execute_tool = _ask_result,
+        )
+    )
+
+    assert offered == [[ASK_USER_TOOL], [ASK_USER_TOOL]]
+    assert [e["text"] for e in events if e["type"] == "content"][-1] == "I chose React."
