@@ -40,6 +40,7 @@ from core.inference.tool_facts import (
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
+from utils.valid_unicode import valid_unicode
 from core.inference.tool_call_parser import (
     RAG_SEARCH_TOOLS,
     RAG_STALE_SEARCH_LIMIT,
@@ -1975,7 +1976,7 @@ class ToolLoopController:
         )
 
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
-        result_text = result if isinstance(result, str) else str(result)
+        result_text = valid_unicode(result if isinstance(result, str) else str(result))
         failed = is_tool_error(result_text)
         self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
