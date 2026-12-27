@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
-const { StagedRun, stagedEntriesInFlight, stagedEntryKey } = await import(
+const { StagedRun, stagedEntryKey } = await import(
   "../src/features/hub/download-manager/staged-run.ts"
 );
 
@@ -24,7 +24,7 @@ const PLAN: Entry[] = [MODEL, DECODER, ENCODER];
 
 function stage(
   plan: Entry[],
-  { limit = 3, outcome = "started" as "started" | "error" | "busy", running = [] as Entry[] } = {},
+  { limit = 3, outcome = "started" as "started" | "error" | "busy" } = {},
 ) {
   const log: string[] = [];
   const handlers = new Map<string, Handlers>();
@@ -38,7 +38,7 @@ function stage(
       return entry === plan[0] ? "started" : outcome;
     },
     cancel: (entry) => log.push(`cancel ${entry.repoId}`),
-    isRunning: (entry) => running.includes(entry),
+    isBlocked: () => false,
     subscribe: (entry, listener) => {
       handlers.set(entry.repoId, listener as Handlers);
       return () => handlers.delete(entry.repoId);
@@ -46,11 +46,11 @@ function stage(
     onDone: (entry) => {
       log.push(`done ${entry.repoId}`);
       queue = queue.filter((e) => stagedEntryKey(e) !== stagedEntryKey(entry));
-      run.advance(stagedEntriesInFlight(queue, limit));
+      run.advance(queue, limit);
     },
     onStopped: (reason) => log.push(`stopped ${reason}`),
   });
-  run.advance(stagedEntriesInFlight(queue, limit));
+  run.advance(queue, limit);
   return {
     log,
     run,
@@ -91,9 +91,10 @@ test("a speed limit keeps one download at a time", () => {
 
 test("two entries of one repo stay in order", () => {
   const vae = { repoId: MODEL.repoId, files: ["vae/model.safetensors"] };
-  assert.deepEqual(stagedEntriesInFlight([MODEL, vae, ENCODER], 3), [MODEL, ENCODER]);
-  assert.deepEqual(stagedEntriesInFlight([vae, ENCODER], 3), [vae, ENCODER]);
-  assert.deepEqual(stagedEntriesInFlight([], 3), []);
+  const plan = stage([MODEL, vae, ENCODER]);
+  assert.deepEqual(plan.log, ["start MOSS-Image-SFT-GGUF first", "start Qwen3.5-9B-GGUF"]);
+  plan.complete(MODEL);
+  assert.deepEqual(plan.log.slice(2), ["done MOSS-Image-SFT-GGUF", "start MOSS-Image-SFT-GGUF"]);
 });
 
 test("cancelling one file cancels the plan, also one that is still being asked for", async () => {
@@ -109,13 +110,6 @@ test("cancelling one file cancels the plan, also one that is still being asked f
   assert.ok(plan.log.slice(6).includes("cancel MOSS-Image-SFT-GGUF"));
   assert.ok(plan.log.slice(6).includes("cancel Qwen3.5-9B-GGUF"));
   assert.deepEqual(plan.listening(), []);
-});
-
-test("a download that ran before the plan is not cancelled with it", async () => {
-  const plan = stage(PLAN, { running: [ENCODER] });
-  await plan.preflightDone();
-  plan.cancelled(MODEL);
-  assert.deepEqual(plan.log.slice(3), ["cancel MOSS-Image-SFT-FP8", "stopped cancelled"]);
 });
 
 test("a failure ends the plan once and leaves the other bytes for the next try", async () => {

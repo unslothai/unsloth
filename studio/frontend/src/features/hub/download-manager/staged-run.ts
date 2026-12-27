@@ -18,23 +18,14 @@ export function stagedEntryKey(entry: StagedFiles): string {
     : `${entry.repoId}|${[...entry.files].sort().join(",")}`;
 }
 
-/** The entries that download now. A repo runs one job at a time, so its next entry waits. */
-export function stagedEntriesInFlight<T extends StagedFiles>(
-  queue: readonly T[],
-  limit: number,
-): T[] {
-  const repos = new Set<string>();
-  return queue
-    .filter(({ repoId }) => !repos.has(repoId) && Boolean(repos.add(repoId)))
-    .slice(0, Math.max(1, limit));
-}
-
 export type StagedFailure = Exclude<DownloadStartOutcome, "started"> | "failed" | "cancelled";
 
 export interface StagedRunHooks<T> {
   start: (entry: T, first: boolean) => Promise<DownloadStartOutcome>;
+  /** Stops the entry's job if a plan of this page started it. */
   cancel: (entry: T) => void;
-  isRunning: (entry: T) => boolean;
+  /** Another job holds the entry's place, so the entry waits. */
+  isBlocked: (entry: T) => boolean;
   subscribe: (entry: T, handlers: JobListeners) => () => void;
   onDone: (entry: T) => void;
   onStopped: (reason: StagedFailure) => void;
@@ -43,7 +34,7 @@ export interface StagedRunHooks<T> {
 /** One staged plan: starts entries, and ends as a whole when one of them fails or is cancelled. */
 export class StagedRun<T extends StagedFiles> {
   private readonly hooks: StagedRunHooks<T>;
-  private readonly flights = new Map<string, { entry: T; attached: boolean; stop: () => void }>();
+  private readonly flights = new Map<string, { entry: T; stop: () => void }>();
   private started = false;
   private cancelled = false;
 
@@ -51,8 +42,16 @@ export class StagedRun<T extends StagedFiles> {
     this.hooks = hooks;
   }
 
-  advance(entries: readonly T[]): void {
-    for (const entry of entries) this.begin(entry);
+  /** Starts what fits. A repo runs one job at a time, so its next entry waits. */
+  advance(queue: readonly T[], limit: number): void {
+    if (this.cancelled) return;
+    const repos = new Set([...this.flights.values()].map(({ entry }) => entry.repoId));
+    for (const entry of queue) {
+      if (this.flights.size >= Math.max(1, limit)) return;
+      if (repos.has(entry.repoId)) continue;
+      repos.add(entry.repoId);
+      if (!this.hooks.isBlocked(entry)) this.begin(entry);
+    }
   }
 
   /** Stops listening. Downloads go on, unless the plan was cancelled. */
@@ -63,12 +62,10 @@ export class StagedRun<T extends StagedFiles> {
 
   private begin(entry: T): void {
     const key = stagedEntryKey(entry);
-    if (this.cancelled || this.flights.has(key)) return;
     const settled = () => this.flights.get(key) !== flight;
     // Listen before the request, so an immediate cancel hits this plan.
     const flight = {
       entry,
-      attached: this.hooks.isRunning(entry),
       stop: this.hooks.subscribe(entry, {
         onComplete: () => {
           if (settled()) return;
@@ -89,7 +86,7 @@ export class StagedRun<T extends StagedFiles> {
     this.started = true;
     void this.hooks.start(entry, first).then((outcome) => {
       // A cancel during the preflight had no job to stop yet.
-      if (this.cancelled && !flight.attached && outcome === "started") this.hooks.cancel(entry);
+      if (this.cancelled && outcome === "started") this.hooks.cancel(entry);
       if (outcome !== "started" && !settled()) this.end(outcome);
     });
   }
@@ -99,7 +96,7 @@ export class StagedRun<T extends StagedFiles> {
     this.close();
     if (reason === "cancelled") {
       this.cancelled = true;
-      for (const [, { entry, attached }] of others) if (!attached) this.hooks.cancel(entry);
+      for (const [, { entry }] of others) this.hooks.cancel(entry);
     }
     this.hooks.onStopped(reason);
   }

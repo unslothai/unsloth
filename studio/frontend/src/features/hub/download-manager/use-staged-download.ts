@@ -11,12 +11,14 @@ import { getDownloadTransportCapabilities } from "./api";
 import { downloadDirForRequest } from "./download-location";
 import {
   downloadManager,
+  type ManagedDownload,
   jobKeyOf,
   selectActiveJob,
   subscribeJobListeners,
   useDownloadManagerStore,
 } from "./download-manager-controller";
 import {
+  type DownloadManagerState,
   scopedDownloadInventoryKind,
   scopedVariant,
 } from "./download-manager-types";
@@ -29,10 +31,10 @@ import {
   STAGED_PARALLEL,
   type StagedFailure,
   StagedRun,
-  stagedEntriesInFlight,
   stagedEntryKey,
 } from "./staged-run";
-import { useRepoDownload } from "./use-repo-download";
+import { usePendingStarts } from "./pending-starts";
+import { scopedFileSetDiffers } from "./transport-conflict";
 
 export interface StagedDownloadProgress {
   downloadedBytes: number;
@@ -67,6 +69,15 @@ const FAILURE_TOASTS: Partial<Record<StagedFailure, () => void>> = {
     }),
 };
 
+const jobId = (job: ManagedDownload) => `${job.key}|${job.startedAt}`;
+
+/** The job on the entry's key, and whether the entry has to wait for it. */
+function entryJob(state: DownloadManagerState, entry: StagedDownloadEntry, variant: string | null) {
+  const job = selectActiveJob(state, DOWNLOAD_KIND.MODEL, entry.repoId, variant);
+  const other = job !== null && !entry.ggufVariant && scopedFileSetDiffers(job, entry);
+  return { job: other ? null : job, blocked: other || job?.state === "cancelling" };
+}
+
 export function useStagedDownload({
   scopeId,
   onReady,
@@ -84,7 +95,6 @@ export function useStagedDownload({
 }) {
   const [queue, setQueue] = useState<StagedDownloadEntry[] | null>(null);
   const [staged, setStaged] = useState({ bytes: 0, plan: 0 });
-  const current = queue?.[0] ?? null;
   const queueOwner = useId();
   useEffect(() => {
     if (!publishQueue) return;
@@ -98,30 +108,35 @@ export function useStagedDownload({
   );
   const generation = useRef(0);
   const run = useRef<{ generation: number; staged: StagedRun<StagedDownloadEntry> } | null>(null);
-  // One file at a time until the backend says there is no speed limit: it holds per download.
-  const [parallel, setParallel] = useState(1);
-  const staging = queue !== null;
+  // The backend's speed limit holds per download. Read again for every step; one at a time until known.
+  const [allowed, setAllowed] = useState<{ queue: typeof queue; files: number }>({
+    queue: null,
+    files: 1,
+  });
+  const parallel = allowed.queue === queue ? allowed.files : 1;
   useEffect(() => {
-    if (!staging) return;
+    if (!queue) return;
     let live = true;
-    void getDownloadTransportCapabilities().then(
-      (caps) => live && setParallel(caps.speed_limited === false ? STAGED_PARALLEL : 1),
-      () => live && setParallel(1),
-    );
+    void getDownloadTransportCapabilities().then((caps) => {
+      if (live) setAllowed({ queue, files: caps.speed_limited === false ? STAGED_PARALLEL : 1 });
+    }, () => undefined);
     return () => {
       live = false;
     };
-  }, [staging]);
-  const inFlight = useMemo(
-    () => stagedEntriesInFlight(queue ?? [], parallel),
-    [queue, parallel],
+  }, [queue]);
+  const isBlocked = useCallback(
+    (entry: StagedDownloadEntry) =>
+      jobKeyOf(DOWNLOAD_KIND.MODEL, entry.repoId, variantOf(entry)) in
+        usePendingStarts.getState().starts ||
+      entryJob(useDownloadManagerStore.getState(), entry, variantOf(entry)).blocked,
+    [variantOf],
   );
-  // Clears a stale transport conflict of the repo.
-  useRepoDownload({
-    kind: DOWNLOAD_KIND.MODEL,
-    repoId: current?.repoId ?? "__staged_download_idle__",
-    activeVariant: current ? variantOf(current) : null,
-  });
+  const waiting = () => (queue ?? []).filter(isBlocked).map(stagedEntryKey).join("\n");
+  const blockedByJob = useDownloadManagerStore(waiting);
+  const blockedByStart = usePendingStarts(waiting);
+  // Jobs that a plan of this page started, not ones it found running.
+  const ours = useRef(new Set<string>());
+  const conflicts = useRef<string[]>([]);
 
   const onReadyRef = useRef(onReady);
   const onCancelledRef = useRef(onCancelled);
@@ -153,15 +168,25 @@ export function useStagedDownload({
     [],
   );
   useEffect(() => {
-    if (inFlight.length === 0) return;
+    // An effect of an older render must not start a finished file again.
+    const entries = queueRef.current;
+    if (!entries) return;
     if (run.current?.generation !== generation.current) {
       run.current?.staged.close();
       const staged: StagedRun<StagedDownloadEntry> = new StagedRun({
-        start: (entry, first) =>
-          downloadManager.requestStart({
+        start: async (entry, first) => {
+          const variant = variantOf(entry);
+          const key = jobKeyOf(DOWNLOAD_KIND.MODEL, entry.repoId, variant);
+          const found = selectActiveJob(
+            useDownloadManagerStore.getState(),
+            DOWNLOAD_KIND.MODEL,
+            entry.repoId,
+            variant,
+          );
+          const outcome = await downloadManager.requestStart({
             kind: DOWNLOAD_KIND.MODEL,
             repoId: entry.repoId,
-            variant: variantOf(entry),
+            variant,
             expectedBytes: entry.bytes,
             skipXetNotice: !first,
             downloadDir: entry.downloadDir,
@@ -173,31 +198,30 @@ export function useStagedDownload({
                   files: entry.files,
                   checkpoint: entry.checkpoint,
                 }),
-          }),
-        cancel: (entry) =>
-          void downloadManager.cancel(
-            jobKeyOf(DOWNLOAD_KIND.MODEL, entry.repoId, variantOf(entry)),
-          ),
-        isRunning: (entry) =>
-          selectActiveJob(
-            useDownloadManagerStore.getState(),
-            DOWNLOAD_KIND.MODEL,
-            entry.repoId,
-            variantOf(entry),
-          ) !== null,
+          });
+          const job = useDownloadManagerStore.getState().jobs[key];
+          if (outcome === "started" && !found && job) ours.current.add(jobId(job));
+          if (outcome === "conflict") conflicts.current.push(key);
+          return outcome;
+        },
+        cancel: (entry) => {
+          const { job } = entryJob(useDownloadManagerStore.getState(), entry, variantOf(entry));
+          if (job && ours.current.has(jobId(job))) void downloadManager.cancel(job.key);
+        },
+        isBlocked,
         // Listeners are per repo; sibling variants must not advance the queue.
         subscribe: (entry, handlers) => {
-          const ours = (variant: string | null | undefined) =>
+          const matches = (variant: string | null | undefined) =>
             (variant ?? null) === variantOf(entry);
           return subscribeJobListeners(DOWNLOAD_KIND.MODEL, entry.repoId, {
             onComplete: (variant, bytes) => {
-              if (ours(variant)) handlers.onComplete?.(variant, bytes);
+              if (matches(variant)) handlers.onComplete?.(variant, bytes);
             },
             onError: (variant) => {
-              if (ours(variant)) handlers.onError?.(variant);
+              if (matches(variant)) handlers.onError?.(variant);
             },
             onCancelled: (variant) => {
-              if (ours(variant)) handlers.onCancelled?.(variant);
+              if (matches(variant)) handlers.onCancelled?.(variant);
             },
           });
         },
@@ -217,8 +241,8 @@ export function useStagedDownload({
       });
       run.current = { generation: generation.current, staged };
     }
-    run.current.staged.advance(inFlight);
-  }, [inFlight, scopeId, variantOf]);
+    run.current.staged.advance(entries, entries === queue ? parallel : 1);
+  }, [queue, parallel, blockedByJob, blockedByStart, isBlocked, scopeId, variantOf]);
   useEffect(
     () => () => {
       run.current?.staged.close();
@@ -231,6 +255,9 @@ export function useStagedDownload({
     generation.current += 1;
     run.current?.staged.close();
     run.current = null;
+    if (entries.length > 0) {
+      for (const key of conflicts.current.splice(0)) downloadManager.cancelConflict(key);
+    }
     const downloadDir = downloadDirForRequest() ?? null;
     queueRef.current =
       entries.length > 0
@@ -247,13 +274,11 @@ export function useStagedDownload({
   const remainingBytes = (queue ?? []).reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
   const jobs = useDownloadManagerStore(
     useShallow((state) =>
-      inFlight.map((entry) =>
-        selectActiveJob(state, DOWNLOAD_KIND.MODEL, entry.repoId, variantOf(entry)),
-      ),
+      (queue ?? []).map((entry) => entryJob(state, entry, variantOf(entry)).job),
     ),
   );
   const [measured, setMeasured] = useState<Record<string, number>>({});
-  const transferred = inFlight.map((entry, i) => {
+  const transferred = (queue ?? []).map((entry, i) => {
     const key = `${staged.plan}|${stagedEntryKey(entry)}`;
     const job = jobs[i];
     const bytes = stagedEntryTransferredBytes(entry.bytes, job, measured[key]);
@@ -275,5 +300,5 @@ export function useStagedDownload({
     [downloadedBytes, totalBytes, plan],
   );
 
-  return { stage, remaining: queue, staging, progress };
+  return { stage, remaining: queue, staging: queue !== null, progress };
 }
