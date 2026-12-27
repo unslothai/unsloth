@@ -6,9 +6,9 @@ import { formatRelativeTime } from "../../i18n/relative-time.ts";
 import { scaleBytes } from "../hub/lib/format.ts";
 import { formatCardTime } from "../../lib/gallery-metadata.ts";
 import { formatNumber } from "../../lib/intl-cache.ts";
-import { displayDay } from "../../lib/time-format.ts";
+import { currentDay, displayDay } from "../../lib/time-format.ts";
 
-export { formatCardTime };
+export { currentDay, formatCardTime };
 
 type Translate = (key: TranslationKey, values?: InterpolationValues) => string;
 
@@ -29,10 +29,6 @@ function startOfDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-/** Changes when a card's date may read differently: at midnight or in another time zone. */
-export function currentDay(): string {
-  return `${displayDay(Date.now()).toDateString()} ${new Date().getTimezoneOffset()}`;
-}
 export function formatActivityTime(ts: number, locale: Locale, t: Translate): string {
   const elapsed = Date.now() - ts;
   if (elapsed < -60_000) return formatCardTime(ts, locale);

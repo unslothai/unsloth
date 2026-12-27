@@ -6,6 +6,7 @@ import test from "node:test";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
 
+import { currentDay as libraryCurrentDay } from "../src/features/library/format.ts";
 import { formatFullMessageDate } from "../src/lib/format-message-date.ts";
 import {
   buildGalleryMetadataDisplay,
@@ -13,7 +14,11 @@ import {
   formatGalleryModelName,
   normalizeGalleryTimestamp,
 } from "../src/lib/gallery-metadata.ts";
-import { setTimeFormat } from "../src/lib/time-format.ts";
+import {
+  currentDay,
+  setTimeFormat,
+  setTimeZone,
+} from "../src/lib/time-format.ts";
 import {
   installLocalStorageFake,
   readSrc,
@@ -34,6 +39,7 @@ const { store, storage } = installLocalStorageFake();
 test.beforeEach(() => {
   store.clear();
   setTimeFormat("12h");
+  setTimeZone(undefined);
 });
 
 function textContent(node: unknown): string {
@@ -217,13 +223,20 @@ test("formatGalleryModelName and buildGalleryMetadataDisplay shorten models and 
 });
 
 test("GalleryItemMetadata renders tile and inline layouts, honors visible toggle, and avoids dangling separators", () => {
+  const dayHookArgs: boolean[] = [];
   const { GalleryItemMetadata } = loadWithStubs<{
     GalleryItemMetadata: (props: Record<string, unknown>) => StubElement | null;
   }>(new URL("../src/components/gallery-item-metadata.tsx", import.meta.url), {
     "react/jsx-runtime": stubJsxRuntime(),
     "@/i18n": { useLocale: () => "en" },
     "@/lib/gallery-metadata": { buildGalleryMetadataDisplay },
-    "@/lib/time-format": { useTimeFormat: () => "12h" },
+    "@/lib/time-format": {
+      useTimeFormat: () => "12h",
+      useCurrentDay: (enabled = true) => {
+        dayHookArgs.push(enabled);
+        return "Wed Dec 09 2026 0";
+      },
+    },
     "@/lib/utils": {
       cn: (...parts: unknown[]) => parts.filter(Boolean).join(" "),
     },
@@ -237,6 +250,7 @@ test("GalleryItemMetadata renders tile and inline layouts, honors visible toggle
     visible: true,
   });
   assert.ok(shownTile);
+  assert.equal(dayHookArgs.at(-1), true);
   assert.match(textContent(shownTile), /^FLUX\.2-klein-4B/);
   assert.ok(
     String(shownTile.props.title).includes("unsloth/FLUX.2-klein-4B-GGUF · "),
@@ -251,6 +265,16 @@ test("GalleryItemMetadata renders tile and inline layouts, honors visible toggle
     }),
     null,
   );
+  assert.equal(dayHookArgs.at(-1), false);
+
+  const undatedTile = GalleryItemMetadata({
+    model: "unsloth/FLUX.2-klein-4B-GGUF",
+    createdAt: null,
+    layout: "tile",
+    visible: true,
+  });
+  assert.ok(undatedTile);
+  assert.equal(dayHookArgs.at(-1), false);
   assert.equal(
     GalleryItemMetadata({
       model: "",
@@ -639,4 +663,200 @@ test("Images, Video, Audio, and Settings wire showGalleryMetadata while preservi
   assert.ok(settingsSearch.includes('"settings.library.showGalleryMetadata"'));
   assert.ok(en.includes("showGalleryMetadata:"));
   assert.ok(en.includes("showGalleryMetadataDescription:"));
+});
+
+test("day rollover store shares one visibility-aware interval and refreshes GalleryItemMetadata across midnight and timezone changes", () => {
+  assert.equal(libraryCurrentDay, currentDay);
+
+  const realNow = Date.now;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const originalDocument = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "document",
+  );
+
+  let now = Date.parse("2026-12-09T15:59:00Z"); // 2026-12-09 23:59 in Asia/Kuala_Lumpur
+  let nextTimerId = 1;
+  let createdIntervals = 0;
+  const activeIntervals = new Map<number, { fn: () => void; ms: number }>();
+  const visibilityListeners = new Set<() => void>();
+  const fakeDocument = {
+    hidden: false,
+    addEventListener(type: string, listener: () => void) {
+      if (type === "visibilitychange") {
+        visibilityListeners.add(listener);
+      }
+    },
+    removeEventListener(type: string, listener: () => void) {
+      if (type === "visibilitychange") {
+        visibilityListeners.delete(listener);
+      }
+    },
+  };
+  const fakeWindow = {
+    setInterval(fn: () => void, ms: number) {
+      const id = nextTimerId++;
+      createdIntervals += 1;
+      activeIntervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval(id: number | undefined) {
+      if (id !== undefined) {
+        activeIntervals.delete(id);
+      }
+    },
+  };
+
+  Date.now = () => now;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: fakeWindow,
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: fakeDocument,
+  });
+
+  const unsubscribes: Array<() => void> = [];
+  let notifications = 0;
+
+  try {
+    setTimeFormat("24h");
+    setTimeZone("Asia/Kuala_Lumpur");
+
+    const timeFormatModule = loadWithStubs<
+      typeof import("../src/lib/time-format.ts")
+    >(
+      new URL("../src/lib/time-format.ts", import.meta.url),
+      {
+        react: {
+          useSyncExternalStore: (
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => unknown,
+          ) => {
+            unsubscribes.push(
+              subscribe(() => {
+                notifications += 1;
+              }),
+            );
+            return getSnapshot();
+          },
+        },
+      },
+      { relativePassthrough: true },
+    );
+
+    const { GalleryItemMetadata } = loadWithStubs<{
+      GalleryItemMetadata: (
+        props: Record<string, unknown>,
+      ) => StubElement | null;
+    }>(
+      new URL("../src/components/gallery-item-metadata.tsx", import.meta.url),
+      {
+        "react/jsx-runtime": stubJsxRuntime(),
+        "@/i18n": { useLocale: () => "en" },
+        "@/lib/gallery-metadata": { buildGalleryMetadataDisplay },
+        "@/lib/time-format": {
+          useTimeFormat: () => "24h",
+          useCurrentDay: timeFormatModule.useCurrentDay,
+        },
+        "@/lib/utils": {
+          cn: (...parts: unknown[]) => parts.filter(Boolean).join(" "),
+        },
+      },
+    );
+
+    // Hidden and undated metadata pass enabled=false and never start a timer.
+    assert.equal(
+      GalleryItemMetadata({
+        model: "unsloth/FLUX.2-klein-4B-GGUF",
+        createdAt: "2026-12-09T15:00:00Z",
+        visible: false,
+      }),
+      null,
+    );
+    assert.ok(
+      GalleryItemMetadata({
+        model: "unsloth/FLUX.2-klein-4B-GGUF",
+        createdAt: null,
+        visible: true,
+      }),
+    );
+    assert.equal(activeIntervals.size, 0);
+    assert.equal(visibilityListeners.size, 0);
+    unsubscribes.splice(0).forEach((unsub) => unsub());
+
+    // Two visible dated tiles share a single 30s interval and render bare time before KL midnight.
+    const tileProps = {
+      model: "unsloth/FLUX.2-klein-4B-GGUF",
+      createdAt: "2026-12-09T15:00:00Z", // 23:00 in Asia/Kuala_Lumpur
+      visible: true,
+    };
+    const tileA = GalleryItemMetadata(tileProps);
+    const tileB = GalleryItemMetadata(tileProps);
+    assert.equal(textContent(tileA), "FLUX.2-klein-4B23:00");
+    assert.equal(textContent(tileB), "FLUX.2-klein-4B23:00");
+    assert.equal(activeIntervals.size, 1);
+    assert.equal(createdIntervals, 1);
+    assert.equal([...activeIntervals.values()][0]?.ms, 30_000);
+    assert.equal(visibilityListeners.size, 1);
+
+    // Same-day tick produces no notifications.
+    now = Date.parse("2026-12-09T15:59:30Z");
+    [...activeIntervals.values()][0]?.fn();
+    assert.equal(notifications, 0);
+
+    // Crossing midnight in Asia/Kuala_Lumpur (still Dec 9 in UTC) notifies subscribers and renders "Yesterday".
+    now = Date.parse("2026-12-09T16:00:30Z"); // 2026-12-10 00:00:30 KL
+    [...activeIntervals.values()][0]?.fn();
+    assert.equal(notifications, 2);
+
+    const rerendered = GalleryItemMetadata(tileProps);
+    assert.equal(textContent(rerendered), "FLUX.2-klein-4BYesterday");
+    // Drop the extra subscription created by the manual re-render call so two tiles remain mounted.
+    unsubscribes.pop()?.();
+    assert.equal(activeIntervals.size, 1);
+
+    // Hiding the tab pauses the interval; returning after midnight notifies immediately.
+    fakeDocument.hidden = true;
+    for (const listener of visibilityListeners) {
+      listener();
+    }
+    assert.equal(activeIntervals.size, 0);
+
+    now = Date.parse("2026-12-10T16:00:30Z"); // 2026-12-11 00:00:30 KL
+    fakeDocument.hidden = false;
+    for (const listener of visibilityListeners) {
+      listener();
+    }
+    assert.equal(activeIntervals.size, 1);
+    assert.equal(notifications, 4);
+
+    // Changing the configured timezone across a day boundary notifies immediately via notify() (no interval tick).
+    timeFormatModule.setTimeZone("UTC"); // 2026-12-10 in UTC vs 2026-12-11 in KL
+    assert.equal(notifications, 6);
+
+    // Unsubscribing all listeners cleans up both the interval and visibilitychange listener.
+    unsubscribes.pop()?.();
+    assert.equal(activeIntervals.size, 1);
+    assert.equal(visibilityListeners.size, 1);
+    unsubscribes.pop()?.();
+    assert.equal(activeIntervals.size, 0);
+    assert.equal(visibilityListeners.size, 0);
+  } finally {
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+    Date.now = realNow;
+    if (originalWindow) {
+      Object.defineProperty(globalThis, "window", originalWindow);
+    } else {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+    if (originalDocument) {
+      Object.defineProperty(globalThis, "document", originalDocument);
+    } else {
+      Reflect.deleteProperty(globalThis, "document");
+    }
+  }
 });

@@ -6,7 +6,7 @@ import {
   type GalleryTimestampInput,
   buildGalleryMetadataDisplay,
 } from "@/lib/gallery-metadata";
-import { useTimeFormat } from "@/lib/time-format";
+import { useCurrentDay, useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 
 export function GalleryItemMetadata({
@@ -32,6 +32,7 @@ export function GalleryItemMetadata({
 }) {
   const locale = useLocale();
   useTimeFormat();
+  useCurrentDay(visible && createdAt != null);
 
   const display = buildGalleryMetadataDisplay({
     model,
