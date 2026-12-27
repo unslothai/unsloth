@@ -74,6 +74,7 @@ ALL = (
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -5155,6 +5156,89 @@ def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
     env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
     out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
     assert (out.get(ONE_PASS) == "auto") is on
+
+
+INKLING_16_GB = [
+    *("-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "2"),
+    *("--moe-cache-mib", "auto", "--load-mode", "none", "--ubatch-size", "2048"),
+    *("--cache-type-k", "q8_0", "--cache-type-v", "q8_0"),
+]
+INKLING_GROUPS = {
+    ONE_PASS: "12000",
+    "LLAMA_MOE_LAYER_MAJOR_LOOP": "1",
+    "LLAMA_SERVER_CKPT_INCALL": "1",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "4096",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "320",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+}
+REPAIRED = "LLAMA_MOE_PROMPT_CHAIN_MOVED"
+
+
+def _inkling_groups(
+    tmp_path,
+    args = (),
+    *,
+    reads = (ONE_PASS, REPAIRED),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {"arch": "inkling2", "gpu_free_mib": (15754,), "link_gbps": 15.752, "cuda_sm": 120, **kw}
+    mine = {"LLAMA_KV_LEND": "20480", **kw.pop("env", {})}
+    binary = _build(at, {"libllama.so.1.1.1": reads})
+    env = _run(binary, [*INKLING_16_GB, *args], env = dict(mine), **kw)[1]
+    return {k: v for k, v in env.items() if k in INKLING_GROUPS and k not in mine}
+
+
+def test_inkling2_reads_long_prompts_in_groups_on_a_16_gb_rtx_50(tmp_path, linux):
+    assert _inkling_groups(tmp_path) == INKLING_GROUPS
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"reads": (ONE_PASS,)},
+        {"reads": (REPAIRED,)},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"env": {"LLAMA_MOE_PROMPT_LEND": "0"}},
+        {"env": {"LLAMA_ARG_BATCH": "4096"}},
+        {"env": {ONE_PASS: "0"}},
+        {"args": ["-m", "Inkling-2-Mini-UD-IQ3_XXS.gguf"]},
+        {"args": ["--parallel", "1"]},
+        {"args": ["--parallel", "4"]},
+        {"args": DSPARK},
+        {"args": ["--batch-size", "4096"]},
+        {"args": ["--ubatch-size", "1024"]},
+        {"args": ["--moe-cache-mib", "4096"]},
+        {"args": ["--cache-type-k", "f16"]},
+        {"args": ["--load-mode", "mmap"]},
+        {"gpu_free_mib": (15360,)},
+        {"gpu_free_mib": (17409,)},
+        {"gpu_free_mib": (15754, 15754), "n_gpus": 2},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+        {"link_gbps": 31.5},
+        {"backend": "rocm"},
+        {"arch": "gemma4"},
+    ],
+)
+def test_inkling2_prompt_groups_stay_off_where_untimed(tmp_path, linux, case):
+    assert _inkling_groups(tmp_path, **case) == {}
+
+
+def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):
+    for name in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _inkling_groups(tmp_path) == {}, name
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+        assert _inkling_groups(tmp_path, link_gbps = 31.5) == INKLING_GROUPS
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _inkling_groups(tmp_path) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _inkling_groups(tmp_path) == {}
 
 
 MISS, PROMOTE = "LLAMA_MOE_CPU_MISS", "LLAMA_MOE_CPU_POOL_PROMOTE"
