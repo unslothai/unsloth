@@ -8524,6 +8524,12 @@ def _kept_outputs_step(trainer, inputs):
             _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
         if swap is None:
             return False
+        if hasattr(kept, "MICRO_BATCHES"):
+            # The trial compares whole updates: each step spans gradient_accumulation_steps micro-batches.
+            args = None if _KEPT_OUTPUTS_KIND["windows"] else getattr(trainer, "args", None)
+            kept.MICRO_BATCHES[0] = max(
+                int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
+            )
         state = kept._STATE
         steps = state.steps
         kept.step_begin(_kept_outputs_tokens(trainer, inputs))

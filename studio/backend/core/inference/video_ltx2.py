@@ -2082,7 +2082,9 @@ def vocoder_fp32_extra_bytes(mel_spec: Any) -> int:
 def _cuda_room(device: Any) -> Optional[int]:
     try:
         import torch
-        free, _ = torch.cuda.mem_get_info(device)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _ = cuda_mem_get_info(device)
         return (
             int(free)
             + int(torch.cuda.memory_reserved(device))

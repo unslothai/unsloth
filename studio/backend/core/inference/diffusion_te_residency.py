@@ -66,14 +66,18 @@ def live_free_mib(device: Any) -> Optional[tuple[int, int]]:
 
         from utils.hardware import trusted_mem_get_info
 
-        from .diffusion_memory import _graph_held_cache_bytes, user_budget_reserve_bytes
+        from .diffusion_memory import (
+            _graph_held_cache_bytes,
+            credit_page_cache,
+            user_budget_reserve_bytes,
+        )
 
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in trusted_mem_get_info(dev))
+        free, total = credit_page_cache(*(int(x) for x in trusted_mem_get_info(dev)), dev)
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,

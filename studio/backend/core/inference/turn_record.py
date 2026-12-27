@@ -1162,8 +1162,8 @@ class _Sent(NamedTuple):
     said: list[tuple]
     before: list[dict]
     between: list[dict]
-    # Of the turn before it, as the reset saved it.
-    exchanges: int
+    # What the reset saved with its boundary, for a later message that is not sent this way.
+    boundary: dict
     # The chat is known to be longer than this many tokens.
     over: int
 
@@ -1187,7 +1187,8 @@ class TurnRecord:
         self._extends = extends
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
-        self.exchanges = self.over = 0
+        self.boundary: dict = {}
+        self.over = 0
         # The first message after a run that lost calls, and whether it goes on from the run.
         self.first_after = self.looks_back = False
         self._made: dict[int, dict] = {}
@@ -1213,7 +1214,7 @@ class TurnRecord:
         kept: list[dict],
         sent: list[dict],
         source: Optional[list[dict]],
-        exchanges: int = 0,
+        boundary: Optional[dict] = None,
         over: int = 0,
     ) -> None:
         """Notes a cut of ``messages`` down to ``kept`` that was made while a turn ran."""
@@ -1230,7 +1231,7 @@ class TurnRecord:
         if source and (start or end > 1) and (cut.get("id") if cut else left):
             self._request = sent[start]
             self._sent = _Sent(
-                cut, _said(source), sent[:start], sent[start + 1 : end], exchanges, over
+                cut, _said(source), sent[:start], sent[start + 1 : end], boundary or {}, over
             )
         self._store()
 
@@ -1300,7 +1301,7 @@ class TurnRecord:
         if found is None:
             return None
         sent, asked, run = found
-        self.exchanges, self.over = sent.exchanges, sent.over
+        self.boundary, self.over = sent.boundary, sent.over
         self.first_after = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
@@ -1567,7 +1568,7 @@ def fit_as_sent(
         "prompt_tokens_after": after,
         "context_length": context_length,
         "fits": True,
-        "boundary_exchanges": turn_record.exchanges,
+        **turn_record.boundary,
         **({"checkpoint": True, "checkpoint_started": False} if checkpoint else {}),
     }
 
