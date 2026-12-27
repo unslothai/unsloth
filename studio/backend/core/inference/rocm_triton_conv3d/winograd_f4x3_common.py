@@ -3,6 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/_triton_kernels/conv/winograd_f4x3_common.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
+# Changes: import paths; interpolation points 0, +-1/sqrt(2), +-sqrt(2); spatial sizes are runtime arguments.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -38,7 +39,8 @@ from ._activation import (
 )
 
 
-# Points 0, +-1/sqrt(2), +-sqrt(2), infinity: in fp16 half the error of 0, +-1, +-2; _prepack holds the filter side.
+# Points 0, +-1/sqrt(2), +-sqrt(2), infinity: in fp16 half the error of 0, +-1, +-2. The rows of B sum to at most one in
+# absolute value, the rows of A take that back. _prepack holds the filter side.
 @triton.jit
 def _b6(d0, d1, d2, d3, d4, d5):
     d0, d1, d2 = d0.to(tl.float32), d1.to(tl.float32), d2.to(tl.float32)

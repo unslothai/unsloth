@@ -3,6 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/_launch.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
+# Changes: Conv3D NCDHW launches only (Conv2D and NDHWC launches dropped); Winograd runs in strips of tile rows.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -472,13 +473,13 @@ def _launch_winograd_hw_f4x3(
     transform_dtype = _winograd_transform_storage_dtype(x.dtype)
     input_config = _get_config_wino_hw_input()
     gemm_config = _get_config_wino_hw_gemm()
-    spare = gemm_config["BLOCK_M"] * C_pad
+    spare = gemm_config["BLOCK_M"] * C_pad  # the last program of the GEMM reads past the end
     V = torch.empty(36 * T_v * C_pad + spare, device = x.device, dtype = transform_dtype)
     M = torch.empty((36, T_out, K_out), device = x.device, dtype = transform_dtype)
     output_config = _get_config_wino_hw_output()
 
     for row0 in range(0, tile_H, rows):
-        row0 = min(row0, tile_H - rows)
+        row0 = min(row0, tile_H - rows)  # the last strip may repeat rows of the one before
         _winograd_hw_f4x3_input_transform_kernel[_make_wino_input_grid(rows, tile_W, C_pad, D)](
             x,
             V,

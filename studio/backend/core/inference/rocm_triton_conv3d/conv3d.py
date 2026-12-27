@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# every entry runs check_launch first.
+# H/W Winograd only when ALLOW_WINOGRAD and from WINOGRAD_MIN_TILES up, its input never packed; every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -111,7 +111,7 @@ def _select_3x3x3_ncdhw_method(
     if not _is_winograd_hw_3d_eligible(T, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
-    if padding[0]:
+    if padding[0]:  # the video decoders pad in time themselves
         return "general" if C < block_c else "cblocked"
 
     OD, P, Q = _out_dhw(D, H, W, T, 3, 3, stride, padding, dilation)
@@ -503,6 +503,7 @@ def conv3d_ncdhw(
 
 
 def conv2d_planes(x, w_oihw, bias, padding):
+    """A Conv2d by Winograd; ``x`` is NCDHW with one frame per batch entry."""
     with torch.cuda.device(x.device):
         return conv3d_winograd_hw_f4x3(x, w_oihw, bias, padding = padding)
 

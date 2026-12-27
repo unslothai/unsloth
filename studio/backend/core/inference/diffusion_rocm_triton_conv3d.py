@@ -1426,7 +1426,7 @@ def install(vae: Any, logger: Any = None) -> int:
     mod = _kernels()
     mod.ALLOW_WINOGRAD = winograd_enabled()
     mod.KEEP_WINOGRAD_FILTERS = type(vae).__name__ not in ONE_PASS_VAES
-    pictures = _default_on_vae(type(vae).__name__)
+    pictures = _default_on_vae(type(vae).__name__)  # not in a VAE that only the env switched on
     n = 0
     for m in vae.modules():
         if (
