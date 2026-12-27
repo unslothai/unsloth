@@ -15425,7 +15425,6 @@ def _mcp_looks_non_english(query: str) -> bool:
 
 def _mcp_query_nouns(query: str) -> list[str]:
     from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN  # noqa: PLC0415
-
     text = query[:_MCP_SEARCH_QUERY_CHARS].lower()
     return [
         w
@@ -15441,7 +15440,6 @@ def _mcp_query_nouns(query: str) -> list[str]:
 def _mcp_app_tokens(spec: dict) -> set[str]:
     app, _ = _mcp_app_and_lead(spec["function"].get("description") or "")
     from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN  # noqa: PLC0415
-
     return {
         w
         for w in _TOKEN.findall(app.casefold())
@@ -15581,9 +15579,7 @@ def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
             re.split(r"[_\-.\s]+", _mcp_raw_tool_name(specs[i]["function"]["name"]).casefold())
         )
         if place < exact or (
-            i in name_or_app
-            and signs[i]
-            and signs[i] + bool(verbs & tool_words) + has_id >= 2
+            i in name_or_app and signs[i] and signs[i] + bool(verbs & tool_words) + has_id >= 2
         ):
             chosen.append(specs[i]["function"]["name"])
     return chosen[:_MCP_TOOL_PRELOAD]

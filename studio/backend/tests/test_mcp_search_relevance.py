@@ -9,7 +9,11 @@ from core.inference import tools
 from storage import mcp_servers_db
 
 
-def _tool(name, description, properties = None):
+def _tool(
+    name,
+    description,
+    properties = None,
+):
     return {
         "name": name,
         "description": description,
@@ -41,7 +45,10 @@ HA_LIVE = _tool(
     "conditions (e.g., 'Is the light on?').",
     {
         "name": {"type": "string", "description": "Filter entities by name or alias."},
-        "domain": {"type": "string", "description": "Filter entities by domain (e.g. 'light', 'sensor')."},
+        "domain": {
+            "type": "string",
+            "description": "Filter entities by domain (e.g. 'light', 'sensor').",
+        },
         "area": {"type": "string", "description": "Filter entities by area name or alias."},
     },
 )
@@ -53,7 +60,9 @@ HA_LIGHT = _tool(
 UNSLOTH_MODELS = _tool("list_models", "[Unsloth] Models this Unsloth Studio can serve.")
 UNSLOTH_STATUS = _tool("studio_status", "[Unsloth] What Unsloth Studio is doing right now.")
 DOCS_SEARCH = _tool("searchDocumentation", "[Unsloth Docs] Search across the documentation.")
-DOCS_PAGE = _tool("getPage", "[Unsloth Docs] Fetch the full markdown content of a documentation page.")
+DOCS_PAGE = _tool(
+    "getPage", "[Unsloth Docs] Fetch the full markdown content of a documentation page."
+)
 
 HA_TOOLS = [HA_LABEL, HA_REPORT, HA_LIVE, HA_LIGHT]
 UNSLOTH_TOOLS = [UNSLOTH_MODELS, UNSLOTH_STATUS]
@@ -125,11 +134,15 @@ def _ha_catalog(catalog):
 def test_relevant_discovery_cases(catalog):
     catalog(
         [
-            ("notes", "Notes", [
-                _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
-                _tool("move-pages", "[Notes] Move pages to a new parent page."),
-                _tool("get-users", "[Notes] List the users in the workspace."),
-            ])
+            (
+                "notes",
+                "Notes",
+                [
+                    _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
+                    _tool("move-pages", "[Notes] Move pages to a new parent page."),
+                    _tool("get-users", "[Notes] List the users in the workspace."),
+                ],
+            )
         ]
     )
     assert _search("mcp__notes__move-pages") == ["mcp__notes__move-pages"]
@@ -142,11 +155,18 @@ def test_relevant_discovery_cases(catalog):
 
     catalog(
         [
-            ("atl", "Atlassian", [
-                _tool("createJiraIssue", "[Atlassian] Create a new Jira issue."),
-                _tool("searchJiraIssuesUsingJql", "[Atlassian] Find Jira issues with JQL."),
-                _tool("createConfluenceContent", "[Atlassian] Create a page in a Confluence space."),
-            ])
+            (
+                "atl",
+                "Atlassian",
+                [
+                    _tool("createJiraIssue", "[Atlassian] Create a new Jira issue."),
+                    _tool("searchJiraIssuesUsingJql", "[Atlassian] Find Jira issues with JQL."),
+                    _tool(
+                        "createConfluenceContent",
+                        "[Atlassian] Create a page in a Confluence space.",
+                    ),
+                ],
+            )
         ]
     )
     assert _search("create jira issue")[0] == "mcp__atl__createJiraIssue"
@@ -160,24 +180,30 @@ def test_relevant_discovery_cases(catalog):
     assert _search("living room light state")[0] == (
         "mcp__ae1f2e5aeb3d4922__homeassistant__GetLiveContext"
     )
-    assert _search("brightness percentage")[0] == (
-        "mcp__ae1f2e5aeb3d4922__light__HassLightSet"
-    )
+    assert _search("brightness percentage")[0] == ("mcp__ae1f2e5aeb3d4922__light__HassLightSet")
 
 
 def test_ambiguous_query_keeps_plausible_tools(catalog):
     catalog(
         [
-            ("notes", "Notes", [
-                _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
-                _tool("delete-page", "[Notes] Delete a page."),
-                _tool("search-pages", "[Notes] Search pages in the workspace."),
-                _tool("get-users", "[Notes] List the users in the workspace."),
-            ])
+            (
+                "notes",
+                "Notes",
+                [
+                    _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
+                    _tool("delete-page", "[Notes] Delete a page."),
+                    _tool("search-pages", "[Notes] Search pages in the workspace."),
+                    _tool("get-users", "[Notes] List the users in the workspace."),
+                ],
+            )
         ]
     )
     found = set(_search("page"))
-    assert {"mcp__notes__create-pages", "mcp__notes__delete-page", "mcp__notes__search-pages"} <= found
+    assert {
+        "mcp__notes__create-pages",
+        "mcp__notes__delete-page",
+        "mcp__notes__search-pages",
+    } <= found
     assert "mcp__notes__get-users" not in found
     # A read verb on its own still names its tools.
     assert "mcp__notes__search-pages" in _search("search")
@@ -217,16 +243,23 @@ def test_auto_search_rejects_the_cross_domain_false_positive(catalog):
     _ha_catalog(catalog)
 
     assert tools._mcp_clear_matches(tools._cached_mcp_catalog(), GITHUB_PROMPT) == []
-    assert tools._mcp_clear_matches(tools._cached_mcp_catalog(), "GitHub pull requests repository") == []
+    assert (
+        tools._mcp_clear_matches(tools._cached_mcp_catalog(), "GitHub pull requests repository")
+        == []
+    )
 
 
 def test_auto_search_keeps_plain_tool_requests_and_rejects_a_lead_only_sign(catalog):
     catalog(
         [
-            ("notes", "Notes", [
-                _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
-                _tool("move-pages", "[Notes] Move pages to a new parent page."),
-            ]),
+            (
+                "notes",
+                "Notes",
+                [
+                    _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
+                    _tool("move-pages", "[Notes] Move pages to a new parent page."),
+                ],
+            ),
             ("gh", "GitHub", [_tool("create_issue", "[GitHub] Create a new issue.")]),
             ("demo", "Demo", [_tool("zap", "[Demo] Update settings for the widget.")]),
         ]
@@ -248,14 +281,22 @@ def test_auto_search_keeps_plain_tool_requests_and_rejects_a_lead_only_sign(cata
 def test_multilingual_queries_still_find_their_tools(catalog):
     catalog(
         [
-            ("i18n", "I18n", [
-                _tool("refund", "[I18n] 处理退款申请"),
-                _tool("henkin", "[I18n] 返金を処理します"),
-                _tool("hwanbul", "[I18n] 환불 처리"),
-            ]),
-            ("notes", "Notes", [
-                _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
-            ]),
+            (
+                "i18n",
+                "I18n",
+                [
+                    _tool("refund", "[I18n] 处理退款申请"),
+                    _tool("henkin", "[I18n] 返金を処理します"),
+                    _tool("hwanbul", "[I18n] 환불 처리"),
+                ],
+            ),
+            (
+                "notes",
+                "Notes",
+                [
+                    _tool("create-pages", "[Notes] Create one or more pages in a workspace."),
+                ],
+            ),
         ]
     )
     assert _search("退款") == ["mcp__i18n__refund"]
@@ -346,11 +387,19 @@ def test_search_never_probes_or_starts_a_server(catalog, monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("MCP discovery must not probe or start a server")
 
-    for name in ("list_tools_async", "call_tool_sync", "cache_tools", "record_probe_failure", "invalidate_tool_cache"):
+    for name in (
+        "list_tools_async",
+        "call_tool_sync",
+        "cache_tools",
+        "record_probe_failure",
+        "invalidate_tool_cache",
+    ):
         monkeypatch.setattr(tools, name, fail)
 
     assert _names(
         tools._mcp_search_matches({"query": "home assistant front door lock state", "limit": 1})[0]
     ) == ["mcp__ae1f2e5aeb3d4922__homeassistant__GetLiveContext"]
     assert tools._mcp_clear_matches(specs, GITHUB_PROMPT) == []
-    assert tools.execute_tool("mcp_tool_search", {"query": "zzzz"}).startswith("No MCP tool matched")
+    assert tools.execute_tool("mcp_tool_search", {"query": "zzzz"}).startswith(
+        "No MCP tool matched"
+    )
