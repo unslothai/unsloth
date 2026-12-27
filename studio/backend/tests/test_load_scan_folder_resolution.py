@@ -371,7 +371,6 @@ def test_load_and_validate_give_strata_the_repo_id(monkeypatch, route):
     def resolved(request, owner_session):
         raise Reached(request.model_path, request.gguf_variant)
 
-    # Stop before the GPU and install checks: this pins only what the routes hand on.
     monkeypatch.setattr(inf, "_managed_engine_request", supported)
     monkeypatch.setattr(inf, "_owner_session", lambda fastapi_request: True)
     monkeypatch.setattr(inf, "_as_local_scan_folder_request", resolved)

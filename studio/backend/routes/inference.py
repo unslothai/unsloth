@@ -10554,13 +10554,12 @@ def _as_strata_catalog_request(request):
     from core.inference.model_ids import hf_cache_repo_id
 
     path = (request.model_path or "").strip()
-    # Strata refuses these files by path; an auto-switch resolves a bare repo id to its snapshot.
+    # Strata refuses these files by path, and an auto-switch sends the snapshot path.
     if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
         return request
     variant = request.gguf_variant
     folder = re.search(r"models--[^/]+/snapshots/[^/]+/+([^/]+)", path.replace("\\", "/"))
     if folder:
-        # The quant folder names the build.
         if variant and variant.lower() != folder.group(1).lower():
             return request
         variant = folder.group(1)
