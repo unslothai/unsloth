@@ -112,7 +112,7 @@ def _padded(value: Any, like: Any, dim: int) -> Any:
 
 
 def _fitted(live: dict, new: dict, slot: str) -> list:
-    """``[(layer, A, B, scale at strength 1)]`` for every layer of ``slot``; one that the new LoRA leaves alone gets zeros."""
+    """``[(layer, A, B, scale at strength 1, rank)]`` for every layer of ``slot``; one that the new LoRA leaves alone gets zeros."""
     mine = {name: layer for name, layer in live.items() if slot in layer.lora_A}
     if set(new) - set(mine):
         raise NoFit("it changes layers that the loaded one does not")
@@ -131,7 +131,7 @@ def _fitted(live: dict, new: dict, slot: str) -> list:
             *old_b.shape[2:],
         ):
             raise NoFit(f"{name} has another shape")
-        out.append((layer, _padded(a, old_a, 0), _padded(b, old_b, 1), base))
+        out.append((layer, _padded(a, old_a, 0), _padded(b, old_b, 1), base, a.shape[0]))
     return out
 
 
@@ -150,9 +150,6 @@ def plan(pipe: Any, files: list, slots: list, family: Optional[str], check: Any)
         for slot in free:
             try:
                 fitted = {attr: _fitted(live[attr], new[attr], slot) for attr in live}
-                for rows in fitted.values():
-                    if not columns.can_take(slot, rows):
-                        raise NoFit("the loaded one has too few INT8 columns")
             except NoFit as exc:
                 why = exc
                 continue
@@ -161,6 +158,10 @@ def plan(pipe: Any, files: list, slots: list, family: Optional[str], check: Any)
             break
         else:
             raise why
+    for attr, root in denoiser_modules(pipe):
+        new = {(id(row[0]), slot): row[1:] for slot, fitted in out for row in fitted[attr]}
+        if not columns.can_take(root, new):
+            raise NoFit("the loaded one has too few INT8 columns")
     return out
 
 
@@ -178,16 +179,16 @@ def write(pipe: Any, planned: list) -> dict:
     with torch.inference_mode():
         sync()
         for attr, root in denoiser_modules(pipe):
-            put, swapped = every_copy(root), set()
+            put, swapped = every_copy(root), {}
             for slot, fitted in planned:
-                for layer, a, b, base in fitted[attr]:
+                for layer, a, b, base, rows in fitted[attr]:
                     put(layer.lora_A[slot].weight, a)
                     put(layer.lora_B[slot].weight, b)
                     rslora = (getattr(layer, "use_rslora", None) or {}).get(slot)
                     rank = layer.r[slot]
                     layer.lora_alpha[slot] = base * (math.sqrt(rank) if rslora else rank)
                     bases[id(layer), slot] = base
-                    swapped.add((id(layer), slot))
+                    swapped[id(layer), slot] = rows
             columns.refit(root, swapped)
         sync()
     return bases

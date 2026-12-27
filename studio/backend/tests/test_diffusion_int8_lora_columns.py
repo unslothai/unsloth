@@ -65,22 +65,25 @@ def _attn(
     rank = 16,
     n = 256,
     size = 0.002,
+    own = None,
 ):
+    """``own``: name -> (rank, targets) of a LoRA that differs from the others."""
     from peft import LoraConfig, inject_adapter_in_model
 
     torch.manual_seed(0)
     m = torch.nn.Module()
     for name in ("to_q", "to_k", "to_v", "to_out"):
         setattr(m, name, torch.nn.Linear(K, n, bias = False))
-    for name in names:
-        inject_adapter_in_model(
-            LoraConfig(r = rank, lora_alpha = rank, target_modules = list(targets)), m, name
-        )
+    own = {name: (rank, targets) for name in names} | (own or {})
+    for name, (r, where) in own.items():
+        inject_adapter_in_model(LoraConfig(r = r, lora_alpha = r, target_modules = list(where)), m, name)
+    targets = {t for _r, where in own.values() for t in where}
     layers = {t: getattr(m, t) for t in ("to_q", "to_k", "to_v", "to_out")}
     for t, layer in layers.items():
         if t in targets:
-            layer.set_adapter(list(names))
-            for name in names:
+            mine = [n for n in own if t in own[n][1]]
+            layer.set_adapter(mine)
+            for name in mine:
                 layer.lora_A[name].to(BF)
                 layer.lora_B[name].to(BF)
                 torch.nn.init.normal_(layer.lora_B[name].weight, std = size)
@@ -277,43 +280,115 @@ def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
 
 
-@pytest.mark.parametrize("rank", [16, 6])
-def test_another_lora_in_the_same_tensors_makes_its_own_columns(rank):
-    m, other, x = _attn(), _attn(), _x()
+def _trade(
+    m,
+    other,
+    rank,
+    targets = QKV,
+    name = "style",
+):
+    """What ``diffusion_lora_slot`` hands over: the factors of ``other``, filled up to the rank that ``m`` has."""
+    new = {}
+    for t in QKV:
+        layer, its = getattr(m, t), getattr(other, t)
+        if name not in layer.lora_A:
+            continue
+        a = torch.zeros_like(layer.lora_A[name].weight)
+        b = torch.zeros_like(layer.lora_B[name].weight)
+        mine = rank if t in targets else 0
+        if mine:
+            a[:mine], b[:, :mine] = its.lora_A[name].weight, its.lora_B[name].weight
+        new[id(layer), name] = (a, b, 1.0, mine)
+    return new
+
+
+def _put_factors(m, new):
+    for (key, name), (a, b, _base, _rank) in new.items():
+        layer = next(getattr(m, t) for t in QKV if id(getattr(m, t)) == key)
+        layer.lora_A[name].weight.copy_(a)
+        layer.lora_B[name].weight.copy_(b)
+
+
+def _put(m, new):
+    _put_factors(m, new)
+    return cols.refit(m, {key: row[3] for key, row in new.items()})
+
+
+@pytest.mark.parametrize(
+    "names, had, size, targets, rank, split",
+    [
+        (("style",), 16, 0.002, QKV, 16, (1, 1)),
+        (("style",), 16, 0.002, QKV, 6, (1, 3)),
+        (("style",), 16, 0.002, ("to_q",), 16, (1, 4)),
+        (("style",), 8, 0.02, QKV, 8, (2, 2)),
+        (("style",), 8, 0.02, ("to_k",), 3, (2, 4)),
+        (("style", "other"), 16, 0.002, QKV, 6, (1, 1)),
+        (("style", "other"), 16, 0.002, ("to_k",), 6, (1, 1)),
+    ],
+)
+def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
+    names, had, size, targets, rank, split
+):
+    """Bit for bit, also where the leaving LoRA had more columns, more layers or a higher rank."""
+    m, x = _attn(names = names, size = size, rank = had), _x()
     linears = tuple(getattr(m, t) for t in QKV)
-    rows = []
     with torch.no_grad():
         cols.install(m)
         group = cols.group_of(linears)
         held = [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
         first = [y.clone() for y in gemm.shared_rotq_linears(x, linears)]
-        for i, t in enumerate(QKV):
-            layer = getattr(other, t)
-            torch.manual_seed(20 + i)
-            for side, factor, std in ((0, layer.lora_A, 0.05), (1, layer.lora_B, 0.002)):
-                w = factor["style"].weight
-                torch.nn.init.normal_(w, std = std)
-                w.narrow(side, rank, 16 - rank).zero_()
-            a, b = layer.lora_A["style"].weight, layer.lora_B["style"].weight
-            rows.append((getattr(m, t), a, b, 1.0))
-        assert cols.can_take("style", rows)
-        for layer, a, b, _base in rows:
-            layer.lora_A["style"].weight.copy_(a)
-            layer.lora_B["style"].weight.copy_(b)
-        assert (
-            cols.refit(m) == 0
-        )  # the strength is the same: only the caller knows of the new factors
-        assert cols.refit(m, {(id(layer), "style") for layer in linears}) == 3
+        fresh = _attn(names = names, rank = had, own = {"style": (rank, targets)})
+        torch.manual_seed(7)
+        for t in targets:
+            torch.nn.init.normal_(getattr(fresh, t).lora_B["style"].weight, std = 0.002)
+        for t in QKV:  # the one that stays
+            for name in names[1:]:
+                for side in ("lora_A", "lora_B"):
+                    its = getattr(getattr(m, t), side)[name].weight
+                    getattr(getattr(fresh, t), side)[name].weight.copy_(its)
+        new = _trade(m, fresh, rank, targets)
+        assert cols.can_take(m, new)
+        assert _put(m, new) == 3
         got = gemm.shared_rotq_linears(x, linears)
-        cols.install(other)
-        want = tuple(getattr(other, t) for t in QKV)
-        if cols.group_of(want).copies == group.copies:
-            assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
-        assert _err(got, _exact(other, x, ("style",))) < 0.003
-        assert not torch.equal(got[0], first[0])
-        too_strong = [(layer, a, b * 1e4, base) for layer, a, b, base in rows]
-        assert not cols.can_take("style", too_strong)
+        cols.install(fresh)
+        want = tuple(getattr(fresh, t) for t in QKV)
+        its = cols.group_of(want)
+        assert its is not None and its.width <= group.width and group.split == its.copies
+        assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
+        assert not torch.equal(torch.cat(got), torch.cat(first))
+        assert (group.copies, group.split) == split
+        if len(names) == 1:  # a copy on another card gets the same columns
+            copy = _attn(names = names, rank = had)
+            _put_factors(
+                copy,
+                {
+                    (id(getattr(copy, t)), n): row
+                    for t in QKV
+                    for (k, n), row in new.items()
+                    if k == id(getattr(m, t))
+                },
+            )
+            assert cols.rebuild_replica(m, copy) == 3
+            assert all(
+                map(
+                    torch.equal,
+                    cols.group_of(tuple(getattr(copy, t) for t in QKV)).args,
+                    group.args,
+                )
+            )
+        # the strength as before: nothing to make again
+        assert cols.refit(m) == 0
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+
+
+def test_a_lora_that_needs_more_columns_than_the_loaded_one_has_does_not_fit():
+    m, strong = _attn(), _attn(size = 0.03)
+    with torch.no_grad():
+        cols.install(m)
+        assert not cols.can_take(m, _trade(m, strong, 16))
+        for t in QKV:
+            getattr(strong, t).lora_B["style"].weight.mul_(1e4)
+        assert not cols.can_take(m, _trade(m, strong, 16))
 
 
 def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeypatch):
