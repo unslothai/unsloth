@@ -3331,8 +3331,6 @@ export const tr = {
           downloading: "İndiriliyor: {done} / {total}",
           unfinished: "İndirme tamamlanmadı.",
           retry: "Yeniden dene",
-          loadError: "Yeniden sıralama ayarı yüklenemedi",
-          saveError: "Yeniden sıralama ayarı kaydedilemedi",
         },
       },
       storage: {

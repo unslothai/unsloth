@@ -3274,9 +3274,6 @@ export const sv = {
           downloading: "Laddar ner: {done} av {total}",
           unfinished: "Nedladdningen slutfördes inte.",
           retry: "Försök igen",
-          loadError:
-            "Det gick inte att läsa in inställningen för omrangordning",
-          saveError: "Det gick inte att spara inställningen för omrangordning",
         },
       },
       storage: {
