@@ -56,3 +56,22 @@ def test_projector_placement_over_free_vram(tmp_path):
     assert not muse["cpu"] and muse["ctx"] >= 65536 and "BF16" not in muse["mmproj"], muse
     unified = _plan(got[GB10])
     assert not unified["cpu"] and unified["ctx"] < 65536, unified
+
+
+@pytest.mark.parametrize("group", ["cuda-linux", "rocm-linux"])
+def test_smaller_projector_at_twice_the_context(tmp_path, group):
+    # Either side of the 65,536 threshold, without (21,000s) and with (23,000s) the drafter.
+    frees = (21200, 21280, 21520, 21560, 22040, 22080, 23760, 23800, 24120, 24500)
+    profiles = {
+        f"{kv}{f}": {**CARD, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
+        for f in frees
+        for kv in ("auto", "f16", "q8_0", "q4_0")
+    }
+    pre = MUSE.replace("cuda-linux", group)
+    (got,) = H.plan_variants(tmp_path, [([pre + p for p in profiles], {})], profiles = profiles)
+    plans = {p: _plan(got[pre + p]) for p in profiles}
+    for f in frees:
+        auto, f16, q8, q4 = (plans[f"{kv}{f}"]["ctx"] for kv in ("auto", "f16", "q8_0", "q4_0"))
+        assert min(q8, q4) >= max(auto, f16) and q4 >= q8, (f, auto, f16, q8, q4)
+    for p, plan in plans.items():
+        assert not plan["cpu"] and plan["ctx"] > 131072, (p, plan)

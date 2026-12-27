@@ -48377,7 +48377,7 @@ class LlamaCppBackend:
                                     return _pair
                                 return None
 
-                            def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
+                            def _mm_small_where(path, proj: int, ok) -> Optional[tuple]:
                                 if not (
                                     _mmproj_small_sibling_enabled()
                                     and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
@@ -48387,9 +48387,19 @@ class LlamaCppBackend:
                                     path, (_mmproj_small_fetched, _mmproj_q8_fetched)
                                 ):
                                     _bytes = self._mmproj_vram_bytes(_cand)
-                                    if 0 < _bytes < proj and not _mm_ctx_cost(_bytes):
+                                    if 0 < _bytes < proj and ok(_bytes):
                                         return _cand, _bytes
                                 return None
+
+                            def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
+                                return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
+
+                            def _mm_small_doubling_ctx(path, proj: int) -> Optional[tuple]:
+                                # Not _mm_ctx_beside: it may count the context without a drafter the plan keeps.
+                                least = 2 * max(1, _mm_plan_ctx(proj))
+                                return _mm_small_where(
+                                    path, proj, lambda b: _mm_plan_ctx(b) >= least
+                                )
 
                             if (
                                 _mm_df_mode != "off"
@@ -48454,8 +48464,12 @@ class LlamaCppBackend:
                                         launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                            if not _mmproj_cpu_pinned and (_mm_cost := _mm_ctx_cost(mmproj_size)):
-                                _mm_small = _mm_small_keeping_ctx(launch_mmproj_path, mmproj_size)
+                            _mm_cost = None
+                            if not _mmproj_cpu_pinned:
+                                _mm_cost = _mm_ctx_cost(mmproj_size)
+                                _mm_small = (
+                                    _mm_small_keeping_ctx if _mm_cost else _mm_small_doubling_ctx
+                                )(launch_mmproj_path, mmproj_size)
                                 if _mm_small:
                                     logger.info(
                                         "Auto: using the smaller vision projector %s (%.1f GB) instead of "
@@ -48465,13 +48479,11 @@ class LlamaCppBackend:
                                         _mm_small[1] / 1e9,
                                         Path(launch_mmproj_path).name,
                                         mmproj_size / 1e9,
-                                        _mm_cost[0],
+                                        _mm_cost[0] if _mm_cost else _mm_plan_ctx(mmproj_size),
                                     )
                                     model_size += _mm_small[1] - mmproj_size
                                     launch_mmproj_path, mmproj_size = _mm_small
                                     _mm_cost = None
-                            else:
-                                _mm_cost = None
                             if _mm_cost and _mm_ctx_cpu_ok:
                                 if _mm_small_orig is not None:
                                     launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
@@ -48562,11 +48574,14 @@ class LlamaCppBackend:
                                                 return (_cand, "gpu")
                                         if _spec_canon_requested == "auto":
                                             return (_orig or _p, "cpu")
-                                if _mm_ctx_cost is not None and _mm_ctx_cost(_sz):
-                                    _small = _mm_small_keeping_ctx(_p, _sz)
+                                if _mm_ctx_cost is not None:
+                                    _cost = _mm_ctx_cost(_sz)
+                                    _small = (
+                                        _mm_small_keeping_ctx if _cost else _mm_small_doubling_ctx
+                                    )(_p, _sz)
                                     if _small:
                                         return (_small[0], "gpu")
-                                    if _mm_ctx_cpu_ok:
+                                    if _cost and _mm_ctx_cpu_ok:
                                         return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
