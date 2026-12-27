@@ -806,7 +806,7 @@ class _NvmlMemory(ctypes.Structure):
     _fields_ = [(name, ctypes.c_ulonglong) for name in ("total", "free", "used")]
 
 
-def _wddm_card(uuid: str) -> Any:
+def nvml_card(uuid: str) -> Any:
     """(library, handle) for a card, opened once; None when NVML does not know it."""
     with _nvml_lock:
         if uuid not in _nvml_cards:
@@ -834,7 +834,7 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
     if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
-        card = _wddm_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
+        card = nvml_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
         if card is None:
             return None
         lib, handle = card

@@ -3494,6 +3494,14 @@ def _oom_respawn_per_device_enabled(env: Optional[Mapping[str, str]] = None) -> 
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
+_CUDA_HANG_RETRY_ENV = "UNSLOTH_CUDA_HANG_RETRY"
+
+
+def _cuda_hang_retry_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_CUDA_HANG_RETRY_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _rocm_blas_margin_mib(env: Optional[Mapping[str, str]] = None) -> float:
     return _env_mib("UNSLOTH_ROCM_BLAS_MARGIN_MIB", _ROCM_BLAS_MARGIN_MIB_DEFAULT, env)
 
@@ -13957,6 +13965,10 @@ _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
+_QWEN4_MAPPED_CACHE_ENV = "UNSLOTH_QWEN4_MAPPED_CACHE"
+# File name start -> least available RAM (MiB): RAM must hold most of the CPU's experts, which stay in the mapped file.
+_QWEN4_MAPPED_CACHE_RAM_MIB = {"qwen4-35b-a3b-ud-iq3_xxs": 9000}
+_QWEN4_MAPPED_CACHE_CARD_MIB = (14 * 1024, 16 * 1024)
 # CUDA keeps auto while RAM misses at most this share of routed experts.
 _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
@@ -14894,11 +14906,11 @@ def _moe_cpu_miss_physical_cores() -> Optional[int]:
         return None
 
 
-def _cpu_free_for_moe_misses() -> bool:
+def _cpu_free_for_moe_misses(min_cores: int = _MOE_CPU_MISS_MIN_CORES) -> bool:
     if not _x86_64_linux():
         return False
     cores, logical = _moe_cpu_miss_physical_cores(), os.cpu_count()
-    if cores is None or logical is None or not _MOE_CPU_MISS_MIN_CORES <= cores <= logical - 2:
+    if cores is None or logical is None or not min_cores <= cores <= logical - 2:
         return False
     try:
         # llama.cpp runs misses on slower threads when an affinity mask or quota takes CPUs away
@@ -16253,6 +16265,7 @@ class _PinOptIn:
     table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
+    measured_card_only: bool = False
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -17630,6 +17643,69 @@ def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_QWEN4_16GB_LEND_SWITCH = "UNSLOTH_QWEN4_16GB_LEND"
+_QWEN4_16GB_LEND_SETS = (
+    *_KV_LEND_KEEP_SETS,
+    ("LLAMA_KV_LEND_REPLY_ROOM", "1024"),
+    (_LLAMA_MOE_CPU_MISS_ENV, "1"),
+    (_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),
+    ("LLAMA_MOE_CPU_LIMIT", "0"),
+)
+_QWEN4_16GB_LEND_MIN_CORES = 6
+# Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
+_QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
+_QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
+# Not "auto": the drafter's experts need a size, which --fit shrinks to what is free.
+_QWEN4_16GB_LEND_CACHE = "16384"
+_QWEN4_DRAFTER_EXPERTS_ON_GPU = (
+    "-ot",
+    r"blk\.40\.ffn_(up|down|gate_up|gate)_(ch|)exps=CUDA0",
+    "--cpu-moe",
+)
+
+
+def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_cpu_misses(cmd, env)
+        and all(
+            _moe_switch(name) != "off"
+            for name in (_QWEN4_16GB_LEND_SWITCH, "UNSLOTH_KV_LEND", _MOE_CPU_MISS_SWITCH_ENV)
+        )
+        and all(
+            env.get(name, value) == value
+            for name, value in _QWEN4_16GB_LEND_SETS
+            if name != _SHARE_COMPUTE_BUFFERS_ENV
+        )
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and not _extra_args_set_any_flag(cmd, _CPU_PLACEMENT_FLAGS)
+    )
+
+
+def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    sets = dict(_QWEN4_16GB_LEND_SETS, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
+    return all(env.get(k) == v for k, v in sets.items()) and _qwen4_16gb_can_lend(
+        cmd, {k: v for k, v in env.items() if k not in sets}
+    )
+
+
+def _qwen4_16gb_lend_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    if arch not in _QWEN4_ARCHS or not _qwen4_16gb_lends(cmd, env):
+        return None
+    out = list(cmd)
+    for flags, value in (
+        (("--moe-cache-mib",), _QWEN4_16GB_LEND_CACHE),
+        (("--fit-target", "-fitt"), str(_QWEN4_16GB_LEND_FIT_TARGET_MIB)),
+    ):
+        out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = value
+    return [*out, *_QWEN4_DRAFTER_EXPERTS_ON_GPU]
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -18172,6 +18248,83 @@ def _prompt_free_floor_argv(
     return None
 
 
+_ALLOC_PLANS_ENV = "GGML_ALLOC_PLANS"
+_ALLOC_PLANS_SWITCH = "UNSLOTH_ALLOC_PLANS"
+
+
+class _Qwen4VulkanRoom(NamedTuple):
+    free_mib: tuple[int, int]
+    quant: str
+    fit_target: int
+    draft_fit_target: Optional[int] = None
+
+
+# Measured on a 9.6 GiB Radeon; holds only with kept buffer plans.
+_QWEN4_VULKAN_ROOMS = (
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_10, _QWEN4_LONG_CTX_QUANTS[0], 896, 1024),
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[0], 896, 960),
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[1], 896, 960),
+)
+
+
+def _qwen4_vulkan_room(
+    model_path: Optional[str], free_mib: Optional[Sequence[int]]
+) -> Optional[_Qwen4VulkanRoom]:
+    if len(free_mib or ()) != 1:
+        return None
+    name = os.path.basename(model_path or "").lower()
+    for room in _QWEN4_VULKAN_ROOMS:
+        if name.startswith(room.quant) and room.free_mib[0] < free_mib[0] <= room.free_mib[1]:
+            return room
+    return None
+
+
+def _qwen4_vulkan_room_launch(
+    cmd: Sequence[str], env: Mapping[str, str], *, room: _Qwen4VulkanRoom
+) -> bool:
+    name = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+    return (
+        name.startswith(room.quant)
+        and drafts <= ({"draft-mtp"} if room.draft_fit_target else set())
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_extra_args_n_parallel(cmd, env) or 1) == 1
+        and fit_is_effectively_on(cmd, env)
+        and not _moe_cache_on(cmd, env)
+        and not _args_keep_target_on_cpu(cmd, env)
+        and ("--mmproj" not in cmd or "--no-mmproj-offload" in cmd)
+    )
+
+
+def _qwen4_vulkan_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    flags = ("--fit-target", "-fitt")
+    if _last_flag_value(cmd, frozenset(flags)) is None:
+        return None
+    room = _qwen4_vulkan_room(_last_flag_value(cmd, frozenset({"-m", "--model"})), free_mib)
+    if (
+        room is None
+        or arch not in _QWEN4_ARCHS
+        or _moe_switch(_ALLOC_PLANS_SWITCH) == "off"
+        or env.get(_ALLOC_PLANS_ENV) != "1"
+        or not _qwen4_vulkan_room_launch(cmd, env, room = room)
+    ):
+        return None
+    drafts = "draft-mtp" in _accumulated_spec_types(cmd, env)
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    target = room.draft_fit_target if drafts else room.fit_target
+    # 512 and 992 are the stock fit targets: replaced, not raised.
+    if out[at] not in ("512", "992"):
+        target = max(target, int(out[at])) if out[at].isdigit() else out[at]
+    out[at] = str(target)
+    return out if out != list(cmd) else None
+
+
 def _x86_64_windows_or_wsl() -> bool:
     return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
 
@@ -18322,6 +18475,20 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
         and not _idle_slot_clearing_active(cmd, supports_cache_ram = True)
     )
 
+
+_QWEN4_VULKAN_ROOM_PINS = tuple(
+    _PinOptIn(
+        _ALLOC_PLANS_ENV,
+        _ALLOC_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        when = functools.partial(_qwen4_vulkan_room_launch, room = room),
+        host = _x86_64_linux,
+        free_mib = room.free_mib,
+    )
+    for room in _QWEN4_VULKAN_ROOMS
+)
 
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
@@ -18542,6 +18709,7 @@ _PIN_OPT_INS = (
         host = _native_linux_or_windows,
         gpu_only = True,
     ),
+    *_QWEN4_VULKAN_ROOM_PINS,
     # MTP drafts read frequent tokens' rows in place: b13559 leaves out their copy beside a long context on 24 GB.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_VIEW",
@@ -18632,6 +18800,29 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_16gb_can_lend,
+        host = lambda: _cpu_free_for_moe_misses(_QWEN4_16GB_LEND_MIN_CORES),
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _QWEN4_16GB_LEND_SETS,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[0],
+        max_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[1],
+        measured_card_only = True,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            _LLAMA_MOE_CPU_MISS_ENV.encode(),
+            b"LLAMA_MOE_CPU_LIMIT",
+        ),
     ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
@@ -18962,6 +19153,23 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_16gb_lends,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            cuda_sms = frozenset({120}),
+            markers = markers,
+        )
+        for name, requires, markers in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), (_MOE_CACHE_PLACED_MARKER,)),
+        )
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -19688,6 +19896,8 @@ def _pin_opt_in_env(
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
+        if row.measured_card_only:
+            switch = "auto"
         if row.archs is not None and architecture not in row.archs:
             continue
         if any(env.get(req) != "1" for req in row.requires):
@@ -22342,6 +22552,8 @@ class LlamaCppBackend:
         self._crash_reload_done.set()
         # Windows HIP build dirs whose children crashed in HIP graphs; launches disable graphs (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
+        self._cuda_graphs_off: Optional[tuple[str, Optional[int]]] = None
+        self.cuda_hang_stopped: Optional[str] = None
         # (binary, model) pairs whose Windows Vulkan AMD child hit an access violation with checkpoints on.
         self._ctx_checkpoints_off_keys: set[tuple[str, str]] = set()
         self._vulkan_amd_ckpt_flag: Optional[str] = None
@@ -35470,6 +35682,39 @@ class LlamaCppBackend:
                 arch = None
         return arch == _QWEN35_MOE_ARCH
 
+    def _qwen4_mapped_cache_fits(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        gpus: Sequence[tuple[int, int]],
+        avail_mib: Optional[int],
+        env: Mapping[str, str],
+    ) -> bool:
+        """Whether the fixed expert cache may run with the experts left in the mapped file."""
+        name = os.path.basename(model_path or "").lower()
+        need = next((m for q, m in _QWEN4_MAPPED_CACHE_RAM_MIB.items() if name.startswith(q)), None)
+        low, high = _QWEN4_MAPPED_CACHE_CARD_MIB
+        return (
+            need is not None
+            and avail_mib is not None
+            and avail_mib >= need
+            and len(gpus) == 1
+            and low <= gpus[0][1] <= high
+            and _moe_switch(_QWEN4_MAPPED_CACHE_ENV, env) != "off"
+            and not any(name in env for name in _MOE_CACHE_MAPPING_ENVS)
+            and _x86_64_linux()
+            and self._mtp_draft_gpu_backend(binary) == "cuda"
+            and self._is_qwen4_model(model_path)
+            and self._moe_cache_pageable_admits(
+                binary,
+                rocm = False,
+                is_vulkan_backend = False,
+                host_expert_bytes = 0,
+                growth_bytes = 0,
+                env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
+            )
+        )
+
     def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         arch = getattr(self, "_architecture", None)
         if arch is None:
@@ -42713,6 +42958,74 @@ class LlamaCppBackend:
             return None
         return os.path.normcase(str(lib_dir))
 
+    # cudaErrorLaunchTimeout, mostly RTX 50 with recorded graphs (ggml-org/llama.cpp#27330).
+    _CUDA_HANG_RE = re.compile(r"\bCUDA error: the launch timed out and was terminated\s*$", re.I)
+    _CUDA_ERROR_DEVICE_RE = re.compile(r"\bcurrent device: (\d+)")
+    _CUDA_HANG_NOTICE = (
+        "The NVIDIA driver ended llama-server because the graphics card did not answer in time. "
+        "Studio restarted it without recorded CUDA graphs, which usually helps, but not always. "
+        "Until you load the model again, replies can be written more slowly; how much depends on "
+        f"the model. {_CUDA_HANG_RETRY_ENV}=0 turns this off."
+    )
+    _CUDA_HANG_AGAIN = (
+        "The NVIDIA driver ended llama-server again because the graphics card did not answer in "
+        "time, this time without recorded CUDA graphs. Studio does not restart it by itself any "
+        "more. Load the model again to go on."
+    )
+
+    def _cuda_hang_of(self, proc) -> Optional[tuple[str, Optional[int]]]:
+        launched = getattr(self, "_process_env", None)
+        env = launched[1] if launched and launched[0] is proc else None
+        if (
+            env is None
+            or getattr(proc, "returncode", None) is None
+            # ggml reads presence. Without the first restart it is the user's own value.
+            or ("GGML_CUDA_DISABLE_GRAPHS" in env and self._cuda_graphs_off is None)
+            or not _cuda_hang_retry_enabled()
+        ):
+            return None
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)
+        lines = list(self._stdout_lines)[-2000:]
+        at = next(
+            (i for i in range(len(lines) - 1, -1, -1) if self._CUDA_HANG_RE.search(lines[i])), None
+        )
+        args = getattr(proc, "args", None)
+        if at is None or not isinstance(args, (list, tuple)) or not args:
+            return None
+        device = self._CUDA_ERROR_DEVICE_RE.search("\n".join(lines[at + 1 : at + 3]))
+        ids = getattr(self, "_child_gpu_physical_ids", None) or ()
+        card = int(ids[int(device[1])]) if device and int(device[1]) < len(ids) else None
+        return os.path.normcase(str(_llama_lib_dir(str(args[0])))), card
+
+    def _stop_after_cuda_hang(self, proc) -> bool:
+        """True if this child hung with graphs off after the restart: it is not restarted. Needs both load locks."""
+        launched = getattr(self, "_process_env", None)
+        if not launched or launched[0] is not proc or "GGML_CUDA_DISABLE_GRAPHS" not in launched[1]:
+            return False
+        if self._cuda_hang_of(proc) is None:
+            return False
+        if self.cuda_hang_stopped is None:
+            logger.error(self._CUDA_HANG_AGAIN)
+        self.cuda_hang_stopped = self._CUDA_HANG_AGAIN
+        # A dead child left as self._process would read as a load in progress.
+        self._kill_process()
+        self._healthy = False
+        return True
+
+    def _cuda_graphs_off_for(self, binary, gpu_ids: Optional[Sequence[int]]) -> bool:
+        if self._cuda_graphs_off is None or not getattr(_AUTO_RECOVERY_LOAD, "active", False):
+            return False
+        lib_dir, card = self._cuda_graphs_off
+        return os.path.normcase(str(_llama_lib_dir(str(binary)))) == lib_dir and (
+            card is None or gpu_ids is None or card in gpu_ids
+        )
+
+    def _add_load_notice(self, notice: str) -> None:
+        prior = getattr(self, "_last_load_warning", None)
+        self._last_load_warning = f"{notice} {prior}" if prior else notice
+
     def _hip_graph_crash_dir_of(self, proc) -> Optional[str]:
         launched = getattr(self, "_process_env", None)
         env = launched[1] if launched and launched[0] is proc else None
@@ -42757,6 +43070,13 @@ class LlamaCppBackend:
         wanted = set(gpu_indices) if gpu_indices else None
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
+
+    def _vulkan_card_is_radeon(self, binary: Optional[str]) -> bool:
+        return self._mtp_draft_gpu_backend(
+            binary
+        ) == "vulkan" and self._vulkan_targets_are_amd_discrete(
+            binary, self._cards_beside_igpu(binary)
+        )
 
     @staticmethod
     def _vulkan_targets_are_amd_igpus(binary: Optional[str]) -> bool:
@@ -44045,9 +44365,11 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
+                if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
                 and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
+        if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
+            rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -44237,7 +44559,8 @@ class LlamaCppBackend:
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
             total_mib = getattr(self, "_detected_gpu_total_mib", None)
             raised = (
-                _measured_reserve_argv(cmd, env, arch, total_mib)
+                _qwen4_16gb_lend_argv(cmd, env, arch)
+                or _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
@@ -44253,11 +44576,15 @@ class LlamaCppBackend:
                 or _rocm_lend_fit_target_argv(cmd, env, arch, hidden)
                 or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden)
             )
+        elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
+            raised = _qwen4_vulkan_fit_target_argv(
+                cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
+            )
         if raised is None:
             return cmd
         logger.info(
-            "--fit-target raised to %s MiB: beside the expert cache this launch "
-            "needs more free memory than llama.cpp's fit counts.",
+            "--fit-target set to %s MiB: this launch needs free memory "
+            "that llama.cpp's fit does not count.",
             _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
         )
         return raised
@@ -46169,7 +46496,7 @@ class LlamaCppBackend:
                 _pin_ram_probes: list[tuple[dict, int]] = []
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
-                _moe_cache_on_mmap = False
+                _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _moe_cache_copy_cuda = False
@@ -56223,6 +56550,30 @@ class LlamaCppBackend:
                                     _moe_cache_fixed_mib,
                                     _MOE_CACHE_LOWRAM_FIXED_ENV,
                                 )
+                        elif (
+                            not _moe_cache_ram_ok
+                            and _lowram_fixed
+                            and not _rocm_try_mapped
+                            and _cache_mmap_left
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and _moe_map_for_cache
+                            and not _named_prompt_cache
+                            and self._qwen4_mapped_cache_fits(
+                                binary, model_path, gpus, self._host_ram_budget_mib(), _fit_env
+                            )
+                        ):
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = False
+                            _moe_cache_on_mmap = _moe_cache_uncopied = True
+                            _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _pin_cache_ram_cap = True
+                            logger.info(
+                                "MoE cache: adding a fixed --moe-cache-mib %d with the experts read "
+                                "from the memory-mapped file, not copied into RAM (%s=0 launches "
+                                "without the cache).",
+                                _moe_cache_fixed_mib,
+                                _QWEN4_MAPPED_CACHE_ENV,
+                            )
                         elif not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
@@ -56742,6 +57093,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
+                    _moe_cache_uncopied = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -58093,6 +58445,34 @@ class LlamaCppBackend:
                         )
                     )
                 )
+                _vulkan_room = _qwen4_vulkan_room(
+                    model_path, [free for _idx, free in _detected_gpus or ()]
+                )
+                if (
+                    _vulkan_room is not None
+                    and _vulkan_room.draft_fit_target
+                    and _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and n_parallel == 1
+                    and not args_that_plan(extra_args)
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and _scratch_cache_type_kv == "q8_0"
+                    and fit_target_margin_in((), os.environ) is None
+                    and self._vulkan_card_is_radeon(binary)
+                    and _x86_64_linux()
+                    and _moe_switch(_ALLOC_PLANS_SWITCH) != "off"
+                    and os.environ.get(_ALLOC_PLANS_ENV, "1") == "1"
+                    and _lib_reads_env(
+                        _llama_lib_dir(binary), _GGML_BASE_LIB_GLOBS, _ALLOC_PLANS_ENV
+                    )
+                ):
+                    _spill_mtp_stands_down = False
+                    logger.info("Auto: drafting after all, this Vulkan launch gains from it.")
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
@@ -59207,7 +59587,8 @@ class LlamaCppBackend:
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
-                self._moe_cache_no_copy_env = None
+                # The device lookup would copy the experts or page-lock the whole mapping.
+                self._moe_cache_no_copy_env = _MOE_CACHE_DEVICE_ENV if _moe_cache_uncopied else None
                 self._load_commit_low_mib = None
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
@@ -60415,6 +60796,11 @@ class LlamaCppBackend:
                     elif manual_tensor_split_emitted:
                         # The UI builds --tensor-split in ascending PCI order, so pin the child's enumeration to match.
                         _child_gpu_physical_ids = self._pin_visible_gpu_order_for_split(env)
+
+                if "GGML_CUDA_DISABLE_GRAPHS" not in env and self._cuda_graphs_off_for(
+                    binary, _child_gpu_physical_ids
+                ):
+                    env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 
                 _child_has_no_gpu = (
                     # each names a device present but unusable, so it owns the empty pool
@@ -64614,6 +65000,7 @@ class LlamaCppBackend:
                     self._gpu_oom_fallback_stage = None
                     self._stop_respawns = (None, 0)
                     self._crash_pin = None
+                    self._cuda_graphs_off = self.cuda_hang_stopped = None
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
                 self._start_mtp_crash_watchdog()
 
@@ -65761,6 +66148,7 @@ class LlamaCppBackend:
             self._gpu_oom_device_margins = None
             self._gpu_oom_respawns = None
             self._gpu_oom_fallback_stage = None
+            self._cuda_graphs_off = self.cuda_hang_stopped = None
             self._hf_variant = None
             self._is_vision = False
             self._disable_vision = False
@@ -67664,10 +68052,16 @@ class LlamaCppBackend:
                         self._mtp_runtime_fallback_in_progress = False
                     self._respawn_if_dead()
                     return
+                if not sidecar_oom:
+                    with self._serial_load_lock, self._lock:
+                        # A load by the user can have replaced this child.
+                        if self._process is proc and self._stop_after_cuda_hang(proc):
+                            return
                 graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
+                cuda_hang = None if sidecar_oom else self._cuda_hang_of(proc)
                 ckpt_key = (
                     None
-                    if sidecar_oom or graphs_dir is not None
+                    if sidecar_oom or graphs_dir is not None or cuda_hang is not None
                     else self._vulkan_ckpt_crash_key(proc)
                 )
                 if graphs_dir is not None:
@@ -67677,6 +68071,8 @@ class LlamaCppBackend:
                         "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )
+                elif cuda_hang is not None:
+                    logger.warning(self._CUDA_HANG_NOTICE)
                 elif ckpt_key is not None:
                     logger.warning(self._CKPT_CRASH_WARNING, "reloading with MTP kept")
                 elif not sidecar_oom:
@@ -67716,13 +68112,16 @@ class LlamaCppBackend:
                             self._slots_cut_for_drafter,
                             self._slots_cut_for_host_ram,
                         )
-                        if graphs_dir is not None or ckpt_key is not None:
+                        same_plan = any(x is not None for x in (graphs_dir, cuda_hang, ckpt_key))
+                        if same_plan:
                             # Else the identical intent is adopted as already loaded and nothing respawns.
                             self._healthy = False
-                    if graphs_dir is not None or ckpt_key is not None:
+                    if same_plan:
                         # Same plan, MTP kept; a second crash drops MTP.
                         if graphs_dir is not None:
                             self._hip_graphs_off_dirs.add(graphs_dir)
+                        elif cuda_hang is not None:
+                            self._cuda_graphs_off = cuda_hang
                         else:
                             self._ctx_checkpoints_off_keys.add(ckpt_key)
                         with _automatic_recovery_load():
@@ -67740,9 +68139,11 @@ class LlamaCppBackend:
                             )
                             self.unload_model()
                             return
+                        if cuda_hang is not None:
+                            self._add_load_notice(self._CUDA_HANG_NOTICE)
                         logger.info(
                             "Reloaded with MTP and %s after the crash.",
-                            "HIP graphs off" if graphs_dir is not None else "checkpoints off",
+                            "checkpoints off" if ckpt_key is not None else "GPU graphs off",
                         )
                         graphs_off_proc = self._process
                         return
@@ -68979,6 +69380,8 @@ class LlamaCppBackend:
                             "it ran out of Metal memory twice with these settings."
                         )
                         return False
+                    if self._stop_after_cuda_hang(proc):
+                        return False
                     epoch = self._unload_epoch
                     self._healthy = False
                     self._crash_reload_done.clear()
@@ -69015,7 +69418,12 @@ class LlamaCppBackend:
                             self._gpu_oom_headroom_mib(intent),
                         )
                     graphs_dir = self._hip_graph_crash_dir_of(proc)
-                    ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
+                    cuda_hang = self._cuda_hang_of(proc)
+                    ckpt_key = (
+                        self._vulkan_ckpt_crash_key(proc)
+                        if graphs_dir is None and cuda_hang is None
+                        else None
+                    )
                     if graphs_dir is not None:
                         self._hip_graphs_off_dirs.add(graphs_dir)
                         logger.warning(
@@ -69023,6 +69431,9 @@ class LlamaCppBackend:
                             "with GGML_CUDA_DISABLE_GRAPHS=1.",
                             proc.returncode & 0xFFFFFFFF,
                         )
+                    elif cuda_hang is not None:
+                        self._cuda_graphs_off = cuda_hang
+                        logger.warning(self._CUDA_HANG_NOTICE)
                     elif ckpt_key is not None:
                         self._ctx_checkpoints_off_keys.add(ckpt_key)
                         logger.warning(self._CKPT_CRASH_WARNING, "respawning")
@@ -69035,11 +69446,10 @@ class LlamaCppBackend:
                         return False
                     finally:
                         self._gpu_oom_recovery = None
-                    if started and _oom_notice:
-                        prior_notice = getattr(self, "_last_load_warning", None)
-                        self._last_load_warning = (
-                            f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
-                        )
+                    if started:
+                        for _notice in (_oom_notice, cuda_hang and self._CUDA_HANG_NOTICE):
+                            if _notice:
+                                self._add_load_notice(_notice)
                     if started and self._unload_epoch != epoch:
                         # load_model cleared _cancel_event, so the epoch is the only unload evidence.
                         logger.info("Respawn undone: the model was unloaded during the reload.")
