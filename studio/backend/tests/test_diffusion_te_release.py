@@ -407,6 +407,27 @@ def test_a_reload_through_the_ring_gives_the_same_encoder(
     releaser.close()
 
 
+@pytest.mark.parametrize(
+    "platform, shared, reader, backend",
+    [
+        ("linux", True, "", {"backend": "pread"}),
+        ("linux", True, "mmap", {}),
+        ("linux", False, "", {}),
+        ("win32", True, "", {}),
+    ],
+)
+def test_only_a_linux_shared_memory_chip_reads_the_snapshot_into_memory(
+    monkeypatch, platform, shared, reader, backend
+):
+    from core.inference import host_pinning, safetensors_pread
+
+    monkeypatch.setenv(safetensors_pread.PREAD_ENV, reader)
+    monkeypatch.setattr(safetensors_pread.sys, "platform", platform)
+    monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device = None: shared)
+    monkeypatch.setattr(safetensors_pread, "_supports_backend", lambda _open: True)
+    assert safetensors_pread.shared_memory_backend() == backend
+
+
 def test_only_a_shared_memory_chip_copies_through_the_ring(monkeypatch):
     from core.inference import diffusion_fast_load as fast
 

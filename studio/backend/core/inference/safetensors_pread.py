@@ -58,10 +58,10 @@ def reader_mode() -> str:
 
 
 def shared_memory_backend() -> dict[str, str]:
-    """Integrated NVIDIA (DGX Spark): a copy from a freshly mapped file runs at 0.12 GB/s; pread reads at 3.9."""
+    """DGX Spark (Linux): a copy from a freshly mapped file runs at 0.12 GB/s; pread reads at 3.9. Slower on Windows."""
     from .host_pinning import cuda_is_integrated
 
-    if not (pread_wanted(integrated_cuda = True) and cuda_is_integrated()):
+    if reader_mode() == "mmap" or sys.platform != "linux" or not cuda_is_integrated():
         return {}
     from safetensors import safe_open
 
