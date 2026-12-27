@@ -142,6 +142,7 @@ def _host(monkeypatch):
     from core.inference import diffusion_memory
 
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(lf, "_refresh_group_offload", lambda roots: None)
     monkeypatch.setattr(lf, "load_adapter", _load_adapter)
     monkeypatch.setattr(
@@ -466,6 +467,7 @@ def test_through_the_real_loaders(monkeypatch, tmp_path, kind):
     from core.inference import diffusion_memory
 
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     install_peft_torchao_dispatch_guard()
 
     def flux():
