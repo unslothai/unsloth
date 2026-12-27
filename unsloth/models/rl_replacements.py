@@ -11784,8 +11784,8 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
     """Factor for GOLD's mean loss of a micro-batch, which the Trainer adds up undivided once it counts tokens."""
     if (
         num_items_in_batch is None
-        or not torch.is_grad_enabled()  # evaluation, which gets a count before TRL 1.8
-        or getattr(self, "xtoken_loss_fn", None) is not None  # counts by itself
+        or not torch.is_grad_enabled()
+        or getattr(self, "xtoken_loss_fn", None) is not None
         or "labels" not in inputs
         or getattr(self.args, "n_gpu", 1) > 1
     ):
@@ -11794,7 +11794,6 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
     # Before TRL 1.0 each step writes its own answers, so nothing knows the total of the update in advance.
     unknown_total = not window and (self.lmbda > 0 or self.seq_kd)
     if unknown_total or (self.use_uld_loss and self.teacher_tokenizer is not None):
-        # The last update of an epoch can have fewer steps.
         return 1 / getattr(
             self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
         )
@@ -11811,7 +11810,6 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
     share = count(inputs) / torch.as_tensor(
         num_items_in_batch, device = inputs["labels"].device
     ).clamp_min(1)
-    # DDP averages the gradients of the processes.
     return share * (
         self.accelerator.num_processes if self.args.average_tokens_across_devices else 1
     )
