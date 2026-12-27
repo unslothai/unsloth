@@ -6317,7 +6317,7 @@ def _denoiser_on_mps(pipe: Any) -> bool:
 
 
 def _mac_rows_alone(state: Any, guidance: Any) -> bool:
-    """Four 1024 px images, one call against four, M5 Max: Qwen-Image-2.1-Turbo 57 / 49 s, Klein 4B 15.2 / 13.5 s."""
+    """Four 1024 px images, one call against four, M5 Max: Qwen-Image-2.1-Turbo 55.0 / 50.6 s, Klein 4B 15.4 / 14.4 s."""
     pipe = getattr(state, "pipe", None)
     name = getattr(getattr(state, "family", None), "name", None)
     if name == "flux.2-klein":
