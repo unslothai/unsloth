@@ -70,8 +70,9 @@ _SYNTAX = (
 )
 # An argument that is no text, which the call may leave out.
 _OTHER = r"(?<!\w)\w{1,64}[:=>](?:true|false|null|none|\d+)\b"
-# Its id, and the markers a chat template puts around a call.
-_MARKS = r"(?<![^\W_])id[:=>\]]+[\w-]{1,64}|<\|[\w\u2581]{1,64}\|"
+# The id of a call, and the markers a chat template puts around it.
+_ID = r"(?<![^\W_])id[:=>\]]+[\w-]{1,64}"
+_MARK = r"<\|[\w\u2581]{1,64}\|"
 _LETTER = re.compile(r"[^\W\d_]")
 _OPENS, _CLOSES = r"(?<=[:=>(\[{,])", ("", *",}])<")
 _NOTHING = "{}"
@@ -101,16 +102,20 @@ def _tight(text: str) -> str:
     return _LOOSE.sub("", text).lower()
 
 
-def _leaves(value: Any, keys: set) -> Iterator[Any]:
+def _leaves(
+    value: Any,
+    keys: set,
+    key: str = "",
+) -> Iterator[tuple[str, Any]]:
     if isinstance(value, Mapping):
         for key, item in value.items():
-            keys.add(_tight(str(key)))
-            yield from _leaves(item, keys)
+            keys.add(key := _tight(str(key)))
+            yield from _leaves(item, keys, key)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _leaves(item, keys)
+            yield from _leaves(item, keys, key)
     else:
-        yield value
+        yield key, value
 
 
 def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
@@ -146,8 +151,9 @@ def _near(text: str, word: str, reach: int) -> Iterator[str]:
 class _Call:
     """Finds the name and the values with nothing but call syntax between, the values in any order."""
 
-    def __init__(self, names: Iterable[str], values: Iterable[str], keys: Iterable[str]):
-        self.values, self.tries = sorted(set(values), key = len, reverse = True), 0
+    def __init__(self, names: Iterable[str], values: Mapping[str, set], keys: Collection[str]):
+        self.values, self.tries = sorted(values, key = len, reverse = True), 0
+        self._other_keys = {value: tuple({*keys} - own) for value, own in values.items()}
         self._heads: dict[str, list[str]] = {}
         for value in self.values:
             self._heads.setdefault(value[:_HEAD], []).append(value)
@@ -159,10 +165,17 @@ class _Call:
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
         # Without white space the name touches the words around it.
         self._items = re.compile(f"{_OPENS}({heads})|{name}")
-        self._syntax = re.compile(f"{_MARKS}|{_OTHER}|{words}")
+        self._syntax = re.compile("|".join([_ID] * ("id" not in keys) + [_MARK, _OTHER, words]))
 
     def _is_syntax(self, text: str) -> bool:
         return len(text) <= _GAP and not _LETTER.search(self._syntax.sub(" ", text))
+
+    def _of_another_key(self, value: str, before: str) -> bool:
+        before = before.rstrip(":=>")
+        return before.endswith(self._other_keys[value]) and any(
+            before.endswith(key) and not re.search(r"[\w-]$", before[: -len(key)])
+            for key in self._other_keys[value]
+        )
 
     def _found(self, text: str) -> Iterator[tuple[int, int, Optional[str]]]:
         """Begin, end and value of each item; the value of the name is None."""
@@ -180,7 +193,8 @@ class _Call:
                     end = begin + len(value)
                     # As a whole, not as the begin of a longer one.
                     if text.startswith(value, begin) and text[end : end + 1] in _CLOSES:
-                        found = max(found, end)
+                        if not self._of_another_key(value, text[max(0, begin - 80) : begin]):
+                            found = max(found, end)
             if found:
                 at = found
                 yield begin, at, text[begin:at]
@@ -217,14 +231,19 @@ class _Call:
         return False
 
 
-def _values(arguments: Any, keys: set) -> tuple[list[str], list[str]]:
-    """The texts of the arguments, and how they are compared; without a text, the numbers."""
+def _values(arguments: Any, keys: set) -> tuple[list[str], dict[str, set]]:
+    """The texts of the arguments, and what is compared, each with its keys; without a text, the numbers."""
     leaves = list(_leaves(arguments, keys))
-    strings = [leaf for leaf in leaves if isinstance(leaf, str)]
-    if not leaves:
-        return strings, [_NOTHING]
-    values = [value for value in map(_tight, strings or map(json.dumps, leaves)) if value]
-    return strings, [v for v in values if not strings or v not in ("true", "false")] or values
+    strings = [leaf for _, leaf in leaves if isinstance(leaf, str)]
+    found: dict[str, set] = {}
+    for key, leaf in leaves:
+        value = _tight(leaf if isinstance(leaf, str) else json.dumps(leaf))
+        if value and (not strings or isinstance(leaf, str)):
+            found.setdefault(value, set()).add(key)
+    if strings:
+        found = {v: own for v, own in found.items() if v not in ("true", "false")} or found
+    # Texts that are all empty leave only their keys.
+    return strings, found or {f"{key}:": {key} for key, _ in leaves} or {_NOTHING: set()}
 
 
 def _same(new: Any, old: Any, exact: bool) -> bool:
@@ -289,7 +308,7 @@ def is_quoted_call(
         words = [name for name in written if name in text] if rare in text else []
         if not words:
             continue
-        call = call or _Call(map(_tight, names), values, filter(None, keys))
+        call = call or _Call(map(_tight, names), values, keys - {""})
         if rare and text.count(rare) < sum(map(text.count, words)):
             words = [rare]
         if any(call.stands_in(_tight(part)) for word in words for part in _near(text, word, reach)):

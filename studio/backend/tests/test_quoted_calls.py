@@ -122,7 +122,9 @@ def test_nested_and_escaped_arguments_are_compared_as_text():
     assert _quoted(json.dumps({"name": "python", "arguments": json.dumps(long)}), long, "python")
 
 
-@pytest.mark.parametrize("arguments", [{}, {"force": True}, {"id": 7}, {"sure": "true"}])
+@pytest.mark.parametrize(
+    "arguments", [{}, {"force": True}, {"id": 7}, {"sure": "true"}, {"box": ""}]
+)
 def test_a_call_with_few_or_no_arguments_is_a_quote_only_where_it_is_written_out(arguments):
     name = "mcp__box__reset"
     for call in (
@@ -142,6 +144,28 @@ def test_a_call_with_few_or_no_arguments_is_a_quote_only_where_it_is_written_out
 
 _EDIT = {"path": "a.py", "edits": [{"old_string": "foo", "new_string": "bar"}]}
 _BACK = {"path": "a.py", "edits": [{"old_string": "bar", "new_string": "foo"}]}
+
+
+@pytest.mark.parametrize(
+    "name, written, wanted",
+    [
+        ("edit_file", _EDIT, _BACK),
+        ("mcp__a__move", {"src": "one", "dst": "two"}, {"src": "two", "dst": "one"}),
+        ("mcp__a__set", {"key": "one", "value": "two"}, {"key": "two", "value": "one"}),
+    ],
+)
+def test_the_same_texts_in_other_arguments_are_another_call(name, written, wanted):
+    fields = "".join(
+        f"<arg_key>{key}</arg_key><arg_value>{value}</arg_value>" for key, value in written.items()
+    )
+    marked = "".join(f"<parameter={key}>{value}</parameter>" for key, value in written.items())
+    texts = [json.dumps({"name": name, "arguments": written})]
+    texts += [] if name == "edit_file" else [name + fields, f"<function={name}>{marked}"]
+    for text in texts:
+        assert _quoted(text, written, name)
+    assert not _quoted(texts[0], wanted, name) and not _quoted(texts[-1], wanted, name)
+    other = json.dumps({"name": name, "arguments": {"id": "seven", **written}})
+    assert _quoted(other, written, name) and not _quoted(other, {"id": 7, **written}, name)
 
 
 @pytest.mark.parametrize(
