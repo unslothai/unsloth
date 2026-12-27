@@ -1627,17 +1627,50 @@ def _unquoted_expansion_indexes(
     )
 
 
+# A `#` may be marked by now.
+_PARAM_PART_RE = re.compile(
+    r"(?P<open>\$\{(?:!\w+[@*]|[!#\x05]?\w+(?:\[(?:[^][{}()`'\"\\\s;&|<>]|\$\{\w+\})*\])?|[@*#\x05?$!-])"
+    r"(?P<op>[#\x05%^,]|//?|:(?![-=+?]))?)|\$[${]|[/{}()`'\"\\\s;&|<>]"
+)
+
+
+def _expansion_pattern_spans(text: str, states: "list[str]") -> "list[tuple[int, int]]":
+    """Where `*` is no file pattern, as in `${f#*:}`. In `${f:-*}` and `${f/x/*}` it still is one."""
+    spans: "list[tuple[int, int]]" = []
+    inner: "list[tuple[int, int]]" = []
+    split = False  # the outermost expansion is more than one plain word: read it as before
+    opened: "list[list]" = []  # [start, end or None while its pattern lasts, op, inside a pattern]
+    for part in _PARAM_PART_RE.finditer(text):
+        at, found = part.start(), part.group()
+        if found == "${" or (part["open"] and states[at] not in ("", '"')):
+            return []  # sed's `${`, not the shell's
+        if found not in ("/", "}", "$$") and not part["open"]:
+            split = bool(opened)
+        elif states[at] or found == "$$":
+            continue
+        elif part["open"]:
+            inside = bool(opened) and (opened[-1][3] or opened[-1][1] is None)
+            opened.append([at, None if part["op"] else part.end(), part["op"], inside])
+        elif found == "/":
+            if opened and opened[-1][1] is None and opened[-1][2][0] == "/":
+                opened[-1][1] = at
+        elif opened:
+            start, end, _op, inside = opened.pop()
+            if not inside:
+                inner.append((start, at if end is None else end))
+            if not opened:
+                spans += [] if split else inner
+                inner, split = [], False
+    return spans
+
+
 def _unquoted_glob_indexes(text: str, tokens: "list[str]", punctuation: str) -> "frozenset[int]":
     """Globs bash expands (not quoted ones), since in `sed *` a filename may become sed's script."""
     if not any(char in _GLOB_CHARS for char in text) or _QUOTED_GLOB_MARK in text:
         return frozenset()
     states = _shell_quote_states(text)
-    # The `*` in `${f#*:}` is no file pattern.
-    at = text.find("${")
-    while at >= 0:
-        end = _brace_param_span(text, at)
-        states[at:end] = ["$"] * (end - at)
-        at = text.find("${", end)
+    for start, end in _expansion_pattern_spans(text, states):
+        states[start:end] = ["$"] * (end - start)
     masked = "".join(
         _QUOTED_GLOB_MARK if char in _GLOB_CHARS and states[index] else char
         for index, char in enumerate(text)
@@ -2210,7 +2243,8 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
     posix = _shell_is_posix() if posix is None else posix
     blocked = _scan_blocked_shell_words(command, posix = posix)
     if posix and any(mark in command for mark in _HIDES_FROM_SHLEX):
-        blocked |= _scan_blocked_shell_words(command, posix = posix, as_run = True)
+        as_run = _scan_blocked_shell_words(command, posix = posix, as_run = True)
+        blocked |= {word.replace(_HASH_MARK, "#") for word in as_run}
     # The shell runs only python here; the inert body was screened as Python instead of as shell words.
     if posix and blocked and _is_screened_python_heredoc(command):
         return set()
@@ -2245,9 +2279,11 @@ def _scan_blocked_shell_words(
             blocked |= _scan_blocked_shell_words(
                 "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1, _budget = _budget
             )
-        # A `#` left is text, but not to shlex.
-        command = "".join([*around, command[end:]]).replace("#", _HASH_MARK)
+        command = "".join([*around, command[end:]])
     command = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
+    if as_run:
+        # A `#` left is text, but not to shlex.
+        command = command.replace(_HASH_MARK, "\x06").replace("#", _HASH_MARK)
 
     command = _join_escaped_newlines(command)
 
@@ -8896,13 +8932,18 @@ def _terminal_is_high_risk(
         return True
     # quoted_newlines_kept is scanned too: a quoted newline is data (it ends a sed comment).
     for text in {normalized, expanded, quoted_newlines_kept}:
-        if _as_run:
+        hash_marked = _as_run and _HASH_MARK not in text
+        if hash_marked:
             # Marked, not only here: the helpers below lex the text again.
             text = text.replace("#", _HASH_MARK)
         try:
             lexer = shlex.shlex(text, posix = True, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
-            tokens = [token.replace(_HASH_MARK, "#") for token in lexer]
+            if _as_run:
+                lexer.commenters = ""
+            tokens = list(lexer)
+            if hash_marked:
+                tokens = [token.replace(_HASH_MARK, "#") for token in tokens]
         except ValueError:
             return True
         # The sandbox dir is a working dir, not a boundary: absolute operands can reach the user's files.
