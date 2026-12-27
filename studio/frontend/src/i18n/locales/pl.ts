@@ -112,6 +112,12 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  imageStop: {
+    oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",
+    temporaryOrdered: "Zatrzymano. Obraz był już zamówiony. Zostanie zachowany tylko wtedy, gdy zapiszesz ten czat.",
+    failed: "Nie udało się utworzyć zatrzymanego obrazu: {reason}",
+  },
   imageViewer: {
     title: "Obraz",
     description:

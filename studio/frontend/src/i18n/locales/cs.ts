@@ -112,6 +112,12 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  imageStop: {
+    oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",
+    temporaryOrdered: "Zastaveno. Obrázek už byl objednaný. Zůstane zachován, jen když tento chat uložíte.",
+    failed: "Zastavený obrázek se nepodařilo vytvořit: {reason}",
+  },
   imageViewer: {
     title: "Obrázek",
     description:

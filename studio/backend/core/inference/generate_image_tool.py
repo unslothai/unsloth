@@ -48,6 +48,15 @@ STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
     "gallery when it arrives. Do not order it again; tell the user where to find it."
 )
+STOPPED_ORDERED = "Stopped. The picture was already ordered, so it is still saved to the Images gallery when it arrives."
+STOPPED_ORDERED_TEMPORARY = (
+    "Stopped. The picture was already ordered. This chat is temporary, so the Images gallery lists it only after "
+    "the chat is saved."
+)
+STILL_DRAWING_TEMPORARY = (
+    "The provider is still drawing this picture and charges for it either way. This chat is temporary, so the "
+    "Images gallery lists the picture only after the chat is saved. Do not order it again; tell the user so."
+)
 ERR_NO_LOOP = "Error: Unsloth Studio could not reach its server loop to run this tool. Try again."
 
 _DESCRIPTION = (
@@ -715,6 +724,7 @@ def _run_connected(
     from utils.account_context import arun_as
 
     from core.inference.chat_media_swap import connected_orders
+    from core.inference.temporary_media import temporary_chat
 
     provider_id, model = connected
     ordered = connected_orders.get()
@@ -742,9 +752,11 @@ def _run_connected(
             if turn >= _MAX_CONNECTED_PER_REPLY:
                 return ENOUGH_ORDERED.format(ordered = turn, made = sum(ordered), model = model)
             ordered.append(False)
+    paid_for = threading.Event()
     future = asyncio.run_coroutine_threadsafe(
-        arun_as(account, _external_image_generation(request, None)), loop
+        arun_as(account, _external_image_generation(request, None, paid_for.set)), loop
     )
+    temporary = temporary_chat.get() is not None
     text = _await_render(
         future,
         future.cancel,
@@ -753,8 +765,10 @@ def _run_connected(
         cancel_event,
         timeout,
         account,
-        late = STILL_DRAWING,
+        late = STILL_DRAWING_TEMPORARY if temporary else STILL_DRAWING,
     )
+    if text == ERR_STOPPED and paid_for.is_set():
+        text = STOPPED_ORDERED_TEMPORARY if temporary else STOPPED_ORDERED
     if ordered is not None:
         ordered[turn] = text.startswith("Generated")
     return text

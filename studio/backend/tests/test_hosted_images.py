@@ -183,7 +183,11 @@ def chat(monkeypatch, tmp_path):
     monkeypatch.setattr(image_gallery, "gallery_dir", lambda: gallery)
     calls = []
 
-    async def fake(body, request):
+    async def fake(
+        body,
+        request,
+        _on_ordered = None,
+    ):
         calls.append((body, request))
         meta = dict(prompt = body.prompt, width = 32, height = 32, steps = 1, guidance = 1, seed = 0)
         record = image_gallery.save(Image.new("RGB", (32, 32), "blue"), {**meta, "created_at": 1.0})
@@ -259,7 +263,7 @@ def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
     run, calls, _workdir = chat
     draw = routes._external_image_generation
 
-    async def refuse_the_third(body, request):
+    async def refuse_the_third(body, request, _on_ordered):
         done = await draw(body, request)
         if len(calls) == 3:
             raise routes.HTTPException(status_code = 502, detail = "refused")
@@ -329,7 +333,7 @@ def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
     _run_tool, _calls, workdir = chat
     draw, arrived = routes._external_image_generation, threading.Event()
 
-    async def slow(body, request):
+    async def slow(body, request, _on_ordered):
         await asyncio.sleep(1.5)
         done = await draw(body, request)
         arrived.set()
@@ -342,6 +346,36 @@ def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
     assert "Do not order it again" in text and not text.startswith("Error")
     assert arrived.wait(5)
     assert len(list(image_gallery.gallery_dir().glob("*.png"))) == 1
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+@pytest.mark.parametrize("charged", [True, False])
+def test_a_stopped_chat_says_what_becomes_of_a_paid_picture(chat, monkeypatch, charged, temporary):
+    from core.inference import generate_image_tool, temporary_media
+    from routes import inference as routes
+
+    _run_tool, _calls, workdir = chat
+    stop = threading.Event()
+
+    async def ordered(body, request, on_ordered):
+        if charged:
+            on_ordered()
+        stop.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(routes, "_external_image_generation", ordered)
+    token = temporary_media.temporary_chat.set("chat-1" if temporary else None)
+    try:
+        text = generate_image_tool.run_generate_image(
+            {"prompt": "a fox"}, workdir = str(workdir), cancel_event = stop
+        )
+    finally:
+        temporary_media.temporary_chat.reset(token)
+    if not charged:
+        assert text == generate_image_tool.ERR_STOPPED
+    else:
+        assert text.startswith("Stopped. The picture was already ordered")
+        assert ("after the chat is saved" in text) is temporary
 
 
 @pytest.mark.parametrize("owner,code", [(True, None), (False, 403)])
@@ -449,26 +483,151 @@ def test_one_unusable_picture_does_not_lose_the_paid_ones(page, item):
         asyncio.run(page.draw("openai"))
 
 
-def test_stop_keeps_the_pictures_that_already_arrived(page):
-    async def run():
-        orders, waiting = [], asyncio.Event()
+def _slow_provider(
+    page,
+    provider,
+    fail = False,
+):
+    """Connects a stand-in that holds each order until ``answer`` is set."""
+    orders, answer = [], asyncio.Event()
 
-        async def handler(request):
-            orders.append(request)
-            if len(orders) == 3:
-                waiting.set()
-                await asyncio.sleep(30)
+    async def handler(request):
+        orders.append(request)
+        await answer.wait()
+        if fail:
+            return httpx.Response(500, json = {"error": {"message": "out of paint"}})
+        if provider == "gemini":
             return _gemini_reply(_b64(_png()))
+        return httpx.Response(200, json = {"data": [{"b64_json": _b64(_png())}] * 3})
 
-        page.connect(handler)
-        drawing = asyncio.create_task(page.draw("gemini", 3))
-        await asyncio.wait_for(waiting.wait(), 5)
-        await asyncio.sleep(0.05)
-        assert page.routes._stop_external_image_runs() is True
-        return await asyncio.wait_for(drawing, 5)
+    page.connect(handler)
+    return orders, answer
 
-    assert len(asyncio.run(run())) == 2
-    assert len(list(page.folder.glob("*.png"))) == 2
+
+async def _until(check):
+    for _ in range(500):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never happened")
+
+
+def _page_run(run):
+    return SimpleNamespace(scope = {}, headers = {"x-unsloth-run-sequence": run})
+
+
+@pytest.mark.parametrize("provider, orders_sent", [("gemini", 3), ("openai", 1)])
+def test_stop_after_the_order_still_saves_the_pictures(page, provider, orders_sent):
+    routes = page.routes
+
+    async def run():
+        orders, answer = _slow_provider(page, provider)
+        drawing = asyncio.create_task(page.draw(provider, 3, _page_run("a")))
+        await _until(lambda: len(orders) == orders_sent)
+        assert routes._external_image_progress("a") == {
+            "active": True,
+            "target": "connection",
+            "run": "a",
+            "arriving": 0,
+        }
+        assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
+        # Neither a second Stop nor the reloaded page takes it for a run to wait for.
+        assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
+        assert routes._external_image_progress("a") == {"arriving": 3}
+        answer.set()
+        made = await asyncio.wait_for(drawing, 5)
+        await _until(lambda: not routes._external_image_runs)
+        assert routes._external_image_progress("a") == {"arriving": 0}
+        return made, orders
+
+    made, orders = asyncio.run(run())
+    assert len(made) == 3 and len(orders) == orders_sent
+    assert len(list(page.folder.glob("*.png"))) == 3
+
+
+def test_stop_before_the_order_orders_nothing(page, monkeypatch):
+    routes, begun, go = page.routes, threading.Event(), threading.Event()
+
+    def slow(*_args, **_kwargs):
+        begun.set()
+        go.wait(5)
+        return [_png()]
+
+    monkeypatch.setattr(routes, "_external_edit_uploads", slow)
+
+    async def run():
+        orders, _answer = _slow_provider(page, "gemini")
+        edit = {"workflow": "edit", "init_image": _b64(_png())}
+        drawing = asyncio.create_task(page.draw("gemini", **edit))
+        await asyncio.to_thread(begun.wait, 5)
+        assert routes._stop_external_image_runs() == {"cancelled": True, "ordered": 0}
+        go.set()
+        with pytest.raises(routes.HTTPException, match = "cancelled"):
+            await asyncio.wait_for(drawing, 5)
+        return orders
+
+    assert asyncio.run(run()) == []
+    assert not list(page.folder.glob("*.png"))
+
+
+def test_stop_ends_the_work_of_a_server_on_the_own_network(page, monkeypatch):
+    row = {"provider_type": "custom", "display_name": "sd-server", "is_enabled": True}
+    monkeypatch.setattr(
+        page.routes.providers_db,
+        "get_provider",
+        lambda _id: {**row, "base_url": "http://192.168.1.5:7860/v1"},
+    )
+
+    async def run():
+        orders, _answer = _slow_provider(page, "openai")
+        drawing = asyncio.create_task(page.draw("openai"))
+        await _until(lambda: orders)
+        assert page.routes._stop_external_image_runs() == {"cancelled": True, "ordered": 0}
+        with pytest.raises(page.routes.HTTPException, match = "cancelled"):
+            await asyncio.wait_for(drawing, 5)
+
+    asyncio.run(run())
+
+
+def test_an_order_that_fails_after_stop_says_so(page):
+    async def run():
+        orders, answer = _slow_provider(page, "gemini", fail = True)
+        drawing = asyncio.create_task(page.draw("gemini"))
+        await _until(lambda: orders)
+        assert page.routes._stop_external_image_runs()["ordered"] == 1
+        answer.set()
+        with pytest.raises(page.routes.HTTPException, match = "out of paint"):
+            await asyncio.wait_for(drawing, 5)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatch, temporary):
+    from core.inference import image_gallery, temporary_media
+
+    monkeypatch.setattr(temporary_media, "_saved", lambda _chat: False)
+    page.routes._external_image_saves.clear()
+
+    async def run():
+        orders, answer = _slow_provider(page, "gemini")
+        temporary_media.temporary_chat.set("chat-1" if temporary else None)
+        drawing = asyncio.create_task(page.draw("gemini", request = None))
+        await _until(lambda: orders)
+        drawing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drawing
+        # What the chat's Stop asks to tell the user.
+        assert page.routes._external_image_progress() == {"arriving": 1}
+        answer.set()
+        await asyncio.gather(*page.routes._external_image_saves)
+        await _until(lambda: not page.routes._external_image_runs)
+        return orders
+
+    assert len(asyncio.run(run())) == 1
+    assert len(list(page.folder.glob("*.png"))) == 1
+    # A temporary chat's picture stays out of the gallery until the chat is saved.
+    assert len(image_gallery.list_images()) == (0 if temporary else 1)
 
 
 def test_a_chat_stopped_while_the_picture_is_saved_keeps_it(page, monkeypatch):
@@ -506,8 +665,8 @@ def test_stop_on_the_images_page_spares_a_chat_picture(page):
         page.connect(handler)
         drawing = asyncio.create_task(page.draw("gemini", request = None))
         await asyncio.wait_for(ordered.wait(), 5)
-        assert page.routes._external_image_run_active() is False
-        assert page.routes._stop_external_image_runs() is False
+        assert page.routes._external_image_progress() == {"arriving": 0}
+        assert page.routes._stop_external_image_runs()["cancelled"] is False
         return await drawing
 
     assert len(asyncio.run(run())) == 1
@@ -580,39 +739,42 @@ def test_a_failed_order_is_sent_once_and_never_shows_the_key(page, reply, said):
 
 
 def test_stop_ends_only_the_run_of_the_page_that_asked(page):
+    from utils.account_context import AccountContext, bind_account, reset_account
+
     def tab(sequence = None):
         headers = {"x-unsloth-run-sequence": sequence} if sequence else {}
         return SimpleNamespace(scope = {}, headers = headers)
 
     async def stop(request):
         reply = await page.routes.cancel_diffusion_generation("connection", "u", request)
-        return reply["cancelled"]
+        return reply["ordered"]
 
     async def run():
-        ordered, orders = asyncio.Event(), []
-
-        async def handler(request):
-            orders.append(request)
-            if len(orders) == 3:
-                ordered.set()
-            await asyncio.sleep(30)
-
-        page.connect(handler)
-        mine, other, api = (
+        orders, answer = _slow_provider(page, "gemini")
+        drawn = [
             asyncio.create_task(page.draw("gemini", request = request))
             for request in (tab("mine"), tab("other"), tab())
-        )
-        await asyncio.wait_for(ordered.wait(), 5)
-        assert await stop(tab("gone")) is False
-        assert await stop(tab("mine")) is True
-        with pytest.raises(page.routes.HTTPException) as stopped:
-            await asyncio.wait_for(mine, 5)
-        assert stopped.value.status_code == 409
-        await asyncio.sleep(0.05)
-        assert not other.done() and not api.done()
+        ]
+        await _until(lambda: len(orders) == 3)
+        progress = page.routes._external_image_progress
+        assert await stop(tab("gone")) == 0
+        assert await stop(tab("mine")) == 1
+        # Another tab's run goes on under its own name, which that tab's Stop needs after a reload.
+        assert progress("other") == {
+            "active": True,
+            "target": "connection",
+            "run": "other",
+            "arriving": 1,
+        }
+        assert progress("mine")["run"] not in (None, "mine")
+        bound = bind_account(AccountContext("someone-else", "someone"))
+        assert progress() == {"arriving": 0} and await stop(tab()) == 0
+        reset_account(bound)
         # An older page and API users send no id: every run of the account ends, as before.
-        assert await stop(tab()) is True
-        ended = await asyncio.wait_for(asyncio.gather(other, api, return_exceptions = True), 5)
-        assert [error.status_code for error in ended] == [409, 409]
+        assert await stop(tab()) == 3
+        assert progress() == {"arriving": 3}
+        answer.set()
+        return await asyncio.wait_for(asyncio.gather(*drawn), 5), orders
 
-    asyncio.run(run())
+    made, orders = asyncio.run(run())
+    assert [len(images) for images in made] == [1, 1, 1] and len(orders) == 3

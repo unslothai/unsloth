@@ -6751,6 +6751,13 @@ class DiffusionGenerateProgressResponse(BaseModel):
         description = "'connection' when the run is on a saved image connection, so a page that "
         "resumed it sends Stop to POST /images/generate/cancel?target=connection",
     )
+    run: Optional[str] = Field(
+        None, description = "X-Unsloth-Run-Sequence of that connection run, so Stop can name it"
+    )
+    arriving: int = Field(
+        0,
+        description = "Images of stopped connection runs that were already ordered and are saved when they come",
+    )
 
 
 class DiffusionLoadProgressResponse(BaseModel):

@@ -7359,6 +7359,18 @@ export function createOpenAIStreamAdapter(
         for (const { toolCallId, toolApprovalId } of toolCallParts) {
           if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
         }
+        if (
+          isExternalModelId(createImageGenerator) &&
+          toolCallParts.some((part) => part.toolName === "generate_image" && part.result === undefined)
+        ) {
+          const temporary = !!resolvedThreadId && isThreadIncognito(resolvedThreadId);
+          void import("@/features/images/connection-run")
+            .then(async ({ chatStillOrderedNotice, ORDERED_NOTICE }) => {
+              const notice = await chatStillOrderedNotice(temporary);
+              if (notice) toast.info(notice, ORDERED_NOTICE);
+            })
+            .catch(() => {});
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
