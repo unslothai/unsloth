@@ -249,7 +249,7 @@ def _pinned(
     setattr(
         pipe,
         diffusion._PINNED_LORA_SCALES_ATTR,
-        tuple((layer, "style", base) for layer in m.modules_),
+        tuple((layer, "style", (base, 1)) for layer in m.modules_),
     )
     return lambda strength: diffusion._set_pinned_lora_scales(pipe, {"style": strength})
 
@@ -309,9 +309,13 @@ def _put_factors(m, new):
         layer.lora_B[name].weight.copy_(b)
 
 
-def _put(m, new):
+def _put(
+    m,
+    new,
+    weights = {"style": 1.0, "other": 1.0},
+):
     _put_factors(m, new)
-    return cols.refit(m, {key: row[3] for key, row in new.items()})
+    return cols.refit(m, {key: row[3] for key, row in new.items()}, weights)
 
 
 @pytest.mark.parametrize(
@@ -347,7 +351,7 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
                     its = getattr(getattr(m, t), side)[name].weight
                     getattr(getattr(fresh, t), side)[name].weight.copy_(its)
         new = _trade(m, fresh, rank, targets)
-        assert cols.can_take(m, new)
+        assert cols.can_take(m, new, dict.fromkeys(names, 1.0))
         assert _put(m, new) == 3
         got = gemm.shared_rotq_linears(x, linears)
         cols.install(fresh)
@@ -381,14 +385,37 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
 
 
+@pytest.mark.parametrize("size, split", [(0.002, 1), (0.006, 2), (0.012, None)])
+def test_a_lora_at_a_high_strength_is_split_as_a_load_at_that_strength(monkeypatch, size, split):
+    m, x = _attn(size = 0.01), _x()
+    linears, fresh = tuple(getattr(m, t) for t in QKV), _attn(size = size)
+    set_strength = _pinned(m, monkeypatch)
+    with torch.no_grad():
+        cols.install(m)
+        group, new = cols.group_of(linears), _trade(m, fresh, 16)
+        for t in QKV:
+            getattr(fresh, t).scaling["style"].fill_(2.0)
+        cols.install(fresh)
+        want = tuple(getattr(fresh, t) for t in QKV)
+        its = cols.group_of(want)
+        assert (its and its.copies) == split
+        assert cols.can_take(m, new, {"style": 2.0}) == bool(split)
+        if split:
+            assert set_strength(0.0)
+            _put(m, new, {"style": 2.0})
+            assert set_strength(2.0) and group.split == split
+            got = gemm.shared_rotq_linears(x, linears)
+            assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
+
+
 def test_a_lora_that_needs_more_columns_than_the_loaded_one_has_does_not_fit():
     m, strong = _attn(), _attn(size = 0.03)
     with torch.no_grad():
         cols.install(m)
-        assert not cols.can_take(m, _trade(m, strong, 16))
+        assert not cols.can_take(m, _trade(m, strong, 16), {"style": 1.0})
         for t in QKV:
             getattr(strong, t).lora_B["style"].weight.mul_(1e4)
-        assert not cols.can_take(m, _trade(m, strong, 16))
+        assert not cols.can_take(m, _trade(m, strong, 16), {"style": 1.0})
 
 
 def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeypatch):

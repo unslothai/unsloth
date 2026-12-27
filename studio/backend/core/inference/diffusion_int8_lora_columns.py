@@ -482,13 +482,22 @@ def _factors(
     return _rotated(a, rec[1]), b, ws
 
 
-def _split_of(group: Any, new: dict) -> Optional[int]:
-    """The copies a load with these LoRAs would choose (``new``: (id(layer), adapter) -> (A, B, scale at strength 1, rank)), or None: too wide."""
+def _split_of(
+    group: Any,
+    new: dict,
+    weights: Optional[dict] = None,
+) -> Optional[int]:
+    """The copies a load with these LoRAs would choose (``new``: (id(layer), adapter) -> (A, B, scale at strength 1, rank);
+    ``weights``: adapter -> strength, the present ones without it), or None: too wide."""
     ranks, copies = 0, 1
     for _li, layer, name, _at, room, rank in group.fits:
         a = b = None
+        if weights is not None:
+            room = float(_room(layer, name, 0.0))
         if (id(layer), name) in new:
             a, b, room, rank = new[id(layer), name]
+        if weights is not None:
+            room = room * max(1.0, abs(weights.get(name, 0.0)))
         if not rank:
             continue
         got = quantize(*_factors(layer, name, rank, a, b), abs(room))
@@ -499,10 +508,10 @@ def _split_of(group: Any, new: dict) -> Optional[int]:
     return None if width > group.width else min(MAX_COPIES, width // max(ranks, 1))
 
 
-def can_take(transformer: Any, new: dict) -> bool:
-    """Whether the columns of ``transformer`` hold other factors, split as a load with them would (``new``: see ``_split_of``)."""
+def can_take(transformer: Any, new: dict, weights: dict) -> bool:
+    """Whether the columns of ``transformer`` hold other factors, split as a load with them would (see ``_split_of``)."""
     return all(
-        _split_of(g, new) is not None
+        _split_of(g, new, weights) is not None
         for g in _groups(transformer)
         if any((id(f[1]), f[2]) in new for f in g.fits)
     )
@@ -533,8 +542,13 @@ def _write(group: Any, split: int) -> None:
     group.split = split
 
 
-def refit(transformer: Any, swapped: Optional[dict] = None) -> int:
-    """Call after an in-place strength write; keeps shapes and tensors. ``swapped``: (id(layer), adapter) with new factors -> their rank."""
+def refit(
+    transformer: Any,
+    swapped: Optional[dict] = None,
+    weights: Optional[dict] = None,
+) -> int:
+    """Call after an in-place strength write; keeps shapes and tensors. ``swapped``: (id(layer), adapter) with new factors -> their
+    rank; ``weights``: adapter -> the strength that is written next, which a load would split for."""
     import torch
 
     if transformer is None or not hasattr(transformer, "modules"):
@@ -544,6 +558,8 @@ def refit(transformer: Any, swapped: Optional[dict] = None) -> int:
         for g in _groups(transformer):
             mine, stale = [], []
             for fit, scale in zip(g.fits, g.scales.tolist()):
+                if weights is not None:
+                    scale = weights.get(fit[2], 0.0) * float(_room(fit[1], fit[2], 0.0))
                 room = _room(fit[1], fit[2], scale)
                 if (id(fit[1]), fit[2]) in swapped:
                     fit[4], fit[5] = room, swapped[id(fit[1]), fit[2]]

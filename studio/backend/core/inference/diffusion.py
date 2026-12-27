@@ -1505,10 +1505,10 @@ def _load_lora_specs(pipe: Any) -> list:
 
 # Adapters baked into already quantized weights; _unsloth_loras_baked also stays set after a declined quantize.
 _QUANT_FILE_LORA_BAKE_ATTR = "_unsloth_quant_file_loras_baked"
-# (module, adapter, base) per baked LoRA scale held as a device tensor; base is the scale at weight 1.
-_PINNED_LORA_SCALES_ATTR = "_unsloth_pinned_lora_scales"
+# (module, adapter, (alpha, divisor)) per baked LoRA scale held as a device tensor; see _lora_strength.
+_PINNED_LORA_SCALES_ATTR = lora_slot.SCALES_ATTR
 # (module, adapter) for baked LoRA layers outside the denoisers; their scales stay floats.
-_PINNED_LORA_SIDE_ATTR = "_unsloth_pinned_lora_side"
+_PINNED_LORA_SIDE_ATTR = lora_slot.SIDE_ATTR
 
 
 def _side_lora_layers(pipe: Any) -> list:
@@ -1553,6 +1553,11 @@ def _group_stream_card(pipe: Any) -> Any:
     return cards.pop() if len(cards) == 1 else None
 
 
+def _lora_strength(weight: float, alpha: Any, divisor: float) -> float:
+    """As PEFT's ``set_scale``: a file's fp16 or bf16 alpha rounds the product, so a change must round as a load does."""
+    return float(float(weight) * alpha / divisor)
+
+
 def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     """Call before compile and graph capture: a float scale is baked into both, so each new weight would recompile."""
     if not getattr(pipe, "_unsloth_loras_baked", False) or getattr(
@@ -1590,9 +1595,11 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                 if device.type != want:
                     return 0
                 r = module.r[adapter]
-                alpha = float(module.lora_alpha[adapter])  # a tensor when the file has .alpha keys
+                alpha = module.lora_alpha[adapter]  # a tensor when the file has .alpha keys
+                if isinstance(alpha, torch.Tensor):
+                    alpha = alpha.detach().cpu()
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
-                base = alpha / (math.sqrt(r) if rslora else r)
+                base = alpha, (math.sqrt(r) if rslora else r)
                 found.append((module, adapter, base, float(value), device))
     if not found:
         return 0
@@ -1641,7 +1648,7 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
         return False
     with torch.no_grad():
         for module, adapter, base in pinned:
-            module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
+            module.scaling[adapter].fill_(_lora_strength(weights.get(adapter, 0.0), *base))
     from .diffusion_int8_lora_columns import refit as refit_lora_columns
 
     try:
@@ -20464,15 +20471,12 @@ class DiffusionBackend:
         """LoRAs that run beside quantized weights: each new one takes the tensors of one that leaves. False: reload."""
         if (
             not any(wanted.values())
-            or not lora_slot.enabled()
-            or lora_quant_merge.merged(pipe)
+            or not lora_slot.count(pipe)
             or not _pinned_lora_scales_ready(pipe)
-            or lora_files.kron_names(pipe)
-            or getattr(pipe, _PINNED_LORA_SIDE_ATTR, None)
         ):
             return False
         names = {path: name for (name, path, _w) in desired}
-        files = [path for path, left in wanted.items() if left]
+        files = {path: left[0] for path, left in wanted.items() if left}
         slots = [name for (name, _p, weight) in updated if not weight]
         if len(files) > len(slots) or any(len(left) > 1 for left in wanted.values()):
             return False
@@ -20484,7 +20488,14 @@ class DiffusionBackend:
 
         started = time.perf_counter()
         try:
-            planned = lora_slot.plan(pipe, files, slots, getattr(state.family, "name", None), check)
+            planned = lora_slot.plan(
+                pipe,
+                files,
+                slots,
+                {n: w for (n, _p, w) in updated},
+                getattr(state.family, "name", None),
+                check,
+            )
         except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
             if cancel.is_set() or isinstance(exc, LoraSelectionError):
                 raise
@@ -20492,22 +20503,23 @@ class DiffusionBackend:
             return False
         check()
         taken = {slot: path for (slot, _rows), path in zip(planned, files)}
-        off = tuple((n, "" if n in taken else p, 0.0) for (n, p, _w) in updated)
+        # no file name: the ones that stay share INT8 columns with the one that leaves, so an error may leave theirs half written
+        off = tuple((n, "", 0.0) for (n, _p, _w) in updated)
         now = tuple(
-            (n, taken[n], wanted[taken[n]][0]) if n in taken else (n, p, w) for (n, p, w) in updated
+            (n, taken[n], files[taken[n]]) if n in taken else (n, p, w) for (n, p, w) in updated
         )
+        weights = {n: w for (n, _p, w) in now}
         try:
             # all off until every tensor is written: an error in the middle must not leave half a LoRA on
             pipe._unsloth_loras = off
             _set_pinned_lora_scales(pipe, {})
-            bases = lora_slot.write(pipe, planned)
+            bases = lora_slot.write(pipe, planned, weights)
             pinned = getattr(pipe, _PINNED_LORA_SCALES_ATTR)
             setattr(
                 pipe,
                 _PINNED_LORA_SCALES_ATTR,
                 tuple((m, a, bases.get((id(m), a), base)) for (m, a, base) in pinned),
             )
-            weights = {n: w for (n, _p, w) in now}
             if not _set_pinned_lora_scales(pipe, weights):
                 raise RuntimeError("the LoRA strengths are no longer on the card")
         except Exception as exc:  # noqa: BLE001 - the LoRAs are off, only a reload brings them back
@@ -24647,6 +24659,7 @@ class DiffusionBackend:
             "digest_gates": _digest_gate_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
+            "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _load_lora_specs(state.pipe),
             "multi_gpu": self._multi_gpu_status(state.pipe),

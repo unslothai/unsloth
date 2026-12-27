@@ -17,6 +17,9 @@ SLOT_ENV = "UNSLOTH_DIFFUSION_LORA_SLOT"
 _SHOWN_ATTR = "_unsloth_lora_slot_names"
 # norms and biases that a LoRA changed besides its layers: they do not leave with its factors
 _CHANGES_ATTR = "_unsloth_lora_changes"
+_DIFFUSERS_CHANGES = ("_transformer_norm_layers", "_overwritten_params")
+SCALES_ATTR = "_unsloth_pinned_lora_scales"
+SIDE_ATTR = "_unsloth_pinned_lora_side"
 
 
 class NoFit(ValueError):
@@ -25,6 +28,25 @@ class NoFit(ValueError):
 
 def enabled() -> bool:
     return (os.environ.get(SLOT_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def count(pipe: Any) -> int:
+    """How many loaded LoRAs others can take the place of; 0: another LoRA needs a reload."""
+    from .diffusion_lora_files import kron_names
+    from .diffusion_lora_quant_merge import merged
+
+    held = getattr(pipe, "__dict__", {})
+    if (
+        not enabled()
+        or not held.get("_unsloth_loras_baked")
+        or not held.get(SCALES_ATTR)
+        or held.get(SIDE_ATTR)
+        or merged(pipe)
+        or kron_names(pipe)
+        or _changed(pipe)
+    ):
+        return 0
+    return len(held.get("_unsloth_loras") or ())
 
 
 def shown(pipe: Any, name: str) -> str:
@@ -66,7 +88,7 @@ def _empty_copy(root: Any) -> Any:
 
 
 def _read(pipe: Any, path: str, family: Optional[str]) -> dict:
-    """``{denoiser attribute: {layer: (A, B, scale at strength 1)}}``, made by the loader that a load uses, on empty copies of
+    """``{denoiser attribute: {layer: (A, B, (alpha, divisor))}}``, made by the loader that a load uses, on empty copies of
     the denoisers: the running model is not touched."""
     import torch
 
@@ -96,7 +118,9 @@ def _read(pipe: Any, path: str, family: Optional[str]) -> dict:
             if "new" not in layer.lora_A or not _plain(layer, "new"):
                 raise NoFit(f"{name} is no plain LoRA layer")
             a, b = layer.lora_A["new"].weight.detach(), layer.lora_B["new"].weight.detach()
-            out[attr][name] = (a, b, float(layer.scaling["new"]))
+            rank = layer.r["new"]
+            rslora = (getattr(layer, "use_rslora", None) or {}).get("new")
+            out[attr][name] = (a, b, (layer.lora_alpha["new"], math.sqrt(rank) if rslora else rank))
     if not any(out.values()):
         raise NoFit("no layer of this model")
     return out
@@ -112,7 +136,7 @@ def _padded(value: Any, like: Any, dim: int) -> Any:
 
 
 def _fitted(live: dict, new: dict, slot: str) -> list:
-    """``[(layer, A, B, scale at strength 1, rank)]`` for every layer of ``slot``; one that the new LoRA leaves alone gets zeros."""
+    """``[(layer, A, B, (alpha, divisor), rank)]`` for every layer of ``slot``; one that the new LoRA leaves alone gets zeros."""
     mine = {name: layer for name, layer in live.items() if slot in layer.lora_A}
     if set(new) - set(mine):
         raise NoFit("it changes layers that the loaded one does not")
@@ -123,7 +147,7 @@ def _fitted(live: dict, new: dict, slot: str) -> list:
         old_a, old_b = layer.lora_A[slot].weight, layer.lora_B[slot].weight
         if old_a.is_meta or old_b.is_meta:
             raise NoFit(f"{name} is not in memory")
-        a, b, base = new.get(name) or (old_a[:0], old_b[:, :0], 1.0)
+        a, b, base = new.get(name) or (old_a[:0], old_b[:, :0], (1.0, 1))
         if a.shape[0] > old_a.shape[0]:
             raise NoFit(f"its rank is {a.shape[0]}, the loaded one has {old_a.shape[0]}")
         if a.shape[1:] != old_a.shape[1:] or (b.shape[0], *b.shape[2:]) != (
@@ -135,12 +159,24 @@ def _fitted(live: dict, new: dict, slot: str) -> list:
     return out
 
 
-def plan(pipe: Any, files: list, slots: list, family: Optional[str], check: Any) -> list:
-    """Reads ``files`` and finds each a slot. ``[(slot, {denoiser attribute: fitted layers})]``, or ``NoFit``."""
+def _changed(pipe: Any) -> bool:
+    from .diffusion_transformer_quant import denoiser_modules
+    return bool(vars(pipe).get(_CHANGES_ATTR)) or any(
+        getattr(root, attr, None)
+        for _name, root in denoiser_modules(pipe)
+        for attr in _DIFFUSERS_CHANGES
+    )
+
+
+def plan(
+    pipe: Any, files: dict, slots: list, weights: dict, family: Optional[str], check: Any
+) -> list:
+    """Reads ``files`` (path -> strength) and finds each a slot. ``[(slot, {denoiser attribute: fitted layers})]``, or ``NoFit``.
+    ``weights``: adapter -> strength of the ones that stay."""
     from . import diffusion_int8_lora_columns as columns
     from .diffusion_transformer_quant import denoiser_modules
 
-    if vars(pipe).get(_CHANGES_ATTR):
+    if _changed(pipe):
         raise NoFit("a loaded one also changes norms or biases")
     live = {attr: _layers(root) for attr, root in denoiser_modules(pipe)}
     free, out = list(slots), []
@@ -155,18 +191,23 @@ def plan(pipe: Any, files: list, slots: list, family: Optional[str], check: Any)
                 continue
             out.append((slot, fitted))
             free.remove(slot)
+            weights = {**weights, slot: files[path]}
             break
         else:
             raise why
     for attr, root in denoiser_modules(pipe):
-        new = {(id(row[0]), slot): row[1:] for slot, fitted in out for row in fitted[attr]}
-        if not columns.can_take(root, new):
+        new = {
+            (id(layer), slot): (a, b, float(alpha / div), rank)
+            for slot, fitted in out
+            for layer, a, b, (alpha, div), rank in fitted[attr]
+        }
+        if not columns.can_take(root, new, weights):
             raise NoFit("the loaded one has too few INT8 columns")
     return out
 
 
-def write(pipe: Any, planned: list) -> dict:
-    """Writes every copy of the factors, on the card and in RAM. Returns ``{(id(layer), slot): scale at strength 1}``."""
+def write(pipe: Any, planned: list, weights: dict) -> dict:
+    """Writes every copy of the factors, on the card and in RAM. Returns ``{(id(layer), slot): (alpha, divisor)}``."""
     import torch
 
     from . import diffusion_int8_lora_columns as columns
@@ -186,9 +227,12 @@ def write(pipe: Any, planned: list) -> dict:
                     put(layer.lora_B[slot].weight, b)
                     rslora = (getattr(layer, "use_rslora", None) or {}).get(slot)
                     rank = layer.r[slot]
-                    layer.lora_alpha[slot] = base * (math.sqrt(rank) if rslora else rank)
+                    alpha, div = base
+                    layer.lora_alpha[slot] = float(alpha / div) * (
+                        math.sqrt(rank) if rslora else rank
+                    )
                     bases[id(layer), slot] = base
                     swapped[id(layer), slot] = rows
-            columns.refit(root, swapped)
+            columns.refit(root, swapped, weights)
         sync()
     return bases

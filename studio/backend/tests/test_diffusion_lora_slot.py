@@ -198,6 +198,7 @@ def test_other_loras_take_the_tensors_of_the_old_one_without_a_compile():
 
 def test_one_of_two_is_traded():
     state = _load([("one", 0.7), ("two", 1.0)])
+    assert slot.count(state.pipe) == 2
     _apply(state, [("one", 0.5), ("three", 0.75)])
     assert torch.equal(_picture(state), _picture(_load([("one", 0.5), ("three", 0.75)])))
     assert diff._baked_lora_names(state.pipe) == ["one", "three"]
@@ -258,6 +259,7 @@ def test_a_second_lora_or_the_switch_asks_for_the_reload(monkeypatch):
     state = _load([("one", 1.0)])
     _refused(state, [("one", 1.0), ("two", 1.0)])
     monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_SLOT", "0")
+    assert slot.count(state.pipe) == 0
     _refused(state, [("two", 1.0)])
 
 
@@ -287,6 +289,52 @@ def test_an_error_in_the_middle_leaves_no_half_lora(monkeypatch):
     for loras in ([("one", 1.0)], [("two", 1.0)]):  # both are read again
         _apply(state, loras)
         assert torch.equal(_picture(state), _picture(_load(loras)))
+
+
+def test_an_error_with_a_lora_that_stays_reads_that_one_again_too(monkeypatch):
+    """Its INT8 columns lie beside those of the one that leaves, so they can be half written as well."""
+    state = _load([("one", 1.0), ("two", 0.5)])
+    monkeypatch.setattr(slot, "write", lambda *_: (_ for _ in ()).throw(RuntimeError("no memory")))
+    with pytest.raises(dl.LoraReloadRequiredError):
+        _apply(state, [("three", 1.0), ("two", 0.5)])
+    assert [(p, w) for (_n, p, w) in state.pipe._unsloth_loras] == [("", 0.0)] * 2
+    with pytest.raises(dl.LoraReloadRequiredError):  # and not only a new strength
+        _apply(state, [("two", 1.0)])
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_a_strength_rounds_as_a_load_rounds_it(files, dtype):
+    from safetensors.torch import load_file
+
+    for seed, name in enumerate(("one", "two")):
+        path = str(files / f"{name}.safetensors")
+        alpha = torch.tensor(3.0 + 4 * seed, dtype = dtype)
+        save_file(
+            {k: alpha.clone() if k.endswith("alpha") else v for k, v in load_file(path).items()},
+            path,
+        )
+    state = _load([("one", 1.0)])
+    for loras in ([("one", 0.8)], [("two", 0.8)], [("two", 0.3)], [("one", 1.7)]):
+        _apply(state, loras)
+        assert torch.equal(_picture(state), _picture(_load(loras))), loras
+
+
+@pytest.mark.parametrize("who", ["the new one", "the loaded one"])
+def test_norms_that_diffusers_loads_ask_for_the_reload(files, who):
+    """diffusers writes the norm_q and norm_k weights of a FLUX LoRA into the model."""
+    from safetensors.torch import load_file
+
+    path = str(files / "two.safetensors")
+    size = _flux().transformer.get_submodule(DOUBLE + "norm_q").weight.shape
+    save_file(
+        {**load_file(path), f"transformer.{DOUBLE}norm_q.weight": torch.full(size, 3.0)}, path
+    )
+    old, new = ("one", "two") if who == "the new one" else ("two", "one")
+    state = _load([(old, 1.0)])
+    assert slot.count(state.pipe) == (old == "one")
+    assert not torch.equal(_picture(_load([("two", 1.0)])), _picture(_load([("one", 1.0)])))
+    _refused(state, [(new, 1.0)])
 
 
 def test_a_cancel_keeps_the_old_lora():
@@ -387,7 +435,7 @@ def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
 
     old, new = file("a", 4), file("another", 3)
     live, fresh = load(old), load(new)
-    slot.write(live, slot.plan(live, [new], ["a"], family, lambda: None))
+    slot.write(live, slot.plan(live, {new: 1.0}, ["a"], {}, family, lambda: None), {"a": 1.0})
     found, want = slot._layers(live.transformer), slot._layers(fresh.transformer)
     assert found.keys() == want.keys() and found
     for name, layer in want.items():
@@ -420,5 +468,5 @@ def test_a_lora_that_also_changes_norms_or_biases_asks_for_the_reload(tmp_path, 
     assert bool(vars(pipe).get(slot._CHANGES_ATTR)) == (old == "norms")
     before = {n: p.clone() for n, p in pipe.transformer.named_parameters()}
     with pytest.raises((slot.NoFit, RuntimeError)):
-        slot.plan(pipe, [paths[new]], ["a"], "krea-2", lambda: None)
+        slot.plan(pipe, {paths[new]: 1.0}, ["a"], {}, "krea-2", lambda: None)
     assert all(torch.equal(p, before[n]) for n, p in pipe.transformer.named_parameters())
