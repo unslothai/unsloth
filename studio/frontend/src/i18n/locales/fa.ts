@@ -7101,6 +7101,7 @@ export const fa = {
       editTitle: "ویرایش وظیفهٔ زمان‌بندی‌شده",
       name: "نام",
       namePlaceholder: "نام (اختیاری)",
+      nameVariables: "برای افزودن تاریخ به عنوان هر گفتگو از {variables} استفاده کنید.",
       instructions: "دستورالعمل‌ها",
       instructionsHint: "هر بار که وظیفه اجرا می‌شود برای مدل ارسال می‌شود.",
       instructionsPlaceholder: "دستورالعمل‌ها…",

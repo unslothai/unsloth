@@ -7126,6 +7126,7 @@ export const tr = {
       editTitle: "Zamanlanmış görevi düzenle",
       name: "Ad",
       namePlaceholder: "Ad (isteğe bağlı)",
+      nameVariables: "Her sohbetin başlığına tarih eklemek için {variables} kullanın.",
       instructions: "Talimatlar",
       instructionsHint: "Görev her çalıştığında modele gönderilir.",
       instructionsPlaceholder: "Talimatlar…",

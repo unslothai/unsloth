@@ -26,6 +26,8 @@ _CLOCK = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
 _LOCAL_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _LOCAL_MINUTE_FORMAT = "%Y-%m-%dT%H:%M"
 _MAX_TIMEZONE_LENGTH = 64
+_TITLE_VARIABLE = re.compile(r"\{\{\s*(date|time|datetime)\s*\}\}", re.IGNORECASE)
+_TITLE_FORMATS = {"date": "%Y-%m-%d", "time": "%H:%M", "datetime": "%Y-%m-%d %H:%M"}
 
 
 class InvalidSchedule(ValueError):
@@ -147,6 +149,21 @@ def resolve_timezone(name: str) -> ZoneInfo:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         raise InvalidSchedule(f"Unknown time zone: {name}") from None
+
+
+def title_for_run(title: str, timezone_name: str, started_ms: int) -> str:
+    """A task's title for one run: {{date}}, {{time}} and {{datetime}} become its start in the task's zone."""
+    if not _TITLE_VARIABLE.search(title):
+        return title
+    try:
+        zone = resolve_timezone(timezone_name)
+    except InvalidSchedule:
+        # A zone this machine no longer knows must not cost the run its answer.
+        return title
+    started = datetime.fromtimestamp(started_ms / 1000, tz = zone)
+    return _TITLE_VARIABLE.sub(
+        lambda variable: started.strftime(_TITLE_FORMATS[variable[1].lower()]), title
+    )
 
 
 def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:

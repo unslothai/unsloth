@@ -115,6 +115,8 @@ const NOTIFY_LABELS: Record<TaskNotify, TranslationKey> = {
   none: "scheduledTasks.form.notifyNone",
 };
 const NOTIFY_CHOICES: readonly TaskNotify[] = ["all", "failures", "none"];
+/** What the server fills in when a run's chat is titled. */
+const TITLE_VARIABLES = "{{date}}, {{time}}, {{datetime}}";
 const DAYS_OF_MONTH = Array.from({ length: 31 }, (_, index) => index + 1);
 
 function scrollBehavior(): ScrollBehavior {
@@ -810,6 +812,7 @@ export function TaskDialog({
               name="title"
               autoComplete="off"
               aria-label={t("scheduledTasks.form.name")}
+              aria-describedby={newChatPerRun ? `${ids}-name-hint` : undefined}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               maxLength={120}
@@ -819,6 +822,11 @@ export function TaskDialog({
               className="h-12 rounded-none border-none bg-transparent px-5 text-ui-15 font-medium shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
             />
           </div>
+          {newChatPerRun ? (
+            <p id={`${ids}-name-hint`} className="px-5 text-ui-13 text-muted-foreground">
+              {t("scheduledTasks.form.nameVariables", { variables: TITLE_VARIABLES })}
+            </p>
+          ) : null}
           <div className="relative">
           <div className={CARD}>
             <Textarea
