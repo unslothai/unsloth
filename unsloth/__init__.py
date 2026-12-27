@@ -648,7 +648,8 @@ if _IS_MLX:
             import re
             import mlx.core as mx
 
-            info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            # Name the GPU: with a CPU default device a bare call describes the CPU.
+            info = mx.device_info(mx.gpu) if hasattr(mx, "device_info") else mx.metal.device_info()
             # Family over name (VMs report "Apple Paravirtual device"); matches zoo's _apple_bf16_supported.
             match = re.fullmatch(r"applegpu_g(\d+)[a-z]", str(info.get("architecture", "") or ""))
             if match:
@@ -680,7 +681,7 @@ if _IS_MLX:
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0
