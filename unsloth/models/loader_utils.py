@@ -4105,8 +4105,7 @@ def _torchao_apply(
     fn,
     recurse = True,
 ):
-    """`model.to(device)` swaps a torchao weight even when nothing moves; torch refuses that once a compiled graph
-    holds a weak reference to it, so a second trainer.train() stopped."""
+    """Keep the torchao weight when nothing moves: torch refuses to swap it once a compiled graph holds a weak ref."""
     from torchao.utils import TorchAOBaseTensor
 
     weight = self._parameters.get("weight")

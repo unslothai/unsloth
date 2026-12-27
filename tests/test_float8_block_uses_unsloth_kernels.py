@@ -131,14 +131,13 @@ LAYOUTS = pytest.mark.parametrize(
 
 @LAYOUTS
 def test_a_second_training_run_can_place_the_model_again(monkeypatch, layout):
-    """Compiled graphs hold weak references to the weights; Trainer.train() calls model.to(device) every time."""
     model = copy.deepcopy(_placed_model(monkeypatch, layout))
     layer = model[0]
     layer.bias.grad = torch.ones_like(layer.bias)
     weight, seen = layer.weight, weakref.ref(layer.weight)
     assert model.to("cpu") is model
     assert layer.weight is weight is seen()
-    del seen  # Intx weights do change with the dtype
+    del seen
     model.to(torch.float16)
     assert layer.weight is weight and not weight.requires_grad
     assert layer.bias.dtype == layer.bias.grad.dtype == torch.float16 and layer.bias.requires_grad
