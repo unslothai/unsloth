@@ -35,4 +35,6 @@ test("so does the tab that sent the message, after its computer slept", () => {
   const shown = adapter.indexOf("content: savedReply.content");
   const handoff = adapter.indexOf("// Deep Research card replaces this reply");
   assert.ok(check > 0 && applied > check && shown > applied && handoff > shown);
+  // Without it the reply shows no time until the chat is opened again.
+  assert.match(adapter.slice(shown, handoff), /timing: savedReply\.metadata\?\.timing/);
 });
