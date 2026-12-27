@@ -228,6 +228,14 @@ def _spark_now() -> dict:
     }
 
 
+def test_spark_win_qwen4_commit_floor_counts_what_the_plan_misses():
+    # Measured at 399,616 tokens: 4,826 MiB left where the plan had 7,227.
+    planned, measured = 7227, 4826
+    floor = lc._SPARK_WIN_UBATCH_COMMIT_LEFT_MIB
+    assert floor <= planned
+    assert floor - (planned - measured) >= 4096
+
+
 def test_spark_win_qwen4_manual_context_keeps_the_commit_floor(tmp_path):
     profiles = {
         f"spark_{ctx}": {
@@ -242,8 +250,8 @@ def test_spark_win_qwen4_manual_context_keeps_the_commit_floor(tmp_path):
     (plans,) = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)
     roomy, tight = (plans[c["id"]][2] for c in cells)
     assert H.flag(roomy, "-ub", "--ubatch-size") == "4096"
-    # 4096 fits here too, but would leave Windows under 6 GiB.
-    assert H.flag(tight, "-ub", "--ubatch-size") == "2048"
+    # 4096 and 2048 fit here too, but would leave Windows under 4 GiB.
+    assert H.flag(tight, "-ub", "--ubatch-size") == "1024"
     assert H.flag(tight, "-c", "--ctx-size") == "262144"
 
 

@@ -13510,9 +13510,10 @@ def _moe_spill_batch_ubatch(
 _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
-# RTX Spark, Windows: prompts +32 to 34% against 512 (2048: +24 to 26%), the same writing speed, about 0.8 GiB more.
+# RTX Spark, Windows: prompts +16 to 17% against 512, about the same writing speed, 0.7 GiB more commit.
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
-_SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 6144
+# 4 GiB must stay; the server takes 2.4 GiB on top of the plan (measured: 4.7 GiB left, 7.1 planned).
+_SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
@@ -54543,11 +54544,7 @@ class LlamaCppBackend:
                                 and _res_n == 1
                                 and ctx > 0
                                 and self._can_estimate_kv()
-                                and (
-                                    int(_effective_ubatch or 0) > _QWEN4_RESIDENT_N_UBATCH
-                                    if _res_fits
-                                    else not explicit_ctx
-                                )
+                                and (_res_fits or not explicit_ctx)
                             ):
                                 # Auto gives context back further down; the micro-batch may use part of that.
                                 def _ctx_part_mib(_c: int) -> float:
