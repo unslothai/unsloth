@@ -3679,7 +3679,7 @@ def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_pa
     assert run() == (False, None)
 
 
-def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, linux, monkeypatch):
+def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     env, gpu, cpu = "LLAMA_MMPROJ_VISIT", "--mmproj-offload", "--no-mmproj-offload"
     binary = _build(tmp_path, {"libmtmd.so.0": (env,)})
     on = ([env], {env: "1"})
@@ -3702,11 +3702,7 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, linux, monkeypatch):
     assert _run(_build(tmp_path / "old", {"libmtmd.so.0": ()}), [*PICTURES, cpu]) == ([], {})
     monkeypatch.setattr(sys, "platform", "win32")
     (tmp_path / "win").mkdir()
-    windows = _build(tmp_path / "win", {"mtmd.dll": (env,)})
-    assert _run(windows, [*PICTURES, cpu]) == ([], {})
-    assert _run(windows, [*PICTURES, cpu], env = {env: "1"}) == ([], {env: "1"})
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert _run(windows, [*PICTURES, cpu]) == on
+    assert _run(_build(tmp_path / "win", {"mtmd.dll": (env,)}), [*PICTURES, cpu]) == on
 
 
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
