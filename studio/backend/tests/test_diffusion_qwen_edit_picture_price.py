@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 import core.inference.diffusion_memory as dm
@@ -63,6 +65,23 @@ def _edit(backend, pictures, **kwargs):
     )
 
 
+def _large_edit(backend):
+    family = dataclasses.replace(
+        backend._state.family, max_output_side = 3072, max_output_pixels = 3072 * 3072
+    )
+    object.__setattr__(backend._state, "family", family)
+    big = _png((3072, 3072))
+    backend.generate(
+        prompt = "x",
+        width = 3072,
+        height = 3072,
+        steps = 4,
+        seed = 1,
+        init_image = big,
+        reference_images = [big, big],
+    )
+
+
 @pytest.mark.parametrize("card", CARDS)
 @pytest.mark.parametrize("pictures", [1, 2, 3])
 def test_an_edit_with_up_to_three_pictures_runs(on_card, card, pictures):
@@ -74,9 +93,8 @@ def test_an_edit_with_up_to_three_pictures_runs(on_card, card, pictures):
 
 def test_a_card_too_full_for_three_large_pictures_still_refuses(on_card):
     backend = on_card(CARDS["8 GB"])
-    big = _png((3072, 3072))
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
-        backend.generate(prompt = "x", steps = 4, seed = 1, init_image = big, reference_images = [big, big])
+        _large_edit(backend)
 
 
 def test_the_price_covers_the_measured_cost_of_a_picture():
@@ -194,9 +212,8 @@ def test_an_int8_denoiser_counts_with_what_it_holds(whole_on_card, total, runs):
 
 def test_low_vram_is_not_offered_where_it_would_not_help(whole_on_card):
     backend = whole_on_card(CARDS["12 GB"])
-    big = _png((3072, 3072))
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
-        backend.generate(prompt = "x", steps = 4, seed = 1, init_image = big, reference_images = [big, big])
+        _large_edit(backend)
     object.__setattr__(backend._state, "memory_mode", "low_vram")
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images"):
         _edit(backend, 3)

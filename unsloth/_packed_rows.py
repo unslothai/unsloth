@@ -259,7 +259,7 @@ def _agreed_verdict(
     model_config,
     packed_lengths = True,
 ):
-    """(verdict, failure reason), agreed across ranks: every rank has to call this."""
+    """(verdict, failure reason), agreed across ranks: every rank must call this."""
     verdict = failure = None
     try:
         verdict = _packed_rows_verdict(model, model_config, packed_lengths = packed_lengths)
@@ -279,7 +279,7 @@ def _agreed_verdict(
 
 
 def _packed_rows_kept_apart(model, model_config):
-    """Every rank has to call this."""
+    """Every rank must call this."""
     verdict, failure = _agreed_verdict(model, model_config)
     if failure is not None:
         logger.warning(f"Unsloth: text rows stay padded ({failure}).")
@@ -292,7 +292,7 @@ def _checked_packed_rows(
     packed_lengths = True,
     asked = False,
 ):
-    """Reason is None where rows may be packed. Every rank has to call this."""
+    """Reason is None where rows may be packed. Every rank must call this."""
     verdict, failure = _agreed_verdict(model, model_config, packed_lengths)
     if verdict == "mixes":
         return verdict, "mixes tokens across packed documents"

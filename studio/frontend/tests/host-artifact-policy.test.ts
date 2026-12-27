@@ -311,3 +311,24 @@ test("the CPU-only rule needs the group: an id alone keeps today's answer", () =
   assert.equal(curatedArtifactIsOfferable("black-forest-labs/flux-3-image-klein", "cpu-only"), true);
   assert.equal(curatedArtifactIsOfferable("MiniMaxAI/MiniMax-H3", "cpu-only"), false);
 });
+
+test("only a measured missing PyTorch makes a host torch-free, whatever its hardware", () => {
+  for (const host of [{ deviceBackend: "mlx", budgetKnown: true, deviceType: "mac" }, { budgetKnown: false }]) {
+    assert.equal(classifyHost({ ...host, torchInstalled: false }), "torch-free");
+    assert.equal(classifyHost({ ...host, torchInstalled: undefined }), classifyHost(host));
+  }
+});
+
+test("without PyTorch exactly the GGUF rows are offered, and the native-only Wan row nowhere else", () => {
+  for (const catalog of [IMAGE_CATALOG, VIDEO_CATALOG]) {
+    const ids = new Set(catalogToModelOptions(catalog, "torch-free").map((option) => option.id));
+    for (const artifact of catalog.flatMap((group) => group.artifacts)) {
+      assert.equal(ids.has(artifact.repoId), artifact.format === "gguf", artifact.repoId);
+    }
+  }
+  for (const host of ["unknown", "gguf-only", "cpu-only", "accelerated", "dense-quant"] as const) {
+    const ids = catalogToModelOptions(VIDEO_CATALOG, host).map((option) => option.id);
+    assert.equal(ids.includes("unsloth/Wan2.2-TI2V-5B-GGUF"), false, host);
+    assert.equal(ids.includes("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), true, host);
+  }
+});

@@ -104,6 +104,22 @@ def follow_os_reduced_motion(ctx: Any) -> None:
     ctx.add_init_script(_FOLLOW_OS_MOTION_JS)
 
 
+_DELETE_WITHOUT_ASKING_JS = """
+(() => {
+    try {
+        const key = "unsloth_chat_preferences";
+        if (localStorage.getItem(key) === null) {
+            localStorage.setItem(key, JSON.stringify({ state: { confirmDeleteMessages: false }, version: 1 }));
+        }
+    } catch (e) { /* noop */ }
+})();
+"""
+
+
+def delete_messages_without_asking(ctx: Any) -> None:
+    ctx.add_init_script(_DELETE_WITHOUT_ASKING_JS)
+
+
 def install_view_transition_killer(ctx: Any) -> None:
     ctx.add_init_script(_VIEW_TRANSITION_KILLER_JS)
     follow_os_reduced_motion(ctx)

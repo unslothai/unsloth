@@ -307,7 +307,9 @@ def test_generate_batch_seeds_and_progress(env):
         return runtime_generate(*a, **k)
 
     runtime.generate = _spy
-    result = backend.generate(prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2)
+    result = backend.generate(
+        prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2, live_preview = True
+    )
     assert result["seeds"] == [7, 8] and result["seed"] == 7
     assert len(result["images"]) == 2
     assert result["images"][0].size == (272, 256)  # rounded down to multiples of 16

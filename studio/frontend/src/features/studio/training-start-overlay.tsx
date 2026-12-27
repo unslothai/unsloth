@@ -53,7 +53,7 @@ import { useT } from "@/i18n";
 
 const HF_REPO_REGEX = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
-// Module-level so the intro animation plays once per job across remounts.
+// Module-level: intro animation plays once per job across remounts.
 const animatedJobs = new Set<string>();
 
 function formatCachePath(path: string): string {
@@ -93,7 +93,7 @@ function useHfDownloadProgress(
     let finished = false;
     let interval: ReturnType<typeof setInterval> | null = null;
     let latest = EMPTY_DOWNLOAD_STATE;
-    // Discard stale readings: one would revoke a settle and become the baseline.
+    // Drop stale readings: one would revoke a settle and become baseline.
     let issued = 0;
     let applied = 0;
 
@@ -116,7 +116,7 @@ function useHfDownloadProgress(
           }
         }
       } catch {
-        // Silently swallow; bar freezes at last value (matches chat flow).
+        // Swallow; bar freezes at last value (like chat flow).
       }
     };
 
@@ -165,7 +165,7 @@ type ResourceRowProps = {
   preparation: PreparationProgress | null;
 };
 
-// The AnimatedSpan wrapper lays out a line even when the row is null.
+// AnimatedSpan wrapper lays out a line even for a null row.
 export function resourceRowHasContent(
   state: DownloadState,
   preparation: PreparationProgress | null,
@@ -202,7 +202,7 @@ function ResourceRow({
     showRate && state.totalBytes > 0 ? formatEta(stats.etaSeconds) : "--";
   const etaSuffix =
     etaStr !== "--" ? ` • ${t("studio.trainingStart.left", { eta: etaStr })}` : "";
-  // A stall and an orphaned blob look alike, so keep bytes under the preparation title.
+  // Stall and orphaned blob look alike: keep bytes under preparation title.
   const sizeLabel = preparing
     ? (preparing.detail ??
       (state.settled || state.totalBytes <= 0
@@ -299,7 +299,7 @@ export function TrainingStartOverlay({
   const configuredHfToken = useHfTokenStore((s) => s.token);
   const datasetSource = useTrainingConfigStore((s) => s.datasetSource);
   const dataset = useTrainingConfigStore((s) => s.dataset);
-  // Streaming runs never fully download the dataset, so the bar would look stuck.
+  // Streaming runs never fully download the dataset: bar would look stuck.
   const datasetStreaming = useTrainingConfigStore((s) => s.datasetStreaming);
   const hfDatasetName = datasetSource === "huggingface" ? dataset : null;
   const hasStartResources = startModelName !== null;
@@ -333,7 +333,7 @@ export function TrainingStartOverlay({
   );
   const modelDownload = coerceCachedStateReady(rawModelDownload);
   const datasetDownload = coerceCachedStateReady(rawDatasetDownload);
-  // Use the raw message: a resumed run rewrites statuses.
+  // Use raw message: resumed runs rewrite statuses.
   const preparationProgress = shouldShowPreparationStatus(
     phase,
     currentStep,
@@ -365,7 +365,7 @@ export function TrainingStartOverlay({
     }
   }, [jobId]);
 
-  // my-auto, not items-center, so a tall column never spills above the cancel button.
+  // my-auto, not items-center: tall columns never spill above the cancel button.
   return (
     <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center rounded-2xl bg-background/45 backdrop-blur-[1px]">
       <div className="pointer-events-auto relative my-auto flex w-[calc(860px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] flex-col items-center">

@@ -55,7 +55,7 @@ def client_ip(request) -> str:
         return "_unknown"
     peer = request.client.host if request.client else None
     if _trust_forwarded_for():
-        # The leftmost X-Forwarded-For hop is spoofable.
+        # The leftmost XFF hop is spoofable.
         xff = header_fields(request.headers, "x-forwarded-for")
         if xff:
             normalized = _normalize_addr(xff.rsplit(",", 1)[-1])
@@ -92,7 +92,7 @@ def _managed_tunnel_hostname(app_state) -> str | None:
 
 
 def request_from_managed_tunnel(scope, app_state) -> bool:
-    """Caller must check that the peer is loopback."""
+    """Caller must check the peer is loopback."""
     expected = _managed_tunnel_hostname(app_state)
     if not expected or not isinstance(scope, dict):
         return False

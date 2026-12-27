@@ -52,6 +52,15 @@ test("the adapter explains a context wait and clears the badge on admission", ()
   );
 });
 
+test("a paused chat names the memory it waits for, live and when reopened", () => {
+  for (const file of ["api/chat-adapter.ts", "runtime-provider.tsx"]) {
+    assert.match(
+      readSrc(`features/chat/${file}`),
+      /admissionStatus\.reason === "context_full"\s*\? translate\("settings\.chat\.admissionContextFull"\)/,
+    );
+  }
+});
+
 test("reopening a queued chat replays and applies admission status", () => {
   const src = readSrc("features/chat/runtime-provider.tsx");
   assert.match(src, /"_admissionStatus" in chunk/);

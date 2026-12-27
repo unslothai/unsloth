@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF base under PEFT's LoRA forward (FastModel): base + LoRA is rounded once, as on FastLanguageModel."""
+"""Packed GGUF under PEFT's LoRA forward (FastModel) rounds base + LoRA once."""
+
+import types
 
 import numpy as np
 import pytest
@@ -43,13 +45,13 @@ def _tensors(layer):
     w = layer.dequantize_weight(BF16)
     x = torch.randn(M, K, generator = g).to(BF16)
     exact = x.float() @ w.float().t()
-    # Under half a bf16 step of the base output.
+    # Under half a bf16 step of base output.
     delta = (torch.randn(M, N, generator = g) * exact.abs().mean() * 4e-4).to(BF16)
     return w, x, delta, exact, torch.randn(M, N, generator = g).to(BF16)
 
 
 def _kept(y, exact, delta):
-    """Share of the LoRA term that is left in y."""
+    """Share of the LoRA term left in y."""
     term = delta.float()
     return float(((y.float() - exact.to(BF16).float()) * term).sum() / term.square().sum())
 
@@ -62,7 +64,6 @@ def _check(call, w, x, delta, exact, dy):
     assert _kept(exact.to(BF16) + delta, exact, delta) < 0.6  # the order it replaces
     assert torch.equal(dd, dy)
     assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
-    # A frozen input: no gradient for it, the LoRA term still gets its own.
     y = call(x.detach(), start * 1)
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
@@ -72,7 +73,7 @@ def _check(call, w, x, delta, exact, dy):
 def test_the_lora_term_is_added_before_the_rounding(name, permute, recompute, monkeypatch):
     monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [recompute])
     layer = _gguf(name, permute, bias = True)
-    # The caller puts the bias into delta: it is not added again.
+    # bias is already in delta.
     _check(lambda x, delta: layer._unsloth_lora_add(x)(delta), *_tensors(layer))
 
 
@@ -107,8 +108,22 @@ def test_declines_what_it_cannot_do():
     layer = _gguf("Q4_K")
     assert layer._unsloth_lora_add(torch.zeros(4, K // 2, dtype = BF16)) is None
     assert layer._unsloth_lora_add(torch.zeros(4, K, dtype = BF16, device = "meta")) is None
-    # Evaluation and generation keep the packed kernels for few rows, which take no delta.
-    assert layer.eval()._unsloth_lora_add(torch.zeros(4, K, dtype = BF16)) is None
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_eval_declines_on_radeon_and_with_an_older_zoo(training, monkeypatch):
+    layer = _gguf("Q4_K").train(training)
+    x = types.SimpleNamespace(shape = (4, K), dtype = BF16, device = torch.device("cpu"), is_cuda = True)
+    ops = types.SimpleNamespace(**vars(gp.gguf_ops()))
+    ops.fused_bias_per_value = True
+    monkeypatch.setattr(gp, "gguf_ops", lambda: ops)
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    assert layer._unsloth_lora_add(x) is not None
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    assert (layer._unsloth_lora_add(x) is not None) == training
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    ops.fused_bias_per_value = False
+    assert (layer._unsloth_lora_add(x) is not None) == training
 
 
 def test_peft_forward_uses_it(tmp_path, monkeypatch):

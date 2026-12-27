@@ -8,14 +8,17 @@ import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { assetLabel } = await import("../src/features/hub/download-manager/required-assets.ts");
+const { stagedEntryKey } = await import("../src/features/hub/download-manager/staged-run.ts");
 const { hubPlanStepLabel } = loadWithStubs<{
-  hubPlanStepLabel: (plan: unknown, running: boolean) => string;
+  hubPlanStepLabel: (plan: unknown, entry: unknown, running: boolean) => string;
 }>(new URL("../src/features/hub/download-manager/hub-plan-progress.tsx", import.meta.url), {
   "react/jsx-runtime": {},
+  "zustand/react/shallow": {},
   "./download-manager-controller": {},
   "./download-presentation": {},
   "./download-progress-bar": {},
   "./required-assets": { assetLabel },
+  "./staged-run": { stagedEntryKey },
 });
 
 const model = { repoId: "unsloth/Z-Image-Turbo-GGUF", files: ["z-image-turbo-Q8_0.gguf"], bytes: 7, checkpoint: true };
@@ -28,13 +31,15 @@ const companions = {
 
 test("the card names the running step and where it is in the plan", () => {
   const plan = { id: 1, entries: [model, companions], remaining: [model, companions] };
-  assert.equal(hubPlanStepLabel(plan, true), "Model file · 1 of 2");
-  assert.equal(hubPlanStepLabel({ ...plan, remaining: [companions] }, true), "Encoder & decoder · 2 of 2");
-  assert.equal(hubPlanStepLabel({ ...plan, entries: [companions], remaining: [companions] }, true), "Encoder & decoder");
-  assert.equal(hubPlanStepLabel(plan, false), "Queued");
+  assert.equal(hubPlanStepLabel(plan, model, true), "Model file · 1 of 2");
+  assert.equal(hubPlanStepLabel(plan, companions, true), "Encoder & decoder · 2 of 2");
+  // The second file can finish first.
+  assert.equal(hubPlanStepLabel({ ...plan, remaining: [model] }, model, true), "Model file · 1 of 2");
+  assert.equal(hubPlanStepLabel({ ...plan, entries: [companions] }, companions, true), "Encoder & decoder");
+  assert.equal(hubPlanStepLabel(plan, model, false), "Queued");
 });
 
-test("the card's bar is the running job's, as its downloads panel row shows it (#14061)", () => {
+test("each bar of the card is one running job's, as its downloads panel row shows it (#14061)", () => {
   const source = readSrc("features/hub/download-manager/hub-plan-progress.tsx");
   assert.match(source, /presentedProgress\(job\)/);
   assert.doesNotMatch(source, /plan\.entries\.reduce/, "a plan-wide total is back on the card");

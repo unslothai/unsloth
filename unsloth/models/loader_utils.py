@@ -6,6 +6,7 @@ from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
+from ._load_env import remember_load_env
 import hashlib
 import json
 import importlib
@@ -1352,12 +1353,17 @@ def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
     try:
         return plan_block_swap(*args, **kwargs), None
     except Exception as error:
-        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+        if type(error).__name__ != "DeviceMapInfeasible":
             raise
-        try:
-            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
-        except Exception:
-            raise error from None
+        if "prefetch_depth" not in kwargs:
+            try:
+                return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+            except Exception:
+                pass
+        if kwargs.get("margin_bytes"):
+            # A plan without the margin of Windows is better than none.
+            return _plan_with_fewest_slots(plan_block_swap, *args, **{**kwargs, "margin_bytes": 0})
+        raise error from None
 
 
 def resolve_auto_block_swap(
@@ -1465,6 +1471,9 @@ def resolve_auto_block_swap(
         planner_parameters = {}
     if offload_embedding and not multi and "offload_embedding" in planner_parameters:
         options["offload_embedding"] = True
+    if "margin_bytes" in planner_parameters:
+        from unsloth._windows_card_limit import plan_margin
+        options["margin_bytes"] = max(map(plan_margin, devices))
     if placement != "tail":
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
@@ -3255,7 +3264,9 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
         return None  # from_pretrained reports what is wrong with the model
-    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    from ._uma_safetensors import cuda_mem_get_info
+
+    free = {card: cuda_mem_get_info(card)[0] for card in cards}
     if sum(free.values()) >= 1.15 * need:
         return None
     return max(free, key = free.get)
@@ -3298,8 +3309,10 @@ def _experts_split_in_host_ram(model, free = None):
         cards = {p.device for p in stacks if p.device.type == "cuda"}
         if not cards:
             return False
+        from ._uma_safetensors import cuda_mem_get_info
+
         free = min(
-            torch.cuda.mem_get_info(card)[0]
+            cuda_mem_get_info(card)[0]
             + torch.cuda.memory_reserved(card)
             - torch.cuda.memory_allocated(card)
             for card in cards
@@ -4072,7 +4085,9 @@ class _Float8TensorLinear(torch.autograd.Function):
 def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's backward-less path: an error beats a silently missing gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
-        return _Float8TensorLinear.apply(input, self.weight, self.bias)
+        out = _Float8TensorLinear.apply(input, self.weight, self.bias)
+        # Falcon adds to the result in place, which autograd refuses on a view.
+        return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
@@ -4080,18 +4095,24 @@ def _float8_tensor_linear_forward(self, input):
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves
+    from ._mamba_lora import (
+        _is_torchao,
+        decode_raw_read_leaves,
+        forward_slot,
+        runs_as_plain_linear,
+    )
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if not runs_as_plain_linear(module):
+            continue
         weight = getattr(module, "weight", None)
-        if type(module) is torch.nn.Linear and isinstance(
-            getattr(weight, "data", weight), Float8Tensor
+        own_forward = type(module).forward is not torch.nn.Linear.forward
+        if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
+            own_forward and _is_torchao(weight)
         ):
-            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
-            slots = module.__dict__
-            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
-            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
+            forward = types.MethodType(_float8_tensor_linear_forward, module)
+            setattr(module, forward_slot(module), forward)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -7668,22 +7689,47 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# If these stay set, a later load of another family gets float32 norms beside 16 bit projections and fails.
-LOAD_SCOPED_ENV_VARS = ("UNSLOTH_HIGH_PRECISION_LAYERNORM",)
+# If left set past their load, they give the next model family wrong dtypes or uncompiled training.
+LOAD_SCOPED_ENV_VARS = (
+    "UNSLOTH_HIGH_PRECISION_LAYERNORM",
+    "UNSLOTH_FORCE_CUSTOM_DTYPE",
+    "UNSLOTH_COMPILE_DISABLE",
+    "UNSLOTH_DISABLE_STATIC_GENERATION",
+)
+# The loaded model still reads these, so the next load restores them: {name: (before, after)}.
+_LAST_LOAD_ENV = {}
+_NEXT_LOAD_RESETS = (
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_ENABLE_FULL_FINETUNING",
+    "UNSLOTH_BFLOAT16_MIXED_PRECISION",
+)
+
+
+def _put_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def _restore_load_scoped_env(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
+        for name, (before, after) in _LAST_LOAD_ENV.items():
+            if os.environ.get(name) == after:
+                _put_env(name, before)
+        _LAST_LOAD_ENV.clear()
         saved = {name: os.environ.get(name) for name in LOAD_SCOPED_ENV_VARS}
+        kept = {name: os.environ.get(name) for name in _NEXT_LOAD_RESETS}
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            remember_load_env(result[0] if isinstance(result, tuple) else result, saved)
+            return result
         finally:
             for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+                _put_env(name, value)
+            for name, value in kept.items():
+                _LAST_LOAD_ENV[name] = (value, os.environ.get(name))
 
     return _wrapper
 
