@@ -418,6 +418,30 @@ def test_measured_graphics_that_share_the_ram_take_a_capped_part_of_it(pc_32gb):
         assert pc_32gb.takes() is True
 
 
+@pytest.mark.parametrize(
+    "listing, maps",
+    [
+        (RX5700, True),
+        (HALO, True),
+        (_listing("AMD Radeon(TM) 8060S Graphics", 1), True),
+        (_listing("AMD Radeon 780M Graphics (RADV PHOENIX)", 1), False),
+        (HALO.replace(" | uma: 1", ""), False),
+    ],
+    ids = ["discrete", "halo", "halo_windows", "780m", "unreadable"],
+)
+def test_with_rocm_torch_only_measured_graphics_map_the_files(pc_32gb, listing, maps):
+    target = types.SimpleNamespace(backend = "rocm", device = "cuda", dtype = None)
+    patch = pc_32gb.monkeypatch.setattr
+    patch(video_mod, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+    patch(sd_cpp_backend, "h3_install_accelerator", lambda *_a: "vulkan")
+    if maps:
+        pipe = pc_32gb.load(listing, gguf_filename = DEFAULT)._state.pipe
+        assert pipe.fit_inputs.mappable and "--mmap" in pipe.offloaded_flags
+        return
+    with pytest.raises(RuntimeError, match = "in system RAM while it renders"):
+        pc_32gb.load(listing, gguf_filename = DEFAULT)
+
+
 def test_unmeasured_graphics_that_share_the_ram_keep_the_processor_after_a_restart(pc_32gb):
     assert pc_32gb.load(DESKTOP_RYZEN, gguf_filename = DEFAULT).status()["device"] == "cpu"
     pc_32gb.restart()

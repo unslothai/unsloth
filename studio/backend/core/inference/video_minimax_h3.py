@@ -490,11 +490,28 @@ def _h3_gguf_fits_a_gpu() -> bool:
         return False
 
 
+# Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
+H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
+
+
+def h3_mapping_radeon_shares_ram(device: Any = None) -> Optional[bool]:
+    """None: unreadable, or shared-memory graphics no clip was measured on; its files must fit RAM."""
+    import torch
+
+    from .host_pinning import device_integrated_status
+
+    shares_ram = device_integrated_status(device)
+    if shares_ram is not True:
+        return shares_ram
+    props = torch.cuda.get_device_properties(device)
+    names = f"{getattr(props, 'gcnArchName', '')} {getattr(props, 'name', '')}"
+    return True if H3_VULKAN_SHARED_MEASURED.search(names) else None
+
+
 def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
 
-        from .host_pinning import device_integrated_status
         from .sd_cpp_args import _runs_on_apple_metal, gpu_offload_maps_weights, metal_maps_weights
         from .sd_cpp_engine import find_sd_cpp_binary
 
@@ -503,7 +520,7 @@ def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
             return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
         if not torch.cuda.is_available():
             return False
-        shares_ram = False if torch.version.cuda else device_integrated_status()
+        shares_ram = False if torch.version.cuda else h3_mapping_radeon_shares_ram()
         if shares_ram is None:
             return False
         least = H3_NATIVE_HOST_OVERHEAD_BYTES + H3_NATIVE_SHARED_CARD_MIN_BYTES
@@ -520,8 +537,10 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
     if room_bytes is None or auto_need <= room_bytes or _h3_gguf_fits_a_gpu():
         return " Load the GGUF artifact instead."
-    if room_bytes >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
-        _h3_gguf_maps_from_disk(room_bytes) if maps_from_disk is None else maps_from_disk
+    # Mapped weights never swap, so the load asks for RAM alone.
+    ram = room_bytes - h3_native_host_budgets()[1]
+    if ram >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
+        _h3_gguf_maps_from_disk(ram) if maps_from_disk is None else maps_from_disk
     ):
         return " Load the GGUF artifact instead: it reads the weights that RAM cannot hold from disk as needed."
     if q2_need <= room_bytes:

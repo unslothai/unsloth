@@ -424,6 +424,7 @@ from .video_minimax_h3 import (
     H3_REF_IMAGE_SOURCE_MAX_SIDE,
     H3_REF_SIZE_MATCH,
     H3_TASK_REFERENCES,
+    H3_VULKAN_SHARED_MEASURED,
     fit_h3_keyframe,
     fit_h3_reference_image,
     h3_conditioning_mode,
@@ -1773,8 +1774,6 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
-# Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
-_H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
 _h3_vulkan_card_declined = False
 # File name -> free bytes worth a retry, at least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
 _h3_vulkan_ram_short: dict[str, int] = {}
@@ -1797,7 +1796,7 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     device = _h3_vulkan_render_device(binary)
     if sd_cpp_vulkan_device_is_uma(binary, device, probe = False) is not True:
         return False
-    return not _H3_VULKAN_SHARED_MEASURED.search(
+    return not H3_VULKAN_SHARED_MEASURED.search(
         sd_cpp_listed_device(binary, device, probe = False)[1] or ""
     )
 
@@ -1820,7 +1819,7 @@ def _h3_radeon_maps_from_disk() -> bool:
             return gpu_offload_maps_weights(None, offload, to_install = True) and any(
                 row["type_known"]
                 and vulkan_device_is_amd(row["name"])
-                and (not row["is_igpu"] or _H3_VULKAN_SHARED_MEASURED.search(row["name"]))
+                and (not row["is_igpu"] or H3_VULKAN_SHARED_MEASURED.search(row["name"]))
                 for row in LlamaCppBackend._run_vulkan_probe()
             )
         if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
@@ -1830,7 +1829,7 @@ def _h3_radeon_maps_from_disk() -> bool:
         device = _h3_vulkan_render_device(binary)
         shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
         name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
-        if shares_ram and not _H3_VULKAN_SHARED_MEASURED.search(name or ""):
+        if shares_ram and not H3_VULKAN_SHARED_MEASURED.search(name or ""):
             return False
         return shares_ram is not None and vulkan_device_is_amd(name)
     except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
@@ -1994,7 +1993,6 @@ def h3_gguf_host_fit(
             preferred_accelerator,
             selected_card_identity,
         )
-        from .host_pinning import device_integrated_status
         from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
 
         mode = normalize_memory_mode(memory_mode) or "auto"
@@ -2006,13 +2004,16 @@ def h3_gguf_host_fit(
                 if gpu_ordinal is None
                 else resolve_diffusion_device_target(ordinal = gpu_ordinal)
             )
+        torchless = target.backend == "cpu" and h3_gguf_takes_vulkan_card(repo_id, gguf_filename)
         # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
-        if target.device not in ("cuda", "mps") or forces_cpu_backend(target.device):
+        if not torchless and (
+            target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
+        ):
             return None
         binary = find_sd_cpp_binary()
         card = selected_card_identity(gpu_ordinal)
         wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
-        accelerator = preferred_accelerator(wanted, card)
+        accelerator = "vulkan" if torchless else preferred_accelerator(wanted, card)
         if (binary and not is_managed_binary(binary)) or accelerator == "cpu":
             return None
 
@@ -2041,6 +2042,7 @@ def h3_gguf_host_fit(
         if total_mib is None:
             return None
         ram, swap = total_mib << 20, int(psutil.swap_memory().total)
+        live = None
         # A loaded model is outside Studio's RSS and gets evicted: only total RAM and swap are certain.
         if not (
             arbiter.residents()
@@ -2084,17 +2086,27 @@ def h3_gguf_host_fit(
 
         if judge(te, ram) is None:
             return None
+        if torchless:
+            # Too little RAM: the load moves to the processor instead of refusing.
+            mappable = shares_ram = _h3_radeon_maps_from_disk()
+            found = judge(te, ram if live is None else min(ram, live)) if mappable else None
+            return None if found is None or found.refusal else found
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
         if amd:
             card = target.device if gpu_ordinal is None else gpu_ordinal
-            integrated = device_integrated_status(card)
-            mappable = integrated is not None and gpu_offload_maps_weights(
-                binary, offload, to_install = True
+            integrated = h3.h3_mapping_radeon_shares_ram(card)
+            mappable = (
+                accelerator == "vulkan"
+                and integrated is not None
+                and gpu_offload_maps_weights(binary, offload, to_install = True)
             )
             # A Radeon that shares the RAM holds its working copy there too.
             shares_ram = mappable and integrated is True
+            if shares_ram and live is not None:
+                # Studio keeps what it holds while nothing is loaded, and the load does not count it.
+                ram = min(ram, live)
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
@@ -11266,6 +11278,10 @@ class VideoBackend:
                 else None
             )
             pageable_offload = check_gtt and vulkan_pageable_offload(binary)
+            may_map = shares_ram is False or (
+                shares_ram is True
+                and H3_VULKAN_SHARED_MEASURED.search(native_listed_description or "") is not None
+            )
             native_fit_inputs = H3NativeFitInputs(
                 base_flags = tuple(native_offload),
                 accelerator = fit_accelerator,
@@ -11283,7 +11299,7 @@ class VideoBackend:
                 pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is not None))
+                else (fit_accelerator == "cuda" or (pageable_offload and may_map))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
                 split = h3_split,
