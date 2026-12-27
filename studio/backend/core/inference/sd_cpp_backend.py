@@ -3738,7 +3738,7 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
 VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
 # Up to this size, memory the firmware reserves for an integrated GPU counts as part of the RAM.
 _IGPU_SMALL_SHARE_MIB = 8192
-# Left free beside the weights: a 2048 px picture decodes in one piece.
+# Left free beside the weights: a 2048 px picture took up to 10.5 GB with a decode in one piece.
 _IGPU_RESIDENT_ROOM_MIB = 12288
 
 
@@ -3797,6 +3797,15 @@ def _vulkan_card_free_mib(
     reserved = _igpu_reserved_mib()
     own = _igpu_reserved_free_mib(row, reserved) if reserved else 0
     return min(int(row["free_mib"]), max(0, spare) + own), None
+
+
+def _igpu_resident_flags(binary: Optional[str]) -> tuple[str, ...]:
+    """The offload's plan without its copies: an encoder on the GPU changes the picture, and a 2048 px decode in one
+    piece took 6 GB of the RAM left to Windows."""
+    flags = (*_SHARED_GPU_FLAGS, sd_cpp_args_mod.LEGACY_DIFFUSION_FA)
+    if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
+        return flags
+    return (*flags, "--vae-tiling", "--vae-tile-size", str(sd_cpp_args_mod.GPU_VAE_TILE_SIZES[0]))
 
 
 def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
@@ -4815,8 +4824,7 @@ class SdCppDiffusionBackend:
                     and (memory_mode or "").strip().lower() in ("", "auto")
                     and _igpu_reserved_holds_model(files, binary)
                 ):
-                    # The encoder keeps its place: on the GPU it changes the picture.
-                    return placed, _SHARED_GPU_FLAGS
+                    return placed, _igpu_resident_flags(binary)
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,

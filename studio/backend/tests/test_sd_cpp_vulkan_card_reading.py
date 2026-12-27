@@ -176,6 +176,15 @@ def test_the_switch_turns_the_reading_off(pc, monkeypatch):
 
 
 GIB = 1024
+RESIDENT = (
+    "--clip-on-cpu",
+    "--params-backend",
+    "te=cpu",
+    "--diffusion-fa",
+    "--vae-tiling",
+    "--vae-tile-size",
+    "1024",
+)
 
 
 @pytest.fixture
@@ -216,14 +225,14 @@ def shared_pc(pc, monkeypatch):
 def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
     flags, _ = shared_pc(96, system)
     # The text encoder still runs on the processor: a GPU encoder draws another picture.
-    assert flags == ("--clip-on-cpu", "--params-backend", "te=cpu")
+    assert flags == RESIDENT
 
 
 @pytest.mark.parametrize("missing, fits", [(4_897, True), (4_898, False)])
 def test_the_text_encoder_has_to_fit_the_ram(shared_pc, missing, fits):
     # Short by the weights that stay on the GPU: there is room for the encoder alone.
     flags, _ = shared_pc(96, spare_mib = -missing)
-    assert (flags == bk._SHARED_GPU_FLAGS) is fits
+    assert (flags == RESIDENT) is fits
 
 
 def test_an_engine_without_the_flag_keeps_the_offload(shared_pc, monkeypatch):
