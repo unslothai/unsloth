@@ -3689,7 +3689,6 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     assert _run(binary, [*PICTURES, cpu], backend = "rocm", hip_arch = "gfx1201") == on
     by_env = {"LLAMA_ARG_MMPROJ": PICTURES[1], "LLAMA_ARG_NO_MMPROJ_OFFLOAD": ""}
     assert _run(binary, [], env = dict(by_env)) == ([env], {**by_env, env: "1"})
-    # on the GPU already, no projector, two GPUs, another backend, the user's own value
     for args in (PICTURES, [*PICTURES, cpu, gpu], [cpu], []):
         assert _run(binary, args) == ([], {})
     assert _run(binary, [*PICTURES, cpu], n_gpus = 2) == ([], {})
@@ -3699,7 +3698,6 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT", "off")
     assert _run(binary, [*PICTURES, cpu]) == ([], {})
     monkeypatch.delenv("UNSLOTH_MMPROJ_VISIT")
-    # an older llama.cpp
     (tmp_path / "old").mkdir()
     assert _run(_build(tmp_path / "old", {"libmtmd.so.0": ()}), [*PICTURES, cpu]) == ([], {})
 

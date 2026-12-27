@@ -18953,7 +18953,6 @@ _PIN_OPT_INS = (
         free_mib = (28 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
     ),
-    # The vision projector stays in RAM, but encodes on the GPU in the text model's idle working memory: seconds, not half a minute.
     _PinOptIn(
         "LLAMA_MMPROJ_VISIT",
         "UNSLOTH_MMPROJ_VISIT",
@@ -21455,7 +21454,7 @@ class LlamaCppBackend:
 
         # Projector recovery at startup: cpu_offload keeps vision; other reasons mean a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
-        self._mmproj_visit_process = None  # the server that encodes pictures on the GPU from RAM
+        self._mmproj_visit_process = None
         # An inconclusive probe reports every capability absent; tracked so a reload can retry.
         self._capability_probe_inconclusive: bool = False
         self._spec_drafter_kind: Optional[str] = None
@@ -37617,7 +37616,6 @@ class LlamaCppBackend:
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
                         levelled = True
-                        # The load says so once; a picture that found no room says so once too.
                         if startup_len is None and _MMPROJ_VISIT_ON in line:
                             self._mmproj_visit_process = proc
                         elif level.group(1) == "W" and _MMPROJ_VISIT_CPU in line:

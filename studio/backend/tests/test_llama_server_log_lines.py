@@ -218,7 +218,6 @@ def test_the_slow_picture_notice_goes_only_while_pictures_are_read_on_the_gpu():
     assert reason(on, ready, chat) is None
     assert reason(ready) == "cpu_offload"
     assert reason(on, ready, no_room) == "cpu_offload"
-    # only the load can say so: a request can echo any text
     assert reason(ready, on) == "cpu_offload"
     b = _backend([on, ready])
     b._mmproj_fallback_reason = "cpu_offload"
