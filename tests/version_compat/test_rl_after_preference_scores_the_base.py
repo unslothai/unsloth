@@ -43,6 +43,7 @@ def _run_rl(algo, model, output_dir):
         fp16 = False,
         bf16 = False,
         optim = "adamw_torch",
+        gradient_checkpointing = False,
         seed = 3407,
     )
     torch.manual_seed(3407)
