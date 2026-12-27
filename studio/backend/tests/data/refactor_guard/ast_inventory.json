@@ -2572,6 +2572,11 @@
         "kind": "def",
         "signature": "text: str, enabled_tool_names, start: int=0, *, floor: int=0, streaming: bool=False"
       },
+      "reads_as_answer": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str"
+      },
       "reasoning_cap_spent_message": {
         "decorators": [],
         "kind": "def",

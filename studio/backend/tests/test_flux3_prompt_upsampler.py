@@ -620,10 +620,13 @@ def routes(monkeypatch):
     import core.inference.diffusion_engine_router as engine_router
     import core.inference.image_gallery as gallery_module
     from auth.authentication import authenticated_via_api_key, get_current_subject
+    from core.inference import media_keepwarm
     from routes.inference import studio_router
 
     backend = _FluxBackend()
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: backend)
+    # The status route asks here, and gets no engine while the real one was never imported.
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: backend)
     saved: list[dict] = []
 
     def _save(image, meta):

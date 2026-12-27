@@ -112,6 +112,17 @@ export const tr = {
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
+  paidPicture: {
+    ask: "{model} ile görsel oluşturulsun mu? {provider} her görsel için sizden ücret alır. Seçiminiz bu yanıtın tamamı için geçerlidir (en fazla {count} görsel).",
+    setting: "Ücretli görsellerden önce sor",
+    settingDescription: "Sohbet, ücret alan bir sağlayıcıdan görsel sipariş etmeden önce sorar.",
+  },
+  imageStop: {
+    oneOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    manyOrdered: "Durduruldu. {count} görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    temporaryOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti. Yalnızca bu sohbeti kaydederseniz saklanır.",
+    failed: "Durdurduğunuz görsel oluşturulamadı: {reason}",
+  },
   imageViewer: {
     title: "Görsel",
     description:
@@ -4293,6 +4304,8 @@ export const tr = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Bellek bekleniyor: çalışan diğer sohbetler paylaşılan bağlamı dolduruyor. Bu sohbet kendiliğinden devam edecek.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Yanıtlar" },

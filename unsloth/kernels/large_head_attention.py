@@ -732,15 +732,27 @@ _TILES = {
             "fwd": (32, 16, 4, 3), "dq": (32, 16, 4, 2), "dk": (16, 32, 4, 2), "dv": (16, 64, 8, 2),
             "tma": {"fwd": (32, 32, 4, 2), "dq": (32, 64, 8, 1), "dk": (32, 64, 8, 2), "dv": (16, 64, 8, 3)},
         },
+        "rdna": {"dense": True, "fwd": (64, 64, 8, 1), "dq": (64, 64, 8, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (64, 32, 8, 1), "dq": (32, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
     },
     256: {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
+        "rdna": {"dense": True, "fwd": (128, 32, 8, 1), "dq": (64, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
     },
     # dense: the backward reads contiguous copies, not the model's [B, S, H, D] views.
-    128: {"rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
-    64: {"rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    128: {
+        "rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (128, 32, 8, 1), "dq": (64, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1201": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (64, 16, 4, 1), "dkdv": (64, 32, 8, 1)},
+    },
+    64: {
+        "rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1201": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+    },
 }  # fmt: skip
+_RDNA_TILES = ("gfx1151", "gfx1201")  # Radeon chips with tiles of their own; the others take "rdna"
 _TILE_CLASS = {}
 
 
@@ -755,13 +767,17 @@ def _tiles(device, head_dim = 512):
         name = None
         if _is_rocm_torch(torch):
             # HIP reports the gfx major here: 12 is an RX 9000 card, not sm12x.
-            name = "rdna" if props.major in (10, 11, 12) else None
+            name = None
+            if props.major in (10, 11, 12):
+                name = str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+                name = name if name in _RDNA_TILES else "rdna"
         elif props.major == 8:
             name = "sm80" if smem >= 160 * 1024 else ("sm8x_101k" if smem >= 99 * 1024 else None)
         elif props.major == 12 and smem >= 99 * 1024:
             name = "sm12x"
         _TILE_CLASS[index] = name
-    return _TILES[head_dim].get(_TILE_CLASS[index])
+    tiles, name = _TILES[head_dim], _TILE_CLASS[index]
+    return tiles.get(name) or (tiles.get("rdna") if name in _RDNA_TILES else None)
 
 
 def _dense_backward(q):

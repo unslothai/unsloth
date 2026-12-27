@@ -93,7 +93,7 @@ test("while a render runs the page offers Queue beside Stop, and Generate queues
   assert.match(page, /onClick=\{generateButton\.action === "queue" \? handleQueue : handleGenerateWithRecall\}/);
   assert.match(page, /queueWaiting,\s*canQueue,\s*\}\);/);
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
-  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
+  assert.match(page, /const sent = generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
 });
 
 test("an image picked during a run keeps the stage until the page knows nothing runs or waits", () => {

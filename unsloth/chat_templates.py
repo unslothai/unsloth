@@ -72,6 +72,11 @@ else:
             arguments.get("trainer"),
             arguments.get("num_proc"),
         )
+        # A zoo without that module sizes anything but a plain int again, uncapped.
+        if resolve_responses_only_num_proc.__module__ == "unsloth.dataset_num_proc" and getattr(
+            arguments["num_proc"], "automatic", False
+        ):
+            arguments["num_proc"] = int(arguments["num_proc"])
         trainer = arguments.pop("trainer", None)
         return _zoo_train_on_responses_only(trainer, **arguments)
 
