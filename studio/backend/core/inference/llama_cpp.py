@@ -15705,7 +15705,7 @@ _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # A fuller card has no expert cache left for the KV cache to grow into.
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
-# Native Windows, timed at 11,700 MiB free (2026-12-27).
+# Native Windows, timed at 11,700 MiB free.
 _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
@@ -15725,7 +15725,6 @@ def _qwen4_lends(
     *,
     windows_card: bool = False,
 ) -> bool:
-    """windows_card: the launch has the one card this was timed on under Windows."""
     linux = sys.platform.startswith("linux")
     if not binary or not (linux or windows_card) or _qwen4_lend_card(total_mib) is None:
         return False
@@ -15804,7 +15803,6 @@ def _qwen4_windows_lend_fit_target_mib(cmd: Sequence[str]) -> int:
 def _qwen4_windows_long_launch(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> bool:
-    """Only the launch that was timed. Auto adds the fit target there, so one the user set keeps the shorter context."""
     grown = list(cmd)
     grown[grown.index("-c") + 1] = str(_QWEN4_LONG_CTX_PICKED)
     kv = "f16" if _is_qwen4_iq3_xxs(cmd) else "q8_0"
@@ -17011,7 +17009,7 @@ def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launch timed at 15,000 MiB free: its reserve of 192 MiB and the fit margin of Windows kept 1,276 MiB free."""
+    """Timed at 15,000 MiB free with a 192 MiB reserve and the 2,048 MiB fit margin."""
     row = _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
@@ -17031,7 +17029,6 @@ def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str
 
 
 def _qwen4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launches timed at 11,700 MiB free: 131,072 tokens on a 12 GB card whose K/V cache takes from the expert cache."""
     iq3 = _is_qwen4_iq3_xxs(cmd)
     row = _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -17966,7 +17963,6 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _lends_kv(env: Mapping[str, str]) -> bool:
-    """llama.cpp lends for a positive number only: a user's LLAMA_KV_LEND=0 is the same as none."""
     try:
         return int(str(env.get("LLAMA_KV_LEND") or "0").strip()) > 0
     except ValueError:
@@ -17974,7 +17970,6 @@ def _lends_kv(env: Mapping[str, str]) -> bool:
 
 
 def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The carry only acts at a lend growth, so the env must lend."""
     return _kv_lend_launch(cmd, env) and _lends_kv(env)
 
 
@@ -18943,7 +18938,6 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # RTX 5090 played as a 16 GB card with a desktop on it, 15,000 MiB free: prompts 1.15x to 1.18x.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -18957,8 +18951,6 @@ _PIN_OPT_INS = (
         sets = (("LLAMA_MOE_EXPERTS_AT", "1"), ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "192")),
         markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
     ),
-    # RTX 5090 played as a 12 GB card, 11,700 MiB free, with the longer context: 8K / 29K prompts of UD-IQ3_XXS
-    # 1.58x / 1.68x, of UD-Q4_K_XL 1.15x / 1.05x.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -19786,7 +19778,6 @@ def _pin_opt_in_env(
         first.setdefault(row.env, i)
     in_order = sorted(rows, key = lambda r: (first[r.env], not _card_fits(r)))
     switches = {row.switch: _moe_switch(row.switch) for row in rows}
-    # Auto's own rows first, with everything they set: =on only adds to them.
     as_auto = {name: "auto" if switch == "on" else switch for name, switch in switches.items()}
     passes = [as_auto, switches] if "on" in switches.values() else [switches]
     for row, switch in ((row, by_name[row.switch]) for by_name in passes for row in in_order):
@@ -24903,7 +24894,6 @@ class LlamaCppBackend:
             return False
 
     def _qwen4_windows_lend_card(self, gpu_id: int, free_mib: int) -> bool:
-        """An RTX 50 behind PCIe 4.0 x8 or faster, with the free memory the longer context was timed with."""
         low, high = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB
         return (
             _x86_64_windows()
@@ -59828,7 +59818,7 @@ class LlamaCppBackend:
                         _long_ctx is None
                         and not explicit_ctx
                         and not _user_named_batch
-                        # Windows plans 1,024 with a little less free memory, and was timed at 1,536 there too.
+                        # Windows plans 1,024 with less free memory; 1,536 was timed there too.
                         and n_ubatch
                         in (
                             (1024, _MOE_SPILL_N_UBATCH)
@@ -59843,7 +59833,7 @@ class LlamaCppBackend:
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
-                # Lean-RAM 64K and Windows were only measured at their full context.
+                # Lean-RAM 64K and Windows were only measured at full context.
                 if (
                     _long_ctx
                     and (_lean_ram or sys.platform == "win32")

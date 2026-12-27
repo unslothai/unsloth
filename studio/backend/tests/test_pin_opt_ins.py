@@ -2968,11 +2968,11 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
         env = _run(_build(at, {"llama.dll": reads}), [*args, *extra], **kw)[1]
         return {k: v for k, v in env.items() if k in every}
 
-    assert run() == {}  # Linux
+    assert run() == {}
     monkeypatch.setattr(sys, "platform", "win32")
     for free in (15000, 15360, 15361):
         assert run(gpu_free_mib = (free,)) == every, free
-    assert run(env = {"LLAMA_KV_LEND": "0"}) == every  # 0 lends nothing
+    assert run(env = {"LLAMA_KV_LEND": "0"}) == every
     for kw in (
         {"gpu_free_mib": (14999,)},
         {"link_gbps": 7.88},
