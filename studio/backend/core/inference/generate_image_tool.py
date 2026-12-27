@@ -808,17 +808,19 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference import chat_media_swap
     from core.inference.hosted_images import parse_generator
 
+    request_image_model = chat_media_swap.request_image_model
     if connected := parse_generator(request_image_model.get()):
         return _run_connected(
             connected, arguments, prompt, workdir, cancel_event, timeout, account, loop
         )
-    status = media_chat_status("text-to-image")
+    batch = chat_media_swap.picture_batch.get()
+    # The image model of a swap under way looks loaded, but the swap holds its gate.
+    away = batch is not None and batch.chat_is_away()
+    status = None if away else media_chat_status("text-to-image")
     if status is None:
-        from core.inference import chat_media_swap
-
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
         if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
