@@ -57194,9 +57194,8 @@ class LlamaCppBackend:
                 )
                 if _parking_planned and n_parallel > 1:
                     _user_preempt_mib = _preempt.extra_args_preempt_ram(extra_args, os.environ)
-                    _park_wide = _moe_switch(_PARK_WIDE_ENV) != "off"
 
-                    def _preempt_mib_at(ctx: int, wide: bool = _park_wide) -> int:
+                    def _preempt_mib_at(ctx: int) -> int:
                         if _user_preempt_mib is not None:
                             return _user_preempt_mib
                         return self._preempt_ram_for_launch(
@@ -57215,7 +57214,7 @@ class LlamaCppBackend:
                             draft_bytes = _preempt_draft_bytes(ctx),
                             draft_kv_bytes = _preempt_draft_kv_bytes(ctx),
                             every_slot = not _preempt.preempt_switch_forced(),
-                            wide = wide,
+                            wide = _moe_switch(_PARK_WIDE_ENV) != "off",
                         )
 
                     def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
@@ -57264,7 +57263,7 @@ class LlamaCppBackend:
                         _gemma_ctx_before
                         and not _preempt_mib
                         and not _gemma_may_cost_parking
-                        and _preempt_mib_at(_gemma_ctx_before, wide = False)
+                        and _preempt_mib_at(_gemma_ctx_before)
                     ):
                         # Only as far as the chats that are parked today can still be parked.
                         _low, _high = _gemma_ctx_before // 256, effective_ctx // 256

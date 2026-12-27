@@ -54,6 +54,31 @@ def test_a_micro_batch_chosen_by_hand_grows_as_far_as_the_chats_can_be_parked(tm
 
 
 @linux
+@pytest.mark.parametrize(
+    "chosen, cases",
+    [
+        (
+            {"spec": "mtp"},
+            {
+                ("gemma4_26b_a4b_q4kxl", 24, 32, 2, 23552): ((142592, 3499), (142592, 3499)),
+                ("gemma4_26b_a4b_q4kxl", 24, 64, 4, 41984): ((186880, 7683), (203264, 8193)),
+            },
+        ),
+        (
+            {"n_ubatch": 2048},
+            {
+                ("gemma4_26b_a4b_q4kxl", 24, 32, 2, 18432): ((145664, 2001), (157440, 2123)),
+                ("gemma4_26b_a4b_q4kxl", 24, 64, 4, 36864): ((135168, 6312), (150272, 6783)),
+            },
+        ),
+    ],
+    ids = ["mtp", "micro_batch"],
+)
+def test_chats_parked_only_by_the_wider_share_stay_parked(tmp_path, chosen, cases):
+    check(tmp_path, cases, _SWITCH, **chosen)
+
+
+@linux
 def test_a_draft_length_set_by_hand_keeps_the_context(tmp_path):
     profiles = {
         f"d{depth}s{slots}": {"n_parallel": slots, "spec": "mtp", "depth": depth}
