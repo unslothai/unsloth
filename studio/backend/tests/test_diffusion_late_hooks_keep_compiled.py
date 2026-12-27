@@ -147,6 +147,63 @@ def test_unhooking_and_hooking_again_keeps_the_compiled_code(compiled):
     assert len(graphs) == known
 
 
+def test_unhooked_blocks_are_as_they_were(compiled):
+    import copy
+
+    model, _graphs = compiled
+    want = _step(model)
+    before = [b._compiled_call_impl for b in model.transformer_blocks]
+    for _ in range(2):
+        _hook(model)
+        dm._unhook_and_return(model, CPU, None)
+        assert [b._compiled_call_impl for b in model.transformer_blocks] == before
+        assert not any("forward" in vars(b) for b in model.transformer_blocks)
+    twin = copy.deepcopy(model)
+    with torch.no_grad():
+        for p in model.transformer_blocks.parameters():
+            p.zero_()
+    for block in twin.transformer_blocks:
+        block._compiled_call_impl = None
+    assert torch.equal(_step(twin), want)
+
+
+def test_hooks_applied_again_by_diffusers_stay_in_use(compiled):
+    """A LoKR change re-applies the hooks through diffusers."""
+    from diffusers.hooks.group_offloading import _maybe_remove_and_reapply_group_offloading
+
+    model, graphs = compiled
+    want = _step(model)
+    known = len(graphs)
+    _hook(model)
+    for _ in range(2):
+        _maybe_remove_and_reapply_group_offloading(model)
+        assert all(bg._group_offload_hook(b) for b in model.transformer_blocks)
+        assert torch.equal(_step(model), want)
+    assert len(graphs) == known
+    dm._unhook_and_return(model, CPU, None)
+    assert not any("forward" in vars(b) for b in model.transformer_blocks)
+
+
+def test_an_interrupted_block_keeps_its_hook():
+    class Stop(BaseException):
+        pass
+
+    class Block(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    def stopped(_x):
+        assert "forward" not in vars(block)
+        raise Stop
+
+    block = Block()
+    below = bg._below_late_hook(block, stopped, block.forward)
+    block.forward = below
+    with pytest.raises(Stop):
+        below(1)
+    assert vars(block)["forward"] is below
+
+
 def test_the_switch_leaves_the_hooks_inside_the_compiled_call(compiled, monkeypatch):
     model, graphs = compiled
     want = _step(model)

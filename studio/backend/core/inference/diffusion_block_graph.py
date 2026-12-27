@@ -1757,10 +1757,30 @@ def keep_compiled_below_late_hooks(transformer: Any) -> int:
         ref = getattr(_group_offload_hook(block), "fn_ref", None)
         if compiled is None or ref is None or "forward" not in vars(block):
             continue
-        ref.forward = _below_late_hook(block, compiled, ref.forward)
-        block._compiled_call_impl = _through_hooks(block, compiled)
+        own = ref.forward
+        below, call = _below_late_hook(block, compiled, own), _through_hooks(block, compiled)
+        ref.forward = below
+        block._compiled_call_impl = call
+        block._unsloth_late_hook = (below, call, own, compiled)
         kept += 1
     return kept
+
+
+def drop_late_hook_layers(transformer: Any) -> None:
+    """Once the hooks are off: a leftover layer would nest at the next hooking and tie a deep copy to this block."""
+    for block in repeated_blocks(transformer):
+        state = getattr(block, "_unsloth_late_hook", None)
+        if state is None:
+            continue
+        below, call, own, compiled = state
+        if vars(block).get("forward") is not below or block._compiled_call_impl is not call:
+            continue
+        if _is_original_forward(own, block):
+            del block.__dict__["forward"]
+        else:
+            block.__dict__["forward"] = own
+        block._compiled_call_impl = compiled
+        del block._unsloth_late_hook
 
 
 def _below_late_hook(block: Any, compiled: Any, own: Any) -> Any:

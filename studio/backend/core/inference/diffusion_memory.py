@@ -10269,6 +10269,9 @@ def _remove_group_offload_hooks(module: Any) -> None:
     except Exception:  # noqa: BLE001 - the fallback reports its own failure
         pass
     with contextlib.suppress(Exception):
+        from .diffusion_block_graph import drop_late_hook_layers
+        drop_late_hook_layers(module)
+    with contextlib.suppress(Exception):
         from .video_minimax_h3_te import release_host_rows
         release_host_rows(module)
 
