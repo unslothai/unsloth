@@ -184,7 +184,7 @@ def fuse(
         # pinned allocator rounds every block up to a power of two: charge what it really holds
         places, sizes = _layout(nbytes_list, pow2 = True)
         total = sum(sizes)
-    if not on_device and not _host_backup_fits(total):
+    if not on_device and not _host_backup_fits(total, _mapped_mib(device, plan)):
         if logger is not None:
             logger.info(
                 "diffusion.lora_fuse: a %d MiB host backup would cut into the host RAM reserve, staying unfused",
@@ -308,12 +308,24 @@ def _host_backup_pinned(device: Any) -> bool:
     return host_pinning_allowed(device)
 
 
-def _host_backup_fits(nbytes: int) -> bool:
+def _mapped_mib(device: Any, plan: list) -> int:
+    """Weights on the processor may still be the model file's own pages, which the fold writes to."""
+    if device.type != "cpu":
+        return 0
+    from .video_load_host_ram import mapped_host_mib
+
+    return mapped_host_mib([layer for layer, _active, _weight in plan])
+
+
+def _host_backup_fits(nbytes: int, written_mib: int = 0) -> bool:
     if not _host_guard_enabled():
         return True
     try:
         from .diffusion_small_host import host_ram_mib, host_reserve_mib
         total_mib, available_mib = host_ram_mib()
+        if written_mib and available_mib is not None:
+            from .diffusion_memory import _host_memory_after_writing_mib
+            available_mib = _host_memory_after_writing_mib(written_mib)
     except Exception:  # noqa: BLE001 - unreadable: keep the allocation
         return True
     if available_mib is None:

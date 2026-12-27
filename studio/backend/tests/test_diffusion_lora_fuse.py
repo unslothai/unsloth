@@ -314,7 +314,9 @@ def _pinned_backup_charge(monkeypatch, shapes):
     monkeypatch.setattr(lf, "_backup_on_device", lambda device, nbytes: False)
     monkeypatch.setattr(lf, "_host_backup_pinned", lambda device: True)
     charged, pinned = [], []
-    monkeypatch.setattr(lf, "_host_backup_fits", lambda nbytes: charged.append(nbytes) or True)
+    monkeypatch.setattr(
+        lf, "_host_backup_fits", lambda nbytes, _written: charged.append(nbytes) or True
+    )
     real_empty = torch.empty
 
     def empty(

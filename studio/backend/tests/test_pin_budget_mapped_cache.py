@@ -344,6 +344,50 @@ def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
     assert merge._host_room([types.SimpleNamespace(module = module)]) is room
 
 
+@pytest.fixture
+def unread_model(cg, tmp_path, monkeypatch):
+    """A 20 GiB model file in the page cache of a 48 GiB container, mapped but not yet read through the mapping."""
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    cached = dict(active_file = 0, file_mapped = 0, file_dirty = 0, file_writeback = 0)
+    _scope(cg, limit = 48 * GIB, current = 24 * GIB, anon = 4 * GIB, inactive_file = 20 * GIB, **cached)
+    assert dm._available_system_memory_mib() == 44 * 1024
+    return _mapped_linear(tmp_path, monkeypatch, "denoiser", 20 * 1024)
+
+
+@pytest.mark.parametrize("reserve_gib, room", [(4, True), (5, False)])
+def test_cached_weights_that_a_lora_merge_writes_are_not_free(
+    unread_model, monkeypatch, reserve_gib, room
+):
+    """44 GiB look free; the backup takes 20 and the written pages 20."""
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_gib * GIB)
+    assert merge._host_room([types.SimpleNamespace(module = unread_model)]) is room
+
+
+@pytest.mark.parametrize("reserve_gib, room", [(4, True), (5, False)])
+def test_cached_weights_that_a_lora_fold_writes_are_not_free(
+    unread_model, monkeypatch, reserve_gib, room
+):
+    import torch
+
+    from core.inference import diffusion_lora_fuse as fuse
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setattr(diffusion_small_host, "host_reserve_mib", lambda _total: reserve_gib * 1024)
+    plan = [(unread_model, ["k"], unread_model.weight)]
+    written = fuse._mapped_mib(torch.device("cpu"), plan)
+    assert written == 20 * 1024
+    assert fuse._host_backup_fits(20 * GIB, written) is room
+    # Weights on a card were copied there; folding them writes nothing to the file's pages.
+    assert fuse._mapped_mib(torch.device("cuda"), plan) == 0
+
+
+def test_other_systems_do_not_count_a_mapped_file_as_free(unread_model, monkeypatch):
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    assert dm._host_memory_after_writing_mib(20 * 1024) == dm._available_system_memory_mib()
+
+
 @pytest.mark.parametrize("size_mib, short", [(9_000, False), (24_000, True)])
 def test_a_controlnet_is_refused_only_for_memory_that_is_not_there(
     cg, monkeypatch, size_mib, short
