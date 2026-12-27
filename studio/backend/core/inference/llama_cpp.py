@@ -7317,6 +7317,8 @@ _VRAM_FLOOR_RESERVE_MIB = 512.0
 _LLAMA_FIT_TARGET_DEFAULT_MIB = 1024.0
 # Extra --fit-target for paged Windows iGPU loads (GPU and mapped pages share memory): 8 GiB still aborted.
 _IGPU_PAGED_FIT_HEADROOM_MIB = 15360
+# Measured with 128 GB; plans for 32 GB PCs with half this share were 1.5 to 2 times slower.
+_PAGED_IGPU_RAM_SHARE = 0.7
 
 
 def _auto_fit_target_trim_mib(total_mib: Optional[float], frac: float) -> float:
@@ -21623,6 +21625,8 @@ _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
+# Windows charges an iGPU's memory to commit, even its firmware-reserved part; Vulkan does not report it. "0" turns it off.
+_WINDOWS_VULKAN_IGPU_COMMIT_ENV = "UNSLOTH_WINDOWS_VULKAN_IGPU_COMMIT"
 _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of shared RAM, all processes together, a starting Vulkan server aborts (gfx1151).
 _WINDOWS_AMD_SHARED_SHARE = 0.81
@@ -32082,6 +32086,10 @@ class LlamaCppBackend:
                 return self._apu_ram_shortfall_message(heap_bytes, cgroup_mib)
             if child_has_no_gpu:
                 return self._host_offload_shortfall_message(offload_bytes, avail, on_cpu = True)
+            if gpus and all(row[0] in shared for row in gpus):
+                return self._host_offload_shortfall_message(
+                    offload_bytes, avail, on_shared_gpu = True
+                )
             return self._host_offload_shortfall_message(offload_bytes, avail)
 
         free_bytes = free_vram_mib * 1024 * 1024
@@ -32283,6 +32291,13 @@ class LlamaCppBackend:
             )
             if advice is None:
                 return
+            if sys.platform == "win32" and not _env_switch_off(_WINDOWS_VULKAN_IGPU_COMMIT_ENV):
+                room_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
+                moved_mib = max(0.0, advice["suggested_gb"] * 1024 - carve_out / 1024**2)
+                if room_mib is not None and (
+                    room_mib - moved_mib < need_bytes / 1024**2 + _WINDOWS_AMD_COMMIT_LEFT_MIB
+                ):
+                    return
             # Probe only after a confirmed shortfall; AMD only (CUDA would make a context per device), Vulkan done above.
             if not is_vulkan_backend and not self._amd_apu_wants_unified_memory(gpu_indices):
                 return
@@ -32329,6 +32344,7 @@ class LlamaCppBackend:
         headroom_mib: int = _HOST_RAM_HEADROOM_MIB,
         *,
         on_cpu: bool = False,
+        on_shared_gpu: bool = False,
     ) -> Optional[str]:
         if offload_bytes <= 0 or avail_mib is None:
             return None
@@ -32338,6 +32354,14 @@ class LlamaCppBackend:
         # Need rounds up and usable down, so the printed pair cannot tie.
         need_gb = math.ceil(need_mib / 1024)
         usable_gb = math.floor(max(0, avail_mib - headroom_mib) / 1024)
+        if on_shared_gpu:
+            return (
+                f"This model needs about {need_gb} GB of memory, but only about {usable_gb} GB is free for "
+                f"it: about {avail_mib / 1024:.0f} GB, less {headroom_mib / 1024:.0f} GB for the rest of the "
+                f"system. The GPU uses the same memory. {_MAPPED_WEIGHTS_SENTENCE}Loading anyway: expect "
+                "slow generation, and slower still on a hard disk than on an SSD. A smaller or more "
+                "quantized GGUF, or more free memory, would run faster."
+            )
         why = (
             "runs from system RAM, because llama.cpp runs it on the CPU"
             if on_cpu
@@ -32984,6 +33008,15 @@ class LlamaCppBackend:
         )
         flags = flag(headroom_mib)
         managed = "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in (env or {})
+        ram_mib = LlamaCppBackend._available_system_memory_mib()
+        if flags and is_vulkan_backend and len(rows) == 1 and ram_mib is not None:
+            margin = _single_device_fit_margin(argv, None)
+            base = _LLAMA_FIT_TARGET_DEFAULT_MIB if margin is None else margin
+            free_mib = rows[0][1] + _IGPU_HOST_RESERVE_MIB
+            backed_mib = ram_mib + LlamaCppBackend._igpu_unseen_pool_mib(free_mib)
+            over_mib = free_mib - base - _PAGED_IGPU_RAM_SHARE * backed_mib
+            headroom_mib = min(headroom_mib, max(0, math.ceil(over_mib)))
+            flags = flag(headroom_mib)
         if flags and not is_vulkan_backend and not managed:
             unbacked, backed = LlamaCppBackend._rocm_apu_unbacked_free_mib(
                 [row[0] for row in rows], binary, env
@@ -33135,6 +33168,71 @@ class LlamaCppBackend:
             _WINDOWS_AMD_COUNTS_OTHERS_ENV,
         )
         return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
+
+    def _windows_vulkan_igpu_commit_mib(
+        self, rows: Iterable[tuple], is_vulkan_backend: bool
+    ) -> Optional[int]:
+        rows = list(rows)
+        if (
+            sys.platform != "win32"
+            or not is_vulkan_backend
+            or len(rows) != 1
+            or _env_switch_off(_WINDOWS_VULKAN_IGPU_COMMIT_ENV)
+            or _windows_pagefile_state() is None
+        ):
+            return None
+        room_mib = self._windows_commit_room_mib()
+        if room_mib is None:
+            return None
+        left_mib = min(_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB, room_mib // 10)
+        return max(0, room_mib - left_mib - _IGPU_HOST_RESERVE_MIB)
+
+    def _net_of_windows_commit(
+        self, gpu_mem: list[tuple[int, int, int]], is_vulkan_backend: bool
+    ) -> tuple[list[tuple[int, int, int]], int]:
+        if len(gpu_mem) != 1 or gpu_mem[0][2] > 0:
+            return gpu_mem, 0
+        idx, free_mib, total_mib = gpu_mem[0]
+        room_mib = self._windows_vulkan_igpu_commit_mib(gpu_mem, is_vulkan_backend)
+        if room_mib is None:
+            return gpu_mem, 0
+        if room_mib >= free_mib:
+            return gpu_mem, 0
+        logger.info(
+            "The integrated GPU reports %d MiB free, but Windows can commit %d MiB for this model, its page "
+            "file included. Planning with that (%s=0 restores the old reading).",
+            free_mib,
+            room_mib,
+            _WINDOWS_VULKAN_IGPU_COMMIT_ENV,
+        )
+        return [(idx, room_mib, total_mib)], free_mib - room_mib
+
+    def _saved_chats_in_commit_mib(
+        self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
+    ) -> Optional[int]:
+        host = sum(
+            max(0, int(load.get(k) or 0)) for k in ("host_only_bytes", "mmproj_pinned_bytes")
+        )
+        rest = sum(
+            max(0, int(load.get(k) or 0))
+            for k in (
+                "model_size",
+                "kv_cache_bytes",
+                "mtp_bytes",
+                "compute_buffer_flat",
+                "compute_buffer_ctx",
+                "pipeline_overhead_bytes",
+                "soft_overhead",
+            )
+        ) - max(0, int(load.get("lazy_read_bytes") or 0))
+        if use_fit:
+            # The fitter fills the GPU; the other weights are read from the file and take no commit.
+            rest = min(rest, sum(max(0, int(row[1])) for row in load.get("gpus") or ()) * 1024**2)
+        planned = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else int(planned_mib)
+        left = room_mib - (host + rest) // 1024**2
+        if left >= planned:
+            return planned_mib
+        return left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
 
     def _aborted_past_assumed_limit(
         self, returncode: Optional[int], output: str, need_mib: float
@@ -33686,6 +33784,15 @@ class LlamaCppBackend:
                 )
             return self._FIT_LOAD_MODE
         return None
+
+    def _load_exceeds_free_ram(self, fit_kwargs: Mapping[str, Any]) -> bool:
+        self._last_fit_spill_bytes = None
+        return bool(
+            fit_kwargs
+            and self._fit_derived_load_mode(**{**fit_kwargs, "announce": False}) is None
+            and self._last_fit_spill_bytes is not None
+            and self._available_system_memory_mib() is not None
+        )
 
     def _host_ram_budget_mib(self) -> Optional[int]:
         avail = self._available_system_memory_mib()
@@ -46606,6 +46713,7 @@ class LlamaCppBackend:
                 _metal_no_repack = False
                 _metal_spill_no_repack = False
                 _private_host_bytes = 0
+                _fit_load_mode_kwargs: dict[str, Any] = {}
                 _metal_too_large_notice: Optional[str] = None
                 # --fit-target headroom for a DSpark/DFlash sidecar the child's fitter cannot size.
                 _sidecar_fit_reserve_mib = 0
@@ -46693,6 +46801,10 @@ class LlamaCppBackend:
                             )
                         ):
                             _ctx_others_mib = _desktop_mib
+                    _gpu_mem, _commit_cut_mib = self._net_of_windows_commit(
+                        _gpu_mem, is_vulkan_backend
+                    )
+                    _amd_others_mib += _commit_cut_mib
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -47293,6 +47405,13 @@ class LlamaCppBackend:
                                 usable, _free - _unified_fit_margin_mib(_pool), _free * frac
                             )
                         return free, _ram_cap, usable
+
+                    def _row_in_ram(g):
+                        # Vulkan reports the shared pool, not free RAM; an integrated CUDA GPU already reads free RAM.
+                        free, ram_cap, _ = _gpu_free_usable(g, _vram_frac)
+                        if ram_cap is None or g[0] in self._integrated_cuda_gpu_ids():
+                            return g
+                        return g[0], min(free, int(ram_cap))
 
                     def _gpu_usable(g, frac = _vram_frac):
                         # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
@@ -52566,13 +52685,14 @@ class LlamaCppBackend:
                         _reduce_ctx = (
                             effective_ctx if explicit_ctx else min(effective_ctx, _FIT_MIN_CTX)
                         )
+                        _slot_gpus = [_row_in_ram(g) for g in gpus]
                         _base_footprint = model_size_fit - _compute_buffer_pipeline
 
                         def _slot_fit(kv_type: Optional[str], **only) -> tuple:
                             return self._slots_that_fit_on_gpu(
                                 n_parallel,
                                 _reduce_ctx,
-                                gpus,
+                                _slot_gpus,
                                 total_by_idx,
                                 _base_footprint,
                                 kv_type,
@@ -52597,6 +52717,11 @@ class LlamaCppBackend:
                             )
 
                         _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
+                        _past_ram = _uf_slots and _slot_gpus != gpus
+                        if _past_ram:
+                            # GPU fits it, free RAM does not: less RAM must not add chats or context.
+                            _slot_gpus = gpus
+                            _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
                         # A trial plan may carry Studio's own slots as not default, so ask the intent too.
                         if (
                             not (_slots_from_default or intent.n_parallel_from_default)
@@ -52747,7 +52872,7 @@ class LlamaCppBackend:
 
                             # Only the chosen cards; searching all GPUs would reintroduce the layer split.
                             _kept = set(_gi_slots or ())
-                            _plan_gpus = [g for g in gpus if g[0] in _kept]
+                            _plan_gpus = [g for g in _slot_gpus if g[0] in _kept]
                             _refit = _largest_ctx(_plan_gpus)
                             _under_floor = bool(
                                 _walk_floor_spill_mib is not None
@@ -52854,6 +52979,8 @@ class LlamaCppBackend:
                                 )
                             else:
                                 if _refit is not None and not explicit_ctx:
+                                    if _past_ram:
+                                        _refit = (min(_refit[0], effective_ctx), _refit[1])
                                     if _refit[0] != effective_ctx:
                                         logger.info(
                                             "Context re-fitted %d -> %d for %d serving slot(s).",
@@ -52871,12 +52998,22 @@ class LlamaCppBackend:
                                 )
                                 # Largest context on any card at the final slot count, not a hardware max: a larger request can cut slots.
                                 _ceiling = (
-                                    _refit if len(_plan_gpus) == len(gpus) else _largest_ctx(gpus)
+                                    _refit
+                                    if len(_plan_gpus) == len(gpus)
+                                    else _largest_ctx(_slot_gpus)
                                 )
                                 if _ceiling is not None:
                                     # Replace, not max(): the old anchor belongs to a superseded plan.
                                     max_available_ctx = _ceiling[0]
                                     _vram_fit_ctx = _ceiling[0]
+                                if _past_ram:
+                                    gpu_indices, use_fit = _pre_slot_cut[:2]
+                                    if _spilled_moe_ctx_at is not None:
+                                        _spilled_moe_ctx_at = (
+                                            lambda _f = _spilled_moe_ctx_at, _c = effective_ctx: (
+                                                min(_f(), _c)
+                                            )
+                                        )
 
                     _model_size_fit_cb = _compute_buffer_pipeline
 
@@ -57065,6 +57202,33 @@ class LlamaCppBackend:
                                 if _planned_cache_ram is None
                                 else _planned_cache_ram
                             )
+                    if (
+                        cache_ram is None
+                        and _vulkan_igpu_ids
+                        and (use_fit or gpu_indices)
+                        and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
+                        and server_caps.get("supports_cache_ram")
+                        and not _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
+                        and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
+                        and _vulkan_igpu_ids.issuperset(row[0] for row in _detected_gpus)
+                    ):
+                        _igpu_commit_mib = self._windows_vulkan_igpu_commit_mib(
+                            _detected_gpus, is_vulkan_backend
+                        )
+                        if _igpu_commit_mib is not None and _fit_load_mode_kwargs["model_size"]:
+                            _chats_mib = self._saved_chats_in_commit_mib(
+                                _fit_load_mode_kwargs, _igpu_commit_mib, _planned_cache_ram, use_fit
+                            )
+                            if _chats_mib != _planned_cache_ram:
+                                logger.info(
+                                    "Prompt cache: --cache-ram %d MiB; Windows cannot commit the "
+                                    "%d MiB planned for saved chats beside this load.",
+                                    _chats_mib,
+                                    _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                    if _planned_cache_ram is None
+                                    else _planned_cache_ram,
+                                )
+                                _planned_cache_ram = _chats_mib
                     if _cache_fit is not None:
                         _peak_growth = self._llama_server_growth_bytes(
                             _prompt_cache_host_bytes(
@@ -57930,26 +58094,25 @@ class LlamaCppBackend:
                             if _mmproj_pinned_bytes
                             else 0.0
                         )
+
                         # The fitter reads only the GTT heap: keep free whatever RAM cannot back.
-                        _unified_fit_floor_mib = max(
-                            _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
-                            + max(
-                                0.0,
-                                _free
-                                - (
-                                    _unified_ram_cap_mib(
-                                        True,
-                                        _ram_now,
-                                        extra_host_mib = _pinned_host_mib,
-                                        unseen_mib = (
-                                            self._igpu_unseen_pool_mib(_free)
-                                            if is_vulkan_backend
-                                            else 0.0
-                                        ),
-                                    )
-                                    or _free
+                        def _past_ram_mib(free: float) -> float:
+                            if is_vulkan_backend:
+                                # The fitter starts from the driver's reading, not from the row without the host reserve.
+                                free += _IGPU_HOST_RESERVE_MIB
+                            ram_cap = _unified_ram_cap_mib(
+                                True,
+                                _ram_now,
+                                extra_host_mib = _pinned_host_mib,
+                                unseen_mib = (
+                                    self._igpu_unseen_pool_mib(free) if is_vulkan_backend else 0.0
                                 ),
                             )
+                            return max(0.0, free - (ram_cap or free))
+
+                        _unified_fit_floor_mib = max(
+                            _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
+                            + _past_ram_mib(_free)
                             for _idx, _free in gpus
                         )
                         if _unified_fit_floor_mib:
@@ -60871,9 +61034,23 @@ class LlamaCppBackend:
                     and _windows_igpu_spill_maps_enabled()
                 )
 
+                _ram_bound_spill = bool(
+                    is_vulkan_backend
+                    and _placed_by_fitter
+                    and _reachable_gpus
+                    and all(row[0] in _shared_gpu_ids for row in _reachable_gpus)
+                    and fit_is_effectively_on(cmd, env)
+                    and self._load_exceeds_free_ram(_fit_load_mode_kwargs)
+                )
+
                 def _launch_is_oversized() -> bool:
                     """Is the launch oversized, ignoring the warning opt-out? The opt-out hides a message, not the argv rewrite."""
-                    if _apu_ram_oversized or _offload_msg or _commit_bound_spill:
+                    if (
+                        _apu_ram_oversized
+                        or _offload_msg
+                        or _commit_bound_spill
+                        or _ram_bound_spill
+                    ):
                         return True
                     if not _detected_gpus and self._metal_load_oversized(
                         model_path, caps = server_caps, extra_args = cmd, env = env
