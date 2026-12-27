@@ -1649,7 +1649,7 @@ class ToolLoopController:
             for call in tool_calls or ()
         )
         pictures = sum(
-            self.resolved_tool_name((call.get("function") or {}).get("name")) == "generate_image"
+            self.resolved_tool_name((call.get("function") or {}).get("name")) in PICTURE_CHAT_TOOLS
             for call in tool_calls or ()
         )
         self._pictures = None
@@ -1661,7 +1661,7 @@ class ToolLoopController:
         """In the tool's own thread: only a further picture runs while the chat model is away."""
         if self._pictures is None:
             return
-        if decision.tool_name == "generate_image":
+        if decision.tool_name in PICTURE_CHAT_TOOLS:
             from .chat_media_swap import picture_batch
             picture_batch.set(self._pictures)
         else:

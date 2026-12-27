@@ -245,7 +245,7 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
 
 @dataclass
 class Picture:
-    """One generate_image call of a chat reply."""
+    """One generate_image or edit_picture call of a chat reply."""
 
     render: Any
     stop: Callable[[], None]

@@ -27,7 +27,7 @@ from utils.account_context import OWNER
 
 TOOLS = [
     {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
-    for name in ("generate_image", "web_search")
+    for name in ("generate_image", "edit_picture", "web_search")
 ]
 
 
@@ -58,7 +58,7 @@ class Studio:
         self.cancel, self.drawn = threading.Event(), []
 
     def execute(self, name, arguments, **_kwargs):
-        if name != "generate_image":
+        if name == "web_search":
             return "found"
         prompt = arguments["prompt"]
 
@@ -275,6 +275,15 @@ def test_other_adapters_get_their_own_load(studio):
     assert [reply.run(0), reply.run(1)] == ["Generated a", "Generated b"]
     assert reply.end()
     assert studio.steps().count("image.load") == 2
+
+
+def test_an_edit_of_the_new_picture_uses_the_same_load(studio):
+    calls = _calls("a", "b")
+    calls[1]["function"]["name"] = "edit_picture"
+    reply = Reply(studio, calls)
+    assert [reply.run(0), reply.run(1)] == ["Generated a", "Generated b"]
+    assert reply.end()
+    assert studio.steps().count("image.load") == 1
 
 
 def test_one_picture_brings_chat_back_as_before(studio):
