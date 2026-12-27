@@ -294,3 +294,44 @@ def test_a_resumable_streams_stop_reads_as_a_disconnect_to_its_generation():
         return dropped, await request.is_disconnected()
 
     assert asyncio.run(run()) == (False, True)
+
+
+@pytest.mark.parametrize("comes_back", [False, True])
+def test_an_approval_nobody_can_answer_ends_soon_after_the_page_closed(monkeypatch, comes_back):
+    from state import tool_approvals
+
+    monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.8)
+    decided = []
+
+    async def waits_for_approval():
+        approval_id = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("sess", approval_id)
+        yield approval_id
+        decided.append(
+            await asyncio.to_thread(tool_approvals.wait_tool_decision, slot, approval_id)
+        )
+        decided.append(tool_approvals.decision_reason(slot))
+
+    async def run():
+        sid = _id("q")
+        assert resumable_streams.reserve(sid, OWNER)
+        page = _attach(sid, waits_for_approval())
+        approval_id = (await page.__anext__()).decode()
+        # An open page may take its time.
+        reading = asyncio.ensure_future(page.__anext__())
+        await asyncio.sleep(1.6)
+        assert decided == []
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions = True)
+        stream = resumable_streams._STREAMS[sid]
+        if comes_back:
+            again = asyncio.ensure_future(
+                resumable_streams.resume(sid, OWNER, stream.end).__anext__()
+            )
+            await asyncio.sleep(1.6)
+            assert tool_approvals.resolve_tool_decision(approval_id, "allow", session_id = "sess")
+            await asyncio.gather(again, return_exceptions = True)
+        await asyncio.wait_for(stream.task, 5)
+
+    asyncio.run(run())
+    assert decided == (["allow", "answered"] if comes_back else ["deny", "expired"])
