@@ -88,7 +88,6 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_KV_LEND_KEEP",
     "GGML_CUDA_HC_UPMIX",
-    # Qwen4 on a 16 GB RTX 50 that lends its chat memory
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND

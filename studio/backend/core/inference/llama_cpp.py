@@ -17639,14 +17639,11 @@ _QWEN4_16GB_LEND_SETS = (
     (_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),
     ("LLAMA_MOE_CPU_LIMIT", "0"),
 )
-# The fewest cores measured (i5-12400).
 _QWEN4_16GB_LEND_MIN_CORES = 6
-# PCIe 4 x8. At 28.8 GB/s (PCIe 5 x8) uploads beat the CPU: writing was 0.90x with CPU misses.
-# Slower links already get LLAMA_MOE_PROMPT_LEND, which lends the same VRAM: not timed together.
+# Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
 _QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
-# At 672 only 253 MiB of VRAM stayed free after pictures, now 287.
 _QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
-# llama.cpp places everything itself with "auto", so the drafter's experts need a size; --fit shrinks it to what is free.
+# Not "auto": the drafter's experts need a size, which --fit shrinks to what is free.
 _QWEN4_16GB_LEND_CACHE = "16384"
 _QWEN4_DRAFTER_EXPERTS_ON_GPU = (
     "-ot",
@@ -17666,7 +17663,7 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and all(
             env.get(name, value) == value
             for name, value in _QWEN4_16GB_LEND_SETS
-            if name != _SHARE_COMPUTE_BUFFERS_ENV  # the row's ``drops`` decides
+            if name != _SHARE_COMPUTE_BUFFERS_ENV
         )
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
@@ -18701,8 +18698,6 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # Lends unused K/V to the expert cache, computes missing experts on the CPU and keeps the drafter's experts on the
-    # GPU (_qwen4_16gb_lend_argv). Timed on an RTX 5060 Ti. Not bit-identical: KL divergence to BF16 0.0415, was 0.0418.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -44157,7 +44152,6 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                # measured with the raised target only
                 if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
                 and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
