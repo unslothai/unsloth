@@ -9,7 +9,10 @@ import types
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_accelerator, has_real_cuda
+
+if has_real_accelerator() and not has_real_cuda():
+    pytest.skip("kernel imports require CUDA, ROCm or the CPU test shim", allow_module_level = True)
 
 from unsloth.kernels import cross_entropy_loss as ce_mod
 from unsloth.kernels import utils as utils_mod
