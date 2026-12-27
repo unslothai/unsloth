@@ -5048,7 +5048,7 @@ patch_private_file_maps()
 
 # The lazy gate keeps this import fork-safe (no CUDA init); UNSLOTH_DISABLE_UMA_CLONE_LOAD=1 opts out.
 from ._uma_safetensors import (
-    free_with_cached_files,
+    cuda_mem_get_info,
     patch_shared_memory_device_maps,
     patch_unified_memory_safetensors_load,
 )
@@ -15907,8 +15907,7 @@ patch_gradient_checkpointing_enable_kwargs()
 
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
-    free, total = torch.cuda.mem_get_info(device)
-    free = free_with_cached_files(free, total)
+    free, total = cuda_mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
     fraction = _memory_fraction(device)
@@ -15918,8 +15917,7 @@ def usable_cuda_bytes(device):
 
 
 def capped_cuda_free_bytes(device):
-    free, total = torch.cuda.mem_get_info(device)
-    free = free_with_cached_files(free, total)
+    free, total = cuda_mem_get_info(device)
     fraction = _memory_fraction(device)
     if 0.0 < fraction < 1.0:
         free = max(
@@ -15996,7 +15994,7 @@ def _host_embedding_saves_nothing(model, device, need):
     """On a GPU that shares memory with the CPU, the host copy takes the same RAM; it still helps under a cap."""
     if not _shares_host_memory(device) or _offload_device_caps(model):
         return False
-    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    free = cuda_mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
     return free - torch.cuda.memory_allocated(device) < need
 
 

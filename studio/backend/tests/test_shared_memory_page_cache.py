@@ -57,6 +57,12 @@ def test_other_devices_keep_the_driver_reading(monkeypatch, case):
     assert dm.cuda_mem_get_info() == (DRIVER_FREE, TOTAL)
 
 
+def test_wsl2_keeps_the_driver_reading(monkeypatch):
+    _card(monkeypatch, integrated = True)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: True)
+    assert dm.cuda_mem_get_info() == (DRIVER_FREE, TOTAL)
+
+
 def test_windows_keeps_the_driver_reading(monkeypatch):
     _card(monkeypatch, integrated = True)
     monkeypatch.setattr(dm.sys, "platform", "win32")

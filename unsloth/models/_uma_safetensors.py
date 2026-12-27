@@ -5,6 +5,7 @@
 
 import os
 import functools
+import platform
 import sys
 
 import torch
@@ -53,9 +54,25 @@ def is_integrated_unified_memory_gpu():
         return False
 
 
+def _driver_counts_cached_files():
+    # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
+    return (
+        sys.platform == "linux"
+        and not _is_rocm_torch(torch)
+        and is_integrated_unified_memory_gpu()
+        and "microsoft" not in platform.release().lower()
+    )
+
+
+def cuda_mem_get_info(device = None):
+    """torch.cuda.mem_get_info for what fits on the GPU."""
+    free, total = torch.cuda.mem_get_info(device)
+    return free_with_cached_files(free, total), total
+
+
 def free_with_cached_files(free, total):
     """DGX Spark (Linux): the driver counts cached files as used memory, but an allocation takes them back."""
-    if sys.platform != "linux" or _is_rocm_torch(torch) or not is_integrated_unified_memory_gpu():
+    if not _driver_counts_cached_files():
         return free
     available = None
     try:
@@ -89,11 +106,11 @@ def patch_shared_memory_device_maps():
         @functools.wraps(real)
         def get_max_memory(max_memory = None):
             budget = real(max_memory)
-            if max_memory is None:
+            if max_memory is None and _driver_counts_cached_files():
                 for index in [key for key in budget if isinstance(key, int)]:
                     try:
                         free, total = torch.cuda.mem_get_info(index)
-                        budget[index] = max(budget[index], free_with_cached_files(free, total))
+                        budget[index] += free_with_cached_files(free, total) - free
                     except Exception:
                         break
             return budget
