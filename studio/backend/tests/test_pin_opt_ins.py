@@ -3272,8 +3272,51 @@ def test_radeon_prompt_switches_can_be_turned_off(tmp_path, linux, monkeypatch):
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
         assert _radeon_prompts(tmp_path) == {}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "on")
+        assert _radeon_prompts(tmp_path) == dict.fromkeys(RADEON_PROMPTS, "1")
     monkeypatch.setattr(sys, "platform", "win32")
     assert _radeon_prompts(tmp_path) == {}
+
+
+ON_CARDS = [
+    *({"cuda_sm": sm, "link_gbps": 31.5} for sm in (86, 89, 120)),
+    *({"backend": "rocm", "hip_arch": gfx} for gfx in ("gfx1200", "gfx1201")),
+]
+
+
+@pytest.mark.parametrize("card", ON_CARDS, ids = str)
+def test_a_switch_set_to_on_gives_at_least_what_auto_gives(tmp_path, linux, monkeypatch, card):
+    rows = [r for r in lc._PIN_OPT_INS if r.archs is None or "qwen4exp" in r.archs]
+    names = {n for r in rows for n in (r.env, *r.requires, *(k for k, _v in r.sets))}
+    marks = {m.decode(errors = "replace") for r in rows for m in r.markers}
+    libs = ("libllama.so.1.1.1", "libggml-cuda.so.1.2.0", "libggml-hip.so.1.2.0", "libggml-base.so")
+    binary = _build(tmp_path, dict.fromkeys((*libs, "libllama-server-impl.so"), (*names, *marks)))
+    launches = [
+        (free, _qwen4(quant, free, ctx, ubatch, target, more))
+        for quant, free, ctx, ubatch, target, more in (
+            Q4_10,
+            IQ3_12,
+            Q4_12_DESKTOP,
+            Q4_16,
+            IQ3_16,
+            ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8, "--spec-type", "none", *LOCKED)),
+            ("Q4_K_XL", 23500, "131072", "2048", "1024", (*MTP, *LOCKED)),
+        )
+    ]
+    every = 0
+    for free, args in launches:
+        for start in ({}, {"LLAMA_KV_LEND": "20480"}):
+            kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **card}
+            auto = _run(binary, args, dict(start), **kw)[1]
+            every += len(auto) - len(start)
+            for name in sorted({r.switch for r in rows}):
+                with monkeypatch.context() as m:
+                    m.setenv(name, "on")
+                    on = _run(binary, args, dict(start), **kw)[1]
+                lost = {k: (v, on.get(k)) for k, v in auto.items() if on.get(k) != v}
+                assert not lost, (name, free)
+    assert every > 30
 
 
 LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"

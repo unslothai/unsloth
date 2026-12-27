@@ -19666,8 +19666,12 @@ def _pin_opt_in_env(
     first = {}
     for i, row in enumerate(rows):
         first.setdefault(row.env, i)
-    for row in sorted(rows, key = lambda r: (first[r.env], not _card_fits(r))):
-        switch = _moe_switch(row.switch)
+    in_order = sorted(rows, key = lambda r: (first[r.env], not _card_fits(r)))
+    switches = {row.switch: _moe_switch(row.switch) for row in rows}
+    # Auto's own rows first, with everything they set: =on only adds to them.
+    as_auto = {name: "auto" if switch == "on" else switch for name, switch in switches.items()}
+    passes = [as_auto, switches] if "on" in switches.values() else [switches]
+    for row, switch in ((row, by_name[row.switch]) for by_name in passes for row in in_order):
         if switch == "off" or row.env in env:
             continue
         if row.archs is not None and architecture not in row.archs:
