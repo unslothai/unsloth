@@ -255,6 +255,97 @@ def test_the_card_is_a_constant_in_a_compiled_graph(monkeypatch):
     assert len(names) == 1, names
 
 
+@pytest.mark.skipif(not BNB._TRACE, reason = "compiled blocks keep bitsandbytes before torch 2.11")
+@pytest.mark.parametrize("training", [True, False])
+def test_a_layer_moved_to_the_other_card_after_compiling(monkeypatch, tmp_path, training):
+    peft = pytest.importorskip("peft")
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from unsloth_zoo import compiler
+
+    class Packed(torch.nn.Linear):
+        compute_type_is_set, compute_dtype = True, BF16
+
+        def forward(self, x):
+            return torch.tanh(x)  # stands for bitsandbytes
+
+    chips = ("gfx1201", "gfx1036")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(gcnArchName = chips[index]),
+    )
+    monkeypatch.setattr(BNB, "_ROCM", True)
+    monkeypatch.setattr(BNB, "_ROCM_ADDS", {})
+    monkeypatch.setattr(BNB, "_LINEAR", "auto")
+    monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+    monkeypatch.setattr(BNB, "_TRACE_BF16", True)
+    monkeypatch.setattr(BNB, "_CACHEABLE", True)
+    monkeypatch.setattr(BNB._U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(
+        BNB, "_traced_weight", lambda weight, qs, dtype: weight.new_zeros((K, K), dtype = dtype)
+    )
+    monkeypatch.chdir(tmp_path)
+    saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
+    compiler.patch_lora_forwards({})
+
+    def place(model, device):
+        for module in model.modules():
+            for name, p in list(module._parameters.items()):
+                if p is None:
+                    continue
+                packed = name == "weight" and isinstance(module, Packed)
+                shape, dtype = ((K * K // 2, 1), torch.uint8) if packed else (p.shape, p.dtype)
+                moved = torch.nn.Parameter(
+                    torch.zeros(shape, dtype = dtype, device = device), requires_grad = not packed
+                )
+                if packed:
+                    moved.quant_state = types.SimpleNamespace(
+                        quant_type = "nf4", shape = (K, K), dtype = BF16, blocksize = 64, nested = False,
+                        state2 = None,
+                    )  # fmt: skip
+                module._parameters[name] = moved
+
+    def run(devices):
+        ran, traced = [], []
+
+        def backend(graph, inputs):
+            graph.graph.eliminate_dead_code()
+            names = [
+                getattr(node.target, "__name__", str(node.target))
+                for node in graph.graph.nodes
+                if node.op.startswith("call")
+            ]
+            traced.append(names)
+            return lambda *args: ran.append(names) or graph(*args)
+
+        model = peft.get_peft_model(
+            torch.nn.Sequential(*(Packed(K, K, bias = False) for _ in range(3))),
+            peft.LoraConfig(r = 8, target_modules = ["0", "1", "2"]),
+        ).train(training)
+        step = torch.compile(lambda model, x: model(x), backend = backend)
+        with FakeTensorMode(allow_non_fake_inputs = True), torch.set_grad_enabled(training):
+            for device in devices:
+                place(model, device)
+                with torch.autocast("cuda", dtype = BF16):
+                    step(model, torch.zeros(1, 130, K, dtype = BF16, device = device))
+        return ran, len(traced)
+
+    try:
+        without, _ = run(["cuda:1"])
+        monkeypatch.setattr(Packed, "_unsloth_lora_add", BNB._nf4_lora_add, raising = False)
+        ran, traced = run(["cuda:0", "cuda:1", "cuda:0", "cuda:1"])
+    finally:
+        for cls, forward in saved:
+            if forward is not None:
+                cls.forward = forward
+    assert traced == 2 and len(ran) == 4  # one graph per card, kept
+    assert (
+        "tanh" not in ran[0] and ran[0].count("addmm") == 6
+    )  # each layer: the LoRA, then the base
+    assert ran[1].count("tanh") == 3 and [ran[1]] == without
+    assert ran[2:] == ran[:2]
+
+
 @pytest.mark.parametrize("gfx12", [False, True])
 def test_every_layer_of_a_radeon_model_adds_the_term_first(monkeypatch, tmp_path, gfx12):
     peft = pytest.importorskip("peft")
