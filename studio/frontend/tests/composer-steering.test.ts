@@ -587,7 +587,7 @@ type Sender = {
 };
 
 function targetFactory<T = Sender>(deps: object): () => Promise<T> {
-  return createCallback(targetFactoryJs, deps);
+  return createCallback(targetFactoryJs, { projectScope: null, ...deps });
 }
 
 function queueTargetDeps(settings: object, append: (message: { attachments: object[] }) => void = () => {}) {
@@ -622,6 +622,16 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getAuthSessionEpoch: () => 0,
   };
 }
+
+test("a queue uses the project of its own pane, except in temporary chats", async () => {
+  for (const incognito of [false, true]) {
+    const deps = queueTargetDeps({
+      activeProjectId: "other", incognito, draftMemoryOff: [], params: { checkpoint: "local" },
+    });
+    const create = targetFactory<{ getQueueProjectId(): string | null }>({ ...deps, projectScope: "own" });
+    assert.equal((await create()).getQueueProjectId(), incognito ? null : "own");
+  }
+});
 
 for (const researched of [true, false]) {
   test(`a file queued during Deep research ${researched ? "is" : "is not"} kept for Python ${researched ? "after the run" : "while it is still to run"}`, async () => {

@@ -150,6 +150,7 @@ function parkedSendDeps(behavior: string) {
     awaitsUserAnswer,
     cancelReplyRef: { current: null },
     pendingSend: true,
+    inactivePane: false,
     hasPendingAttachments: false,
     pendingSendRef: { current: true },
     pendingFollowUpBehaviorRef: { current: behavior },
@@ -206,6 +207,9 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
       clearStoredDraft: () => calls.push("clear"),
       sendReservedComposer: () => calls.push("send"),
     };
+    createCallback(releaseCallback, { ...deps, inactivePane: true })();
+    assert.equal(deps.pendingSendRef.current, true);
+    assert.deepEqual(calls, []);
     const release = createCallback(releaseCallback, deps);
     release();
     release(); // stale renders cannot release a consumed or cancelled send twice.
