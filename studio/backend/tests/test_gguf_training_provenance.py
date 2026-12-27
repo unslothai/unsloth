@@ -606,7 +606,7 @@ def test_a_resumed_gguf_run_starts_with_the_layout_and_offload_of_its_source(
     resumed = _worker_config(**{**config_json, "resume_from_checkpoint": "/outputs/run"})
 
     assert resumed["resume_from_checkpoint"] == "/outputs/run/checkpoint-4"
-    assert resumed["gguf_file"] == source["gguf_file"]
+    assert Path(resumed["gguf_file"]).samefile(source["gguf_file"])
     assert {key: resumed[key] for key in _KEPT_ON_RESUME} == {
         key: source[key] for key in _KEPT_ON_RESUME
     }
