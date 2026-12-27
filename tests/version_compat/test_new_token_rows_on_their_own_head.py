@@ -97,3 +97,28 @@ def test_the_head_shows_its_own_bias(bias):
         sum(k.endswith("lm_head.token_adapter.base_layer.bias") for k in model.state_dict()) == bias
     )
     assert ("lm_head.bias" in keys) == bias
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_the_trained_head_scores_with_its_bias_before_and_after_a_merge(bias):
+    import torch
+
+    model, _ = _untied(bias)
+    if bias:
+        torch.nn.init.normal_(model.lm_head.bias)
+    model = _token_rows(model).eval()
+    for name, param in model.named_parameters():
+        if "trainable_tokens_delta" in name:
+            param.data.add_(0.5)
+    head = model.get_output_embeddings()
+    ids = torch.tensor([[1, 5, 9, 3]])
+    with torch.no_grad():
+        hidden = torch.randn(3, head.weight.shape[1])
+        scores = torch.nn.functional.linear(hidden, head.weight, head.bias)
+        torch.testing.assert_close(head(hidden), scores)
+        with model.disable_adapter():
+            torch.testing.assert_close(head(hidden), head.original_module(hidden))
+        logits = model(input_ids = ids).logits
+        merged = model.merge_and_unload()
+        assert type(merged.lm_head) is torch.nn.Linear
+        torch.testing.assert_close(merged(input_ids = ids).logits, logits, atol = 1e-4, rtol = 1e-4)
