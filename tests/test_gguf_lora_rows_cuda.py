@@ -475,7 +475,7 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
     ranges = D._lora_rows(0, 23, 8192, 2560 if gap else 1280, 16)
     assert ranges == (((1, 8), (17, 32)) if gap else ((1, 32),))
     source = inspect.getsource(D._with_lora)
-    assert source.count("or not x.is_cuda") == 1  # all the CPU cannot answer as a card does
+    assert source.count("or not x.is_cuda") == 1  # the one check a CPU answers differently
     monkeypatch.setattr(D, "_with_lora", D._with_lora)
     exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
 
