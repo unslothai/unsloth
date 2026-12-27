@@ -2806,15 +2806,16 @@ async function resolveProjectInstructions(
 }
 
 const AGENTS_MD_TTL_MS = 2_000;
-let globalAgentsMd: { at: number; edits: number; value: Promise<AgentsMdRecord> } | undefined;
+let globalAgentsMd: { at: number; edits: number; value: Promise<AgentsMdRecord> } | null = null;
 
 function resolveAgentsMd(projectId: string | null): Promise<AgentsMdRecord> {
   // Project instructions can change on disk between the token count and the send.
   if (projectId) return getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
   const now = Date.now();
   const edits = agentsMdEditCount();
-  if (globalAgentsMd && globalAgentsMd.edits === edits && now - globalAgentsMd.at < AGENTS_MD_TTL_MS) {
-    return globalAgentsMd.value;
+  const hit = globalAgentsMd;
+  if (hit && hit.edits === edits && now - hit.at < AGENTS_MD_TTL_MS) {
+    return hit.value;
   }
   const value = getChatAgentsMd(null).catch(() => EMPTY_AGENTS_MD);
   globalAgentsMd = { at: now, edits, value };
@@ -2893,18 +2894,16 @@ async function instructionParts(
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
+  if (!agentsMd) return { projectInstructions, globalSystemPrompt: "" };
+  const clock = opts?.clock ?? systemPromptClock(threadId);
   return {
     agentsMd,
-    projectInstructions: agentsMd
-      ? resolveSystemPromptVariables(
-          agentsMd.projectInstructions ?? projectInstructions,
-          "",
-          opts?.clock ?? systemPromptClock(threadId),
-        ).trim()
-      : projectInstructions,
-    globalSystemPrompt: opts?.agentsMd
-      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
-      : "",
+    projectInstructions: resolveSystemPromptVariables(
+      agentsMd.projectInstructions ?? projectInstructions,
+      "",
+      clock,
+    ).trim(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
   };
 }
 
