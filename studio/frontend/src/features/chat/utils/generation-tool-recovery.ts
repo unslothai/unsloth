@@ -17,6 +17,7 @@ import {
   mergedToolCallArgumentsText,
   toolCallArgumentsText,
 } from "../tool-call-arguments";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import type { CarriedPart } from "./chat-generation-recovery";
 import {
   newDeepResearchHandoff,
@@ -140,6 +141,8 @@ export type RecoveredToolConfirmations = {
     sessionId: string,
     toolName?: string,
     mcpConnection?: string,
+    quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   resolve: (partId: string) => void;
 };
@@ -179,6 +182,8 @@ export function createGenerationToolRecovery(
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
         typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+        part?.quotedCall === true,
+        paidPictureFrom(part?.paidPicture),
       );
     }
   };
@@ -500,7 +505,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection, paidPicture: event.paid_picture, ...(event.quoted_call === true ? { quotedCall: true } : {}) }
           : {}),
         toolName,
         args,

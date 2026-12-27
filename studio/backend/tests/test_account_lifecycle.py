@@ -814,6 +814,29 @@ def test_unknown_account_id_returns_404(matrix, method, suffix, payload):
     assert response.json() == {"detail": "Account not found"}
 
 
+@pytest.mark.parametrize("chat", ["chat", None])
+def test_a_reply_that_ends_after_its_account_leaves_no_prompt(auth_env, chat):
+    from core.inference import turn_record
+    from state import active_generations
+
+    _, _, accounts = auth_env
+    storage.create_initial_user("alice", "alice-password", secrets.token_urlsafe(64))
+    account = storage.get_account("alice")
+    key = account.account_id, chat or "", "server"
+    try:
+        with active_generations.ActiveGeneration(
+            threading.Event(), thread_id = chat, account_id = account.account_id
+        ):
+            turn_record._SENT[key] = {}
+            accounts.retire_account_roots(account)
+            assert key not in turn_record._SENT
+            turn_record._SENT[key] = {}
+        assert key not in turn_record._SENT
+    finally:
+        turn_record._SENT.pop(key, None)
+        active_generations.reset_for_tests()
+
+
 def test_retirement_preserves_symlink_target_and_collision(auth_env, monkeypatch):
     _, _, accounts = auth_env
     storage.create_initial_user("alice", "alice-password", secrets.token_urlsafe(64))

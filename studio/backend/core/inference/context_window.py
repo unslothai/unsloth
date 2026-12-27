@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import operator
 import os
 import bisect
 import re
@@ -22,16 +23,24 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
+def _priced_as_reported(part: Any) -> Any:
+    if not (isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part):
+        return part
+    if part["tokens"]:
+        return _image_stand_in(part["tokens"])
+    return {"type": "text", "text": part.get("content") or ""}
+
+
 def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
-        part
+        _priced_as_reported(part)
         for part in content
         if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
-    if len(countable) == len(content):
+    if len(countable) == len(content) and all(map(operator.is_, countable, content)):
         return message
     copy = dict(message)
     copy["content"] = countable or ""
@@ -226,9 +235,34 @@ def goes_on_from_notes(message: dict) -> bool:
     )
 
 
+class LoopNotice(dict):
+    """A user message that the tool loop wrote itself."""
+
+
+def with_content(message: dict, content) -> dict:
+    changed = {**message, "content": content}
+    return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
+
+
+question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
+
+
+def is_loop_notice(message: dict) -> bool:
+    if message.get("role") != "user":
+        return False
+    if isinstance(source_of(message), LoopNotice):
+        return True
+    # A copy, or read back from a saved chat.
+    from core.inference.tool_call_parser import without_loop_notice
+
+    text = message.get("content")
+    return isinstance(text, str) and bool(text) and not without_loop_notice(text)
+
+
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    skipped = goes_on_from_notes if question_may_leave.get() else is_loop_notice
     for at in range(len(groups) - 1, -1, -1):
-        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+        if any(m.get("role") == "user" and not skipped(m) for m in groups[at]):
             return at
     return None
 
@@ -255,6 +289,14 @@ class Shortened(dict):
 
     def __reduce__(self):
         return dict, (dict(self),)
+
+
+class SentAgain(dict):
+    """What stood in place of the first calls of a run, in the prompt that goes on from it."""
+
+
+class AskedAgain(Shortened):
+    """The request of such a run, with what was looked up for it."""
 
 
 class WithoutThought(Shortened):
@@ -340,6 +382,8 @@ def truncate_oldest_messages(
                 next_index += 1
         if not any(group_index in protected_groups for group_index in unit):
             eviction_units.append(unit)
+        elif is_loop_notice(groups[index][0]):
+            eviction_units += [[at] for at in unit[1:] if at not in protected_groups]
         index = next_index if starts_user_turn else index + 1
 
     dropped_groups: set[int] = set()
@@ -390,6 +434,28 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+def reply_lends(
+    context_length: int,
+    max_tokens: Optional[int],
+    prompt_tokens: int = 0,
+) -> int:
+    """What a prompt may still borrow of the room kept for the reply."""
+    target = prompt_budget(context_length, max_tokens)
+    return (context_length - target) // 4 - max(0, prompt_tokens - target)
+
+
+def prompt_ceiling(
+    context_length: int,
+    max_tokens: Optional[int],
+    asked: Optional[tuple[int, Optional[int]]] = None,
+) -> int:
+    """The budget with what the reply lends; a caller's limit that had its whole room keeps it."""
+    target = prompt_budget(context_length, max_tokens)
+    window, limit = asked or (context_length, max_tokens)
+    kept = limit if limit and 0 < limit <= window // 4 else 0
+    return max(target, min(target + reply_lends(context_length, max_tokens), window - kept))
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
@@ -1293,10 +1359,18 @@ def fit_rolling_context(
 
 
 # Must match the note withSandboxAttachmentPaths writes (sandbox-attachments.ts).
+_CHANGE_AT = r'(?:edit|save your change to) "(?:[^"\\\n]|\\.)*"(?: in the project)?'
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
-    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
+    rf"(?P<edit>; to change the file, {_CHANGE_AT}"
+    rf"|; only when the user asks to change this file, {_CHANGE_AT}; a new version gets its own file"
+    r'|; "(?:[^"\\\n]|\\.)*" only says which file is meant'
+    r'; answer a question or a wish for ideas, such as "how about \.\.\.\?", "what if \.\.\.\?", "how would this sound \.\.\.\?", '
+    r'"could this be shorter\?" or "suggest \.\.\.", with a suggestion and without changing the file; only when the user tells you '
+    r'to change this file, such as "shorten this", "translate this" or "can you make this \.\.\.\?", '
+    rf'{_CHANGE_AT}; when in doubt, as with "could this be shorter", only answer; '
+    r"a second version gets its own file)?\]\n"
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")

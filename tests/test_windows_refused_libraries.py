@@ -932,6 +932,56 @@ print(sorted(name for name, module in sys.modules.items() if name.partition(".")
     assert run.stdout.strip() == "[]"
 
 
+_JSONSCHEMA = """
+import pickle, sys
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: sys.argv[2] == "on"
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import jsonschema
+import rpds
+
+tree = {"type": "object", "properties": {"x": {"type": "integer"}, "next": {"$ref": "#/$defs/tree"}}}
+validator = jsonschema.Draft202012Validator({"$defs": {"tree": tree}, "$ref": "#/$defs/tree"})
+print([error.message for error in validator.iter_errors({"x": 1, "next": {"next": {"x": "a"}}})])
+small = jsonschema.Draft202012Validator.TYPE_CHECKER.remove("integer").redefine("even", lambda c, n: n % 2 == 0)
+print(small.is_type(4, "even"), sorted(small._type_checkers))
+one = rpds.HashTrieMap({"a": 1})
+two = one.insert("b", 2)
+print(dict(one), sorted(two.items()), dict(two.remove("a")), two.discard("c") == two, one == {"a": 1}, hash(one) == hash(two.remove("b")))
+print(rpds.HashTrieMap.convert(one) is one, one.update(two, {"c": 3}).get("c"), pickle.loads(pickle.dumps(two)) == two)
+some = rpds.HashTrieSet({1, 2})
+print(sorted(some.insert(3)), sorted(some.update([4], [5])), sorted(some.discard(1)), sorted(some | rpds.HashTrieSet({9})), some == rpds.HashTrieSet([2, 1]), bool(rpds.HashTrieSet()))
+print(list(rpds.List([1, 2]).push_front(0)), list(rpds.List(1, 2).rest), len(rpds.List()), rpds.List([1]) == rpds.List([1]))
+for missing in (lambda: one["z"], lambda: one.remove("z"), lambda: some.remove(9)):
+    try:
+        missing()
+    except KeyError as error:
+        print(error)
+print(rpds.__spec__.origin.endswith("_plain_rpds.py"), file = sys.stderr)
+"""
+
+
+def test_jsonschema_works_the_same_without_the_library_of_rpds():
+    pytest.importorskip("jsonschema")
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", _JSONSCHEMA, str(MODULE), switch], capture_output = True, text = True
+        )
+        for switch in ("on", "off")
+    ]
+    assert [run.returncode for run in runs] == [0, 0], runs
+    assert [run.stderr.strip() for run in runs] == ["True", "False"]
+    assert runs[0].stdout == runs[1].stdout
+    assert "'a' is not of type 'integer'" in runs[0].stdout
+
+
 def test_both_files_read_the_same_switch():
     """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
     bodies = [

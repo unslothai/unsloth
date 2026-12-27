@@ -19,7 +19,9 @@ GROUP = 16
 @pytest.fixture(autouse = True)
 def _roomy_host(monkeypatch):
     from core.inference import diffusion_memory
+
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(lf, "_refresh_group_offload", lambda roots: None)
 
 

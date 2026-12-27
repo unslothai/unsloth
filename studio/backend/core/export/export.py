@@ -679,14 +679,23 @@ def _own_staging(path):
         logger.warning(f"Could not register an export's temporary folder: {exc}")
 
 
+_CORE_STAGING = (
+    "unsloth-torchao-",
+    ".unsloth-torchao-",
+    ".unsloth-compressed-",
+    ".unsloth-merged-",
+    ".unsloth_gguf_dense_base_",
+    "unsloth_gguf_",
+)
+
+
 @contextlib.contextmanager
 def _own_core_staging():
-    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
     make = tempfile.mkdtemp
 
     def mkdtemp(*args, **kwargs):
         path = make(*args, **kwargs)
-        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+        if os.path.basename(path).startswith(_CORE_STAGING):
             _own_staging(path)
         return path
 
@@ -1649,6 +1658,13 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if self._merge_refusal:
+                        # Windows pages other programs off the card, so they alone never refuse an export.
+                        from core.inference.diffusion_memory import other_programs_mib
+                        free_vram, free_ram = budget
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
+                            weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
+                        )
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -2777,6 +2793,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_gguf(
         self,
         save_directory: str,

@@ -183,7 +183,7 @@ test("the executor masks each tile, restores the view and invalidates screenshot
   };
   const p = page();
   const events: string[] = [];
-  globals.__frameAgent = async (_id: string, op: Record<string, unknown>) => {
+  const frameAgent = async (_id: string, op: Record<string, unknown>) => {
     if (op.op === "mask") {
       events.push(op.on ? "mask" : "unmask");
     }
@@ -202,6 +202,7 @@ test("the executor masks each tile, restores the view and invalidates screenshot
       },
     };
   };
+  globals.__frameAgent = frameAgent;
   globals.__capture = () => {
     events.push(`capture ${p.top()}`);
     return new Blob(["test"], { type: "image/png" });
@@ -228,7 +229,9 @@ test("the executor masks each tile, restores the view and invalidates screenshot
   });
   try {
     assert.equal((await act("navigate", { url })).ok, true);
-    globals.document = { querySelectorAll: () => [{ isConnected: true }] };
+    const panel = { isConnected: true };
+    const doc = { hidden: false, querySelectorAll: () => [panel] };
+    globals.document = doc;
     globals.FileReader = class {
       result = "data:image/png;base64,dGVzdA==";
       onload?: () => void;
@@ -236,7 +239,8 @@ test("the executor masks each tile, restores the view and invalidates screenshot
         this.onload?.();
       }
     };
-    const full = await act("screenshot", { full_page: true });
+    const fullPage = { full_page: true };
+    const full = await act("screenshot", fullPage);
     assert.ok(full.ok, full.error);
     assert.deepEqual(
       full.tiles?.map((item) => item.y),
@@ -256,18 +260,42 @@ test("the executor masks each tile, restores the view and invalidates screenshot
     assert.equal(p.top(), 24);
     const move = await act("move", { x: 4, y: 5 });
     assert.match(move.error ?? "", RETAKE);
-    const tile = await act("screenshot", { full_page: true, tile: 2 });
+    const tile = await act("screenshot", { ...fullPage, tile: 2 });
     assert.deepEqual(
       tile.tiles?.map((item) => item.y),
       [70],
     );
     const viewport = await act("screenshot");
     assert.ok(viewport.image && !viewport.tiles);
+
+    const shots: string[] = [];
+    globals.__shots = shots;
+    panel.isConnected = false;
+    const detached = await act("screenshot", fullPage);
+    assert.equal(detached.ok, false);
+    assert.ok(detached.error?.includes("page changed"), detached.error);
+    assert.deepEqual(shots, []);
+
+    // A minimised window can still have an active chat and a native page.
+    panel.isConnected = true;
+    doc.hidden = true;
+    globals.__native = true;
+    globals.__callNative = (
+      _name: string,
+      args: { tabId: string; command: { op: Record<string, unknown> } },
+    ) => frameAgent(args.tabId, args.command.op);
+    const hidden = await act("screenshot", fullPage);
+    assert.ok(hidden.ok, hidden.error);
+    assert.deepEqual(shots, ["page", "page", "page"]);
+    assert.equal(p.top(), 24);
   } finally {
     stop();
     for (const key of [
       "__authFetch",
       "__capture",
+      "__callNative",
+      "__native",
+      "__shots",
       "__frameAgent",
       "document",
       "FileReader",

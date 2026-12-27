@@ -7,7 +7,7 @@ import { resolveEmbeddingModel } from "../api/embedding-model";
 const PARALLEL = 4;
 const known = new Map<string, number | null>();
 
-export type ListedModel = { id: string; sizeBytes: number | null };
+type ListedModel = { id: string; sizeBytes: number | null };
 
 export function useEmbeddingDownloadSizes(
   models: readonly ListedModel[],

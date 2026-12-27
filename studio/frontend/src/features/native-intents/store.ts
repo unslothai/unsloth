@@ -45,6 +45,8 @@ interface NativeIntentState {
   imageDropOwners: Record<string, string>;
   audioDropOwners: Record<string, string>;
   videoDropOwners: Record<string, string>;
+  // By owner: the message box can be replaced while its file is still read.
+  readingDrops: Record<string, number>;
   addIntent: (intent: NativeIntent) => void;
   addAttachments: (targetKey: string, intents: NativeIntent[]) => void;
   addImageAttachments: (targetKey: string, intents: NativeIntent[]) => void;
@@ -71,6 +73,7 @@ interface NativeIntentState {
   claimAudioAttachments: (identity: string, targetKey: string) => void;
   noteVideoDropOwner: (targetKey: string, identity: string) => void;
   claimVideoAttachments: (identity: string, targetKey: string) => void;
+  countReading: (owner: string, change: 1 | -1) => void;
   clearModelIntent: (intentId?: string) => void;
 }
 
@@ -135,6 +138,7 @@ export const useNativeIntentStore = create<NativeIntentState>((set, get) => {
     imageDropOwners: {},
     audioDropOwners: {},
     videoDropOwners: {},
+    readingDrops: {},
     addAttachments: add("pendingAttachments"),
     addImageAttachments: add("pendingImageAttachments"),
     addOpenDocumentAttachments: add("pendingOpenDocumentAttachments"),
@@ -164,6 +168,13 @@ export const useNativeIntentStore = create<NativeIntentState>((set, get) => {
     ),
     claimAudioAttachments: claim("audioDropOwners", "pendingAudioAttachments"),
     claimVideoAttachments: claim("videoDropOwners", "pendingVideoAttachments"),
+    countReading: (owner, change) => {
+      const readingDrops = { ...get().readingDrops };
+      const count = (readingDrops[owner] ?? 0) + change;
+      if (count > 0) readingDrops[owner] = count;
+      else delete readingDrops[owner];
+      set({ readingDrops });
+    },
     addIntent: (intent) => {
       if (intent.kind !== "model") {
         return;

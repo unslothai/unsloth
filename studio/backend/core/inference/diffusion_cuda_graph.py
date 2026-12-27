@@ -144,9 +144,9 @@ def _batch_pool_budget_bytes() -> Optional[int]:
 def _free_device_bytes(index: Optional[int] = None) -> Optional[int]:
     try:
         torch = _torch()
-        free, _total = (
-            torch.cuda.mem_get_info() if index is None else torch.cuda.mem_get_info(index)
-        )
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(index)
         return int(free)
     except Exception:  # noqa: BLE001 - unreadable: the recording's own OOM path still guards
         return None
@@ -293,6 +293,7 @@ class _ThreadGateState(threading.local):
     lock_held = 0
     device_held = 0
     device_card = None
+    flush_later = False
 
 
 _DEVICE_HOLDS: dict = {}
@@ -777,10 +778,14 @@ def _settle_retired_pools(seen: int) -> None:
 
 def flush_now_locked(clear_cublas: bool = False) -> bool:
     """Caller must already hold ``hold_off_capture()`` (True)."""
+    later = _OUTSIDE_LOCAL.flush_later
     with _RETIRE_LOCK:
+        _RETIRED_POOLS[0] += later
         seen = _RETIRED_POOLS[0]
         if clear_cublas:
             _CUBLAS_CLEAR_DUE[0] = True
+    if later:
+        return False
     gc.collect()
     return _flush_retired_locked(seen)
 
@@ -792,11 +797,29 @@ def release_cached_outside_capture(clear_cublas: bool = False) -> bool:
         seen = _RETIRED_POOLS[0]
         if clear_cublas:
             _CUBLAS_CLEAR_DUE[0] = True
+    if _OUTSIDE_LOCAL.flush_later:
+        return False
     gc.collect()  # outside _CAPTURE_LOCK: a finalizer may take it
     with hold_off_capture() as safe:
         if safe and _flush_retired_locked(seen):
             return True
     return False
+
+
+@contextlib.contextmanager
+def flush_after_collect():
+    """The body runs a full collection; the flush left due by ``uninstall_all(flush = False)`` follows it."""
+    with _RETIRE_LOCK:
+        seen, done = _RETIRED_POOLS
+    # The body's own empty_cache syncs the current card only.
+    with hold_off_capture() as safe, contextlib.suppress(Exception):
+        if safe:
+            sync_other_cards()
+    yield
+    if seen != done:
+        with hold_off_capture() as safe:
+            if safe:
+                _flush_retired_locked(seen)
 
 
 def _note_dropped_pools(tokens: list) -> None:
@@ -4009,14 +4032,24 @@ def forget_first_step(handles: Any) -> None:
             forget()
 
 
-def uninstall_all(handles: Any, *, logger: Any = None) -> None:
-    for handle in handles or ():
-        try:
-            if logger is not None:
-                logger.debug("diffusion.cuda_graph: %s", handle.describe())
-            handle.free()
-        except Exception:  # noqa: BLE001
-            pass
+def uninstall_all(
+    handles: Any,
+    *,
+    logger: Any = None,
+    flush: bool = True,
+) -> None:
+    """``flush = False``: the caller frees the model next, inside ``flush_after_collect()``."""
+    _OUTSIDE_LOCAL.flush_later = not flush
+    try:
+        for handle in handles or ():
+            try:
+                if logger is not None:
+                    logger.debug("diffusion.cuda_graph: %s", handle.describe())
+                handle.free()
+            except Exception:  # noqa: BLE001
+                pass
+    finally:
+        _OUTSIDE_LOCAL.flush_later = False
     _drop_pool_if_unused()
 
 

@@ -10,7 +10,8 @@ const STUBS = {
   "../page-frame":
     "export const requestFrameAgent = (tabId, op, code, timeoutMs = 5000) => globalThis.__frameAgent(tabId, op, code, timeoutMs);" +
     " export const sendFrameCommand = (tabId, command) => globalThis.__frameCommand?.(tabId, command) ?? false;",
-  "../capture": "export const screenshotPage = async tab => globalThis.__capture?.(tab, false) ?? null; export const captureHiddenPage = async tab => globalThis.__capture?.(tab, true) ?? null;",
+  "../capture": "const take = (tab, hidden) => { globalThis.__shots?.push(hidden ? 'page' : 'panel'); return globalThis.__capture?.(tab, hidden) ?? null; };" +
+    " export const screenshotPage = async tab => take(tab, false); export const captureHiddenPage = async tab => take(tab, true);",
   // Native pages only when a test sets globalThis.__native.
   "../native-view":
     "export const hasNativeView = () => globalThis.__native === true; export const nativeAction = () => {};" +

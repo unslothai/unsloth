@@ -253,7 +253,7 @@ def test_native_refuses_what_it_cannot_honour(monkeypatch):
     b._state = _state()
     with pytest.raises(ValueError, match = "Reference detail is not adjustable"):
         b.generate(prompt = "p", workflow = "edit", init_image = _png(), reference_resolution = 1024)
-    with pytest.raises(ValueError, match = "not yet supported"):
+    with pytest.raises(ValueError, match = "are not available for 'qwen-image-2.1'"):
         b.generate(prompt = "p", init_image = _png())
     with pytest.raises(ValueError, match = "localized_edit needs the edit workflow"):
         b.generate(
