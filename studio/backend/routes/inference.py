@@ -4613,12 +4613,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           postAnnotation({ type: "annotate", event: "ready" });
           // document.open() drops listeners bound before it, so rebind here.
           document.addEventListener("securitypolicyviolation", reportBlocked, true);
-          const reportUse = (event) => {
-            if (event.isTrusted) parent.postMessage({
-              type: "unsloth:artifact-used", v: loadVersion, used: event.type !== "pagehide",
-            }, "*");
-          };
-          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         };
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
@@ -4629,7 +4623,13 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           if (event.source !== parent) return;
           const data = event.data;
           if (!data || data.type !== "unsloth:artifact-html" || typeof data.html !== "string") return;
+          const usage = event.ports?.[0];
           unslothRenderArtifact(data.html);
+          if (!usage) return;
+          const reportUse = (event) => {
+            if (event.isTrusted) usage.postMessage(event.type !== "pagehide");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         });
       })();
     </script>

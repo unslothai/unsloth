@@ -256,28 +256,36 @@ export function ArtifactHtmlFrame({
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
   const pendingPostRef = useRef(true);
+  const usagePort = useRef<MessagePort | null>(null);
   useEffect(() => {
     pendingPostRef.current = true;
-  }, [src]);
+    return () => {
+      usagePort.current?.close();
+      usagePort.current = null;
+      onUsedChange?.(false);
+    };
+  }, [src, onUsedChange]);
   const postArtifactHtml = useCallback(() => {
     if (!pendingPostRef.current) return;
     pendingPostRef.current = false;
+    // A pagehide message sent through window can arrive with a null source.
+    const { port1, port2 } = new MessageChannel();
+    usagePort.current = port1;
+    port1.onmessage = ({ data }) => {
+      if (typeof data === "boolean" && usagePort.current === port1) onUsedChange?.(data);
+    };
     // The sandboxed frame's origin is opaque, so '*' is required.
     iframeRef.current?.contentWindow?.postMessage(
       { type: "unsloth:artifact-html", html: artifactHtml },
       "*",
+      [port2],
     );
-  }, [artifactHtml]);
+  }, [artifactHtml, onUsedChange]);
 
-  useEffect(() => () => onUsedChange?.(false), [loadVersion, onUsedChange]);
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
       if (event.origin !== "null") return;
-      if (event.data?.type === "unsloth:artifact-used") {
-        if (event.data.v === loadVersion) onUsedChange?.(event.data.used !== false);
-        return;
-      }
       if (event.data?.type === "unsloth:artifact-blocked") {
         // event.source survives the swap, so drop the outgoing canvas's reports by version stamp.
         if (event.data.v !== loadVersion) return;
@@ -316,7 +324,7 @@ export function ArtifactHtmlFrame({
     };
     window.addEventListener("message", handler);
     return () => window.removeEventListener("message", handler);
-  }, [postArtifactHtml, code, loadVersion, queueEntry, onUsedChange]);
+  }, [postArtifactHtml, code, loadVersion, queueEntry]);
 
   const showBlockedBanner =
     !networkAllowed && !dismissedForCanvas && blockedForCanvas.uris.length > 0;

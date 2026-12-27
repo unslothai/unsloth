@@ -11,7 +11,7 @@ import * as canvasConsole from "../src/features/chat/artifacts/canvas-console.ts
 import { hashArtifactCode } from "../src/features/chat/artifacts/types.ts";
 import { open as view, react } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
-import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
+import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 import ts from "./helpers/typescript.mjs";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
@@ -171,8 +171,8 @@ test("the panel draws its pages in a fixed order, as a frame that is moved start
 
 function frame(code: string, onUsedChange: (used: boolean) => void) {
   const effects: Array<() => unknown> = [];
-  let handler: (event: unknown) => void = () => {};
-  const contentWindow = { postMessage() {} };
+  let port: MessagePort | undefined;
+  const contentWindow = { postMessage(_: unknown, _origin: string, ports: MessagePort[]) { port = ports[0]; } };
   let first = true;
   const { ArtifactHtmlFrame } = loadWithStubs<typeof import("../src/features/chat/artifacts/html-frame.tsx")>(
     new URL("../src/features/chat/artifacts/html-frame.tsx", import.meta.url),
@@ -201,37 +201,40 @@ function frame(code: string, onUsedChange: (used: boolean) => void) {
       "./types": { hashArtifactCode },
     },
   );
-  Object.assign(globalThis, {
-    window: { addEventListener: (_: string, listener: typeof handler) => (handler = listener), removeEventListener() {} },
-  });
-  ArtifactHtmlFrame({ code, onUsedChange });
+  Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {} } });
+  const tree = ArtifactHtmlFrame({ code, onUsedChange }) as unknown as StubElement;
   const undo = effects.map((effect) => effect());
+  const iframe = (tree.props.children as StubElement[])[0]!;
+  (iframe.props.onLoad as () => void)();
+  assert.ok(port);
   return {
-    report: (v: string, used = true) => handler({ source: contentWindow, origin: "null", data: { type: "unsloth:artifact-used", v, used } }),
+    port,
     leave: () => undo.forEach((run) => typeof run === "function" && run()),
   };
 }
 
-test("only the page on screen is marked as used, and a new version starts unused", (t) => {
+test("a departed page can no longer report use", async (t) => {
   t.after(() => delete (globalThis as { window?: unknown }).window);
   const used: boolean[] = [];
   const page = frame("<p>one</p>", (value) => used.push(value));
-  page.report(hashArtifactCode("<p>an older version</p>"));
-  assert.deepEqual(used, []);
-  page.report(hashArtifactCode("<p>one</p>"));
-  assert.deepEqual(used, [true]);
   page.leave();
-  assert.deepEqual(used, [true, false]);
+  page.port.postMessage(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(used, [false]);
 });
 
-test("following a link before load clears only the departing page", (t) => {
-  t.after(() => delete (globalThis as { window?: unknown }).window);
+test("following a link before load clears only the departing page", { timeout: 3000 }, async (t) => {
   const used: boolean[] = [];
-  const page = frame("<p>one</p>", (value) => used.push(value));
-  const version = hashArtifactCode("<p>one</p>");
-  page.report(version);
-  page.report("older", false);
-  page.report(version, false);
+  await new Promise<void>((resolve) => {
+    const page = frame("<p>one</p>", (value) => {
+      used.push(value);
+      if (!value) resolve();
+    });
+    t.after(page.leave);
+    t.after(() => delete (globalThis as { window?: unknown }).window);
+    page.port.postMessage(true);
+    page.port.postMessage(false);
+  });
   assert.deepEqual(used, [true, false]);
 });
 
@@ -300,8 +303,8 @@ function shell(now: () => number, network = false) {
   const backend = readFileSync(new URL("../../backend/routes/inference.py", import.meta.url), "utf8");
   const html = backend.match(/_ARTIFACT_PREVIEW_FRAME_HTML = """([\s\S]*?)"""/)![1]!.replace(/\\(["\\])/g, "$1");
   const listeners = new Map<string, Array<(event: unknown) => void>>();
-  const reports: Array<{ type: string; v: string; used?: boolean }> = [];
-  const parent = { postMessage: (report: (typeof reports)[number]) => reports.push(report) };
+  const reports: boolean[] = [];
+  const parent = { postMessage() {} };
   const timers = new Map<number, { at: number; every?: number; run: () => void }>();
   let ids = 0;
   const frames = new Map<number, (at: number) => void>();
@@ -384,7 +387,7 @@ function shell(now: () => number, network = false) {
   context.window = context;
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)![1]!.replace("/* ANNOTATE_JS */", ""), context);
   const fire = (type: string, event: object) => [...(listeners.get(type) ?? [])].forEach((listener) => listener(event));
-  fire("message", { source: parent, data: { type: "unsloth:artifact-html", html: "<p>page</p>" } });
+  fire("message", { source: parent, ports: [{ postMessage: (used: boolean) => reports.push(used) }], data: { type: "unsloth:artifact-html", html: "<p>page</p>" } });
   return {
     context,
     inPage,
@@ -409,15 +412,14 @@ function shell(now: () => number, network = false) {
 
 test("the preview reports typing, clicks and keys of the reader, not of the page's own scripts", () => {
   const { fire, reports } = shell(() => 0);
-  const used = () => reports.filter((report) => report.type === "unsloth:artifact-used").map((report) => report.v);
 
   fire("input", { isTrusted: false });
   fire("pointerdown", { isTrusted: true });
-  assert.deepEqual(used(), [], "a finger that starts to scroll is not a use");
+  assert.deepEqual(reports, [], "a finger that starts to scroll is not a use");
   for (const type of ["pointerup", "keydown", "input", "drop"]) fire(type, { isTrusted: true });
-  assert.deepEqual(used(), Array(4).fill("load-1"));
+  assert.deepEqual(reports, Array(4).fill(true));
   fire("pagehide", { isTrusted: true, type: "pagehide" });
-  assert.equal(reports.at(-1)?.used, false);
+  assert.equal(reports.at(-1), false);
 });
 
 test("a page waits while its chat is not on screen, and goes on where it was", () => {
