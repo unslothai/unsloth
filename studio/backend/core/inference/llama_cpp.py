@@ -9560,6 +9560,26 @@ def _apple_sysctl(name: str, as_str: bool = False):
         return None
 
 
+# Attention over the chosen cells, the short convolution and the recurrence of a Qwen4 prompt.
+_METAL_PROMPT_KERNELS = (
+    ("GGML_METAL_FA_SPARSE_TENSOR", "UNSLOTH_METAL_SPARSE_ATTENTION"),
+    ("GGML_METAL_CONV_ROWS", "UNSLOTH_METAL_CONV_ROWS"),
+    ("GGML_METAL_GDN_BLOCKS", "UNSLOTH_METAL_GDN_BLOCKS"),
+)
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if sys.platform != "darwin":
+        return False
+    read = sysctl or _apple_sysctl
+    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+        return False
+    # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
+    version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
+    return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
+
+
 def _argv_puts_moe_experts_on_cpu(argv: Iterable[str], env: Mapping[str, str]) -> bool:
     args = [str(a) for a in argv]
     if _args_put_experts_on_cpu(args, env):
@@ -23424,6 +23444,22 @@ _PIN_OPT_INS = (
         table_in_ram = True,
         measured_card_only = True,
     ),
+    # M5 Max, llama-server as Studio starts it, 8K to 96K prompts with all three: 1.33x to 1.41x.
+    *(
+        _PinOptIn(
+            kernel,
+            switch,
+            _GGML_METAL_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            backends = frozenset({"metal"}),
+            host = lambda: _apple_m5_runs_metal_tensors(),  # late bound: tests swap the probe
+        )
+        for kernel, switch in _METAL_PROMPT_KERNELS
+    ),
+)
+
+_QWEN4_ONLY_ENVS = frozenset(
+    {"LLAMA_SERVER_IDLE_SAVE", *(kernel for kernel, _ in _METAL_PROMPT_KERNELS)}
 )
 
 
@@ -49941,13 +49977,13 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
-        if (
-            _arch in _QWEN4_ARCHS
-            and _moe_switch("UNSLOTH_SERVER_IDLE_SAVE") != "on"
-            and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        if _arch in _QWEN4_ARCHS and not self._is_qwen4_model(
+            _last_flag_value(cmd, frozenset({"-m", "--model"}))
         ):
             # Flash Next has the same architecture and was not measured.
-            rows = tuple(r for r in rows if r.env != "LLAMA_SERVER_IDLE_SAVE")
+            rows = tuple(
+                r for r in rows if r.env not in _QWEN4_ONLY_ENVS or _moe_switch(r.switch) == "on"
+            )
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
