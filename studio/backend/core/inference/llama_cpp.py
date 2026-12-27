@@ -17525,6 +17525,7 @@ _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
@@ -18591,6 +18592,20 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 608,
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
+    ),
+    # A Tesla T4 has 14.6 GiB: with 8-bit K/V two long chats left 204 MiB with llama.cpp's own floor of 128, 288 with this one.
+    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            _FREE_MIB_T4,
+            288,
+            launch = (65536, 1024, kv, "draft-mtp"),
+            pinned = True,
+            cuda_sms = frozenset({75}),
+        )
+        for kv in ("f16", "q8_0")
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
