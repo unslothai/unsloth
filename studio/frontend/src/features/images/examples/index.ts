@@ -147,16 +147,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "risograph print, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat color sky, bold shapes",
   },
   {
-    id: "afterglow",
-    name: "Chrome lettering",
-    src: afterglow,
-    size: [1152, 864],
-    prompt:
-      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
-    style:
-      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
-  },
-  {
     id: "frog",
     name: "Frog chef",
     src: frog,
@@ -175,5 +165,15 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "Aerial drone photograph of a flock of flamingos flying over a shallow lake with swirling natural patterns of rose, rust, white and teal, long shadows on the water, straight down view, abstract and graphic, crisp early morning light, award winning nature photography",
     style:
       "aerial drone photograph, straight down view, swirling natural patterns, abstract and graphic, crisp early morning light",
+  },
+  {
+    id: "afterglow",
+    name: "Chrome lettering",
+    src: afterglow,
+    size: [1152, 864],
+    prompt:
+      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
+    style:
+      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
   },
 ];
