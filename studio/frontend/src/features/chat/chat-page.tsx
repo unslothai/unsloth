@@ -5726,11 +5726,13 @@ export function ChatPage({
   };
   const focusSplitPane = () => requestPane(true);
   useLayoutEffect(() => {
-    if (chatSplit && (!splitFocused || (search.thread && search.thread !== activeThreadId))) {
+    if (!splitOwnsFocus) {
+      focusPane(useChatRuntimeStore.getState(), false);
+    } else if (!splitShown || (search.thread && search.thread !== activeThreadId)) {
       requestPane(false);
     }
     if (sameChat && splitStatus === "idle") changeSplit(useChatRuntimeStore.getState(), null);
-  }, [chatSplit, sameChat, splitFocused, splitStatus, search.thread, activeThreadId]);
+  }, [sameChat, splitShown, splitOwnsFocus, splitStatus, search.thread, activeThreadId]);
 
   const contextMeter = contextMeterHost && active && !baseBackgrounded && createPortal(
     <LiveContextUsageBar
