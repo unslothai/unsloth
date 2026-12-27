@@ -153,7 +153,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("tests/test_apple.py", "a+h-k+r"),
+            ("tests/test_apple.py", _CATCH_ALL),
             ("tests/test_egg.py", "e+l+n-q"),
             ("tests/test_fig.py", "diffusion+f"),
             ("tests/test_dog.py", "b-d"),
@@ -161,13 +161,13 @@ class TestEveryTestFileLandsInExactlyOneShard:
             ("tests/test_diffuse.py", "b-d"),
             ("tests/test_diffusion_new.py", "diffusion+f"),
             ("tests/test_diffusion.py", "diffusion+f"),
-            ("tests/test_grape.py", _CATCH_ALL),
-            ("tests/test_kiwi.py", "a+h-k+r"),
+            ("tests/test_grape.py", "g-k+r"),
+            ("tests/test_kiwi.py", "g-k+r"),
             ("tests/test_lime.py", "e+l+n-q"),
             ("tests/test_mango.py", "m+u-z"),
             ("tests/test_orange.py", "e+l+n-q"),
             ("tests/test_night.py", "e+l+n-q"),
-            ("tests/test_raisin.py", "a+h-k+r"),
+            ("tests/test_raisin.py", "g-k+r"),
             ("tests/test_squash.py", _CATCH_ALL),
             ("tests/test_tulip.py", _CATCH_ALL),
             ("tests/test_yam.py", "m+u-z"),
@@ -225,7 +225,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not dirs, (
             f"{dirs} would be collected by no shard, because the catch-all's "
-            "tests/test_[a-fh-ru-z]*.py excludes nested paths too (fnmatch * crosses /). Rename "
+            "tests/test_[b-ru-z]*.py excludes nested paths too (fnmatch * crosses /). Rename "
             "the directory, or give the catch-all an explicit root for it."
         )
         hybrids = sorted(
@@ -235,7 +235,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not hybrids, (
             f"{hybrids} match both default discovery patterns, so the ranged shards drop "
-            "them for the _test.py suffix and the catch-all drops them for the test_[a-fh-ru-z]* "
+            "them for the _test.py suffix and the catch-all drops them for the test_[b-ru-z]* "
             "range, leaving them in no shard. Drop one of the two markers from the name."
         )
 

@@ -195,12 +195,12 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: a+h-k+r
+            shard: g-k+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!ah-kr]*.py
+              --ignore-glob=tests/test_[!g-kr]*.py
           - python: '3.13'
             scope: full
             shard: e+l+n-q
@@ -222,7 +222,7 @@ jobs:
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-fh-ru-z]*.py
+              --ignore-glob=tests/test_[b-ru-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
