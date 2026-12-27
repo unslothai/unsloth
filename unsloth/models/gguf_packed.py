@@ -8043,6 +8043,88 @@ def _write_gguf_dense_base(
     return directory
 
 
+_MERGE_BASE_PREFIX = ".unsloth_gguf_dense_base_"
+_IN_USE = "in_use"
+
+
+def _lock_merge_base(handle):
+    try:
+        try:
+            import fcntl
+        except ImportError:
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _this_machine():
+    import platform
+
+    boot = ""
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id", encoding = "ascii") as file:
+            boot = file.read().strip()
+    return f"{platform.node()} {boot}\n".encode()
+
+
+def _lock_excludes_others(path):
+    """Some network drives grant every lock, also one that is held."""
+    try:
+        with open(path, "r+b", buffering = 0) as second:
+            return not _lock_merge_base(second)
+    except OSError:
+        return False
+
+
+def _hold_merge_base(root):
+    handle = open(os.path.join(root, _IN_USE), "w+b", buffering = 0)
+    if _lock_merge_base(handle) and _lock_excludes_others(handle.name):
+        handle.write(_this_machine())
+        return handle
+    handle.close()
+    # Without a mark no later export removes this copy. Windows may refuse to delete a mark another export reads.
+    with contextlib.suppress(OSError):
+        os.remove(handle.name)
+    return None
+
+
+def _remove_killed_merge_bases(parent):
+    import shutil
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(_MERGE_BASE_PREFIX):
+            continue
+        root = os.path.join(parent, name)
+        # Never through a link or a Windows junction.
+        if os.path.realpath(root) != os.path.join(os.path.realpath(parent), name):
+            continue
+        try:
+            with open(os.path.join(root, _IN_USE), "r+b", buffering = 0) as handle:
+                if not _lock_merge_base(handle):
+                    continue
+                handle.seek(0)
+                if handle.read() != _this_machine():
+                    continue
+        except OSError:
+            continue
+        model = os.path.join(root, "model")
+        shutil.rmtree(model, ignore_errors = True)
+        if os.path.lexists(model):
+            continue
+        shutil.rmtree(root, ignore_errors = True)
+        if os.path.exists(root):
+            continue
+        print(f"Unsloth: removed the temporary 16-bit model of a stopped export: `{root}`")
+
+
 @contextlib.contextmanager
 def gguf_dense_base_for_merge(
     model,
@@ -8059,8 +8141,13 @@ def gguf_dense_base_for_merge(
 
     parent = os.path.dirname(os.path.abspath(os.fspath(save_directory))) or "."
     os.makedirs(parent, exist_ok = True)
-    directory = tempfile.mkdtemp(prefix = ".unsloth_gguf_dense_base_", dir = parent)
+    _remove_killed_merge_bases(parent)
+    root = tempfile.mkdtemp(prefix = _MERGE_BASE_PREFIX, dir = parent)
+    directory = os.path.join(root, "model")
+    in_use = None
     try:
+        in_use = _hold_merge_base(root)
+        os.mkdir(directory)
         print(
             "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
@@ -8079,4 +8166,6 @@ def gguf_dense_base_for_merge(
         resolver.is_temporary_copy = True
         yield resolver
     finally:
-        shutil.rmtree(directory, ignore_errors = True)
+        if in_use is not None:
+            in_use.close()
+        shutil.rmtree(root, ignore_errors = True)

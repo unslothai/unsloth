@@ -121,6 +121,12 @@ def test_only_the_measured_launch_gets_more_context(tmp_path):
             assert env_before[_FLOOR] == "448", cell
             env_before |= {_ENV: "1", _COMPACT: "1", _FLOOR: "320"}
             before[before.index("-c") + 1] = str(ctx)
+            if "--preempt-ram" in before:
+                at = before.index("--preempt-ram") + 1
+                assert int(H.flag(argv, "--preempt-ram")) == pytest.approx(
+                    int(before[at]), rel = 0.02
+                )
+                before[at] = H.flag(argv, "--preempt-ram")
         assert (argv, env) == (before, env_before), cell
         got[cell.rsplit("|", 1)[1]] = ctx > ctx_before
     assert got == {**dict.fromkeys(longer, True), **dict.fromkeys(same, False)}

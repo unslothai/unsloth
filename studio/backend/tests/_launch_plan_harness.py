@@ -2244,6 +2244,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    growth = PROFILES[cell["profile"]].get("pagefile_growth")
+    if growth is not None:
+        L._windows_pagefile_state = lambda: L._WindowsPagefile(
+            "system" if growth else "none", growth
+        )
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw

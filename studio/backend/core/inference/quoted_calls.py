@@ -223,7 +223,8 @@ class _Call:
                 if opening is not None and (bare or re.search(r"[{<\[]|\(.*=", opening)):
                     return True
                 # The name may follow the arguments.
-                named = value is None and (bare or "}" in between) and "name" in between
+                key = "name" in between or "function" in between
+                named = value is None and (bare or "}" in between) and key
                 if named and begin < len(text) and self._is_syntax(between):
                     return True
             seen, opening = (set(), "") if value is None else ({value}, None)

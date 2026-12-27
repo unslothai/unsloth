@@ -58,10 +58,10 @@ def test_kontext_dims_unchanged_at_one_megapixel():
     assert _compile_shape_dims("edit", src, 512, 512, kontext) == (1024, 1024)
 
 
-def test_other_edit_families_keep_the_source_size():
+def test_qwen_image_edit_compiles_for_the_requested_size():
     qwen_edit = detect_family("Qwen/Qwen-Image-Edit")
-    src = Image.new("RGB", (96, 64))
-    assert _compile_shape_dims("edit", src, 1024, 1024, qwen_edit) == (96, 64)
+    src = Image.new("RGB", (4032, 3024))
+    assert _compile_shape_dims("edit", src, 1184, 896, qwen_edit) == (1184, 896)
 
 
 def test_kontext_live_preview_tiles_the_rendered_latents():

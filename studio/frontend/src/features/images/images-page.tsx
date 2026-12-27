@@ -3555,11 +3555,17 @@ export function ImagesPage({
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    if (reopened === "edit") setEditSizing("custom");
+    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
+    const overLimit =
+      reopened === "edit" &&
+      (Math.max(base.width, base.height) > limits.maxSide ||
+        base.width * base.height > limits.maxPixels);
+    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
     setControlnetId("");
     setControlImage(null);
-    const rescaled =
-      restored.width !== base.width || restored.height !== base.height
+    const rescaled = overLimit
+      ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
+      : restored.width !== base.width || restored.height !== base.height
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
@@ -7775,7 +7781,9 @@ export function ImagesPage({
                     hint={
                       imageWord === "Picture"
                         ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
-                        : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
+                        : maxExtras === 0
+                          ? "The image to edit. Describe the change in the instruction below."
+                          : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
                     }
                   >
                     <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
