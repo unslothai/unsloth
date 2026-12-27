@@ -90,7 +90,7 @@ def test_a_continued_line_is_read_as_one(split):
     [
         *(line.format("git status") for line in HIDDEN[:20] if "don't" not in line),
         "bash <<'EOF'\n# it's\necho \"$(git status)\"\nEOF",
-        'cat > run.sh <<\'EOF\'\n# note\nx="$(pwd)"\neval "$1"\nEOF',
+        "cat > run.sh <<'EOF'\n# note\neval \"$1\"\nEOF",
         "bash a.sh | tail -1; cat > a.txt <<'EOF'\nit is $5 (a\nEOF",
         'case "$1" in\n  # note\n  a*|*.py) ls ;;\n  *) echo "no" ;;\nesac',
         f"# {RISKY}\nls",
