@@ -10206,7 +10206,7 @@ def _pin_budget_mib(
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
-    available = _pin_available_mib(int(available)) + reclaimable_mib
+    available = _pin_available_mib(int(available)) + reclaimable_mib + _spare_slab_mib()
     reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # Pinned pages are charged to the commit limit, which physical availability does not show (#13432).
@@ -11539,6 +11539,71 @@ def _locked_host_mib() -> int:
     return held >> 20
 
 
+# "0": a model that replaces another page-locks all its slabs anew.
+SLAB_HANDOVER_ENV = "UNSLOTH_DIFFUSION_SLAB_HANDOVER"
+_SPARE_MIN_BYTES = 256 << 20
+# Free RAM left beside the kept slabs, so the next load plans as if they had been given back.
+_SPARE_FREE_MIB = 24 << 10
+_KEEP_SLABS = [False]
+# Finalizers append here on any thread: single list calls only, never a lock.
+_SPARE_SLABS: list = []
+
+
+def _spare_slab_mib() -> int:
+    return sum(slab._size for slab in list(_SPARE_SLABS)) >> 20
+
+
+def _keep_as_spare(buffer: Any) -> bool:
+    if not _KEEP_SLABS[0] or buffer._size < _SPARE_MIN_BYTES:
+        return False
+    spare = object.__new__(type(buffer))  # a finalized object is never finalized again
+    spare.__dict__.update(buffer.__dict__)
+    _SPARE_SLABS.append(spare)
+    return True
+
+
+def _take_spare(nbytes: int) -> Any:
+    import torch
+    for spare in list(_SPARE_SLABS):
+        if spare._size == nbytes and spare._device == torch.cuda.current_device():
+            try:
+                _SPARE_SLABS.remove(spare)
+            except ValueError:  # another thread took it
+                continue
+            return spare
+    return None
+
+
+@contextlib.contextmanager
+def keep_slabs(wanted: bool, logger: Any) -> Iterator[None]:
+    """Around the old model's teardown, inside ``slab_handover``: its slabs stay page-locked."""
+    if wanted and _REGISTERED_HOST_BYTES and not _env_off(SLAB_HANDOVER_ENV):
+        goes_back = sum(n for n in list(_REGISTERED_HOST_BYTES.values()) if n < _SPARE_MIN_BYTES)
+        free = _available_system_memory_mib() or 0
+        _KEEP_SLABS[0] = free + (goes_back >> 20) >= _SPARE_FREE_MIB
+    try:
+        yield
+    finally:
+        _KEEP_SLABS[0] = False
+        kept = _spare_slab_mib()
+        if kept:
+            logger.info(
+                "diffusion.memory: %d MiB of page-locked slabs wait for the next model", kept
+            )
+
+
+@contextlib.contextmanager
+def slab_handover(logger: Any) -> Iterator[None]:
+    """Around a whole load: the slabs that the new model did not take are unlocked at its end."""
+    try:
+        yield
+    finally:
+        left = _spare_slab_mib()
+        _SPARE_SLABS.clear()
+        if left:
+            logger.info("diffusion.memory: %d MiB of the waiting slabs were not needed", left)
+
+
 class _RegisteredHostBuffer:
     """Tensor views keep the mapping alive; the last one to go unregisters it."""
 
@@ -11582,6 +11647,8 @@ class _RegisteredHostBuffer:
 
                 # An async upload may still read these pages; never unmap under it.
                 torch.cuda.synchronize(self._device)
+                if _keep_as_spare(self):
+                    return
                 self._registered = False
                 if int(self._cudart.cudaHostUnregister(self.ptr)) != 0:
                     consume_cuda_error()
@@ -11610,6 +11677,12 @@ def registered_pinned_empty(
     import numpy as np
     import torch
 
+    spare = _take_spare(int(nbytes)) if _SPARE_SLABS else None
+    if spare is not None:
+        buf = torch.from_numpy(np.asarray(spare))
+        if fill is not None:
+            fill(buf)
+        return buf
     try:
         holder = _RegisteredHostBuffer(int(nbytes))
         buf = torch.from_numpy(np.asarray(holder))

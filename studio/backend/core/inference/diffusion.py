@@ -324,6 +324,8 @@ from .diffusion_memory import (
     reclaim_host_memory,
     reclaim_offload_host_memory,
     release_pinned_host_memory,
+    keep_slabs,
+    slab_handover,
     request_background_encoder_pins,
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
@@ -12962,7 +12964,7 @@ class DiffusionBackend:
                 if self._active_generate_cancel is not None:
                     self._active_generate_cancel.set()
             self._reserve_teardown_locked()
-        with self._model_transition_slot():
+        with self._model_transition_slot(), slab_handover(logger):
             # Per load: a previous load's pre-quant failure must never reach this one's status.
             self._prequant_fallback_note = None
             with self._lock:
@@ -12974,7 +12976,10 @@ class DiffusionBackend:
                         if int8_gemm_mod is not None:
                             int8_gemm_mod.join_early_probe_prewarm()
 
-                    self._unload_locked()
+                    # MiniMax-H3-Image page-locks its own way.
+                    keep = getattr(fam, "name", None) != MINIMAX_H3_IMAGE_FAMILY_NAME
+                    with keep_slabs(keep, logger):
+                        self._unload_locked()
                 finally:
                     self._release_teardown_locked()
                 # Bind even when the gate skipped, so no stale install reason survives.
