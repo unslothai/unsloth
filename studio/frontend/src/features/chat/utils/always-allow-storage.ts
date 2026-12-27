@@ -33,7 +33,7 @@ function parseKey(key: string): [string, string] | undefined {
     if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string") {
       return [pair[0], pair[1]];
     }
-  } catch { /* malformed key */ }
+  } catch {}
 }
 
 export function loadAlwaysAllowed(current?: Grants, temporary?: ReadonlyMap<string, unknown>): Grants {
@@ -68,7 +68,7 @@ export function rememberTool(scope: string, tool: string, connection: string, te
     const ages = keys.map(key => ({ key, time: Number(localStorage.getItem(key)) || 0 }));
     ages.sort((a, b) => a.time - b.time);
     for (const { key } of ages.slice(0, -MAX_GRANTS)) localStorage.removeItem(key);
-  } catch { /* memory only */ }
+  } catch {}
 }
 
 export function forgetAlwaysAllowed(current: Grants = new Map(), threads?: (string | null | undefined)[]): Grants {
@@ -77,6 +77,6 @@ export function forgetAlwaysAllowed(current: Grants = new Map(), threads?: (stri
     for (const key of grantKeys()) {
       if (forget(parseKey(key)?.[0] ?? "")) localStorage.removeItem(key);
     }
-  } catch { /* storage unavailable */ }
+  } catch {}
   return new Map([...current].filter(([scope]) => !forget(scope)));
 }
