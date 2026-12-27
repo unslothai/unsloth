@@ -39,7 +39,7 @@ for _name in ("format_detection", "model_mappings", "iterable"):
         sys.modules["shipped." + _name] = sys.modules[_name]
 """
 
-# As a package, so hardware.py can import its neighbours, but without the folder's __init__.
+# Bare package for hardware.py's relative imports; the folder's __init__ never runs.
 _LOAD_HARDWARE = f"""
 import importlib, types
 sys.modules["shipped_hardware"] = types.ModuleType("shipped_hardware")

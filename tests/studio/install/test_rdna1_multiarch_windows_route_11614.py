@@ -359,7 +359,6 @@ class TestRdna1CountsAsCoveredEverywhereItIsRouted:
     def test_the_backend_can_repair_an_rdna1_card_on_windows(self, name, expected, monkeypatch):
         import importlib.util as _ilu
 
-        # In a package, so hardware.py can import its neighbours.
         package = types.ModuleType("hardware_rdna1_route")
         package.__path__ = [str(_HARDWARE_PY.parent)]
         monkeypatch.setitem(sys.modules, package.__name__, package)
