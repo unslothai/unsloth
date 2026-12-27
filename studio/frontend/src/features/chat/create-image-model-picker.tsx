@@ -329,6 +329,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),
     downloaded,
+    deviceModels,
   );
 
   useEffect(() => {

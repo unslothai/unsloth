@@ -195,11 +195,16 @@ export function namesModel(
 export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
+  models: readonly ChatImageModel[],
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
+  // Only a whole pipeline counts for the vendor's name: one file of its source repo is another build.
+  const pipelines = new Set(
+    models.filter((m) => m.model_kind === "pipeline").map((m) => m.repo_id?.toLowerCase()),
+  );
   const has = (c: ImageModelChoice) =>
     c.localLoaded !== undefined ||
     downloaded.has(c.repoId.toLowerCase()) ||
-    (c.fetchedFrom !== undefined && downloaded.has(c.fetchedFrom.toLowerCase()));
+    (c.fetchedFrom !== undefined && pipelines.has(c.fetchedFrom.toLowerCase()));
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),
