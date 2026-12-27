@@ -5760,8 +5760,7 @@ def after_layer_split(
     logger: Any = None,
     copy_card: Optional[int] = None,
 ) -> dict:
-    """Every kernel table Studio keeps per card, armed for the cards of a split or the one of a whole copy
-    (``copy_card``). Run after the placement, before the first forward; idempotent, no-op when neither."""
+    """Arm kernel tables for a split's cards or a copy's ``copy_card``: after placement, before the first forward."""
     out: dict = {"cards": (), "gemm": 0}
     cards = _split_cards(transformer) if copy_card is None else (int(copy_card),)
     if copy_card is None and len(cards) < 2:
@@ -5801,7 +5800,7 @@ def after_layer_split(
         # last: it reads what the swap above decided
         from .diffusion_flux_convrot_fused import arm_after_placement
         out["producer_cards"] = arm_after_placement(transformer, logger)
-    except Exception as exc:  # noqa: BLE001 - the stock concat and act quant stay
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning("diffusion.int8_gemm: fused rotation not armed per card (%s)", exc)
     return out

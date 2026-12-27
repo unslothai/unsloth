@@ -801,7 +801,6 @@ def test_a_load_split_over_two_cards_is_left_alone(engine, monkeypatch, split):
     monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: split == "replicas")
     monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: object()} if split == "cfg" else {})
     engine.b._arm_after_load(state)
-    # a copy on the second card is prepared too: otherwise the first request that uses it waits for its build
     runs = split in ("", "cfg")
     assert len(started) == (1 if runs else 0)
     assert state.after_load == ("compile" if runs else None)
@@ -816,7 +815,7 @@ def test_the_pass_prepares_the_copy_on_the_second_card(engine, monkeypatch, pict
     monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
 
     def prepare(pipe):
-        assert engine.b._generate_lock.locked()  # no render may start on a copy that is being built
+        assert engine.b._generate_lock.locked()
         asked.append(pipe)
         return pictures
 
@@ -969,8 +968,6 @@ class _Tokenizer:
 def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
     engine, monkeypatch, family, refusal, copies, after_load, pictures
 ):
-    """Measured on two RTX 3060: the first picture with a second user waiting took 0.9 s longer for this copy; on two
-    T4, whose loads compile nothing, 1.1 s."""
     from types import SimpleNamespace
 
     from core.inference import diffusion as d
@@ -1000,7 +997,6 @@ def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
     else:
         assert engine.b.after_load_ready(state) is None
     assert engine.b.after_load_pass(state) is True
-    # only a load that compiles, before its first picture, draws one in the pass
     assert len([x for x in engine.b.log if isinstance(x, dict)]) == (
         after_load == "compile" and not pictures
     )
@@ -1008,10 +1004,10 @@ def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
     if copies and pictures:
         assert engine.b.after_load_ready(state) is None
     assert _Tokenizer.copies == copies and (tok in d._KEY_TOKENIZERS) is bool(copies)
-    d._KEY_TOKENIZERS_WANTED.add(tok)  # a second request arrived while a picture is made
+    d._KEY_TOKENIZERS_WANTED.add(tok)
     try:
         if copies:
             d.prime_coalesce_tokenizers_for(state)
-            assert _Tokenizer.copies == 1  # the picture itself copies nothing
+            assert _Tokenizer.copies == 1
     finally:
         d._KEY_TOKENIZERS_WANTED.discard(tok)

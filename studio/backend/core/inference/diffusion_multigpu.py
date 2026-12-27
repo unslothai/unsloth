@@ -2741,7 +2741,7 @@ def refine_plan_for_multigpu(
         if tight is not None:
             rejected.append(PlacementCandidate("encoder_park", tight))
             _record_decision(pipe, selection, "offload", summary, rejected)
-            return out  # not ``single``: only the group tier takes the copy
+            return out
         summary = (
             f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
         )
@@ -2920,7 +2920,6 @@ _COPY_BESIDE_ENCODER_SPARE_MIB = 1024
 
 
 def _copy_tight_beside(pipe: Any, selection: Any, card: int, parked_mib: int) -> Optional[str]:
-    """Why the encoder streams instead: a copy of the denoiser fits beside it, but nearly fills the card."""
     denoiser = getattr(pipe, "transformer", None)
     if type(denoiser).__name__ not in _DIT_BATCH_SPLIT_KWARGS:
         return None
@@ -3243,14 +3242,13 @@ def _execution_device(module: Any) -> Any:
 
 
 def _card_mib(device: Any) -> Optional[tuple]:
-    """(allocated, reserved, free) MiB of a CUDA card, None elsewhere."""
     if getattr(device, "type", None) != "cuda" or device.index is None:
         return None
     try:
         cuda = _torch().cuda
         held = (cuda.memory_allocated(device), cuda.memory_reserved(device))
         return (*(int(n) >> 20 for n in held), _free_total_mib(device.index)[0])
-    except Exception:  # noqa: BLE001 - only logged
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -3972,7 +3970,7 @@ def _set_up_kernels(replica: Any, device: Any) -> None:
     try:
         with _device_context(device):
             after_layer_split(replica, logger, copy_card = device.index)
-    except Exception as exc:  # noqa: BLE001 - the copy keeps the slower path
+    except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.multigpu: no kernels for the copy on %s (%s)", device, exc)
 
 
@@ -6896,8 +6894,7 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
 
 
 def prepare_copy_while_idle(pipe: Any) -> Optional[int]:
-    """Build the armed copy ahead of the first picture that needs it: the pictures one request must have to run on it,
-    or None when this load uses no copy now. A failed build leaves the first picture's own build."""
+    """Build the armed copy before its first picture: the pictures one request needs, or None when no copy is built now."""
     if not replica_at_load_enabled():
         return None
     try:
@@ -6921,8 +6918,7 @@ def release_idle_copy(
     wanted: Callable[[int], bool],
     logger: Any = None,
 ) -> bool:
-    """Another model wants the copy's card (``wanted`` takes its index) and no render runs: give the memory back to the
-    driver. The next picture that can use a copy builds it again if there is room."""
+    """Free the copy's card for another model while idle; the next picture that can use a copy builds it again if there is room."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:

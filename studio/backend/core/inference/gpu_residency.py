@@ -1755,7 +1755,7 @@ def _release_image_copy(owner: str, target: Optional[Iterable[int]]) -> None:
             f"a {_MEDIA_KIND.get(owner, owner)} model",
             lambda ordinal: _overlaps(arb.physical_gpu_ids([ordinal]), target),
         )
-    except Exception as exc:  # noqa: BLE001 - the load then sees the memory that is free
+    except Exception as exc:  # noqa: BLE001
         logger.warning("gpu_residency: could not release the image model's copy: %s", exc)
 
 

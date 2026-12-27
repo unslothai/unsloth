@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With "Keep multiple models loaded" on, an idle copy of the image model leaves the second card before another model
-is priced there: no price counts it, so a chat model would get fewer layers on the GPU, or be refused."""
-
 from __future__ import annotations
 
 import contextlib
@@ -32,12 +29,9 @@ class _Pipe:
 
 @pytest.fixture
 def studio(monkeypatch):
-    """An idle image model on card 0 with its built copy on card 1."""
     idle._reset_for_tests()
     model = torch.nn.Sequential(torch.nn.Linear(8, 8))
-    model[0].swapped = model[
-        0
-    ].forward  # as the INT8 kernels do: a cycle that only the collector frees
+    model[0].swapped = model[0].forward
     pipe = _Pipe()
     pipe.transformer = model
     router = mg.CfgParallelRouter(model, primary = "cpu", secondary = "cpu")
@@ -114,9 +108,7 @@ def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch, owner,
         gr, "_evict_resident", lambda *a, **k: pytest.fail("unloaded the image model")
     )
     need = gr.MediaNeed({1: 9000}, weights_mib = 8000, headroom_mib = 1000, kind = "video")
-    assert (
-        gr.can_load_alongside(owner, need)[0] is False
-    )  # "fit" unloaded the image model, "always" refused
+    assert gr.can_load_alongside(owner, need)[0] is False
     reads.clear()
     _load(owner, [1], policy, need)
     assert reads == [CARD_MIB]
@@ -125,7 +117,6 @@ def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch, owner,
 @pytest.mark.parametrize("policy", ["fit", "always"])
 @pytest.mark.parametrize("owner", [arb.CHAT, arb.VIDEO])
 def test_a_picture_that_is_being_drawn_on_the_copy_is_not_interrupted(studio, owner, policy):
-    """The load arrives while both cards work on a step, and does not wait for the picture."""
     studio.router.secondary = torch.device("cpu")
     kept, x = studio.router.replica, torch.ones(1, 8)
     waited = []
@@ -144,7 +135,6 @@ def test_a_picture_that_is_being_drawn_on_the_copy_is_not_interrupted(studio, ow
 
 
 def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
-    """The build of the pass after the load holds the engine for some seconds."""
     built, studio.router.replica = studio.router.replica, None
     started, stops = threading.Event(), []
 
@@ -158,7 +148,6 @@ def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
             stops.append(stopped())
             studio.router.replica = built
 
-    # no request is under way in this test
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(idle, "_work_in_flight", lambda: 0)
         builder = threading.Thread(target = after_load)
@@ -192,18 +181,17 @@ def test_a_guided_picture_uses_the_copy_again_once_the_other_model_is_gone(studi
     def picture():
         for step in range(4):
             latent = torch.full((1, 8), float(step))
-            for _branch in range(2):  # with the prompt, without it
+            for _branch in range(2):
                 assert torch.equal(router(latent), router.orig_forward(latent))
         router.end_render()
 
     with torch.no_grad():
         picture()
         assert router.replica is None and router.disabled_reason is None
-        assert len(asked) == 1  # once per request, not on every step
+        assert len(asked) == 1
         free[0] = CARD_MIB
         picture()
         assert router.replica is not None and router.stats["replica_calls"] > 0
-        # a copy that lent nothing keeps the old rule: one card until the next load
         router.drop_replica()
         free[0] = 100
         picture()
@@ -221,7 +209,7 @@ def test_a_guided_picture_uses_the_copy_again_once_the_other_model_is_gone(studi
         ),  # measured on two RTX 3060: 100% busy 0.4 s after the release
         (CARD_MIB, [100.0, 100.0], False, 1),
         (CARD_MIB, [0.0], True, 0),
-        (CARD_MIB - 6000, [100.0], False, 0),  # another model is there: no request waits for it
+        (CARD_MIB - 6000, [100.0], False, 0),
     ],
 )
 def test_a_card_that_reads_busy_right_after_the_release_is_read_again(
@@ -242,7 +230,6 @@ def test_a_card_that_reads_busy_right_after_the_release_is_read_again(
 
 
 def test_a_pair_decodes_one_picture_at_a_time(studio):
-    """Together, FLUX.3 Klein's two rows took 470 MiB more of the first card."""
     pipe = studio.engine._state.pipe
     pipe.vae = SimpleNamespace(use_slicing = False)
     with mg.flux3_rows_pair_render(pipe, True):

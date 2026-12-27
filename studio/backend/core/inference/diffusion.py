@@ -1824,12 +1824,11 @@ def _on_two_cards(pipe: Any) -> bool:
         return False
 
 
-# The longest a chat load waits for a copy that is being built: 6.6 s measured on two RTX 3060.
+# The longest another model's load waits for a copy being built: 6.6 s measured on two RTX 3060.
 _COPY_RELEASE_WAIT_S = 20.0
 
 
 def _copy_armed(pipe: Any) -> bool:
-    """One whole denoiser here, room for a copy of it on a second card."""
     from .diffusion_layer_split import is_layer_split
     from .diffusion_multigpu import _CFG_ROUTERS
     from .diffusion_tp2 import is_installed
@@ -6300,8 +6299,7 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
 
 
 def flux3_pair_tokenizer_missing(state: Any) -> bool:
-    """With a second card's copy, two waiting requests may share a call and their key needs a private tokenizer: 0.8 s
-    for Klein's, which the first picture with another one waiting would pay."""
+    """Shared calls on a second card's copy need a private tokenizer (0.8 s for Klein's), else the first picture pays."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
@@ -23769,7 +23767,6 @@ class DiffusionBackend:
             if self.card_replicas_serving() or (
                 _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
             ):
-                # Skipped on a split: it is not measured there.
                 object.__setattr__(state, "after_load", None)
                 return
             bg_compile.after_load(self, state, logger)
@@ -23818,7 +23815,6 @@ class DiffusionBackend:
                     return False
                 try:
                     if state.after_load is None or state.generation_count:
-                        # nothing to compile, or the first image did it
                         prime_flux3_pair_tokenizer(state)
                         return True
                     from .diffusion_multigpu import prepare_copy_while_idle
@@ -24071,7 +24067,6 @@ class DiffusionBackend:
             self._generate_lock.release()
 
     def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
-        """Drop an idle model's copy on a second card for another load; False while a picture is being made."""
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False

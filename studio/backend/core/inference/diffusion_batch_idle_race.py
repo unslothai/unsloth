@@ -129,7 +129,6 @@ def idle_render(steps: Optional[list] = None):
 
 
 def running() -> bool:
-    """An idle render runs, on any thread."""
     return bool(_STATE["running"])
 
 

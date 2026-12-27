@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A copy of an image model on the second card runs the kernels of that card, compiled like its source.
-
-Studio picks kernels per card number and sets up the cards a load runs on. On two RTX 3060 a copy without the INT8
-kernels made FLUX.3 Klein slower than one card: 50.97 s instead of 41.09 s for four pictures, with them 23.12 s."""
+"""A copy on the second card needs that card's INT8 kernels: 50.97 s without them, 23.12 s with, for four pictures."""
 
 from __future__ import annotations
 
@@ -30,7 +27,6 @@ class Flux3Transformer2DModel(torch.nn.Sequential):
 
 @pytest.fixture
 def swaps(monkeypatch):
-    """build_replica without a second card: the copy stays on the CPU, only the kernel set-up is recorded."""
     calls = []
     monkeypatch.setattr(mg, "_copy_module", lambda module, device: copy.deepcopy(module))
     monkeypatch.setattr(mg, "_device_context", lambda device: contextlib.nullcontext())
@@ -114,7 +110,6 @@ class Net(torch.nn.Module):
 
 
 def _streamed_and_compiled(monkeypatch):
-    """The blocks as a load with offload leaves them: compiled inside the hook, _compiled_call_impl empty."""
     hooks = pytest.importorskip("diffusers.hooks")
     monkeypatch.setattr(torch.nn.Module, "compile", torch.nn.Module.compile)
     assert mg.install_compile_recorder()
@@ -127,7 +122,7 @@ def _streamed_and_compiled(monkeypatch):
             offload_type = "block_level",
             num_blocks_per_group = 1,
         )
-    except RuntimeError as exc:  # torch < 2.7 needs an accelerator even onto the CPU
+    except RuntimeError as exc:
         pytest.skip(f"diffusers group offload unavailable here: {exc}")
     for block in net.blocks:
         block.compile(**kwargs)
@@ -189,7 +184,7 @@ class _Router:
         return self.refused
 
     def _build_replica(self, latent, *, at_load):
-        assert at_load  # a failure must leave the router armed
+        assert at_load
         self.built += 1
         return self.fails
 

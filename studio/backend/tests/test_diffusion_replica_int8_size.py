@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A copy of an INT8 image model on the second card is priced at the bytes it stores.
-
-A torchao INT8 weight says it is bfloat16, so its nominal size is twice what it holds. Two RTX 3060 logs refused FLUX.3
-Klein's copy with "replica needs 11067 MiB, 8273 MiB free on cuda:1", while the first card held the model in 6124 MiB."""
-
 from __future__ import annotations
 
 import sys
@@ -30,8 +25,6 @@ needs_flux3 = pytest.mark.skipif(
 
 
 class _Int8SaysBf16(torch.Tensor):
-    """The shape of torchao's Int8Tensor without torchao: bfloat16 outside, int8 inside."""
-
     @staticmethod
     def __new__(cls, inner):
         return torch.Tensor._make_wrapper_subclass(
@@ -65,7 +58,6 @@ def _int8(model):
 
 
 def _klein():
-    """FLUX.3 Klein at its real size, on the meta device."""
     with torch.device("meta"):
         model = Flux3Transformer2DModel().to(torch.bfloat16)
     return _int8(model)
@@ -90,7 +82,6 @@ def _cards(monkeypatch, free):
     }
     monkeypatch.setattr(mg, "probe_devices", lambda ordinals, **_: {o: probes[o] for o in ordinals})
     monkeypatch.setattr(mg, "_execution_device", lambda module: torch.device("cuda", 0))
-    # the parked encoder is this load's own use of the card, not another program's
     monkeypatch.setattr(mg, "_own_mib_on_cards", lambda pipe, names: {1: 11911 - free})
     monkeypatch.setattr(
         mg.CfgParallelRouter, "_secondary_free_total_mib", lambda self: (free, 12288)
@@ -107,7 +98,6 @@ def _pipe(model):
     pipe = type("Pipe", (), {})()
     pipe.transformer, pipe.text_encoder = model, encoder
     pipe.components = {"transformer": model, "text_encoder": encoder}
-    # the text encoder waits on the second card, as in the log
     mg._PLACEMENTS[pipe] = {"placement": {"transformer": "cuda:0", "text_encoder": "cuda:1"}}
     return pipe
 
@@ -120,7 +110,7 @@ def test_a_real_torchao_int8_copy_takes_what_it_is_priced_at():
     quantization.quantize_(model, quantization.Int8WeightOnlyConfig(version = 2))
     weight = model[0].weight
     assert type(weight.data).__name__ == "Int8Tensor" or type(weight).__name__ == "Int8Tensor"
-    assert weight.element_size() == 2  # what misled the price
+    assert weight.element_size() == 2
     copy = mg.build_replica(model, torch.device("cpu"))
     held = sum(sum(dm._storage_nbytes(p)) for p in copy.parameters()) >> 20
     assert held == 16
@@ -136,7 +126,7 @@ def test_klein_gets_its_copy_beside_the_text_encoder_on_two_12gb_cards(monkeypat
         assert _arm(pipe) is None
         router = mg._CFG_ROUTERS[pipe]
         assert router.secondary == torch.device("cuda:1") and router.encoder_card
-        assert mg.flux3_rows_pair_refusal(pipe) is None  # four pictures go two at a time
+        assert mg.flux3_rows_pair_refusal(pipe) is None
     finally:
         mg.uninstall_cfg_parallel(pipe)
         mg._PLACEMENTS.pop(pipe, None)
@@ -190,14 +180,11 @@ def test_plain_weights_keep_their_price():
 
 @needs_flux3
 def test_the_real_load_arms_the_copy(fake_runtime, monkeypatch, tmp_path):
-    """load_pipeline with only the cards, the placement and the weights made up."""
     from core.inference import diffusion as D
 
     _cards(monkeypatch, free = 8273)
     monkeypatch.setattr(mg, "_torch", lambda: torch)
-    monkeypatch.setattr(
-        mg, "install_compile_recorder", lambda: False
-    )  # the fake torch compiles nothing
+    monkeypatch.setattr(mg, "install_compile_recorder", lambda: False)
     klein, reasons = _klein(), []
     real = D.install_cfg_parallel
 
