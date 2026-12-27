@@ -201,12 +201,23 @@ def test_ctypes_refusal(windows):
     assert windows.module._still_refused == [("scipy", file, None)]
 
 
+# What torch 2.15 and later do first.
+_ONE_START = """
+import sys
+if getattr(sys, "_torch_import_started", False):
+    raise ImportError("`torch` can only be initialized once per process")
+sys._torch_import_started = True
+"""
+
+
+@pytest.mark.parametrize("one_start", ["", _ONE_START])
 @pytest.mark.parametrize("times", [2, 99])
-def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
+def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times, one_start):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
     package = tmp_path / "torch"
     package.mkdir()
     package.joinpath("__init__.py").write_text(
-        "import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
+        f"{one_start}import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
     )
     left = [times]
 
@@ -229,6 +240,9 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
         with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll") as caught:
             importlib.import_module("torch")
         assert caught.value.winerror == 4551 and "torch" not in sys.modules
+        # Unsloth imports torch in several places: each one names the refused file.
+        with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll"):
+            importlib.import_module("torch")
     sys.modules.pop("torch", None)
 
 
@@ -249,6 +263,23 @@ def test_refused_torch_names_python_313_only_where_it_helps(
             ctypes.CDLL(file)
     assert ("environment with Python 3.13" in str(caught.value)) is named
     assert GERMAN in str(caught.value)
+
+
+def test_a_second_start_of_torch_after_another_error_stays_forbidden(
+    windows, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
+    package = tmp_path / "torch"
+    package.mkdir()
+    package.joinpath("__init__.py").write_text(
+        f"{_ONE_START}raise ImportError('no numpy')\n", encoding = "utf-8"
+    )
+    for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for message in ("no numpy", "once per process"):
+        with pytest.raises(ImportError, match = message):
+            importlib.import_module("torch")
 
 
 @pytest.mark.parametrize("refused", [True, False])

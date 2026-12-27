@@ -368,6 +368,16 @@ def _shut_s3_down():
         s3.ensure_s3_finalized()
 
 
+def _run_torch(run, module):
+    """torch 2.15+ allows one start per process. A refused library ends it before anything has started, so allow another."""
+    try:
+        run(module)
+    except (ImportError, OSError) as error:
+        if came_from_refusal(error):
+            sys._torch_import_started = False
+        raise
+
+
 def _execute(name, run, module):
     if name == _PYARROW_FS and _smart_app_control_is_on():
         _load_cloud_storage_on_first_use(run, module)
@@ -377,7 +387,7 @@ def _execute(name, run, module):
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
-        run(module)
+        _run_torch(run, module) if name == "torch" else run(module)
     except (ImportError, OSError) as error:
         if not came_from_refusal(error):
             raise
@@ -393,7 +403,9 @@ def _execute(name, run, module):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
         named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
-        _try_again(lambda: run(module), refused, "torch", named.group(1) if named else "torch")
+        _try_again(
+            lambda: _run_torch(run, module), refused, "torch", named.group(1) if named else "torch"
+        )
         return
     package = _still_refused[-1][0] if _still_refused else None
     if package not in _GO_ON_WITHOUT:
