@@ -71,7 +71,6 @@ _LISTED_GGUFS = (
 )
 _LISTED_UP_TO_RAM_MIB = 20480
 
-# Reuse Hub metadata between plan and load while the file is not on disk.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
 

@@ -2835,7 +2835,6 @@ def test_a_video_model_the_page_loads_as_one_file_answers_to_its_makers_name(
 
     pick = mas._resolve_pick(arb.VIDEO, name.lower(), mas.VIDEO_TASK)
 
-    # What the Video page sends for this row.
     assert pick == mas.MediaModelPick(name, name, filename, "single_file")
     assert mas._resolve_pick(arb.DIFFUSION, name, mas.IMAGE_TASK) is None
     page = {

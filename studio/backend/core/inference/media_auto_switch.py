@@ -103,7 +103,6 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
 
 
 def _single_file_row(name: str) -> Optional[MediaModelPick]:
-    """The Video page loads these two by one file, which the maker's repo or its mirror holds."""
     from core.inference.diffusion_families import mirror_repo
     from core.inference.gpu_residency import _cached_pick
     from core.inference.video_ltx2 import LTX23_PREQUANT_BASE, LTX23_PREQUANT_SOURCE_FILES
