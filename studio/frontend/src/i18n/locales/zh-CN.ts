@@ -113,6 +113,11 @@ export const zhCN = {
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },
+  paidPicture: {
+    ask: "用 {model} 生成图片？{provider} 会按每张图片向你收费。你的选择适用于整条回复（最多 {count} 张）。",
+    setting: "生成付费图片前询问",
+    settingDescription: "聊天在向收费的提供商下单图片之前会先询问。",
+  },
   imageStop: {
     oneOrdered: "已停止。有 1 张图片已经下单，完成后仍会保存。",
     manyOrdered: "已停止。有 {count} 张图片已经下单，完成后仍会保存。",

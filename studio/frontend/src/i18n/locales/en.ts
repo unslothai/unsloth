@@ -110,6 +110,11 @@ export const en = {
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
+  paidPicture: {
+    ask: "Create pictures with {model}? {provider} charges you for each one. Your answer counts for this whole reply (at most {count} pictures).",
+    setting: "Ask before paid pictures",
+    settingDescription: "A chat asks before it orders pictures from a provider that charges for them.",
+  },
   imageStop: {
     oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
     manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",

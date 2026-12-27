@@ -112,6 +112,11 @@ export const vi = {
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
+  paidPicture: {
+    ask: "Tạo hình ảnh bằng {model}? {provider} tính phí bạn cho từng hình. Lựa chọn của bạn áp dụng cho toàn bộ câu trả lời này (tối đa {count} hình).",
+    setting: "Hỏi trước khi tạo hình ảnh trả phí",
+    settingDescription: "Cuộc trò chuyện hỏi trước khi đặt hình ảnh từ nhà cung cấp có tính phí.",
+  },
   imageStop: {
     oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
     manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",

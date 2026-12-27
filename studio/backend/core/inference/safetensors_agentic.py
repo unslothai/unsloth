@@ -11,6 +11,7 @@ from typing import Callable, Generator, Optional
 
 from loggers import get_logger
 
+from core.inference.chat_media_swap import ask_before_paid
 from core.inference.llama_cpp import (
     _CALLS_THAT_WRITE,
     _CONTINUE_AFTER_LENGTH_STATUS,
@@ -1848,7 +1849,10 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
+            # So does ordering a picture that a provider charges for.
+            paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
+            needs_confirm = needs_confirm or paid is not None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1861,7 +1865,9 @@ def run_safetensors_tool_loop(
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot, live_permissions, eligible = image_share is None and paid is None
+            )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
@@ -1872,6 +1878,9 @@ def run_safetensors_tool_loop(
                 start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = paid.card()
             if needs_confirm:
                 sandbox_paths = sandbox_paths_for_card(
                     decision.tool_name, decision.arguments, session_id, sandbox_level

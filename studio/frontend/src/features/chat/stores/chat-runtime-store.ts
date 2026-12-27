@@ -19,6 +19,7 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
@@ -3510,6 +3511,7 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
+      paidPicture?: PaidPicture;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3781,6 +3783,7 @@ type ChatRuntimeStore = {
     toolName?: string,
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
+    paidPicture?: PaidPicture,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -7479,6 +7482,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     toolName,
     sandboxPaths,
     mcpConnection,
+    paidPicture,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7494,6 +7498,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           toolName,
           sandboxPaths,
           mcpConnection,
+          paidPicture,
         },
       },
     })),

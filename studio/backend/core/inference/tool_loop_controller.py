@@ -1010,6 +1010,8 @@ def awaiting_approval_status(tool_name: str) -> str:
         return "Waiting for approval: command"
     if tool_name == "edit_file":
         return "Waiting for approval: file edit"
+    if tool_name == "generate_image":
+        return "Waiting for approval: image"
     if tool_name == COMPUTER_TOOL_NAME:
         return "Waiting for approval: computer use"
     mcp = mcp_display_parts(tool_name)

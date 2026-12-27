@@ -68668,6 +68668,7 @@ class LlamaCppBackend:
             never_needs_approval,
             with_shorter_copies,
         )
+        from core.inference.chat_media_swap import ask_before_paid
         from core.inference.mcp_image import note_attached_image
 
         from state.tool_policy import (
@@ -72089,7 +72090,9 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         python_analyses = python_analyses,
                     )
+                    paid = ask_before_paid(decision.tool_name)
                     needs_confirm = needs_confirm or image_share is not None
+                    needs_confirm = needs_confirm or paid is not None
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
@@ -72106,7 +72109,9 @@ class LlamaCppBackend:
                         begin_tool_decision(session_id, approval_id) if needs_confirm else None
                     )
                     bind_permission_upgrade(
-                        decision_slot, live_permissions, eligible = image_share is None
+                        decision_slot,
+                        live_permissions,
+                        eligible = image_share is None and paid is None,
                     )
                     if needs_confirm:
                         note_host_access(approval_id, decision.tool_name, decision.arguments)
@@ -72118,6 +72123,9 @@ class LlamaCppBackend:
                         start_event["mcp_connection"] = connection_token(connection)
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if paid is not None:
+                        paid.asked(decision_slot)
+                        start_event["paid_picture"] = paid.card()
                     if needs_confirm:
                         sandbox_paths = sandbox_paths_for_card(
                             decision.tool_name, decision.arguments, session_id, sandbox_level
