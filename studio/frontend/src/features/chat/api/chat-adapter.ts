@@ -4210,7 +4210,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     }
     let isDiffusion = false;
     let diffusionUnknown = false;
+    // This check needs llama-server, which a managed engine does not.
     if (
+      engine === "auto" &&
       candidate.kind === "gguf" &&
       (config.selectedGpuIds != null || config.tensorParallel === true)
     ) {

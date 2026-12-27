@@ -32,6 +32,7 @@ const { outputText } = ts.transpileModule(declaration.getText(tree), {
 });
 
 type Request = Record<string, unknown>;
+let probes = 0;
 
 /** The request the shipped function hands to /validate; it stops there. */
 async function requestFor(
@@ -39,6 +40,7 @@ async function requestFor(
   saved: Record<string, unknown>,
 ): Promise<Request> {
   let sent: Request | undefined;
+  probes = 0;
   const config = { customContextLength: null, selectedGpuIds: null, ...saved };
   const scope: Record<string, unknown> = {
     ...engines,
@@ -63,7 +65,10 @@ async function requestFor(
     isServedByMlx: () => false,
     ensureGpuDeviceCache: async () => {},
     prepareHfTokenForUse: async () => ({ proceed: true, token: null }),
-    fetchGgufStagedMetadata: async () => ({ isDiffusion: false, diffusionUnknown: false }),
+    fetchGgufStagedMetadata: async () => {
+      probes += 1;
+      return { isDiffusion: false, diffusionUnknown: false };
+    },
     loadManagedLlamaFlags: async () => null,
     fetchLoadExtraArgs: async () => ({ explicit: false, tokens: [] }),
     reconcilePersistedGpuIds: (ids: number[] | null) => ids,
@@ -109,6 +114,14 @@ test("a GGUF saved for Strata auto-loads on Strata with its launch settings", as
   assert.equal("engram_precision" in request, false);
   // Strata refuses its catalog builds by path.
   assert.equal(request.model_path, QWEN4.id);
+});
+
+test("a GPU pick saved for Strata reaches it without the check that needs llama-server", async () => {
+  const strata = await requestFor(QWEN4, { engine: "strata", selectedGpuIds: [1] });
+  assert.deepEqual(strata.gpu_ids, [1]);
+  assert.equal(probes, 0);
+  await requestFor(QWEN4, { engine: "auto", selectedGpuIds: [1] });
+  assert.equal(probes, 1);
 });
 
 test("a checkpoint saved for vLLM auto-loads on vLLM with its precision and GPUs", async () => {
