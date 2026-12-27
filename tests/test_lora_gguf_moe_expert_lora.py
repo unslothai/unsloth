@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 from collections import defaultdict
 
 import pytest
@@ -19,8 +20,12 @@ from safetensors.torch import load_file, save_file
 _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
 _NAMES = {
     "_lora_gguf_per_expert_adapter",
+    "_gguf_lora_mapped_experts",
+    "_lora_gguf_split_kv_b_adapter",
     "_GGUF_LORA_PER_EXPERT_LEAVES",
     "_GGUF_LORA_STACKED_EXPERT_NAMES",
+    "_GGUF_LORA_INPUT_FIRST_EXPERTS",
+    "_GGUF_LORA_ORIGINAL_EXPERT_STACKS",
     "_GGUF_LORA_FUSED_EXPERT_STACKS",
     "_LORA_FACTOR_KEY",
 }
@@ -29,12 +34,13 @@ _LAYOUT = {
     "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
+    "glm4_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "glm5_next_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen4_exp_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
 }
 
 
-def _helper():
+def _loaded():
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
     nodes = []
     for node in tree.body:
@@ -45,9 +51,13 @@ def _helper():
             getattr(t, "id", None) in _NAMES for t in node.targets
         ):
             nodes.append(node)
-    namespace = {"os": os, "re": re, "torch": torch}
+    namespace = {"os": os, "re": re, "shutil": shutil, "torch": torch}
     exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
-    return namespace["_lora_gguf_per_expert_adapter"]
+    return namespace
+
+
+def _helper():
+    return _loaded()["_lora_gguf_per_expert_adapter"]
 
 
 def _model(arch):
@@ -84,6 +94,22 @@ def _model(arch):
             num_experts_per_tok = 2,
         )
         return Lfm2MoeForCausalLM(config)
+    if arch == "glm4_moe":
+        from transformers import Glm4MoeConfig, Glm4MoeForCausalLM
+        config = Glm4MoeConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = 96,
+            moe_intermediate_size = I,
+            num_hidden_layers = LAYERS,
+            first_k_dense_replace = 0,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            n_routed_experts = E,
+            num_experts_per_tok = 2,
+        )
+        return Glm4MoeForCausalLM(config)
     if arch == "glm5_next_text":
         return _glm5_next_model()
     if arch == "qwen4_exp_text":
@@ -286,7 +312,8 @@ def _rewrite(model, adapter, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text", "qwen4_exp_text"]
+    "arch",
+    ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm4_moe", "glm5_next_text", "qwen4_exp_text"],
 )
 def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
@@ -458,8 +485,6 @@ _GPT_OSS_KEY = re.compile(
 )
 
 
-# The released gpt-oss has hidden_size == intermediate_size (2880), so down_proj is square: its orientation cannot
-# come from the shapes. H != I covers the non-square case.
 @pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
 @pytest.mark.parametrize(
     "stacks",
@@ -519,7 +544,7 @@ def test_gpt_oss_expert_names_map_to_the_expert_tensors():
     if not hasattr(gguf.MODEL_ARCH, "GPT_OSS"):
         pytest.skip(reason = "installed gguf predates MODEL_ARCH.GPT_OSS")
     tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GPT_OSS, LAYERS)
-    namespace = {"os": os, "re": re, "torch": torch}
+    namespace = {"os": os, "re": re, "shutil": shutil, "torch": torch}
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
     nodes = [
         n
@@ -534,6 +559,120 @@ def test_gpt_oss_expert_names_map_to_the_expert_tensors():
         assert "gate_up_proj" not in leaf and "down_proj" not in leaf
         got = tensor_map.get_name(f"model.layers.1.{leaf}.weight", try_suffixes = (".weight",))
         assert got == f"blk.1.{want}.weight", (leaf, got)
+
+
+def _expert_peft(base, tmp_path, parameters, target_modules):
+    if not any(n.endswith(parameters[0]) for n, _ in base.named_parameters()):
+        pytest.skip("this transformers keeps the experts as modules")
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = target_modules,
+            target_parameters = list(parameters),
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+# `ffn = H` makes down_proj square: its orientation cannot come from the shapes.
+@pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
+@pytest.mark.parametrize("arch", ["granitemoe", "granitemoehybrid"])
+def test_granite_expert_lora_is_written_under_the_original_stack_names(tmp_path, arch, ffn):
+    import transformers
+
+    torch.manual_seed(0)
+    common = dict(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = ffn,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_local_experts = E,
+        num_experts_per_tok = 2,
+    )
+    if arch == "granitemoe":
+        base = transformers.GraniteMoeForCausalLM(transformers.GraniteMoeConfig(**common))
+    else:
+        base = transformers.GraniteMoeHybridForCausalLM(
+            transformers.GraniteMoeHybridConfig(
+                shared_intermediate_size = 32,
+                layer_types = ["attention"] * LAYERS,
+                position_embedding_type = "rope",
+                **common,
+            )
+        )
+    names = [f"block_sparse_moe.experts.{stack}" for stack in ("gate_up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, names, ["q_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    pairs, rest = defaultdict(dict), {}
+    for key, value in tensors.items():
+        m = re.search(
+            r"\.layers\.(\d+)\.block_sparse_moe\.(input|output)_linear\.(lora_[AB])\.weight$", key
+        )
+        if m is None:
+            rest[key] = value
+        else:
+            parameter = "gate_up_proj" if m.group(2) == "input" else "down_proj"
+            pairs[(int(m.group(1)), parameter)][m.group(3)] = value.double()
+    deltas = _peft_deltas(model)
+    assert len(deltas) == 2 * LAYERS and deltas.keys() == pairs.keys()
+    for at, want in deltas.items():
+        got = _llama_cpp_delta(
+            pairs[at]["lora_A"], pairs[at]["lora_B"], float(config["lora_alpha"])
+        )
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = str(at))
+    assert rest and all(".experts." not in key for key in rest)
+
+
+@pytest.mark.parametrize("latent", [None, 32])
+def test_nemotron_h_expert_lora_is_split_per_expert_without_a_gate(tmp_path, latent):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "NemotronHConfig"):
+        pytest.skip("this transformers has no Nemotron-H")
+    torch.manual_seed(0)
+    base = transformers.NemotronHForCausalLM(
+        transformers.NemotronHConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            layers_block_type = ["attention", "moe"],
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            intermediate_size = 96,
+            n_routed_experts = E,
+            n_shared_experts = 1,
+            num_experts_per_tok = 2,
+            moe_intermediate_size = I,
+            moe_shared_expert_intermediate_size = 32,
+            moe_latent_size = latent,
+        )
+    )
+    names = [f"mixer.experts.{stack}" for stack in ("up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, names, ["q_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    parts = {}
+    for key, value in tensors.items():
+        m = re.search(r"\.layers\.1\.mixer\.experts\.(\d+)\.(\w+)\.(lora_[AB])\.weight$", key)
+        if m is not None:
+            parts[(m.group(2), int(m.group(1)), m.group(3))] = value.double()
+    assert len(parts) == 2 * E * 2
+    deltas = _peft_deltas(model)
+    assert sorted(deltas) == [(1, "down_proj"), (1, "up_proj")]
+    for (_, leaf), want in deltas.items():
+        a, b = (torch.stack([parts[(leaf, e, k)] for e in range(E)]) for k in ("lora_A", "lora_B"))
+        got = _llama_cpp_delta(a, b, float(config["lora_alpha"]))
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = leaf)
 
 
 def _gemma4_peft(tmp_path, stacks):
@@ -724,11 +863,13 @@ def _converter_input(monkeypatch, residual_rows = ()):
     import types
 
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
-    node = next(
+    nodes = [
         n
         for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_lora_gguf_converter_input"
-    )
+        if isinstance(n, ast.FunctionDef)
+        and n.name
+        in ("_lora_gguf_converter_input", "_lora_gguf_adapter_name", "_lora_gguf_adapter_dir")
+    ]
     utils = types.ModuleType("unsloth.models._utils")
     utils._residual_lora_rows = lambda model, adapters: residual_rows
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
@@ -739,7 +880,7 @@ def _converter_input(monkeypatch, residual_rows = ()):
         "lora_saved_relative_to_original_base": lambda model: contextlib.nullcontext(False),
         "save_lora_to_custom_dir": None,
     }
-    exec(compile(ast.Module([node], []), str(_SAVE), "exec"), namespace)
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
     return namespace["_lora_gguf_converter_input"]
 
 
@@ -777,8 +918,7 @@ def _cap_expert_lora_rank(monkeypatch):
     "ranks", ["uniform", "rank_pattern_down_proj", "rank_pattern_gate_up_proj", "lower_rank_cap"]
 )
 def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkeypatch, ranks):
-    # rank_pattern keys of an expert stack name its parameter (`...experts.down_proj`), not the saved module prefix
-    # (`...experts` / `...experts.base_layer`): the export must fold B with the stack's own rank, not the global r.
+    # rank_pattern may name an expert parameter, not the saved prefix; fold B with that rank.
     torch.manual_seed(0)
     base = _model("qwen3_moe")
     if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in base.named_parameters()):
@@ -835,8 +975,7 @@ def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkey
 
 
 def test_gguf_converted_residual_lora_keeps_the_saved_rank(tmp_path, monkeypatch):
-    # A residual init (PiSSA, OLoRA, LoftQ, LoRA-GA) saves `[B, -B0] @ [A; A0]` at rank 2r with r and alpha doubled:
-    # its factors already carry the configured scale, so the live rank r must not halve them.
+    # Residual inits save rank 2r with alpha doubled, so the live rank r must not halve them.
     torch.manual_seed(0)
     model = get_peft_model(
         _model("qwen3_moe"), LoraConfig(r = R, lora_alpha = ALPHA, target_modules = ["q_proj"])
@@ -867,3 +1006,442 @@ def test_gguf_converted_residual_lora_keeps_the_saved_rank(tmp_path, monkeypatch
     assert out.keys() == weights.keys()
     for key, value in weights.items():
         torch.testing.assert_close(out[key], value, rtol = 0, atol = 0, msg = key)
+
+
+def _mapped_family(arch):
+    transformers = pytest.importorskip("transformers")
+    names, extra = {
+        "olmoe": (("OlmoeConfig", "OlmoeForCausalLM"), dict(num_experts = E)),
+        "mixtral": (("MixtralConfig", "MixtralForCausalLM"), dict(num_local_experts = E)),
+        "qwen3_next": (
+            ("Qwen3NextConfig", "Qwen3NextForCausalLM"),
+            dict(
+                num_experts = E,
+                moe_intermediate_size = I,
+                shared_expert_intermediate_size = 32,
+                head_dim = 32,
+                layer_types = ["linear_attention", "full_attention"],
+            ),
+        ),
+        "deepseek_v3": (
+            ("DeepseekV3Config", "DeepseekV3ForCausalLM"),
+            dict(
+                n_routed_experts = E,
+                moe_intermediate_size = I,
+                first_k_dense_replace = 1,
+                n_group = 1,
+                topk_group = 1,
+                q_lora_rank = 16,
+                kv_lora_rank = 16,
+                qk_nope_head_dim = 24,
+                qk_rope_head_dim = 8,
+                v_head_dim = 16,
+                num_key_value_heads = 2,
+            ),
+        ),
+        "kimi_linear": (
+            ("KimiLinearConfig", "KimiLinearForCausalLM"),
+            dict(
+                num_experts = E,
+                moe_intermediate_size = I,
+                first_k_dense_replace = 1,
+                kv_lora_rank = 16,
+                qk_nope_head_dim = 24,
+                qk_rope_head_dim = 8,
+                v_head_dim = 16,
+                num_key_value_heads = 2,
+                layer_types = ["linear_attention", "full_attention"],
+            ),
+        ),
+    }[arch]
+    if not all(hasattr(transformers, name) for name in names):
+        pytest.skip(f"this transformers has no {arch}")
+    settings = dict(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = I,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_experts_per_tok = 2,
+        max_position_embeddings = 128,
+        pad_token_id = 0,
+        bos_token_id = 1,
+        eos_token_id = 2,
+    )
+    config = getattr(transformers, names[0])(**{**settings, **extra})
+    return getattr(transformers, names[1])(config)
+
+
+def _checkpoint(model, folder):
+    model.save_pretrained(folder)
+    tensors = load_file(os.path.join(folder, "model.safetensors"))
+    if getattr(model.config, "first_k_dense_replace", 0):
+        # save_pretrained renames Kimi-Linear's dense layer 0 too; the original checkpoint calls it `mlp`.
+        return {
+            k.replace("layers.0.block_sparse_moe.", "layers.0.mlp."): v for k, v in tensors.items()
+        }
+    return tensors
+
+
+@pytest.mark.parametrize("arch", ["olmoe", "mixtral", "qwen3_next", "deepseek_v3", "kimi_linear"])
+def test_expert_lora_is_written_under_the_names_of_the_original_checkpoint(arch, tmp_path):
+    torch.manual_seed(0)
+    base = _mapped_family(arch)
+    if not any(n.endswith("experts.gate_up_proj") for n, _ in base.named_parameters()):
+        pytest.skip(f"{arch} experts are per-expert Linears here (transformers < 5)")
+    before = _checkpoint(base, tmp_path / "base")
+    model, adapter = _expert_peft(
+        base,
+        tmp_path,
+        ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+        ["o_proj", "gate_proj", "up_proj", "down_proj"],
+    )
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    after = _checkpoint(model.merge_and_unload(), tmp_path / "merged")
+    scale = config["lora_alpha"] / config["r"]
+    changed = {k for k in after if not torch.equal(before[k], after[k])}
+    prefix, suffix = "base_model.model.", ".lora_A.weight"
+    written = {k[len(prefix) : -len(suffix)] + ".weight" for k in tensors if k.endswith(suffix)}
+    assert written == changed
+    assert sum(".experts." in k for k in written) >= 3 * E
+    for key in written:
+        stem = prefix + key[: -len(".weight")]
+        delta = tensors[f"{stem}.lora_B.weight"] @ tensors[f"{stem}.lora_A.weight"] * scale
+        torch.testing.assert_close(before[key] + delta, after[key], rtol = 1e-5, atol = 1e-5, msg = key)
+
+
+@pytest.mark.parametrize("ffn", [I, H // 2, H], ids = ["plain", "square_gate_up", "square_down"])
+def test_qwen3_vl_moe_transposed_stacks_keep_their_orientation(tmp_path, ffn):
+    # Unsloth stores this family (E, in, out): a square stack looks the same either way round.
+    pytest.importorskip("transformers.models.qwen3_vl_moe")
+    base = _model("qwen3_moe")
+    if not hasattr(base.model.layers[0].mlp.experts, "gate_up_proj"):
+        pytest.skip("experts are per-expert Linears here (transformers < 5)")
+    base.config.model_type = "qwen3_vl_moe"
+    base.config.moe_intermediate_size = ffn
+    for layer in base.model.layers:
+        experts = layer.mlp.experts
+        experts._unsloth_grouped_mm_format = True
+        experts.gate_up_proj = torch.nn.Parameter(torch.randn(E, H, 2 * ffn))
+        experts.down_proj = torch.nn.Parameter(torch.randn(E, ffn, H))
+    model, adapter = _expert_peft(
+        base, tmp_path, ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"], ["q_proj"]
+    )
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    stacked, _ = _converted(tensors)
+    alpha = float(config["lora_alpha"])
+    for (layer, parameter), want in _peft_deltas(model).items():
+        leaves = ("gate_proj", "up_proj") if parameter == "gate_up_proj" else ("down_proj",)
+        got = torch.cat([_llama_cpp_delta(*stacked[(layer, x)], alpha) for x in leaves], dim = 1)
+        torch.testing.assert_close(got.transpose(1, 2), want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_only_a_plain_expert_stack_is_read_from_the_conversion_mapping(monkeypatch):
+    mapping = pytest.importorskip("transformers.conversion_mapping")
+    core = pytest.importorskip("transformers.core_model_loading")
+    if mapping.__spec__ is None:
+        pytest.skip(reason = "Unsloth stubs this module on transformers < 5")
+    gate_up = dict(
+        source_patterns = ["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
+        target_patterns = "mlp.experts.gate_up_proj",
+    )
+    down = core.WeightConverter(
+        source_patterns = "mlp.experts.*.down_proj.weight",
+        target_patterns = "mlp.experts.down_proj",
+        operations = [core.MergeModulelist(dim = 0)],
+    )
+    merge = [core.MergeModulelist(dim = 0), core.Concatenate(dim = 1)]
+    read = _loaded()["_gguf_lora_mapped_experts"]
+
+    def leaves(*transforms):
+        monkeypatch.setattr(mapping, "get_checkpoint_conversion_mapping", lambda name: transforms)
+        return read("some_moe")
+
+    plain = core.WeightConverter(operations = merge, **gate_up)
+    assert leaves(plain, down) == (("gate_proj", "up_proj", "down_proj"), False)
+    renamed = core.WeightRenaming(".block_sparse_moe.", ".mlp.")
+    assert leaves(renamed, plain, down) == (("gate_proj", "up_proj", "down_proj"), True)
+    transposed = core.WeightConverter(operations = [*merge, core.Transpose(0, 1)], **gate_up)
+    assert leaves(transposed, down) == leaves(plain) == leaves() == (None, False)
+
+
+def test_kv_b_proj_lora_is_split_like_the_base_weight_on_every_transformers(tmp_path):
+    from types import SimpleNamespace
+
+    heads, nope, v_dim, latent = 2, 24, 16, 20
+    config = SimpleNamespace(num_attention_heads = heads, qk_nope_head_dim = nope, v_head_dim = v_dim)
+    stem = "base_model.model.model.layers.0.self_attn."
+    a, b = torch.randn(R, latent), torch.randn(heads * (nope + v_dim), R)
+    save_file(
+        {f"{stem}kv_b_proj.lora_A.weight": a, f"{stem}kv_b_proj.lora_B.weight": b},
+        str(tmp_path / "adapter_model.safetensors"),
+    )
+    (tmp_path / "adapter_config.json").write_text("{}")
+    out = _loaded()["_lora_gguf_split_kv_b_adapter"](str(tmp_path), config, str(tmp_path / "out"))
+    got = load_file(os.path.join(out, "adapter_model.safetensors"))
+    k_b, v_b = (
+        got[f"{stem}{leaf}.lora_B.weight"] @ got[f"{stem}{leaf}.lora_A.weight"]
+        for leaf in ("k_b_proj", "v_b_proj")
+    )
+    whole = (b @ a).view(heads, nope + v_dim, latent)
+    torch.testing.assert_close(torch.cat([k_b.transpose(1, 2), v_b], dim = 1), whole)
+    assert len(got) == 4
+
+
+def _stacked_moe(family, ffn):
+    """(model, expert block, names the converter maps for gate, up and down) with one dense layer where they exist."""
+    import transformers
+
+    common = dict(
+        vocab_size = 128,
+        hidden_size = H,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_experts_per_tok = 2,
+        pad_token_id = 0,
+    )
+    layers = ["dense", "sparse"]
+    vision = dict(hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2)
+    leaves = tuple(f"experts.{leaf}_proj" for leaf in ("gate", "up", "down"))
+    if family == "llama4":
+        from transformers import Llama4ForCausalLM, Llama4TextConfig
+        config = Llama4TextConfig(
+            intermediate_size = ffn,
+            intermediate_size_mlp = 80,
+            head_dim = 32,
+            num_local_experts = E,
+            interleave_moe_layer_step = 2,
+            **common,
+        )
+        return Llama4ForCausalLM(config), "feed_forward", leaves
+    if family == "granite_swa":
+        if not hasattr(transformers, "GraniteMoeSWAConfig"):
+            pytest.skip("this transformers has no Granite SWA MoE")
+        config = transformers.GraniteMoeSWAConfig(
+            intermediate_size = ffn,
+            num_local_experts = E,
+            layer_types = ["full_attention", "sliding_attention"],
+            **common,
+        )
+        names = ("input_linear", "output_linear")
+        return transformers.GraniteMoeSWAForCausalLM(config), "block_sparse_moe", names
+    if family == "hy_v4":
+        if not hasattr(transformers, "HYV4Config"):
+            pytest.skip("this transformers has no Hy4")
+        config = transformers.HYV4Config(
+            intermediate_size = 80,
+            moe_intermediate_size = ffn,
+            head_dim = 32,
+            n_routed_experts = E,
+            q_lora_rank = 16,
+            kv_lora_rank = 16,
+            qk_nope_head_dim = 16,
+            qk_rope_head_dim = 16,
+            v_head_dim = 16,
+            mlp_layer_types = layers,
+            layer_types = ["full_attention"] * LAYERS,
+            **common,
+        )
+        return transformers.HYV4ForCausalLM(config), "mlp", leaves
+    if family == "step3p7":
+        if not hasattr(transformers, "Step3p7Config"):
+            pytest.skip("this transformers has no Step-3.7")
+        text = dict(
+            intermediate_size = 80,
+            moe_intermediate_size = ffn,
+            share_expert_dim = 32,
+            head_dim = 32,
+            n_routed_experts = E,
+            layer_types = ["full_attention"] * LAYERS,
+            mlp_layer_types = layers,
+            **common,
+        )
+        config = transformers.Step3p7Config(
+            text_config = text, vision_config = {**vision, "mlp_ratio": 1.0}
+        )
+        return transformers.Step3p7ForConditionalGeneration(config), "mlp", leaves
+    assert family == "muse_spark"
+    if not hasattr(transformers, "MuseSparkConfig"):
+        pytest.skip("this transformers has no Muse Spark")
+    text = dict(
+        intermediate_size = 80,
+        moe_intermediate_size = ffn,
+        # The experts work on 40 features here, not on hidden_size.
+        moe_hidden_size = 40 if ffn == I else H,
+        head_dim = 32,
+        num_local_experts = E,
+        layer_types = ["sliding_attention", "full_attention"],
+        layer_rope_theta = [10000.0, 0],
+        mlp_layer_types = ["sparse"] * LAYERS,
+        **common,
+    )
+    config = transformers.MuseSparkConfig(
+        text_config = text,
+        audio_config = dict(out_hidden_size = H, hidden_sizes = [16] * 4, depths = [1] * 4),
+        vision_config = {**vision, "layer_types": ["full_attention"]},
+    )
+    return transformers.MuseSparkForConditionalGeneration(config), "mlp", leaves
+
+
+# A square stack fits both ways round, so only the values show a wrong orientation.
+@pytest.mark.parametrize("ffn", [I, H // 2, H], ids = ["plain", "square_gate_up", "square_down"])
+@pytest.mark.parametrize("family", ["llama4", "granite_swa", "hy_v4", "step3p7", "muse_spark"])
+def test_stacked_experts_are_written_under_names_the_converter_maps(tmp_path, family, ffn):
+    torch.manual_seed(0)
+    base, block, names = _stacked_moe(family, ffn)
+    parameters = [f"{block}.experts.{stack}" for stack in ("gate_up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, parameters, ["q_proj", "o_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    assert not [key for key in tensors if "base_layer" in key]
+    stem = next(key for key in tensors if ".layers." in key).split(".layers.")[0]
+    deltas = _peft_deltas(model)
+    assert {parameter for _, parameter in deltas} == {"gate_up_proj", "down_proj"}
+    for (layer, parameter), want in deltas.items():
+        parts = []
+        for name in names[:-1] if parameter == "gate_up_proj" else names[-1:]:
+            a, b = (
+                tensors[f"{stem}.layers.{layer}.{block}.{name}.lora_{x}.weight"].double()
+                for x in "AB"
+            )
+            parts.append(_llama_cpp_delta(a, b, float(config["lora_alpha"])))
+        got = torch.cat(parts, dim = 1)
+        if family == "llama4":
+            got = got.transpose(1, 2)
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+@pytest.mark.parametrize(
+    "ffn, experts",
+    [(I, True), (H // 2, True), (H, True), (I, False)],
+    ids = ["plain", "square_gate_up", "square_down", "mlps_only"],
+)
+def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ffn, experts):
+    import transformers
+
+    if not hasattr(transformers, "MiniMaxM3VLConfig"):
+        pytest.skip("this transformers has no MiniMax-M3")
+    torch.manual_seed(0)
+    config = transformers.MiniMaxM3VLConfig(
+        text_config = dict(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = ffn,
+            dense_intermediate_size = 80,
+            shared_intermediate_size = 32,
+            num_hidden_layers = LAYERS,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            rotary_dim = 16,
+            num_local_experts = E,
+            num_experts_per_tok = 2,
+            mlp_layer_types = ["dense", "sparse"],
+            layer_types = ["full_attention"] * LAYERS,
+        ),
+        vision_config = dict(
+            hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2
+        ),
+        projector_hidden_size = H,
+    )
+    base = transformers.MiniMaxM3SparseForConditionalGeneration(config)
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    targets = ["mlp.gate_up_proj", "shared_experts.gate_up_proj"]
+    if experts:
+        model, adapter = _expert_peft(base, tmp_path, stacks, targets)
+    else:
+        model = get_peft_model(base, LoraConfig(r = R, lora_alpha = ALPHA, target_modules = targets))
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if "lora_" in name:
+                    p.normal_(0, 0.5)
+        adapter = tmp_path / "adapter"
+        model.save_pretrained(adapter)
+    tensors, adapter_config = _rewrite(model, adapter, tmp_path)
+    assert not [key for key in tensors if "gate_up_proj" in key]
+    stem = next(key for key in tensors if ".layers." in key).split(".layers.")[0]
+
+    def delta(name):
+        a, b = (tensors[f"{name}.lora_{x}.weight"].double() for x in "AB")
+        return _llama_cpp_delta(a, b, float(adapter_config["lora_alpha"]))
+
+    for (layer, parameter), want in _peft_deltas(model).items():
+        experts = f"{stem}.layers.{layer}.block_sparse_moe.experts"
+        leaves = ("w1", "w3") if parameter == "gate_up_proj" else ("w2",)
+        got = torch.cat(
+            [torch.stack([delta(f"{experts}.{e}.{leaf}") for e in range(E)]) for leaf in leaves],
+            dim = 1,
+        )
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+    # One dense and one shared MLP.
+    linears = {
+        name: module.get_delta_weight("default").detach().double()
+        for name, module in model.named_modules()
+        if name.endswith("gate_up_proj") and hasattr(module, "get_delta_weight")
+    }
+    assert len(linears) == 2
+    for name, want in linears.items():
+        if experts:
+            name = name.replace(".mlp.shared", ".block_sparse_moe.shared")
+        got = torch.cat([delta(name.replace("gate_up", leaf)) for leaf in ("gate", "up")])
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_a_saved_phi_moe_gets_the_class_name_llama_cpp_knows(tmp_path):
+    import tempfile
+    from contextlib import contextmanager
+
+    names = {
+        "_converter_text_only_config",
+        "_converter_base_config",
+        "_gguf_converter_text_only_config",
+    }
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os, "json": json, "contextmanager": contextmanager}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    path = tmp_path / "config.json"
+    saved = {"architectures": ["PhimoeForCausalLM"], "model_type": "phimoe", "hidden_size": H}
+    path.write_text(json.dumps(saved))
+    wanted = {**saved, "architectures": ["PhiMoEForCausalLM"]}
+    # The LoRA export reads a copy, the merged export swaps the file for its run.
+    with tempfile.TemporaryDirectory() as scratch:
+        base, _ = namespace["_converter_base_config"](str(tmp_path), scratch)
+        assert base == scratch
+        assert json.loads(pathlib.Path(base, "config.json").read_text()) == wanted
+    with namespace["_gguf_converter_text_only_config"](tmp_path):
+        assert json.loads(path.read_text()) == wanted
+    assert json.loads(path.read_text()) == saved
+
+
+def test_hy4_base_config_reaches_the_converter_without_an_indexer(tmp_path):
+    import tempfile
+
+    from transformers import AutoConfig
+
+    names = {"_converter_text_only_config", "_converter_base_config"}
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    saved = {
+        "architectures": ["HYV4ForCausalLM"],
+        "model_type": "hy_v4",
+        "num_hidden_layers": LAYERS,
+        "indexer_types": ["full", "shared"],
+        "layer_types": ["deepseek_sparse_attention"] * LAYERS,
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(saved))
+    with tempfile.TemporaryDirectory() as scratch:
+        base, _ = namespace["_converter_base_config"](str(tmp_path), scratch)
+        # As the converter loads it: AutoConfig, else the plain file.
+        try:
+            config = AutoConfig.from_pretrained(base).to_dict()
+        except Exception:
+            config = json.loads(pathlib.Path(base, "config.json").read_text())
+    assert config["architectures"] == ["HYV4ForCausalLM"]
+    assert config["num_hidden_layers"] == LAYERS
+    assert not config.get("indexer_types") and not config.get("layer_types")
+    assert json.loads(path.read_text()) == saved

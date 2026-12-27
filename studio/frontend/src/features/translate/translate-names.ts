@@ -5,14 +5,12 @@ export type NameSpelling = { source: string; target: string };
 
 const MAX_NAMES_PER_PASSAGE = 12;
 
-// German and Luxembourgish capitalise every noun, so capitals do not mark names there.
 const CAPITALISES_NOUNS = new Set(["de", "lb"]);
 
 export function namesAreCapitalised(languageCode: string | null): boolean {
   return languageCode === null || !CAPITALISES_NOUNS.has(languageCode);
 }
 
-// English capitalises these, but they are words to translate, not names to keep.
 const CALENDAR_WORDS = new Set(
   "Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June July August September October November December".split(
     " ",
@@ -24,11 +22,10 @@ const NAME = new RegExp(
   `(?<![\\p{L}\\p{M}\\p{N}])${WORD}(?: ${WORD})*(?![\\p{L}\\p{M}\\p{N}])`,
   "gu",
 );
-// Subtitle lines open with dashes, ♪, #, >>, [sound cues], (parentheticals) and {\an8} overrides.
 const SENTENCE_START =
   /(?:^\s*|[.!?…:;]["'”’)\]]*\s+|\n\s*|["“‘([]\s*)(?:[-–—♪♫#>]\s*|\[[^\]\n]*\]\s*|\([^)\n]*\)\s*|\{[^}\n]*\}\s*)*$/u;
 
-// SRT and WebVTT tag grammar only, one line: pasted "<Alice>" or "x<b and John>c" is text.
+// Only SRT/WebVTT tags; "<Alice>" is text.
 const TAG = String.raw`<(?:[biuc]|ruby|rt)(?:\.[\w-]+)*>|<(?:v|lang)(?:\.[\w-]+)*[ \t][^<>\n]*>|<font(?:\s[^<>\n]*)?>|<\/(?:[biucv]|ruby|rt|lang|font)>|<\d+(?::\d+)+(?:\.\d+)?>`;
 const TAGS = new RegExp(TAG, "gi");
 const TAG_RUN = new RegExp(`(?:${TAG})*`, "iy");
@@ -38,7 +35,6 @@ export function stripTags(text: string): string {
   return text.replace(TAGS, "");
 }
 
-/** Runs of capitalised words; a lone capitalised word opening a sentence is ordinary text. */
 export function findNames(source: string): string[] {
   const text = stripTags(source);
   const names: string[] = [];
@@ -56,7 +52,6 @@ export function findNames(source: string): string[] {
   return names;
 }
 
-/** True when `shorter` runs inside `longer` as whole words, never as the whole name. */
 export function nameInsideName(shorter: string, longer: string): boolean {
   const longWords = longer.split(" ");
   const shortWords = shorter.split(" ");
@@ -67,16 +62,11 @@ export function nameInsideName(shorter: string, longer: string): boolean {
   );
 }
 
-// Scripts written without spaces between words (or, in Korean, within a name), where a name's spelling has no word boundary to check.
 const UNSPACED =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
 
-/**
- * True when `part` is `whole`, or is written inside it as its own word or
- * hyphenated piece (any run in unspaced scripts). Equal counts: Everest and
- * Mount Everest are both Эверест in Russian.
- */
+/** Also matches word or hyphen pieces; any run in unspaced scripts. */
 export function spellingWithin(part: string, whole: string): boolean {
   const needle = part.trim();
   const haystack = whole.trim();
@@ -97,7 +87,6 @@ export function spellingWithin(part: string, whole: string): boolean {
   return false;
 }
 
-/** The name as the model wrote it on its own; null when it kept the original or wrote more than a name. */
 export function nameSpelling(
   source: string,
   translated: string,
@@ -111,7 +100,6 @@ export function nameSpelling(
   return target;
 }
 
-/** Hy-MT3's model-card Terminology prompt, which a general chat model follows too. */
 export function referenceBlock(
   names: readonly NameSpelling[] | undefined,
 ): string {
@@ -122,7 +110,7 @@ export function referenceBlock(
   return `Reference the following translations:\n${lines.join("\n")}\n\n`;
 }
 
-/** For a general chat model, after its instruction: a block ahead of it can read as the text to translate. */
+/** Goes after the instruction, or may read as text to translate. */
 export function nameGuide(names: readonly NameSpelling[] | undefined): string {
   if (!names || names.length === 0) return "";
   const pairs = names.map((name) => `${name.source} as ${name.target}`);
@@ -131,7 +119,6 @@ export function nameGuide(names: readonly NameSpelling[] | undefined): string {
 
 const LETTER = /[\p{L}\p{M}\p{N}]/u;
 const WORD_TAIL = /[\p{L}\p{M}\p{N}]+$/u;
-// Arabic, Hebrew and Amharic write short prepositions and articles onto the next word.
 const PROCLITICS = /^(?:[وفبلكا]{1,3}|[בהוכלמש]{1,2}|[በከለየ]|ስለ|እንደ)$/u;
 
 function startsWord(text: string, at: number): boolean {
@@ -140,22 +127,19 @@ function startsWord(text: string, at: number): boolean {
   return !before || (before.length < 4 && PROCLITICS.test(before));
 }
 
-/** Adds "(original)" after the first mention of each name; a spelling the model did not use is left alone. */
 export function annotateNames(
   text: string,
   names: readonly NameSpelling[],
   annotated: Set<string>,
   unused: readonly string[] = [],
 ): string {
-  // Longest first, every mention claimed: a surname alone must not match inside its full name.
+  // Longest first: surnames sit inside full names.
   const claimed: Array<[number, number]> = [];
   for (const tag of text.matchAll(TAGS)) {
     claimed.push([tag.index, tag.index + tag[0].length]);
   }
   const inserts: Array<[number, string]> = [];
-  // Two names spelled alike cannot be told apart in the output, so neither is
-  // annotated. `unused` holds spellings of names kept out of the guide: they
-  // claim their mentions and count here, but are never annotated.
+  // Same-spelled names are ambiguous, so neither is annotated.
   const shared = (target: string) =>
     names.filter((name) => name.target === target).length +
       unused.filter((spelling) => spelling === target).length >

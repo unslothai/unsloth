@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Recommend the repo default where it loads; "largest that fits" starred a 13 GiB F16.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -36,7 +34,7 @@ test("a comfortable verdict is one that keeps its reserve", () => {
 });
 
 test("with no repo default, a roomy machine gets the largest comfortable quant", () => {
-  const pick = recommendedQuantForDevice(QUANTS, fitOn(0, 64));
+  const pick = recommendedQuantForDevice(QUANTS, fitOn(0, 32));
   assert.equal(pick?.quant, "UD-Q6_K_XL");
 });
 
@@ -75,8 +73,7 @@ test("companion weights count against the budget", () => {
     { quant: "UD-Q4_K_XL", size_bytes: 18 * GB, download_size_bytes: 22 * GB },
     { quant: "UD-Q6_K_XL", size_bytes: 25 * GB, download_size_bytes: 29 * GB },
   ];
-  const fit = fitOn(0, 64);
-  // 64 GiB RAM offloads 32 GiB; the larger quant needs 34.35 GiB with its projector.
+  const fit = fitOn(0, 32);
   assert.equal(fit(25 * GB), "ram");
   assert.equal(fit(29 * GB), "oom");
   assert.equal(recommendedQuantForDevice(vision, fit)?.quant, "UD-Q4_K_XL");
@@ -143,7 +140,7 @@ test("the footprint fallback keeps the better quant when footprints tie", () => 
   );
 });
 
-/** unsloth/Qwen-Image-2.1-GGUF: no UD-Q4_K_XL, so the backend's default is Q4_K_M. */
+/** No UD-Q4_K_XL here, so the backend's default is Q4_K_M. */
 const QWEN_IMAGE_21 = [
   variant("F16", 13.25),
   variant("Q2_K", 2.3),
@@ -223,7 +220,7 @@ test("nothing loads with a default either: the smallest footprint", () => {
 test("a default that is not in this group is ignored", () => {
   const stranger = variant("Q4_K_M", 3.91);
   assert.equal(
-    recommendedQuantForDevice(QUANTS, fitOn(0, 64), stranger)?.quant,
+    recommendedQuantForDevice(QUANTS, fitOn(0, 32), stranger)?.quant,
     "UD-Q6_K_XL",
   );
 });

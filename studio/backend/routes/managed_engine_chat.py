@@ -98,6 +98,8 @@ class ManagedToolTransport:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if getattr(self.engine, "prompt_progress", False):
+            body["return_progress"] = True
         if max_tokens:
             body["max_tokens"] = max_tokens
         continuing = self._continuing and messages[-1].get("role") == "assistant"
@@ -217,6 +219,7 @@ def _message_fitter(
 
     # Recall uses the original branch, even on later tool-loop passes.
     branch: list = []
+    refits: dict = {}
     tool_loop = studio_loop and not api._tool_calls_are_disabled(payload)
 
     # A deferred MCP search loads schemas mid-turn, so each pass is fitted with the tools it sends.
@@ -232,6 +235,7 @@ def _message_fitter(
             count_tokens = counter(sent_tools),
             branch = branch,
             tool_loop = tool_loop,
+            refits = refits,
         )
         line = None
         if truncation and truncation.get("dropped_messages"):
@@ -301,8 +305,7 @@ async def managed_tool_chat(
         and get_tool_policy() is not False
     )
     has_history = any(m.role == "tool" or m.tool_calls for m in payload.messages)
-    # A catalog sent with tool_choice "none" and no tool turns cannot produce a call, so a model
-    # without a parser serves it as plain chat; one with a parser still renders the catalog.
+    # tool_choice "none" without tool turns needs no tool parser.
     idle_catalog = payload.tool_choice == "none" and not has_history
     client_tools = None if idle_catalog and not info.get("supports_tools") else payload.tools
     if not (tools_on or mcp_on or client_tools or has_history):
@@ -335,6 +338,7 @@ async def managed_tool_chat(
             encoder = await asyncio.to_thread(
                 api._loaded_model_type, backend.active_model_name, info
             ),
+            window = backend._managed_engine.context,
         )
         if tools_on or mcp_on
         else []
@@ -381,6 +385,7 @@ async def managed_tool_chat(
             tools = tools,
             model_name = backend.active_model_name,
             full_access = bool(payload.bypass_permissions),
+            user_folder = await api._tools_run_in_user_folder(payload, tools),
         )
         nudge = await api._apply_rag_nudge(nudge, tools, rag_scope = payload.rag_scope)
         if not api._tool_calls_are_disabled(payload):
@@ -483,6 +488,9 @@ async def managed_tool_chat(
             thought_template = template if heal_allowed or tools else None,
         )
         stripper = api.ServerToolCallStripper()
+        prefill_relay = api._ExternalPrefillRelay(
+            ui_events, bool((payload.model_extra or {}).get("return_progress"))
+        )
         stream = None
         failed = False
         try:
@@ -606,6 +614,11 @@ async def managed_tool_chat(
                         continue
                 if api._openai_sse_status(monitor_id, line) == "error":
                     failed = True
+                progress_events = prefill_relay.replace(line)
+                if progress_events is not None:
+                    for event in progress_events:
+                        yield _with_model(event.rstrip("\n"), public)
+                    continue
                 if not ui_events and api.is_ui_control_sse_line(line):
                     yield ": keep-alive"
                     continue

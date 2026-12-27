@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Validates every notebook in unslothai/notebooks. CPU-only: api-introspect uses
-# tests/_zoo_aggressive_cuda_spoof.py so `import unsloth` works without a GPU.
 
 name: Notebooks CI
 
@@ -12,7 +10,7 @@ on:
       - 'scripts/notebook_validator.py'
       - 'scripts/notebook_to_python.py'
       - 'scripts/data/colab_pip_freeze.gpu.txt'
-      # Rule-bearing: the validator reads the image's Python version from it.
+      # The validator reads the image's Python version from this file.
       - 'scripts/data/colab_os_info.gpu.txt'
       - 'scripts/data/colab_to_cpu_pin.json'
       - 'tests/notebooks/**'
@@ -25,7 +23,6 @@ on:
       - 'tests/_shared/**'
       - 'studio/install_manifest.py'
       - 'pyproject.toml'
-      # Every job here uses the pip cache pair, so editing either action changes what it runs.
       - '.github/actions/pip-cache-restore/**'
       - '.github/actions/pip-cache-save/**'
   schedule:
@@ -44,9 +41,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -103,11 +98,11 @@ jobs:
             pytest 'pyyaml>=6'
 
       - name: Smoke-install contract
-        # Auto test jobs skip this workflow's path; the repo is checked out under unsloth/.
+        # Auto test jobs skip this workflow's path.
         run: python -m pytest unsloth/tests/notebooks/test_smoke_install_contract.py -q
 
       - name: Diff Colab oracle vs committed snapshots (advisory)
-        # Non-blocking on PRs; --strict on cron. Must stay above refresh, which overwrites it.
+        # Must stay above the refresh step, which overwrites the snapshot.
         continue-on-error: true
         working-directory: ${{ github.workspace }}
         run: |
@@ -115,8 +110,7 @@ jobs:
               --snapshot-dir unsloth/scripts/data
 
       - name: Refresh Colab oracles (best-effort; falls back to snapshot)
-        # --all: marker evaluation reads the Python version from colab_os_info.gpu.txt, so the
-        # whole snapshot must refresh together. It restores the committed files on partial failure.
+        # Marker evaluation reads colab_os_info.gpu.txt, so the whole snapshot must refresh together.
         run: |
           python unsloth/scripts/notebook_validator.py refresh-colab \
               --all --snapshot-dir unsloth/scripts/data \
@@ -158,7 +152,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Defence in depth: this job's `if:` excludes repository_dispatch today.
       - name: Validate client_payload.ref shape
         if: github.event_name == 'repository_dispatch'
         env:
@@ -184,12 +177,12 @@ jobs:
         # Without packaging, _requirement_applies treats every marked requirement as applying.
         run: pip install -U pip packaging
       - name: Diff Colab oracle vs committed snapshots (--strict on cron)
-        # Cron fails on pip-freeze drift (apt/os only printed); must precede snapshot refresh.
+        # Must precede the snapshot refresh, which overwrites what it compares.
         run: |
           python unsloth/scripts/notebook_validator.py colab-diff \
               --snapshot-dir unsloth/scripts/data --strict
       - name: Refresh Colab oracle
-        # always(): strict-drift failure must not skip refresh and lint; strict step decides.
+        # always(): a strict-drift failure must not skip refresh and lint.
         if: always()
         run: |
           python unsloth/scripts/notebook_validator.py refresh-colab \
@@ -228,7 +221,6 @@ jobs:
           path: notebooks
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        # Deps are pinned inline below, so the workflow file is the cache key's dependency spec.
         with:
           python-version: '3.12'
 
@@ -246,14 +238,12 @@ jobs:
           # torchvision pulls a torch-compatible Pillow, which unsloth_zoo.vision_utils needs.
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
                       'torch>=2.8,<2.11' 'torchvision<0.26'
-          # Keep in lockstep with PIN_TRL / PIN_TRANSFORMERS in unslothai/notebooks and pyproject caps.
-          # datasets must exclude 4.4.0-4.5.0 (patch_datasets raises NotImplementedError there).
-          pip install 'transformers>=4.56,<=5.18.0' 'trl>=0.22,<=1.20.0' 'accelerate>=1.0' \
-                      'datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0' 'peft>=0.15,<0.20' \
+          # Match PIN_TRL / PIN_TRANSFORMERS in unslothai/notebooks; patch_datasets rejects datasets 4.4.0-4.5.0.
+          pip install 'transformers>=4.56,<=5.27.1' 'trl>=0.22,<=1.20.0' 'accelerate>=1.0' \
+                      'datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0' 'peft>=0.15,<0.20' \
                       'bitsandbytes>=0.43' 'sentencepiece' 'protobuf' triton \
                       Pillow safetensors tqdm packaging psutil
           pip install 'nbformat>=5.10' 'nbconvert>=7.16'
-          # Install unsloth from the local checkout (PR head), unsloth_zoo from git main.
           for attempt in 1 2 3; do
             if pip install --no-deps "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
               break
@@ -306,21 +296,21 @@ jobs:
     name: smoke install (Colab-shaped venv, opt-in)
     if: ${{ github.event.inputs.include_smoke == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
-    # Above the sum of step caps (~68 min); a job timeout shows cancelled and hides failures.
+    # Above the sum of step caps: a job timeout shows cancelled and hides failures.
     timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
         # One representative notebook per installation_*_content template.
         notebook:
-          - 'nb/Llama3.1_(8B)-Alpaca.ipynb'           # installation_content
-          - 'nb/Gemma3_(4B)-Vision.ipynb'             # installation_content + vision
-          - 'nb/Llama3.1_(8B)-GRPO.ipynb'             # installation_extra_grpo_content
-          - 'nb/gpt-oss-(20B)-Fine-tuning.ipynb'      # installation_gpt_oss_content
-          - 'nb/Qwen3_5_(4B)_Vision.ipynb'            # installation_qwen3_5_content
-          - 'nb/Nemotron-3-Nano-30B-A3B_A100.ipynb'   # installation_nemotron_nano_content
-          - 'nb/Whisper.ipynb'                         # installation_whisper_content
-          - 'nb/Synthetic_Data_Hackathon.ipynb'        # installation_synthetic_data_content
+          - 'nb/Llama3.1_(8B)-Alpaca.ipynb'
+          - 'nb/Gemma3_(4B)-Vision.ipynb'
+          - 'nb/Llama3.1_(8B)-GRPO.ipynb'
+          - 'nb/gpt-oss-(20B)-Fine-tuning.ipynb'
+          - 'nb/Qwen3_5_(4B)_Vision.ipynb'
+          - 'nb/Nemotron-3-Nano-30B-A3B_A100.ipynb'
+          - 'nb/Whisper.ipynb'
+          - 'nb/Synthetic_Data_Hackathon.ipynb'
     steps:
       - name: Validate client_payload.ref shape
         if: github.event_name == 'repository_dispatch'
@@ -432,14 +422,12 @@ jobs:
           wc -l /tmp/seed_pins.txt
 
       - name: Install Colab-shaped venv
-        # Above phase timeouts + --kill-after graces (~29m25); a job timeout hides failures.
-        #                             ------
+        # Above the sum of phase timeouts: a job timeout hides failures.
         timeout-minutes: 30
         run: |
           set -uo pipefail
           timeout --signal=INT --kill-after=15s 2m python -m pip install --upgrade pip
 
-          # Only the torch packages use the PyTorch index; a global --index-url slowed every pin.
           timeout --signal=INT --kill-after=30s 6m \
             pip install --only-binary=:all: -r /tmp/seed_torch.txt \
               --index-url https://download.pytorch.org/whl/cpu \
@@ -451,7 +439,6 @@ jobs:
             exit "$rc"
           fi
 
-          # One resolve; no_binary overrides --only-binary; per-line fallback should never run.
           NO_BINARY="$(cat /tmp/seed_no_binary.txt)"
           BUILDABLE=()
           [ -n "$NO_BINARY" ] && BUILDABLE=(--no-binary="$NO_BINARY")
@@ -483,7 +470,7 @@ jobs:
               exit 1
             fi
             done_n=$(( done_n + 1 ))
-            # Cap at the time left, not a flat 90s, so the last pin cannot overrun the deadline.
+            # Cap at the time left so the last pin cannot overrun the deadline.
             cap=$(( deadline - SECONDS ))
             [ "$cap" -gt 90 ] && cap=90
             timeout --signal=INT --kill-after=10s "${cap}s" \
@@ -495,7 +482,6 @@ jobs:
 
       - name: Save the pip cache
         if: always()
-        # always(): the fallback path is when a partial cache helps most.
         timeout-minutes: 10
         uses: ./unsloth/.github/actions/pip-cache-save
         with:
@@ -507,18 +493,11 @@ jobs:
         timeout-minutes: 10
         env:
           NOTEBOOK: ${{ matrix.notebook }}
-          # Run the install cell the way Colab does (checked on a live
-          # release-colab-external-images_20261014 runtime). The notebooks pick their
-          # Colab branch on any environment key containing "COLAB_", and Colab sets
-          # UV_SYSTEM_PYTHON so their `!uv pip install` lines target the system
-          # interpreter. Without both, the cell takes the non-Colab branch and uv stops
-          # with "No virtual environment found". The marker's name matches none of the
-          # COLAB_* keys Unsloth itself reads.
+          # Without both, `!uv pip install` in the cell stops with "No virtual environment found".
           COLAB_SMOKE_SHAPED: '1'
           UV_SYSTEM_PYTHON: 'true'
         run: |
           set -euo pipefail
-          # Take the converter's output as-is rather than re-deriving its filename rule.
           rm -rf _converted && mkdir -p _converted
           python unsloth/scripts/notebook_to_python.py -o _converted "notebooks/$NOTEBOOK"
           mapfile -t converted < <(find _converted -maxdepth 1 -type f -name '*.py' | sort)
@@ -528,7 +507,6 @@ jobs:
             exit 1
           fi
           PY="${converted[0]}"
-          # Truncate at the first `from unsloth import` to run install + core imports only.
           awk '/^from unsloth import/ { print "import sys; sys.exit(0)"; exit } { print }' "$PY" > _smoke.py
           PYTHONPATH=unsloth/tests python -u - <<'PY'
           import _zoo_aggressive_cuda_spoof as _s; _s.apply()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rewrites an sk-unsloth key from x-api-key into a Bearer Authorization header before auth runs."""
-
 from __future__ import annotations
 
 from fastapi.security.utils import get_authorization_scheme_param
@@ -16,7 +14,7 @@ def _authorization_is_empty(value: bytes) -> bool:
 
 
 def bearer_from_x_api_key(headers) -> list | None:
-    """x-api-key to Authorization; None if a Bearer is set or the key is not sk-unsloth."""
+    """Returns None if a Bearer is already set or the key is not sk-unsloth."""
     keys = []
     authorization = []
     for name, value in headers:

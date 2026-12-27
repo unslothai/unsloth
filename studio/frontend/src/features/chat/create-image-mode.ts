@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isExternalModelId } from "./external-providers.ts";
 import type { McpServerConfig } from "./api/mcp-servers-api";
-import type {
-  CatalogGroup,
-  LoadKind,
-} from "../model-picker/components/model-selector/model-catalog";
+import {
+  type CatalogGroup,
+  type LoadKind,
+  ggufFirst,
+  pinnedGroupsFor,
+} from "../model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
-
-export const CREATE_IMAGE_MCP_TOOL = "generate_image";
-
-// Matches tools.py _mcp_tool_prefix: an unmanaged row is keyed by its id.
-export function createImageToolName(serverId: string): string {
-  return `mcp__${serverId}__${CREATE_IMAGE_MCP_TOOL}`;
-}
+import { generatorName } from "./stores/create-image-store.ts";
+import type { ChatImageModel } from "../images/api";
 
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
@@ -35,7 +34,7 @@ export type CreateImageMcpApi = {
   enable: (serverId: string) => Promise<McpServerConfig>;
 };
 
-// Single-flight: two compare panes sending at once would add the row twice.
+// Single-flight: two compare panes would add the row twice.
 let inFlight: Promise<string> | null = null;
 
 export function ensureUnslothToolsServer(
@@ -63,23 +62,32 @@ async function ensureOnce(api: CreateImageMcpApi): Promise<string> {
   return existing.id;
 }
 
-// Both tool loops free a forced choice after its first call, so the reply after the image is prose.
-export function withCreateImageToolChoice<
-  T extends {
-    enable_tools?: boolean | null;
-    mcp_enabled?: boolean;
-    tool_choice?: unknown;
-  },
->(payload: T, serverId: string): T {
-  if (payload.enable_tools !== true || payload.mcp_enabled !== true)
-    return payload;
-  return {
-    ...payload,
-    tool_choice: {
-      type: "function",
-      function: { name: createImageToolName(serverId) },
-    },
-  };
+/** A resident image model is replaced now: the tool refuses to switch generators. */
+export function deferImageLoadToTurn(
+  checkpoint: string | null | undefined,
+  replacingImage: boolean,
+  swapAllowed: boolean,
+  swapAvailable: boolean | undefined,
+  plan: { plan_failed?: boolean },
+): boolean {
+  return (
+    !!checkpoint &&
+    !isExternalModelId(checkpoint) &&
+    !replacingImage &&
+    swapAllowed &&
+    // Only the immediate loader can fetch files missing from the plan.
+    !plan.plan_failed &&
+    swapAvailable === true
+  );
+}
+
+export function createImageTurnTools(
+  resident: readonly string[],
+  turn: { serverId: string | null; modelMissing: boolean; generator: string | null },
+): string[] {
+  if (turn.serverId || turn.modelMissing) return resident.filter((tool) => tool !== "generate_image");
+  if (turn.generator && !resident.includes("generate_image")) return [...resident, "generate_image"];
+  return [...resident];
 }
 
 export function withLocalCreateImage<
@@ -87,16 +95,11 @@ export function withLocalCreateImage<
     enable_tools?: boolean | null;
     enabled_tools?: string[] | null;
     image_generator?: string;
-    tool_choice?: unknown;
   },
 >(payload: T, generator: string): T {
   if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
     return payload;
-  return {
-    ...payload,
-    image_generator: generator,
-    tool_choice: { type: "function", function: { name: "generate_image" } },
-  };
+  return { ...payload, image_generator: generator };
 }
 
 export type ImageModelChoice = {
@@ -108,27 +111,50 @@ export type ImageModelChoice = {
   format: "gguf" | "checkpoint";
   kind: LoadKind;
   filename?: string;
+  displayRepoId?: string;
+  localLoaded?: boolean;
 };
+
+export function deviceModelChoices(
+  models: readonly ChatImageModel[],
+  catalog: readonly CatalogGroup[],
+): ImageModelChoice[] {
+  const catalogIds = new Set(
+    catalog.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
+  );
+  return models
+    .filter((model) => !model.repo_id || !catalogIds.has(model.repo_id.toLowerCase()))
+    .map((model) => ({
+      repoId: model.model_path,
+      name: model.name.split("/").pop() || model.name,
+      tags: model.quant ? [model.quant] : [],
+      description: generatorName(model.repo_id ?? model.model_path, model.gguf_filename),
+      format: model.model_kind === "gguf" ? "gguf" : "checkpoint",
+      kind: model.model_kind,
+      filename: model.gguf_filename ?? undefined,
+      displayRepoId: model.repo_id ?? undefined,
+      localLoaded: model.loaded,
+    }));
+}
 
 export function imageModelChoices(
   catalog: readonly CatalogGroup[],
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
+  host: HostClass = "unknown",
+  smallSharedGpu = false,
 ): ImageModelChoice[] {
-  const groups = [
-    ...catalog.filter((g) => g.pinToTop),
-    ...catalog.filter((g) => !g.pinToTop),
-  ];
+  const pinned = pinnedGroupsFor(catalog, host, smallSharedGpu);
+  const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
-    // Edit-only models need an input image a chat prompt never carries.
     if (
       group.scope !== "image" ||
       !group.description.startsWith("Text-to-image")
     )
       continue;
-    const groupParams = group.artifacts.find((a) => a.totalParams)?.totalParams;
-    for (const artifact of group.artifacts) {
+    const artifacts = smallSharedGpu ? ggufFirst(group.artifacts, (a) => a.format === "gguf") : group.artifacts;
+    for (const artifact of artifacts) {
       if (!offerable.has(artifact.repoId)) continue;
       const row = label(artifact.repoId);
       choices.push({
@@ -136,7 +162,8 @@ export function imageModelChoices(
         name: row?.name ?? group.displayName,
         tags: row?.tags ?? [],
         description: group.description,
-        totalParams: artifact.totalParams ?? groupParams,
+        // The artifact's own count: a GGUF's quantized transformer is not its group's full pipeline.
+        totalParams: artifact.totalParams,
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
         filename: artifact.filename,
@@ -150,7 +177,8 @@ export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
-  const has = (c: ImageModelChoice) => downloaded.has(c.repoId.toLowerCase());
+  const has = (c: ImageModelChoice) =>
+    c.localLoaded !== undefined || downloaded.has(c.repoId.toLowerCase());
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),
@@ -187,8 +215,4 @@ export function imageQuantRows(
         ]
       : [],
   );
-}
-
-export function stagingBytes(entries: readonly { bytes: number }[]): number {
-  return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
 }

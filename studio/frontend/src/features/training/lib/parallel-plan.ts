@@ -66,7 +66,6 @@ function planError(raw: unknown): ParallelPlanError | null {
     : null;
 }
 
-/** `GET /api/train/parallel/capabilities`; null when unreadable. */
 export function normalizeParallelCapabilities(
   raw: unknown,
 ): ParallelCapabilities | null {
@@ -88,10 +87,12 @@ export function normalizeParallelCapabilities(
     multiProcessReason: str(raw.multi_process_reason),
     gpus,
     modes: availabilityList(raw.modes),
+    offloadAxes: Array.isArray(raw.offload_axes)
+      ? raw.offload_axes.filter((a): a is string => str(a) !== null)
+      : ["dp"],
   };
 }
 
-/** `POST /api/train/parallel/plan`; anything unreadable is "no plan", never a crash. */
 export function normalizeParallelPlan(raw: unknown): ParallelPlan | null {
   if (!isRec(raw) || !isParallelMode(raw.mode)) return null;
   const perGpu =
@@ -116,7 +117,6 @@ export function normalizeParallelPlan(raw: unknown): ParallelPlan | null {
   };
 }
 
-/** `parallel` on the training status / history config; null for legacy and single-process runs. */
 export function normalizeRunParallel(raw: unknown): RunParallelInfo | null {
   if (!isRec(raw) || !isParallelMode(raw.mode)) return null;
   return {
@@ -127,7 +127,6 @@ export function normalizeRunParallel(raw: unknown): RunParallelInfo | null {
   };
 }
 
-/** Two or more GPUs training can use; one GPU (or none) keeps the Train page as it was. */
 export function showsGpuSection(gpuCount: number): boolean {
   return gpuCount >= 2;
 }
@@ -157,8 +156,7 @@ const MODE_SUMMARY_KEYS = {
   custom: "studio.gpus.summary.custom",
 } as const satisfies Record<ParallelMode, TranslationKey>;
 
-/** single and layer_split are one process, so world_size is 1 there: count the GPUs instead. An auto
- * layer split leaves gpu_ids null (picked at load), so `hostGpuCount` stands in. */
+/** world_size is 1 for single/layer_split; auto layer split lacks gpu_ids. */
 export function runGpuCount(
   run: {
     mode: ParallelMode;
@@ -188,7 +186,6 @@ export function planSummary(
   };
 }
 
-/** Model-aware availability from the plan first, host-level from capabilities second. */
 export function modeAvailability(
   mode: ParallelModeChoice,
   plan: ParallelPlan | null,
@@ -207,7 +204,6 @@ export type OverrideIssueKey =
   | "studio.gpus.error.needsTwo"
   | "studio.gpus.error.customSpec";
 
-/** What the browser can answer without a round trip (`parallel_gpu_ids`); the backend checks the rest. */
 export function overrideIssue(
   override: ParallelOverride,
   allGpuIds: readonly number[],
@@ -215,7 +211,7 @@ export function overrideIssue(
   if (!override.enabled) return null;
   const count = (override.gpuIds ?? allGpuIds).length;
   if (count === 0) return "studio.gpus.error.noGpu";
-  // With every GPU ticked the backend trains on the freest one; only an explicit set of several is refused.
+  // single allows null (all GPUs), not several.
   if (
     override.mode === "single" &&
     override.gpuIds !== null &&
@@ -237,7 +233,7 @@ export function layoutExample(gpuCount: number): string {
   return `dp=${Math.max(gpuCount, 1)}`;
 }
 
-/** null when the selection becomes every GPU again, so "all" survives a card being added later. */
+/** null means every GPU, so "all" survives a card added later. */
 export function toggleGpuSelection(
   selected: readonly number[] | null,
   index: number,
@@ -250,9 +246,7 @@ export function toggleGpuSelection(
   return next.length === allGpuIds.length ? null : next;
 }
 
-/** The fields /plan and /start carry. Nothing on a 0 or 1 GPU host, or when the backend has no
- * multi-GPU routes, so those requests stay byte-identical to before. A multi-GPU host sends "auto",
- * so the run does what the GPUs section showed. */
+/** Empty without multi-GPU support, keeping requests unchanged. */
 export function parallelRequestFields(
   override: ParallelOverride,
   capabilities: ParallelCapabilities | null,
@@ -266,15 +260,20 @@ export function parallelRequestFields(
     fields.fsdp2_row_sharded_embedding = true;
   }
   if (override.gpuIds !== null) {
-    // A GPU that disappeared since the choice was saved is dropped, not sent.
     fields.gpu_ids = override.gpuIds.filter((id) => known.has(id));
   }
   return fields;
 }
 
-const NO_OFFLOAD_MODES: readonly string[] = ["fsdp2", "tp", "pp", "cp", "ep"];
+const OFFLOAD_AXIS: Readonly<Record<string, string>> = {
+  fsdp2: "fsdp",
+  tp: "tp",
+  pp: "pp",
+  cp: "cp",
+  ep: "ep",
+};
 
-// Core's spec aliases (parallel_env._ALIASES) for the keys that decide block swap.
+// Copies Core's parallel_env._ALIASES for block-swap keys.
 const SPEC_ALIASES: Readonly<Record<string, string>> = {
   fsdp2: "fsdp",
   tp_size: "tp",
@@ -285,25 +284,30 @@ const SPEC_ALIASES: Readonly<Record<string, string>> = {
 };
 const FSDP_OFF = ["0", "false", "no", "off"];
 
-/** Block swap runs in one process or with DDP (parallel_plan._offload_refusal). A custom layout
- * refuses it when it turns fsdp on, shards over more than one rank, or names an axis above 1. */
-export function layoutAllowsOffload(fields: ParallelRequestFields): boolean {
+/** Mirrors parallel_plan._offload_refusal. */
+export function layoutAllowsOffload(
+  fields: ParallelRequestFields,
+  capabilities: ParallelCapabilities | null,
+): boolean {
+  const allowed = capabilities?.offloadAxes ?? ["dp"];
   if (fields.parallel_mode === "custom") {
-    return !(fields.parallel_spec ?? "").split(/[,;]/).some((part) => {
+    return (fields.parallel_spec ?? "").split(/[,;]/).every((part) => {
       const [rawKey, value = ""] = part.split("=").map((x) => x.trim().toLowerCase());
       const key = SPEC_ALIASES[rawKey] ?? rawKey;
-      if (key === "fsdp") return !FSDP_OFF.includes(value);
-      return ["tp", "pp", "cp", "ep", "dp_shard"].includes(key) && Number(value) > 1;
+      if (key === "fsdp") return FSDP_OFF.includes(value) || allowed.includes("fsdp");
+      if (!["tp", "pp", "cp", "ep", "dp_shard"].includes(key)) return true;
+      return !(Number(value) > 1) || allowed.includes(key === "dp_shard" ? "fsdp" : key);
     });
   }
-  return !NO_OFFLOAD_MODES.includes(fields.parallel_mode ?? "");
+  const axis = OFFLOAD_AXIS[fields.parallel_mode ?? ""];
+  return axis === undefined || allowed.includes(axis);
 }
 
-/** The Auto default must not refuse a layout it cannot run beside: Auto becomes Off there. A layer
- * count the user typed is left for the backend to refuse. */
+/** Only auto offload turns Off; the backend refuses a typed count. */
 export function offloadForLayout<T extends number | "auto">(
   offloadLayers: T,
   fields: ParallelRequestFields,
+  capabilities: ParallelCapabilities | null,
 ): T | 0 {
-  return offloadLayers === "auto" && !layoutAllowsOffload(fields) ? 0 : offloadLayers;
+  return offloadLayers === "auto" && !layoutAllowsOffload(fields, capabilities) ? 0 : offloadLayers;
 }

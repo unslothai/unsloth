@@ -7,7 +7,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -51,7 +52,7 @@ def _case(
     bs = 4,
     planned_rows = None,
 ):
-    """counts: layers marked per local stage at step 2 (None: none). planned_rows: rows the plan was sized for."""
+    """counts: layers marked per local stage at step 2. planned_rows: rows the plan was sized for."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -132,7 +133,7 @@ def _case(
         ]
         planned = [min(c, len(e)) for c, e in zip(counts, planner._stage_eligible(multi))]
         state["marked"] = planner._mark_stage_layers(multi, planned)
-        # What plan() leaves for the per-step hook: the profile, per-stage counts and planned rows.
+        # Mimics what plan() leaves for the per-step hook.
         planner.kept = list(state["marked"])
         planner.planned = planner.applied = len(planner.kept)
         planner.pp_multi = (multi, planned)
@@ -272,7 +273,7 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
     if not _needs_pipelining():
         pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
     base = _spawn(ONE_F_ONE_B, ga = ga)
-    # counts [1, 99]: the last layer of each rank's first stage, all of its second (capped at stage size).
+    # counts [1, 99] is capped at stage size: one layer of the first local stage, all of the second.
     kept = _spawn(INTERLEAVED, ga = ga, counts = [1, 99])
     full = _spawn(INTERLEAVED, ga = ga)
     for rank in (0, 1):
@@ -291,7 +292,6 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
             assert fwd > 0, (i, fwd, rec)
             assert rec == (0 if i in st["marked"] else fwd), (rank, i, fwd, rec)
         assert f["counts"]["recompute"] == f["counts"]["fwd"] > 0, f["counts"]
-        # Profile from torch's own interleaved action order: in-flight micro-batches per local stage.
         prof = st["profile"]
         assert [k_ for k_, _ in prof["stages"]] == [rank, rank + 2]
         peaks = tuple(max(p[j] for p in prof["profile"]) for j in range(2))
@@ -327,7 +327,6 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
 
 
 def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
-    """Plan sized for 1-row micro-batches, steps run 2-row ones: the per-step hook halves each stage's kept count."""
     if not _needs_pipelining():
         pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
     base = _spawn(ONE_F_ONE_B, bs = 8, steps = 2)

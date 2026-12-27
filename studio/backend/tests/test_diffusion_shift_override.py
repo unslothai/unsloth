@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-request Shift override: the ComfyUI node mapping per family, the schedule it builds, validation."""
-
 import math
 
 import pytest
@@ -20,8 +18,7 @@ from core.inference.diffusion_flow_shift import (
 )
 
 
-# ComfyUI comfy/model_sampling.py: time_snr_shift (ModelSamplingDiscreteFlow, set by ModelSamplingSD3 /
-# ModelSamplingAuraFlow) and flux_time_shift (ModelSamplingFlux), transcribed.
+# Transcribed from ComfyUI comfy/model_sampling.py.
 def _comfy_time_snr_shift(alpha, t):
     if alpha == 1.0:
         return t
@@ -41,8 +38,7 @@ def _comfy_model_sampling_flux_shift(max_shift, base_shift, width, height):
     return (width * height / (8 * 8 * 2 * 2)) * mm + b
 
 
-# Node each ComfyUI workflow uses for shift: native ModelSampling per model type, but
-# Qwen-Image/Edit/Layered patch ModelSamplingAuraFlow.
+# ComfyUI workflows' shift nodes; Qwen-Image/Edit/Layered use ModelSamplingAuraFlow.
 EXPECTED_NODES = {
     "flux.1": SHIFT_NODE_FLUX,
     "flux.1-kontext": SHIFT_NODE_FLUX,
@@ -60,12 +56,14 @@ EXPECTED_NODES = {
     "hunyuanimage-2.1": SHIFT_NODE_SD3,
     "hidream-i1": SHIFT_NODE_SD3,
     "moss-image": SHIFT_NODE_SD3,
-    # Fixed PDD sigma grid (one output head per step): nothing to shift.
+    # Fixed PDD sigma grid: nothing to shift.
     "minimax-h3-image": None,
     "chroma": SHIFT_NODE_SD3,  # the template's ModelSamplingAuraFlow is the same time_snr_shift
-    # Not offered: Ideogram 4 runs its own mu/std preset, SDXL is not flow matching, Anima keeps its shift 3.
+    # Ideogram 4 has its own mu/std preset, SDXL is not flow matching, Anima keeps shift 3.
     "anima": None,
     "ideogram-4": None,
+    # Ideogram 4.6 samples its own sigmas; no ComfyUI node exists to mirror.
+    "ideogram-4.6": None,
     "sdxl": None,
 }
 
@@ -101,10 +99,8 @@ def test_flux_mu_is_comfyui_model_sampling_flux(hi, lo, w, h):
 
 
 def test_flux_mu_matches_diffusers_calculate_shift():
-    """Same line as diffusers' FluxPipeline mu at its default anchors (image_seq_len = w*h/256)."""
     pytest.importorskip("diffusers")
     from diffusers.pipelines.flux.pipeline_flux import calculate_shift
-
     for w, h in ((1024, 1024), (768, 1344)):
         seq = (w // 16) * (h // 16)
         assert comfy_model_sampling_flux_mu(1.15, 0.5, w, h) == pytest.approx(
@@ -205,10 +201,10 @@ def test_built_schedule_is_comfyui_time_snr_shift(config, shift):
     built = scheduler_with_flow_shift(resident, shift)
     unchanged = not config["use_dynamic_shifting"] and shift == config["shift"]
     assert (built is resident) == unchanged
-    assert resident.config.get("shift") == config["shift"]  # the loaded scheduler is not touched
+    assert resident.config.get("shift") == config["shift"]
     steps = 8
     t = np.linspace(1.0, 1.0 / steps, steps)
-    # The pipelines pass this grid (FluxPipeline / QwenImagePipeline); mu is ignored once dynamic shifting is off.
+    # mu is ignored once dynamic shifting is off.
     built.set_timesteps(sigmas = t, mu = 0.123, device = "cpu")
     got = built.sigmas.double().numpy()[:-1]
     want = np.array([_comfy_time_snr_shift(shift, x) for x in t])
@@ -233,7 +229,6 @@ def test_flux_node_schedule_is_comfyui_flux_time_shift(hi, lo):
 
 
 def test_flow_shift_schedulers_take_flow_shift():
-    """HiDream ships UniPC with ``flow_shift``: the override sets that key."""
     diffusers = pytest.importorskip("diffusers")
     resident = diffusers.UniPCMultistepScheduler(
         prediction_type = "flow_prediction", use_flow_sigmas = True, flow_shift = 3.0
@@ -306,8 +301,6 @@ def test_request_model_bounds():
 
 
 def test_flux_node_defaults_to_the_resolved_fixed_mu():
-    """A load that resolved ComfyUI's fixed mu (Kontext 1.15, Qwen-Image-2.1 0.69) reports base = max = mu, so
-    a request that leaves one field out starts from it, and sending the defaults back changes nothing."""
     from core.inference.diffusion_flow_shift import flux_mu_shift
 
     resolved = _flow_euler(shift = flux_mu_shift(0.69), use_dynamic_shifting = False)
@@ -339,14 +332,12 @@ def test_dynamic_flux_reports_its_config_line():
 
 
 def test_the_resolved_shift_is_not_rebuilt():
-    """Sending the value the load resolved keeps the loaded scheduler object (no rebuild, identical render)."""
     resolved = _flow_euler(shift = 3.1, use_dynamic_shifting = False)
     assert scheduler_with_flow_shift(resolved, 3.1) is resolved
     assert scheduler_with_flow_shift(resolved, 3.2) is not resolved
 
 
 def test_parameters_text_carries_the_shift_the_run_used():
-    """The A1111 parameters text names a requested static shift, so pasting it back restores Shift."""
     from core.inference import image_gallery as gallery
 
     meta = {

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Read aloud on a backend engine speaks a reply sentence by sentence: the first sentence alone
-// for a fast start, the next chunk synthesizing while the current one plays.
+// Read aloud speaks sentence by sentence for a fast start.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -11,6 +10,7 @@ import * as speechText from "../src/features/chat/voice/speech-text.ts";
 import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as formatError from "../src/lib/format-fastapi-error.ts";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Utterance = { status: { type: string }; cancel: () => void };
@@ -59,15 +59,17 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
           if (spoken.length > failFrom) {
             return { ok: false, status: 400, json: async () => ({ detail: "No model loaded" }) };
           }
-          return { ok: true, status: 200, json: async () => ({ audio: { data: String(spoken.length) } }) };
+          return new Response(JSON.stringify({ audio: { data: String(spoken.length) } }));
         },
       },
       "../../settings/api/openai-model-catalog": modelCatalog,
       "@/lib/format-fastapi-error": formatError,
+      "@/lib/padded-reply": paddedReply,
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": linuxVoice,
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/read-aloud-selection": { takeReadSelection: () => null },
       "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": { markdownToSpeechText: (text: string) => text },

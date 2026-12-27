@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rows unmount unreported, so the id must leave the protected set and cache or block pruning.
+// Rows unmount unreported; stale protected ids block pruning.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { BlobUrlCache } from "../src/lib/blob-url-cache.ts";
 
-// Node has no object-URL registry, so record revoke calls instead.
 const revoked: string[] = [];
 (globalThis as { URL: { revokeObjectURL: (url: string) => void } }).URL = {
   ...URL,

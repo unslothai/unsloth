@@ -8,6 +8,7 @@ import os
 
 import torch
 
+from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
 from ..rocm_build import is_rocm_torch
 
 try:
@@ -352,8 +353,7 @@ def int8_decode_linear(
             _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv_norm,
                     has_lora, sk, block_m, bn, block_r, warps, stages)  # fmt: skip
     except _OUT_OF_RESOURCES:
-        # Checked at kernel load, before anything runs. Rank 64+ at 32+ rows overflows sm_89 / sm_120; a smaller
-        # pipeline (or base here plus cuBLAS LoRA) measured slower than W8A8 on L4, so only this shape falls back.
+        # Raised at kernel load, before anything has run.
         _PLANS[key] = _NO_FIT
         raise NoTileFits(key) from None
     STATS["calls"] += 1
@@ -427,12 +427,16 @@ def _launch(X, h, Q, S, A, B, out, partials, M, N, K, R, k_per_split, scale, inv
 
 
 def _plain(t):
-    return type(t) is torch.Tensor and t.layout == torch.strided and not t.is_neg()
+    return (
+        type(t) is torch.Tensor
+        and t.layout == torch.strided
+        and not t.is_neg()
+        and not (cpp_is_fake is not None and cpp_is_fake(t))
+    )
 
 
 _functorch_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: False)
 _function_mode_on = getattr(torch._C, "_is_torch_function_mode_enabled", lambda: False)
-_dispatch_depth = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_state = getattr(torch._C, "_get_tracing_state", lambda: None)
 _forward_ad = torch.autograd.forward_ad
 

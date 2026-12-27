@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batched INT8 W8A8 rows must not depend on their neighbours (batching gate G2a).
-
-At a fixed execution shape, changing only the other images' activations (another seed, x100, one x100 outlier token,
-all zero) must leave the target image's INT8 Linear output bit-identical: activation scales are per row (token), the
-int32 accumulation is exact, and no statistic is shared across rows. A change of batch shape (M) may pick another
-kernel; that is measured separately and not asserted here.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -26,7 +18,7 @@ BATCH = 4
 
 
 class _KleinLike(nn.Module):
-    """Linears named like FLUX.2 klein's rotated ones (ConvRot group 256 needs K % 256 == 0)."""
+    """ConvRot group 256 needs K % 256 == 0."""
 
     def __init__(
         self,
@@ -76,7 +68,7 @@ def _neighbour_cases(x: torch.Tensor) -> dict:
     b[1:] *= 100
     cases["x100"] = b
     c = x.clone()
-    c[3, 5] *= 100  # one outlier token in one neighbour
+    c[3, 5] *= 100
     cases["one_outlier_token_x100"] = c
     d = x.clone()
     d[1:] = 0
@@ -88,7 +80,6 @@ def _assert_row0_invariant(model: nn.Module, x: torch.Tensor) -> None:
     with torch.no_grad():
         ref = model(x)[0].clone()
         again = model(x)[0]
-        # same-shape noise floor first: a re-run of the identical batch must be bit-identical
         assert torch.equal(ref, again)
         for name, xi in _neighbour_cases(x).items():
             got = model(xi)[0]
@@ -108,10 +99,10 @@ def test_int8_activation_scales_are_per_row_cpu():
     x = _batch(1, "cpu").reshape(-1, 512)
     q, s = rotquant_reference(x, 256, "v2")
     y = x.clone()
-    y[TOKENS:] *= 100  # every row of images 1..3
+    y[TOKENS:] *= 100
     q2, s2 = rotquant_reference(y, 256, "v2")
     assert torch.equal(q[:TOKENS], q2[:TOKENS]) and torch.equal(s[:TOKENS], s2[:TOKENS])
-    assert not torch.equal(s[TOKENS:], s2[TOKENS:])  # the neighbours' own scales did move
+    assert not torch.equal(s[TOKENS:], s2[TOKENS:])
 
 
 @pytest.mark.gpu
@@ -121,7 +112,7 @@ def test_int8_studio_gemm_rows_ignore_neighbours_cuda(monkeypatch):
     from core.inference import diffusion_convrot_quant as cq
     from core.inference import diffusion_int8_gemm as g
 
-    # force the Studio kernels on any sm80+ card (the swap would keep the stock path on an untuned arch)
+    # Force Studio kernels: the swap keeps the stock path on an untuned arch.
     monkeypatch.setenv(g.INT8_GEMM_ENV, "force")
     monkeypatch.setenv(cq.INT8_ROTQUANT_ENV, "force")
     model = _quantized("cuda")
@@ -131,6 +122,6 @@ def test_int8_studio_gemm_rows_ignore_neighbours_cuda(monkeypatch):
         )
     calls, rotq = g.call_count(), cq.rotquant_call_count()
     _assert_row0_invariant(model, _batch(1, "cuda"))
-    # the Studio GEMM and the fused rotation + act quant really ran (no silent stock fallback)
+    # Fails on a silent stock fallback.
     assert g.call_count() > calls
     assert cq.rotquant_call_count() > rotq

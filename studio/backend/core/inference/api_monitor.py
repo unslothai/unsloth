@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-memory API monitor with an optional content-free terminal receipt sink."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,10 +37,10 @@ _PREVIEW_CHARS = 360
 _MAX_STREAM_TOOL_CALLS = 64
 _MAX_STREAM_TOOL_FIELD_CHARS = 501
 _MAX_DECODE_MS = 24 * 60 * 60 * 1000
+_LIVE_RATE_MIN_MS = 250.0
 # Far above any real context window; larger means a broken upstream payload.
 _MAX_TOKEN_COUNT = 1 << 40
 
-# Opt-in startup kill switch for Unsloth's in-memory API monitor.
 _DISABLE_ENV = "UNSLOTH_STUDIO_DISABLE_API_MONITOR"
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -56,7 +54,7 @@ def _token_count_or_none(value: Any) -> Optional[int]:
         count = int(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    # snapshot() divides by these; an unbounded int makes that division raise too.
+    # snapshot() divides by these; an unbounded int makes that division raise.
     if count < 0 or count > _MAX_TOKEN_COUNT:
         return None
     return count
@@ -71,7 +69,7 @@ def _finite_float_or_none(value: Any) -> Optional[float]:
 
 
 def _advance_updated_at(entry: "ApiMonitorEntry", now: Optional[float] = None) -> None:
-    """Advance the row's freshness key even on a coarse or regressing wall clock."""
+    """Strictly advances even on a coarse or regressing wall clock."""
     observed = time.time() if now is None else now
     entry.updated_at = max(observed, math.nextafter(entry.updated_at, math.inf))
 
@@ -181,13 +179,12 @@ class ApiMonitorEntry:
     status: str
     started_at: float
     updated_at: float
-    # Who this row is attributed to; on a shared row it does not restrict visibility.
+    # Attribution only; on a shared row it does not restrict visibility.
     subject: Optional[str] = None
-    # Usernames are reusable and these in-memory rows outlive the account, so the immutable account id fences a replacement off its predecessor's traffic.
+    # Usernames are reusable and rows outlive accounts; the immutable account id fences off replacements.
     account_id: str = field(default_factory = current_account_id)
-    # True for sk-unsloth callers only: the panel auto-opens on these, not Unsloth's chat.
+    # True for sk-unsloth callers only: the panel auto-opens on these.
     via_api_key: bool = False
-    # Monotonic anchors so duration math survives wall-clock steps (NTP).
     started_monotonic: float = 0.0
     finished_monotonic: Optional[float] = None
     reply: str = ""
@@ -201,19 +198,18 @@ class ApiMonitorEntry:
     total_tokens: Optional[int] = None
     total_tokens_authoritative: bool = False
     error: Optional[str] = None
-    # "request" (HTTP call) or "lifecycle" (model load/unload: event/reason, not a prompt; shared)
+    # "request" or "lifecycle" (model load/unload, shared).
     kind: str = "request"
     event: Optional[str] = None
     reason: Optional[str] = None
     shared: bool = False
-    # 0-100 for a running download row; None when not applicable.
+    # 0-100 for a running download row.
     progress: Optional[float] = None
     running_phase: Optional[str] = None
     prompt_progress_total: Optional[int] = None
     prompt_progress_processed: Optional[int] = None
     prompt_progress_cached: Optional[int] = None
     prompt_progress_time_ms: Optional[float] = None
-    # Stamped on the first reply text; snapshot() prefers it over engine timings.
     first_token_monotonic: Optional[float] = None
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
@@ -221,12 +217,14 @@ class ApiMonitorEntry:
     prompt_ms: Optional[float] = None
     tok_per_sec: Optional[float] = None
     prompt_tok_per_sec: Optional[float] = None
-    # timings.predicted_ms; set only from engine timings, so its presence marks a rateable row.
+    # Set only from engine timings, so its presence marks a rateable row.
     decode_ms: Optional[float] = None
+    # The engine's in-flight rate; stream_deltas spans tool rounds and misses unstreamed tokens.
+    live_engine_tok_per_sec: Optional[float] = None
+    engine_live_rate: bool = False
     stop_reason: Optional[str] = None
     # An n > 1 stream reports each choice in its own chunk. Not serialized.
     stop_reasons_seen: set[str] = field(default_factory = set)
-    # request-local preview state, omitted from snapshots and cleared on terminal paths.
     openai_stream_tool_calls: list[_OpenAIStreamToolCall] = field(default_factory = list)
     openai_stream_last_tool_indexes: dict[int, int] = field(default_factory = dict)
     openai_stream_last_segment_was_tool: bool = False
@@ -257,8 +255,11 @@ class ApiMonitorEntry:
         elif self.prompt_ms is not None:
             ttft_ms = max(0, int(self.prompt_ms))
         live_tok_per_sec = None
-        if (
+        if self.status == "running" and self.live_engine_tok_per_sec is not None:
+            live_tok_per_sec = self.live_engine_tok_per_sec
+        elif (
             self.status == "running"
+            and not self.engine_live_rate
             and self.first_decode_monotonic is not None
             and self.stream_deltas > 1
         ):
@@ -269,7 +270,6 @@ class ApiMonitorEntry:
         if (
             tok_per_sec is None
             and self.completion_tokens
-            # Clock starts at the first token, so one token has no gap to measure and yields no rate
             and self.completion_tokens > 1
             and self.finished_monotonic is not None
             and self.first_decode_monotonic is not None
@@ -371,26 +371,19 @@ class ApiMonitor:
 
     @property
     def enabled(self) -> bool:
-        """Read-only; the kill switch is a startup env var, so live monitors cannot flip it."""
         return self._enabled
 
-    def set_terminal_callback(self, callback: Optional[TerminalCallback]) -> None:
-        """Replace the unleased terminal sink used by tests and embedders."""
-        with self._lock:
-            self._terminal_callback = callback
-
     def acquire_terminal_callback(self, callback: TerminalCallback) -> str:
-        """Only the newest live lease is notified, so overlapping lifespans do not write duplicate receipts; releasing the newest falls back to the older"""
+        """Only the newest live lease is notified, so overlapping lifespans don't write duplicate receipts."""
         lease = uuid.uuid4().hex
         with self._lock:
             self._terminal_callback_leases[lease] = callback
         return lease
 
     def release_terminal_callback(self, lease: str) -> None:
-        """Remove only the terminal callback registration owned by ``lease``."""
         with self._callback_condition:
             self._terminal_callback_leases.pop(lease, None)
-            # Wait out an in-flight notification's fast enqueue before the owner drains and stops the writer
+            # Wait out in-flight notifications before the owner drains and stops the writer.
             while self._terminal_callbacks_inflight.get(lease, 0):
                 self._callback_condition.wait()
 
@@ -455,7 +448,7 @@ class ApiMonitor:
         subject: Optional[str] = None,
         account_id: Optional[str] = None,
     ) -> str:
-        """Pass subject whenever via_api_key is set or attribution reaches nobody; it does not narrow visibility, since rows are shared with every subject"""
+        """Pass subject whenever via_api_key is set, or attribution reaches nobody."""
         if not self._enabled:
             return ""
         now = time.time()
@@ -475,7 +468,7 @@ class ApiMonitor:
             event = event,
             reason = reason,
             shared = True,
-            # Refused switches skip api_monitor.start, so this row is the sole trace; attribution opens overlay
+            # Refused switches skip api_monitor.start, so this row is the sole trace.
             via_api_key = via_api_key,
             subject = subject,
             account_id = account_id or current_account_id(),
@@ -486,8 +479,6 @@ class ApiMonitor:
         return entry.id
 
     def relabel(self, entry_id: Optional[str], model: str) -> None:
-        """Rename an open lifecycle row once the load resolves its real id: up front
-        the caller only has the load path, which may be an HF snapshot dir."""
         if not entry_id or not model:
             return
         with self._lock:
@@ -497,7 +488,6 @@ class ApiMonitor:
                 _advance_updated_at(entry)
 
     def set_progress(self, entry_id: Optional[str], progress: Optional[float]) -> None:
-        """Update an open download row's percentage (clamped to 0-100)."""
         if not entry_id or progress is None:
             return
         with self._lock:
@@ -534,6 +524,7 @@ class ApiMonitor:
             if entry is None or entry.status != "running" or entry.kind != "request":
                 return
             if entry.running_phase != "prompt_processing":
+                entry.live_engine_tok_per_sec = None
                 entry.prompt_progress_total = None
                 entry.prompt_progress_processed = None
                 entry.prompt_progress_cached = None
@@ -559,7 +550,6 @@ class ApiMonitor:
             _advance_updated_at(entry)
 
     def discard(self, entry_id: Optional[str]) -> None:
-        """Drop a row that turned out not to be an event (an already-satisfied load)."""
         if not entry_id:
             return
         with self._lock:
@@ -594,7 +584,7 @@ class ApiMonitor:
                 if entry.first_decode_monotonic is None:
                     entry.first_decode_monotonic = now
                 entry.stream_deltas += 1
-            # Once the ... marker is present the head is frozen and the re-concat skipped; a reply exactly at the cap still needs one append to add the marker
+            # A reply exactly at the cap still needs one append to add the "..." marker.
             if len(entry.reply) >= _MAX_REPLY_CHARS:
                 if not entry.reply.endswith("..."):
                     entry.reply = _trim(entry.reply + text, _MAX_REPLY_CHARS)
@@ -614,7 +604,6 @@ class ApiMonitor:
         name_fragment: Any,
         arguments_fragment: Any,
     ) -> None:
-        """Merge one streamed OpenAI tool-call delta into its monitor row."""
         if not entry_id:
             return
         call_id = _stream_tool_call_id(call_id)
@@ -712,7 +701,6 @@ class ApiMonitor:
         choice_index: Optional[int] = None,
         completed_only: bool = False,
     ) -> tuple[list[tuple[str, str]], bool]:
-        """Remove and return completed preview calls in first-seen order."""
         if not entry_id:
             return [], False
         with self._lock:
@@ -753,8 +741,7 @@ class ApiMonitor:
         *,
         decoded: bool = True,
     ) -> None:
-        """``decoded=False`` is for output the model did not generate: starts TTFT, not the token-
-        rate clock."""
+        """decoded=False is output the model didn't generate: starts TTFT, not the token-rate clock."""
         if not entry_id:
             return
         now = time.monotonic()
@@ -808,9 +795,13 @@ class ApiMonitor:
                 entry.prompt_tok_per_sec = prompt_tok_per_sec
             if prompt_ms is not None:
                 entry.prompt_ms = prompt_ms
-            # Past a day of decode it is a bad reading, not a slow model.
             if decode_ms is not None and 0 <= decode_ms <= _MAX_DECODE_MS:
                 entry.decode_ms = decode_ms
+                if entry.status == "running" and tok_per_sec is not None and tok_per_sec >= 0:
+                    entry.engine_live_rate = True
+                    entry.live_engine_tok_per_sec = (
+                        tok_per_sec if decode_ms >= _LIVE_RATE_MIN_MS else None
+                    )
             if stop_reason is not None:
                 entry.stop_reason = str(stop_reason)
             _advance_updated_at(entry)
@@ -828,7 +819,7 @@ class ApiMonitor:
 
     @staticmethod
     def _settle_stop_reason_locked(entry: ApiMonitorEntry, completed: bool) -> None:
-        """Only a completed request keeps its stop reason; clearing sits here so direct set_perf writers, reached before cancellation is stamped, are caught"""
+        """Clearing here catches direct set_perf writers that ran before cancellation was stamped."""
         if not completed:
             entry.stop_reason = None
             return
@@ -841,6 +832,7 @@ class ApiMonitor:
         entry_id: Optional[str],
         *,
         prompt_tokens: Optional[int] = None,
+        included_cache_hits: Optional[int] = None,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
         cache_creation_prompt_tokens: Optional[int] = None,
@@ -850,7 +842,6 @@ class ApiMonitor:
     ) -> None:
         if not entry_id:
             return
-        # Coerce first: snapshot() does math on these arbitrary payload values.
         prompt_tokens = _token_count_or_none(prompt_tokens)
         uncached_prompt_tokens = _token_count_or_none(uncached_prompt_tokens)
         cached_prompt_tokens = _token_count_or_none(cached_prompt_tokens)
@@ -877,6 +868,8 @@ class ApiMonitor:
                 )
             if prompt_tokens is not None:
                 entry.prompt_tokens = prompt_tokens
+                if type(included_cache_hits) is int and 0 <= included_cache_hits <= prompt_tokens:
+                    entry.cached_prompt_tokens = included_cache_hits
             if completion_tokens is not None:
                 entry.completion_tokens = completion_tokens
             if total_tokens is not None:
@@ -885,7 +878,7 @@ class ApiMonitor:
             elif not entry.total_tokens_authoritative and (
                 prompt_tokens is not None or completion_tokens is not None
             ):
-                # Derive total only when none is set; a later partial chunk must not overwrite a provider total
+                # A later partial chunk must not overwrite a provider total.
                 entry.total_tokens = (entry.prompt_tokens or 0) + (entry.completion_tokens or 0)
             if context_length is not None:
                 entry.context_length = context_length
@@ -903,7 +896,7 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None:
                 return
-            # Idempotent: second call (e.g. [DONE] after the finally block already ran) must not move finished_*.
+            # Idempotent: a second call (e.g. [DONE] after finally) must not move finished_*.
             if entry.finished_at is not None:
                 return
             _append_stream_tool_previews(entry, entry.openai_stream_tool_calls)
@@ -923,8 +916,7 @@ class ApiMonitor:
         self._notify_terminal(notification)
 
     def fail_open(self, entry_id: Optional[str], error: str) -> None:
-        """Fail only a still-open row: unlike :meth:`fail`, a catch-all in a
-        ``finally`` cannot stamp an error onto a request that already succeeded."""
+        """Unlike fail, never stamps an error onto a finished request."""
         if not entry_id:
             return
         notification = None
@@ -945,7 +937,6 @@ class ApiMonitor:
             if entry is None:
                 return
             if entry.finished_at is not None:
-                # Already terminal; refresh error text only.
                 if error:
                     entry.error = _trim(error, 1000)
                     _advance_updated_at(entry)
@@ -1069,7 +1060,6 @@ class ApiMonitor:
             )
 
     def clear(self, *, subject: Optional[str] = None) -> None:
-        """Scoped to ``subject``: an unscoped clear would let one user erase every other user's history."""
         with self._lock:
             if subject is None:
                 self._entries.clear()
@@ -1080,7 +1070,7 @@ class ApiMonitor:
             for entry in self._entries:
                 if entry.shared and entry.status != "running":
                     hidden.add(entry.id)
-            # Shared rows are hidden, never dropped; dropping an own running row loses the request.
+            # Shared rows are never dropped; dropping an own running row loses the request.
             self._entries = deque(
                 entry
                 for entry in self._entries
@@ -1093,7 +1083,6 @@ class ApiMonitor:
         *,
         subject: Optional[str] = None,
     ) -> str:
-        """One row of ``clear``: "removed", "running" (kept, as clear keeps it) or "missing"."""
         with self._lock:
             entry = self._find_locked(entry_id)
             if entry is None or not self._visible(entry, subject):
@@ -1112,14 +1101,13 @@ class ApiMonitor:
         if subject is None:
             return True
         if entry.shared:
-            # Every subject minus the cleared ones. Before ownership, so a clear hides own rows.
+            # Checked before ownership, so a clear also hides own shared rows.
             if entry.id in self._hidden_shared.get((current_account_id(), subject), ()):
                 return False
             return _lifecycle_row_visible_to_caller(entry, subject)
         return entry.subject == subject and entry.account_id == current_account_id()
 
     def _attributed(self, entry: ApiMonitorEntry, subject: Optional[str]) -> bool:
-        """Unscoped reads (no subject) see the row's own flag; the overlay is for its owner only."""
         if subject is None:
             return True
         return entry.subject == subject and entry.account_id == current_account_id()
@@ -1141,7 +1129,7 @@ class ApiMonitor:
                 kept.append(entry)
                 terminal_seen += 1
         self._entries = kept
-        # Keep hidden sets to live rows so they stay bounded by the ring buffer.
+        # Keeps hidden sets bounded by the ring buffer.
         live = {entry.id for entry in kept}
         for key, hidden in list(self._hidden_shared.items()):
             hidden &= live
@@ -1153,7 +1141,7 @@ api_monitor = ApiMonitor(enabled = not _api_monitor_disabled())
 
 
 def _lifecycle_row_visible_to_caller(entry: "ApiMonitorEntry", subject: str) -> bool:
-    """Lifecycle rows name a model path that may sit inside the loading account's workspace, so only the owner and that account see them."""
+    """Lifecycle rows may name a path inside the loading account's workspace, so visibility is limited."""
     if entry.kind != "lifecycle":
         return True
     if entry.account_id == current_account_id() and entry.subject in (None, subject):

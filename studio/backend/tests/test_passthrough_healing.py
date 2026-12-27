@@ -47,6 +47,101 @@ XML_BASH = '<tool_call>{"name":"Bash","arguments":{"cmd":"ls"}}</tool_call>'
 XML_UNDECLARED = '<tool_call>{"name":"Nuke","arguments":{}}</tool_call>'
 
 
+@pytest.mark.parametrize("bad", [{}, {"command": False}, {"command": {"nested": 1}}, []])
+def test_invalid_arguments_are_text_in_both_modes(bad):
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": bad}) + "</tool_call>"
+    msg = {"content": text}
+    assert not heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL])
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    events = [event for c in text for event in healer.feed(c)] + healer.finalize()
+    assert _events_text(events) == text
+
+
+@pytest.mark.parametrize(
+    "values, valid",
+    [
+        ([3.0, "px"], True),
+        ([3, None], True),
+        ([3.5, "px"], False),
+        ([3, 4], False),
+        ([3, "px", 4], False),
+    ],
+)
+def test_tuple_schema_in_both_modes(values, valid):
+    pair = {
+        "type": "array",
+        "prefixItems": [{"type": "integer"}, {"type": "string", "nullable": True}],
+        "items": False,
+    }
+    schema = {"type": "object", "properties": {"limit": pair}}
+    tools = [{"type": "function", "function": {"name": "Read", "parameters": schema}}]
+    text = f'<tool_call>{{"name":"Read","arguments":{{"limit":{json.dumps(values)}}}}}</tool_call>'
+    msg = {"content": text}
+    healer = StreamToolCallHealer({"Read"}, tools)
+    events = healer.feed(text) + healer.finalize()
+    assert heal_openai_message(msg, {"Read"}, tools) is valid
+    assert bool(_events_calls(events)) is valid
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_double_encoded_parallel_calls_every_split(wrapped):
+    args = {"command": "ls"}
+    call = {"name": "Bash", "arguments": json.dumps(json.dumps(args))}
+    if wrapped:
+        call = {"type": "function", "function": call}
+    text = ("<tool_call>" + json.dumps(call) + "</tool_call>") * 2
+    for i in range(len(text)):
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        events = healer.feed(text[:i]) + healer.feed(text[i:]) + healer.finalize()
+        assert [json.loads(c["function"]["arguments"]) for c in _events_calls(events)] == [args] * 2
+
+
+def test_stream_glued_calls_require_the_outer_close():
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": {"command": "pwd"}}) * 2
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    assert not healer.feed(text)
+    calls = _events_calls(healer.feed("</tool_call>") + healer.finalize())
+    assert [c["id"] for c in calls] == ["call_0", "call_1"]
+
+
+def test_nudge_requires_execution_request_and_no_prior_result():
+    reply = _upstream_message("I'll run the tests now.")
+    user = {"role": "user", "content": "Run the tests"}
+    assert nudge_should_retry(reply, {"Bash"}, messages = [user])
+    for last in [
+        dict(user, content = "Plan how to run the tests"),
+        {"role": "tool", "content": "ok"},
+    ]:
+        assert not nudge_should_retry(reply, {"Bash"}, messages = [last])
+
+
+def test_repeat_hint_requires_consecutive_identical_results():
+    from core.inference.passthrough_healing import repeated_tool_result
+
+    def pair(i, args, result):
+        call = {"id": i, "function": {"name": "Read", "arguments": args}}
+        return [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": i, "content": result},
+        ]
+
+    first = pair("a", '{"p":"x", "offset":2}', "abc")
+    second = pair("b", '{"offset": 2, "p":"x"}', "abc")
+    assert not repeated_tool_result(first)
+    assert repeated_tool_result(first + second)
+    assert not repeated_tool_result(first + pair("b", '{"p":"y"}', "abc"))
+    assert not repeated_tool_result(first + pair("b", '{"p":"x","offset":2}', "def"))
+    assert not repeated_tool_result(first + [{"role": "user", "content": "Again"}] + second)
+    from routes.inference import _build_passthrough_payload
+
+    for stream in (True, False):
+        for enabled in (True, False):
+            body = _build_passthrough_payload(
+                first + second, TOOLS, 0, 1, 1, 256, stream, auto_heal_tool_calls = enabled
+            )
+            assert len(body["messages"]) == 4 + int(enabled)
+
+
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
 @pytest.mark.parametrize("reasoning", ["", None])
 def test_prefilled_thought_with_separate_reasoning(field, reasoning):
@@ -135,14 +230,17 @@ class TestHealOpenaiMessage:
         msg = {"role": "assistant", "content": "just an answer"}
         assert heal_openai_message(msg, {"Bash"}) is False
 
-    def test_bare_string_arguments_use_schema_key(self):
-        msg = {
-            "role": "assistant",
-            "content": '<tool_call>{"name":"Bash","arguments":"echo hi"}</tool_call>',
-        }
+    @pytest.mark.parametrize(
+        "cmd", ["echo hi", "[ -f config.json ] && cat config.json", "{ echo hello; echo world; }"]
+    )
+    def test_bare_string_arguments_use_schema_key(self, cmd):
+        text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": cmd}) + "</tool_call>"
+        msg = {"role": "assistant", "content": text}
         assert heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL]) is True
-        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
-        assert args == {"command": "echo hi"}
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        (call,) = _events_calls(healer.feed(text) + healer.finalize())
+        for recovered in (msg["tool_calls"][0], call):
+            assert json.loads(recovered["function"]["arguments"]) == {"command": cmd}
 
     def test_bare_string_arguments_decline_ambiguous_schema(self):
         msg = {
@@ -867,6 +965,21 @@ GARBAGE_SIGNAL = "<tool_call>call lookup somehow???"
 
 
 class TestNudgeRetryOpenai:
+    def test_promise_retries_once_for_explicit_action(self, monkeypatch):
+        request = _payload(
+            messages = [ChatMessage(role = "user", content = "Look up this file")],
+            nudge_tool_calls = True,
+        )
+        client, data = asyncio.run(
+            _drive_non_streaming(
+                monkeypatch,
+                request,
+                [_upstream_message("I'll look up the file."), _upstream_message(LOOKUP_XML)],
+            )
+        )
+        assert len(client.posts) == 2
+        assert data["choices"][0]["finish_reason"] == "tool_calls"
+
     def test_retry_recovers_call(self, monkeypatch):
         async def _run():
             client, data = await _drive_non_streaming(
@@ -988,8 +1101,7 @@ class TestNudgeRetryOpenai:
                     cancel_event = cancel_event,
                 )
             )
-            # Waits only bound a hang, so keep them generous (0.2 s timed out on a saturated CI
-            # runner); an absorbed cancel still fails, since the task never raises.
+            # Timeouts only bound a hang; keep them generous for saturated CI runners.
             await asyncio.wait_for(hanging.started.wait(), 10)
             cancel_event.set()
 
@@ -2014,8 +2126,6 @@ class TestClientToolSchemaTyping:
         assert arguments == {"pattern": "false", "head_limit": 25, "multiline": False}
 
     def test_each_call_is_typed_through_its_own_tools_schema(self):
-        """The same key is milliseconds on Grep but a duration on WebFetch, so type each call by its
-        tool."""
         call = (
             "<function=%s><parameter=%s>x</parameter><parameter=timeout>30</parameter></function>"
         )
@@ -2144,3 +2254,36 @@ def test_llama_stream_keeps_remapping_split_native_call(monkeypatch, parallel):
             assert json.loads(calls[1]["args"]) == {"q": "y"}
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("tail, runs", [("", True), (" is the format.", False)])
+def test_only_at_end_applies_to_a_native_format(tail, runs):
+    from core.inference.passthrough_healing import native_tool_format_for_parser
+
+    call = "<tool_call>lookup<arg_key>q</arg_key><arg_value>x</arg_value></tool_call>"
+    healer = StreamToolCallHealer(
+        {"lookup"}, native = native_tool_format_for_parser("glm45"), only_at_end = True
+    )
+    events = healer.feed(call + tail) + healer.finalize()
+    assert [kind for kind, _ in events] == (["tool_call"] if runs else ["text", "text"])
+    if not runs:
+        assert "".join(value for _, value in events) == call + tail
+
+
+def test_only_at_end_does_not_reparse_a_finished_call(monkeypatch):
+    from core.inference import passthrough_healing as healing
+
+    parses = []
+    parse = healing.parse_tool_calls_from_text
+    monkeypatch.setattr(
+        healing,
+        "parse_tool_calls_from_text",
+        lambda text, **kwargs: parses.append(len(text)) or parse(text, **kwargs),
+    )
+    call = '<tool_call>{"name": "lookup", "arguments": {"q": "' + "x" * 4000 + '"}}</tool_call>'
+    healer = StreamToolCallHealer({"lookup"}, only_at_end = True)
+    text = call + call
+    events = [e for i in range(0, len(text), 4) for e in healer.feed(text[i : i + 4])]
+    events += healer.finalize()
+    assert [kind for kind, _ in events] == ["tool_call", "tool_call"]
+    assert len(parses) < 10

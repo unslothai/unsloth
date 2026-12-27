@@ -67,6 +67,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):  # noqa: N802
+        self.server.listed = getattr(self.server, "listed", 0) + 1
+        models = getattr(self.server, "models", None)
+        data = json.dumps({"data": models or []}).encode()
+        self.send_response(503 if models is None else 200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.recorded.append(
@@ -149,6 +158,7 @@ def harness(tmp_path, monkeypatch, request):
             api = api,
             send = lambda *args, **kwargs: asyncio.run(send(*args, **kwargs)),
             recorded = server.bodies,
+            server = server,
         )
     root = os.environ.get("UNSLOTH_REASONING_EVIDENCE_DIR")
     if root:
@@ -203,6 +213,33 @@ def test_style_controls_real_http(harness, style, mode):
     ]:
         body = harness.send(mode, config(style), **controls)
         assert reasoning(body) == (expected(style, effort) if effort else {}), controls
+
+
+@pytest.mark.parametrize("style", ("reasoning_effort", "reasoning"))
+def test_wider_levels_go_out_only_when_the_server_lists_them(harness, monkeypatch, style):
+    monkeypatch.setattr(ep, "_published_efforts", {})
+    server, wide = harness.server._httpd, {"reasoning_effort": "xhigh"}
+
+    def sent(model = "test-model", **controls):
+        return reasoning(harness.send("route", config(style), model = model, **controls))
+
+    assert sent(**wide) == {}
+    server.models = [
+        {"id": "plain"},
+        {"id": "test-model", "reasoning": {"efforts": ["low", "xhigh"], "default": "xhigh"}},
+        {"id": "gateway", "reasoning": {"supported_efforts": ["minimal", "max"]}},
+    ]
+    assert sent(**wide) == expected(style, "xhigh"), "a failed read is not kept"
+    assert sent(reasoning_effort = "max") == {}
+    assert sent("plain", **wide) == {}
+    for level in ("minimal", "max"):
+        assert sent("gateway", reasoning_effort = level) == expected(style, level)
+    listed = server.listed
+    assert sent(**wide) == expected(style, "xhigh")
+    ep._published_efforts.clear()
+    assert sent(enable_thinking = False, **wide) == expected(style, "none")
+    assert sent(reasoning_effort = "high") == expected(style, "high")
+    assert server.listed == listed, "the listing is kept and read only for a wider level"
 
 
 def test_fail_closed_and_legacy_body(harness):

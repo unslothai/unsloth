@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline, a cached GGUF repo must still list variants, detect as GGUF, and download."""
-
 from __future__ import annotations
 
 import contextlib
@@ -116,7 +114,6 @@ def _build_cache(
     *,
     snapshot_sha: str = "a" * 40,
 ) -> Path:
-    """Create ``$root/models--<repo>/snapshots/<sha>/<rel>`` for each entry."""
     repo_dir = root / f"models--{repo_id.replace('/', '--')}"
     (repo_dir / "blobs").mkdir(parents = True, exist_ok = True)
     snap = repo_dir / "snapshots" / snapshot_sha
@@ -137,7 +134,6 @@ def _symlink_or_skip(link: Path, target: Path) -> None:
 
 @pytest.fixture
 def hf_cache(tmp_path, monkeypatch):
-    """Point ``huggingface_hub.constants.HF_HUB_CACHE`` at a temp dir."""
     monkeypatch.setattr(hf_constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(
         "utils.hf_cache_settings.get_hf_cache_paths",
@@ -148,14 +144,12 @@ def hf_cache(tmp_path, monkeypatch):
 
 @pytest.fixture
 def clean_offline_env(monkeypatch):
-    """Strip ``HF_HUB_OFFLINE`` / ``TRANSFORMERS_OFFLINE`` for the test."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
 
 
 @pytest.fixture
 def clean_proxy_env(monkeypatch):
-    """Keep direct-urlopen probe tests independent of the runner's proxy settings."""
     for key in (
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -626,7 +620,6 @@ class TestGgufVariantFileResolution:
 
 
 def _siblings(items: dict[str, int]):
-    """Mock ``hf_model_info(...).siblings`` payload."""
     return _types.SimpleNamespace(
         siblings = [
             _types.SimpleNamespace(rfilename = name, size = size) for name, size in items.items()
@@ -738,7 +731,6 @@ class TestResolveRepoIdCasing:
         assert _resolve_repo_id_casing("unsloth/gemma-4-gguf") == "unsloth/gemma-4-gguf"
 
     def test_companion_only_newer_snapshot_does_not_shadow_real_variants(self, hf_cache):
-        # A newer mmproj-only snapshot must not shadow older quant variants.
         old = _build_cache(
             hf_cache,
             "unsloth/vision-GGUF",
@@ -840,7 +832,6 @@ class TestDetectGgufFromCache:
         assert _detect_gguf_from_hf_cache("unsloth/a") == "a-UD-Q4_K_XL.gguf"
 
     def test_subdir_only_quant_resolves(self, hf_cache):
-        """A subdirectory-only quant (BF16/foo.gguf) was missed by basename matching."""
         _build_cache(
             hf_cache,
             "unsloth/gpt-oss-20b-BF16",
@@ -934,11 +925,10 @@ class TestDetectGgufModelRemoteOffline:
 
 
 class TestSharedHubModelInfo:
-    """Probes share one model-info read per request, scoped not cached, so a 404 beats a stale cache."""
+    """The shared model-info read is request-scoped, not cached, so a 404 beats a stale cache."""
 
     @pytest.fixture(autouse = True)
     def hub(self, monkeypatch):
-        """A fake hub whose every response identifies the call that produced it."""
         monkeypatch.setattr(mc, "hf_env_offline", lambda: False)
         state = _types.SimpleNamespace(calls = [], raises = None, siblings = ("model.safetensors",))
 
@@ -978,7 +968,7 @@ class TestSharedHubModelInfo:
 
     def test_the_key_separates_by_repo_and_token(self, hub):
         with shared_hub_model_info():
-            # ``None`` grants the ambient credential and ``False`` denies every credential.
+            # None grants the ambient credential and False denies every credential.
             served = {
                 repr(token): _hub_model_info(repo, token).served_for
                 for repo in ("org/one", "org/two")
@@ -1019,7 +1009,6 @@ class TestSharedHubModelInfo:
         assert len(hub.calls) == 5
 
     def test_the_plain_probes_share_one_read(self, hub, monkeypatch):
-        """The embedding probe also bounds the shared read, so a DNS-dead session fails fast."""
         hub.siblings = ("adapter_config.json",)
         monkeypatch.setattr(mc, "hf_env_offline", lambda: False, raising = False)
         mc._embedding_detection_cache.clear()
@@ -1033,8 +1022,7 @@ class TestSharedHubModelInfo:
         assert [to for _r, _t, _fm, to in hub.calls] == [mc._HUB_MODEL_INFO_TIMEOUT]
 
     def test_every_read_is_bounded(self, hub):
-        """The response is shared, so the first reader decides the bound the rest inherit:
-        an unbounded first read would leave the whole request able to hang."""
+        """The first reader's timeout bounds the shared response, so an unbounded first read could hang."""
         with shared_hub_model_info():
             _hub_model_info("org/repo", "tok")
         _hub_model_info("org/other", "tok")
@@ -1056,12 +1044,11 @@ class TestSharedHubModelInfo:
             _hub_model_info("org/repo", "tok")
             cfg = mc.ModelConfig.from_identifier("org/repo", hf_token = "tok")
 
-        # Assert the classification too: the count alone passes without sibling-based detection.
+        # The call count alone passes without sibling-based detection.
         assert cfg is not None and cfg.is_lora is True and cfg.base_model == "org/base"
         assert len(hub.calls) == 1
 
     def test_variant_listing_shares_its_sized_read(self, hub):
-        """A GGUF listing asks for sizes, and the probes after it read the same response."""
         from utils.models.model_config import list_gguf_variants
 
         hub.siblings = ("a-Q4_K_M.gguf",)
@@ -1121,7 +1108,6 @@ class TestSharedHubModelInfo:
         assert len(hub.calls) == 2
 
     def test_the_config_route_opens_the_shared_read_and_the_pin(self, hub, monkeypatch):
-        """The endpoint is what establishes both request scopes, not the helpers below it."""
         import utils.utils as uu
 
         import asyncio
@@ -1248,9 +1234,7 @@ class _DnsState:
 
 @pytest.fixture(autouse = True)
 def _drop_reachability_memo():
-    """_hf_unreachable reuses a fresh verdict before re-running the DNS shortcut, so a
-    verdict left by a neighbouring test would short-circuit this one's stubs. Process-global
-    state, so clear it either side rather than relying on collection order."""
+    """The process-global reachability verdict would short-circuit the next test's stubs."""
     from utils.utils import reset_hf_reachability_cache
 
     reset_hf_reachability_cache()
@@ -1265,7 +1249,7 @@ def dns(monkeypatch):
 
 @pytest.fixture
 def reachable(monkeypatch):
-    """Control the endpoint reachability probe; defaults to reachable so no test hits the network."""
+    """Defaults to reachable so no test hits the network."""
     import utils.utils as _utils
 
     def _set(unreachable: bool):
@@ -1297,8 +1281,7 @@ class TestProbeDnsDead:
 class TestHfOfflineIfUnreachable:
     @pytest.fixture(autouse = True)
     def _no_ambient_proxy(self, clean_proxy_env):
-        """hf_dns_dead stands down under a proxy, so the patched resolver is bypassed when
-        HTTP_PROXY is set."""
+        """hf_dns_dead stands down under a proxy, so HTTP_PROXY would bypass the patched resolver."""
 
     def test_dns_fail_sets_env_inside_block_only(self, dns, reachable, clean_offline_env):
         dns.fail()
@@ -1372,8 +1355,7 @@ class TestHfOfflineIfUnreachable:
 
 
 class TestEndpointAwareOfflineDetection:
-    """A reachable HF_ENDPOINT mirror must not be declared offline just because
-    huggingface.co does not resolve (air-gapped / corporate networks)."""
+    """A reachable HF_ENDPOINT mirror is not offline just because huggingface.co does not resolve."""
 
     @pytest.fixture
     def no_upstream_dns(self, monkeypatch):
@@ -1415,8 +1397,6 @@ class TestEndpointAwareOfflineDetection:
 
 
 class TestProxyOnlyEgress:
-    """Behind a proxy, local DNS proves nothing about the hub and must not declare it offline."""
-
     @pytest.fixture
     def dns_all_dead(self, monkeypatch):
         def _fail(*a, **k):
@@ -1442,7 +1422,6 @@ class TestProxyOnlyEgress:
         assert hf_dns_dead() is True
 
     def test_no_proxy_bypass_restores_the_shortcut(self, monkeypatch, dns_all_dead):
-        """A host listed in NO_PROXY does not go through the proxy, so DNS matters again."""
         from utils.utils import hf_proxy_configured
 
         monkeypatch.setenv("HF_ENDPOINT", "https://huggingface.co")
@@ -1493,7 +1472,6 @@ class TestAllProxyIsHonoured:
         assert hf_proxy_for_endpoint() is None
 
     def test_no_proxy_cidr_matches_requests(self, monkeypatch):
-        """The probe and Hub client must both bypass a proxy for an IP in a CIDR."""
         from utils.utils import hf_proxy_for_endpoint
 
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:3128")
@@ -1518,7 +1496,6 @@ class TestAllProxyIsHonoured:
         assert hf_connect_target() == ("proxy.internal", 3128)
 
     def test_probe_opens_through_all_proxy(self, monkeypatch):
-        """The HEAD probe must be issued through the proxy, not attempted directly."""
         from utils.transformers_version import hf_endpoint_unreachable
         import urllib.error
         import urllib.request
@@ -1588,8 +1565,7 @@ class TestAllProxyIsHonoured:
 
 
 class TestEnvOfflineSkipsTheProbe:
-    """An explicitly offline process must emit no network traffic. The hub reads only
-    HF_HUB_OFFLINE, so TRANSFORMERS_OFFLINE alone still has to engage the guard."""
+    """The hub reads only HF_HUB_OFFLINE, so TRANSFORMERS_OFFLINE alone must still engage the guard."""
 
     def test_transformers_offline_engages_without_probing(self, monkeypatch):
         llama_cpp = pytest.importorskip("core.inference.llama_cpp")
@@ -1603,10 +1579,9 @@ class TestEnvOfflineSkipsTheProbe:
         )
         with llama_cpp._hf_offline_if_unreachable() as engaged:
             assert engaged is True
-            assert hf_constants.HF_HUB_OFFLINE is True
+            assert hf_constants.HF_HUB_OFFLINE == True  # noqa: E712 - a stand-in while a window is open
 
     def test_hub_offline_zero_still_opts_out(self, monkeypatch):
-        """HF_HUB_OFFLINE=0 is an explicit "stay online" and outranks TRANSFORMERS_OFFLINE."""
         llama_cpp = pytest.importorskip("core.inference.llama_cpp")
 
         monkeypatch.setenv("HF_HUB_OFFLINE", "0")
@@ -1636,9 +1611,6 @@ class TestEnvOfflineSkipsTheProbe:
 
 
 class TestSlowLinkIsNotOffline:
-    """A slow but reachable endpoint must not be quarantined: that would fail an uncached
-    load that would otherwise merely be slow. A blackholed route must still be offline."""
-
     @pytest.fixture(autouse = True)
     def _direct_probe(self, clean_proxy_env):
         pass
@@ -1674,7 +1646,6 @@ class TestSlowLinkIsNotOffline:
         assert probe(timeout = 1) is False
 
     def test_refused_connection_counts_as_egress(self, monkeypatch):
-        """Something answered, so the network works even though nothing is listening."""
         import socket as _socket
 
         from utils.utils import hf_tcp_reachable
@@ -1687,9 +1658,7 @@ class TestSlowLinkIsNotOffline:
 
 
 class TestConcurrentGuardsHoldTheirOwnReference:
-    """Overlapping requests must each hold a reference. If a later guard no-ops because an
-    earlier one already set HF_HUB_OFFLINE, the earlier guard's exit restores the network
-    while the later request is still resolving hub files."""
+    """If a later guard no-ops, the earlier guard's exit restores the network under the later request."""
 
     def test_second_guard_engages_and_offline_survives_first_exit(
         self, monkeypatch, clean_offline_env
@@ -1714,7 +1683,7 @@ class TestConcurrentGuardsHoldTheirOwnReference:
                 seen["engaged"] = engaged
                 b_in.set()
                 a_done.wait(5)
-                seen["offline_after_a_exit"] = hf_constants.HF_HUB_OFFLINE
+                seen["offline_after_a_exit"] = bool(hf_constants.HF_HUB_OFFLINE)
                 seen["env_after_a_exit"] = os.environ.get("HF_HUB_OFFLINE")
 
         ta, tb = threading.Thread(target = worker_a), threading.Thread(target = worker_b)
@@ -1741,7 +1710,6 @@ class TestConcurrentGuardsHoldTheirOwnReference:
     def test_guard_ownership_cannot_race_the_environment_check(
         self, monkeypatch, clean_offline_env
     ):
-        """A guard that starts just before another sets the env must retain its window."""
         import core.inference.llama_cpp as lc
         import threading
         import utils.utils as uu
@@ -1770,7 +1738,7 @@ class TestConcurrentGuardsHoldTheirOwnReference:
             return start_owner_after(original_active())
 
         def atomic_state_then_owner_enters():
-            # New: ownership + env are one snapshot, so a racing owner is seen as a reference.
+            # Ownership and env are one snapshot, so a racing owner is seen as a reference.
             return start_owner_after(original_state())
 
         monkeypatch.setattr(uu, "force_hf_offline_active", stale_active_read)
@@ -1785,9 +1753,129 @@ class TestConcurrentGuardsHoldTheirOwnReference:
         assert owner_thread is not None
 
 
-class TestSpawnEnvironmentDoesNotInheritScopedOffline:
-    """A scoped parent guard must not permanently quarantine a newly spawned worker."""
+class TestOneRequestsOfflineIsNotAnothersVerdict:
+    @staticmethod
+    def _load(monkeypatch, unreachable):
+        import core.inference.llama_cpp as lc
+        from utils.models import model_config as mc
 
+        monkeypatch.setattr(lc, "_hf_unreachable", unreachable)
+        monkeypatch.setattr(
+            mc,
+            "detect_gguf_model_remote",
+            lambda *a, **kw: None if hf_constants.HF_HUB_OFFLINE else "new-Q4_K_M.gguf",
+        )
+        monkeypatch.setattr(
+            mc.ModelConfig,
+            "_from_audio_cpp_identifier",
+            classmethod(lambda cls, *a, gguf_hint = None, **kw: "online" if gguf_hint else None),
+        )
+
+        def load():
+            try:
+                with lc._hf_offline_if_unreachable_for("org/new-GGUF"):
+                    return mc.ModelConfig.from_identifier("org/new-GGUF", gguf_variant = "Q4_K_M")
+            except mc.GgufRepoUnreadableError as exc:
+                return str(exc)
+
+        return load
+
+    @staticmethod
+    def _during(other_request, call):
+        import threading
+
+        opened, release = threading.Event(), threading.Event()
+
+        def inside():
+            opened.set()
+            release.wait(20)
+
+        thread = threading.Thread(target = other_request, args = (inside,))
+        thread.start()
+        try:
+            assert opened.wait(20)
+            return call()
+        finally:
+            release.set()
+            thread.join(20)
+
+    def test_a_memory_estimate_does_not_take_a_load_offline(self, monkeypatch, clean_offline_env):
+        import routes.inference as ri
+
+        load = self._load(monkeypatch, lambda: False)
+        offline = []
+
+        def estimate(inside):
+            def resolve(**kw):
+                offline.append(bool(hf_constants.HF_HUB_OFFLINE))
+                inside()
+                return _types.SimpleNamespace()
+
+            monkeypatch.setattr(ri, "ModelConfig", _types.SimpleNamespace(from_identifier = resolve))
+            ri._cached_estimate_config("org/downloaded", None, None, False)
+
+        monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
+        ri._estimate_config_cache.clear()
+        assert self._during(estimate, load) == "online"
+        assert offline == [True], "the estimate no longer reads only the cache"
+        assert hf_constants.HF_HUB_OFFLINE is False
+
+    def test_a_load_that_began_offline_does_not_hold_a_later_one_offline(
+        self, monkeypatch, clean_offline_env
+    ):
+        import core.inference.llama_cpp as lc
+
+        verdict = {"unreachable": True}
+        load = self._load(monkeypatch, lambda: verdict["unreachable"])
+        seen = []
+
+        def slow_offline_load(inside):
+            with lc._hf_offline_if_unreachable() as offline:
+                verdict["unreachable"] = False
+                inside()
+                seen.append((offline, bool(hf_constants.HF_HUB_OFFLINE)))
+
+        assert self._during(slow_offline_load, load) == "online"
+        assert seen == [(True, True)], "the first load lost its own offline window"
+        assert hf_constants.HF_HUB_OFFLINE is False and "HF_HUB_OFFLINE" not in os.environ
+
+    def test_an_unreachable_hub_still_reads_the_cache_and_says_so(
+        self, monkeypatch, clean_offline_env
+    ):
+        answer = self._load(monkeypatch, lambda: True)()
+        assert "Unsloth is offline and the repo is not in the local cache" in answer
+
+    def test_the_users_offline_mode_still_wins(self, monkeypatch, clean_offline_env):
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+        answer = self._load(monkeypatch, lambda: pytest.fail("probed an offline user"))()
+        assert "Unsloth is offline and the repo is not in the local cache" in answer
+
+    def test_transformers_own_flag_follows_the_request(self, monkeypatch, clean_offline_env):
+        """transformers 4.57 keeps its own copy of the hub's constant."""
+        import sys
+        from utils.utils import force_hf_offline, hub_scope
+
+        flag = _types.SimpleNamespace(_is_offline_mode = False)
+        monkeypatch.setitem(sys.modules, "transformers.utils.hub", flag)
+        with hub_scope(True):
+            assert flag._is_offline_mode
+        with force_hf_offline(), hub_scope(False):
+            assert not flag._is_offline_mode
+        assert flag._is_offline_mode is False
+
+    def test_a_reachable_verdict_does_not_lift_the_users_offline_mode(
+        self, monkeypatch, clean_offline_env
+    ):
+        from utils.utils import hf_env_offline, hub_scope
+
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+        with hub_scope(False):
+            assert hf_constants.HF_HUB_OFFLINE and hf_env_offline()
+
+
+class TestSpawnEnvironmentDoesNotInheritScopedOffline:
     def test_multiprocessing_spawn_window_uses_pre_guard_values(
         self, monkeypatch, clean_offline_env
     ):
@@ -1839,8 +1927,6 @@ class TestSpawnEnvironmentDoesNotInheritScopedOffline:
 
 
 class TestSpawnWindowKeepsTheParentOffline:
-    """Restoring the user's env for a spawn must not un-offline the guarded parent."""
-
     def test_env_offline_still_true_inside_the_spawn_window(self, monkeypatch, clean_offline_env):
         from utils.hf_cache_settings import child_environment_for_spawn
         from utils.utils import force_hf_offline
@@ -1857,7 +1943,6 @@ class TestSpawnWindowKeepsTheParentOffline:
     def test_guarded_metadata_fetch_stays_local_during_a_concurrent_spawn(
         self, monkeypatch, clean_offline_env
     ):
-        """Guard, spawn and raw metadata read run on three threads; none may leave the process."""
         from utils.hf_cache_settings import child_environment_for_spawn
         from utils.utils import force_hf_offline
         import threading
@@ -1906,7 +1991,7 @@ class TestSpawnWindowKeepsTheParentOffline:
 
 
 class TestProxyTimeoutIsNotExcused:
-    """A live proxy proves the proxy is up, not that it can reach the hub."""
+    """A live proxy does not prove it can reach the hub."""
 
     @pytest.fixture(autouse = True)
     def _direct_probe(self, clean_proxy_env):
@@ -1944,8 +2029,6 @@ class TestProxyTimeoutIsNotExcused:
 
 
 class TestEndpointNormalisation:
-    """Empty/blank HF_ENDPOINT means the default hub in both DNS shortcut and HTTP probe."""
-
     @pytest.fixture(autouse = True)
     def _direct_probe(self, clean_proxy_env):
         pass
@@ -2013,7 +2096,6 @@ class TestCallWithDeadline:
         assert call_with_deadline(lambda: "done", 5.0) == "done"
 
     def test_slow_but_finished_work_is_not_cut_off(self):
-        """The bound is the caller's deadline, so a slow first download is not killed as slow."""
         from utils.utils import call_with_deadline
         import time as _time
 
@@ -2044,9 +2126,7 @@ class TestCallWithDeadline:
             call_with_deadline(_exits, 5.0)
 
     def test_the_callable_s_own_error_reaches_the_caller(self):
-        """Otherwise a deadline turns a bug into an apparent unreachable network."""
         from utils.utils import call_with_deadline
-
         def _boom():
             raise ValueError("from the worker")
 
@@ -2055,8 +2135,6 @@ class TestCallWithDeadline:
 
 
 class TestGuardSkipsLocalPaths:
-    """A local path never reaches the hub, so probing costs time and prevents nothing."""
-
     def test_local_path_is_a_noop(self, tmp_path, monkeypatch):
         from core.inference.llama_cpp import _hf_offline_if_unreachable_for
 
@@ -2115,8 +2193,6 @@ class TestGatewayErrorsAreNotConnectionFailures:
 
 
 class TestHfUnreachableProbe:
-    """``utils.utils.hf_unreachable``: memoised, opt-outable, fails open."""
-
     @pytest.fixture(autouse = True)
     def _reset(self):
         from utils.utils import reset_hf_reachability_cache
@@ -2194,8 +2270,6 @@ class TestHfUnreachableProbe:
         assert len(calls) == 2
 
     def test_memo_window_is_short_in_both_directions(self):
-        """Stale either way is a bug: a stale 'reachable' hides the plug being pulled,
-        a stale 'unreachable' fails a download after the user reconnects."""
         import utils.utils as uu
         assert uu._HF_REACHABILITY_TTL_S <= 10.0
 
@@ -2218,9 +2292,6 @@ class TestHfUnreachableProbe:
 
 
 class TestExtractQuantLabelSubdir:
-    """``_extract_quant_label`` must consider parent dirs when the basename has
-    no quant token (subdir layouts like ``BF16/foo.gguf``)."""
-
     def test_quant_in_basename_unchanged(self):
         assert _extract_quant_label("BF16/foo-BF16.gguf") == "BF16"
         assert _extract_quant_label("model-Q4_K_M.gguf") == "Q4_K_M"
@@ -2236,9 +2307,6 @@ class TestExtractQuantLabelSubdir:
 
 
 class TestDownloadMmprojOfflineCacheFallback:
-    """``_download_mmproj`` must resolve cached mmproj GGUFs offline, like
-    ``_download_gguf``; else the offline vision load returns None despite a cache hit."""
-
     def test_cache_lookup_returns_cached_mmproj_when_list_repo_files_fails(self, hf_cache):
         _build_cache(
             hf_cache,
@@ -2324,9 +2392,6 @@ class TestDownloadMmprojOfflineCacheFallback:
 
 
 class TestListLocalGgufVariantsSubdir:
-    """Subdir layouts like ``BF16/foo.gguf`` and ``Q4_K_M/foo.gguf`` must
-    yield distinct quant labels, not collapse on basename."""
-
     def test_two_subdir_variants_do_not_collapse(self, tmp_path):
         from utils.models.model_config import list_local_gguf_variants
 
@@ -2467,8 +2532,6 @@ class TestListLocalGgufVariantsSubdir:
 
 
 class TestListGgufVariantsPermanentErrors:
-    """Permanent HF errors must surface; cache fallback only on transient."""
-
     def test_repository_not_found_re_raises(self, hf_cache, clean_offline_env):
         from utils.models.model_config import list_gguf_variants
 
@@ -2516,8 +2579,6 @@ class TestListGgufVariantsPermanentErrors:
 
 
 class TestDetectGgufFromCacheExcludesMmproj:
-    """A cache holding only a vision projector must not be routed as the main model."""
-
     def test_mmproj_only_returns_none(self, hf_cache):
         from utils.models.model_config import _detect_gguf_from_hf_cache
         _build_cache(
@@ -2544,9 +2605,6 @@ class TestDetectGgufFromCacheExcludesMmproj:
 
 
 class TestProbeDnsDeadNoGlobalTimeoutMutation:
-    """``_probe_dns_dead`` must not change ``socket.setdefaulttimeout`` process-wide;
-    concurrent sockets would inherit it during the probe window."""
-
     def test_default_timeout_unchanged_when_dns_up(self, monkeypatch):
         import socket as _socket
 
@@ -2580,7 +2638,6 @@ class TestProbeDnsDeadNoGlobalTimeoutMutation:
         )
 
     def test_wedged_resolver_is_inconclusive_not_dead(self, monkeypatch):
-        """A DNS lookup past its deadline is inconclusive, not dead; calling it dead skips the probe."""
         import socket as _socket
         import threading
 
@@ -2593,7 +2650,6 @@ class TestProbeDnsDeadNoGlobalTimeoutMutation:
         assert _probe_dns_dead("example.invalid", timeout = 0.1) is False
 
     def test_slow_but_resolving_dns_is_not_dead(self, monkeypatch):
-        """The case the deadline used to misread: an answer that arrives after it."""
         from utils.utils import dns_host_dead
         import socket as _socket
         import time as _time
@@ -2606,7 +2662,6 @@ class TestProbeDnsDeadNoGlobalTimeoutMutation:
         assert dns_host_dead("slow.example.test", timeout = 0.1) is False
 
     def test_nxdomain_is_still_dead(self, monkeypatch):
-        """The reported bug's shortcut must keep working: a real resolver error."""
         from utils.utils import dns_host_dead
         import socket as _socket
 
@@ -2618,7 +2673,7 @@ class TestProbeDnsDeadNoGlobalTimeoutMutation:
 
 
 class TestWaitForHealthRetriesOnReadError:
-    """A TCP reset during llama-server bind (WinError 10054) must retry, not abort the poll."""
+    """WinError 10054 is a TCP reset during llama-server bind."""
 
     def test_read_error_then_success(self, monkeypatch):
         import httpx
@@ -2703,9 +2758,7 @@ class TestWaitForHealthRetriesOnReadError:
 
 
 class TestProxyDetectionWithoutRequests:
-    """huggingface_hub 1.x moved to httpx and dropped requests. Proxy selection must
-    not silently answer "no proxy" there: hf_dns_dead stands down for proxies, so
-    going blind forces a working proxy-only machine offline."""
+    """hf_dns_dead stands down for proxies, so missing one forces a proxy-only machine offline."""
 
     @pytest.fixture(autouse = True)
     def _no_ambient_proxy(self, clean_proxy_env):
@@ -2791,8 +2844,6 @@ class TestSocksProxyIsNotEgressEvidence:
 
 
 class TestProbeFailsOpenOnNonNetworkErrors:
-    """A malformed endpoint or probe bug says nothing about the network and must fail open."""
-
     @pytest.fixture(autouse = True)
     def _no_ambient_proxy(self, clean_proxy_env):
         pass
@@ -2813,8 +2864,7 @@ class TestProbeFailsOpenOnNonNetworkErrors:
         assert hf_endpoint_unreachable(1) is False
 
     def test_client_side_urlerror_is_inconclusive(self, monkeypatch):
-        """urllib reports client-side problems as URLError with a plain string reason
-        ("no host given", "unknown url type"). That is not an answer about egress."""
+        """urllib reports client-side problems as URLError with a plain string reason."""
         from utils.transformers_version import hf_endpoint_unreachable
         import urllib.error
         import urllib.request
@@ -2867,8 +2917,6 @@ class TestProbeFailsOpenOnNonNetworkErrors:
 
 
 class TestExplicitBaseEnvIsAlsoScrubbed:
-    """An explicit base in child_env(base=...) must also lose the scoped offline flags."""
-
     def test_explicit_base_loses_scoped_offline(self, monkeypatch, tmp_path):
         from utils.utils import force_hf_offline
 
@@ -2896,8 +2944,6 @@ class TestExplicitBaseEnvIsAlsoScrubbed:
 
 
 class TestHttpsProxyDefaultPort:
-    """An https:// proxy with no explicit port listens on 443, not 80."""
-
     @pytest.fixture(autouse = True)
     def _no_ambient_proxy(self, clean_proxy_env):
         pass
@@ -2914,7 +2960,7 @@ class TestHttpsProxyDefaultPort:
 
 
 class TestMetadataReadsUseTheHubProxy:
-    """Probe and metadata reads must use one egress path: urllib ignores ALL_PROXY; requests uses it."""
+    """urllib ignores ALL_PROXY but requests uses it; probe and metadata reads need one egress path."""
 
     @pytest.fixture(autouse = True)
     def _no_ambient_proxy(self, clean_proxy_env, clean_offline_env):
@@ -2922,7 +2968,6 @@ class TestMetadataReadsUseTheHubProxy:
 
     @pytest.fixture
     def stub_proxy(self, monkeypatch, tmp_path):
-        """A real HTTP proxy on loopback; yields (seen_requests, payload)."""
         import json as _json
         import threading as _threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2966,7 +3011,6 @@ class TestMetadataReadsUseTheHubProxy:
         monkeypatch.setattr(urllib.request, "_opener", None)
 
     def test_all_proxy_is_ignored_by_the_default_opener(self, monkeypatch):
-        """Guards the premise: urllib alone would never use this proxy."""
         import urllib.error
         import urllib.request
 
@@ -3005,7 +3049,6 @@ class TestMetadataReadsUseTheHubProxy:
         ]
 
     def test_no_proxy_bypass_keeps_the_metadata_read_direct(self, monkeypatch, tmp_path):
-        """CIDR NO_PROXY must keep metadata reads direct, not re-route them via the proxy."""
         import json as _json
         import threading as _threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -3052,8 +3095,6 @@ class TestMetadataReadsUseTheHubProxy:
 
 
 class TestSlowProxyDoesNotForceOffline:
-    """A slow but working proxy must fail open, or an uncached load is forced cache-only."""
-
     @pytest.fixture(autouse = True)
     def _fresh(self, monkeypatch):
         from utils.utils import reset_hf_reachability_cache
@@ -3079,7 +3120,6 @@ class TestSlowProxyDoesNotForceOffline:
         assert seen == {"gateway_errors_offline": False, "proxy_timeouts_offline": False}
 
     def test_slow_proxy_reads_reachable_not_offline(self, monkeypatch):
-        """End to end through the real classifier: a clean timeout behind a proxy."""
         from utils.utils import hf_unreachable
         import utils.transformers_version as tv
 
@@ -3102,10 +3142,7 @@ class TestSlowProxyDoesNotForceOffline:
 
 
 class TestValidateGuardCoversMetadataPreflights:
-    """Every remote preflight on /validate must sit inside the offline guard window, or the stall moves."""
-
     def test_every_remote_preflight_on_validate_is_wrapped(self):
-        """AST check: no bare await asyncio.to_thread(<remote preflight>, ...) remains."""
         import ast
         import pathlib
 
@@ -3138,10 +3175,9 @@ class TestValidateGuardCoversMetadataPreflights:
 
 
 class TestGuardIsKeyedOnWhatIsRead:
-    """A local adapter can resolve to a remote base, so the guard must key on the base actually fetched."""
+    """A local adapter can resolve to a remote base, so the guard must key on the base fetched."""
 
     def test_predicate_contract(self):
-        """_any_remote: local-only is False, anything unknown or remote is True."""
         import ast
         import pathlib
 
@@ -3180,8 +3216,6 @@ class TestGuardIsKeyedOnWhatIsRead:
                 sys.modules["utils.paths"] = saved
 
     def test_every_guarded_call_passes_what_it_reads(self):
-        """AST check: no _offline_guarded call reads config.identifier or a security
-        target while keying the guard on the bare outer identifier."""
         import ast
         import pathlib
 
@@ -3216,8 +3250,7 @@ class TestGuardIsKeyedOnWhatIsRead:
 
 
 class TestTransformersOfflineDoesNotSilenceDatasets:
-    """TRANSFORMERS_OFFLINE=1 asks for cached MODEL files. Deriving HF_DATASETS_OFFLINE
-    from it fails an uncached hf_dataset for the whole job on a machine with egress."""
+    """Deriving HF_DATASETS_OFFLINE from TRANSFORMERS_OFFLINE=1 fails uncached datasets despite egress."""
 
     def _worker_block(self):
         import pathlib
@@ -3246,7 +3279,7 @@ class TestTransformersOfflineDoesNotSilenceDatasets:
 
 
 class TestModelConfigPredicateHonoursTheWindow:
-    """The spawn window restores the user's env, so an env-only predicate would fire a 15s raw request."""
+    """The spawn window restores the user's env, so an env-only predicate would fire a raw request."""
 
     def test_predicate_is_true_inside_the_spawn_window(self, monkeypatch):
         from utils.utils import force_hf_offline
@@ -3330,9 +3363,6 @@ class TestModelConfigPredicateHonoursTheWindow:
 
 
 class TestLocalModelWithRemoteBaseIsGuarded:
-    """A local LoRA or GGUF is served from disk, so the load guard stands down for it. Its
-    base can still be a hub repo, and resolving the config dereferences that base."""
-
     def test_helper_engages_for_a_remote_target(self, monkeypatch):
         import core.inference.llama_cpp as llama_cpp
 
@@ -3349,7 +3379,6 @@ class TestLocalModelWithRemoteBaseIsGuarded:
         assert opened == ["org/base"]
 
     def test_helper_is_a_noop_when_the_guard_is_unavailable(self, monkeypatch):
-        """Worker contexts may not be able to import the route-side guard."""
         import builtins
 
         real_import = builtins.__import__
@@ -3364,7 +3393,6 @@ class TestLocalModelWithRemoteBaseIsGuarded:
             pass
 
     def test_local_lora_base_lookup_runs_inside_the_window(self):
-        """AST check: the base-derived vision/audio probes sit under the guard."""
         import ast
         import pathlib
 
@@ -3394,7 +3422,6 @@ class TestLocalModelWithRemoteBaseIsGuarded:
             assert name in guarded, f"{name} is not inside an _offline_while_reading window"
 
     def test_no_unguarded_base_vision_probe_remains(self):
-        """Every is_vision_model call on a resolved base must be under the guard."""
         import ast
         import pathlib
 
@@ -3429,9 +3456,7 @@ class TestLocalModelWithRemoteBaseIsGuarded:
 
 
 class TestMetadataUrlsUseTheDownloadRoute:
-    """A Hub-compatible mirror implements /{repo}/resolve/{rev}/{file}, the route
-    hf_hub_url builds. /raw is a huggingface.co web route a mirror need not serve, so
-    reads against a mirror 404 and the tier falls back to name matching."""
+    """Mirrors implement /resolve/, which hf_hub_url builds; they need not serve the /raw web route."""
 
     def test_url_matches_what_the_hub_client_would_build(self, monkeypatch):
         monkeypatch.setenv("HF_ENDPOINT", "https://hf.mirror.internal")
@@ -3467,8 +3492,6 @@ class TestMetadataUrlsUseTheDownloadRoute:
 
 
 class TestLocalGgufWithoutABaseSkipsTheProbe:
-    """A non-LoRA export has a null base_model, so a wholly local load must not pay the probe."""
-
     def test_guard_is_not_entered_without_a_base(self):
         import ast
         import pathlib
@@ -3505,15 +3528,13 @@ class TestLocalGgufWithoutABaseSkipsTheProbe:
         assert bad == [], f"_offline_while_reading(base) entered unconditionally at {bad}"
 
     def test_none_target_would_otherwise_be_treated_as_remote(self):
-        """Why the check is needed: a null target is classified remote, not local."""
+        """A null target is classified remote, not local."""
         from utils.paths import is_local_path
         assert is_local_path(None or "") is False
 
 
 class TestLocalLoraRemoteBaseIsInTheGuardTargets:
-    """A local LoRA's adapter_config points at a remote base. latest_tier_active_for and
-    the training guard resolve that base internally, so both local paths passed alone
-    would select a null context while the base's metadata is fetched."""
+    """latest_tier_active_for and the training guard resolve a local LoRA's remote base internally."""
 
     def test_every_config_keyed_guard_passes_the_base(self):
         import ast
@@ -3554,8 +3575,7 @@ class TestLocalLoraRemoteBaseIsInTheGuardTargets:
 
 
 class TestHungProbeHonoursFailOpenBehindAProxy:
-    """Behind a proxy a hung probe fails open, as each phase can stay under the timeout; direct, a
-    hang still means the hub calls would hang too, so that verdict is unchanged."""
+    """Behind a proxy a hung probe fails open, as each phase can stay under the timeout."""
 
     class _Hang:
         def open(
@@ -3578,7 +3598,6 @@ class TestHungProbeHonoursFailOpenBehindAProxy:
         assert tv.hf_endpoint_unreachable(1, proxy_timeouts_offline = False) is False
 
     def test_direct_hang_still_reads_unreachable(self, monkeypatch, clean_proxy_env):
-        """Unchanged: a direct hang means the load would hang the same way."""
         import utils.transformers_version as tv
 
         monkeypatch.setenv("HF_ENDPOINT", "https://hub.example.test")
@@ -3597,8 +3616,6 @@ class TestHungProbeHonoursFailOpenBehindAProxy:
 
 
 class TestGuardsShareOneDnsLookup:
-    """Guards share one DNS lookup, since a slow resolver costs a full timeout per guard."""
-
     @pytest.fixture(autouse = True)
     def _fresh(self):
         from utils.utils import reset_hf_reachability_cache
@@ -3608,8 +3625,6 @@ class TestGuardsShareOneDnsLookup:
         reset_hf_reachability_cache()
 
     def test_slow_dns_costs_one_lookup_across_sibling_guards(self, monkeypatch, clean_offline_env):
-        """The case that accumulates: DNS answers past its deadline, so the shortcut is
-        inconclusive and the probe decides. That probe memoises, so the siblings reuse it."""
         from core.inference.llama_cpp import _hf_unreachable
         import utils.transformers_version as tv
 
@@ -3682,8 +3697,6 @@ class TestPinnedReachability:
         return state
 
     def test_the_opt_out_leaves_the_pin_open(self, probe, monkeypatch):
-        """Disabling the probe declines to answer rather than finding the hub reachable,
-        so it is not this request's verdict and the pin stays empty for one that is."""
         import utils.utils as uu
 
         monkeypatch.setenv("UNSLOTH_OFFLINE_PROBE", "0")
@@ -3693,9 +3706,7 @@ class TestPinnedReachability:
         assert probe.calls == 0
 
     def test_the_opt_out_leaves_the_dns_shortcut_to_every_guard(self, probe, monkeypatch):
-        """UNSLOTH_OFFLINE_PROBE turns off the TCP probe, not DNS, so the shortcut is the
-        only detector left and the pin must not answer for it. A link that drops after the
-        guard admitting the request has to be seen by the guards that follow."""
+        """UNSLOTH_OFFLINE_PROBE=0 turns off the TCP probe, not DNS, so the pin must not answer for DNS."""
         from core.inference.llama_cpp import _hf_unreachable
         import utils.utils as uu
 
@@ -3726,8 +3737,6 @@ class TestPinnedReachability:
         assert probe.calls == 1
 
     def test_a_memoised_verdict_fills_the_pin_too(self, probe, monkeypatch):
-        """The realistic entry state: the memo is warm when the request opens its first
-        guard, so nothing probes, and the pin would stay empty and let a later guard probe."""
         import utils.utils as uu
 
         monkeypatch.setattr(uu, "_HF_REACHABILITY_TTL_S", 60.0)
@@ -3743,8 +3752,7 @@ class TestPinnedReachability:
         assert probe.calls == 1
 
     def test_the_guard_the_route_opens_reads_the_pinned_verdict(self, probe, monkeypatch):
-        """The wrapper the handler actually goes through, not only ``hf_unreachable``: it
-        answers from the memo directly, so that path has to pin like every other."""
+        """The wrapper answers from the memo directly, so that path has to pin too."""
         import utils.utils as uu
 
         import core.inference.llama_cpp as llama_cpp
@@ -3781,7 +3789,6 @@ class TestPinnedReachability:
         assert probe.calls == 0
 
     def test_one_request_pinning_does_not_take_over_another_s(self, monkeypatch, probe):
-        """Pins are per request: global state would let one request's pin hand another its verdict."""
         import threading
         import utils.transformers_version as tv
         import utils.utils as uu

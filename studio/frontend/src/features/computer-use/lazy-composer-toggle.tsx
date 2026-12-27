@@ -5,7 +5,7 @@ import { type ComponentProps, Suspense, lazy } from "react";
 import type { ComputerUsePill as Pill } from "./composer-toggle";
 import { useComputerUseStore } from "./store";
 
-// Off the startup bundle: the item loads with the + menu, the pill only once computer use is on.
+// Lazy to stay off the startup bundle.
 const MenuItem = lazy(() =>
   import("./composer-toggle").then((module) => ({ default: module.ComputerUseMenuItem })),
 );

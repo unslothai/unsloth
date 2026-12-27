@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reconciliation must touch a document and its chunks only when it actually moves it to failed."""
-
 import math
 
 from core.rag import store
@@ -89,7 +87,6 @@ def test_in_flight_doc_is_failed_and_its_chunks_dropped(rag_conn):
 
 
 def test_already_failed_doc_has_its_chunks_dropped(rag_conn):
-    # Doc already 'failed', but its chunks must still be purged.
     _add_doc(rag_conn, "kb_a", "failed_doc", "failed", ["alpha bravo"])
     _orphan_job(rag_conn, "failed_doc", "kb_a")
 

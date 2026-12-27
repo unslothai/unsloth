@@ -90,6 +90,11 @@ test("a scanned page that cannot be read is named in a warning", async () => {
   assert.deepEqual(recordedToasts, [{ kind: "warning", message: warning, description: undefined }]);
 });
 
+test("the model is told which scanned pages are missing from the text", async () => {
+  serve({ text: "Terms", truncated: false, warning: "Page 2 was not read.", unread_pages: [2] });
+  assert.equal(await extractPdfAttachmentText(contract()), "Terms\n\n[Scanned pages that could not be read, so their text is missing here: 2.]");
+});
+
 test("a typed pdf is read in the browser without a server round trip", async () => {
   const requests = serve({ text: "unused", truncated: false });
   const typed = new File(
@@ -97,8 +102,30 @@ test("a typed pdf is read in the browser without a server round trip", async () 
     "typed.pdf",
     { type: "application/pdf" },
   );
-  assert.equal(await extractPdfAttachmentText(typed), "page one\n\npage two");
+  assert.equal(await extractPdfAttachmentText(typed), "## Page 1\n\npage one\n\n## Page 2\n\npage two");
   assert.deepEqual(requests, []);
+});
+
+test("each page keeps its own number after a blank one, and a pdf with no text stays empty", async () => {
+  serve({ text: "unused", truncated: false });
+  const empty = { content: "", resources: "<< >>" };
+  const open = (pages: Parameters<typeof pdf>[0]) =>
+    new File([pdf(pages, [FONT])], "report.pdf", { type: "application/pdf" });
+  assert.equal(
+    await extractPdfAttachmentText(open([typedPage("page one", 9), empty, typedPage("page three", 9)])),
+    "## Page 1\n\npage one\n\n## Page 3\n\npage three",
+  );
+  assert.equal(await extractPdfAttachmentText(open([empty, empty])), "");
+});
+
+test("the server is asked to number the pages it reads", async () => {
+  let asked: unknown;
+  setAuthFetchHandler((_input, init) => {
+    asked = (init?.body as FormData).get("page_numbers");
+    return Response.json({ text: "## Page 1\n\nContract terms", truncated: false });
+  });
+  assert.equal(await extractPdfAttachmentText(contract()), "## Page 1\n\nContract terms");
+  assert.equal(asked, "true");
 });
 
 test("a scanned page carrying a page number stamp is still read by the server", async () => {
@@ -143,8 +170,61 @@ test("a typed title over a background image with a footer stays in the browser",
     resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
   };
   const deck = new File([pdf([slide], [FONT, IMAGE])], "deck.pdf", { type: "application/pdf" });
-  assert.equal(await extractPdfAttachmentText(deck), "Agenda\nCompany Confidential 2026");
+  assert.equal(await extractPdfAttachmentText(deck), "## Page 1\n\nAgenda\nCompany Confidential 2026");
   assert.deepEqual(requests, []);
+});
+
+test("pictures beside a ruled table are not decoded to read the table", async () => {
+  const cell = (x: number, y: number, text: string) => `BT /F1 8 Tf 1 0 0 1 ${x} ${y} Tm (${text}) Tj ET`;
+  const rules = [20, 80, 140].map((x) => `${x} 100 m ${x} 145 l S`).concat([100, 115, 130, 145].map((y) => `20 ${y} m 140 ${y} l S`));
+  const page = {
+    content: [
+      "q 50 0 0 50 145 20 cm /Im1 Do Q",
+      ...rules,
+      "q 50 0 0 50 20 20 cm /Im1 Do Q",
+      ...[cell(24, 134, "Region"), cell(84, 134, "Q1"), cell(24, 119, "North"), cell(24, 104, "South"), cell(84, 104, "75")],
+    ].join("\n"),
+    resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
+  };
+  const file = new File([pdf([page], [FONT, IMAGE])], "report.pdf", { type: "application/pdf" });
+  // pdf.js hands each decoded picture over with this.
+  const { structuredClone: clone } = globalThis;
+  let pictures = 0;
+  globalThis.structuredClone = ((value: { data?: unknown[] }, options) => {
+    if (Array.isArray(value?.data) && value.data.includes("Image")) pictures++;
+    return clone(value, options);
+  }) as typeof clone;
+  try {
+    assert.equal(await extractPdfAttachmentText(file), "## Page 1\n\nRegion\tQ1\nNorth\t\nSouth\t75");
+  } finally {
+    globalThis.structuredClone = clone;
+  }
+  assert.equal(pictures, 0);
+});
+
+test("each page checked for a scan lets go of its pictures before the next is read", async (t) => {
+  const page = (n: number) => ({
+    content: `q 50 0 0 50 75 75 cm /Im1 Do Q BT /F1 8 Tf 10 5 Td (${n}) Tj ET`,
+    resources: "<< /XObject << /Im1 9 0 R >> /Font << /F1 10 0 R >> >>",
+  });
+  const bytes = pdf([page(1), page(2), page(3)], [IMAGE, FONT]);
+  const { getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(bytes.slice());
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const { getOperatorList, cleanup } = proto;
+  const calls: string[] = [];
+  t.mock.method(proto, "getOperatorList", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`list ${this.pageNumber}`);
+    return getOperatorList.apply(this, args);
+  });
+  t.mock.method(proto, "cleanup", function (this: { pageNumber: number }, ...args: unknown[]) {
+    calls.push(`free ${this.pageNumber}`);
+    return cleanup.apply(this, args);
+  });
+  const text = await extractPdfAttachmentText(new File([bytes], "photos.pdf", { type: "application/pdf" }));
+  assert.equal(text, "## Page 1\n\n1\n\n## Page 2\n\n2\n\n## Page 3\n\n3");
+  assert.deepEqual(calls, ["list 1", "free 1", "list 2", "free 2", "list 3", "free 3"]);
 });
 
 test("a scan drawn under nested transforms is still read by the server", async () => {
@@ -190,7 +270,7 @@ for (const [what, image] of [
       resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
     };
     const deck = new File([pdf([cover], [FONT, IMAGE])], "deck.pdf", { type: "application/pdf" });
-    assert.equal(await extractPdfAttachmentText(deck), "Northwind Quarterly Review");
+    assert.equal(await extractPdfAttachmentText(deck), "## Page 1\n\nNorthwind Quarterly Review");
     assert.deepEqual(requests, []);
   });
 }
@@ -219,7 +299,7 @@ test("an image stamp annotation on a typed cover does not send the deck to the s
   const stamp = "<< /Type /Annot /Subtype /Stamp /Rect [180 180 190 190] /AP << /N 8 0 R >> >>";
   const look = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /Im1 6 0 R >> >> /Length 26 >>\nstream\n200 0 0 200 0 0 cm /Im1 Do\nendstream";
   const deck = new File([pdf([cover], [FONT, IMAGE, stamp, look])], "deck.pdf", { type: "application/pdf" });
-  assert.equal(await extractPdfAttachmentText(deck), "Northwind Quarterly Review");
+  assert.equal(await extractPdfAttachmentText(deck), "## Page 1\n\nNorthwind Quarterly Review");
   assert.deepEqual(requests, []);
 });
 
@@ -230,13 +310,18 @@ test("a blank page with no image stays in the browser", async () => {
     "blank.pdf",
     { type: "application/pdf" },
   );
-  assert.equal(await extractPdfAttachmentText(blank), "page one");
+  assert.equal(await extractPdfAttachmentText(blank), "## Page 1\n\npage one");
   assert.deepEqual(requests, []);
 });
 
 test("a pdf the server cannot read keeps the text the browser found", async () => {
   serve({ detail: "contract.pdf could not be read: no OCR" }, 422);
-  assert.equal(await extractPdfAttachmentText(contract()), "Contract terms");
+  const reasons: string[] = [];
+  assert.equal(
+    await extractPdfAttachmentText(contract(), { onUnread: (reason) => reasons.push(reason) }),
+    "## Page 1\n\nContract terms\n\n[Some scanned pages could not be read, so their text is missing here.]",
+  );
+  assert.deepEqual(reasons, ["contract.pdf could not be read: no OCR"]);
 });
 
 test("a scan whose footer is set in two pieces is sent to the server without reading every page's drawing", async (t) => {

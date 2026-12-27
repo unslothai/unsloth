@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio chat generate() graphs decode by default; unload frees graphs. _decode_graphs.py is
-loaded by file path since importing unsloth needs an accelerator."""
+"""_decode_graphs.py is loaded by path since importing unsloth needs an accelerator."""
 
 import importlib
 import importlib.util
@@ -60,7 +59,6 @@ ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 
 @pytest.fixture
 def graphs(monkeypatch):
-    """Real _decode_graphs module with the default decision on a spoofed NVIDIA CUDA host."""
     spec = importlib.util.spec_from_file_location("_studio_decode_graphs", _DECODE_GRAPHS)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -136,7 +134,7 @@ def test_chat_generate_runs_with_graphs_on_by_default(graphs):
     backend, model = _backend(graphs)
     assert _chat(backend)[-1] == "Hello world"
     assert model.seen == [True]
-    # Scoped to the generate thread: this thread, and Core's plain generate(), stay eager.
+    # Graphs are scoped to the generate thread.
     assert graphs.enabled() is False
 
 
@@ -148,7 +146,6 @@ def test_opt_out_variable_still_disables_graphs(graphs, monkeypatch):
 
 
 def test_non_nvidia_hosts_stay_eager(graphs, monkeypatch):
-    # ROCm / XPU / MPS / CPU: _default_ok() is False there.
     monkeypatch.setattr(graphs, "_DEFAULT_OK", False)
     backend, model = _backend(graphs)
     _chat(backend)
@@ -198,7 +195,7 @@ def test_unload_leaves_a_running_generation_alone(graphs, monkeypatch):
     backend.models["m"]["model"] = model
     with backend._generation_lock:
         assert _unload(backend, monkeypatch) is True
-    # The generate() thread still owns the buffers; they go with its model reference.
+    # The generate() thread still owns the buffers.
     assert "_unsloth_graph_buffers" in attn.__dict__
     assert graphs.stats(model)["graphs"] == 1
     assert backend.models == {}

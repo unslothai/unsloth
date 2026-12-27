@@ -15,7 +15,6 @@ BANNED = ("dtype", "torch_dtype")
 
 
 def _offending_calls(source: str) -> list[tuple[int, str]]:
-    """`(lineno, kwarg)` for every `*.from_pretrained(..., dtype = ...)` in `source`."""
     found = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -60,6 +59,4 @@ def test_no_version_compat_test_names_a_dtype_kwarg_at_load() -> None:
     ],
 )
 def test_the_scanner_sees_both_spellings_and_nothing_else(snippet, want) -> None:
-    """Negative control: the test above is a "nothing found" shape, which is also what a
-    scanner that has stopped scanning reports."""
     assert _offending_calls(snippet) == want

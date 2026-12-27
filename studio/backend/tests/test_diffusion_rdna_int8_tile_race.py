@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 int8 GEMM tile race: dispatch, race verdicts, fallbacks (CPU, fake launches and timings), and every
-race tile against today's tile and the reference maths in the Triton interpreter."""
-
 from __future__ import annotations
 
 import contextlib
@@ -72,7 +69,7 @@ def env(monkeypatch):
         if cfg in box["oom"]:
             raise RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
         if cfg in box["skip"]:
-            out[1:].fill_(1.0)  # leaves row 0 unwritten
+            out[1:].fill_(1.0)
             return
         out.fill_(1.0)
         if cfg in box["wrong"]:
@@ -100,7 +97,7 @@ def test_faster_bit_identical_tile_wins_and_is_reused(env):
     env["ms"] = {"today": 10.0, FAST: 8.0, SLOW: 9.0}
     assert _call(env) == FAST
     n = len(env["launches"])
-    assert _call(env) == FAST and len(env["launches"]) == n  # decided once per key
+    assert _call(env) == FAST and len(env["launches"]) == n
     assert race.report()["races"] == 1
     ((_, key, rec),) = env["store"].puts
     assert key == KEY and rec["pick"] == list(FAST)
@@ -175,7 +172,7 @@ def test_small_rows_cpu_tensors_and_the_probe_never_race(env):
     with race.suspended():
         assert _call(env) is None
     assert env["launches"] == []
-    assert _call(env) == FAST  # after the probe, the same key races
+    assert _call(env) == FAST
 
 
 def test_capture_defers_the_race(env, monkeypatch):
@@ -189,7 +186,7 @@ def test_capture_defers_the_race(env, monkeypatch):
 def test_keys_split_by_bucket_dtype_bias(env):
     env["ms"] = {"today": 10.0, FAST: 1.0}
     _call(env, m = 4118)
-    _call(env, m = 4200)  # same 4096 bucket
+    _call(env, m = 4200)
     _call(env, m = 8300)
     _call(env, bias = torch.zeros(256))
     assert race.report()["races"] == 3
@@ -260,7 +257,7 @@ def test_launch_mm_dispatches_the_raced_tile(monkeypatch):
 
 
 def test_tile_that_leaves_output_unwritten_never_wins(env):
-    # the scratch it writes into held the previous candidate's correct output: still rejected
+    # The scratch still holds the previous candidate's correct output when this one runs.
     env["ms"] = {"today": 10.0, FAST: 9.0, SLOW: 5.0}
     env["skip"].add(SLOW)
     assert _call(env) == FAST
@@ -331,7 +328,7 @@ def test_reject_drops_only_that_pick(env):
     env["ms"] = {"today": 10.0, FAST: 1.0}
     assert _call(env) == FAST
     out = torch.empty(4118, 256, dtype = torch.bfloat16)
-    race.reject(0, SLOW, out, 4118, 256, 512, None)  # not the key's pick: no change
+    race.reject(0, SLOW, out, 4118, 256, 512, None)
     assert _call(env) == FAST
     race.reject(0, FAST, out, 4118, 256, 512, None)
     assert _call(env) is None and race.report()["rejected"] == 1
@@ -354,7 +351,8 @@ def test_nvidia_dispatch_does_not_reach_the_race():
         if "diffusion_rdna_int8_tile_race" in p.read_text(encoding = "utf-8")
         and p.name != "diffusion_rdna_int8_tile_race.py"
     )
-    assert users == ["diffusion_native_w8a8_rdna.py"]
+    # the GEMM with an adapter only suspends it around its card check
+    assert users == ["diffusion_native_w8a8_rdna.py", "diffusion_rdna_lora.py"]
 
 
 _INTERP = textwrap.dedent(
@@ -411,7 +409,7 @@ def test_race_tiles_match_today_in_interpreter(tmp_path):
     ):
         pytest.skip("Triton interpreter unavailable")
     if "INTERP_UNSUPPORTED" in proc.stdout:
-        # Triton 3.6's interpreter rejects today's large tile too (gfx1151 Studio venv); 3.8's runs every tile
+        # Triton 3.6's interpreter rejects today's large tile too; 3.8's runs every tile.
         pytest.skip(proc.stdout.strip()[-300:])
     assert "INTERP_OK" in proc.stdout, proc.stderr[-3000:]
 
@@ -462,7 +460,6 @@ def test_wrapped_hip_oom_does_not_mark_the_int8_gemm_broken(monkeypatch):
 
 
 def test_preraced_keys_keep_today_without_a_race(env, monkeypatch):
-    # gfx1151 ships "today's tile" verdicts for the FLUX.3 Klein shapes: no candidate runs, nothing is stored
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
     env["ms"] = {"today": 10.0, FAST: 5.0}
@@ -476,10 +473,47 @@ def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
     monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
     env["ms"] = {"today": 10.0, FAST: 5.0}
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1201")
-    assert _call(env) == FAST  # another arch races
+    assert _call(env) == FAST
     race.reset()
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
-    assert _call(env, n = 512) == FAST  # another shape races
+    assert _call(env, n = 512) == FAST
+
+
+@pytest.mark.parametrize(
+    "n, k, m",
+    [
+        (n, k, m)
+        for n, k in ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+        for m in (8192, 9600, 16384, 24000)
+    ]
+    # LTX-2.5, 1280x704, 121 frames: half size and full size
+    + [(16384, 4096, 3520), (16384, 4096, 14080), (4096, 16384, 14080)],
+)
+def test_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k, m):
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(race, "_defer_armed", lambda: False)
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    today = rdna._mm_cfg(m, k, "gfx1151")
+    xq = torch.zeros(1, 1, dtype = torch.int8)
+    out = torch.empty(0, n, dtype = torch.bfloat16)
+    assert race.pick(0, env["launch"], today, xq, None, None, None, None, out, m, n, k) is None
+    assert env["launches"] == [] and env["store"].puts == []
+    rep = race.report()
+    assert rep["races"] == 0
+    (info,) = rep["keys"].values()
+    assert info["source"] == "preraced"
+
+
+@pytest.mark.parametrize("m", [1024, 2048])
+def test_h3_video_shapes_outside_the_measured_rows_still_race(env, monkeypatch, m):
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setattr(race, "_defer_armed", lambda: False)
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    n, k = 5376, 7168
+    today = rdna._mm_cfg(m, k, "gfx1151")
+    xq = torch.zeros(1, 1, dtype = torch.int8)
+    out = torch.empty(0, n, dtype = torch.bfloat16)
+    assert race.pick(0, env["launch"], today, xq, None, None, None, None, out, m, n, k) == FAST
 
 
 def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
@@ -491,15 +525,129 @@ def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
 
 
 def test_shipped_preraced_keys_name_todays_gfx1151_tile():
-    # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
     keys = race.PRERACED_TODAY["gfx1151"]
-    assert len(keys) == 6
+    assert len(keys) == 22
+    flux3 = ((3072, 3072), (18432, 3072), (3072, 9216))
+    h3_video = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+    h3_text = ((7168, 5376), (5376, 7168), (5376, 14336))
+    ltx25 = ((16384, 4096, "m2048"), (16384, 4096, "m8192"), (4096, 16384, "m8192"))
     for skey in keys:
         nk, mb, dt, b, today = skey.split("|")
         n, k = (int(v) for v in nk.split("x"))
-        assert (n, k) in ((3072, 3072), (18432, 3072), (3072, 9216)) and mb in ("m4096", "m8192")
-        assert dt == "torch.bfloat16" and b == "bias0"
+        if (n, k) in flux3:
+            assert mb in ("m4096", "m8192")
+        elif (n, k) == (5376, 5120):  # the context embedder, the only one with a bias
+            assert mb in ("m4096", "m8192") and b == "bias1"
+        elif 4096 in (n, k):
+            assert (n, k, mb) in ltx25
+        elif mb == "m4096":
+            assert (n, k) in h3_text
+        else:
+            assert (n, k) in h3_video and mb in ("m8192", "m16384")
+        assert dt == "torch.bfloat16" and b == f"bias{int(k == 5120)}"
         cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
-        live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg)
-        # the short-K tile runs with redirected lanes by default; _preraced_today matches without that suffix
+        live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", k == 5120), cfg)
+        # The short-K tile adds |zero_tail by default; _preraced_today matches without it.
         assert live.removesuffix("|zero_tail") == skey
+
+
+# Row counts of real MiniMax-H3 clips.
+LONG_ROWS = (37_727, 58_815, 102_213)
+H3_VIDEO_SHAPES = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+
+
+def _long_call(
+    launch,
+    m,
+    n = 256,
+    k = 512,
+    index = 0,
+):
+    # expanded: the shape of a real call without its memory
+    xq = torch.zeros(1, 1, dtype = torch.int8).expand(m, k)
+    xs = torch.ones(1, 1).expand(m, 1)
+    out = torch.zeros(1, 1, dtype = torch.bfloat16).expand(m, n)
+    return race.pick(index, launch, TODAY, xq, xs, None, None, None, out, m, n, k)
+
+
+@pytest.mark.parametrize("m", LONG_ROWS)
+def test_a_long_clip_races_on_16384_rows_and_its_last_partial_tile(env, m):
+    seen = []
+
+    def launch(cfg, xq, xs, wq, ws, bias, out, rows, n, k):
+        seen.append((rows, xq.shape[0], xs.shape[0], out.shape[0]))
+        env["launch"](cfg, xq, xs, wq, ws, bias, out, rows, n, k)
+
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _long_call(launch, m) == FAST
+    want = 16384 + m % 128
+    assert seen and set(seen) == {(want,) * 4}
+    ((_, key, rec),) = env["store"].puts
+    assert "|m16384|" in key and rec["m"] == want
+
+
+def test_a_reference_added_to_the_clip_does_not_race_again(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 16500) == FAST
+    done = len(env["launches"])
+    assert [_long_call(env["launch"], m) for m in LONG_ROWS] == [FAST] * 3
+    assert len(env["launches"]) == done and race.report()["races"] == 1
+
+
+def test_calls_below_32768_rows_race_on_all_their_rows(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 29_987) == FAST
+    ((_, key, rec),) = env["store"].puts
+    assert "|m16384|" in key and rec["m"] == 29_987
+
+
+def test_the_row_limit_can_be_switched_off(env, monkeypatch):
+    monkeypatch.setenv(race.MAX_ROWS_ENV, "0")
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 37_727) == FAST
+    ((_, key, rec),) = env["store"].puts
+    assert "|m32768|" in key and rec["m"] == 37_727
+
+
+@pytest.mark.parametrize("m", LONG_ROWS)
+def test_h3_video_never_races_its_long_clips_on_gfx1151(env, monkeypatch, m):
+    ran = []
+
+    def launch(*a):  # Ends a race at its first launch: its outputs would take up to 11.7 GB.
+        ran.append(a[7:])
+        raise RuntimeError("raced")
+
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    for n, k in H3_VIDEO_SHAPES:
+        assert _long_call(launch, m, n, k) is None
+    assert ran == []
+
+
+def test_a_queued_unit_gets_the_limited_rows(env, monkeypatch):
+    got = []
+    monkeypatch.setattr(race, "_defer_armed", lambda: True)
+    monkeypatch.setattr(race, "_defer", lambda *a: got.append(a[6]))
+    assert _long_call(env["launch"], 58_815) is None
+    assert got == [16384 + 58_815 % 128]
+
+
+def test_the_layer_writes_every_row_after_a_limited_race(env, monkeypatch):
+    rows = []
+
+    def tile(cfg, xq, xs, wq, ws, bias, out, m, n, k):
+        rows.append(m)
+        out.copy_(rdna.reference_mm_stock(xq[:m], xs[:m], wq, ws, bias, out.dtype))
+
+    pick = race.pick
+    monkeypatch.setattr(race, "pick", lambda index, *a: pick(0, *a))
+    monkeypatch.setattr(rdna, "_launch_tile", tile)
+    monkeypatch.setitem(rdna._STATE, "broken", None)
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    gen = torch.Generator().manual_seed(0)
+    m, n, k = 37_727, 8, 16
+    xq = torch.randint(-127, 128, (m, k), generator = gen, dtype = torch.int8)
+    wq = torch.randint(-127, 128, (n, k), generator = gen, dtype = torch.int8)
+    xs, ws = torch.rand(m, 1, generator = gen), torch.rand(n, generator = gen)
+    out = rdna._mm_launch(xq, xs, wq, ws, None, torch.bfloat16)
+    assert torch.equal(out, rdna.reference_mm_stock(xq, xs, wq, ws, None, torch.bfloat16))
+    assert rows[-1] == m and set(rows[:-1]) == {16384 + m % 128}

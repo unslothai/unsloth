@@ -54,7 +54,7 @@ export function SpeakConnectionRail({
       <Field
         label="Voice"
         htmlFor="audio-connection-voice"
-        hint="A voice the connection offers. Empty uses alloy."
+        hint="A voice the provider offers. Empty uses alloy."
       >
         <Input
           id="audio-connection-voice"

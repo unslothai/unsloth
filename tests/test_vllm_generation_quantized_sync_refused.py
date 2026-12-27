@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.28 to 1.18 VLLMGeneration (use_vllm = True, fast_inference = False) merges the adapters into a
-quantized base in place and sends param.data, the packed bitsandbytes storage. vLLM cannot load that:
-a colocated 4-bit engine fails `assert param_data.shape == loaded_weight.shape` on the first sync
-(Qwen3-0.6B QLoRA, TRL 1.18.2, vLLM 0.29). Unsloth raises the same clear error as on TRL < 0.28, or
-skips the sync under UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS=1. TRL >= 1.19 sends dequantized merges."""
+"""TRL 0.28 to 1.18 would send packed bitsandbytes storage, which vLLM cannot load."""
 
 import types
 
@@ -39,7 +35,6 @@ class _Generation:
         self._dist = types.SimpleNamespace(is_fsdp = False)
 
     def _iter_named_params(self):
-        # TRL 1.18.2's unsharded PEFT branch: in-place merge, then param.data under vLLM's names.
         model = self.model
         model.merge_adapter()
         for name, param in model.named_parameters():
@@ -53,7 +48,7 @@ class _Generation:
 
 class _DequantizingGeneration(_Generation):
     def _iter_named_params(self):
-        # TRL >= 1.19 (#8269): bitsandbytes 4-bit weights are sent through bnb.functional.dequantize_4bit.
+        # TRL >= 1.19 (#8269) sends bitsandbytes 4-bit weights through dequantize_4bit.
         dequantize_4bit = None  # noqa: F841
         for name, param in self.model.named_parameters():
             yield name, param.data
@@ -74,7 +69,6 @@ def test_quantized_in_place_sync_raises(monkeypatch):
     generation = _patched(_Generation)(model)
     with pytest.raises(RuntimeError, match = "fast_inference = True"):
         generation.sync_weights()
-    # Refused before TRL merged into the packed base.
     assert model.merges == 0 and generation.loaded == []
 
 
@@ -120,7 +114,6 @@ def test_engine_quantization_is_read_from_the_llm():
 
 
 def test_unquantized_engine_for_a_4bit_model_warns_once(monkeypatch, capsys):
-    # TRL >= 1.19 builds its colocated engine without quantization = "bitsandbytes": a 16-bit vLLM copy.
     from unsloth.models.rl_replacements import _unsloth_trl_vllm_engine_check
 
     monkeypatch.delenv("UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS", raising = False)
@@ -135,7 +128,7 @@ def test_unquantized_engine_for_a_4bit_model_warns_once(monkeypatch, capsys):
 
 
 def test_bitsandbytes_engine_refuses_dequantized_weights(monkeypatch, capsys):
-    # A pre-quantized bnb-4bit checkpoint gives a bitsandbytes engine, which cannot load 16-bit weights.
+    # A pre-quantized bnb-4bit checkpoint gives a bitsandbytes engine.
     from unsloth.models.rl_replacements import _unsloth_trl_vllm_engine_check
 
     monkeypatch.delenv("UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS", raising = False)
@@ -163,7 +156,6 @@ def test_16bit_model_gets_no_engine_warning(capsys):
 
 
 def test_installed_trl_init_vllm_runs_the_engine_check():
-    # The patched VLLMGeneration._init_vllm calls the check right after building TRL's own engine.
     import inspect
 
     from packaging.version import Version
@@ -209,7 +201,6 @@ def test_installed_trl_init_vllm_maps_the_missing_bitsandbytes_error():
     src = inspect.getsource(vllm_generation.VLLMGeneration._init_vllm)
     assert "_unsloth_trl_vllm_init_error(_unsloth_init_error)" in src
     assert "raise _unsloth_replacement from _unsloth_init_error" in src
-    # The engine check still runs only after TRL's own LLM(...) returned.
     assert src.index("except Exception as _unsloth_init_error") < src.index(
         "_unsloth_trl_vllm_engine_check(self, model)"
     )

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -83,7 +83,7 @@ function fixture(
       return (await session.refreshSession()) ? "ok" : "rejected";
     },
   };
-  const apiBase = { isTauri: tauri, apiUrl: (path: string) => path };
+  const apiBase = { isTauri: tauri, apiUrl: (path: string) => path, getApiPort: () => 8889 };
   const transitions: { account: unknown; route: string }[] = [];
   const loginModes: unknown[] = [];
   const auth = loadWithStubs<AutoAuth>(new URL("../src/features/auth/tauri-auto-auth.ts", import.meta.url), {
@@ -165,6 +165,8 @@ test("single-account desktop keeps token storage, password bypass and coalescing
   assert.equal(f.session.mustChangePassword(), false);
   assert.equal(f.auth.isTauriLoginRequired(), false);
   assert.deepEqual(f.navigations, []);
+  // The shell signs in to the server this window talks to, or not at all.
+  assert.deepEqual(f.invokes, [["desktop_auth", { port: 8889 }]]);
 });
 
 test("single-account cached session stays local and startup guards keep their routes", async (t) => {

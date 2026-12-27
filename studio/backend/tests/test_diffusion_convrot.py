@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ConvRot: offline and online halves must cancel exactly, and every mismatch must be refused."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,7 +35,6 @@ from core.inference.diffusion_convrot import (  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _pin_prequant_safe_globals(real_prequant_safe_globals):
-    """Apply the shared stand-in allowlist (see conftest) to every test in this module."""
     return real_prequant_safe_globals
 
 
@@ -45,8 +42,6 @@ GROUP = 16  # a power of 4, small enough to keep the test model tiny
 
 
 class _Model(nn.Module):
-    """Three Linears: two the group divides, one it does not."""
-
     def __init__(self, group: int = GROUP) -> None:
         super().__init__()
         self.a = nn.Linear(4 * group, 8)
@@ -81,7 +76,6 @@ def test_power_of_four_gate():
 
 
 def test_hadamard_is_symmetric_and_orthogonal():
-    # Symmetry (H.T is H) and orthogonality make the offline/online pair an identity.
     for size in (4, 16, 64, 256):
         h = build_convrot_hadamard(size, device = "cpu", dtype = torch.float32)
         assert h.shape == (size, size)
@@ -96,7 +90,7 @@ _DEVICES = ("cpu",) + (("cuda",) if torch.cuda.is_available() else ())
 
 
 def _reference_hadamard(size, dtype):
-    # the kron definition the hosted checkpoints were rotated with; exact in float64
+    # Kron construction the hosted checkpoints were rotated with.
     h4 = torch.tensor(_H4, dtype = torch.float64)
     h = h4
     while h.shape[0] < size:
@@ -152,7 +146,7 @@ def test_hadamard_rejects_a_non_power_of_four():
 
 
 def test_denoiser_and_conditioner_share_one_hadamard():
-    # conditioner (PR 8283) and denoiser must share one Hadamard; fails on a future copy-paste
+    # Conditioner (PR 8283) and denoiser must share one Hadamard.
     from core.inference import video_minimax_h3_te as te
 
     from core.inference import diffusion_convrot as cr
@@ -162,7 +156,6 @@ def test_denoiser_and_conditioner_share_one_hadamard():
 
 
 def test_rotate_then_unrotate_is_the_identity():
-    # Offline weight rotation plus online activation rotation leaves the float result unchanged.
     torch.manual_seed(0)
     linear = nn.Linear(1024, 512, dtype = torch.float32)
     x = torch.randn(37, 1024)
@@ -224,7 +217,7 @@ def test_apply_rotates_exactly_the_recorded_fqns():
     model = _Model()
     assert apply_activation_rotation(model, _meta(["a"])) == ("a",)
     assert is_rotated_linear(model.a)
-    # The recorded list is the contract; "everything divisible" can drift from what was baked.
+    # The recorded list, not divisibility, decides what rotates.
     assert not is_rotated_linear(model.b)
     assert not is_rotated_linear(model.odd)
     assert getattr(model, CONVROT_ATTR)["linears"] == 1
@@ -239,7 +232,7 @@ def test_apply_is_inert_without_a_declared_rotation():
 
 
 def test_rotated_linear_keeps_the_state_dict_unchanged():
-    # The swap must not add, rename or drop a key: the hosted checkpoint loads under strict=True.
+    # Keep state-dict keys: hosted checkpoints load with strict=True.
     before = sorted(_Model().state_dict())
     model = _Model()
     apply_activation_rotation(model, _meta(["a", "b"]))
@@ -296,7 +289,7 @@ def test_apply_refuses_to_rotate_twice():
 
 
 def test_a_refused_apply_rotates_nothing_at_all():
-    # A partial install renders wrongly without failing, so validate every target before swapping.
+    # A partial install renders wrong silently: validate first.
     model = _Model()
     with pytest.raises(ValueError):
         apply_activation_rotation(model, _meta(["a", "b", "odd"]))
@@ -319,7 +312,7 @@ def test_format_tag_follows_the_rotation():
     [
         (pq.PREQUANT_FORMAT, {}, True),
         (pq.PREQUANT_FORMAT_ROTATED, _meta(["a"]), True),
-        # A rotated artifact tagged v1 must be refused: older Unsloth loads it and renders wrong pixels.
+        # Rotated artifacts tagged v1 are refused: older Unsloth renders wrong pixels.
         (pq.PREQUANT_FORMAT, _meta(["a"]), False),
         (pq.PREQUANT_FORMAT_ROTATED, {}, False),
         (pq.PREQUANT_FORMAT_ROTATED, _meta(["a"], kind = "something_else"), False),
@@ -332,13 +325,13 @@ def test_validator_enforces_the_format_rotation_biconditional(fmt, metadata, ok)
 
 
 def test_h3_int8_resolves_to_the_rotated_artifact_with_the_plain_one_behind_it():
-    # The derived name stays the fallback so older installs get the plain checkpoint, not 66.3 GB dense.
+    # The derived name stays the fallback for older installs.
     from core.inference.video_families import detect_video_family
 
     fam = detect_video_family("MiniMaxAI/MiniMax-H3")
     src = pq.resolve_prequant_source(fam, "int8")
     assert src.location == "unsloth/MiniMax-H3-FP8"
-    # the declared .pt's safetensors twin goes first; the .pt stays right behind it
+    # The .pt's safetensors twin goes first; the .pt follows it.
     assert src.filename == "MiniMax-H3-INT8-ConvRot.safetensors"
     assert src.fallback_filenames[0] == "MiniMax-H3-INT8-ConvRot.pt"
     assert "MiniMax-H3-INT8.pt" in src.fallback_filenames
@@ -346,8 +339,6 @@ def test_h3_int8_resolves_to_the_rotated_artifact_with_the_plain_one_behind_it()
 
 
 class _FakeTransformer(nn.Module):
-    """Just enough of a diffusers transformer for ``load_prequantized_transformer``."""
-
     calls: dict = {}
 
     def __init__(self) -> None:
@@ -373,7 +364,6 @@ class _FakeTransformer(nn.Module):
 
 
 def _load_rotated(monkeypatch, tmp_path, ckpt):
-    """Drive ``load_prequantized_transformer`` over ``ckpt`` with real torch."""
     _FakeTransformer.calls = {}
     monkeypatch.setattr(torch, "load", lambda *a, **k: ckpt)
     accelerate = types.ModuleType("accelerate")
@@ -428,7 +418,7 @@ def test_loader_refuses_a_rotation_it_cannot_apply(monkeypatch, tmp_path, fmt, m
 
 
 def test_every_rotated_projection_shares_one_class():
-    """Rotated projections must share one class, or torch.compile retraces the block per projection."""
+    """Share one class, or torch.compile retraces each projection."""
     import torch
     from torch import nn
 
@@ -441,7 +431,7 @@ def test_every_rotated_projection_shares_one_class():
     assert type(first) is convrot_linear_class()
     assert isinstance(first, nn.Linear)
     assert is_rotated_linear(first) and is_rotated_linear(second)
-    # And the swap is per instance, so a shared class must not leak one module's group to another.
+    # Per-instance swap: a shared class must not leak group sizes.
     third = nn.Linear(512, 8, bias = False)
     _install_rotation(third, 128)
     assert (first.convrot_groupsize, third.convrot_groupsize) == (256, 128)
@@ -449,7 +439,6 @@ def test_every_rotated_projection_shares_one_class():
 
 
 def test_rotated_forward_traces_fullgraph_on_a_cold_cache(monkeypatch):
-    """Denoiser blocks compile with fullgraph=True; a cold Hadamard build must not graph-break."""
     import torch
     from torch import nn
 

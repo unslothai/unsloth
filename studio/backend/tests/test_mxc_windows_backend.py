@@ -307,6 +307,8 @@ def test_cancelled_probe_waiter_does_not_block_behind_the_live_probe(monkeypatch
     release = threading.Event()
     calls = []
     monkeypatch.setattr(mxc_probe.mxc_runtime, "installation_identity", lambda: "generation")
+    # The real answer builds a settings database (one per test home) inside the waits below.
+    monkeypatch.setattr(mxc_probe.mxc_policy, "dacl_fallback_enabled", lambda: False)
 
     def live_probe(*_args, **_kwargs):
         calls.append(True)
@@ -467,6 +469,35 @@ def _policy_plan(workdir, mode = "auto"):
         requested_mode = mode,
         execution_kind = "python",
     )
+
+
+def _workload_env(request):
+    return dict(entry.split("=", 1) for entry in request["config"]["process"]["env"])
+
+
+def test_localappdata_prefers_host_profile_so_appcontainer_temp_exists(monkeypatch, tmp_path):
+    """AppContainer rewrites TEMP under launch LOCALAPPDATA; that root must be the real profile (#23646)."""
+    from core.inference import mxc_policy
+
+    host = tmp_path / "host-local"
+    host.mkdir()
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(host))
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == os.path.realpath(host)
+
+
+def test_localappdata_falls_back_to_workdir_when_host_profile_missing(monkeypatch, tmp_path):
+    from core.inference import mxc_policy
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.delenv("LOCALAPPDATA", raising = False)
+    monkeypatch.setattr(mxc_policy.sys, "platform", "win32")
+    request = mxc_policy.build_launch_request(_policy_plan(workdir))
+    assert _workload_env(request)["LOCALAPPDATA"] == str(workdir)
 
 
 def test_workdir_hard_links_within_it_are_allowed(monkeypatch, tmp_path):

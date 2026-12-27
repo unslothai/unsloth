@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings > Connections checks: rejected keys, edited base URLs, readable errors."""
+"""Settings > Model providers checks: rejected keys, edited base URLs, readable errors."""
 
 import asyncio
 import threading
@@ -481,3 +481,10 @@ def test_the_registry_links_each_keyed_provider_to_its_key_page():
         # A subscription or a self-hosted server has no key page to send anyone to.
         if row["auth_kind"] != "api_key" or row["hidden"]:
             assert url is None
+
+
+def test_a_url_password_holding_an_at_sign_is_masked_whole():
+    message = "Could not reach http://dan:pa@ss99word@gpu.local:8000/v1"
+    assert (
+        providers_route._redact_url_userinfo(message) == "Could not reach http://gpu.local:8000/v1"
+    )

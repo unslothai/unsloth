@@ -13,6 +13,7 @@ import {
   queuedJobs,
   queueJobSummary,
   runningJob,
+  runningJobs,
 } from "../src/features/images/lib/generation-queue.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -48,6 +49,19 @@ test("the running job and the waiting ones are told apart; finished jobs are nei
   assert.equal(runningJob([job("b", "queued")]), null);
 });
 
+test("a waiting job shows its place in the whole line, other accounts' jobs included", () => {
+  assert.match(readSrc("features/images/generation-queue-panel.tsx"), /label=\{\(job\.place \?\? index\) \+ 1\}/);
+});
+
+test("two jobs that render at once are both running, and the page follows the first", () => {
+  const jobs = [job("a", "running"), job("b", "running"), job("c", "queued")];
+  assert.deepEqual(runningJobs(jobs).map((j) => j.id), ["a", "b"]);
+  assert.equal(runningJob(jobs)?.id, "a");
+  assert.deepEqual(queuedJobs(jobs).map((j) => j.id), ["c"]);
+  const panel = readSrc("features/images/generation-queue-panel.tsx");
+  assert.match(panel, /running\.map\(\(job\) => \(/);
+});
+
 test("a job pending on the last poll, or queued and finished since, counts as newly finished", () => {
   const prev = [job("a", "running"), job("b", "queued"), job("old", "done")];
   const next = [job("b", "running"), job("a", "done"), job("api", "failed"), job("old", "done")];
@@ -75,12 +89,11 @@ test("a row shows a one-line prompt snippet and the settings that tell jobs apar
 test("while a render runs the page offers Queue beside Stop, and Generate queues behind waiting jobs", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /\{canQueue && compareRun === null && \(\s*<Button[^>]*onClick=\{handleQueue\}/);
-  // generate-gate.ts turns the button into Queue while jobs wait (tests/images-generate-during-switch.test.ts).
+  // generate-gate.ts turns the button into Queue while jobs wait.
   assert.match(page, /onClick=\{generateButton\.action === "queue" \? handleQueue : handleGenerateWithRecall\}/);
   assert.match(page, /queueWaiting,\s*canQueue,\s*\}\);/);
-  // Queue reuses Generate's validation and request, then hands the runs to the server.
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
-  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\), { id: sequenceId, more: i < runTotal - 1 }\);/);
+  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
 });
 
 test("an image picked during a run keeps the stage until the page knows nothing runs or waits", () => {

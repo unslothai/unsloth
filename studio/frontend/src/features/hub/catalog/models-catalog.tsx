@@ -86,6 +86,7 @@ export interface ModelsCatalogHandlers {
   onRetry: () => void;
   onInventoryChange?: () => void;
   onSwitchDevice?: () => void;
+  onConfigure?: (id: string) => void;
 }
 
 function assignRef<T>(ref: RefObject<T | null>, value: T | null) {
@@ -146,6 +147,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
     onRetry,
     onInventoryChange,
     onSwitchDevice,
+    onConfigure,
   } = handlers;
   const [scrolled, setScrolled] = useState(false);
   const [streamingActive, setStreamingActive] = useState(false);
@@ -497,6 +499,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 columns={columns}
                 sort={inventorySort}
                 onInventoryChange={onInventoryChange}
+                onConfigure={onConfigure}
                 showFormatDots={showFormatDots}
               />
             </div>

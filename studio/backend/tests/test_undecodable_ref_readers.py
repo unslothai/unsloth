@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A refs/main that is not valid UTF-8 reads like a missing ref in every cache reader (#17672 fixed the scan):
-UnicodeDecodeError is a ValueError, so `except OSError` let it out past each reader's fallback."""
+"""A non-UTF-8 refs/main raises UnicodeDecodeError, a ValueError that `except OSError` misses (#17672)."""
 
 from __future__ import annotations
 

@@ -67,12 +67,12 @@ test("dropping an unpinnable GPU keeps the order of the rest", () => {
 
 test("the ordering controls and their promise are withheld for diffusion", () => {
   const src = readSrc("features/model-picker/components/model-config-page.tsx");
-  const arrows = src.slice(src.indexOf('t("modelConfigPage.gpus.moveEarlier"') - 900);
+  const arrows = src.slice(src.indexOf('t("modelConfigPage.gpus.orderAria"') - 1600);
   assert.equal(enText("modelConfigPage.gpus.moveEarlier", { index: 1 }), "Move GPU 1 earlier");
   assert.match(
-    arrows.slice(0, 900),
+    arrows.slice(0, 1600),
     /!singleGpuInUse && !isDiffusion/,
-    "the arrows must not render for a diffusion model",
+    "the drag handle must not render for a diffusion model",
   );
   assert.match(
     src,

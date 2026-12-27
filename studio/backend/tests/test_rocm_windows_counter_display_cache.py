@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm Get-Counter reads: display polls share one combined PowerShell call per window; fit reads stay fresh."""
-
 import threading
 import time
 import types
@@ -21,8 +19,6 @@ _SPAWN_S = 2.0
 
 
 class _Clock:
-    """Stands in for ``hw.time``: monotonic() is a fake clock, everything else is the real module."""
-
     def __init__(self):
         self.now = 1000.0
 
@@ -39,6 +35,7 @@ def _tagged(tag, body):
 
 @pytest.fixture
 def counters(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
     monkeypatch.setattr(hw, "_rocm_win_counter_cache", {}, raising = False)
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(gpu_query, "enabled", lambda: True)
@@ -87,7 +84,6 @@ def test_back_to_back_display_polls_spawn_once(counters):
     with gpu_query.display_reads(max_stale = 0):
         for _ in range(10):
             assert _read_all() == fresh
-    # Ten polls of all three counters: one combined spawn, against 30 per-counter spawns before.
     assert len(counters.calls) == 3 + 1
     assert len(_combined(counters.calls)) == 1
     assert fresh[0] == [
@@ -99,7 +95,7 @@ def test_back_to_back_display_polls_spawn_once(counters):
 
 
 def test_reading_outlives_its_own_probe(counters):
-    # 2 s spawns, 1 s between polls: the reading lives 4 x 2 s = 8 s from completion, not the 3 s TTL.
+    # With 2 s spawns, a reading lives 4 x 2 s from completion, not the 3 s TTL.
     with gpu_query.display_reads(max_stale = 0):
         spawned_at = []
         for poll in range(20):
@@ -174,7 +170,6 @@ def test_failed_combined_reads_fall_back_and_are_never_cached(counters, monkeypa
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
         assert hw._rocm_windows_perf_counter_gpu_util_pct() is None
-    # One combined attempt, then own calls: nothing failed is served.
     assert len(_combined(counters.calls)) == 1
     assert len(counters.calls) == 4
     assert hw._rocm_win_counter_cache["display"][3] == {}
@@ -182,7 +177,6 @@ def test_failed_combined_reads_fall_back_and_are_never_cached(counters, monkeypa
     with gpu_query.display_reads(max_stale = 0):
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
     assert len(_combined(counters.calls)) == 1
-    # The empty reading still expires, and a GPU memory event drops it too.
     counters.clock.now += 1
     with gpu_query.display_reads(max_stale = 0):
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
@@ -200,7 +194,6 @@ def test_a_hung_combined_call_is_not_retried_by_every_read(counters, monkeypatch
     monkeypatch.setattr(hw.subprocess, "run", hung)
     with gpu_query.display_reads(max_stale = 0):
         assert _read_all() == (None, None, None)
-    # Base ran 3 own calls (15 s); one combined attempt rides on top (20 s), not one per read (30 s).
     assert len(_combined(counters.calls)) == 1
     assert len(counters.calls) == 4
 

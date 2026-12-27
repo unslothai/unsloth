@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { createServer } from "vite";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 installLocalStorageFake();
 Object.assign(window.location, { href: "http://localhost/" });
-const vite = await createServer({ server: { middlewareMode: true } });
+const vite = await createSsrServer();
 after(() => vite.close());
 
 test("System One connections stay decision-only after a reload", async () => {

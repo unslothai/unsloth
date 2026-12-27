@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: whether AOTriton's flash / memory-efficient SDPA kernels compute the right answer on this GPU.
-
-Unsloth sets TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 on import, so on archs AOTriton only lists as
-experimental (RDNA: gfx11xx, gfx12xx) torch offers those kernels to every SDPA call. On some of them
-(gfx1200 RX 9060 XT, #18403) they fail with hipErrorInvalidValue or corrupt memory, and the fault
-then surfaces elsewhere as an illegal memory access. A fault poisons the HIP context, so the check
-runs in a child process: the GQA shapes Unsloth's attention sends (per-segment strided
-views, expanded K/V, a boolean block mask), forward and backward, against an fp32 reference.
-A backend that errors, faults, hangs or disagrees is not used by Unsloth's attention on that GPU;
-one whose check ran out of memory (the model is often resident already) is kept, with a warning.
-CDNA (gfx9xx) is AOTriton's release target and is trusted. UNSLOTH_ROCM_SDPA_CHECK=0 skips the check.
-
-Passing checks are cached on disk: run in every process, the first training step took ~110 s, not ~2 s (7900 XTX).
-Cache: $XDG_CACHE_HOME (else ~/.cache)/unsloth/rocm_sdpa_check.json; UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns it off.
-"""
+"""Checks AOTriton's SDPA kernels in a child process, since a GPU fault poisons the HIP context."""
 
 from __future__ import annotations
 
@@ -42,6 +28,7 @@ _CACHE_MAX_ENTRIES = 32
 _CACHE_ENV_PREFIXES = ("TORCH_ROCM_AOTRITON_", "HSA_OVERRIDE_GFX_VERSION", "AMD_SERIALIZE_KERNEL")
 _CHECK_TIMEOUT_S = 240
 _VERDICTS = {}
+_REFUSED_ARCHS = ("gfx1200",)
 
 # Runs in a fresh interpreter: argv = device index, backend ("flash" | "efficient").
 _CHILD = r"""
@@ -316,8 +303,7 @@ def _run_children(index):
     env["AMD_SERIALIZE_KERNEL"] = "3"
     env.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    # `python -c` puts its cwd first on sys.path, so a shared temp dir would let another user's
-    # json.py / torch.py run in the child: give it a private (0700) directory instead.
+    # `python -c` puts its cwd first on sys.path, so a shared temp dir could run another user's json.py.
     try:
         workdir = tempfile.mkdtemp(prefix = "unsloth_rocm_sdpa_")
     except Exception:
@@ -402,7 +388,7 @@ def _child_result(returncode, stdout, stderr):
 
 
 def rocm_sdpa_verdict(device_index = 0) -> dict:
-    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once."""
+    """source: not_rocm, env (skipped), cdna (trusted), arch (refused), cache or check (child result)."""
     index = 0 if device_index is None else int(device_index)
     verdict = _VERDICTS.get(index)
     if verdict is not None:
@@ -415,6 +401,13 @@ def rocm_sdpa_verdict(device_index = 0) -> dict:
             verdict["source"] = "env"
         elif arch.startswith("gfx9"):
             verdict["source"] = "cdna"
+        elif arch in _REFUSED_ARCHS:
+            verdict.update(flash = False, efficient = False, source = "arch", detail = "arch refused")
+            print(
+                f"Unsloth: ROCm {arch} {index}: AOTriton flash and efficient attention fault in "
+                f"training on this GPU even when they pass a self-check, so Unsloth's attention will "
+                f"not use them. {ROCM_SDPA_CHECK_ENV}=0 uses them anyway."
+            )
         else:
             verdict["source"] = "check"
             key = _cache_key(index, arch) if _cache_enabled() else None

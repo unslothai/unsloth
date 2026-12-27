@@ -176,8 +176,7 @@ def _pinned_snapshot(repo_path: Path, load_id: Optional[str]) -> Optional[Path]:
 
 
 def _reachable_snapshots(repo_path: Path, load_id: Optional[str] = None) -> List[Path]:
-    """Snapshots this row can open: the pin if pinned, else refs/main since other revisions' quants
-    are unreachable; commit- or tag-pinned rows with no refs/main describe every snapshot."""
+    """The pinned snapshot, else refs/main; without either, every snapshot."""
     snapshots = repo_path / "snapshots"
     try:
         available = sorted(path for path in snapshots.iterdir() if path.is_dir())
@@ -200,11 +199,7 @@ def _reachable_snapshots(repo_path: Path, load_id: Optional[str] = None) -> List
 
 
 def _complete_quants(snapshot: Path) -> Optional[set]:
-    """The quant keys under *snapshot* a load can resolve, or None if unknown.
-
-    ``_preferred_complete_gguf`` narrows to this same set, so a label outside it names a
-    quant selecting the row can never reach.
-    """
+    """The quant keys under *snapshot* a load can resolve, or None if unknown."""
     try:
         from hub.utils.inventory_scan import complete_snapshot_variants
         complete = complete_snapshot_variants(str(snapshot))
@@ -219,20 +214,7 @@ def _quant_labels(
     repo_path: str,
     load_id: Optional[str] = None,
 ) -> str:
-    """The quants this cached GGUF repo offers, spelled the way Unsloth spells them.
-
-    Through ``list_local_gguf_variants``, which is what ``_preferred_complete_gguf`` picks the
-    load target with, so the label and the target cannot disagree. Globbing
-    ``snapshots/*/*.gguf`` missed a per-quant subdirectory, gave a split quant one label per
-    shard, and matched ``.GGUF`` only on Windows, where fnmatch normcases; the lister recurses,
-    groups shard families, and tests the suffix case-insensitively.
-
-    Scoped to the snapshot this row loads from and narrowed to the quants that snapshot can
-    actually serve, so the detail never advertises a variant selecting the row cannot reach.
-
-    Fails open to no detail, like every backend import here: a raise would leave ``_safe`` to
-    swallow the whole cached source and every Downloaded row with it.
-    """
+    """Uses the lister _preferred_complete_gguf picks from, so the label and the load target cannot disagree."""
     try:
         from hub.utils.gguf import list_local_gguf_variants
     except ImportError:
@@ -258,15 +240,7 @@ def _quant_labels(
 
 
 def _local_payload_is_torn(path: Path) -> bool:
-    """Whether *path*'s own contents prove it cannot serve a load.
-
-    Named apart from ``routes.models._snapshot_payload_is_torn``, which shares the rule but
-    not the error policy: this one fails open, because ``_safe`` turns a raise here into an
-    empty source rather than one dropped row.
-
-    The shared rule the cache rows already use: a zero-byte weight, or a shard set naming a
-    total it does not have, is not a payload. Fails open so an unreadable dir is not hidden.
-    """
+    """Fails open: a raise here would make ``_safe`` drop the whole source rather than one row."""
     try:
         from hub.utils.inventory_scan import _snapshot_cannot_serve_its_payload
     except ImportError:
@@ -278,11 +252,7 @@ def _local_payload_is_torn(path: Path) -> bool:
 
 
 def _gguf_file_is_loadable(path: Path) -> bool:
-    """Whether a single-file GGUF can be read: non-empty, and whole if it names a shard total.
-
-    ``_snapshot_cannot_serve_its_payload`` judges a directory; a scan row can name the ``.gguf``
-    itself, and its folder may hold unrelated quants, so the file is judged on its own family.
-    """
+    """Judges the file on its own shard family, since its folder may hold unrelated quants."""
     try:
         if path.stat().st_size <= 0:
             return False
@@ -325,14 +295,7 @@ def _is_gguf_file(path: str) -> bool:
 
 
 def _is_loose_gguf_companion(path: str) -> bool:
-    """Whether a scan row names a GGUF SIDECAR rather than a model.
-
-    ``_scan_models_dir`` screens mmproj, MTP drafter and imatrix files when it decides a
-    directory is a model, and ``_local_dir_holds_a_payload`` requires a main GGUF inside one,
-    but a loose ``.gguf`` child is listed on its extension alone. Resolving through the folder
-    used to hide that by rewriting the sidecar row onto the real model; loading the file the row
-    names offers a projector the loader refuses, so apply the same rule the directories get.
-    """
+    """Whether a scan row names an mmproj, MTP drafter or imatrix file, which the scan lists on extension alone."""
     if not _is_gguf_file(path):
         return False
     try:
@@ -343,8 +306,7 @@ def _is_loose_gguf_companion(path: str) -> bool:
 
 
 def _gguf_file_as_the_loader_opens_it(path: str) -> str:
-    """Shard 1 as the loader reads it: _GGUF_SPLIT_FILE_RE takes exactly five digits, _GGUF_SPLIT_RE
-    three or more; a local rule would rewrite model-002-of-003.gguf onto a sibling."""
+    """Uses the loader's own shard rule: a local one could rewrite model-002-of-003.gguf onto a sibling."""
     try:
         from utils.models.model_config import _local_gguf_load_path
     except ImportError:
@@ -357,8 +319,7 @@ def _gguf_file_as_the_loader_opens_it(path: str) -> str:
 
 
 def _gguf_load_target(target: str) -> str:
-    """A .gguf row loads its own file, not a folder's best quant (issue 10352); shards collapse to
-    the file the loader opens; a folder takes the largest, often an F16 that risks OOM."""
+    """A .gguf row loads its own file, not the folder's best quant (issue 10352)."""
     if _is_gguf_file(target):
         return _gguf_file_as_the_loader_opens_it(target)
     return _preferred_complete_gguf(target) or target
@@ -527,42 +488,48 @@ def cached_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
 
 
 def _cached_model_load_id(row: dict) -> str:
-    """Load target for a cached non-GGUF row; a local snapshot for adapters.
-
-    An ACTIVE-cache adapter carries the bare repo id, and a LoRA resolved by id takes the
-    remote branch of get_base_model_from_lora_identifier, which downloads adapter_config.json
-    with no local_files_only. For a cached gated adapter with no token that fails and the base
-    is never read, so a row advertised as local yields no model configuration. A snapshot path
-    makes is_local_path true and takes the local reader instead.
-
-    Only adapters, deliberately: pinning an ordinary cached repo would freeze a live repo the
-    inventory chose not to pin.
-    """
+    """Adapters need a snapshot path: a LoRA resolved by repo id downloads adapter_config.json, even if cached."""
     load_id = row.get("load_id") or row["repo_id"]
     if row.get("model_format") != "adapter" or os.path.isabs(str(load_id)):
         return load_id
     cache_path = row.get("cache_path")
     if not cache_path:
         return load_id
-    try:
-        from hub.utils.inventory_scan import default_ref_snapshot
-        snapshot = default_ref_snapshot(Path(cache_path))
-    except Exception:
-        snapshot = None
-    if snapshot is None:
-        snapshots = sorted(Path(cache_path).glob("snapshots/*"))
-        snapshot = snapshots[-1] if snapshots else None
+    snapshot = _cached_snapshot(Path(cache_path))
     return str(snapshot) if snapshot is not None else load_id
 
 
-def _local_dir_holds_a_payload(path: Path) -> bool:
-    """Whether a scanned local directory holds something a load can actually read.
+def _cached_snapshot(cache_path: Path) -> Optional[Path]:
+    try:
+        from hub.utils.inventory_scan import default_ref_snapshot
+        snapshot = default_ref_snapshot(cache_path)
+    except Exception:
+        snapshot = None
+    if snapshot is None:
+        snapshots = sorted(cache_path.glob("snapshots/*"))
+        snapshot = snapshots[-1] if snapshots else None
+    return snapshot
 
-    ``_scan_models_dir`` lists a child on a config alone, so a weights-less config dir
-    arrives with ``partial`` False and the picker would offer a folder that fails on
-    selection. Anything that is not a readable directory fails open: a single-file GGUF
-    is a file, not a dir.
-    """
+
+def resident_config_target(model: str) -> str:
+    from unsloth_cli.commands.start import _is_hub_model_id
+
+    if not _is_hub_model_id(model):
+        return model
+    try:
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        cache = get_hf_cache_paths().hub_cache / ("models--" + model.replace("/", "--"))
+        snapshot = _cached_snapshot(cache)
+        if snapshot is not None and (snapshot / "adapter_config.json").is_file():
+            return str(snapshot)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass
+    return model
+
+
+def _local_dir_holds_a_payload(path: Path) -> bool:
+    """The scan lists a directory on a config alone, so require weights; unreadable paths fail open."""
     try:
         is_dir = path.is_dir()
     except OSError:
@@ -593,8 +560,7 @@ def _local_dir_holds_a_payload(path: Path) -> bool:
 
 
 def _local_is_a_diffusers_pipeline(model) -> bool:
-    """Diffusers pipelines never answer chat; an unrecognised one passes both can_chat gates with no
-    task or root config, so the local check mirrors the cached diffusers flag."""
+    """An unrecognised diffusers pipeline has no task or root config, so it passes both can_chat gates."""
     from hub.services.models.catalog_classification import _local_is_diffusers
     return bool(_local_is_diffusers(model))
 
@@ -663,7 +629,7 @@ def local_folder_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]
         if ollama_tag and (gguf_variant or _ollama_tag_embeds(model)):
             continue
         is_gguf = model.model_format == "gguf" or model.path.lower().endswith(".gguf")
-        # No format gate: _dir_model_format yields only gguf or None, so a safetensors literal would drop every non-GGUF model.
+        # No format gate: _dir_model_format yields only gguf or None, so one would drop every non-GGUF model.
         if _local_model_task(model) in NON_CHAT_TASKS:
             continue
         # No format gate, so embedding and CLIP exports get through; only this stops them.
@@ -745,19 +711,14 @@ def ollama_system_prompt(path: str) -> str:
 
 
 def _safe(fn, **kwargs) -> List[ModelEntry]:
-    """Run one source, and never let it take the other three down with it.
-
-    Fails open, since a picker missing one group beats a traceback where a model list should
-    be, but not SILENTLY: a source is every downloaded model or every fine-tune, so swallowing
-    the reason turns "my HF cache is unreadable" into an empty list. UNSLOTH_DEBUG re-raises.
-    """
+    """One failing source must not hide the others, but its error is reported; UNSLOTH_DEBUG re-raises."""
     try:
         return fn(**kwargs)
     except Exception as error:
         # Same truthy set the rest of the tree uses (utils.utils, utils.transformers_version).
         if os.environ.get("UNSLOTH_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"):
             raise
-        # Not at module scope: this module must pull in nothing beyond the inventory layer (test_catalog_inventory_works_without_fastapi_or_routes).
+        # Imported here because this module must pull in nothing beyond the inventory layer at import.
         import typer
 
         typer.echo(
@@ -783,22 +744,7 @@ def _shorten_names(entries: List[ModelEntry]) -> None:
 
 
 def _dedup_key(model: str):
-    """Identity of a load target, for collapsing the same model reached by two sources.
-
-    For anything that exists on disk the filesystem is ASKED rather than guessed: two paths
-    are the same model when they are the same inode. That is the only rule that holds across
-    the three cases that actually differ, and no platform test gets all three right --
-    ``/models/Foo`` and ``/models/foo`` are two models on ext4, one model on NTFS, and one
-    model on a stock case-insensitive APFS volume, where ``os.path.normcase`` is identity and
-    would wrongly have shown the user the same model twice. It also collapses a path reached
-    once directly and once through a symlink, which the old key could not see at all.
-
-    Falling back on a string is only for what cannot be stat'd: a bare repo id, or a path that
-    has gone away since the scan. A repo id keeps the case-insensitive treatment, since the Hub
-    resolves ``Unsloth/Qwen3`` and ``unsloth/qwen3`` to one repo and the cache folds them into
-    one directory; a vanished path uses ``normcase``, which at worst leaves two rows for a model
-    that is not loadable from either of them.
-    """
+    """Compares inodes, since path case sensitivity varies by volume; Hub repo ids are case-insensitive."""
     try:
         stat = os.stat(model)
         return (stat.st_dev, stat.st_ino)

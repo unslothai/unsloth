@@ -20,21 +20,7 @@ _streams_reconfigured = False
 
 
 def _reconfigure_entry_point_streams():
-    """Give the console script streams that can render typer's help.
-
-    Typer renders help via rich, whose box characters cp1252 and cp437 cannot encode,
-    so `unsloth --help` dies once stdout is a pipe or a file. Windows gets UTF-8, as
-    unsloth/__init__ already does; elsewhere the caller's encoding is kept and only
-    the error handler is relaxed, so an explicit PYTHONIOENCODING still picks the
-    bytes and only loses unencodable glyphs.
-
-    Called at most once per process. The console script reaches it twice, from
-    the import-time gate and again through _prepare_entry_point, and off Windows
-    the second call did repeat the work: passing encoding = None keeps the
-    caller's encoding, so the "already utf" guard below cannot become true and a
-    C-locale console was reconfigured, and flushed, one time more than the
-    console script ever did before this file grew a second entry route.
-    """
+    """Runs once: off Windows a second call would reconfigure the streams more than the one time needed."""
     global _streams_reconfigured
     if _streams_reconfigured:
         return
@@ -53,12 +39,19 @@ def _reconfigure_entry_point_streams():
 if _is_entry_point:
     _reconfigure_entry_point_streams()
 
-# Before typer and the command imports: notebooks run this right after `pip install --no-deps unsloth`.
-# `-m` alone could be a host package importing us.
+# Runs before typer: notebooks call this right after `pip install --no-deps unsloth`.
 _orig_argv = getattr(_sys, "orig_argv", [])
 _runs_unsloth_cli = "-munsloth_cli" in _orig_argv or any(
     a == "-m" and b == "unsloth_cli" for a, b in zip(_orig_argv, _orig_argv[1:])
 )
+# Before typer loads native libraries; the backend helper is not importable this early, so it is inlined.
+if _sys.platform == "win32" and (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)):
+    try:
+        import ctypes as _ctypes
+        _kernel32 = _ctypes.WinDLL("kernel32")
+        _kernel32.SetErrorMode(_kernel32.GetErrorMode() | 0x0001)  # SEM_FAILCRITICALERRORS
+    except Exception:  # noqa: BLE001
+        pass
 if (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)) and _sys.argv[1:2] == [
     "install-kernels"
 ]:
@@ -71,7 +64,7 @@ if (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)) and _sys.arg
 
 from unsloth_cli._system_dir_guard import check_working_directory as _check_working_directory
 
-# Move out of System32 before command imports: STUDIO_HOME resolves at import, and a relative UNSLOTH_STUDIO_HOME would hit System32.
+# Runs before command imports: STUDIO_HOME resolves at import and must not land in System32.
 _startup_guard = (
     _check_working_directory(_sys.argv[1:], _os.environ, _sys.platform) if _is_entry_point else None
 )
@@ -80,7 +73,7 @@ from unsloth_cli._ssl_keylog import (
     drop_unwritable_ssl_keylog_file as _drop_unwritable_ssl_keylog_file,
 )
 
-# After the move, so a relative path is judged where ssl opens it; before any HTTPS client, since backend workers inherit it.
+# After the move, so relative paths resolve as ssl opens them; before any HTTPS client.
 if _is_entry_point:
     _drop_unwritable_ssl_keylog_file()
 
@@ -109,8 +102,7 @@ _COMMAND_ORDER = (
     "connect",
 )
 
-# Only a real dispatch loads command modules on first use; help, version, completion and library
-# imports stay eager so Desktop's `unsloth -h` probe still fails when any command module is broken.
+# Help, version and completion load eagerly so `unsloth -h` fails when any command module is broken.
 _EAGER_TOKENS = frozenset(
     ("-h", "--help", "-V", "--version", "--install-completion", "--show-completion")
 )
@@ -124,6 +116,11 @@ _load_every_command = not _windows_studio_mutation_entry and (
     or "_UNSLOTH_COMPLETE" in _os.environ
 )
 del _cli_args
+
+# Before any command module: several import studio.backend at module level.
+from unsloth_cli._studio_package import use_own_studio_package as _use_own_studio_package
+
+_use_own_studio_package()
 
 if _load_every_command:
     from unsloth_cli.commands.train import train
@@ -145,16 +142,7 @@ _entry_point_prepared = False
 
 
 def _prepare_entry_point():
-    """Apply the `unsloth` console-script behaviour to this process.
-
-    Split out for `python -m unsloth_cli`, which cannot use the argv[0] check
-    above: `-m` imports this package in order to find unsloth_cli/__main__.py,
-    so __init__ runs while sys.argv[0] is still "-m" and the gate cannot fire.
-    __main__ rewrites argv[0] and calls this instead.
-
-    Idempotent, because the console script reaches it through the gate below
-    and only the module entry calls it by hand.
-    """
+    """For `python -m unsloth_cli`, which cannot use the argv[0] gate: __init__ runs while argv[0] is still "-m"."""
     global _entry_point_prepared
     if _entry_point_prepared:
         return
@@ -165,7 +153,6 @@ def _prepare_entry_point():
     _entry_point_prepared = True
 
 
-# Canonicalise `-np<N>` only under the console-script; imports keep their argv intact.
 if _is_entry_point:
     _prepare_entry_point()
 del _entry_base, _is_entry_point, _orig_argv, _runs_unsloth_cli
@@ -191,13 +178,7 @@ except Exception:  # pragma: no cover - a typer without the public group class
 if _TyperGroup is not None:
 
     class _ArgvCapturingGroup(_TyperGroup):
-        """Remember the tokens this invocation was given.
-
-        Click hands the group its full argument list here and then keeps the tail
-        on the child context, out of the callback's reach. Both `app(args = [...])`
-        and CliRunner reach this, so a library call is classified by its own
-        arguments rather than by the host's argv.
-        """
+        """Keeps this invocation's own args, which click does not expose to the callback."""
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -223,9 +204,7 @@ app = typer.Typer(
 
 
 def _invocation_args(ctx):
-    """The invocation's own args, not sys.argv: a library calling app(args=...) or CliRunner would
-    have someone else's command line classified and could move the process out from under the
-    caller's relative paths; the console script is classified at import from real argv."""
+    """Not sys.argv: under app(args=...) or CliRunner that is someone else's command line."""
     captured = ctx.meta.get(_ARGV_META_KEY)
     if captured is not None:
         return list(captured)
@@ -323,8 +302,6 @@ def _register_command(app, name):
         )
     elif name == "connect":
         from unsloth_cli.commands.start import start_app
-
-        # backwards-compatible hidden alias: `unsloth connect` routes to `unsloth start`.
         app.add_typer(
             start_app,
             name = "connect",
@@ -334,7 +311,7 @@ def _register_command(app, name):
     elif name == "run":
         from unsloth_cli.commands.studio import run as studio_run, _LlamaPassthroughCommand
 
-        # top-level `unsloth run` aliases `unsloth studio run`; same context so unknown flags pass through to llama-server.
+        # Same context as `unsloth studio run`, so unknown flags pass through to llama-server.
         app.command(
             "run",
             cls = _LlamaPassthroughCommand,
@@ -358,8 +335,6 @@ _PENDING = object()
 
 
 class _LazyCommands(_MutableMapping):
-    """`group.commands` whose pending entries build on first lookup."""
-
     def __init__(self, eager, lazy_names):
         self._commands = {}
         for name in _COMMAND_ORDER:

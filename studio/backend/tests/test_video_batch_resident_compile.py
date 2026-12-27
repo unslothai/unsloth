@@ -677,6 +677,28 @@ def test_a_row_cap_below_every_compiled_size_records_and_compiles_nothing(reside
     video_batch_compile.close(state)
 
 
+def test_an_idle_compile_is_in_flight_until_its_result_is_recorded(resident, monkeypatch):
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    shapes = video_batch_compile.shapes(state, create = True)
+    note, seen = shapes.note, []
+
+    def watched(*args):
+        # The compile itself is over here; its result is not recorded yet.
+        job = shapes.job
+        seen.append((job.compiling(), shapes.schedule(), shapes.job is job))
+        note(*args)
+
+    monkeypatch.setattr(shapes, "note", watched)
+    _record_and_compile(state, dit)
+    shapes.job.wait()
+    assert seen == [(True, True, True)] * len(video_batch_compile.SIZES)
+    assert not shapes.job.compiling()
+    video_batch_compile.close(state)
+
+
 def test_a_finished_idle_compile_drops_its_input_clones(resident):
     log: list = []
     dit = _dit(log)

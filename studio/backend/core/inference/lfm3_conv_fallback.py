@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LFM3's remote Triton conv dies with ``PassManager::run failed`` where Triton cannot build for the card (gfx101x on Triton 3.9); use its torch path there."""
+"""LFM3's remote Triton conv crashes on cards Triton cannot build for."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _model_cuda_indices(model: Any) -> set[int]:
 
 def _guarded(original: Any, runs_on: Callable[[int], bool]):
     def gate(hidden_states, weight, *args, **kwargs):
-        # Module-wide gate: a model on a card Triton does support keeps the kernel.
+        # A card Triton supports keeps the kernel.
         device = getattr(hidden_states, "device", None)
         if getattr(device, "type", None) != "cuda" or not runs_on(device.index or 0):
             return False
@@ -51,7 +51,6 @@ def disable_lfm3_triton_conv_where_unsupported(
     log: Any = None,
     runs_on: Optional[Callable[[int], bool]] = None,
 ) -> list[str]:
-    """Make every loaded remote-code module's ``can_use_lfm3_conv`` refuse tensors on a ROCm card Triton cannot run on."""
     if not is_rocm_torch(torch):
         return []
     runs_on = runs_on or _core_probe()

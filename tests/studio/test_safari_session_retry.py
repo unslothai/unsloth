@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Retries only Safari session creation, bounded; the last error re-raises, so a dead Safari fails."""
+"""Retries only Safari session creation, bounded; the last error re-raises."""
 
 from __future__ import annotations
 
@@ -71,7 +71,6 @@ REPO = HERE.parents[1]
 
 
 def _safari_drivers() -> list[Path]:
-    """Every file under tests/ that opens a native Safari WebDriver session."""
     found = []
     for path in sorted((REPO / "tests").rglob("*.py")):
         text = path.read_text(encoding = "utf-8", errors = "replace")

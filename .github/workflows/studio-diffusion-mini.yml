@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# diffusion_mini CPU tier: tiny random-weight copies of Studio image / video families rendered through Studio's own
-# backends with each lever on and off, merge base vs head, then compared. Harness: .github/scripts/diffusion_mini
-# (vendored, VENDORED.json). Require `diffusion mini verdict`: FAIL on a blocking flag, VOID (never a pass) on a
-# missing shard or family. The harness, map and shard plan come from the merge base, so a PR cannot weaken its own
-# check. No secrets: configs are fetched anonymously from pinned public revisions and sha256-checked.
+# The harness, map and shard plan come from the merge base, so a PR cannot weaken its own check.
 
 name: Studio diffusion mini
 
@@ -321,8 +317,7 @@ jobs:
   verdict:
     name: diffusion mini verdict
     needs: [plan, shard]
-    # Not always(): a cancelled run (a newer push, a cleared queue) has nothing to judge and must not
-    # leave a red verdict on the PR. A plan that failed or timed out still reaches the VOID step.
+    # Not always(): a cancelled run has nothing to judge and must not leave a red verdict on the PR.
     if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

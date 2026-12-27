@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type { NodeConfig, SeedConfig } from "../../types";
 
 const DEFAULT_CHUNK_SIZE = 1200;
@@ -11,7 +12,7 @@ const GITHUB_ITEM_TYPES = new Set(["issues", "pulls", "commits"]);
 function parseIntStrict(value: string | undefined): number | null {
   const trimmed = value?.trim();
   if (!trimmed) return null;
-  const num = Number(value);
+  const num = Number(normalizeTypedNumber(trimmed, true));
   if (!Number.isFinite(num) || !Number.isInteger(num)) return null;
   return num;
 }
@@ -34,8 +35,6 @@ export function buildSeedConfig(
   const seedSourceType = config.seed_source_type ?? "hf";
   const path = config.hf_path.trim();
 
-  // Only a user-set endpoint: the backend fetches the seed with its own HF_ENDPOINT, and must not
-  // receive a remote browser's value.
   const endpoint = config.hf_endpoint?.trim() || null;
   const token = config.hf_token?.trim() || null;
 
@@ -55,14 +54,12 @@ export function buildSeedConfig(
       errors.push(`Seed ${config.name}: selection partition invalid.`);
       return undefined;
     }
-    // biome-ignore lint/style/useNamingConvention: api schema
     selectionStrategy = { index, num_partitions: numPartitions };
   }
 
   let source: Record<string, unknown>;
   if (seedSourceType === "hf") {
     source = {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "hf",
       path,
       token,
@@ -71,12 +68,9 @@ export function buildSeedConfig(
   } else if (seedSourceType === "unstructured") {
     const { chunkSize, chunkOverlap } = resolveChunking(config);
     source = {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "unstructured",
       paths: config.resolved_paths?.length ? config.resolved_paths : [config.hf_path],
-      // biome-ignore lint/style/useNamingConvention: api schema
       chunk_size: chunkSize,
-      // biome-ignore lint/style/useNamingConvention: api schema
       chunk_overlap: chunkOverlap,
     };
   } else if (seedSourceType === "github_repo") {
@@ -120,21 +114,16 @@ export function buildSeedConfig(
       return undefined;
     }
     source = {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "github_repo",
       repos,
       token: (config.github_token ?? "").trim(),
-      // biome-ignore lint/style/useNamingConvention: api schema
       item_types: itemTypes,
       limit: limitNum,
-      // biome-ignore lint/style/useNamingConvention: api schema
       include_comments: config.github_include_comments ?? true,
-      // biome-ignore lint/style/useNamingConvention: api schema
       max_comments_per_item: maxCommentsNum,
     };
   } else {
     source = {
-      // biome-ignore lint/style/useNamingConvention: api schema
       seed_type: "local",
       path,
     };
@@ -142,9 +131,7 @@ export function buildSeedConfig(
 
   return {
     source,
-    // biome-ignore lint/style/useNamingConvention: api schema
     sampling_strategy: config.sampling_strategy,
-    // biome-ignore lint/style/useNamingConvention: api schema
     selection_strategy: selectionStrategy,
   };
 }
@@ -201,10 +188,8 @@ export function buildSeedDropProcessor(
     return null;
   }
   return {
-    // biome-ignore lint/style/useNamingConvention: api schema
     processor_type: "drop_columns",
     name: "drop_seed_columns",
-    // biome-ignore lint/style/useNamingConvention: api schema
     column_names: cols,
   };
 }
