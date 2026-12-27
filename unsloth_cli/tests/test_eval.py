@@ -666,6 +666,7 @@ def test_unsloth_backend_writes_results(env, tmp_path):
     assert env["load_kwargs"]["load_in_4bit"] is True
     assert env["for_inference"]
     assert env["hflm"]["max_length"] == 2048 and env["hflm"]["batch_size"] == "auto"
+    assert type(env["model"]).__name__ == "_SharedPromptLM"
     assert env["tasks"] == ["gsm8k"] and env["task_managers"] == 1
     assert env["kwargs"]["log_samples"] is False
     saved = json.loads((tmp_path / "out" / "results.json").read_text())
