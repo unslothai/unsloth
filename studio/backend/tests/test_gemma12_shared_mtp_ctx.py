@@ -47,7 +47,8 @@ def test_resident_gemma12_draft_price(tmp_path):
     )
     for name, cid in ids.items():
         before, after = off[cid][2], on[cid][2]
-        if name not in ("auto12", "two", "windows", "arc"):
+        # "arc": with a full context Vulkan takes several hundred MiB more than planned.
+        if name not in ("auto12", "two", "windows"):
             assert after == before
             continue
         assert h.flag(before, "--spec-draft-n-ubatch") == h.flag(before, "--parallel")

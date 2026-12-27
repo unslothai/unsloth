@@ -52873,7 +52873,7 @@ class LlamaCppBackend:
                             )
                         return _res_apu_cache[0]
 
-                    _all_layers_placed = bool(
+                    _res_resident = bool(
                         gpus
                         and not use_fit
                         and not tensor_parallel
@@ -52885,9 +52885,6 @@ class LlamaCppBackend:
                         and _layer_count_keeps_every_layer_on_gpu(
                             extra_args, os.environ, self.n_layers
                         )
-                    )
-                    _res_resident = bool(
-                        _all_layers_placed
                         and (
                             not is_vulkan_backend
                             or _res_ub_switch == "on"
@@ -53480,17 +53477,7 @@ class LlamaCppBackend:
                     )
                     if (
                         _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
-                        and (
-                            _res_resident
-                            or (
-                                _gemma12_shared
-                                and is_vulkan_backend
-                                and _all_layers_placed
-                                and self._discrete_gpu_for_expert_spill(
-                                    gpu_indices, _detected_gpus, _shared_gpu_ids
-                                )
-                            )
-                        )
+                        and _res_resident
                         and not _moe_cache_candidate
                         and sys.platform in ("linux", "win32")
                         and len(_detected_gpus or ()) == len(gpus) == 1
@@ -53552,11 +53539,8 @@ class LlamaCppBackend:
                         and effective_ctx == _vram_fit_ctx == max_available_ctx
                         and (8192 if _gemma_shared_res_ub is not None else 65536) <= effective_ctx
                         and effective_ctx // 256 < original_ctx // 256
-                        and (
-                            (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
-                            in ("cuda", "rocm")
-                            or (_gemma12_shared and _gemma_rd_backend == "vulkan")
-                        )
+                        and (_gemma_rd_backend := self._mtp_draft_gpu_backend(binary))
+                        in ("cuda", "rocm")
                         and (
                             _gemma_shared_res_ub is not None
                             or _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) == "on"
