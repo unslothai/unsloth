@@ -47434,6 +47434,9 @@ class LlamaCppBackend:
                     )
                     _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache or _env_draft_ck
                     _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache or _env_draft_cv
+                    _mtp_draft_mirrors_main = bool(
+                        _budget_draft_cache and not (spec_draft_cache_type or "").strip()
+                    )
 
                     # Byte-accurate drafter reserve when dims allow; None selects the flat fallback.
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
@@ -47562,17 +47565,27 @@ class LlamaCppBackend:
                         ctx: int,
                         slots: Optional[int] = None,
                         ubatch: Optional[int] = None,
+                        main_kv_type: Optional[str] = None,
                     ) -> int:
                         if mtp_overhead_fn is None:
                             return 0
                         if _gemma_resident_draft_ub:
                             ubatch = _gemma_resident_draft_ub
+                        # Another main type moves only a mirrored drafter cache, not one set by hand.
+                        types = (
+                            {"_ck": main_kv_type, "_cv": main_kv_type}
+                            if main_kv_type and _mtp_draft_mirrors_main
+                            else {}
+                        )
                         if slots is None:
                             if ubatch:
-                                return mtp_overhead_fn(ctx, _n_ubatch = ubatch)
-                            return mtp_overhead_fn(ctx)
+                                return mtp_overhead_fn(ctx, _n_ubatch = ubatch, **types)
+                            return mtp_overhead_fn(ctx, **types)
                         return mtp_overhead_fn(
-                            ctx, _np = slots, _n_ubatch = ubatch if ubatch else _effective_ubatch
+                            ctx,
+                            _np = slots,
+                            _n_ubatch = ubatch if ubatch else _effective_ubatch,
+                            **types,
                         )
 
                     def _kv_bytes(
@@ -47917,6 +47930,8 @@ class LlamaCppBackend:
                             if _cpu_draft_target_state(effective_ctx) > 0
                             else None
                         )
+                        # A drafter in host RAM keeps its cache there too, so nothing here depends on its type.
+                        _mtp_draft_mirrors_main = False
                         _mtp_kv_unsized = False
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
@@ -48122,6 +48137,7 @@ class LlamaCppBackend:
                             need: int,
                             devices: list,
                             ctx: Optional[int] = None,
+                            kv_type: Optional[str] = None,
                         ) -> bool:
                             _probe_ctx_at = _mm_floor_ctx if ctx is None else ctx
                             return (
@@ -48131,9 +48147,11 @@ class LlamaCppBackend:
                                     usable_fraction = _mm_frac,
                                     total_by_idx = total_by_idx,
                                     per_device_overhead_bytes = _pipeline_overhead_bytes
-                                    + _cc_bytes(_probe_ctx_at),
+                                    + _cc_bytes(_probe_ctx_at, cache_type = kv_type),
                                     min_gpus = _layer_min_gpus,
-                                    split_extra_bytes = _cc_split_extra(_probe_ctx_at),
+                                    split_extra_bytes = _cc_split_extra(
+                                        _probe_ctx_at, cache_type = kv_type
+                                    ),
                                     shared_gpu_ids = _shared_gpu_ids,
                                 )
                                 if _mm_split_aware
@@ -48262,7 +48280,7 @@ class LlamaCppBackend:
                                 if slots is None:
                                     kv = _kv_bytes(ctx, kv_type = kv_type)
                                     cc = _cc_bytes(ctx, cache_type = kv_type)
-                                    mtp = _mtp_bytes(ctx)
+                                    mtp = _mtp_bytes(ctx, main_kv_type = kv_type)
                                 else:
                                     _ub = _ubatch_for_slots(slots)
                                     kv = self._estimate_kv_cache_bytes(
@@ -48275,7 +48293,7 @@ class LlamaCppBackend:
                                         flash_attn = planned_flash_attn,
                                     )
                                     cc = _cc_bytes(ctx, 1, slots, kv_type or _mm_step_type)
-                                    mtp = _mtp_bytes(ctx, slots, _ub)
+                                    mtp = _mtp_bytes(ctx, slots, _ub, kv_type)
                                 need = (
                                     gguf_size
                                     - _host_input_bytes_now(gguf_size)
@@ -48288,7 +48306,9 @@ class LlamaCppBackend:
                                 )
                                 if drafter:
                                     need += self._MTP_DRAFT_COMPUTE_BYTES + mtp
-                                return not _mm_probe_needs_fit(need, _mm_budgeted_gpus, ctx)
+                                return not _mm_probe_needs_fit(
+                                    need, _mm_budgeted_gpus, ctx, kv_type
+                                )
 
                             def _mm_max_ctx(
                                 proj: int,

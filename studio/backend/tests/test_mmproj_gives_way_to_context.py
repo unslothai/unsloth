@@ -60,6 +60,8 @@ def test_projector_placement_over_free_vram(tmp_path):
 
 KV_TYPES = ("auto", "f16", "q8_0", "q4_0")
 TWO_CARDS = H.PROFILES["rtx4070tis+rtx3060"]
+VULKAN_32 = "vulkan-linux|muse_glimmer_q4kxl|v32|g4|r64|"
+DRAFT_Q8 = ["--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0"]
 
 
 @pytest.mark.parametrize(
@@ -71,9 +73,13 @@ TWO_CARDS = H.PROFILES["rtx4070tis+rtx3060"]
         # From 23,700 the 1M limit of the model leaves q4_0 less than twice the context.
         (MUSE, {**CARD, "spec": "off"}, (21100, 23600, 23700, 23800, 24500)),
         # One slot would not double the context here, the four that launch do.
-        (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15400)),
+        # At 15,885 the f16 compute buffer of each card decides.
+        (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15885, 15887)),
+        # On Vulkan the drafter's cache follows the main type, unless it is set by hand.
+        (VULKAN_32, {}, (26683, 26740, 26801)),
+        (VULKAN_32, {"extra_args": DRAFT_Q8}, (26683, 26740, 26801)),
     ],
-    ids = ["cuda", "rocm", "no_drafter", "two_cards"],
+    ids = ["cuda", "rocm", "no_drafter", "two_cards", "vulkan", "vulkan_draft_q8"],
 )
 def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
     profiles = {
