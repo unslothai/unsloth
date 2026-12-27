@@ -214,7 +214,8 @@ def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
     auto, hand, before = on[QWEN4_16 + "auto"], on[QWEN4_16 + "ctx64"], off[QWEN4_16 + "ctx64"]
     assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
     assert _facts(hand) == _facts(before) == (2, 65536, 2, "f16")
-    same = lambda row: L._argv_without_run_values(row[2], {"--fit-target"})
+    # What is left in RAM decides the size of the parking space.
+    same = lambda row: L._argv_without_run_values(row[2], {"--fit-target", "--preempt-ram"})
     assert same(hand) == same(before)
     pool, graphs = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
     assert [before[0]["env_added"].get(k) for k in (pool, graphs)] == ["192", None]
@@ -233,7 +234,7 @@ def test_more_than_one_slot_keeps_every_argument(plans):
         same = [
             [
                 a
-                for a in L._argv_without_run_values(row[2], {"--fit-target"})
+                for a in L._argv_without_run_values(row[2], {"--fit-target", "--preempt-ram"})
                 if a not in ("--fit-ctx",)
             ]
             for row in (on[cell], off[cell])
