@@ -574,6 +574,36 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
+    room = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "416", "GGML_CUDA_GRAPH_RESERVE_MIB": "416"}
+    thin = {"cuda_card": ("NVIDIA GeForce RTX 4060", "8.9"), "total_mib": 8188, "width": 8}
+    profiles = {
+        **H.PROFILES,
+        "x8": thin,
+        "x8_off": {**thin, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "x8_512": {**thin, "extra_args": ["--fit-target", "512"]},
+        "x8_864": {**thin, "extra_args": ["--fit-target", "864"]},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell + p for p in ("x8", "x8_off", "x8_512", "x8_864")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    auto, off, old, new = (
+        (
+            H.normalize(plans[i][0]["argv"], None),
+            {k: v for k, v in plans[i][0]["env_added"].items() if not k.startswith("UNSLOTH_")},
+        )
+        for i in ids
+    )
+    assert H.flag(off[0], "--fit-target") == "512" and not room.keys() & off[1].keys()
+    want = ["864" if f == "--fit-target" else x for f, x in zip(["", *off[0]], off[0])]
+    assert auto == (want, {**off[1], **room})
+    # The reserve of today or of before, typed, keeps the rest of the plan (the processor's share of the experts too).
+    assert new == auto and old == off
+    assert "--moe-cache-cpu-share" in old[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_qwen36_moves_the_fit_target_and_both_limits_together(tmp_path):
     limit, switch = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
     lib = {"pin_oi_lib": True}

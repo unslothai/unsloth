@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 30,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 32,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -854,6 +854,9 @@ Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
 IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
 Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
 IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH_SPEC, *LOCKED))
+Q8_ALONE = (*Q8, "--spec-type", "none")
+Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
+IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
 
 
@@ -875,6 +878,14 @@ def _but(launch, **changed):
         (IQ3_12, ("384", "384"), None),
         (Q4_16, ("288", "224"), "608"),
         (IQ3_16, ("256", "384"), None),
+        (Q4_8, ("416", "416"), "864"),
+        (_but(Q4_8, free = 8192), ("416", "416"), "864"),
+        (IQ3_8, ("416", "416"), "864"),
+        (_but(IQ3_8, free = 7169), (None, None), None),  # drafts from here on
+        (_but(Q4_8, more = Q8_ALONE), ("416", "416"), "864"),  # 32 GB of RAM: the file stays mapped
+        (_but(IQ3_8, more = Q8_ALONE), (None, None), None),
+        (_but(Q4_8, ubatch = "512"), (None, None), None),
+        (_but(Q4_8, target = "768"), (None, None), None),
         (_but(Q4_10, free = 7650), (None, None), None),
         (_but(Q4_10, ubatch = "1024"), (None, None), None),
         (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),

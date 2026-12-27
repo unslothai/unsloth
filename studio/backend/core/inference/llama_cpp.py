@@ -18620,6 +18620,23 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
+    # 8 GB kept 128 MiB. RTX 3070 Ti: 416 MiB, 16K prompts 1.46x, a whole turn at 31K 0.965x (2026-12-27).
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            quant,
+            free,
+            416,
+            416,
+            launch = (32768, 1024, "q8_0", None),
+            pinned = pinned,
+            fit_target = 864,
+        )
+        for quant, free, pinned in (
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, False),
+            (_QWEN4_LONG_CTX_QUANTS[1], (_KV_LEND_FREE_MIB_8[0], 7168), True),
+        )
+    ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -45402,10 +45419,13 @@ class LlamaCppBackend:
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         if margin is not None:
             rows = tuple(
+                r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
+            )
+        if margin is not None or self._typed_fit_target_stays(cmd, _env):
+            rows = tuple(
                 r
                 for r in rows
-                if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
-                and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
@@ -45593,6 +45613,11 @@ class LlamaCppBackend:
         )
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
+    def _typed_fit_target_stays(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        """The user typed the target of Auto's plan: raising it would cost them that plan."""
+        typed = getattr(self, "_as_auto_fit_target", None)
+        return typed is not None and typed == _single_device_fit_margin(cmd, env)
+
     def _cache_fit_target_spawn_argv(
         self,
         cmd: list[str],
@@ -45615,8 +45640,9 @@ class LlamaCppBackend:
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
-                or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
+            if raised is None and not self._typed_fit_target_stays(cmd, env):
+                raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
             raised = (
@@ -45913,6 +45939,9 @@ class LlamaCppBackend:
             _as_auto_no_projector = extra_args_disable_mmproj(extra_args)
             disable_vision = disable_vision or _as_auto_no_projector
             extra_args, _as_auto_switches = args_beside_auto(extra_args)
+        self._as_auto_fit_target = (
+            fit_target_margin_in(_as_auto_try.extra_args, None) if _as_auto_trial else None
+        )
         if n_threads is None:
             n_threads = _restricted_cpu_default_threads(extra_args)
         # The commit strips the LoRA flag from the extras, so reloads never inherit it.
