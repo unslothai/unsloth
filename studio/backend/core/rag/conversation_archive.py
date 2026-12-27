@@ -87,7 +87,7 @@ def _writes(fn):
 
 
 class _RecallSession:
-    __slots__ = ("generation", "lexical", "matching", "transcripts", "by_words", "focused")
+    __slots__ = ("generation", "lexical", "matching", "transcripts", "by_words", "focused", "later")
 
     def __init__(self):
         self.generation = _write_generation
@@ -96,6 +96,7 @@ class _RecallSession:
         self.transcripts: dict = {}
         self.by_words: dict = {}
         self.focused: dict = {}
+        self.later: dict = {}
 
     def current(self) -> "_RecallSession":
         if self.generation != _write_generation:
@@ -2913,6 +2914,7 @@ def _recall_transcript(branch_messages, thread_id: str):
 _LATER_TURNS = 2
 # And this many where the passages leave room.
 _LATER_TURNS_IN_FREE_ROOM = 20
+_LATER_READ = 64
 
 
 def _asks_by_words(conn, scope: str, query: str, on_branch) -> bool:
@@ -2994,19 +2996,21 @@ def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch)
         # Remembered from the search by meaning: nothing is embedded or probed again.
         embedding_model = retrieval._query_vector(query, model)[1],
     )
-    rows = store.chunks_by_id(conn, [chunk_id for chunk_id, _ in near])
     found: dict = {}
-    for chunk_id, score in near:
-        later = rows.get(chunk_id)
-        if (
-            later
-            and later["document_id"] != row["document_id"]
-            and _conversation_order(later) > _conversation_order(row)
-            and on_branch(later["document_id"])
-        ):
-            found[chunk_id] = retrieval.Hit(chunk_id, score, dense_score = score), later
-            if len(found) == _LATER_TURNS_IN_FREE_ROOM:
-                break
+    for start in range(0, len(near), _LATER_READ):
+        some = near[start : start + _LATER_READ]
+        rows = store.chunks_by_id(conn, [chunk_id for chunk_id, _ in some])
+        for chunk_id, score in some:
+            later = rows.get(chunk_id)
+            if (
+                later
+                and later["document_id"] != row["document_id"]
+                and _conversation_order(later) > _conversation_order(row)
+                and on_branch(later["document_id"])
+            ):
+                found[chunk_id] = retrieval.Hit(chunk_id, score, dense_score = score), later
+                if len(found) == _LATER_TURNS_IN_FREE_ROOM:
+                    return found
     return found
 
 
@@ -3631,7 +3635,12 @@ def _recall(
             best = max(hits, key = lambda hit: hit.dense_score or 0.0)
             later = {}
             if limit > 1:
-                later = _what_came_after(conn, scope, query, hits, model, on_branch)
+                known = session.later if session is not None else {}
+                asked = (*asked, best.chunk_id)
+                later = known.get(asked)
+                if later is None:
+                    later = _what_came_after(conn, scope, query, hits, model, on_branch)
+                    known[asked] = later
                 rows.update((chunk_id, row) for chunk_id, (_, row) in later.items())
             hits = _no_longer_than(
                 plain,
