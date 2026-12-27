@@ -344,11 +344,6 @@ def own_card(pc, monkeypatch):
     return load
 
 
-@pytest.fixture(params = ["vulkan", "cuda"])
-def accelerator(request):
-    return request.param
-
-
 def _offloaded(own_card, monkeypatch, *args, **kwargs):
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "0")
@@ -357,37 +352,69 @@ def _offloaded(own_card, monkeypatch, *args, **kwargs):
     return flags
 
 
-def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(
-    own_card, monkeypatch, accelerator
-):
-    before = _offloaded(own_card, monkeypatch, 31_000, accelerator)
-    flags = own_card(31_000, accelerator)
+def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(own_card, monkeypatch):
+    before = _offloaded(own_card, monkeypatch, 31_000)
+    flags = own_card(31_000)
     assert "--offload-to-cpu" not in flags and "--params-backend" in flags
     # Same encoder device and tiles, so the same picture.
     assert [f for f in flags if f not in ("--params-backend", "te=cpu")] == list(before[1:])
 
 
-def test_a_card_without_the_room_keeps_the_offload(own_card, monkeypatch, accelerator):
+def test_an_nvidia_card_through_cuda_keeps_the_offload(own_card):
+    assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+def test_a_card_without_the_room_keeps_the_offload(own_card, monkeypatch):
     for free_mib in (4_000, 7_800, 11_500):
-        before = _offloaded(own_card, monkeypatch, free_mib, accelerator)
-        assert own_card(free_mib, accelerator) == before
+        assert own_card(free_mib) == _offloaded(own_card, monkeypatch, free_mib)
 
 
 def test_the_tiles_of_the_offload_come_before_the_speed(own_card, monkeypatch):
     # Room for the weights, but not beside the larger tile the card decodes when they are gone.
-    before = _offloaded(own_card, monkeypatch, 24_000, "cuda")
-    assert own_card(24_000, "cuda") == before
+    whole = ((2048, 18_440), (1536, 8_181), (1024, 3_315))
+    monkeypatch.setattr(args_mod, "whole_vae_tiles", lambda *_a, **_k: whole)
+    before = _offloaded(own_card, monkeypatch, 24_000)
+    assert before[before.index("--vae-tile-size") + 1] == "2048"
+    assert own_card(24_000) == before
+    assert "--offload-to-cpu" not in own_card(31_000)
+
+
+def test_the_room_holds_a_large_picture_with_two_reference_photos(own_card):
+    """FLUX.2 klein Q4_K_M on Vulkan above its weights, MiB: 7132 in the steps at 2048 px."""
+    weights = KLEIN["/m/k.gguf"] + KLEIN["/m/v.sft"]
+    kept = [mib for mib in range(8_000, 31_000, 250) if "--offload-to-cpu" not in own_card(mib)]
+    assert kept and min(kept) - weights >= 7_132 + 1_536
+    assert kept == list(range(min(kept), 31_000, 250))
 
 
 @pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
-def test_an_offload_the_user_chose_stays_on_an_own_card(own_card, accelerator, asked_for):
-    assert own_card(31_000, accelerator, **asked_for)[0] == "--offload-to-cpu"
+def test_an_offload_the_user_chose_stays_on_an_own_card(own_card, asked_for):
+    assert own_card(31_000, **asked_for)[0] == "--offload-to-cpu"
 
 
-def test_a_lowered_vram_budget_keeps_the_offload_on_an_own_card(own_card, monkeypatch, accelerator):
+def test_a_lowered_vram_budget_keeps_the_offload_on_an_own_card(own_card, monkeypatch):
     from core.inference import diffusion_memory
     monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda base: 1000)
-    assert own_card(31_000, accelerator)[0] == "--offload-to-cpu"
+    assert own_card(31_000)[0] == "--offload-to-cpu"
+
+
+def test_a_chat_model_gets_the_card_of_a_kept_picture_model(monkeypatch):
+    from core.inference import diffusion_engine_router, gpu_arbiter
+
+    stopped = []
+    backend = SdCppDiffusionBackend()
+    backend._state = types.SimpleNamespace(
+        server = types.SimpleNamespace(stop = lambda *a, **k: stopped.append(1)),
+        offload_flags = RESIDENT[1:],
+        lora_copies = types.SimpleNamespace(close = lambda: None),
+    )
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: backend)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {})
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    gpu_arbiter.acquire_for(gpu_arbiter.DIFFUSION)
+    assert not stopped
+    gpu_arbiter.acquire_for(gpu_arbiter.CHAT)
+    assert stopped and backend._state is None
 
 
 @pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])

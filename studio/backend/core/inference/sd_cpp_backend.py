@@ -3850,7 +3850,8 @@ def _igpu_reserved_holds_model(
 
 
 KEEP_ON_CARD_ENV = "UNSLOTH_SD_CPP_KEEP_ON_CARD"
-# Left free beside the weights for the steps of a large picture.
+# Left free beside the weights with CARD_RESERVE_MIB. FLUX.2 klein at 2048 px with two reference photos takes
+# 7132 MiB for its steps; the tile size already leaves the room of its own decode.
 _CARD_RESIDENT_ROOM_MIB = 8192
 
 
@@ -3865,13 +3866,10 @@ def _card_resident_flags(
     offload: Sequence[str],
     files: Any,
     binary: Optional[str],
-    klass: Optional[str],
-    description: Optional[str],
-    ordinal: Optional[int],
     family: Optional[str],
     read: Callable[[Optional[str]], Optional[dict]],
 ) -> Optional[tuple[str, ...]]:
-    """The offload plan without its copy of the weights at each picture, for a graphics card that holds them.
+    """The offload plan without its copy of the weights at each picture, for a Vulkan card that holds them.
     The text encoder and the tiles stay as they are, so the picture does too. None keeps the offload."""
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, file_mib
@@ -3885,19 +3883,16 @@ def _card_resident_flags(
         or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
     ):
         return None
-    if klass == "vulkan":
-        row = read(binary)
-        if row is None or row.get("is_igpu"):
-            return None
-        free, total = int(row["free_mib"]), int(row.get("total_mib") or 0)
-    else:
-        free, total = _unmeasured_card_free_mib(klass, description, ordinal)
+    row = read(binary)
+    if row is None or row.get("is_igpu"):
+        return None
+    free, total = int(row["free_mib"]), int(row.get("total_mib") or 0)
     dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
-    if free is None or not dit or _user_budget_reserve_mib(total or free) > 0:
+    if not dit or _user_budget_reserve_mib(total or free) > 0:
         return None
     room = free - CARD_RESERVE_MIB - dit
     tile = sd_cpp_args_mod.gpu_vae_tile_size(
-        room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary)
+        room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
     )
     fits = (
         room - vae >= _CARD_RESIDENT_ROOM_MIB
@@ -4902,22 +4897,19 @@ class SdCppDiffusionBackend:
                 if placed == "cpu":
                     return placed, ()
                 read = functools.lru_cache(maxsize = None)(_vulkan_card_row)
+                # Through CUDA the copies cost too little time to hold the card's memory for them.
                 automatic = (
                     unmeasured
+                    and klass == "vulkan"
                     and not cpu_offload
                     and (memory_mode or "").strip().lower() in ("", "auto")
                 )
-                if (
-                    automatic
-                    and klass == "vulkan"
-                    and _igpu_reserved_holds_model(files, binary, read)
-                ):
+                if automatic and _igpu_reserved_holds_model(files, binary, read):
                     return placed, _IGPU_RESIDENT_FLAGS
-                listed = sd_cpp_listed_device(binary)[1] if unmeasured and binary else None
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
-                    listed,
+                    sd_cpp_listed_device(binary)[1] if binary else None,
                     gpu_ordinal,
                 ):
                     unmeasured = automatic = False
@@ -4935,11 +4927,11 @@ class SdCppDiffusionBackend:
                         read = read,
                     )
                 )
-                resident = None
-                if automatic:
-                    resident = _card_resident_flags(
-                        flags, files, binary, klass, listed, gpu_ordinal, fam.name, read
-                    )
+                resident = (
+                    _card_resident_flags(flags, files, binary, fam.name, read)
+                    if automatic
+                    else None
+                )
                 return placed, resident or flags
 
             device, offload = _placement(*_running())
