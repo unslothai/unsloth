@@ -265,7 +265,9 @@ test("the focused provider owns the browser context and the only open picker", (
   assert.match(page, /!splitFocused && contextMeter/);
   assert.match(page, /<SplitChatPane\s[^>]+>[^]*?\{splitFocused && contextMeter\}/);
   assert.match(page, /!splitFocused && <WorkspaceBridges \/>/);
-  assert.match(page, /function SplitBrowserHost\(\)[^]*?return active \? <><ChatFilesBridge \/><WorkspaceBridges \/>/);
+  assert.ok(page.includes('<SplitBrowserHost overlay={showBrowserOverlay} />'));
+  assert.ok(page.includes('!target.closest(\'[data-testid="split-pane-close"]\')'));
+  assert.match(page, /function SplitBrowserHost\([^]*?useBrowserChatHost\(active, overlay\)[^]*?return active \? <><ChatFilesBridge \/><WorkspaceBridges \/>/);
   assert.match(page, /composerPickerSource = splitFocused \? passivePicker : focusedPicker/);
   assert.match(page, /value=\{splitFocused \? focusedPicker : passivePicker\}/);
 });

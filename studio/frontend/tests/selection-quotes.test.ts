@@ -56,7 +56,7 @@ test("quotes are kept per chat", () => {
 test("quotes are staged after the send gates, before the queue branch", () => {
   const source = readSrc("components/assistant-ui/thread.tsx");
   const submit = source.indexOf("const handleSubmit = useCallback(");
-  const stage = source.indexOf("stageSelectionQuotes(intent)", submit);
+  const stage = source.indexOf("stageSelectionQuotes()", submit);
   assert.ok(
     stage > source.indexOf("if (disabled || shouldBlockSend()) {", submit),
   );
@@ -95,13 +95,9 @@ test("parked sends stage quotes; focus leaving the comment form saves it", () =>
   const release = source.indexOf(
     "// Fire the parked send once all waits clear",
   );
-  // With the parked send's own follow-up behavior, not the current default.
-  const staged = source.indexOf(
-    "stageQuotesRef.current(\n        followUpSubmitIntent(useChatPreferencesStore.getState().followUpBehavior, behavior),",
-    release,
-  );
+  const staged = source.indexOf("stageSelectionQuotes()", release);
   assert.ok(staged > release);
-  assert.ok(staged < source.indexOf("sendReservedComposer();", release));
+  assert.ok(staged < source.indexOf("pendingSendRef.current = false", release));
   assert.match(
     readSrc("components/assistant-ui/selection-quote-layer.tsx"),
     /addEventListener\("focusin", onFocusIn, true\)/,

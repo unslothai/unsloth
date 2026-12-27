@@ -471,9 +471,9 @@ function focusableIn(container: HTMLElement): HTMLElement[] {
   );
 }
 
-function SplitBrowserHost() {
+function SplitBrowserHost({ overlay }: { overlay: boolean }) {
   const active = useChatActive();
-  useBrowserChatHost(active);
+  useBrowserChatHost(active, overlay);
   useStagedFixPrompt(useChatArtifactsStore((s) => s.pendingFixPrompt), active);
   return active ? <><ChatFilesBridge /><WorkspaceBridges /></> : null;
 }
@@ -5735,7 +5735,9 @@ export function ChatPage({
     event.preventDefault();
     event.stopPropagation();
   };
-  const focusSplitPane = () => requestPane(true);
+  const focusSplitPane = ({ target }: { target: EventTarget }) => {
+    if (target instanceof Element && !target.closest('[data-testid="split-pane-close"]')) requestPane(true);
+  };
   useLayoutEffect(() => {
     if (!splitOwnsFocus) {
       focusPane(useChatRuntimeStore.getState(), false);
@@ -6133,7 +6135,7 @@ export function ChatPage({
             onFocusCapture={splitShown ? focusSplitPane : undefined}
             onPointerDownCapture={splitShown ? focusSplitPane : undefined}
             onDropCapture={splitShown ? (e) => {
-              if (e.dataTransfer.files.length) focusSplitPane();
+              if (e.dataTransfer.files.length) focusSplitPane(e);
             } : undefined}
             onClickCapture={!splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
@@ -6149,7 +6151,7 @@ export function ChatPage({
                 >
                   <>
                     {splitFocused && contextMeter}
-                    <SplitBrowserHost />
+                    <SplitBrowserHost overlay={showBrowserOverlay} />
                   </>
                 </SplitChatPane>
               </ComposerModelPickerContext.Provider>

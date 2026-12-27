@@ -5532,6 +5532,7 @@ const Composer: FC<{
     (
       waitingOn:
         | "files"
+        | "quotes"
         | "indexing"
         | "images"
         | "audio"
@@ -5543,6 +5544,7 @@ const Composer: FC<{
       parkedRun.capture(false);
       pendingSendRef.current = true;
       setPendingSend(true);
+      if (waitingOn === "quotes") return;
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
@@ -5763,7 +5765,35 @@ const Composer: FC<{
     ],
   );
 
-  const stageQuotesRef = useRef<(intent: ComposerSubmitIntent) => boolean>(() => false);
+  const [stagingQuotes, setStagingQuotes] = useState(false);
+  const stageSelectionQuotes = useCallback(() => {
+    if (stagingQuotes) return true;
+    const key = composerIdentityRef.current;
+    const quotes = useSelectionQuotes.getState().byThread[key];
+    if (!quotes?.length) return false;
+    const file = createAnnotationsFile({
+      file: aui.threadListItem().getState().title || "Chat",
+      chat: true,
+      items: quotes.map((quote) => ({ quote: quote.text, request: quote.comment })),
+    });
+    enqueueSend("quotes");
+    setStagingQuotes(true);
+    void aui.composer().addAttachment(file).then(
+      () => {
+        useSelectionQuotes.getState().clear(key);
+        setStagingQuotes(false);
+      },
+      (error: unknown) => {
+        setStagingQuotes(false);
+        if (composerIdentityRef.current === key) cancelQueuedSend();
+        toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
+          description: error instanceof Error ? error.message : undefined,
+        });
+      },
+    );
+    return true;
+  }, [aui, cancelQueuedSend, enqueueSend, stagingQuotes]);
+
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
@@ -5806,6 +5836,7 @@ const Composer: FC<{
       }
       return;
     }
+    if (!overlay && !isResearchActive && stageSelectionQuotes()) return;
     const { text, attachments } = aui.composer().getState();
     const behavior = pendingFollowUpBehaviorRef.current;
     cancelReplyRef.current = null;
@@ -5813,15 +5844,6 @@ const Composer: FC<{
     pendingFollowUpBehaviorRef.current = "queue";
     setPendingSend(false);
     dismissWaitToast();
-    if (
-      !overlay &&
-      !isResearchActive &&
-      stageQuotesRef.current(
-        followUpSubmitIntent(useChatPreferencesStore.getState().followUpBehavior, behavior),
-      )
-    ) {
-      return;
-    }
     if (text.trim().length > 0 || attachments.length > 0) {
       // Read wait mode now: a run may start while settings load, and must not be dispatched over.
       const waitForCurrentRun =
@@ -5864,6 +5886,7 @@ const Composer: FC<{
     }
   }, [
     parkedRun,
+    stageSelectionQuotes,
     referenceThreadId,
     pendingSend,
     inactivePane,
@@ -6152,45 +6175,6 @@ const Composer: FC<{
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
 
-  const stagingQuotesRef = useRef(false);
-  const stageSelectionQuotes = useCallback((intent: ComposerSubmitIntent): boolean => {
-    if (stagingQuotesRef.current) return true;
-    const key = composerIdentityRef.current;
-    const quotes = useSelectionQuotes.getState().byThread[key];
-    if (!quotes?.length) return false;
-    stagingQuotesRef.current = true;
-    const file = createAnnotationsFile({
-      file: aui.threadListItem().getState().title || "Chat",
-      chat: true,
-      items: quotes.map((quote) => ({ quote: quote.text, request: quote.comment })),
-    });
-    void aui
-      .composer()
-      .addAttachment(file)
-      .then(
-        () => {
-          stagingQuotesRef.current = false;
-          useSelectionQuotes.getState().clear(key);
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              if (composerIdentityRef.current !== key) return;
-              submitIntentRef.current = intent;
-              formRef.current?.requestSubmit();
-            }),
-          );
-        },
-        (error: unknown) => {
-          stagingQuotesRef.current = false;
-          toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
-            description: error instanceof Error ? error.message : undefined,
-          });
-        },
-      );
-    return true;
-  }, [aui]);
-
-  stageQuotesRef.current = stageSelectionQuotes;
-
   const handleSubmit = useCallback(
     (event: {
       preventDefault: () => void;
@@ -6338,7 +6322,7 @@ const Composer: FC<{
         enqueueSend("settings");
         return;
       }
-      if (!overlay && stageSelectionQuotes(intent)) {
+      if (!overlay && stageSelectionQuotes()) {
         event.preventDefault();
         return;
       }

@@ -165,11 +165,7 @@ function parkedSendDeps(behavior: string) {
     hasMaterializingAudioAttachments: false,
     hasMaterializingVideoAttachments: false,
     preStreamThreadIds: ["own-chat"],
-    stageQuotesRef: { current: () => false },
-    followUpSubmitIntent: () => "default",
-    useChatPreferencesStore: {
-      getState: () => ({ followUpBehavior: "queue" }),
-    },
+    stageSelectionQuotes: () => false,
     isResearchActive: false,
     usePromptQueueUI: { getState: () => ({}) },
     disableQueue: false,
@@ -212,6 +208,9 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
     createCallback(releaseCallback, { ...deps, inactivePane: true })();
     assert.equal(deps.pendingSendRef.current, true);
     assert.deepEqual(calls, []);
+    createCallback(releaseCallback, { ...deps, stageSelectionQuotes: () => true })();
+    assert.equal(deps.pendingSendRef.current, true);
+    assert.equal(deps.pendingFollowUpBehaviorRef.current, "steer");
     const release = createCallback(releaseCallback, deps);
     release();
     release(); // stale renders cannot release a consumed or cancelled send twice.
