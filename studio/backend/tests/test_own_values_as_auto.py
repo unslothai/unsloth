@@ -61,7 +61,6 @@ PROFILES = {
     "kv_f16": {"kv": "f16"},
     "ub": {"n_ubatch": 2048},
     "ub_1024": {"n_ubatch": 1024},
-    # One of Auto's two batch sizes, the other field left blank.
     "ub_1536": {"n_ubatch": 1536},
     "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
@@ -196,7 +195,6 @@ def test_a_batch_by_hand_gets_autos_prompt_cache(plans):
         int(H.flag(row[2], "--cache-ram"))
         for row in (on[IQ3_12_R32 + "auto"], on[IQ3_12_R32 + "b_3072"], off[IQ3_12_R32 + "b_3072"])
     )
-    # The smaller micro-batch leaves more RAM for it; Auto's own is the floor.
     assert hand == auto < before
 
 

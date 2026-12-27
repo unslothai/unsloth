@@ -6581,7 +6581,6 @@ class _AsAutoTry(NamedTuple):
     slots: int = 0
     auto_slots: bool = False
     auto_batch: bool = False
-    # Which of the two batch fields the user left blank: Auto fills it.
     blank_batch: bool = False
     blank_ubatch: bool = False
     auto_draft: bool = False
