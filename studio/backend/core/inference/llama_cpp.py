@@ -13576,6 +13576,9 @@ _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
+# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts.
+_QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
+_QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
 _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
 
@@ -28772,6 +28775,7 @@ class LlamaCppBackend:
         gpu_indices,
         tensor_parallel: bool,
         binary: Optional[str],
+        picked_q8: bool = False,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
         if (
@@ -28785,7 +28789,7 @@ class LlamaCppBackend:
         ):
             return False
         idx, free = detected_gpus[0]
-        low, high = _QWEN4_4090_UBATCH_FREE_MIB
+        low, high = _QWEN4_4090_PICKED_Q8_FREE_MIB if picked_q8 else _QWEN4_4090_UBATCH_FREE_MIB
         return (
             low < (free or 0) <= high
             and self._mtp_draft_gpu_backend(binary) == "cuda"
@@ -45926,6 +45930,7 @@ class LlamaCppBackend:
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
             _one_key_ctx: tuple[int, int] = (0, 0)
+            _q8_like_auto = False
             _spill_mtp_share: Optional[float] = None
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
@@ -51245,6 +51250,17 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
+                    _q8_like_auto = _requested_kv_type(
+                        intent.cache_type_kv
+                    ) == "q8_0" and self._qwen4_4090_keeps_ubatch_2048(
+                        architecture = self._architecture,
+                        model_path = model_path,
+                        detected_gpus = _detected_gpus,
+                        gpu_indices = gpu_indices,
+                        tensor_parallel = tensor_parallel,
+                        binary = binary,
+                        picked_q8 = True,
+                    )
                     _one_key_ok = bool(
                         _experts_spill
                         and not explicit_ctx
@@ -51946,7 +51962,10 @@ class LlamaCppBackend:
                                             if (
                                                 _one_key_ok
                                                 and not quiet
-                                                and (cache_type_kv or "f16") == "f16"
+                                                and (
+                                                    (cache_type_kv or "f16") == "f16"
+                                                    or _q8_like_auto
+                                                )
                                                 and _cache_share
                                                 <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
                                             ):
@@ -54560,11 +54579,22 @@ class LlamaCppBackend:
                             # MTP is worth more decode than the raise, so never take it below its floor.
                             if after is None:
                                 return False
-                            if _spill_edge_asked and ub <= _spill_edge_plan.ubatch:
+                            # Only timed with two chats, so a four-chat plan may not inherit it from the two-chat one.
+                            _q8_untimed = _q8_like_auto and n_parallel > _CARD24_ONE_KEY_MAX_SLOTS
+                            if (
+                                _spill_edge_asked
+                                and ub <= _spill_edge_plan.ubatch
+                                and not (_q8_untimed and ub == _MOE_SPILL_N_UBATCH)
+                            ):
                                 return True
                             kept = (
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
+                                else _QWEN4_4090_PICKED_Q8_MIN_KEPT
+                                if ub == _MOE_SPILL_N_UBATCH
+                                and _block_draft_path
+                                and _q8_like_auto
+                                and not _q8_untimed
                                 else _QWEN4_4090_UBATCH_MIN_KEPT
                                 if ub == _MOE_SPILL_N_UBATCH
                                 and _block_draft_path
@@ -55189,7 +55219,9 @@ class LlamaCppBackend:
                         and str(n_ubatch) == _CARD24_DFLASH_UBATCH
                     ):
                         self._qsa_pool_inplace = True
-                        effective_ctx = _one_key_ctx[1]
+                        # Picked 8-bit K/V was timed at its own context, where the saved memory stays free.
+                        if not _q8_like_auto:
+                            effective_ctx = _one_key_ctx[1]
                         max_available_ctx = max(max_available_ctx or 0, effective_ctx)
                         logger.info(
                             "Auto context %d -> %d tokens: Qwen4's index keeps one key per token (%s=off keeps two).",

@@ -1207,7 +1207,7 @@ def test_8_bit_kv_has_no_less_context_and_an_off_switch(typed_kv, name):
 
 
 BESIDE_KV = {
-    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|": {"n_ubatch": 1536},
+    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|": {"n_ubatch": 2048},
     "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|": {"ctx": 65536},
     "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|": {"n_ubatch": 2048},
 }
