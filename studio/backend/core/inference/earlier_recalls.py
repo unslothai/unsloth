@@ -79,13 +79,20 @@ class EarlierRecalls:
         self.tokens: dict[str, int] = {}
         users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
         last, newest = (users[-2], users[-1]) if len(users) > 1 else (0, 0)
+        stays = last == sent_at
+        if sent_at is not None and not stays:
+            # What stands after a look-up is read again when it leaves: not for less than that.
+            size = {True: 0, False: 0}
+            for message in messages[last + 1 : newest]:
+                size[bool(_card_ids(message))] += estimate_message_tokens(message)
+            stays = size[False] > size[True]
         self.messages: list[dict] = []
         before = None
         for index, message in enumerate(messages):
             ids = _card_ids(message)
             if ids and self.left.keys() >= set(ids):
                 continue
-            if ids and last < index < newest and last != sent_at:
+            if ids and last < index < newest and not stays:
                 self.held.append((before, message))
             else:
                 self.messages.append(message)

@@ -521,6 +521,22 @@ def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls)
     assert seen - set(run)
 
 
+@pytest.mark.parametrize("calls", [0, 5])
+def test_a_look_up_leaves_only_when_little_stands_after_it(chat, monkeypatch, calls):
+    monkeypatch.setitem(globals(), "WINDOW", 20480)
+    chat = chat(reserve = 1024)
+    chat.say("Read all files.", calls = 61)
+    chat.say("What did step 0-3 print?", calls = calls)
+    before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+    look_up = _look_ups(before)[-1]
+    _, report = chat.say("Thanks.")
+    assert not report["checkpoint_started"]
+    after = chat.payloads[first]["messages"]
+    assert (look_up in _look_ups(after)) == (calls > 0)
+    if calls:
+        assert after[: len(before)] == before
+
+
 def test_after_a_restart_the_chat_compacts_as_before(chat):
     chat = chat()
     _, report = chat.say("Read all files.", calls = CALLS)
