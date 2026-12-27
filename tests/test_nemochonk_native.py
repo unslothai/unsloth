@@ -989,3 +989,48 @@ def test_lora_gguf_export_needs_no_llama_cpp(checkpoint, tmp_path, monkeypatch):
     assert got.keys() == want.keys() and len(got) > 20
     for name in want:
         assert (got[name] == want[name]).all(), name
+
+
+@pytest.mark.parametrize("lengths", [(23, 5, 1), (10, 3), (31,) + (2,) * 20, (23, 22)])
+def test_compact_document_training(checkpoint, monkeypatch, lengths):
+    _, converted, tokens, _ = checkpoint
+    model = _lora_model(converted, checkpointing = True)
+    ids = torch.cat([tokens[:, :n] for n in lengths], dim = 1)
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    experts = next(m for m in model.modules() if type(m).__name__ == "NemoChonkExperts")
+    layers = [m for m in model.modules() if type(m).__name__ == "NemoChonkDecoderLayer"]
+
+    def run(flag):
+        monkeypatch.setenv("UNSLOTH_NEMOCHONK_COMPACT", flag)
+        model.zero_grad(set_to_none = True)
+        rows, cells = [], dict.fromkeys(layers, 0)
+
+        def count(layer, args):
+            cells[layer] += args[0].shape[0] * args[0].shape[1]
+
+        hooks = [experts.register_forward_pre_hook(lambda m, args: rows.append(args[0].size(0)))]
+        hooks += [layer.register_forward_pre_hook(count) for layer in layers]
+        try:
+            out = model(ids, position_ids = positions, use_cache = False, output_hidden_states = True)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert set(cells.values()) == {sum(rows)}
+        out.logits.square().mean().backward()
+        grads = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+        assert grads
+        return sum(rows), (out.logits, out.hidden_states, grads)
+
+    before, padded = run("0")
+    after, compact = run("1")
+    torch.testing.assert_close(compact, padded, rtol = 1e-8, atol = 1e-10)
+    if lengths == (23, 22):
+        assert before == after == 46
+    else:
+        assert after == sum(lengths) < before
+
+
+def test_pipeline_parallel_finds_the_layer_loop(checkpoint):
+    """Pipeline parallelism reads the loop from the source of the model's forward."""
+    from unsloth.models.pp_native import _layer_call_format
+    assert _layer_call_format(load(checkpoint[1]).model, "layers") == "tensor"

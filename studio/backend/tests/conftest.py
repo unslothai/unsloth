@@ -1613,9 +1613,14 @@ def _fresh_archive_vector_cache():
     yield
     archive = sys.modules.get("core.rag.conversation_archive")
     if archive is not None:
-        archive._prewarm_stop.set()
-        if archive._prewarm_worker is not None:
-            archive._prewarm_worker.join()
+        with archive._gap:
+            archive._gap_missed = False
+            archive._noted_branches.clear()
+            archive._prewarm_stop.set()
+            worker = archive._prewarm_worker
+        if worker is not None:
+            worker.join(60)
+            assert not worker.is_alive(), "the archive's gap worker did not stop"
         archive._vector_cache.clear()
         archive._noted_branches.clear()
 

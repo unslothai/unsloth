@@ -514,8 +514,8 @@ def _host_band_eligible(
         return False
     need = batch * 3 * output_frames(vae, latent_frames) * height * ratio * width * ratio * itemsize
     try:
-        from .diffusion_memory import _available_system_memory_mib
-        avail = _available_system_memory_mib()
+        from .diffusion_memory import _allocatable_host_memory_mib
+        avail = _allocatable_host_memory_mib()
     except Exception:  # noqa: BLE001 - unreadable host RAM: keep the device accumulator
         return False
     return avail is not None and need + _HOST_RESERVE_BYTES <= int(avail) * 2**20

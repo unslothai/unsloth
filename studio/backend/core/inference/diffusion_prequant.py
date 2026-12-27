@@ -889,6 +889,7 @@ class PrequantSource:
     fallback_filenames: tuple[str, ...] = ()
     # Family-declared names are real; derived ones are guesses that may 404.
     declared_filenames: tuple[str, ...] = ()
+    local_file: Optional[str] = None
 
     @property
     def fallback_filename(self) -> Optional[str]:
@@ -961,6 +962,19 @@ def resolve_prequant_source(
     """None means quantise dense."""
     if nvfp4_blocked(scheme):
         return None
+    from .diffusion_own_files import is_own_file
+
+    if is_own_file(path_override):
+        if path_override.scheme != scheme:
+            return None
+        name = path_override.hosted_name
+        return PrequantSource(
+            kind = "repo",
+            location = path_override.base,
+            filename = name,
+            declared_filenames = (name,),
+            local_file = path_override,
+        )
     override = (path_override or "").strip()
     if override:
         if nvfp4_pickle_name(scheme, override):
@@ -1928,7 +1942,12 @@ def hosted_prequant_refusal(
             return None
         local = cached_checkpoint_path(source, cache_dir = cache_dir, names = names)
         # A scoped_local_files_only load is offline too: a cache miss must not query the Hub.
-        offline = bool(local_files_only or _LOCAL_FILES_ONLY.get() or hub_offline())
+        offline = bool(
+            local_files_only
+            or _LOCAL_FILES_ONLY.get()
+            or hub_offline()
+            or getattr(source, "local_file", None)
+        )
         if local is None and offline:
             return None
         request = (scheme, base or "", min_features, fast_accum, component or "")
@@ -2186,6 +2205,9 @@ def cached_checkpoint_path(
         for n in candidate_filenames_of(source)
         if (wanted is None or n in wanted) and _readable(n)
     ]
+    picked = getattr(source, "local_file", None)
+    if picked:
+        return picked if candidates and os.path.isfile(picked) else None
     location = getattr(source, "location", None)
     if getattr(source, "kind", None) == "repo":
         mirrored = _first_mirrored(location, candidates, _readable)
@@ -2730,8 +2752,6 @@ def _resolve_checkpoint_path(
 ) -> Optional[str]:
     """Same scheme filter as the plan, else a two-container repo fetches both; local-only must not fetch."""
     if source.kind == "path":
-        import os
-
         if nvfp4_pickle_name(scheme, source.location):
             raise ValueError(
                 NVFP4_SAFETENSORS_ONLY_MESSAGE.format(what = "the local pre-quant override")
@@ -2752,6 +2772,10 @@ def _resolve_checkpoint_path(
             names = readable or names
         if not names:
             return None
+        picked = getattr(source, "local_file", None)
+        if picked:
+            from .diffusion_own_files import own_file_on_disk
+            return own_file_on_disk(picked)
         # Mirror first for every name, else an earlier name's Hub copy is downloaded.
         mirrored = _first_mirrored(
             source.location, names, lambda n: restricted_prequant_load_supported(scheme, n)

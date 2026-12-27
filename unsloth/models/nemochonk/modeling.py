@@ -662,6 +662,15 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
             parts += [self.mlp.shortcut_read, self.mlp.shortcut_norm]
         return [p for part in parts for p in part.parameters()]
 
+    def _attention(self, x, attention_mask, *cache):
+        if not isinstance(attention_mask, tuple):
+            return self.self_attn(x, attention_mask, *cache)
+        # Token mixers would leak across packed documents, so they get per-document padded rows.
+        valid, slots = attention_mask
+        padded = x.new_zeros(valid.numel(), x.size(-1)).index_copy_(0, slots, x[0])
+        y = self.self_attn(padded.view(*valid.shape, -1), valid)
+        return y.flatten(0, 1).index_select(0, slots).unsqueeze(0)
+
     def _fused_forward(self, streams, attention_mask):
         """The steps of forward, each read with its norm and each write as one kernel."""
         _count("fused_steps")
@@ -669,7 +678,7 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         if self.is_moe:
             reads.append((self.mlp.shortcut_read.read_logit, self.mlp.shortcut_norm.weight))
         x, *shortcut, streams = read_streams(streams, reads, self.input_layernorm.eps)
-        streams = self.attn_streams.write(streams, self.self_attn(x, attention_mask))
+        streams = self.attn_streams.write(streams, self._attention(x, attention_mask))
         if self.has_mlp:
             reads = [(self.mlp_streams.read_logit, self.post_attention_layernorm.weight)]
             x, streams = read_streams(streams, reads, self.post_attention_layernorm.eps)
@@ -695,7 +704,7 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         if cache is None and fused(streams, *self._stream_weights()):
             return self._fused_forward(streams, attention_mask)
         shortcut = self.mlp.shortcut(streams) if self.is_moe else None
-        update = self.self_attn(
+        update = self._attention(
             self.input_layernorm(self.attn_streams(streams)), attention_mask, cache
         )
         streams = self.attn_streams.write(streams, update)
@@ -883,12 +892,13 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                     return self._forward_documents(segments, inputs_embeds, output_hidden_states)
         if use_cache and cache is None:
             cache = NemoChonkCache(len(self.layers))
-        if attention_mask is not None and attention_mask.dim() != 2:
+        compact = isinstance(attention_mask, tuple)  # from _forward_documents
+        if attention_mask is not None and not compact and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
         step = StaticStep(cache, b, t, inputs_embeds.device) if is_static(cache) else None
         if step is not None and not step.fresh:
             attention_mask = step.look(attention_mask)
-        elif attention_mask is not None and bool((attention_mask != 0).all()):
+        elif attention_mask is not None and not compact and bool((attention_mask != 0).all()):
             attention_mask = None
         if step is not None and step.fresh:
             cache._unsloth_prompt_padded = attention_mask is not None
@@ -915,19 +925,42 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         inputs_embeds,
         output_hidden_states = None,
     ):
-        from unsloth.utils.packing import relayout_groups, report_relayout
+        from unsloth.utils.packing import _ranks_run_collectives, relayout_groups, report_relayout
 
         b, t, d = inputs_embeds.shape
         flat = inputs_embeds.reshape(b * t, d)
         lengths = [length for _, _, length in segments]
         where, parts = [], []
         groups = relayout_groups(lengths, b * t)
+        # Padded tokens even when compact: attention still holds them.
         report_relayout(self, lengths, groups)
+        compact = (
+            self.training
+            and os.environ.get("UNSLOTH_NEMOCHONK_COMPACT", "1") != "0"
+            and not _ranks_run_collectives()
+        )
         for group in groups:
-            index = torch.full((len(group), max(lengths[g] for g in group)), -1, dtype = torch.long)
+            index = torch.full(
+                (len(group), max(lengths[g] for g in group)), -1, device = "cpu", dtype = torch.long
+            )
             for j, g in enumerate(group):
                 row, start, length = segments[g]
-                index[j, :length] = torch.arange(row * t + start, row * t + start + length)
+                index[j, :length] = torch.arange(
+                    row * t + start, row * t + start + length, device = "cpu"
+                )
+            if compact and 8 * sum(lengths[g] for g in group) <= 7 * index.numel():
+                slots = (index.view(-1) >= 0).nonzero().flatten()
+                source = index.view(-1).index_select(0, slots).to(flat.device)
+                layout = (index.to(flat.device) >= 0, slots.to(flat.device))
+                out = self.forward(
+                    inputs_embeds = flat.index_select(0, source)[None],
+                    attention_mask = layout,
+                    use_cache = False,
+                    output_hidden_states = output_hidden_states,
+                )
+                where.append(source)
+                parts.append([x[0] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
+                continue
             index = index.to(flat.device)
             valid = index >= 0
             out = self.forward(
