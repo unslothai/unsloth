@@ -994,7 +994,6 @@ def _loop_notices():
         *joined,
         with_content(joined[0], f"{joined[0]['content']}\n\n{parser.BUDGET_EXHAUSTED_NUDGE}"),
         {"role": "user", "content": parser.continue_after_length_message()},
-        # Copies that lost the mark.
         dict(asks),
         dict(loop.tool_call_limit_nudge([call], 8, final = True)),
         {"role": "user", "content": parser.BUDGET_EXHAUSTED_NUDGE},
@@ -1015,7 +1014,6 @@ def test_what_the_tool_loop_writes_is_never_kept_as_the_users_words():
     ]
     assert carried_forward_items(messages, max_tokens = 4096) == typed
     assert _last_user_text(messages) == limit
-    # A strict template has the notice in the user's own message.
     merged = {"role": "user", "content": f"{asked}\n\n{BUDGET_EXHAUSTED_NUDGE}"}
     assert carried_forward_items([merged], max_tokens = 4096) == [asked]
 

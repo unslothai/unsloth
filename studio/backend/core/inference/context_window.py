@@ -235,7 +235,6 @@ def with_content(message: dict, content) -> dict:
     return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
 
 
-# Set for a fit in which the newest question may leave once a notice follows it.
 question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
 
 
@@ -367,7 +366,6 @@ def truncate_oldest_messages(
         if not any(group_index in protected_groups for group_index in unit):
             eviction_units.append(unit)
         elif is_loop_notice(groups[index][0]):
-            # The work after a notice of the running turn leaves one by one, as after a request.
             eviction_units += [[at] for at in unit[1:] if at not in protected_groups]
         index = next_index if starts_user_turn else index + 1
 

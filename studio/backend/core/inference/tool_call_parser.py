@@ -460,8 +460,6 @@ _NOTICE_ENDS = (
 
 
 def without_loop_notice(text: str) -> str:
-    """A user message without what the tool loop wrote into it or after it."""
-    # Far cheaper than the search in a long message.
     return _NOTICE.sub("", text) if text.rstrip().endswith(_NOTICE_ENDS) else text
 
 

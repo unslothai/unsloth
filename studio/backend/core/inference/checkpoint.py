@@ -375,7 +375,6 @@ def _select_items(
     request = typed = None
     for index, group in enumerate(groups):
         if group[0].get("role") == "user":
-            # What follows a notice of the tool loop is work for the request before it.
             request = typed = typed if is_loop_notice(group[0]) else index
         elif request is not None and group[0].get("tool_calls"):
             names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
