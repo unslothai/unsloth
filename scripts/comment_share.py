@@ -151,6 +151,16 @@ def git(*args: str) -> bytes:
     return subprocess.run(["git", *args], capture_output = True, check = True).stdout
 
 
+def old_paths(name_status: str) -> dict[str, str]:
+    """{path: path before the change} from ``git diff -z --name-status``."""
+    fields = iter(name_status.split("\0")[:-1])
+    found = {}
+    for status in fields:
+        old = next(fields)
+        found[next(fields) if status[0] in "RC" else old] = old
+    return found
+
+
 def read(rev: str, path: str) -> str:
     """The file at ``rev``, or as checked out for ""."""
     if not rev:
@@ -182,6 +192,7 @@ def self_test() -> None:
     assert comments("studio/frontend/dist/a.js", "// x") is None
     assert area("studio/backend/tests/test_a.py") == "tests" and area("scripts/a.py") == "ci"
     assert area("studio/backend/a.py", "import triton") == "kernel"
+    assert old_paths("M\0a\0R099\0b\0c\0") == {"a": "a", "c": "b"}
     print("self-test passed")
 
 
@@ -196,15 +207,17 @@ def main() -> int:
         self_test()
         return 0
     if args.all:
-        names = git("ls-files", "-z")
+        names = git("ls-files", "-z").decode("utf-8", "surrogateescape").split("\0")
+        paths = {path: path for path in names if path}
     else:
-        names = git("diff", "-z", "--name-only", "--diff-filter=ACMRT", args.changed_since, "HEAD")
+        diff = ("diff", "-z", "-M", "--name-status", "--diff-filter=ACMRT")
+        paths = old_paths(git(*diff, args.changed_since, "HEAD").decode("utf-8", "surrogateescape"))
     rows = []
-    for path in filter(None, names.decode("utf-8", "surrogateescape").split("\0")):
+    for path, old in paths.items():
         if SKIP.search(path) or not path.endswith((".py", *C_LIKE, *HASH)):
             continue
         over, message = excess(path, read("", path))
-        if over > 0 and (args.all or over > excess(path, read(args.changed_since, path))[0]):
+        if over > 0 and (args.all or over > excess(old, read(args.changed_since, old))[0]):
             rows.append((over, message))
     for _, message in sorted(rows, reverse = True):
         print(message)

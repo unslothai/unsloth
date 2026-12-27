@@ -423,6 +423,7 @@ jobs:
         # Names files that this change puts (further) over the comment limit of their area.
         if: github.event_name == 'pull_request'
         continue-on-error: true
+        timeout-minutes: 2
         run: |
           python scripts/comment_share.py --self-test
           git fetch --no-tags --deepen=1 origin "$GITHUB_SHA"
