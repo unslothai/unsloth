@@ -178,8 +178,8 @@ def _only_asks(text: str) -> bool:
     )
 
 
-def _later_about(texts: dict[int, str], least: float = _ABOUT) -> Callable[[int], list[int]]:
-    """A request's later statements on its subject, closest first."""
+def _later_about(texts: dict[int, str], least: float = _ABOUT) -> Callable[[int | str], list[int]]:
+    """A request's later statements on its subject, closest first; all are later than a ``str``."""
     first: dict[int, set[str]] = {}
     subjects: dict[int, set[str]] = {}
     mentions: dict[str, list[int]] = {}
@@ -188,24 +188,30 @@ def _later_about(texts: dict[int, str], least: float = _ABOUT) -> Callable[[int]
         first[index], subjects[index] = set(words[:1]), set(words)
         for word in subjects[index]:
             mentions.setdefault(word, []).append(index)
-    most = max(3, len(texts) // 4)
 
     @cache
-    def find(request: int) -> list[int]:
+    def find(request: int | str) -> list[int]:
+        if apart := isinstance(request, str):
+            text, words = request, _subjects(request)
+            opening, subject = set(words[:1]), set(words)
+        else:
+            text, opening, subject = texts[request], first[request], subjects[request]
+        most = max(3, (len(texts) + apart) // 4)
         shared: dict[int, set[str]] = {}
-        for word in subjects[request]:
-            if len(mentions[word]) <= most:
-                for index in mentions[word]:
-                    if index > request:
+        for word in subject:
+            said = mentions.get(word, ())
+            if len(said) + apart <= most:
+                for index in said:
+                    if apart or index > request:
                         shared.setdefault(index, set()).add(word)
         about: list[tuple[float, int]] = []
         seen: set[str] = set()
         for index in sorted(shared, reverse = True):
             words = shared[index]
-            if texts[index] == texts[request]:
+            if texts[index] == text:
                 # Said again: only what came after that changes it.
                 break
-            if words <= first[index] & first[request] or _only_asks(texts[index]):
+            if words <= first[index] & opening or _only_asks(texts[index]):
                 continue
             share = len(words) / len(subjects[index])
             # An older one counts if about something else or more about the subject.
@@ -908,6 +914,7 @@ def _parts(
     sentences = dict.fromkeys(part.strip() for part in reversed(_SENTENCE_END.split(text)))
     sentences = [part for part in reversed(sentences) if _WORD.search(part)]
     later = [part.strip() for text in later for part in _SENTENCE_END.split(text) if part.strip()]
+    about, price = _later_about(dict(enumerate(later)), _SAME), cache(_tokens)
 
     def rank(index: int) -> tuple:
         part = sentences[index]
@@ -923,8 +930,8 @@ def _parts(
         cost = _tokens(part) + 1
         if cost > left:
             continue
-        new = set(_later_about(dict(enumerate([sentences[index], *later])), _SAME)(0)) - changes
-        cost += sum(_tokens(later[i - 1]) + 1 for i in new)
+        new = set(about(sentences[index])) - changes
+        cost += sum(price(later[i]) + 1 for i in new)
         cost += _tokens(_LATER) if new and not changes else 0
         if cost <= left:
             chosen[index] = part
@@ -939,9 +946,7 @@ def _parts(
     if not told:
         return ""
     told = _PARTS + _quote(told)
-    return told + (
-        _LATER + ", ".join(_quote(later[i - 1]) for i in sorted(changes)) if changes else ""
-    )
+    return told + (_LATER + ", ".join(_quote(later[i]) for i in sorted(changes)) if changes else "")
 
 
 def _notes(

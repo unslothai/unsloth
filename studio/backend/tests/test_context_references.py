@@ -768,3 +768,14 @@ def test_no_message_leaves_when_a_new_reply_limit_makes_the_notes_longer(monkeyp
         saved = dict(sticky_dropped = info["dropped_messages"], sticky_notes = size)
         out, truncation = fit(turns, 400, **saved)
         assert not truncation["checkpoint_started"] and truncation["fits"], spare
+
+
+def test_a_later_message_is_indexed_once_for_all_sentences(monkeypatch):
+    from core.inference import checkpoint
+
+    calls, real = [], checkpoint._subjects
+    monkeypatch.setattr(checkpoint, "_subjects", lambda text: calls.append(text) or real(text))
+    rules = " ".join(f"You must keep train {i}." for i in range(100))
+    later = tuple(f"The train {i} stays{', ' * 200}." for i in range(100))
+    assert "keep train" in _parts(rules, 200, later)
+    assert len(calls) <= 200
