@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The account token limit."""
-
 import asyncio
 import json
 import sqlite3
@@ -126,9 +124,7 @@ def utc(*parts):
             utc(2026, 11, 1, 4),
             utc(2026, 11, 2, 5),
         ),
-        # Cairo's clocks go from 00:00 straight to 01:00, so that day starts at the jump.
         ("daily", "Africa/Cairo", utc(2026, 4, 24, 12), utc(2026, 4, 23, 22), utc(2026, 4, 24, 21)),
-        # The Azores have two midnights that night; the first one resets.
         (
             "daily",
             "Atlantic/Azores",

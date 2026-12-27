@@ -67,7 +67,6 @@ _IN_PROCESS = "in-process"
 
 
 def vision_endpoint() -> tuple[str, str] | None:
-    """None at the token limit, so a scan is read again after the reset."""
     endpoint = _loaded_vision_model()
     return None if endpoint is None or refusal(LOCAL) else endpoint
 

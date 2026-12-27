@@ -53,7 +53,6 @@ export function DialogForm({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          // The banner's button is gone once it has done its job.
           const next = opener?.isConnected
             ? opener
             : document.querySelector(COMPOSER_INPUT_SELECTOR);
@@ -63,7 +62,7 @@ export function DialogForm({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            // Not the dialogs this one is opened from.
+            // Keep the submit from reaching the dialog this one was opened from.
             event.stopPropagation();
             onSubmit();
           }}

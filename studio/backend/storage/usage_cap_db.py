@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An account's token limit and use, kept apart from its chats."""
-
 from __future__ import annotations
 
 import sqlite3
@@ -88,7 +86,6 @@ def write(conn: sqlite3.Connection, **values: Any) -> None:
 def add_use(
     conn: sqlite3.Connection, slot: int, source: str, input: int, new_input: int, output: int
 ) -> None:
-    """Amounts may be negative: a call's estimate is corrected once its real usage is known."""
     conn.execute(
         """
         INSERT INTO usage_cap_use (slot, source, input, new_input, output)
@@ -121,7 +118,6 @@ def use_between(conn: sqlite3.Connection, start: float, end: float) -> dict[str,
         "SELECT * FROM usage_cap_totals WHERE first_slot = ? AND end_slot = ?", window
     ).fetchall()
     if not rows:
-        # Rebuild only at rollover or a period change. Recipe processes share the same totals.
         rows = conn.execute(
             """SELECT source, SUM(input) AS input, SUM(new_input) AS new_input, SUM(output) AS output
                FROM usage_cap_use WHERE slot >= ? AND slot < ? GROUP BY source""",

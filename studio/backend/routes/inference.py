@@ -1759,7 +1759,6 @@ def _chat_content_chunk(completion_id, created, model_name, text) -> str:
 
 
 def _token_limit_chunk(completion_id, created, model_name, text) -> str:
-    """Unsloth's own chat reads the flag and shows its notice in place of the text."""
     return _chat_chunk_sse(
         completion_id,
         created,
@@ -36814,7 +36813,6 @@ def _relay_to_remote_unsloth(
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
 
     async def _stream():
-        # The peer runs its tool steps itself, so its whole reply is one call here.
         gen = _stop_on_cancel(
             usage_cap.metered_lines(
                 client.token_source(),

@@ -7195,7 +7195,6 @@ def _settings_reader(db_path: Path) -> _SettingsReader | None:
 
 @contextmanager
 def usage_connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    """Borrow the idle settings handle for one short ledger transaction."""
     path = studio_db_path()
     ensure_account_dir(path.parent)
     reader = _settings_reader(path)

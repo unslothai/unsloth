@@ -337,7 +337,6 @@ def _decision_call(
     images,
     audio = None,
 ):
-    # Question names, choice labels and numeric state are also part of the prompt.
     prompt = []
     if usage_cap.enabled():
         prompt.append(json.dumps({"state": state, "questions": questions}, ensure_ascii = False))

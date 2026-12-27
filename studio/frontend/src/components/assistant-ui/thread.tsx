@@ -8652,7 +8652,7 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // A tool-calling turn that was cut short hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  // A Gemini ledger replays its own rounds, so only other cut-short turns get split.
   const cutShort =
     stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(

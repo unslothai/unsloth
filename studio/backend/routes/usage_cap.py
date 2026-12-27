@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The caller's own token limit. API keys can read it; only a signed-in person can change it."""
-
 from typing import Annotated, Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -84,7 +82,6 @@ def _describe(standing: usage_cap.Standing) -> dict[str, Any]:
 async def _change(
     password: Optional[str], action: Callable[..., Any], *args: Any
 ) -> dict[str, Any]:
-    # The login limiter in a bucket of its own, so wrong tries here never block signing in.
     tries = (f"token-limit:{current_account_id()}", "")
     if password:
         if wait := auth._login_blocked(tries):
@@ -123,7 +120,6 @@ async def change_token_limit(payload: PlanChange) -> dict[str, Any]:
 
 @router.put("/password", dependencies = [Depends(_signed_in)])
 async def change_token_limit_password(payload: PasswordChange) -> dict[str, Any]:
-    """An empty ``new_password`` removes it."""
     return await _change(
         payload.password,
         usage_cap.set_password,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An account's optional token limit: ``ModelCall`` refuses a call once it is reached, else charges it."""
-
 from __future__ import annotations
 
 import asyncio
@@ -105,7 +103,6 @@ class Plan:
             after = first + timedelta(days = 1)
 
         def midnight(day: date) -> datetime:
-            # Where the clock skips midnight, fold 0 reads as the instant it jumps.
             return datetime.combine(day, wall_time.min, tzinfo = zone)
 
         return midnight(first), midnight(after)
@@ -141,7 +138,7 @@ class Standing:
     starts_at: datetime
     resets_at: datetime
     meters: tuple[Meter, ...]
-    extra: str  # "available", "ready" (allowed, not sent yet) or "used"
+    extra: str
     has_password: bool
 
     def blocked(self, source: Optional[str] = None) -> Optional[Meter]:
@@ -170,7 +167,6 @@ class TokenLimitReached(HTTPException, RuntimeError):
             detail = {"message": self.message, "code": REACHED},
             headers = {
                 "Retry-After": str(max(1, math.ceil(resets.timestamp() - time.time()))),
-                # Read by the OpenAI and Anthropic clients: waiting a few seconds cannot help.
                 "x-should-retry": "false",
             },
         )
@@ -231,7 +227,6 @@ def _runs_on_extra(conn: sqlite3.Connection, standing: Standing, reply: Optional
         return False
     row = db.read(conn)
     if standing.extra == "ready":
-        # Not for a reply that was already running in another chat when it was allowed.
         return reply.began >= row["extra_at"]
     return row["extra_reply"] == reply.id
 
@@ -383,7 +378,6 @@ def _rough_tokens(value: Any) -> int:
 
 
 def _estimate_input(payload: dict[str, Any]) -> tuple[int, float]:
-    """Input tokens, and the share that is new: what follows the last assistant turn."""
     parts = [payload.get(key) for key in ("messages", "system", "tools", "prompt")]
     whole = max(1, sum(map(_rough_tokens, parts)))
     if _input_is_old.get():
@@ -639,7 +633,6 @@ def refusal(source: Optional[str] = None) -> Optional[str]:
 
 
 def charge_finished(source: str, usage_line: Optional[str]) -> None:
-    """For a call an agent already made on its own; none of its input is new."""
     if usage_line and not _is_off():
         call = ModelCall(source, {})
         slot = int(time.time() // db.SLOT_SECONDS)
@@ -654,14 +647,12 @@ async def require(source: Optional[str] = None) -> None:
 
 
 def begin_reply(in_chat: bool) -> None:
-    """Only a signed-in person's chat reply may be the extra one."""
     account = current_account()
     signed_in = account.credential_gen is not None and not account.via_api_key
     _reply.set(_Reply(uuid.uuid4().hex, time.time()) if in_chat and signed_in else None)
 
 
 async def rereading_the_chat(work: Awaitable[Any]) -> Any:
-    """For a summary of the chat: none of its input is new."""
     token = _input_is_old.set(True)
     try:
         return await work
@@ -693,8 +684,6 @@ async def metered_lines(
 
 
 def meters_chat_lines(source: Callable[[Any], Optional[str]]):
-    """``source`` returns None where the call is metered elsewhere."""
-
     def decorate(method):
         @functools.wraps(method)
         def stream(self, *args, **kwargs):
@@ -710,8 +699,6 @@ def meters_chat_lines(source: Callable[[Any], Optional[str]]):
 
 
 def meters_worker_reply(method, *, in_pieces: bool = False):
-    """The method yields the reply so far, or its next piece with ``in_pieces``."""
-
     @functools.wraps(method)
     def generate(self, *args, **kwargs):
         if _is_off():

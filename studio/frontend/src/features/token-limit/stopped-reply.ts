@@ -13,7 +13,6 @@ export function offerStoppedReply(
   };
 }
 
-/** Without a thread, goes on only if exactly one chat is stopped. */
 export function continueStoppedReply(threadId?: string): boolean {
   const [only] = stopped.size === 1 ? stopped.values() : [];
   const goOn = threadId === undefined ? only : stopped.get(threadId);

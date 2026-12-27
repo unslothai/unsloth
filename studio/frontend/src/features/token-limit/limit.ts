@@ -105,7 +105,6 @@ export function meterToShow(
   return fullest && usedShare(fullest) >= TOKEN_LIMIT_WARNING ? fullest : null;
 }
 
-/** null when the reset comes first. */
 export function reachedAtThisPace(
   limit: TokenLimit,
   now = Date.now(),
@@ -194,7 +193,7 @@ export function amountOf(tokens: number | null, locale: Locale): Amount {
   return { text, unit };
 }
 
-/** null when left empty, NaN when it is not an amount. */
+/** null when left empty, NaN when not a positive amount. */
 export function tokensOf({ text, unit }: Amount): number | null {
   if (!text.trim()) return null;
   const tokens = Math.round(

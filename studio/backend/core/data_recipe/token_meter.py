@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Applies the token limit inside a recipe's own process."""
-
 from __future__ import annotations
 
 import functools
@@ -34,7 +32,6 @@ def _metered(facade, messages):
         yield None
         return
     provider = facade.model_provider
-    # Studio's own API charges its calls.
     ours = _is_our_key(provider.api_key or "")
     source = None if ours else usage_cap.source_of(provider.endpoint)
     token = _inside.set(True)

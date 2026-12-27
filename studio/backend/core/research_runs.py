@@ -1070,7 +1070,6 @@ async def _response_format_unsupported(response: httpx.Response) -> bool:
 
 
 async def _stop_at_token_limit(response: httpx.Response) -> None:
-    """Waiting out the account's own limit would hold up every other run."""
     if response.status_code == 429 and response.headers.get("x-should-retry") == "false":
         await response.aread()
         raise RuntimeError(response.json()["error"]["message"])

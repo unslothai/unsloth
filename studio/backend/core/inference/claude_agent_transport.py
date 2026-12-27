@@ -611,7 +611,7 @@ class ClaudeAgentTransport:
                     event = message.event
                     kind = event.get("type")
                     if kind == "message_start":
-                        if usage:  # Claude Code went on by itself; only its last call is reported.
+                        if usage:
                             usage_cap.charge_finished(
                                 usage_cap.CLOUD,
                                 _build_usage_chunk(self._completion_id, "anthropic", usage),
