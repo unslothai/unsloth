@@ -11040,6 +11040,9 @@ def _unsloth_gkd_layout(source):
         return None
     if "return (loss, student_outputs) if return_outputs else loss" not in source:
         return None
+    # A TRL that scales by the processes itself must not get _unsloth_gkd_token_share's factor on top.
+    if "num_processes" in source or "average_tokens_across_devices" in source:
+        return None
     calls = re.findall(
         r"self\.generalized_jsd_loss\(student_logits=shifted_student_logits, "
         r"teacher_logits=shifted_teacher_logits, labels=shifted_labels, beta=self\.beta"
@@ -11334,26 +11337,55 @@ def _unsloth_gkd_right_align(
     return aligned
 
 
+def _unsloth_gkd_jsd_counts(self, device):
+    """Whether a subclass's own generalized_jsd_loss divides by num_items_in_batch, as TRL's does."""
+    counts = self.__dict__.get("_unsloth_gkd_jsd_counts_cache", None)
+    if counts is None:
+        logits = torch.eye(2, 1024, device = device).unsqueeze(0)
+        labels = torch.zeros((1, 2), dtype = torch.long, device = device)
+        try:
+            one, two = (
+                self.generalized_jsd_loss(
+                    student_logits = logits,
+                    teacher_logits = logits.flip(-1),
+                    labels = labels,
+                    beta = self.beta,
+                    num_items_in_batch = torch.tensor(items, device = device),
+                )
+                for items in (1, 2)
+            )
+            counts = bool(one != 0) and bool(torch.isclose(one, 2 * two))
+        except Exception:
+            counts = False
+        self._unsloth_gkd_jsd_counts_cache = counts
+    return counts
+
+
 def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
     """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
     labels = inputs["labels"] if "labels" in inputs else None
-    if (
-        labels is None
-        or num_items_in_batch is None
-        or getattr(self.args, "n_gpu", 1) > 1
-        or not _unsloth_gkd_jsd_supported(type(self))
-    ):
+    if labels is None or num_items_in_batch is None or getattr(self.args, "n_gpu", 1) > 1:
         return inputs, None
     processes = 1
     if getattr(self.args, "average_tokens_across_devices", False):
         # The count covers all the processes, and DDP averages their gradients.
-        tp_size = self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
-        processes = getattr(self.accelerator, "num_processes", 1) // max(int(tp_size or 1), 1)
+        processes = getattr(self.accelerator, "num_processes", 1)
+        # Tensor parallel ranks share a batch; only newer Trainers count it once.
+        counter = getattr(getattr(self, "_get_num_items_in_batch", None), "__code__", None)
+        if "get_tp_size" in getattr(counter, "co_names", ()):
+            processes = processes // max(int(self.get_tp_size() or 1), 1)
     if layout["num_items_in_batch"]:
         # TRL >= 1.7 already divides by the count.
-        return inputs, None if processes == 1 else torch.tensor(float(processes))
+        if processes == 1 or not (
+            getattr(self, "use_liger_gkd_loss", False)
+            or _unsloth_gkd_jsd_supported(type(self))
+            or _unsloth_gkd_jsd_counts(self, labels.device)
+        ):
+            return inputs, None
+        return inputs, torch.tensor(float(processes))
     if (
         not getattr(self, "model_accepts_loss_kwargs", False)
+        or not _unsloth_gkd_jsd_supported(type(self))
         or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
     ):
         return inputs, None
@@ -11728,11 +11760,18 @@ def gkd_trainer_compute_loss(function_name, function):
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
         "    # Unsloth: chunked generalized JSD over hidden states; TRL's own loss below is the fallback.\n"
+        f"    layout = {layout!r}\n"
         "    if return_outputs:\n"
-        "        return self._unsloth_trl_compute_loss(\n"
+        "        share = None\n"
+        "        if layout['num_items_in_batch']:\n"
+        "            share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)[1]\n"
+        "        if share is not None and not torch.is_grad_enabled():\n"
+        "            # evaluate() averages the ranks' losses: each returns the mean of its own batch.\n"
+        "            share = num_items_in_batch = None\n"
+        "        loss, outputs = self._unsloth_trl_compute_loss(\n"
         "            model, inputs, return_outputs=True, num_items_in_batch=num_items_in_batch,\n"
         "        )\n"
-        f"    layout = {layout!r}\n"
+        "        return (loss if share is None else loss * share.to(loss.device)), outputs\n"
         "    inputs, share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)\n"
         "    inputs = _unsloth_gkd_right_align(inputs, layout, getattr(self, 'use_liger_gkd_loss', False))\n"
         "    loss = _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout)\n"
@@ -11764,6 +11803,7 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_gkd_jsd_counts,
     _unsloth_gkd_token_share,
     _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
