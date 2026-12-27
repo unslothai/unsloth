@@ -758,6 +758,7 @@ function FloatingMonitorPanel({
     separateInferenceGpu &&
     ggufCards.length === 0 &&
     !separateInferenceGpu.devices.every((device) => device.is_displayed_gpu === true);
+  const missingGpus = systemInfo.gpu?.missing_devices ?? [];
   const unusableGpus = ramKnown ? unusableGpuNames(systemInfo) : [];
 
   const showSpeed = useMonitorOverlayStore((state) => state.showSpeed);
@@ -1114,6 +1115,15 @@ function FloatingMonitorPanel({
                           quiet={true}
                         />
                       )}
+                    </GpuSection>
+                  </div>
+                ))}
+                {missingGpus.map(({ name, pci_id }) => (
+                  <div key={pci_id} className={SECTION_CLASS} data-testid="floating-monitor-gpu-missing">
+                    <GpuSection name={shortCardName(name)} title={`${name} · ${pci_id}`}>
+                      <div role="status" className="text-ui-11 leading-4 text-amber-600 dark:text-amber-400">
+                        {t("settings.resources.liveMonitor.gpuMissingDetail")}
+                      </div>
                     </GpuSection>
                   </div>
                 ))}

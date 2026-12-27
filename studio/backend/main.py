@@ -2928,6 +2928,7 @@ def _get_cached_system_gpu_info(
         mark_displayed_vulkan_devices,
         get_visible_gpu_utilization,
         get_vulkan_inference_gpu_info,
+        gpu_dropout,
         gpu_query,
         gpu_sensors,
     )
@@ -3067,6 +3068,10 @@ def _get_cached_system_gpu_info(
 
         with contextlib.nullcontext() if refresh_memory else gpu_query.display_reads(max_stale = 0):
             gpu_sensors.fill_vulkan_devices(inference_gpu_info)
+
+        missing = gpu_dropout.missing_gpus()
+        if missing:
+            gpu_info["missing_devices"] = missing
 
         combined_info = (gpu_info, inference_gpu_info)
         _system_gpu_cache = (time.monotonic(), combined_info)

@@ -3660,6 +3660,7 @@ export const hi = {
         noGpu: "कोई दृश्यमान GPU नहीं",
         gpuUnusable: "GPU अनुपयोगी",
         gpuUnusableDetail: "पहचाना गया, लेकिन PyTorch इसका उपयोग नहीं कर सकता",
+        gpuMissingDetail: "जवाब देना बंद कर दिया। इसका कनेक्शन जाँचें, फिर कंप्यूटर रीस्टार्ट करें।",
         detailedView: "विस्तृत दृश्य",
         detailedViewDescription:
           "फ़्लोटिंग विंडो में हर GPU का लोड, तापमान और पावर दिखाएँ।",

@@ -3666,6 +3666,7 @@ export const ru = {
         noGpu: "GPU не обнаружен",
         gpuUnusable: "GPU недоступен",
         gpuUnusableDetail: "Обнаружен, но PyTorch не может его использовать",
+        gpuMissingDetail: "Перестала отвечать. Проверьте подключение и перезагрузите компьютер.",
         detailedView: "Подробный вид",
         detailedViewDescription:
           "Показывать загрузку, температуру и мощность каждой GPU в плавающем окне.",

@@ -852,6 +852,23 @@ function NoGpuCard({
   );
 }
 
+function MissingGpuCard({ name, pciId }: { name: string; pciId: string }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-gpu-missing"
+      icon={GpuIcon}
+      title={shortCardName(name)}
+      titleHint={`${name} · ${pciId}`}
+      value="–"
+      caption={
+        <span role="status" className={cn("whitespace-normal", USAGE_TEXT.warm)}>
+          Stopped responding. Check its connection, then restart the computer.
+        </span>
+      }
+    />
+  );
+}
+
 function NpuMetricCard({
   npu,
 }: { npu: NonNullable<ReturnType<typeof npuCard>> }): ReactElement {
@@ -1564,7 +1581,16 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     });
   }
-  if (gpus.length === 0) {
+  const missing = system?.gpu?.missing_devices ?? [];
+  for (const { name, pci_id: pciId } of missing) {
+    widgets.push({
+      id: `gpu-missing-${pciId}`,
+      title: shortCardName(name),
+      span: 1,
+      element: <MissingGpuCard name={name} pciId={pciId} />,
+    });
+  }
+  if (gpus.length === 0 && missing.length === 0) {
     widgets.push({
       id: "gpu",
       title: "GPU",

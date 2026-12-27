@@ -3603,6 +3603,7 @@ export const zhCN = {
         noGpu: "无可见 GPU",
         gpuUnusable: "GPU 不可用",
         gpuUnusableDetail: "已检测到，但 PyTorch 无法使用",
+        gpuMissingDetail: "已停止响应。请检查其连接，然后重新启动计算机。",
         detailedView: "详细视图",
         detailedViewDescription:
           "在浮动窗口中显示每个 GPU 的负载、温度和功耗。",

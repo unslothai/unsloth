@@ -3671,6 +3671,7 @@ export const ptBR = {
         noGpu: "Nenhuma GPU visível",
         gpuUnusable: "GPU inutilizável",
         gpuUnusableDetail: "Detectada, mas o PyTorch não consegue usá-la",
+        gpuMissingDetail: "Parou de responder. Verifique a conexão e reinicie o computador.",
         detailedView: "Visualização detalhada",
         detailedViewDescription:
           "Mostra a carga, temperatura e consumo de cada GPU na janela flutuante.",

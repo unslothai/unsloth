@@ -3613,6 +3613,7 @@ export const ja = {
         noGpu: "認識できる GPU がありません",
         gpuUnusable: "GPU を利用できません",
         gpuUnusableDetail: "検出されましたが、PyTorch から利用できません",
+        gpuMissingDetail: "応答しなくなりました。接続を確認してから、コンピューターを再起動してください。",
         detailedView: "詳細表示",
         detailedViewDescription:
           "フローティングウィンドウに、各 GPU の負荷、温度、消費電力を表示します。",

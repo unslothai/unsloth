@@ -54,6 +54,7 @@ export interface SystemGpuInfo {
     name?: string | null;
     memory_total_gb?: number | null;
   }[];
+  missing_devices?: { name: string; pci_id: string }[];
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
   parent_visible_gpu_ids?: number[];

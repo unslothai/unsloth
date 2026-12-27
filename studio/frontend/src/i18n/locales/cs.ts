@@ -3884,6 +3884,7 @@ export const cs = {
         noGpu: "Žádné viditelné GPU",
         gpuUnusable: "GPU nelze použít",
         gpuUnusableDetail: "Rozpoznáno, ale PyTorch ho nemůže použít",
+        gpuMissingDetail: "Přestala odpovídat. Zkontrolujte její připojení a restartujte počítač.",
         detailedView: "Podrobné zobrazení",
         detailedViewDescription:
           "Zobrazovat v plovoucím okně zatížení, teplotu a příkon každého GPU.",

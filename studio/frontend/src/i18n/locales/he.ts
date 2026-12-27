@@ -3697,6 +3697,7 @@ export const he = {
         noGpu: "לא זוהה GPU",
         gpuUnusable: "GPU אינו שמיש",
         gpuUnusableDetail: "זוהה, אך PyTorch אינו יכול להשתמש בו",
+        gpuMissingDetail: "הפסיק להגיב. בדקו את החיבור שלו ואז הפעילו מחדש את המחשב.",
         detailedView: "תצוגה מפורטת",
         detailedViewDescription:
           "הצגת עומס, טמפרטורה וצריכת חשמל של כל GPU בחלון הצף.",

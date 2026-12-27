@@ -3852,6 +3852,7 @@ export const fa = {
         noGpu: "هیچ GPU قابل مشاهده‌ای نیست",
         gpuUnusable: "GPU قابل استفاده نیست",
         gpuUnusableDetail: "شناسایی شد، اما PyTorch نمی‌تواند از آن استفاده کند",
+        gpuMissingDetail: "دیگر پاسخ نمی‌دهد. اتصال آن را بررسی کنید و سپس رایانه را دوباره راه‌اندازی کنید.",
         detailedView: "نمای جزئی",
         detailedViewDescription:
           "بار، دما و توان هر GPU در پنجرهٔ شناور نمایش داده شود.",

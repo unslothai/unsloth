@@ -3720,6 +3720,7 @@ export const zhTW = {
         noGpu: "沒有可見的 GPU",
         gpuUnusable: "GPU 無法使用",
         gpuUnusableDetail: "已偵測到，但 PyTorch 無法使用",
+        gpuMissingDetail: "已停止回應。請檢查其連接，然後重新啟動電腦。",
         detailedView: "詳細檢視",
         detailedViewDescription:
           "在浮動視窗中顯示每個 GPU 的負載、溫度和功耗。",

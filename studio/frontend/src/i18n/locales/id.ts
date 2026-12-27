@@ -3870,6 +3870,7 @@ export const id = {
         gpuUnusable: "GPU tidak dapat digunakan",
         gpuUnusableDetail:
           "Terdeteksi, tetapi PyTorch tidak dapat menggunakannya",
+        gpuMissingDetail: "Berhenti merespons. Periksa sambungannya, lalu mulai ulang komputer.",
         detailedView: "Tampilan terperinci",
         detailedViewDescription:
           "Tampilkan beban, suhu, dan daya setiap GPU di jendela mengambang.",

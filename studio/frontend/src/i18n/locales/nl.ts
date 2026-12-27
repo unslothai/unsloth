@@ -3905,6 +3905,7 @@ export const nl = {
         noGpu: "Geen zichtbare GPU",
         gpuUnusable: "GPU onbruikbaar",
         gpuUnusableDetail: "Gedetecteerd, maar PyTorch kan hem niet gebruiken",
+        gpuMissingDetail: "Reageert niet meer. Controleer de aansluiting en start de computer opnieuw op.",
         detailedView: "Gedetailleerde weergave",
         detailedViewDescription:
           "Per GPU de belasting, temperatuur en het vermogen tonen in het zwevende venster.",
