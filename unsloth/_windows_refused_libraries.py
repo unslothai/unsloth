@@ -369,11 +369,11 @@ def _shut_s3_down():
 
 
 def _run_torch(run, module):
-    """torch 2.15+ allows one start per process. A refused library ends it before anything has started, so allow another."""
+    """torch 2.15+ allows one start per process, for its C++ state. Before torch._C is loaded there is none: allow another."""
     try:
         run(module)
     except (ImportError, OSError) as error:
-        if came_from_refusal(error):
+        if "torch._C" not in sys.modules and came_from_refusal(error):
             sys._torch_import_started = False
         raise
 

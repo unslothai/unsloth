@@ -265,21 +265,27 @@ def test_refused_torch_names_python_313_only_where_it_helps(
     assert GERMAN in str(caught.value)
 
 
-def test_a_second_start_of_torch_after_another_error_stays_forbidden(
-    windows, monkeypatch, tmp_path
-):
+@pytest.mark.parametrize(
+    "body, first",
+    [
+        ("raise ImportError('no numpy')", "no numpy"),
+        # Refused after torch._C has set up its C++ state.
+        (f"import torch._C\nraise ImportError({GERMAN!r})", GERMAN),
+    ],
+)
+def test_a_second_start_of_torch_stays_forbidden(windows, monkeypatch, tmp_path, body, first):
     monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
     package = tmp_path / "torch"
     package.mkdir()
-    package.joinpath("__init__.py").write_text(
-        f"{_ONE_START}raise ImportError('no numpy')\n", encoding = "utf-8"
-    )
+    package.joinpath("__init__.py").write_text(f"{_ONE_START}{body}\n", encoding = "utf-8")
+    package.joinpath("_C.py").touch()
     for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.syspath_prepend(str(tmp_path))
-    for message in ("no numpy", "once per process"):
+    for message in (first, "once per process"):
         with pytest.raises(ImportError, match = message):
             importlib.import_module("torch")
+    sys.modules.pop("torch._C", None)
 
 
 @pytest.mark.parametrize("refused", [True, False])
