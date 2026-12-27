@@ -708,6 +708,7 @@ def run_safetensors_tool_loop(
     )
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -1798,6 +1799,15 @@ def run_safetensors_tool_loop(
                     decision = tool_controller.reprepare_call(
                         decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
+            quoted = tool_controller.quotes_a_call(decision, tc, conversation)
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = tool_controller.refused_as_quote(decision)
 
             if not decision.should_execute:
                 if content_text and not assistant_appended:
@@ -1857,7 +1867,7 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirm = needs_confirm or image_share is not None
+            needs_confirm = needs_confirm or image_share is not None or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1870,7 +1880,9 @@ def run_safetensors_tool_loop(
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot, live_permissions, eligible = image_share is None and not quoted
+            )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
             connection = bind_mcp_approval(decision_slot, decision.tool_name)

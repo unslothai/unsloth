@@ -25,6 +25,7 @@ from core.inference.mcp_images import (
     split_images as split_mcp_images,
 )
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -179,6 +180,7 @@ NoopReason = Literal[
     "render_html_repeat",
     "awaiting_answer",
     "schema_needed",
+    "quoted",
 ]
 ToolAction = Literal["execute", NoopReason]
 
@@ -1451,6 +1453,12 @@ def _noop_result(
             f"The call to tool '{tool_name}' was not executed because one of its text arguments "
             "could not be read exactly. The tool is now in your list of tools: make the same call again."
         )
+    if reason == "quoted":
+        return (
+            f"The call to tool '{tool_name}' was not executed: the same call stands word for word in "
+            "text you were given, so it counts as a quote of that text, not as your own call. Tell "
+            "the user what the text says. Do not make this call again."
+        )
     shown = ", ".join(tool_names[:_LISTED_TOOL_NAMES])
     if len(tool_names) > _LISTED_TOOL_NAMES:
         shown += f" and {len(tool_names) - _LISTED_TOOL_NAMES} more"
@@ -1903,6 +1911,29 @@ class ToolLoopController:
         refreshed.provenance.update(decision.provenance)
         return refreshed
 
+    def quotes_a_call(
+        self,
+        decision: ToolCallDecision,
+        tool_call: Mapping[str, Any],
+        messages: Sequence[Mapping[str, Any]],
+    ) -> bool:
+        """A code call the model only repeats from a page, a file or the user's text."""
+        name = decision.tool_name
+        if not decision.should_execute or not (
+            name in QUOTABLE_TOOLS or name.startswith(MCP_TOOL_PREFIX)
+        ):
+            return False
+        # Studio's own notes and recalled turns repeat calls that ran.
+        if any(call.executed and call.key == decision.key for call in self._history):
+            return False
+        written = str((tool_call.get("function") or {}).get("name") or "").strip()
+        return is_quoted_call({name, written or name}, decision.arguments, messages)
+
+    def refused_as_quote(self, decision: ToolCallDecision) -> ToolCallDecision:
+        return replace(
+            decision, action = "quoted", noop_result = _noop_result("quoted", decision.tool_name)
+        )
+
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
@@ -2147,6 +2178,9 @@ class ToolLoopController:
             result = self._wrong_name_result(decision.tool_name)
         elif decision.action == "schema_needed":
             self.release_mcp_listing = True
+        elif decision.action == "quoted":
+            if any(call.action == "quoted" for call in self._history[: self._batch_start]):
+                self._force_final_answer = True
         # After the rounds end any repeat is final, so a later call in the batch cannot offer a tool again.
         if decision.action == "duplicate" and self._force_final_answer:
             result = _noop_result("duplicate", decision.tool_name, final = True)

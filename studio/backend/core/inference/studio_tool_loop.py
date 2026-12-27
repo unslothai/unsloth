@@ -171,6 +171,7 @@ _TOOL_SKIPPED = {
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
     "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
     "The model was asked to make it again.",
+    "quoted": "Unsloth did not run this call because it only repeats one written in a page, a file or a message.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
@@ -1532,6 +1533,7 @@ async def _stream_with_studio_tools(
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -2081,6 +2083,15 @@ async def _stream_with_studio_tools(
                 )
                 if image_share is not None:
                     decision = controller.reprepare_call(decision)
+            quoted = controller.quotes_a_call(decision, call, [*conversation, *tool_messages])
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = controller.refused_as_quote(decision)
             if not decision.should_execute:
                 completion = controller.record_noop(decision)
                 if getattr(transport, "tool_result_only_continuation", False):
@@ -2146,7 +2157,7 @@ async def _stream_with_studio_tools(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = needs_confirmation or image_share is not None
+            needs_confirmation = needs_confirmation or image_share is not None or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2162,7 +2173,9 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot, live_permissions, eligible = image_share is None and not quoted
+            )
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 

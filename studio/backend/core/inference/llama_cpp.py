@@ -69435,6 +69435,7 @@ class LlamaCppBackend:
 
         from state.tool_policy import (
             account_tool_stream,
+            can_ask_the_user,
             needs_tool_confirmation,
             normalize_sandbox_level,
             normalize_tool_permissions,
@@ -72794,6 +72795,15 @@ class LlamaCppBackend:
                                 provisional = provisional_match,
                                 allowed_tool_names = {forced_name} if forced_name else None,
                             )
+                    quoted = tool_controller.quotes_a_call(decision, tc, conversation)
+                    if quoted:
+                        _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                        if not can_ask_the_user(
+                            confirm_tool_calls = confirm_tool_calls,
+                            bypass_permissions = _bypass,
+                            permission_mode = _mode,
+                        ):
+                            decision = tool_controller.refused_as_quote(decision)
                     # The frontend groups a parallel batch into one assistant message by this.
                     decision.provenance["round_id"] = iteration
 
@@ -72852,7 +72862,7 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         python_analyses = python_analyses,
                     )
-                    needs_confirm = needs_confirm or image_share is not None
+                    needs_confirm = needs_confirm or image_share is not None or quoted
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
@@ -72869,7 +72879,9 @@ class LlamaCppBackend:
                         begin_tool_decision(session_id, approval_id) if needs_confirm else None
                     )
                     bind_permission_upgrade(
-                        decision_slot, live_permissions, eligible = image_share is None
+                        decision_slot,
+                        live_permissions,
+                        eligible = image_share is None and not quoted,
                     )
                     if needs_confirm:
                         note_host_access(approval_id, decision.tool_name, decision.arguments)
