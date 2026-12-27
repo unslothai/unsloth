@@ -2532,7 +2532,6 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
-        # This reply comes from a provider, so it goes on without the local chat model.
         with contextlib.suppress(LlamaStreamError):
             while not await asyncio.to_thread(controller.end_batch):
                 yield _SSE_KEEPALIVE

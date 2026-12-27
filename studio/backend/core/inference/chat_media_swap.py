@@ -38,7 +38,6 @@ ERR_BUSY = "Error: another chat is generating on this model. Try again when it f
 ERR_MEDIA_BUSY = "Error: an image or video job is running. Try again when it finishes."
 
 SWAP_BUDGET_S = 900.0
-# Long enough for a permission question to come between two pictures.
 NEXT_PICTURE_WAIT_S = 20.0
 
 # Per account: one account's last load must neither steer nor reveal another account's swap.
@@ -284,7 +283,6 @@ class PictureBatch:
         return not self.chat_is_away()
 
     def check_chat(self) -> None:
-        """The picture was already handed over, so only this can report the lost chat."""
         if self._trip is not None and self._trip.chat_lost:
             raise LlamaStreamError(
                 "The chat model could not be loaded back after the picture. Load it again, then "

@@ -1658,7 +1658,6 @@ class ToolLoopController:
             self._pictures = PictureBatch()
 
     def before_tool(self, decision: ToolCallDecision) -> None:
-        """In the tool's own thread: only a further picture runs while the chat model is away."""
         if self._pictures is None:
             return
         if decision.tool_name in PICTURE_CHAT_TOOLS:
