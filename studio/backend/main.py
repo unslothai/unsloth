@@ -447,6 +447,11 @@ if _STUDIO_ROOT_RESOLVED != _LEGACY_STUDIO_ROOT or _MASTER_ROOT is not None:
 
     mark_managed_llama_cpp_path(_MANAGED_LLAMA_CPP_PATH)
 
+from utils.network_settings import apply_network_settings as _apply_network_settings
+
+_apply_network_settings()
+del _apply_network_settings
+
 # huggingface_hub reads HF_ENDPOINT at import, unvalidated.
 from utils.hub_settings import apply_hub_settings as _apply_hub_settings
 
@@ -586,8 +591,11 @@ from hub.utils.download_registry import (
     reap_orphan_workers as reap_hub_orphan_workers,
     terminate_active_downloads as terminate_hub_downloads,
 )
+from routes.network_settings import router as network_settings_router
 from routes.settings import router as settings_router
+from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
+from routes.backup import router as backup_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -1180,6 +1188,9 @@ async def lifespan(app: FastAPI):
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
     app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+    from core.backup.jobs import backup_loop
+
+    app.state.backup_task = asyncio.create_task(backup_loop())
 
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
@@ -1287,7 +1298,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+    for _task_name in ("idle_unload_task", "external_import_sync_task", "backup_task"):
         _idle_task = getattr(app.state, _task_name, None)
         if _idle_task is not None:
             _idle_task.cancel()
@@ -2379,6 +2390,8 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
@@ -2403,6 +2416,7 @@ app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
+app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
 app.include_router(training_history_router, prefix = "/api/train", tags = ["training-history"])
 app.include_router(hub_inventory_router, prefix = "/api/hub", tags = ["hub"])
