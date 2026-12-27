@@ -633,7 +633,7 @@ def _base_weight_and_quant(base_layer: nn.Module):
 
 
 def _refuse_int8_base(name: str, base: nn.Module) -> None:
-    """An 8-bit bitsandbytes weight would be read as a dense int8 matrix with its scales dropped."""
+    """bitsandbytes 8-bit would be read as a dense matrix without its scales, a parked weight from host RAM."""
     W = getattr(base, "weight", None)
     if (
         any(cls.__name__ == "Linear8bitLt" for cls in type(base).__mro__)
@@ -643,6 +643,12 @@ def _refuse_int8_base(name: str, base: nn.Module) -> None:
         raise NotImplementedError(
             f"Multi-LoRA does not support 8-bit bitsandbytes base layers ({name!r} is "
             f"{type(base).__name__}). Load the base model in 4-bit or in 16-bit instead."
+        )
+    linear = getattr(base, "base_layer", base)
+    if getattr(linear.__dict__.get("_unsloth_fp8_lora"), "offloaded", False):
+        raise NotImplementedError(
+            f"Multi-LoRA cannot read {name!r}: an earlier LoRA run switched it to int8 / fp8 and moved its "
+            "weights to host RAM. Load the base model again first."
         )
 
 
