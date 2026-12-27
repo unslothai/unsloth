@@ -164,6 +164,37 @@ def test_a_fresh_connection_that_drops_is_not_tried_again():
     asyncio.run(run())
 
 
+def test_a_client_closed_during_a_request_reports_the_connection():
+    async def run():
+        async with _Server(before_close_s = 0.6) as server:
+            client = SteadyAsyncClient()
+            url, body = f"{server.url}/chat/completions", {"messages": _USER}
+            await client.post(url, json = body)
+            waiting = asyncio.create_task(client.post(url, json = body))
+            await asyncio.sleep(0.2)
+            await client.aclose()
+            with pytest.raises(httpx.HTTPError):
+                await waiting
+
+    asyncio.run(run())
+
+
+def test_a_failure_before_anything_was_sent_is_not_tried_again():
+    sends = 0
+
+    def fail(request):
+        nonlocal sends
+        sends += 1
+        raise httpx.ReadError("") if sends == 1 else AssertionError("sent again")
+
+    async def run():
+        async with SteadyAsyncClient(transport = httpx.MockTransport(fail)) as client:
+            with pytest.raises(httpx.ReadError):
+                await client.post("http://server.example/", json = {})
+
+    asyncio.run(run())
+
+
 def test_an_error_without_text_says_what_happened():
     assert transport_error_text(httpx.ReadError("")) == "the connection was closed (ReadError)"
     assert transport_error_text(httpx.ReadError("boom")) == "boom"
@@ -274,6 +305,13 @@ def test_results_folded_for_templates_without_a_tool_role_count_as_answers(conte
     first = fold_tool_results_into_user(_strip_provider_synthetic_tool_history(list(_OPEN)))
     assert _strip_provider_synthetic_tool_history(first) == first
     assert json.dumps(first).count("interrupted") == 1
+
+
+@pytest.mark.parametrize("typed", ['"C:\\dir"', '"two\nlines"'])
+def test_typed_text_that_looks_like_a_folded_result_is_accepted(typed):
+    text = f'{{"tool_response": {{"tool_call_id": {typed}}}}}'
+    history = [{"role": "user", "content": text}, *_OPEN]
+    assert [m["role"] for m in close_open_tool_calls(history)][-3:] == ["tool", "tool", "user"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows console code pages")

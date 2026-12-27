@@ -86,6 +86,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import dataclass, fields as dataclass_fields, replace
 
@@ -55665,12 +55666,14 @@ def _folded_result_ids(content) -> list[str]:
     """fold_tool_results_into_user keeps the call but turns its result into user text."""
     parts = content if isinstance(content, list) else [{"text": content}]
     texts = [part.get("text") for part in parts if isinstance(part, dict)]
-    return [
-        json.loads(found)
-        for text in texts
-        if isinstance(text, str) and '"tool_response"' in text
-        for found in _FOLDED_RESULT_ID.findall(text)
-    ]
+    ids = []
+    for text in texts:
+        if isinstance(text, str) and '"tool_response"' in text:
+            for found in _FOLDED_RESULT_ID.findall(text):
+                # The user may have typed something alike that is not JSON.
+                with suppress(ValueError):
+                    ids.append(json.loads(found))
+    return ids
 
 
 def close_open_tool_calls(messages: list[dict]) -> list[dict]:

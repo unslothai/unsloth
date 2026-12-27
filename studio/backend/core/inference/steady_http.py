@@ -32,12 +32,14 @@ class SteadyAsyncClient(httpx.AsyncClient):
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         """Sends again when a server closed the kept connection between two requests, as after a slow tool."""
         while True:
-            fresh = answered = False
+            fresh = sent = answered = False
 
             async def trace(event: str, info: dict) -> None:
-                nonlocal fresh, answered
+                nonlocal fresh, sent, answered
                 if event.startswith("connection.connect_"):
                     fresh = True
+                elif event.endswith("send_request_headers.started"):
+                    sent = True
                 elif event.endswith("receive_response_headers.complete"):
                     answered = True
 
@@ -47,5 +49,6 @@ class SteadyAsyncClient(httpx.AsyncClient):
                 return await super().send(request, **kwargs)
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
                 # Ends: each failure drops one pooled connection, and a fresh one is never retried.
-                if fresh or answered or time.monotonic() - started > _STALE_CONNECTION_S:
+                reused = sent and not fresh and not self.is_closed
+                if not reused or answered or time.monotonic() - started > _STALE_CONNECTION_S:
                     raise
