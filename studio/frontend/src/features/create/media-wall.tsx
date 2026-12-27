@@ -533,7 +533,7 @@ const WallTile = memo(function WallTile({
             className={cn(
               "pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden",
               visual &&
-                "transition-transform group-hover/tile:translate-x-7.5 group-data-[keyboard]/tile:translate-x-7.5 pointer-coarse:translate-x-7.5 motion-reduce:transition-none",
+                "transition-transform group-hover/tile:translate-x-8 group-hover/tile:translate-y-1 group-data-[keyboard]/tile:translate-x-8 group-data-[keyboard]/tile:translate-y-1 pointer-coarse:translate-x-8 pointer-coarse:translate-y-1 motion-reduce:transition-none",
             )}
           >
             {visual && media === "video" && seconds ? (

@@ -37,11 +37,11 @@ export function TileTick({ ticked }: { ticked: boolean }) {
       aria-hidden="true"
       className={cn(
         MARK,
-        "left-2.5 top-2.5 z-30 size-5.5 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
+        "left-4 top-4 z-30 size-4 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
         ticked && "bg-foreground text-background ring-background dark:bg-foreground",
       )}
     >
-      {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3.5" />}
+      {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-2.5" />}
     </span>
   );
 }
@@ -69,15 +69,15 @@ export function TileDot({
         event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-open]")?.focus();
       }}
       className={cn(
-        "group/dot absolute left-1.5 top-1.5 z-10 grid size-7.5 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
+        "group/dot absolute left-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
         className,
       )}
     >
-      <span className="grid size-5.5 place-items-center rounded-full bg-black/35 ring-[1.5px] ring-white/85 transition-colors group-hover/dot:bg-black/60">
+      <span className="grid size-4 place-items-center rounded-full bg-black/35 ring-[1.5px] ring-white/85 transition-colors group-hover/dot:bg-black/60">
         <HugeiconsIcon
           icon={Tick02Icon}
-          strokeWidth={2.5}
-          className="size-3.5 opacity-0 transition-opacity group-hover/dot:opacity-100"
+          strokeWidth={2.75}
+          className="size-2.5 opacity-0 transition-opacity group-hover/dot:opacity-100"
         />
       </span>
     </button>
