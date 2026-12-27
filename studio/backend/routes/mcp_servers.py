@@ -1039,6 +1039,8 @@ async def update_mcp_server(
 async def _apply_server_update(old, payload, via_api_key, no_credential):
     server_id = old["id"]
     changes = _validated_edits(old, payload, via_api_key, no_credential)
+    # Before the old sign-in is cleared below.
+    mcp_servers_db.keep_unreadable_secrets(server_id, changes)
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
     }

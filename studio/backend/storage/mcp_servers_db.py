@@ -219,15 +219,19 @@ def create_server(
         conn.close()
 
 
-def _keep_unreadable_secrets(conn: sqlite3.Connection, id: str, changes: dict) -> None:
+def keep_unreadable_secrets(id: str, changes: dict) -> None:
     """An edit made without seeing the saved token could overwrite it, or send it to a new address later."""
     from storage.credential_secrets import is_sealed
 
     if not changes.keys() & set(_SECRET_COLUMNS) or encryption_available():
         return
-    row = conn.execute(
-        "SELECT headers_json, oauth_client_secret, url FROM mcp_servers WHERE id = ?", (id,)
-    ).fetchone()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT headers_json, oauth_client_secret, url FROM mcp_servers WHERE id = ?", (id,)
+        ).fetchone()
+    finally:
+        conn.close()
     if row is not None and any(is_sealed(row[column]) for column in _SECRET_COLUMNS):
         require_encryption()
 
@@ -239,6 +243,7 @@ def update_server(id: str, changes: dict) -> bool:
     if "url" in changes:
         from core.inference.mcp_client import validate_mcp_address
         validate_mcp_address(changes["url"])
+    keep_unreadable_secrets(id, changes)
     bool_cols = {"is_enabled", "use_oauth"}
     sets, params = [], []
     for col, value in changes.items():
@@ -251,7 +256,6 @@ def update_server(id: str, changes: dict) -> bool:
 
     conn = get_connection()
     try:
-        _keep_unreadable_secrets(conn, id, changes)
         cursor = conn.execute(
             f"UPDATE mcp_servers SET {', '.join(sets)} WHERE id = ?",
             params,

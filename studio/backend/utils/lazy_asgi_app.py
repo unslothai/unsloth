@@ -80,11 +80,16 @@ class LazyLifespanApp:
             return False
 
     async def _host(self, cycle: _Cycle) -> None:
+        while await self._host_once(cycle):
+            pass
+
+    async def _host_once(self, cycle: _Cycle) -> bool:
+        """True after a library that Windows blocked: it can accept the file later, so the next request tries again."""
         await cycle.wanted.wait()
         if cycle.stopping.is_set():
             cycle.error = RuntimeError("The parent app is shutting down")
             cycle.ready.set()
-            return
+            return False
         entered = False
         try:
             app = self._built
@@ -93,6 +98,7 @@ class LazyLifespanApp:
             async with app.router.lifespan_context(app):
                 entered = True
                 cycle.app = app
+                cycle.error = None
                 cycle.ready.set()
                 await cycle.stopping.wait()
         except Exception as exc:
@@ -100,7 +106,13 @@ class LazyLifespanApp:
             if entered:
                 raise
             cycle.error = exc
-            cycle.ready.set()
+            ready = cycle.ready
+            again = _refused(exc) is not None
+            if again:
+                cycle.wanted, cycle.ready = anyio.Event(), anyio.Event()
+            ready.set()
+            return again and not cycle.stopping.is_set()
+        return False
 
     async def _ready(self, cycle: _Cycle) -> Any:
         cycle.wanted.set()
@@ -137,14 +149,6 @@ class LazyLifespanApp:
                 cycle.wanted.set()
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if self._built is None and scope["type"] == "http":
-            try:
-                await anyio.to_thread.run_sync(self.build)
-            except Exception as exc:
-                if (refused := _refused(exc)) is not None:
-                    from starlette.responses import JSONResponse
-                    await JSONResponse({"detail": refused}, status_code = 503)(scope, receive, send)
-                    return
         cycle = self._cycle
         if scope["type"] == "lifespan" or cycle is None or cycle.stopping.is_set():
             # No parent lifespan: the request passes on unstarted, as an eager build would.
@@ -152,5 +156,11 @@ class LazyLifespanApp:
             if app is None:
                 app = await anyio.to_thread.run_sync(self.build)
         else:
-            app = await self._ready(cycle)
+            try:
+                app = await self._ready(cycle)
+            except RuntimeError as exc:
+                if scope["type"] != "http" or (refused := _refused(exc)) is None:
+                    raise
+                from starlette.responses import JSONResponse
+                app = JSONResponse({"detail": refused}, status_code = 503)
         await app(scope, receive, send)
