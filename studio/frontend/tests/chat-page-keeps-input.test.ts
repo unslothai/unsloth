@@ -11,7 +11,7 @@ import * as canvasConsole from "../src/features/chat/artifacts/canvas-console.ts
 import { hashArtifactCode } from "../src/features/chat/artifacts/types.ts";
 import { open as view, react } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
-import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
+import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 import ts from "./helpers/typescript.mjs";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
@@ -204,17 +204,10 @@ function frame(code: string, onUsedChange: (used: boolean) => void) {
   Object.assign(globalThis, {
     window: { addEventListener: (_: string, listener: typeof handler) => (handler = listener), removeEventListener() {} },
   });
-  const tree = ArtifactHtmlFrame({ code, onUsedChange });
-  const found = (node: unknown, type: string): StubElement => {
-    const { props } = node as StubElement;
-    if ((node as StubElement).type === type) return node as StubElement;
-    for (const child of [props.children].flat()) if (child && typeof child === "object") return found(child, type);
-    throw new Error(type);
-  };
+  ArtifactHtmlFrame({ code, onUsedChange });
   const undo = effects.map((effect) => effect());
   return {
-    report: (v: string) => handler({ source: contentWindow, origin: "null", data: { type: "unsloth:artifact-used", v } }),
-    load: () => (found(tree, "iframe").props.onLoad as () => void)(),
+    report: (v: string, used = true) => handler({ source: contentWindow, origin: "null", data: { type: "unsloth:artifact-used", v, used } }),
     leave: () => undo.forEach((run) => typeof run === "function" && run()),
   };
 }
@@ -231,16 +224,15 @@ test("only the page on screen is marked as used, and a new version starts unused
   assert.deepEqual(used, [true, false]);
 });
 
-test("a link followed in the page takes what was entered away", (t) => {
+test("following a link before load clears only the departing page", (t) => {
   t.after(() => delete (globalThis as { window?: unknown }).window);
   const used: boolean[] = [];
   const page = frame("<p>one</p>", (value) => used.push(value));
-  page.report(hashArtifactCode("<p>one</p>"));
-  page.load();
-  page.load();
-  assert.equal(used.at(-1), true, "the shell and the page in it");
-  page.load();
-  assert.equal(used.at(-1), false, "a link inside it was followed");
+  const version = hashArtifactCode("<p>one</p>");
+  page.report(version);
+  page.report("older", false);
+  page.report(version, false);
+  assert.deepEqual(used, [true, false]);
 });
 
 const element = (html: string) => new Blob([html], { type: "text/html" });
@@ -308,7 +300,7 @@ function shell(now: () => number, network = false) {
   const backend = readFileSync(new URL("../../backend/routes/inference.py", import.meta.url), "utf8");
   const html = backend.match(/_ARTIFACT_PREVIEW_FRAME_HTML = """([\s\S]*?)"""/)![1]!.replace(/\\(["\\])/g, "$1");
   const listeners = new Map<string, Array<(event: unknown) => void>>();
-  const reports: Array<{ type: string; v: string }> = [];
+  const reports: Array<{ type: string; v: string; used?: boolean }> = [];
   const parent = { postMessage: (report: (typeof reports)[number]) => reports.push(report) };
   const timers = new Map<number, { at: number; every?: number; run: () => void }>();
   let ids = 0;
@@ -424,6 +416,8 @@ test("the preview reports typing, clicks and keys of the reader, not of the page
   assert.deepEqual(used(), [], "a finger that starts to scroll is not a use");
   for (const type of ["pointerup", "keydown", "input", "drop"]) fire(type, { isTrusted: true });
   assert.deepEqual(used(), Array(4).fill("load-1"));
+  fire("pagehide", { isTrusted: true, type: "pagehide" });
+  assert.equal(reports.at(-1)?.used, false);
 });
 
 test("a page waits while its chat is not on screen, and goes on where it was", () => {
@@ -600,12 +594,16 @@ test("what a page starts or stops while it waits counts on return, and waits aga
   }
 });
 
-test("a page that makes a new sound each time does not pile them up", () => {
+test("a page that makes a new sound each time does not pile them up", async () => {
   const page = shell(() => 0);
   const { HTMLMediaElement, AudioContext, AudioNode } = page.context;
   const closed = new AudioContext();
   new AudioNode(closed).connect("speakers");
   closed.close();
+  const silent = new AudioContext();
+  new AudioNode(silent).connect("speakers");
+  await silent.suspend();
+  silent.dispatchEvent(new Event("statechange"));
   const over = new HTMLMediaElement();
   over.autoplay = true;
   over.loaded();
@@ -614,7 +612,7 @@ test("a page that makes a new sound each time does not pile them up", () => {
   next.autoplay = true;
   next.loaded();
   const asked: string[] = [];
-  for (const [item, name] of [[closed, "state"], [over, "paused"]] as const) {
+  for (const [item, name] of [[closed, "state"], [silent, "state"], [over, "paused"]] as const) {
     const value = item[name as keyof typeof item];
     Object.defineProperty(item, name, { get: () => (asked.push(name), value) });
   }

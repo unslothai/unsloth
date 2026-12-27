@@ -4365,7 +4365,7 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             };
             window[stop] = (id) => { due.delete(kind + id); clear(id); };
           }
-          const forget = () => { for (const item of playing) if (item.paused ?? item.state === "closed") playing.delete(item); };
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state !== "running") playing.delete(item); };
           const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
           const hold = (item) => {
             if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
@@ -4614,9 +4614,11 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
           // document.open() drops listeners bound before it, so rebind here.
           document.addEventListener("securitypolicyviolation", reportBlocked, true);
           const reportUse = (event) => {
-            if (event.isTrusted) parent.postMessage({ type: "unsloth:artifact-used", v: loadVersion }, "*");
+            if (event.isTrusted) parent.postMessage({
+              type: "unsloth:artifact-used", v: loadVersion, used: event.type !== "pagehide",
+            }, "*");
           };
-          for (const type of ["pointerup", "keydown", "input", "drop"]) window.addEventListener(type, reportUse, true);
+          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         };
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.

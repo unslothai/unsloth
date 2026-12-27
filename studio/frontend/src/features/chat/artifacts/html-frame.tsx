@@ -256,10 +256,8 @@ export function ArtifactHtmlFrame({
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
   const pendingPostRef = useRef(true);
-  const renderedRef = useRef(false);
   useEffect(() => {
     pendingPostRef.current = true;
-    renderedRef.current = false;
   }, [src]);
   const postArtifactHtml = useCallback(() => {
     if (!pendingPostRef.current) return;
@@ -271,19 +269,13 @@ export function ArtifactHtmlFrame({
     );
   }, [artifactHtml]);
 
-  // First the shell loads, then the page; a third load is a followed link.
-  const onLoad = () => {
-    if (pendingPostRef.current) postArtifactHtml();
-    else if (renderedRef.current) onUsedChange?.(false);
-    else renderedRef.current = true;
-  };
   useEffect(() => () => onUsedChange?.(false), [loadVersion, onUsedChange]);
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
       if (event.origin !== "null") return;
       if (event.data?.type === "unsloth:artifact-used") {
-        if (event.data.v === loadVersion) onUsedChange?.(true);
+        if (event.data.v === loadVersion) onUsedChange?.(event.data.used !== false);
         return;
       }
       if (event.data?.type === "unsloth:artifact-blocked") {
@@ -368,7 +360,7 @@ export function ArtifactHtmlFrame({
         src={src}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        onLoad={onLoad}
+        onLoad={postArtifactHtml}
         className={cn(
           "block w-full border-0 bg-background outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           className,
