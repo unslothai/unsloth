@@ -47,9 +47,8 @@ def _add_rms_layernorm_inference(
     # torch.mean multiplies by 1 / n.
     variance = tl.sum(h * h, axis = 0) * (1.0 / n_cols)
     inv_var = tl.math.rsqrt(variance + tl.full((), eps, tl.float32))
-    # Large finite rows overflow the sum of squares to inf, and rsqrt(inf) zeroed the row.
-    # Redo it scaled by 2**-76 (exact, eps vanishes), which fits rows near the float32 max
-    # at MAX_FUSED_SIZE. Branched so that normal rows keep their exact rounding.
+    # Squares overflowed: redo the row scaled (exact, eps vanishes; fits the float32 max at MAX_FUSED_SIZE).
+    # Branched: normal rows keep their exact rounding.
     if variance == float("inf"):
         h = h * RESCALE
         inv_var = tl.math.rsqrt(tl.sum(h * h, axis = 0) * (1.0 / n_cols))

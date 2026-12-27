@@ -126,7 +126,7 @@ def test_strided_rows_match_unfused(dtype, rows):
 @pytest.mark.parametrize("add", [True, False])
 @torch.inference_mode()
 def test_large_finite_rows_match_fp64(dtype, scale, add):
-    # Their squares overflow fp32, which used to zero the whole row. Every other row stays small.
+    # Every other row stays small and must keep its bits.
     from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference
 
     X, R, W = _inputs(8, 2048, dtype, dtype, seed = 26964)
