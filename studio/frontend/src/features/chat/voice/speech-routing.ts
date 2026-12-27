@@ -56,15 +56,19 @@ export function speechIsAutomatic(): boolean {
   return automatic;
 }
 
-const autoReadThreads = new Set<string>();
+const autoReadThreads = new Set<{ threadId: string }>();
 
 export function setThreadAutoRead(threadId: string): () => void {
-  autoReadThreads.add(threadId);
+  const registration = { threadId };
+  autoReadThreads.add(registration);
   return () => {
-    autoReadThreads.delete(threadId);
+    autoReadThreads.delete(registration);
   };
 }
 
 export function threadAutoReads(...threadIds: (string | null | undefined)[]): boolean {
-  return threadIds.some((id) => Boolean(id && autoReadThreads.has(id)));
+  for (const { threadId } of autoReadThreads) {
+    if (threadId && threadIds.includes(threadId)) return true;
+  }
+  return false;
 }

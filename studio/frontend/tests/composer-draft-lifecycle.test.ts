@@ -137,6 +137,7 @@ async function harness(
     createPastedTextFile: (paste: string) => ({ paste }),
     keepDraftFiles: () => Promise.resolve(),
     useDraftFiles: () => {},
+    settingsBlocked: false,
     setDraftFilesRestoring: () => {},
     cancelHeldSend: () => void heldSendDrops++,
     isThreadIncognito: () => props.temporaryThread === true,

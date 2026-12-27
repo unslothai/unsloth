@@ -4458,7 +4458,7 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
+  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId), settingsBlocked);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {

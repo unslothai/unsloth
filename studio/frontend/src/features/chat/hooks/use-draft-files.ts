@@ -9,13 +9,13 @@ import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false): (files: readonly File[]) => void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false, paused = false): (files: readonly File[]) => void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
   const latestKey = useRef(key);
   const restored = useRef<string | null>(null);
-  const restoring = useRef<{ scope: string } | null>(null);
+  const restoring = useRef<{ scope: string; adding: boolean } | null>(null);
   const reading = useRef(false);
   const adding = useRef<{ scope: string; files: File[] }>({ scope, files: [] });
   const refused = useRef<File[]>([]);
@@ -87,8 +87,12 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       save(key);
       return;
     }
+    if (paused) {
+      if (!restoring.current?.adding) restoring.current = null;
+      return;
+    }
     if (restoring.current?.scope === scope) return;
-    const run = { scope };
+    const run = { scope, adding: false };
     restoring.current = run;
     restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
@@ -106,6 +110,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         if (!current()) return;
         const here = shown();
         reading.current = false;
+        run.adding = true;
         return add(files.filter((file) => !here.some((other) => sameFile(other, file))));
       })
       .finally(() => {
@@ -115,7 +120,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         restored.current = scope;
         save(key);
       });
-  }, [key, scope, attachmentIds, aui, shown, save, add, waitFor]);
+  }, [key, scope, paused, attachmentIds, aui, shown, save, add, waitFor]);
   return useCallback(
     (files) => {
       const key = latestKey.current;

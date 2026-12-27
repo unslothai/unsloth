@@ -29,6 +29,7 @@ test("a draft's files are kept per chat until sent, and cleared on an account sw
 test("Send waits for a slow restored file until it shows in the composer", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   (globalThis as { window?: unknown }).window = globalThis;
+  let reads = 0;
   const [slow, stuck, refused] = [file("slow.txt"), file("stuck.pdf"), file("refused.wav")];
   const attachments: { file: File }[] = [];
   const composer = {
@@ -40,15 +41,18 @@ test("Send waits for a slow restored file until it shows in the composer", async
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
-    "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false },
+    "../utils/draft-files": { ...store, draftFiles: async () => { reads++; return [slow, stuck, refused]; }, draftFilesRead: () => false },
     "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },
   });
   const gate: boolean[] = [];
-  const render = () => {
+  const render = (paused = false) => {
     at = 0;
-    useDraftFiles("chat", "scope", String(attachments.length), (restoring) => gate.push(restoring), () => {});
+    useDraftFiles("chat", "scope", String(attachments.length), (restoring) => gate.push(restoring), () => {}, false, paused);
   };
+  render(true);
+  await new Promise(setImmediate);
+  assert.equal(reads, 0, "do not classify a draft with the other pane’s settings");
   render();
   await new Promise(setImmediate);
   t.mock.timers.tick(10_000);

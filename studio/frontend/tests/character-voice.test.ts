@@ -62,7 +62,11 @@ test("a routed chat picks the voice; unregistering hands read aloud back to Sett
   assert.equal(routeSpeech("x"), null);
   const stop = setThreadAutoRead("t1");
   assert.equal(threadAutoReads(null, "t1"), true);
+  const other = setThreadAutoRead("t1");
   stop();
+  stop();
+  assert.equal(threadAutoReads("t1"), true);
+  other();
   assert.equal(threadAutoReads("t1"), false);
 });
 
