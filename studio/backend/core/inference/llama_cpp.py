@@ -17880,11 +17880,10 @@ def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
     return (
         _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "on"
-        and _qwen4_slow_link_launch(cmd, env)
         and _moe_switch(_MOE_CACHE_CPU_SHARE_ENV) != "off"
         and not _extra_args_set_any_flag(
             cmd,
@@ -17899,6 +17898,10 @@ def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             )
         )
     )
+
+
+def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_slow_link_launch(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
 
 
 _QWEN4_16GB_LEND_SWITCH = "UNSLOTH_QWEN4_16GB_LEND"
@@ -17996,6 +17999,8 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 _QWEN4_12GB_LEND_SMS = frozenset({86, 120})
+_QWEN4_12GB_MISS_MIN_CORES = 6
+_QWEN4_12GB_MISS_MAX_GBPS = 16.0  # faster links were not timed: there an upload may beat the CPU
 
 
 def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19326,19 +19331,6 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
-    _PinOptIn(
-        _LLAMA_MOE_CPU_MISS_ENV,
-        _MOE_CPU_MISS_SWITCH_ENV,
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_cpu_misses,
-        host = _cpu_free_for_moe_misses,
-        free_mib = _KV_LEND_FREE_MIB_16,
-        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
-        cuda_sms = frozenset({120}),
-        max_link_gbps = _SLOW_LINK_MAX_GBPS,
-    ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -20297,6 +20289,33 @@ _PIN_OPT_INS = (
                 None,
             ),
         )
+    ),
+    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
+    _PinOptIn(
+        _LLAMA_MOE_CPU_MISS_ENV,
+        _MOE_CPU_MISS_SWITCH_ENV,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_cpu_misses,
+        host = _cpu_free_for_moe_misses,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+    ),
+    # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
+    _PinOptIn(
+        _LLAMA_MOE_CPU_MISS_ENV,
+        _MOE_CPU_MISS_SWITCH_ENV,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN_LAYER", _CUDA_CACHE_ASSIGN_QUICK_ENV),
+        when = _cpu_misses_not_set_by_user,
+        host = lambda: _cpu_free_for_moe_misses(_QWEN4_12GB_MISS_MIN_CORES),
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+        cuda_sms = frozenset({86}),
+        max_link_gbps = _QWEN4_12GB_MISS_MAX_GBPS,
     ),
     _PinOptIn(
         "LLAMA_SHARE_ENCODER_BUFFERS",
