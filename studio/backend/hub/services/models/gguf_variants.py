@@ -2802,17 +2802,21 @@ async def get_gguf_variants_answer(
             )
             for v in variants
         }
-        if any(req is None for req in requirements_by_quant.values()):
+        refresh_tables = bool(siblings) and (
+            any(req and req.engram_tables for req in requirements_by_quant.values())
+            or any(engram_table_precision(getattr(s, "rfilename", "")) for s in siblings)
+        )
+        if refresh_tables or any(req is None for req in requirements_by_quant.values()):
             fetched_requirements = _gguf_all_variant_requirements(
                 repo_id, hf_token, siblings = siblings
             )
             for v in variants:
                 key = v.quant.lower()
-                if requirements_by_quant.get(key) is None:
+                if refresh_tables or requirements_by_quant.get(key) is None:
                     requirements_by_quant[key] = fetched_requirements.get(key)
 
         repo_tables = plan_tables(requirements_by_quant.values())
-        if repo_tables and siblings is not None and _is_valid_repo_id(repo_id):
+        if siblings and _is_valid_repo_id(repo_id):
             remember_plans(repo_id, requirements_by_quant)
 
         def _filenames_cached_in_snapshot(

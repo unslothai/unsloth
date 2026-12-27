@@ -129,6 +129,26 @@ class TestRows:
         assert len(variants) == 4
         assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
 
+    def test_only_a_fresh_listing_can_clear_the_default(self, monkeypatch, listing_store):
+        from utils.models import model_config
+
+        et.remember_plans(REPO, build_gguf_variant_plans(_siblings(), REPO))
+        monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+        monkeypatch.setattr(model_config, "_list_gguf_variants_from_hf_cache", lambda repo: None)
+        model_config.list_gguf_variants(REPO)
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+        monkeypatch.setattr(model_config, "_hub_was_silent", lambda repo: False)
+        complete = _siblings({IQ3_XXS: 100, IQ3_XXS.replace("00001", "00002"): 200})
+        monkeypatch.setattr(
+            model_config,
+            "_hub_model_info_slow_link",
+            lambda *a, **kw: SimpleNamespace(siblings = complete),
+        )
+        model_config.list_gguf_variants(REPO)
+        assert et.external_table_precision(REPO, "IQ3_XXS") is None
+        assert et.remembered_listing(REPO) is None
+
     def test_a_table_is_never_picked_as_the_best_quant(self):
         assert pick_best_gguf([BF16_TABLE, Q8_TABLE, IQ3_XXS]) == IQ3_XXS
         assert pick_best_gguf([BF16_TABLE, Q8_TABLE]) is None

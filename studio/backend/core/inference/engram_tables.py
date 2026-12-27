@@ -104,7 +104,10 @@ def remember_listing(
             entry["external"] = kept
         if repos.get(key) == entry:
             return
-        repos[key] = entry
+        if tables:
+            repos[key] = entry
+        elif repos.pop(key, None) is None:
+            return
         path = _listing_path(create = True)
         if path is None:
             return
@@ -130,6 +133,7 @@ def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
     present = {q: p for q, p in plans.items() if p is not None}
     tables = plan_tables(present.values())
     if not tables:
+        remember_listing(repo_id, [], {})
         return
     from hub.utils.gguf import bare_quant_alias
     from hub.utils.gguf_plan import plan_for_variant

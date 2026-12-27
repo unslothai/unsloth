@@ -3344,10 +3344,12 @@ def list_gguf_variants(
 
     # Drop AppleDouble sidecars, else they are advertised as the variant at their size.
     siblings = drop_shadowed_appledouble_siblings(list(info.siblings))
-    if any(_gguf_names.is_engram_table_path(s.rfilename) for s in siblings):
-        from core.inference.engram_tables import remember_plans
-        from hub.utils.gguf_plan import build_gguf_variant_plans
-        remember_plans(repo_id, build_gguf_variant_plans(siblings, repo_id))
+    from core.inference.engram_tables import remember_plans
+    from hub.utils.gguf_plan import build_gguf_variant_plans
+
+    if siblings:
+        has_tables = any(_gguf_names.is_engram_table_path(s.rfilename) for s in siblings)
+        remember_plans(repo_id, build_gguf_variant_plans(siblings, repo_id) if has_tables else {})
     for sibling in siblings:
         fname = sibling.rfilename
         if not fname.lower().endswith(".gguf"):
