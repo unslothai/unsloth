@@ -1004,7 +1004,6 @@ def _notes(
         elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
             said.append(item)
             continue
-        # It may change what the first one says.
         said.append(item)
         long = [*long[:1], (typed, len(said))]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
@@ -1424,7 +1423,11 @@ def fit_checkpoint_context(
                 except (RuntimeError, ValueError):
                     # A template may reject one form of the turn and not another.
                     continue
-                if 0 < candidate_tokens <= line:
+                fits = 0 < candidate_tokens <= line
+                if not fits and candidate_block and not _plain(candidate_block):
+                    # Their size lacks a header only for them: they leave.
+                    fits = count_tokens(without_notes(candidate)) <= line - notes_size
+                if fits:
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break

@@ -831,3 +831,33 @@ def test_a_carried_line_shrinks_when_a_second_long_message_joins_it():
     again = fit([{"role": "system", "content": first}, *second])
     assert again.count("- Parts of") == 2
     assert _tokens(line(again)) <= 152 < _tokens(line(first))
+
+
+def test_a_turn_returns_although_the_block_then_holds_only_the_notes():
+    answer = {"role": "assistant", "content": "a" * 4 * 3600}
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": _files(0, 2)},
+        {"role": "assistant", "content": "b " * 800},
+        {"role": "user", "content": "What is in it?"},
+        answer,
+        {"role": "user", "content": "go on"},
+    ]
+
+    def fit(messages, **saved):
+        return fit_checkpoint_context(
+            messages,
+            context_length = 4000,
+            max_tokens = 300,
+            count_tokens = _count,
+            can_reset = True,
+            **saved,
+        )
+
+    out, info = fit(messages)
+    assert info["boundary_notes"] and answer not in out
+    messages += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And now?"}]
+    for size in (info["boundary_notes"], 0):
+        out, later = fit(messages, sticky_dropped = info["dropped_messages"], sticky_notes = size)
+        assert not later["checkpoint_started"] and answer in out
+        assert later["prompt_tokens_after"] <= prompt_budget(4000, 300) + 75
