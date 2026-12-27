@@ -1728,6 +1728,7 @@ def test_dsv41_24g_fixed_context_auto_spec(
         (None, ["--metrics", "--not-known-yet"], "auto", False),
     ],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras, spec, drop):
     if switch is None:
         monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
@@ -2384,6 +2385,7 @@ def test_a_cpu_offloaded_sidecar_is_not_probed_because_a_head_also_exists(tmp_pa
     assert "--model-draft" in result["cmd"]
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_offloaded_sidecar_reserves_no_gpu_despite_an_embedded_head(tmp_path):
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
@@ -4037,6 +4039,7 @@ def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
 
 
 @pytest.mark.parametrize("extra_args", [["--fit", "off"], ["--fit-target", "4096"]])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypatch, extra_args):
     """The HIP read can open a context in this process; skip it when no margin is added."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
@@ -5340,6 +5343,7 @@ def _recording_compute_backend(
     "extra_args,expected",
     [([], True), (["--flash-attn", "off"], False), (["-fa", "off", "--flash-attn", "on"], True)],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_loader_prices_the_attention_mode_it_launches(
     tmp_path, monkeypatch, extra_args, expected
 ):
