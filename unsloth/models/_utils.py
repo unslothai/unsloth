@@ -18916,6 +18916,16 @@ def _raise_if_no_lora_targets_left(
         )
 
 
+def counted_processes(trainer):
+    """The factor for a loss divided by the Trainer's token count. Some Trainers (4.57) count a batch that tensor
+    parallel ranks share once per rank, newer ones once."""
+    processes = int(getattr(getattr(trainer, "accelerator", None), "num_processes", 1) or 1)
+    counter = getattr(getattr(trainer, "_get_num_items_in_batch", None), "__code__", None)
+    if "get_tp_size" in getattr(counter, "co_names", ()):
+        processes //= max(int(trainer.get_tp_size() or 1), 1)
+    return processes
+
+
 def _model_ties_embeddings(model):
     return bool(getattr(getattr(model, "config", None), "tie_word_embeddings", False))
 

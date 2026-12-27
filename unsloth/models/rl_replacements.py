@@ -2081,11 +2081,8 @@ def sft_trainer_compute_loss(function_name, function):
                 )
                 loss = per_token_loss.sum() / torch.as_tensor(num_tokens).clamp(min = 1)
                 if self.args.average_tokens_across_devices and num_items_in_batch is not None:
-                    # As TRL / Trainer: tensor parallel ranks share one batch, so they do not count.
-                    tp_size = (
-                        self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
-                    )
-                    loss = loss * (self.accelerator.num_processes // max(int(tp_size or 1), 1))
+                    from unsloth.models._utils import counted_processes
+                    loss = loss * counted_processes(self)
                 aux_loss = getattr(outputs, "aux_loss", None)
                 if getattr(self, "aux_loss_enabled", False) and aux_loss is not None:
                     # Eval accumulates nothing, and Trainer sets the attribute only inside the training loop (#2464).
@@ -11367,10 +11364,8 @@ def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
         return inputs, None
     processes = 1
     if getattr(self.args, "average_tokens_across_devices", False):
-        processes = getattr(self.accelerator, "num_processes", 1)
-        counter = getattr(getattr(self, "_get_num_items_in_batch", None), "__code__", None)
-        if "get_tp_size" in getattr(counter, "co_names", ()):
-            processes = processes // max(int(self.get_tp_size() or 1), 1)
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
     if layout["num_items_in_batch"]:
         if processes == 1 or not (
             getattr(self, "use_liger_gkd_loss", False)

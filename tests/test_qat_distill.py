@@ -234,6 +234,26 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
     assert den > 0 and num / den < grad_tol, (num / den).item()
 
 
+@pytest.mark.parametrize("counts_shared_batch_once, factor", [(True, 2), (False, 4)])
+def test_tensor_parallel_ranks_follow_the_trainer_count(counts_shared_batch_once, factor):
+    from types import SimpleNamespace
+
+    student, _ = _student("int8", distill = 0.5)
+    x = _ids(2, 10)
+    loss = lambda trainer: qd.qat_distill_compute_loss(
+        trainer, student, {"input_ids": x, "labels": x.clone()}, num_items_in_batch = 100
+    )
+    trainer = _Trainer()
+    want = loss(trainer)
+    trainer.args = SimpleNamespace(average_tokens_across_devices = True)
+    trainer.accelerator = SimpleNamespace(num_processes = 4)
+    trainer.get_tp_size = lambda: 2
+    trainer._get_num_items_in_batch = (
+        (lambda: trainer.get_tp_size()) if counts_shared_batch_once else (lambda: None)
+    )
+    torch.testing.assert_close(loss(trainer), factor * want)
+
+
 def test_gradient_accumulation_is_exact_with_num_items():
     student, _ = _student("int8", distill = 0.5)
     student.train()
