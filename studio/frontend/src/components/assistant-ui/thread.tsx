@@ -4025,11 +4025,17 @@ const Composer: FC<{
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
   const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
+  const splitOpen = useChatSplitStore((s) => s.split !== null);
+  const inactivePane = splitOpen && !chatActive;
+  const threadScopedSettingsPending = useChatRuntimeStore(
+    (s) => s.threadScopedSettingsPending,
+  );
+  const settingsBlocked = inactivePane || (splitOpen && threadScopedSettingsPending);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
     owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),
     draftEpoch: threadListItemRemoteId === undefined ? draftEpoch : undefined,
-    disabled,
+    disabled: disabled || settingsBlocked,
     cancelQueuedSendRef,
   };
   const drainingAudio = useNativeAttachmentDrain("Audio", nativeDrop);
@@ -4092,8 +4098,6 @@ const Composer: FC<{
   const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const requestedThread =
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
-  const splitOpen = useChatSplitStore((s) => s.split !== null);
-  const inactivePane = splitOpen && !chatActive;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
@@ -4645,12 +4649,6 @@ const Composer: FC<{
   const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
-  // This chat's settings have not arrived; a send now would use installation defaults.
-  const threadScopedSettingsPending = useChatRuntimeStore(
-    (s) => s.threadScopedSettingsPending,
-  );
-
-  const settingsBlocked = inactivePane || (splitOpen && threadScopedSettingsPending);
   const handleIndexingChange = useCallback((active: boolean) => {
     indexingActiveRef.current = active;
     setIndexingActive(active);

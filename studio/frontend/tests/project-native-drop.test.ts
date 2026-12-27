@@ -77,6 +77,7 @@ function pageOptions(
   implicitDropTarget: { current: string | null },
   implicit = false,
   splitThreadId?: string,
+  focusRequests: boolean[] = [],
 ): DropOptions {
   const keyStart = findNode(
     (node) =>
@@ -103,6 +104,8 @@ function pageOptions(
       useRef: () => implicitDropTarget,
       createThreadNonce: () => nonce,
       splitThreadId,
+      splitShown: Boolean(splitThreadId),
+      requestPane: (right: boolean) => focusRequests.push(right),
       chatKeyOfThread: (id: string) => "single:" + id,
       nativeDropElementAt: () => ({ closest: (selector: string) => selector === "[data-split-chat-pane]" }),
       projectNewThreadNonce: nonce,
@@ -230,7 +233,8 @@ async function harness(
     { getState: realStore.getState },
   );
   const implicitDropTarget = { current: null };
-  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget, false, splitThreadId);
+  const focusRequests: boolean[] = [];
+  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget, false, splitThreadId, focusRequests);
   const optionsRef = { current: options };
   let overlay: ReturnType<typeof useNativeModelDrop> = { status: "idle" };
   let mounted = false;
@@ -306,6 +310,7 @@ async function harness(
   await ready;
   return {
     store: realStore,
+    focusRequests,
     errors,
     descriptions,
     get options() {
@@ -561,6 +566,7 @@ test("a split drop holds Send through registration and reports failures only to 
   }, new Map(), "B");
   try {
     const drop = h.dispatch("drop", ["notes.pdf", "missing.png", "voice.wav", "video.mp4"]);
+    assert.deepEqual(h.focusRequests, [true]);
     const state = h.store.getState;
     assert.deepEqual([state().registeringImageDrops, state().registeringAudioDrops, state().registeringVideoDrops], [1, 1, 1]);
     h.navigate({ mode: "single", threadId: "C" });

@@ -2691,10 +2691,12 @@ function ProjectLanding({
               </NonModalDropdownMenu>
             </div>
 
-            <ProjectComposer
-              disabled={Boolean(pendingNewThreadId)}
-              placeholder={t("chatPage.project.newChatIn", { name: projectName })}
-            />
+            <ChatActiveContext.Provider value={overviewActive}>
+              <ProjectComposer
+                disabled={Boolean(pendingNewThreadId)}
+                placeholder={t("chatPage.project.newChatIn", { name: projectName })}
+              />
+            </ChatActiveContext.Provider>
 
             <div className="mt-9 flex flex-wrap items-center gap-2 max-sm:gap-1">
               <button
@@ -4626,6 +4628,7 @@ export function ChatPage({
       splitThreadId && nativeDropElementAt(point)?.closest("[data-split-chat-pane]")
         ? chatKeyOfThread(splitThreadId)
         : undefined,
+    onAttachmentDrop: splitShown ? (key) => requestPane(Boolean(key)) : undefined,
     nativePathLeasesSupported,
     hasActiveModel,
     isModelLoading: Boolean(loadingModel) || modelLoading,
@@ -5715,10 +5718,10 @@ export function ChatPage({
     apply();
   };
   const focusMainPane = (event: { target: EventTarget }) => {
-    if (event.target instanceof Element && event.target.closest(".aui-thread-root")) requestPane(false);
+    if (event.target instanceof Element && event.target.closest(".aui-thread-root, .unsloth-composer-shell")) requestPane(false);
   };
   const blockInactiveAction = (event: React.SyntheticEvent) => {
-    if (!(event.target instanceof Element) || !event.target.closest(".aui-thread-root")) return;
+    if (!(event.target instanceof Element) || !event.target.closest(".aui-thread-root, .unsloth-composer-shell")) return;
     if (event.target.closest(COMPOSER_INPUT_SELECTOR)) return;
     if (event.type === "keydown" && (event as ReactKeyboardEvent).key !== "Enter") return;
     event.preventDefault();

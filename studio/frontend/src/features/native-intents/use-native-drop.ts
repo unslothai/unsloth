@@ -22,6 +22,7 @@ interface NativeModelDropOptions {
   enabled?: boolean;
   attachmentScope?: string;
   attachmentTargetKey?: string;
+  onAttachmentDrop?: (targetKey?: string) => void;
   attachmentTargetAt?: (point: { x: number; y: number }) => string | undefined;
   /** Refuses droppable payloads with this sentence instead of swallowing them. */
   dropsUnsupportedReason?: string;
@@ -348,6 +349,7 @@ export function useNativeModelDrop(
                 store.failVideoDropRegistration(key);
               }
             };
+            currentOptions.onAttachmentDrop?.(dropKey);
             if (needsComposerAttachments) store.beginImageDropRegistration();
             if (needsAudio) store.beginAudioDropRegistration();
             if (needsVideo) store.beginVideoDropRegistration();
