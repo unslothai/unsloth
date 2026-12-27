@@ -4228,6 +4228,9 @@ export function ChatPage({
   const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
     !baseBackgrounded && !sameChat;
   const splitThreadId = splitShown ? chatSplit.threadId : undefined;
+  const splitAttachmentTargetKey = chatSplit
+    ? nativeAttachmentScopesByThread.current.get(chatSplit.threadId) ?? chatKeyOfThread(chatSplit.threadId)
+    : undefined;
   const splitResearchRun = useResearchRunStore((s) =>
     splitThreadId && s.openRunId && s.sessions[s.openRunId]?.run.threadId === splitThreadId
       ? s.openRunId
@@ -4630,7 +4633,7 @@ export function ChatPage({
     attachmentTargetKey: nativeAttachmentTargetKey,
     attachmentTargetAt: (point) =>
       splitThreadId && nativeDropElementAt(point)?.closest("[data-split-chat-pane]")
-        ? chatKeyOfThread(splitThreadId)
+        ? splitAttachmentTargetKey
         : undefined,
     onAttachmentDrop: splitShown ? (key) => requestPane(Boolean(key)) : undefined,
     nativePathLeasesSupported,
@@ -6107,7 +6110,7 @@ export function ChatPage({
             {activityDocked ? <ActivitySidebar /> : null}
           </div>
         ) : null}
-        {chatSplit ? (
+        {chatSplit && splitAttachmentTargetKey ? (
           // Hidden rather than unmounted: unmounting cancels its reply.
           <div
             key={chatSplit.threadId}
@@ -6124,7 +6127,13 @@ export function ChatPage({
           >
             <ChatActiveContext.Provider value={splitFocused}>
               <ComposerModelPickerContext.Provider value={splitFocused ? focusedPicker : passivePicker}>
-                <SplitChatPane split={chatSplit} status={splitStatus} focused={splitFocused} onCompactionCountChange={handleCompactionCountChange}>
+                <SplitChatPane
+                  split={chatSplit}
+                  attachmentTargetKey={splitAttachmentTargetKey}
+                  status={splitStatus}
+                  focused={splitFocused}
+                  onCompactionCountChange={handleCompactionCountChange}
+                >
                   <>
                     {splitFocused && contextMeter}
                     <SplitBrowserHost />
@@ -6186,7 +6195,7 @@ export function ChatPage({
       <ChatProjectScopeContext.Provider value={(splitFocused ? chatSplit?.projectId : view.projectId) ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
-        chatKey={splitFocused ? shownChatKey : nativeAttachmentTargetKey}
+        chatKey={splitFocused && splitAttachmentTargetKey ? splitAttachmentTargetKey : nativeAttachmentTargetKey}
         actionsBefore={actionsInSettings ? headerActions : null}
         actionsAfter={
           actionsInSettings ? (

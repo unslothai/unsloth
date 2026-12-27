@@ -90,6 +90,7 @@ function pageOptions(
       node.name.getText(source) === "attachmentScope",
   ).parent.parent.end;
   const names = [
+    "splitAttachmentTargetKey",
     "handleNativeImageDrop",
     "handleNativeDocumentDrop",
     "handleNativeAudioDrop",
@@ -104,6 +105,7 @@ function pageOptions(
       useRef: () => implicitDropTarget,
       createThreadNonce: () => nonce,
       splitThreadId,
+      chatSplit: splitThreadId ? { threadId: splitThreadId } : null,
       splitShown: Boolean(splitThreadId),
       requestPane: (right: boolean) => focusRequests.push(right),
       chatKeyOfThread: (id: string) => "single:" + id,
@@ -577,6 +579,27 @@ test("a split drop holds Send through registration and reports failures only to 
     assert.equal(state().takeOpenDocumentAttachments("single:B")[0]?.id, "notes.pdf");
     assert.equal(state().takeAudioAttachments("single:B")[0]?.id, "voice.wav");
     assert.equal(state().takeVideoAttachments("single:B")[0]?.id, "video.mp4");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
+test("a drop follows a promoted draft from split to main during registration", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single", threadId: "A" }, "draft", async (path) => {
+    await pending;
+    return intent(path);
+  }, new Map([["B", "single:original-draft"]]), "B");
+  try {
+    const drop = h.dispatch("drop", ["notes.pdf"]);
+    h.navigate({ mode: "single", threadId: "B" });
+    release();
+    await drop;
+    const key = h.options.attachmentTargetKey!;
+    assert.equal(key, "single:original-draft");
+    assert.equal(h.store.getState().takeOpenDocumentAttachments(key)[0]?.id, "notes.pdf");
   } finally {
     release();
     h.dispose();

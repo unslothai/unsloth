@@ -774,11 +774,11 @@ test("the full-list fallback finds a compare row through one of its pane threads
   assert.deepEqual(found.map((row) => row.id), ["pair"]);
 });
 
-test("the last 20 opened chats and every running one load their rows, so row lookups never miss them", () => {
+test("both panes, recently opened chats and running chats keep their lookup rows", () => {
   const src = readSrc("components/app-sidebar.tsx");
   assert.match(
     src,
-    /\[slotActiveId, \.\.\.openedChatIds, \.\.\.runningThreadKey\.split\("\\n"\)\]\.filter\(/,
+    /\[slotActiveId, splitThreadIdInStore, \.\.\.openedChatIds, \.\.\.runningThreadKey\.split\("\\n"\)\]\.filter\(/,
   );
   assert.match(src, /isAssistantLocalThreadId\(id\),\n\s*\),\n\s*\),\n\s*\]\.sort\(\);/);
   assert.match(

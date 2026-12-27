@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { CharacterStage } from "@/features/characters";
-import { chatKeyOfThread } from "@/features/browser/store";
 import { NativeAttachmentTargetContext } from "@/features/native-intents/attachment-target";
 import { useAuiState } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
@@ -65,6 +64,7 @@ function SplitPaneStatusChip({
 
 type PaneProps = {
   split: ChatSplit;
+  attachmentTargetKey: string;
   focused: boolean;
   status: SplitPaneStatus;
   children: ReactElement;
@@ -89,7 +89,7 @@ export function SplitChatPane(props: PaneProps): ReactElement {
   );
 }
 
-function SplitContent({ split, focused, status }: PaneProps): ReactElement {
+function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps): ReactElement {
   const running = useAuiState(({ thread }) => thread.isRunning);
   useLayoutEffect(() => {
     if (!running) return;
@@ -206,7 +206,7 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
         data-thread-scroll-host=""
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
-        <NativeAttachmentTargetContext.Provider value={{ key: chatKeyOfThread(threadId), threadId }}>
+        <NativeAttachmentTargetContext.Provider value={{ key: attachmentTargetKey, threadId }}>
           <CharacterStage threadId={threadId}>
             <Thread hideWelcome={true} targetThreadId={split.threadId} />
           </CharacterStage>

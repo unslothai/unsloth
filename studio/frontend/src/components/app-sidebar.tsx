@@ -1817,7 +1817,7 @@ export function AppSidebar() {
   // `allChatItems` is only what the paged lists have loaded, not the whole history.
   const sectionFiledChatIds = useMemo(() => Object.keys(sectionByChatId), [sectionByChatId]);
   const [openFolderIds, setOpenFolderIds] = useState<readonly string[]>([]);
-  // the last 20 opened chats and every running one load their rows, so row lookups never miss them
+  const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
   const slotStoreThreadId = useMainThreadId();
   const runningThreadKey = useChatRuntimeStore((s) =>
     Object.keys(s.runningByThreadId)
@@ -1836,7 +1836,7 @@ export function AppSidebar() {
     const excludeIds = [...pinnedIds, ...sectionFiledChatIds];
     const lookupIds = [
       ...new Set(
-        [slotActiveId, ...openedChatIds, ...runningThreadKey.split("\n")].filter(
+        [slotActiveId, splitThreadIdInStore, ...openedChatIds, ...runningThreadKey.split("\n")].filter(
           (id): id is string => Boolean(id) && !isAssistantLocalThreadId(id),
         ),
       ),
@@ -1927,6 +1927,7 @@ export function AppSidebar() {
     hiddenSectionSet,
     openFolderIds,
     slotActiveId,
+    splitThreadIdInStore,
     openedChatIds,
     runningThreadKey,
     sleepSupported,
@@ -2144,7 +2145,6 @@ export function AppSidebar() {
   const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
   // Watched here, not by the tool cards: only the open chat mounts those.
   const waitingInStore = useApprovalWaitingStore((s) => s.threadIds);
-  const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
   const temporaryChat = useChatRuntimeStore((s) => s.incognito);
   const splitAvailable = !isMobile && !temporaryChat;
   const splitBusy = useSplitPaneStatus(splitThreadIdInStore) !== "idle";

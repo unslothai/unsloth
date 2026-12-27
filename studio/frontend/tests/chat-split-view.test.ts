@@ -135,7 +135,7 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   );
   const pane = readSrc("features/chat/split-chat-pane.tsx");
   assert.doesNotMatch(pane, /useNativeFileDrop/);
-  assert.match(pane, /NativeAttachmentTargetContext\.Provider value=\{\{ key: chatKeyOfThread\(threadId\), threadId \}\}/);
+  assert.match(pane, /NativeAttachmentTargetContext\.Provider value=\{\{ key: attachmentTargetKey, threadId \}\}/);
   assert.match(
     provider,
     /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\)\)[\s\S]*?local\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,
@@ -152,7 +152,7 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
 test("the focused provider owns the browser context and the only open picker", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /!splitFocused && contextMeter/);
-  assert.match(page, /<SplitChatPane [^>]+>[^]*?\{splitFocused && contextMeter\}/);
+  assert.match(page, /<SplitChatPane\s[^>]+>[^]*?\{splitFocused && contextMeter\}/);
   assert.match(page, /!splitFocused && <WorkspaceBridges \/>/);
   assert.match(page, /function SplitBrowserHost\(\)[^]*?return active \? <><ChatFilesBridge \/><WorkspaceBridges \/>/);
   assert.match(page, /composerPickerSource = splitFocused \? passivePicker : focusedPicker/);
