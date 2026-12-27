@@ -54891,7 +54891,7 @@ class LlamaCppBackend:
                                         max(32768, int(ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT))
                                     ),
                                 )
-                                # The others must not make Auto give back context that it keeps with 512.
+                                # Other archs must not make Auto give back context it keeps at 512.
                                 _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB and (
                                     _pays_context or _slack_mib - _res_cost_mib >= _short_mib
                                 )
