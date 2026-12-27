@@ -156,6 +156,7 @@ ALL = (
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
     "LLAMA_KV_RANGE",  # RTX Spark
+    "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -2145,6 +2146,46 @@ def test_vk_situ_reads_the_chip_from_the_vulkan_device_name(tmp_path, monkeypatc
     monkeypatch.setattr(lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda *a, **k: rows))
     env = backend._pin_opt_in_spawn_env([binary, "-m", "m.gguf", *WHOLE], {}, None, cpu_only = False)
     assert (env or {}).get(VK_SITU) == ("1" if on else None)
+
+
+IDLE_SAVE = "LLAMA_SERVER_IDLE_SAVE"
+
+
+@pytest.mark.parametrize("lib", ["llama-server", "libllama-server-impl.so"])
+def test_server_saves_idle_chats_of_qwen4_on_24_gb(tmp_path, x86, monkeypatch, lib):
+    server = _build(tmp_path, {lib: (IDLE_SAVE,)})
+    blob = b"\x7fELF" + b"\0" * 32 + IDLE_SAVE.encode() + b"\0" * 32
+    repaired = blob + lc._IDLE_SAVE_REPAIR_MARKER + b"\0" * 32
+    target = Path(server).parent / lib
+    slots = ["--parallel", "4"]
+
+    def run(args = slots, **kw):
+        kw.setdefault("gpu_free_mib", [23600])
+        kw.setdefault("arch", "qwen4exp")
+        return _run(server, args, **kw)
+
+    on = ([IDLE_SAVE], {IDLE_SAVE: "1"})
+    target.write_bytes(blob)  # b13683-mix-5be9c23 and older: the switch without the repair
+    assert run() == ([], {})
+    monkeypatch.setenv("UNSLOTH_SERVER_IDLE_SAVE", "on")
+    assert run() == ([], {})
+    monkeypatch.delenv("UNSLOTH_SERVER_IDLE_SAVE")
+    target.write_bytes(repaired)
+    assert run() == run([*slots, *DFLASH]) == run([*slots, *CACHE]) == on
+    for free in ([11500], [15900], [31000], None, [23600, 23600]):
+        assert run(gpu_free_mib = free) == ([], {}), free
+    assert run(["--parallel", "1"]) == run([*slots, "-ngl", "0"]) == ([], {})
+    for arch in ("qwen35", "gemma4", "inkling2"):
+        assert run(arch = arch) == ([], {})
+    for backend in ("rocm", "vulkan", "unified", "metal", "cpu"):
+        assert run(backend = backend) == ([], {})
+    for value in ("0", "1"):
+        assert run(env = {IDLE_SAVE: value}) == ([], {IDLE_SAVE: value})
+    with monkeypatch.context() as m:
+        m.setattr(lc.sys, "platform", "win32")
+        assert run() == ([], {})
+    monkeypatch.setenv("UNSLOTH_SERVER_IDLE_SAVE", "off")
+    assert run() == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):

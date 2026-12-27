@@ -18071,6 +18071,8 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+_IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -19159,6 +19161,19 @@ _PIN_OPT_INS = (
         when = _idle_chats_stay_on_the_card,
         host = _arm64_windows,
         gpu_only = True,
+    ),
+    # An idle server saves its chats before the next one needs the slot: on an RTX 4090 the first token of a short Qwen4 prompt after a
+    # 32K chat comes after 82 instead of 259 ms. The marker is a repair: before it a saved chat could take more RAM than --cache-ram.
+    _PinOptIn(
+        "LLAMA_SERVER_IDLE_SAVE",
+        "UNSLOTH_SERVER_IDLE_SAVE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _QWEN4_ARCHS,
+        when = _several_slots,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (20 * 1024, 24 * 1024),
+        markers = (_IDLE_SAVE_REPAIR_MARKER,),
     ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
