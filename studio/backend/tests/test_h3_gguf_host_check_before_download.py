@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import platform as host_platform
 import types
 
@@ -29,6 +30,9 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
 from utils import host_memory
 
 from ._sparse_file import extend_sparse
+
+with contextlib.suppress(ImportError):
+    import torch  # noqa: F401 -- its first import must see the real platform
 
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"

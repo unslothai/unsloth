@@ -496,13 +496,13 @@ H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE
 
 def h3_mapping_radeon_shares_ram(device: Any = None) -> Optional[bool]:
     """None: unreadable, or shared-memory graphics no clip was measured on; its files must fit RAM."""
-    import torch
-
     from .host_pinning import device_integrated_status
 
     shares_ram = device_integrated_status(device)
     if shares_ram is not True:
         return shares_ram
+    import torch
+
     props = torch.cuda.get_device_properties(device)
     names = f"{getattr(props, 'gcnArchName', '')} {getattr(props, 'name', '')}"
     return True if H3_VULKAN_SHARED_MEASURED.search(names) else None
