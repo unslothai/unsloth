@@ -9151,6 +9151,10 @@ class VideoStatusResponse(BaseModel):
         default_factory = list,
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none",
     )
+    baked_lora_files: dict[str, str] = Field(
+        default_factory = dict,
+        description = "The file taken from each LoRA repo that the load named without one, by id",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "

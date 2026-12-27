@@ -138,6 +138,18 @@ def tool_call_may_prompt(
     return True
 
 
+def can_ask_the_user(
+    *, confirm_tool_calls: bool, bypass_permissions: bool, permission_mode: Optional[str]
+) -> bool:
+    from core.inference.llama_keepwarm import is_unattended
+    return (
+        bool(confirm_tool_calls)
+        and not bypass_permissions
+        and permission_mode != "off"
+        and not is_unattended()
+    )
+
+
 def needs_tool_confirmation(
     *,
     confirm_tool_calls: bool,

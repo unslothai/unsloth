@@ -76,41 +76,43 @@ def _workflows_after_swap() -> list[str]:
 
 
 def offered_media_chat_tools(enabled_tools) -> list[dict]:
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference.chat_media_swap import (
+        chat_can_swap,
+        default_image_model,
+        request_image_model,
+    )
     from core.inference.generate_image_tool import (
         connected_image_schema,
         edit_picture_schema,
         generate_image_schema,
         offers_txt2img,
+        swap_loras,
     )
     from core.inference.generate_video_tool import generate_video_schema
     from core.inference.hosted_images import parse_generator
 
-    connected = parse_generator(request_image_model.get())
-    editing = edit_picture_schema()
-    beside = [editing, _ANSWER_QUESTION_TOOL] if editing else []
     tools: list[dict] = []
     for name, task in _TOOL_TASKS:
         if name not in enabled_tools:
             continue
-        if name == "generate_image" and connected is not None:
-            tools.append(connected_image_schema(connected[1]))
-            tools += beside
+        if name == "generate_video":
+            status = media_chat_status(task)
+            if status is not None and status.get("h3_task") != "ref2va":
+                tools.append(generate_video_schema(status))
             continue
-        status = media_chat_status(task)
-        if status is None:
-            if name == "generate_image":
-                from core.inference.chat_media_swap import chat_can_swap
+        connected = parse_generator(request_image_model.get())
+        if connected is not None:
+            tools.append(connected_image_schema(connected[1]))
+        else:
+            status = media_chat_status(task)
+            swapping = status is None
+            if swapping:
                 if not chat_can_swap():
                     continue
                 status = {"workflows": _workflows_after_swap()}
-            else:
-                continue
-        if name == "generate_image":
             if offers_txt2img(status):
-                tools.append(generate_image_schema(status))
-            tools += beside
-        elif status.get("h3_task") != "ref2va":
-            # The Ref2VA partition needs a reference, which this text-only tool never sends.
-            tools.append(generate_video_schema(status))
+                offers = swap_loras(default_image_model()) if swapping else None
+                tools.append(generate_image_schema(status, offers))
+        if editing := edit_picture_schema():
+            tools.extend((editing, _ANSWER_QUESTION_TOOL))
     return tools

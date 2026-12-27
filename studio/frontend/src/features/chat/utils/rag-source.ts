@@ -5,7 +5,7 @@ export type RagSource =
   | { type: "thread" }
   | { type: "kb"; kbId: string; moreKbIds?: string[] };
 
-export const MAX_PICKED_KNOWLEDGE_BASES = 50;
+const MAX_PICKED_KNOWLEDGE_BASES = 50;
 
 export function pickedKbIds(source: RagSource): string[] {
   return source.type === "kb"

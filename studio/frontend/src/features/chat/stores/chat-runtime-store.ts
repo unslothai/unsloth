@@ -3512,6 +3512,7 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
+      quoted?: boolean;
       paidPicture?: PaidPicture;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
@@ -3786,6 +3787,7 @@ type ChatRuntimeStore = {
     toolName?: string,
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
+    quoted?: boolean,
     paidPicture?: PaidPicture,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
@@ -7484,6 +7486,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     toolName,
     sandboxPaths,
     mcpConnection,
+    quoted,
     paidPicture,
   ) =>
     set((state) => ({
@@ -7500,6 +7503,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           toolName,
           sandboxPaths,
           mcpConnection,
+          quoted,
           paidPicture,
         },
       },

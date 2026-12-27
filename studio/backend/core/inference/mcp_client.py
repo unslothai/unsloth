@@ -2617,9 +2617,17 @@ def close_mcp_sessions(
 
 
 def close_mcp_scopes(matches) -> None:
+    _close_sessions_where(lambda key: key[2] and matches(key[2]))
+
+
+def close_remote_mcp_sessions() -> None:
+    _close_sessions_where(lambda key: not is_stdio(key[0]))
+
+
+def _close_sessions_where(matches) -> None:
     idle = []
     with _mcp_sessions_lock:
-        for key in [k for k in _mcp_sessions if k[2] and matches(k[2])]:
+        for key in [k for k in _mcp_sessions if matches(k)]:
             session = _mcp_sessions.pop(key)
             _discard_key_lock(key)
             session.defunct = True
@@ -3822,6 +3830,10 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
 
 
 _RESTARTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESTARTED", default = False)
+# Whether the app itself reported an error; None when it never answered.
+APP_FAILED: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "mcp_app_failed", default = None
+)
 OUTCOME_UNKNOWN = (
     "It had already been sent, so it may have taken effect. Check before calling it again."
 )
@@ -4149,8 +4161,11 @@ def call_tool_sync(
                 f"{REFUSED_ADVICE}"
             )
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
+        if _is_tool_error(exc) or _is_protocol_error(exc):
+            APP_FAILED.set(True)
         return f"Error: MCP tool '{name}' failed: {_call_failure(exc, url)}{_after_sending(exc)}"
 
+    APP_FAILED.set(bool(getattr(result, "is_error", False)))
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
@@ -4261,6 +4276,8 @@ def _ui_request_sync(
         _hide_address(exc, url)
         if refused:
             raise McpAccessRefused(refused[0]) from exc
+        if _is_protocol_error(exc):
+            APP_FAILED.set(True)
         raise
 
 
@@ -4277,12 +4294,14 @@ def call_tool_structured_sync(
 
 def read_resource_sync(url: str, headers: Optional[dict], uri: str, **kw) -> dict:
     dispatch = lambda client: client.read_resource(uri)  # noqa: E731
-    return _resource_contents(
+    contents = _resource_contents(
         _ui_request_sync(
             url, headers, f"MCP resource '{uri}'", dispatch, rpc = ("resources/read", uri), **kw
         ),
         uri,
     )
+    APP_FAILED.set(False)
+    return contents
 
 
 def _resource_contents(blocks: Any, uri: str) -> dict:

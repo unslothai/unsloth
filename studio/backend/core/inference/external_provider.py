@@ -1218,6 +1218,13 @@ def _create_shared_http_client() -> httpx.AsyncClient:
 
 
 _http_client = _create_shared_http_client()
+
+
+def rebuild_shared_http_client() -> None:
+    global _http_client
+    _http_client = _create_shared_http_client()
+
+
 # Studio's own loopback runtime: an env proxy would receive its key and prompts, or fail to reach it.
 _loopback_http_client = httpx.AsyncClient(trust_env = False)
 
