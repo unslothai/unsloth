@@ -90,6 +90,16 @@ test("a picture that was extended keeps its own pixels, and what is new takes th
   assert.equal(cover[3 + 4 * 100], 0, "the top edge did not grow, so it is not softened");
 });
 
+test("gray that the model hands back is seen, unless the picture itself is gray there", () => {
+  const [w, h] = [200, 100];
+  const { cover, ring } = edit.grownArea(w, h, { left: 50, top: 0, width: 100, height: 100 });
+  const own = (scene: number[]) => picture(w, h, (x) => (x >= 50 && x < 150 ? scene : [128, 128, 128]));
+  const gray = picture(w, h, (x) => (x >= 50 && x < 150 ? [90, 60, 30] : [131, 126, 129]));
+  assert.ok(edit.leftGray(own([90, 60, 30]), gray, cover, ring));
+  assert.ok(!edit.leftGray(own([90, 60, 30]), picture(w, h, () => [92, 64, 33]), cover, ring));
+  assert.ok(!edit.leftGray(own([128, 128, 128]), gray, cover, ring), "a gray backdrop goes on in gray");
+});
+
 test("marks reach the model as notes, plain words untouched", () => {
   const at = { x: 0.5, y: 0.5 };
   assert.equal(edit.describePrompt(" make it night ", { drawn: false, pins: [] }), "make it night");

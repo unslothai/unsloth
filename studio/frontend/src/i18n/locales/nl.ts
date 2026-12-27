@@ -190,6 +190,7 @@ export const nl = {
     alreadyShape: "Deze afbeelding is al {shape}",
     alreadyClear: "Deze afbeelding heeft geen achtergrond om te verwijderen",
     cutoutFailed: "Het model liet geen schone achtergrond over om weg te snijden. Probeer het opnieuw of kies een ander model.",
+    extendFailed: "Het model liet het nieuwe deel grijs. Probeer het opnieuw of kies een ander model.",
     redrawn: "Het model heeft de hele afbeelding opnieuw getekend. Daarom is alles opgeslagen, op het formaat van het model.",
     unfinished: "Niet af",
     unfinishedHint: "De pagina werd gesloten vóór de laatste stap van deze bewerking",

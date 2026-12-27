@@ -19,6 +19,7 @@ import {
   isLoop,
   keepClear,
   linesUp,
+  leftGray,
   patchIn,
 } from "./edit-geometry";
 
@@ -239,7 +240,7 @@ export function grown(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
 }
 
 /** The model draws at its own size: the original goes back into its place as it was, only what is around it is new. */
-export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished {
+export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished | null {
   const canvas = grown(onWhite(picture), box);
   const { width, height } = canvas;
   const scale = grownScale(box);
@@ -253,6 +254,7 @@ export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasEleme
   const { cover, ring } = grownArea(width, height, inner);
   const own = pixels(canvas);
   const made = pixelsOf(resized(edited, canvas));
+  if (leftGray(own.data, made, cover, ring)) return null;
   const seen = pixelsOf(resized(resized(canvas, edited), canvas));
   if (!patchIn(own.data, made, cover, ring, width, seen)) return { picture: edited, redrawn: true };
   context(canvas).putImageData(own, 0, 0);
