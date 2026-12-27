@@ -108,7 +108,7 @@ def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_safely(monkeypatch
     monkeypatch.setattr(L, "_llama_lib_dir", lambda binary: "lib")
     monkeypatch.setattr(L, "_lib_has_bytes", lambda *a: True)
     monkeypatch.setattr(L, "_lib_reads_env", lambda lib, globs, name: name in names)
-    for name in ("LLAMA_KV_LEND", "UNSLOTH_KV_LEND", *names):
+    for name in ("LLAMA_KV_LEND", "UNSLOTH_KV_LEND", L._SHARE_COMPUTE_BUFFERS_ENV, *names):
         monkeypatch.delenv(name, raising = False)
     path, free = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 16239
     lends = L._qwen4_rocm_lends_in_steps
@@ -119,6 +119,9 @@ def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_safely(monkeypatch
     monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
     assert not lends(path, "bin", False, free)
     monkeypatch.delenv("UNSLOTH_KV_LEND")
+    monkeypatch.setenv(L._SHARE_COMPUTE_BUFFERS_ENV, "1")
+    assert not lends(path, "bin", False, free)
+    monkeypatch.delenv(L._SHARE_COMPUTE_BUFFERS_ENV)
     monkeypatch.setenv(L._HIP_FREE_WAIT_ENV, "0")
     assert not lends(path, "bin", False, free)
     monkeypatch.delenv(L._HIP_FREE_WAIT_ENV)

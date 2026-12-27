@@ -17647,6 +17647,7 @@ def _qwen4_rocm_lends_in_steps(
         and _moe_switch("UNSLOTH_KV_LEND") != "off"
         and "LLAMA_KV_LEND" not in os.environ
         and _KV_LEND_STEP_ENV not in os.environ
+        and os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) != "1"
         and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
         and os.environ.get(_HIP_FREE_WAIT_ENV, "").strip() != "0"
