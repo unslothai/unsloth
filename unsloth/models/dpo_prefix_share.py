@@ -126,7 +126,6 @@ def _matmul_flops(device) -> Optional[float]:
 
 
 def _text_config(causal_lm):
-    """The config of the decoder, also for a vision model whose forward was checked on text; else None."""
     from ..utils.prefix_grouper_hf import _text_config_of
     return _text_config_of(getattr(causal_lm, "config", None))
 

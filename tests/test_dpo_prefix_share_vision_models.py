@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO on text rows reads a shared prompt once on vision models too."""
-
 import inspect
 import random
 import sys
@@ -99,7 +97,7 @@ def test_a_batch_with_a_picture_is_read_alone_and_the_next_text_batch_is_shared(
     model.config.image_token_id = image
     ids, mask = _pairs()
     seen = ids.clone()
-    seen[[0, 3], 3:7] = image  # rows 0 and 3 are one pair, the other two pairs are text
+    seen[[0, 3], 3:7] = image
     pictures = dict(
         pixel_values = torch.randn(16, 3 * 2 * 16 * 16).repeat(2, 1).to(ids.device),
         image_grid_thw = torch.tensor([[1, 4, 4]] * 2, device = ids.device),
