@@ -191,8 +191,15 @@ def discover_clip_caption_pairs(
 
 def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
     from utils.media_playlist import refuse_playlist
+    from utils.media_tracks import UNREADABLE_PICTURE, UnreadableTrack, readable
+
     refuse_playlist(path)
-    return av.open(str(path), container_options = {"protocol_whitelist": "file"})
+    container = av.open(str(path), container_options = {"protocol_whitelist": "file"})
+    # Training reads the first picture track.
+    if container.streams.video and not readable(container.streams.video[0]):
+        container.close()
+        raise UnreadableTrack(f"{Path(path).name}: {UNREADABLE_PICTURE}")
+    return container
 
 
 @frame_threads_first
