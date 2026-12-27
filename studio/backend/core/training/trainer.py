@@ -1802,7 +1802,6 @@ class UnslothTrainer:
         encode_row,
         writer_batch_size: int = 100,
     ):
-        """Encode rows with ``encode_row(example, text, audio_array)``; a None result skips the row."""
         self._update_progress(status_message = f"{status}...")
         rows = self._audio_rows(writer_batch_size)
         skipped = 0
@@ -1814,7 +1813,6 @@ class UnslothTrainer:
 
             row = None
             try:
-                # Opens the clip, so a damaged file raises here.
                 example = dataset[idx]
                 text, audio = example.get(text_col), example.get(audio_col)
                 # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
