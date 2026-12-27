@@ -4853,7 +4853,6 @@ def _preflight_merge_disk(
                 model,
                 need,
                 _compressed_scheme_weight_bits(compressed[0]),
-                # The recipe keeps these at 16 bits: vision tower, linear attention, MTP, MoE gates.
                 _compressed_ignore_patterns(model, compressed[1]),
             )
             sibling_suffix = compressed[2]

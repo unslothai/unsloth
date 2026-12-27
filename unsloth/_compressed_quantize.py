@@ -50,7 +50,6 @@ def _has_mtp(config):
     return False
 
 
-# What turns images and audio into input for the text model, by the names that models give it.
 _TOWERS = (
     "visual visual_tokenizer vision_tower vision_model vision_encoder vision_adapter vision_projection vision_embed_tokens "
     "audio_tower embed_vision embed_audio projector multi_modal_projector mm_projector connector aligner merger mlp_AR "
@@ -71,13 +70,11 @@ def compressed_ignore_patterns(config):
 
 
 def layers_text_skips(config):
-    """Llama 3.2 Vision has layers that look at the image between those of its text model."""
     looking = getattr(getattr(config, "text_config", None), "cross_attention_layers", None)
     return [f"re:.*\\.layers\\.{i}\\..*" for i in looking or ()]
 
 
 def linears_beside_the_text_model(model):
-    """In a vision model, whatever their names."""
     import torch
 
     config = getattr(model, "config", None)

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Compressed exports quantize the text model only, whatever a model calls its image and audio parts."""
-
 import importlib.util
 import json
 import re
@@ -22,7 +20,6 @@ _spec.loader.exec_module(child)
 
 
 def _matches(name, patterns):
-    """As compressed-tensors, transformers and vLLM do."""
     return any(re.match(p[3:], name) if p.startswith("re:") else p == name for p in patterns)
 
 
@@ -34,7 +31,6 @@ def test_only_the_text_model_is_quantized(family):
     cls = getattr(transformers, f"{family}ForConditionalGeneration", None)
     if cls is None:
         pytest.skip(f"this transformers has no {family}")
-    # Gemma 4 has no towers by default.
     towers = {"vision_config": {}, "audio_config": {}} if family == "Gemma4" else {}
     config = cls.config_class(**towers)
     with torch.device("meta"):
@@ -91,14 +87,12 @@ class _VisionModel(torch.nn.Module):
 
 
 def test_a_part_with_an_unknown_name_stays_in_16_bits_too():
-    # Granite 4 Vision has `spatial_projectors`.
     model = _VisionModel()
     named = child.compressed_ignore_patterns(model.config)
     assert child._ignored_layers(model.config, model, "FP8_DYNAMIC") == [
         *named,
         "spatial_projectors.0",
     ]
-    # Its text encoder is not in `get_decoder()`.
     model.config.is_encoder_decoder = True
     assert child._ignored_layers(model.config, model, "FP8_DYNAMIC") == named
 
@@ -110,7 +104,6 @@ def _export(
     config = None,
     pickled = False,
 ):
-    """The modules that llm-compressor is told to skip, and those that config.json lists."""
     recipe = {}
     fake = types.ModuleType("llmcompressor.modifiers.quantization")
     fake.QuantizationModifier = lambda **kwargs: recipe.update(kwargs)
@@ -143,7 +136,6 @@ def _export(
 
 
 def test_calibration_on_text_skips_the_layers_that_look_at_the_image(tmp_path, monkeypatch):
-    # Llama 3.2 Vision has them between those of its text model.
     text = types.SimpleNamespace(cross_attention_layers = [3, 8])
     config = types.SimpleNamespace(text_config = text)
     for flags in (["--scheme", "NVFP4", "--needs-calibration"], ["--scheme", "FP8_DYNAMIC"]):
