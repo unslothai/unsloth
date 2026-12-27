@@ -503,11 +503,11 @@ def test_no_lock_downloads_the_cuda12_cutlass_libraries(monkeypatch):
         ("vllm", "2.13.0+cu130", "0.30.0"),
         ("vllm", "2.11.0+cu130", "0.26.0"),
         ("vllm", "2.11.0", "0.26.0"),
-        ("vllm", "2.12.1+cu130", "0.30.0"),
-        ("vllm", None, "0.30.0"),
+        ("vllm", "2.12.1+cu130", "0.35.0"),
+        ("vllm", None, "0.35.0"),
         ("sglang", "2.13.0+cu130", "0.5.20"),
         ("sglang", "2.11.0+cu130", "0.5.17"),
-        ("sglang", "2.10.0+cu128", "0.5.20"),
+        ("sglang", "2.10.0+cu128", "1.0.0"),
     ],
 )
 @_LOCAL_ENGINE_HOST
@@ -2889,7 +2889,7 @@ def test_wsl_installs_the_fallback_release_and_prices_the_distro(isolated, monke
     local = install.profile(engine)["version"]
     monkeypatch.setattr(wsl_host, "active", lambda: True)
     fallback = install._fallback_release(install.PROFILES[engine]["releases"])
-    assert fallback["torch"] == "2.13.0"
+    assert fallback["torch"] == "2.14.1"
     assert install.profile(engine)["version"] == fallback["version"] != local
     sizes = install._compat_file(engine)["sizes"]
     omit = set(install.profile(engine)["omit"])

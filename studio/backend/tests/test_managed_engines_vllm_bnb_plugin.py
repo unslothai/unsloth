@@ -35,7 +35,7 @@ def test_every_cuda_vllm_lock_without_builtin_bitsandbytes_pins_the_plugin():
 def test_cuda_smoke_imports_the_plugin(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(install, "_studio_packages", lambda: {})
-    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch213"
+    assert install.profile("vllm")["lock"] == "vllm-linux-cu130-torch214"
     smoke = install._smoke_source("vllm")
     assert "import vllm_bnb_plugin" in smoke and "import bitsandbytes" in smoke
     compile(smoke, "smoke", "exec")
