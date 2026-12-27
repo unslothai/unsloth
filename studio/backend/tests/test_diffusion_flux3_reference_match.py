@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -98,6 +99,38 @@ def test_only_the_first_reference_follows_the_output():
     assert [c["image"].size for c in face.mp.calls] == [(1184, 880)] * 2
 
 
+def test_a_row_without_references_still_renders():
+    face = _Face()
+    face(
+        prompt = ["a", "b"],
+        row_images = [[Image.new("RGB", (1600, 1200))], []],
+        width = 1184,
+        height = 880,
+        generator = [torch.Generator().manual_seed(s) for s in (1, 2)],
+        num_inference_steps = 1,
+    )
+    assert face.mp.calls[0]["image"].size == (1184, 880) and "image" not in face.mp.calls[1]
+
+
+@pytest.mark.parametrize("source", OFF_GRID + ON_GRID)
+def test_several_photos_reach_the_vae_with_the_first_on_the_output_grid(source):
+    processor = pytest.importorskip("diffusers.modular_pipelines.flux3.image_processor")
+    mp = SimpleNamespace(image_processor = processor.Flux3ImageProcessor())
+    stock = processor.Flux3ImageProcessor()
+    assert f3._bridge_reference_preprocess(mp)
+    size = match_source_size(KLEIN, source, 1024)
+    photo = Image.effect_noise(source, 60).convert("RGB")
+    first, second = f3.prepare_references([photo, photo], *size)
+    pixels, box = mp.image_processor.preprocess(first, resize_mode = "crop")
+    assert tuple(pixels.shape[-2:]) == (size[1], size[0]) and box == {"reference_crop": None}
+    sent = torch.from_numpy(np.asarray(first)).permute(2, 0, 1)[None]
+    assert torch.equal(((pixels + 1) * 127.5).round().to(torch.uint8), sent)
+    assert torch.equal(
+        mp.image_processor.preprocess(second, resize_mode = "crop")[0],
+        stock.preprocess(second, resize_mode = "crop")[0],
+    )
+
+
 @pytest.mark.parametrize("size", [(592, 448), (1776, 1328), (1024, 1024), (880, 1184)])
 def test_another_scale_or_shape_keeps_the_one_megapixel_reference(size):
     assert _edit(_Face(), Image.new("RGB", (4032, 3024)), size) == [(1168, 880)]
@@ -110,7 +143,7 @@ def test_a_picture_of_the_output_size_is_not_resampled():
     assert np.array_equal(np.asarray(_sent(face)[0]), pixels)
 
 
-def test_the_cut_is_centred_and_at_most_half_a_token_per_edge():
+def test_the_cut_is_centred():
     x = np.tile(np.linspace(0, 255, 4032, dtype = np.float32), (3024, 1))
     out = f3.match_reference(Image.fromarray(x.astype(np.uint8)).convert("RGB"), 1184, 880)
     row = np.asarray(out)[440, :, 0].astype(float)
