@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Layers that take turns in one swap slot train bit for bit the same when their unpacked weights are kept."""
-
 import itertools
 
 import numpy as np
@@ -48,8 +46,6 @@ def _pack(weight):
 
 
 class _OneSlot:
-    """Every layer's blocks are read from the same memory, which holds garbage between two layers."""
-
     def __init__(
         self,
         layers,
@@ -111,7 +107,6 @@ def _model(dora):
                         _pack(linear.weight), Q8_0, linear.in_features, linear.out_features
                     )
                     setattr(parent, name, packed)
-    # One block that two layers call.
     model.model.layers[2].mlp.up_proj = model.model.layers[1].mlp.up_proj
     names = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "down_proj"]
     model = peft.get_peft_model(
@@ -142,7 +137,6 @@ def _train(
     fail = None,
     peak = None,
 ):
-    """(trained weights, losses, swap, windows made)"""
     windows = []
 
     class Window(WINDOW):
@@ -209,7 +203,6 @@ def test_layers_that_share_a_slot_train_the_same(tmp_path, monkeypatch, dora):
     _same(standard, after)
     assert not standard[3] and not before[3] and len(after[3]) == STEPS - 2
     assert len(set(after[2].addresses)) == 1
-    # Of the two long micro-batches, the second reuses all 7 products of every layer in the forward.
     assert dequant_cache.STATS["gguf_window_hits"] >= 7 * LAYERS * len(after[3])
 
 
@@ -221,7 +214,7 @@ def _fail_in(step_holds, error):
     return fail
 
 
-@pytest.mark.parametrize("hold", [3, LAYERS + 2])  # in the forward, in the decoder backward
+@pytest.mark.parametrize("hold", [3, LAYERS + 2])
 def test_a_rolled_back_window_keeps_nothing(tmp_path, monkeypatch, hold):
     standard = _train(tmp_path, monkeypatch, "0", True)
     rolled = _train(

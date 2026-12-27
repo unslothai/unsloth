@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A GGUF layer that stays on the card for all micro-batches of an update is unpacked once per pass."""
-
 import pytest
 import torch
 
@@ -100,4 +98,4 @@ def test_little_room_and_short_batches_keep_the_old_path(run):
     for packed in (first, second, first, second):
         call(packed)
     window.finish()
-    assert ops.unpacked == 3 + 3  # the first weight once, the second has no room
+    assert ops.unpacked == 3 + 3

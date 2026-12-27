@@ -901,7 +901,6 @@ def _gguf_bytes(shape, dtype):
 
 
 # Weights unpacked in one layer-major window, kept until the layer ends: its swap slot's address is reused.
-# One window at a time, all on one stream.
 _WINDOW_GGUF = None
 _WINDOW_GGUF_ENABLED = (
     os.environ.get("UNSLOTH_GGUF_WINDOW_REUSE", "1").strip().lower() not in _OFF
