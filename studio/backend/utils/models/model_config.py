@@ -2602,17 +2602,18 @@ def _select_local_mmproj(
     model_family = _detect_family_token(p.name)
     weight_meta = read_gguf_general_metadata(str(p))
     snapshot = recursive_root if snapshot_only else _hf_cache_snapshot(str(p))
-    weight_name = _gguf_identity_name(weight_meta) if snapshot else None
     order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     prefer_safe = snapshot is not None and order == MMPROJ_ORDER_NO_F16
-    weight_sizes = (
-        _model_size_tokens(str(p), snapshot = snapshot) if snapshot_only or prefer_safe else None
-    )
-    scored: list[tuple[int, Path, Path]] = []
+    check_identity = snapshot_only or prefer_safe
+    if check_identity:
+        weight_sizes = _model_size_tokens(str(p), snapshot = snapshot)
+        weight_name = _gguf_identity_name(weight_meta)
+        stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS).lower()
+    scored = []
     for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
         meta_score = pairing_score(weight_meta, cand_meta)
-        if weight_sizes and meta_score != 100:
+        if check_identity and weight_sizes and meta_score < 90:
             sizes = _model_size_tokens(str(c), snapshot = snapshot)
             if sizes and weight_sizes.isdisjoint(sizes):
                 continue
@@ -2644,33 +2645,31 @@ def _select_local_mmproj(
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
-        if weight_name and weight_name == _gguf_identity_name(cand_meta):
-            meta_score = max(meta_score, 1)
-        elif snapshot_only and meta_score < 90 and functional_match is not True:
+        safe = False
+        if check_identity:
             # Basename and organization can be shared by an entire model family.
-            stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS)
-            if not stem or stem.lower() != _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)):
+            confirmed = (
+                meta_score >= 90
+                or functional_match is True
+                or (weight_name and weight_name == _gguf_identity_name(cand_meta))
+                or (stem and stem == _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)))
+            )
+            if snapshot_only and not confirmed:
                 continue
-        scored.append((meta_score, c, resolved))
-
-    if not scored:
-        return None
-
-    best = max(
-        scored,
-        key = lambda sc: (
-            sc[0],
-            prefer_safe
-            and (snapshot_only or sc[0] > 0)
-            and mmproj_precision(sc[1].name) in ("bf16", "f32"),
-            mmproj_weight_match(p.name, sc[1].name)
+            if prefer_safe and confirmed:
+                safe = mmproj_precision(c.name) in ("bf16", "f32")
+        rank = (
+            safe,
+            meta_score,
+            mmproj_weight_match(p.name, c.name)
             if order
-            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
-            mmproj_order_rank(sc[1].name, order) if order else 0,
-            -len(sc[1].stem),
-        ),
-    )
-    return str(best[2])
+            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", c.stem.lower())),
+            mmproj_order_rank(c.name, order) if order else 0,
+            -len(c.stem),
+        )
+        scored.append((rank, resolved))
+
+    return str(max(scored, key = lambda item: item[0])[1]) if scored else None
 
 
 # Not a re-export: verify_import_hoist.py blocks re-exports outside __init__.

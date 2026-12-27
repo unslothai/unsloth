@@ -120,8 +120,13 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
 def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
     url = {"general.base_model.0.repo_url": "https://huggingface.co/XiaomiMiMo/MiMo-VL-7B"}
     basename = {"general.basename": "MiMo-VL"}
-    for i, (folder, identity) in enumerate(
-        (("weights", {}), ("weights", basename), ("vendor", url))
+    for i, (folder, identity, partial) in enumerate(
+        (
+            ("weights", {}, False),
+            ("weights", basename, False),
+            ("vendor", url, False),
+            ("weights", {}, True),
+        )
     ):
         snap = _snapshot(tmp_path / str(i))
         fields = {
@@ -133,7 +138,14 @@ def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
         weight = _cached(snap, "weights/MiMo-VL-7B-Q4_K_M.gguf", fields)
         proj = {**identity, **_PROJECTOR, "general.name": "MiMo VL 7B"}
         _cached(snap, f"{folder}/mmproj-MiMo-VL-7B-F16.gguf", proj)
-        safe = _cached(snap, f"{folder}/mmproj-F32.gguf", {**proj, "general.description": "F32"})
+        if partial:
+            safe = _cached(
+                snap, f"{folder}/mmproj-MiMo-VL-7B-BF16.gguf", {"general.architecture": "clip"}
+            )
+        else:
+            safe = _cached(
+                snap, f"{folder}/mmproj-F32.gguf", {**proj, "general.description": "F32"}
+            )
         assert model_config._hf_cached_local_mmproj(str(weight)) == str(safe.resolve())
         assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(safe.resolve())
 
