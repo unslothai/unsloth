@@ -499,6 +499,7 @@ def tokens_mm(a, b):
 
 
 def _spare_rows(x):
+    # Not a no-op: the kernel reads up to 126 bytes past x, and 64 spare rows are at least 128.
     return torch.cat((x, x.new_zeros((_KTAIL, x.shape[1]))))[: x.shape[0]]
 
 
