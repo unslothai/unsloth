@@ -40,10 +40,10 @@ export function generatePhaseLabel(
     return opts.hasAudio ? "Decoding video and audio…" : "Decoding…";
   }
   if (p.phase === "export") return "Encoding video…";
-  const base = "Denoising please wait…";
   // Step 0 is still running.
-  if (p.step <= 0 || p.total <= 0) return base;
-  return `${base} \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}${p.eta_without_decode ? ", then decoding" : ""}` : ""}`;
+  if (p.step <= 0 || p.total <= 0) return "Denoising please wait…";
+  // Shorter here: a narrow card cuts the end off, where the time is.
+  return `Denoising… \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}${p.eta_without_decode ? ", then decoding" : ""}` : ""}`;
 }
 
 type ShownProgress = Pick<MediaGeneratePhaseProgress, "step" | "eta_seconds" | "phase" | "phase_seconds" | "phase_fraction"> & {
