@@ -396,7 +396,7 @@ function Install-Studio {
 
 function Start-Studio([string] $python, [int] $port, [string] $logPath) {
     Write-Host "starting Unsloth Studio on port $port"
-    # -X utf8 -I -m unsloth_cli is the supported entry point on a locked-down machine.
+    # -X utf8 -I -m unsloth_cli is the supported entry point on a locked-down machine, per unsloth_cli/__main__.py.
     $cliArgs = @('-X', 'utf8', '-I', '-m', 'unsloth_cli', 'studio', '-p', "$port")
     if (-not (Stop-ProbeStudio (Get-RunDir))) {
         throw "the Unsloth Studio this probe started earlier (see probe-studio.json under $(Get-RunDir)) is still running and could not be stopped; stop it by hand and run this stage again."
