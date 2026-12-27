@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--diffusion-fa on a build with per-module --flash-attn means "off,diffusion=on": text-encoder flash attention off.
-The managed flags must carry the module form instead, so the text encoder keeps flash attention."""
+"""--diffusion-fa on per-module --flash-attn builds turns text-encoder flash attention off."""
 
 import pytest
 
@@ -27,7 +26,7 @@ def _clear_help_cache():
         cache.cache_clear()
 
 
-# The pinned fork's sd-cli / sd-server --help line (examples/common/common.cpp) and the deprecated alias.
+# Help text of the pinned fork (examples/common/common.cpp).
 MODULE_HELP = (
     "  --flash-attn                             on|off|auto or module assignments (default: auto), e.g. "
     "auto,te=off,vae=on. Last repeated option wins\n"

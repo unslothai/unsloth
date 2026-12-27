@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote code reaches a load only through the consent gate.
-
-- GGUF export: llama.cpp's converter loads some tokenizers with trust_remote_code=True, so
-  unless the checkpoint load was approved for remote code the converter gets no usable
-  modules cache to import a tokenizer auto_map from.
-- Managed accounts: the export and training routes downgrade a requested
-  trust_remote_code to False (the Export tab always sends true, so no refusal).
-- A legacy list-form tokenizer auto_map counts as remote code for the scan.
-"""
+"""llama.cpp's converter loads some tokenizers with trust_remote_code=True."""
 
 from __future__ import annotations
 
@@ -31,9 +23,6 @@ if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
 _KEY = "HF_MODULES_CACHE"
-
-
-# ---- GGUF export: the converter follows the load's consent-gated decision ----------------
 
 
 @pytest.mark.parametrize("mlx", [False, True])
@@ -83,9 +72,6 @@ def test_gguf_export_withholds_the_modules_cache_unless_approved(
             with pytest.raises(OSError):
                 os.makedirs(value, exist_ok = True)
     assert os.environ[_KEY] == "/mine"
-
-
-# ---- managed accounts never forward trust_remote_code ------------------------------------
 
 
 def _as_managed(
@@ -194,9 +180,6 @@ def test_training_start_downgrades_trust_for_managed_accounts(
     assert captured["trust_remote_code"] is expected
 
 
-# ---- a list-form tokenizer auto_map is remote code ---------------------------------------
-
-
 def test_a_list_form_tokenizer_auto_map_is_declared():
     from utils.security.remote_code_scan import _auto_map_refs, config_declares_auto_map
 
@@ -205,7 +188,6 @@ def test_a_list_form_tokenizer_auto_map_is_declared():
     assert _auto_map_refs(config) == {(None, "tokenization_evil.py")}
     hub = {"auto_map": ["acme/evil--tokenization_evil.EvilTok", None]}
     assert _auto_map_refs(hub) == {("acme/evil", "tokenization_evil.py")}
-    # Dict form and no auto_map are unchanged.
     assert config_declares_auto_map({"auto_map": {"AutoTokenizer": [None, "t.T"]}}) is True
     assert config_declares_auto_map({"model_type": "llama"}) is False
     assert config_declares_auto_map({"auto_map": []}) is False

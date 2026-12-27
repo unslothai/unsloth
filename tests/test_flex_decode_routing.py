@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() decode-step routing to Unsloth's flex decode (unsloth_flex_decode): StaticCache one-token steps
-switch to it, prefill and dynamic caches keep their attention, UNSLOTH_FLEX_DECODE=0 restores the old routing."""
-
 import types
 
 import pytest
@@ -96,7 +93,7 @@ def test_static_decode_steps_use_flex_decode_and_prefill_keeps_sdpa(flex_on):
 
 
 def test_requested_attention_weights_keep_the_model_attention(flex_on, monkeypatch):
-    # Flex decode returns no attention weights: output_attentions keeps every step on the model's attention.
+    # Flex decode returns no attention weights, so output_attentions keeps the model's attention.
     monkeypatch.setenv(FD.ENV, "1")
     for kwargs in (
         {"output_attentions": True},
@@ -113,7 +110,7 @@ def test_requested_attention_weights_keep_the_model_attention(flex_on, monkeypat
 
 
 def test_auto_routes_only_graph_planned_calls(flex_on, monkeypatch):
-    # Eager flex decode is slower than SDPA: auto switches only calls that decode through CUDA graphs, =1 forces.
+    # Eager flex decode is slower than SDPA: auto switches only CUDA-graph calls, =1 forces.
     import unsloth.models._decode_graphs as G
 
     monkeypatch.setattr(G, "call_plan", lambda: "eager")
@@ -129,7 +126,7 @@ def test_auto_routes_only_graph_planned_calls(flex_on, monkeypatch):
 
 
 def test_auto_caps_the_batch(flex_on, monkeypatch):
-    # auto: batches over UNSLOTH_FLEX_DECODE_MAX_BATCH (default 4) keep SDPA; the env var moves the cap, =1 lifts it.
+    # auto keeps SDPA above UNSLOTH_FLEX_DECODE_MAX_BATCH (default 4); =1 lifts the cap.
     for batch, env, expected in (
         (4, None, FD.ATTN_KEY),
         (8, None, "sdpa"),
@@ -171,7 +168,6 @@ def test_off_switch_and_unlisted_models_are_unchanged(flex_on, monkeypatch):
 
 
 def test_flex_preferred_config_decodes_on_flex_decode_when_routable(flex_on, monkeypatch):
-    # A flex-preferred config (prefill on flex) keeps the eager decode unless its type is routable.
     model = _model("gemma3_text", "flex_attention")
     routes = _generate_routes(model)
     assert [(p, d) for _, p, d in routes] == [("flex_attention", "eager")]
@@ -325,8 +321,7 @@ def test_softcapped_fallback_keeps_the_softcap(monkeypatch, path):
 
 
 def test_register_installs_the_block_mask_device_transfer(monkeypatch):
-    # accelerate moves a split model's layer arguments with BlockMask.to(): the routed registration must install
-    # zoo's transfer (rebuilds mask_mod's offsets / padding on the target card) even if gpt-oss never registered.
+    # accelerate moves BlockMask with .to(): registration must install zoo's transfer even without gpt-oss.
     decode = pytest.importorskip("unsloth_zoo.flex_attention.decode")
     if not hasattr(decode, "install_block_mask_transfer") or not FD.available():
         pytest.skip("unsloth_zoo without the shared BlockMask transfer")

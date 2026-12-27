@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Liveness reports inference_active, so a generating backend gets a wider budget on timeouts only."""
-
 from __future__ import annotations
 
 import json
@@ -146,8 +144,6 @@ def _probe() -> dict:
 
 
 def test_liveness_reports_a_generation_in_flight():
-    """The regression: nothing in the reply distinguished a backend stalled under four
-    concurrent generations from one that had exited, so the watchdog killed both."""
     result = _probe()["probes"]
 
     assert result["busy"]["status_code"] == 200
@@ -160,8 +156,7 @@ def test_liveness_reports_a_generation_in_flight():
 
 
 def test_the_marker_disappears_once_nothing_is_generating():
-    """The wide budget is for token production; a marker left lit after the stream would hide a real
-    hang."""
+    """A marker left lit after the stream would hide a real hang."""
     result = _probe()["probes"]
 
     assert not result["idle_before"][
@@ -174,7 +169,6 @@ def test_the_marker_disappears_once_nothing_is_generating():
 
 
 def _watchdog_probe_budget_s() -> float:
-    """Reads HEALTH_PROBE_TIMEOUT from the Rust launcher so the liveness ceiling cannot drift past it."""
     assert _COMMANDS_RS.is_file(), f"{_COMMANDS_RS} moved; update this guard"
     match = re.search(
         r"const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
@@ -185,7 +179,7 @@ def _watchdog_probe_budget_s() -> float:
 
 
 def test_the_marker_costs_nothing_to_read():
-    """A probe every 15s cannot wait, so the route reads a registry len() instead of asking the backend."""
+    """A probe cannot wait, so the route reads a registry len() without asking the backend."""
     result = _probe()["probes"]
 
     # relative bound vs a trivial route catches new I/O; absolute bound is the watchdog budget
@@ -201,7 +195,6 @@ def test_the_marker_costs_nothing_to_read():
 
 
 def test_the_desktop_watchdog_still_reads_the_marker():
-    """Cross-language guard: commands.rs must keep reading the marker, or the watchdog ignores it."""
     assert _COMMANDS_RS.is_file(), f"{_COMMANDS_RS} moved; update this guard"
     rust = _COMMANDS_RS.read_text(encoding = "utf-8")
     probe = rust[rust.index("async fn check_health_inner") :]
@@ -224,7 +217,6 @@ def test_the_desktop_watchdog_still_reads_the_marker():
 
 
 def test_liveness_reports_a_media_job_in_flight():
-    """Media jobs publish the same busy marker as chat generation."""
     result = _probe()["probes"]
 
     for backend in ("video", "diffusion", "sd_cpp_backend"):
@@ -240,7 +232,6 @@ def test_liveness_reports_a_media_job_in_flight():
 
 
 def test_the_probe_does_not_import_the_media_backends():
-    """The liveness check must not import media backends."""
     result = _probe()
 
     assert result["media_import_free"] == [], (
@@ -250,7 +241,6 @@ def test_the_probe_does_not_import_the_media_backends():
 
 
 def test_a_broken_media_backend_still_answers_the_probe():
-    """A backend probe failure must not fail liveness."""
     result = _probe()["probes"]
 
     assert result["broken"]["status_code"] == 200
@@ -258,7 +248,6 @@ def test_a_broken_media_backend_still_answers_the_probe():
 
 
 def test_every_media_backend_is_scanned():
-    """Every supported media backend must be scanned."""
     result = _probe()
 
     assert result["scanned"] == result["media_modules"], (
@@ -268,7 +257,6 @@ def test_every_media_backend_is_scanned():
 
 
 def test_liveness_covers_the_image_persist_tail():
-    """Liveness must stay active through the image persist tail, as generate-progress already does."""
     import importlib
 
     routes_inference = importlib.import_module("routes.inference")
@@ -283,7 +271,7 @@ def test_liveness_covers_the_image_persist_tail():
 
 
 def test_liveness_covers_a_model_load_in_flight():
-    """A registered /load is busy: a 125 GB GGUF load starved the probes and was killed at three misses (#22198)."""
+    """A 125 GB GGUF load starved the probes and was killed, so /load counts as busy (#22198)."""
     import importlib
 
     routes_inference = importlib.import_module("routes.inference")
@@ -298,7 +286,7 @@ def test_liveness_covers_a_model_load_in_flight():
 
 
 def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
-    """The watchdog reads the count from stdout; it must cover start and end, under the event name process.rs parses."""
+    """The watchdog reads the count from stdout, under the event name process.rs parses."""
     import ast
     import importlib
 
@@ -334,17 +322,11 @@ def test_load_start_and_end_are_logged_for_the_desktop_watchdog(monkeypatch):
 
 
 _PERSIST_COUNTER = "_diffusion_persist_active"
-# The image routes' run bodies: /images/generate, its X/Y grid, and the OpenAI-compatible /images/generations.
 _PERSIST_ROUTES = {"_generate_diffusion_image_run", "_generate_openai_images", "_generate_xy_grid"}
 
 
 def _persist_marker_violations(source: str) -> list[str]:
-    """Each image route raises the persist marker, and every raise is dropped on every exit.
-
-    A raise is balanced when the statement after it is a ``try`` whose ``finally`` drops it, or (a hold handed to a
-    later persist) when it sits under ``if C:`` and its ``try`` drops it in an ``except BaseException`` that re-raises,
-    and a later ``try`` in the same block drops ``2 if C else 1`` in its ``finally``, with nothing that can return or
-    await in between."""
+    """Each persist-marker raise must drop on every exit, or be held for a later try with no exit between."""
     import ast
 
     def is_counter(node, op):
@@ -359,7 +341,6 @@ def _persist_marker_violations(source: str) -> list[str]:
         return isinstance(value, ast.Constant) and value.value == 1
 
     def two_if(value):
-        """The condition C of ``2 if C else 1``, else None."""
         if (
             isinstance(value, ast.IfExp)
             and isinstance(value.body, ast.Constant)
@@ -475,7 +456,6 @@ def _persist_marker_violations(source: str) -> list[str]:
 
 
 def test_both_image_routes_publish_the_persist_marker():
-    """Both image routes must raise the persist marker and drop it on every exit, or liveness goes stale."""
     import inspect
     import importlib
 
@@ -487,7 +467,6 @@ def test_both_image_routes_publish_the_persist_marker():
 
 
 def test_the_persist_marker_check_catches_each_imbalance():
-    """The check above fails on each way the marker can go wrong, so its pass means something."""
     import inspect
     import importlib
 

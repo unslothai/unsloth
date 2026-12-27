@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Generate stays off while a model pick plans, downloads or loads; the backend also refuses it (409).
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -44,7 +42,6 @@ test("a pick that is planning or downloading turns Generate off and says why", (
   const gate = generateGate({ ...idle, switching: true });
   assert.equal(gate.disabled, true);
   assert.equal(gate.notice, SWITCHING_MODEL_NOTICE);
-  // An external connection does not run on the local model.
   assert.equal(generateGate({ ...idle, switching: true, external: true }).disabled, false);
 });
 
@@ -75,8 +72,7 @@ test("the Images page tracks every pick and gates the button on it", () => {
 });
 
 test("the backend never runs an image generate while a load is in flight", () => {
-  // Since #18626 a generate during a published load's tail waits that tail out; one that cannot (the pipeline is
-  // not published yet, or the tail outlasts the cap) is still refused with the in-flight 409.
+  // A generate waits out a published load's tail (#18626); if it cannot, it still gets a 409.
   const routes = readText("../../backend/routes/inference.py");
   const branch = routes.match(
     /if await asyncio\.to_thread\(_image_load_in_flight\):\n([\s\S]*?)\n    global _direct_image_runs/,
@@ -90,10 +86,8 @@ test("a pick whose page went hidden mid-plan is taken back, so Generate cannot s
   const guard = createPickGuard();
   const first = guard.claim();
   assert.equal(pickReleasedWhileNewest(guard, first), false);
-  // The page switch: the plan that answers now stages and loads nothing.
   guard.release();
   assert.equal(pickReleasedWhileNewest(guard, first), true);
-  // A newer pick or a cancel owns the settle instead.
   const second = guard.claim();
   assert.equal(pickReleasedWhileNewest(guard, first), false);
   guard.cancel();
@@ -101,7 +95,6 @@ test("a pick whose page went hidden mid-plan is taken back, so Generate cannot s
   assert.equal(pickReleasedWhileNewest(guard, undefined), false);
   assert.equal(pickReleasedWhileNewest(guard, 0), false);
 
-  // Both superseded returns of loadOrStage drop a released pick before answering "handled".
   const page = readSrc("features/images/images-page.tsx");
   const start = page.indexOf("const loadOrStage = useCallback(");
   const end = page.indexOf("const loadOrStageRef = useRef(loadOrStage);");

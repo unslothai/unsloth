@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Every thinking or tool round of a reply reads the whole reply, so a streamed token re-ran the selectors of
-// all finished rounds. While only the last part's text grows, the rounds before it hear it once per
-// SETTLED_WAKE_MS; any other change (a part, a result, an approval, a status) reaches every round at once.
+// While only the last part's text grows, finished rounds wake once per SETTLED_WAKE_MS.
 
 import type { AssistantClient } from "@assistant-ui/react";
 import {
@@ -24,13 +22,11 @@ type Entry = { listener: Listener; startIndex: number };
 
 export const SETTLED_WAKE_MS = 250;
 
-/** New for every token of a running reply. */
 const PER_TOKEN = new Set(["parts", "content", "metadata"]);
 
 const sameValue = (a: unknown, b: unknown): boolean =>
   Object.is(a, b) || shallow(a, b);
 
-/** Whether `now` is `was` with more text in its last part and nothing else a round could show. */
 export function onlyTailGrew(was: Message, now: Message): boolean {
   const last = now.parts.length - 1;
   if (now.status?.type !== "running" || last < 0 || was.parts.length !== now.parts.length) return false;
@@ -47,14 +43,12 @@ export function onlyTailGrew(was: Message, now: Message): boolean {
   );
 }
 
-/** First part of the run of same-typed parts that ends the reply: the round still being written. */
 export function tailRoundStart(parts: readonly Part[]): number {
   let start = parts.length - 1;
   while (start > 0 && parts[start].type === "reasoning" && parts[start - 1].type === "reasoning") start -= 1;
   return start;
 }
 
-/** One replaced message, and it is this one. */
 function onlyThisReplaced(was: readonly unknown[] | null, now: readonly unknown[] | null, id: unknown): boolean {
   if (was === null || now === null || was.length !== now.length) return false;
   let replaced = 0;
@@ -67,7 +61,6 @@ function onlyThisReplaced(was: readonly unknown[] | null, now: readonly unknown[
 }
 
 export interface SettledRoundGate {
-  /** `parent` for the round whose first part is at `startIndex`. */
   round(startIndex: number): AssistantClient;
 }
 

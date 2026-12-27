@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every compacted request writes the chat's whole branch as a transcript in its sandbox folder and
-names it in the <carried_forward> block, next to search_conversation."""
-
 from __future__ import annotations
 
 import os
@@ -60,7 +57,7 @@ def test_the_block_names_the_transcript_beside_the_search(sandbox):
 
     system = linked[0]["content"]
     assert compaction_transcript.mention(path) in system
-    assert system.index("search_conversation") < system.index(path) < system.index("- Use the 2024")
+    assert system.index("search_conversation") < system.index(path) < system.index("Use the 2024")
 
 
 def test_the_link_is_not_carried_into_the_next_epoch_as_an_instruction(sandbox):
@@ -141,6 +138,28 @@ def test_recovery_follows_progress_but_stops_a_cycle(monkeypatch):
     assert not cut_thought.mark(THREAD, "step   2", continuing = True)
     assert cut_thought.take(THREAD) is None
     assert cut_thought.mark(THREAD, "step 2")
+
+
+def test_automatic_recall_is_not_copied_into_the_transcript(sandbox):
+    copy = "Use the 2024 dataset for every chart."
+    recall = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "conv_recall_1",
+                    "function": {"name": "search_conversation", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "conv_recall_1", "content": copy},
+    ]
+
+    compaction_transcript.write(THREAD, [*_branch(), *recall, *recall])
+
+    text = (sandbox / f"transcript-{THREAD}.md").read_text()
+    assert text.count(copy) == 1 and "search_conversation" not in text
 
 
 def test_tool_calls_and_their_results_are_in_the_transcript(sandbox):

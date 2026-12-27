@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the out-of-process torch allocation probe."""
-
 import ast
 import os
 import signal
@@ -118,7 +116,6 @@ def test_hung_child_marks_the_device_unusable(monkeypatch):
 
 
 def test_unspawnable_probe_does_not_claim_the_accelerator_works(monkeypatch):
-    # The two errors are not symmetric: CPU costs speed, the accelerator costs the backend.
     def _no_spawn(*_args, **_kwargs):
         raise OSError("fork failed")
 
@@ -149,7 +146,6 @@ def test_unreadable_probe_result_cleans_up_and_does_not_claim_the_device_works(m
 
 
 def test_a_read_failure_during_teardown_does_not_escape(monkeypatch):
-    # A pipe failure in the post-kill read must return False, not raise.
     process = _FakeProcess(returncode = None, timeouts = 1)
     reaped = threading.Event()
     process.wait = lambda: reaped.set()
@@ -190,8 +186,7 @@ def test_result_is_cached_per_device(monkeypatch):
         "ROCR_VISIBLE_DEVICES",
         "GPU_DEVICE_ORDINAL",
         "HSA_OVERRIDE_GFX_VERSION",
-        # _TORCH_DEVICE maps DeviceType.XPU to "xpu", so the probe runs on Intel too and
-        # its selectors move the silicon underneath a cached verdict just as the rest do.
+        # The probe runs on Intel XPU too, so its selectors must invalidate the cache.
         "ZE_AFFINITY_MASK",
         "ONEAPI_DEVICE_SELECTOR",
     ],
@@ -208,7 +203,6 @@ def test_device_identity_change_invalidates_cache(monkeypatch, variable):
 
 
 def test_every_visibility_mask_hardware_honours_is_part_of_the_cache_key():
-    """Every mask hardware.py honours must be in the probe cache key, or a verdict outlives its GPU."""
     source = Path(torch_device_probe.__file__).with_name("hardware") / "hardware.py"
     tree = ast.parse(source.read_text(encoding = "utf-8"))
     masks = {
@@ -244,7 +238,6 @@ def test_child_uses_selected_device_without_preexec(monkeypatch):
 
 
 def test_a_child_that_hit_its_own_deadline_is_a_failed_probe(monkeypatch):
-    # A self-stopped child hung (SIGALRM, or the Windows status) and must read as a failure.
     monkeypatch.setattr(torch_device_probe.os, "name", "posix")
     _patch_popen(monkeypatch, _FakeProcess(returncode = -torch_device_probe._SIGALRM_NUMBER))
     assert torch_device_probe.device_can_allocate("cuda") is False
@@ -257,8 +250,7 @@ def test_the_windows_watchdog_status_is_a_failed_probe(monkeypatch):
 
 
 def test_a_windows_crt_abort_is_a_failed_probe(monkeypatch):
-    # A native abort() on Windows leaves plain exit status 3, not an NTSTATUS, so nothing
-    # else here recognises it and the crashing device was being reported as usable.
+    # A native abort() on Windows exits with plain status 3, not an NTSTATUS.
     monkeypatch.setattr(torch_device_probe.os, "name", "nt")
     _patch_popen(
         monkeypatch,
@@ -275,7 +267,6 @@ def test_the_abort_status_is_read_as_a_crash_only_on_windows(monkeypatch):
 
 
 def test_the_abort_status_matches_the_one_llama_cpp_already_uses():
-    # Same CRT convention, two readers; a divergence here would be silent.
     source = Path(torch_device_probe.__file__).parents[1] / "core" / "inference" / "llama_cpp.py"
     tree = ast.parse(source.read_text(encoding = "utf-8"))
     (function,) = [
@@ -292,19 +283,16 @@ def test_the_abort_status_matches_the_one_llama_cpp_already_uses():
 
 
 def test_the_windows_watchdog_uses_the_status_the_parent_looks_for(monkeypatch):
-    # The child writes the number and the parent matches on the constant; they have to agree.
     assert (
         f"os._exit({torch_device_probe._WATCHDOG_EXIT_STATUS})" in torch_device_probe._PROBE_SCRIPT
     )
 
 
 def test_the_child_deadline_does_not_depend_on_the_gil(monkeypatch):
-    # A threading.Timer needs the GIL, which a hung native call never releases;
-    # SIGALRM with no handler is enforced by the kernel.
+    # A threading.Timer needs the GIL, which a hung native call never releases.
     script = torch_device_probe._PROBE_SCRIPT
     assert "signal.alarm" in script
     assert script.index("signal.alarm") < script.index("import torch")
-    # Windows has no alarm, so the timer stays as the fallback there.
     assert "threading.Timer" in script
 
 
@@ -428,7 +416,7 @@ def test_windows_rocm_directories_use_numeric_version_order(monkeypatch, tmp_pat
     [
         (-11, False, True),
         (-6, False, True),
-        # Killed externally says nothing about the device (as in LlamaCppBackend._is_signal_crash).
+        # Killed externally says nothing about the device.
         (-9, False, False),
         (-15, False, False),
         (-2, False, False),
@@ -447,15 +435,13 @@ def test_died_by_signal(monkeypatch, returncode, on_windows, expected):
 
 @pytest.mark.parametrize("killer", [9, 15, 1])
 def test_a_killed_probe_is_not_a_pass_for_an_accelerator(monkeypatch, killer):
-    # Not a hard fault, but not a pass: a cgroup OOM on import must not lead to a larger load.
+    # A cgroup OOM on import must not lead to a larger load.
     monkeypatch.setattr(torch_device_probe.os, "name", "posix")
     _patch_popen(monkeypatch, _FakeProcess(returncode = -killer))
     assert torch_device_probe.device_can_allocate("cuda") is False
 
 
 def test_a_killed_probe_still_leaves_cpu_available(monkeypatch):
-    # Same no-verdict trade as a probe that never ran: CPU cannot fault a GPU driver, and
-    # condemning it would push the caller past its CPU fallback to a different backend.
     monkeypatch.setattr(torch_device_probe.os, "name", "posix")
     _patch_popen(monkeypatch, _FakeProcess(returncode = -9))
     assert torch_device_probe.device_can_allocate("cpu") is True

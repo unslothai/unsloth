@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node runner can test it directly.
+// No app imports, so the node runner can test this file.
 
-/** A text block Tesseract found, its box `[x0, y0, x1, y1]` as fractions of the image. */
+/** `box` is [x0, y0, x1, y1] as fractions of the image. */
 export type ImageTextBlock = {
   text: string;
   lines: number;
@@ -12,7 +12,6 @@ export type ImageTextBlock = {
 
 const LINE_HEIGHT = 1.2;
 
-/** `sign.jpg` translated into French saves as `sign.fr.png`. */
 export function overlayFileName(sourceName: string, target: string): string {
   const base = sourceName.replace(/\.[^.]+$/, "").trim() || "image";
   return `${base}.${target}.png`;
@@ -37,7 +36,6 @@ function median(values: number[]): number {
   return values[Math.floor(values.length / 2)];
 }
 
-/** Per-channel median of RGBA pixels, skipping transparent ones; null when none is opaque. */
 export function medianColor(
   rgba: ArrayLike<number>,
   skip?: (pixel: number) => boolean,
@@ -53,7 +51,6 @@ export function medianColor(
   return [median(channels[0]), median(channels[1]), median(channels[2])];
 }
 
-/** Black or white, whichever reads better on `rgb` (WCAG relative luminance). */
 export function readableTextColor([r, g, b]: readonly number[]): string {
   const linear = (c: number) => {
     const v = c / 255;
@@ -66,7 +63,6 @@ export function readableTextColor([r, g, b]: readonly number[]): string {
     : "#ffffff";
 }
 
-/** Lines no wider than `width`; a word wider than that (unspaced scripts) breaks between characters. */
 export function wrapWords(
   text: string,
   width: number,
@@ -98,7 +94,6 @@ export function wrapWords(
   return lines;
 }
 
-/** The largest font size whose wrapped lines fit the box; `measure` takes the font size. */
 export function fitText(
   text: string,
   width: number,
@@ -125,14 +120,12 @@ export function fitText(
     }
   }
   if (best.lines.length * best.size * LINE_HEIGHT <= height) return best;
-  // Too long even at the smallest size: keep the lines that fit and mark the cut.
   const room = Math.max(1, Math.floor(height / (best.size * LINE_HEIGHT)));
   const kept = best.lines.slice(0, room);
   kept[room - 1] = `${kept[room - 1].replace(/\s*\S$/u, "")}\u2026`;
   return { size: best.size, lines: kept };
 }
 
-/** Paints each translated block over its box on a canvas already holding the image. */
 export function drawTranslatedBlocks(
   ctx: CanvasRenderingContext2D,
   blocks: readonly ImageTextBlock[],

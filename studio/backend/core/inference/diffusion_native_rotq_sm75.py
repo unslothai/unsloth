@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""int8 W8A8 Linears with a ConvRot rotation on sm75 cards (T4, RTX 20): float16 or float32 activations.
-
-``codes``: one Triton kernel rotates each 256-wide group with a radix-4 fast Walsh-Hadamard transform in float32 and
-row-quantises it, instead of a rotation GEMM, an amax pass and a quantise pass. The rotation has no rounding of its own
-beyond float32 adds, so the codes are at least as close to float64 as the stock ones (at most one unit off).
-
-``linear_fp32``: a float32 layer on the CUTLASS GEMM, which only writes float16 there: it gets each row divided by its
-largest input, and the row's factor goes back in in float32. No int32 product, and float16 cannot overflow
-(``_fits_fp16``).
-
-Each card is probed once against float64; a miss keeps the stock maths. ``UNSLOTH_NATIVE_INT8_ROTQ_T4=0`` disables."""
+"""ConvRot int8 W8A8 Linears on sm75: radix-4 Walsh-Hadamard rotation and row quant in one kernel."""
 
 from __future__ import annotations
 
@@ -26,16 +16,14 @@ from .triton_closure_globals import publishes_closure_globals
 
 ENV = "UNSLOTH_NATIVE_INT8_ROTQ_T4"
 _GROUP = 256
-# (widest K, group rows per program, warps), first match. T4, 4096 float32 rows: 0.61 ms at K 3072 to 0.93 ms at 8192
-# and 1.8 to 1.9 ms at 9216 to 12288. One compile per tile and input dtype serves every width; a compile per width was
-# no faster and cost about 1 s each.
+# (widest K, group rows per program, warps), first match
 _TILES = ((8192, 32, 16), (16384, 64, 16))
 _INV_127 = 0.007874015718698502
 _FP16_MAX = 65504.0
 _LOCK = threading.Lock()
 _VERSION = 1
 _SOURCES = ("diffusion_native_rotq_sm75.py", "triton_closure_globals.py")
-# cards: index -> None once probed good, else why not. settled: index -> CUTLASS tiles by row count, or None.
+# cards: index -> None if probed good, else the reason; settled: index -> CUTLASS tiles by row count
 _STATE: dict = {"cards": {}, "settled": {}, "codes": 0, "linears": 0}
 
 
@@ -122,7 +110,6 @@ def _launch(x2: Any, tile: tuple) -> tuple:
 
 
 def reference(x2: Any) -> tuple:
-    """Codes and scales in float64."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -134,7 +121,6 @@ def reference(x2: Any) -> tuple:
 
 
 def close(got: tuple, want: tuple) -> bool:
-    """At most one unit off in at most 1 of 10,000 codes, scales within 1e-5."""
     (q, s), (rq, rs) = got, want
     d = (q.int() - rq.int()).abs()
     return (
@@ -161,7 +147,6 @@ def _probe(index: int) -> Optional[str]:
 
 
 def _verdict(index: int) -> Optional[str]:
-    """``_probe``, remembered across processes."""
     from . import diffusion_probe_cache as cache
 
     view = None
@@ -193,7 +178,6 @@ def _log() -> Any:
 
 
 def ready(index: Any) -> bool:
-    """Card ``index`` is sm75 and its kernel matched float64 (probed on the first call)."""
     if index is None or disabled():
         return False
     cards = _STATE["cards"]
@@ -269,14 +253,15 @@ def _failed(index: Any, exc: BaseException) -> None:
 
 
 def _fits_fp16(owner: Any, weight_q: Any, w_scale: Any) -> bool:
-    """No output row can leave float16 once its inputs are divided by their largest: |out| <= sum |w| of a weight row.
-    Read once per layer (``owner``)."""
+    """Inputs are divided by their row's largest, so |out| <= sum |w| of a weight row; cached on owner."""
     ok = getattr(owner, "_rotq_fits_fp16", None)
     if ok is None:
         top = 128.0 * weight_q.shape[1] * float(w_scale.abs().max())
         if not top < _FP16_MAX:
             import torch
-            rows = weight_q.abs().sum(1, dtype = torch.int64)
+
+            # in parts: the whole weight in 32 bit is 0.6 GB for a large layer
+            rows = torch.cat([w.abs().sum(1, dtype = torch.int32) for w in weight_q.split(1024)])
             top = 1.01 * float((rows * w_scale.reshape(-1)).max())
         ok = top < _FP16_MAX
         owner._rotq_fits_fp16 = ok

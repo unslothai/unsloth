@@ -97,7 +97,7 @@ function pickerHarness({
     "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
     "./library-attachment-picker.css": {},
     "@/components/ui/button": { Button: "Button" },
-    "@/features/library/components/card-selection": { CardSelectionContext: { Provider: "CardSelectionProvider" } },
+    "@/features/library/components/card-selection": { CardSelectionProvider: "CardSelectionProvider" },
     "@/components/assistant-ui/composer-model-picker/list-scrollbar": { ListScrollbar: "ListScrollbar" },
     "@/lib/audio-utils": {},
     "@/lib/video-utils": {},

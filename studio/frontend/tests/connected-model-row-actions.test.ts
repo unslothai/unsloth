@@ -106,8 +106,7 @@ test("connected pins are a separate list from the On Device ones", () => {
   assert.doesNotMatch(pickers, /togglePinned\(model\.id\)/);
   assert.doesNotMatch(pickers, /pinKey\(model\.id\)/);
   assert.match(pickers, /onToggle: \(\) => togglePinnedConnected\(model\.id\)/);
-  // Toggles and drag commits rebase on the stored list, since writes replace it whole.
-  // Behaviour is tested in pinned-connected-models-reorder.test.ts.
+  // Writes replace the stored list whole.
   assert.match(
     connectedPins,
     /const next = rebaseOnStored\(state\.pinned\);\s*writePinned\(next\);/,

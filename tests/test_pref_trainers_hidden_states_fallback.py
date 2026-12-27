@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Preference, RLOO and Online DPO trainers must wrap a flag-blind fused-head forward at init, as GRPO does."""
+"""Trainers must wrap a flag-blind fused-head forward."""
 
 import importlib
 
@@ -48,12 +48,12 @@ def test_trainer_init_installs_hidden_states_fallback(name):
 
 
 def test_wrapped_forward_returns_hidden_states_for_flag_blind_model():
-    """The wrapper the trainers install turns a flag-blind *ForCausalLM into one honouring the flag."""
     import os
 
     from transformers import Qwen2Config
     from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
+    from tests._flag_blind import flag_blind
     from unsloth.models.rl import _install_grpo_hidden_states_forward_wrapper
 
     config = Qwen2Config(
@@ -67,7 +67,7 @@ def test_wrapped_forward_returns_hidden_states_for_flag_blind_model():
         tie_word_embeddings = False,
     )
     torch.manual_seed(0)
-    model = Qwen2ForCausalLM(config).eval()
+    model = flag_blind(Qwen2ForCausalLM(config).eval())
     ids = torch.randint(0, 96, (2, 7))
     prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1"

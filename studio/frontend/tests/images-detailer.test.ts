@@ -31,18 +31,14 @@ const ready = { supported: true, downloaded: true };
 
 test("the Detailer shows only for a model with an inpaint path and a downloaded SAM 3", () => {
   assert.equal(detailerAvailable(inpaintModel, false, ready), true);
-  // No inpaint pipeline (FLUX.2 dev, edit models, sd.cpp): hidden.
   assert.equal(detailerAvailable({ loaded: true, workflows: ["txt2img", "reference"] }, false, ready), false);
   assert.equal(detailerAvailable({ loaded: true, workflows: ["edit"] }, false, ready), false);
-  // Nothing loaded, or a Connection (external provider): hidden.
   assert.equal(detailerAvailable({ loaded: false, workflows: ["inpaint"] }, false, ready), false);
   assert.equal(detailerAvailable(inpaintModel, true, ready), false);
   assert.equal(detailerAvailable(null, false, ready), false);
-  // SAM 3 unsupported (transformers 4) or not downloaded, or its status not read yet: hidden.
   assert.equal(detailerAvailable(inpaintModel, false, { supported: false, downloaded: false }), false);
   assert.equal(detailerAvailable(inpaintModel, false, { supported: true, downloaded: false }), false);
   assert.equal(detailerAvailable(inpaintModel, false, null), false);
-  // The segmenter status is only fetched for a capable model.
   assert.equal(detailerModelCapable(inpaintModel, false), true);
   assert.equal(detailerModelCapable({ loaded: true, workflows: ["txt2img"] }, false), false);
 });
@@ -50,7 +46,7 @@ test("the Detailer shows only for a model with an inpaint path and a downloaded 
 test("off by default, and nothing is sent unless on and available", () => {
   assert.deepEqual(detailerRequestField(false, true, DETAILER_DEFAULTS), {});
   assert.deepEqual(detailerRequestField(true, false, DETAILER_DEFAULTS), {});
-  // Defaults send only the targets: the backend holds the same FaceDetailer defaults.
+  // Only targets are sent because the backend holds the same FaceDetailer defaults.
   assert.deepEqual(detailerRequestField(true, true, DETAILER_DEFAULTS), { detailer: { targets: "face" } });
   // Node has no localStorage: the stored options read as the defaults.
   assert.deepEqual(readDetailerOptions(), DETAILER_DEFAULTS);
@@ -79,7 +75,6 @@ test("a recipe's non-default guide_size_for and drop_size survive restore and ar
   const field = detailerRequestField(true, true, { ...DETAILER_DEFAULTS, ...restored.options });
   assert.equal(field.detailer?.guide_size_for, "crop_region");
   assert.equal(field.detailer?.drop_size, 32);
-  // A record without them restores FaceDetailer's defaults, never a stale stored value.
   const plain = restoredDetailer({ detailer: { targets: "face" } });
   assert.deepEqual([plain.options.guideSizeFor, plain.options.dropSize], ["bbox", 10]);
 });
@@ -153,7 +148,7 @@ test("the Unsloth recipe carries the record through import", () => {
   assert.equal(recipeSettings({ prompt: "p" }, { width: 1024, height: 1024, steps: 9, guidance: 0 }).detailer, null);
 });
 
-// What core/inference/image_gallery._params_text writes with a pass (diffusion_detailer.infotext_fields).
+// Mirrors what core/inference/image_gallery._params_text writes with a Detailer pass.
 const STUDIO_INFOTEXT = [
   "a portrait of two friends",
   "Steps: 9, CFG scale: 0.0, Seed: 42, Size: 1024x1024, Model: Tongyi-MAI/Z-Image-Turbo, ADetailer model: sam3.1, " +
@@ -175,7 +170,7 @@ test("Studio's own ADetailer infotext pastes back as the same pass", () => {
     denoise: 0.4,
     steps: 12,
   });
-  // Not reported as unapplied, and the main image stays text-to-image (ADetailer's strength is not img2img's).
+  // ADetailer's denoising strength is not img2img's, so the main image stays text-to-image.
   assert.equal(parsed.parameters_not_applied, undefined);
   assert.equal(parsed.workflow, undefined);
   assert.equal(parsed.strength, undefined);
@@ -202,7 +197,6 @@ test("an AUTOMATIC1111 ADetailer infotext maps its YOLO model to a target", () =
     feather: 4,
     denoise: 0.4,
   });
-  // Only the first tab restores: a later tab and the options Studio has no control for are named, not dropped.
   assert.deepEqual(parsed.parameters_not_applied, [
     "ADetailer inpaint padding: 32",
     "ADetailer model 2nd: hand_yolov8n.pt",
@@ -221,7 +215,6 @@ test("a restored or imported pass this load cannot run is named as not applied",
   assert.deepEqual(detailerNotApplied(true, true), []);
   assert.deepEqual(detailerNotApplied(false, false), []);
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  // The gallery restore names it beside the SD controls, as an import does.
   assert.match(page, /\.\.\.\(via === "restore" \? detailerNotApplied\(detail\.enabled, detailerReady\) : \[\]\)/);
   assert.match(page, /notApplied\.unshift\(\.\.\.detailerNotApplied\(Boolean\(settings\.detailer\), detailerReady\)\)/);
 });
@@ -241,7 +234,7 @@ test("the page wires the control behind the gate and keeps it out of the startup
   assert.match(page, /<DetailerField\s+available=\{detailerReady\}/);
   assert.match(page, /detailerRequestField\(detailerOn, detailerReady, detailerOptions\)/);
   assert.match(page, /useState\(false\);\n\s*const \[detailerOptions/);
-  // The field is a separate module of the lazily loaded Images page; api.ts only takes its types.
+  // The detailer lib belongs to the lazy Images page, so api.ts takes only its types.
   const api = readFileSync(new URL("../src/features/images/api.ts", import.meta.url), "utf8");
   assert.match(api, /^import type \{ DetailerRecord, DetailerRequest \} from "\.\/lib\/detailer";$/m);
   const root = readFileSync(new URL("../src/app/routes/__root.tsx", import.meta.url), "utf8");
@@ -257,7 +250,6 @@ test("a recorded Detailer negative prompt and CFG restore and are sent again (AD
   const field = detailerRequestField(true, true, { ...DETAILER_DEFAULTS, ...restored.options });
   assert.equal(field.detailer?.negative_prompt, "blurry eyes");
   assert.equal(field.detailer?.guidance, 4.5);
-  // From an AUTOMATIC1111 infotext: separate negative prompt and CFG scale.
   const parsed = parseA1111Parameters(
     "girl\nSteps: 28, CFG scale: 7, Seed: 1, Size: 512x768, ADetailer model: face_yolov8n.pt, " +
       "ADetailer negative prompt: blurry, ADetailer denoising strength: 0.4, " +
@@ -268,7 +260,6 @@ test("a recorded Detailer negative prompt and CFG restore and are sent again (AD
   const sent = detailerRequestField(true, true, { ...DETAILER_DEFAULTS, ...fromPaste.options }).detailer;
   assert.equal(sent?.negative_prompt, "blurry");
   assert.equal(sent?.guidance, 5.5);
-  // A record without them clears an override left from an earlier restore.
   const plain = restoredDetailer({ detailer: record });
   assert.equal(plain.options.negativePrompt, "");
   assert.equal(plain.options.guidance, null);
@@ -277,17 +268,15 @@ test("a recorded Detailer negative prompt and CFG restore and are sent again (AD
 
 test("the Detailer control learns about a finished SAM 3 download without a reload", () => {
   const api = readFileSync(new URL("../src/features/images/mask-segment-api.ts", import.meta.url), "utf8");
-  // Every status read (the Mask from text panel polls while it downloads) is broadcast...
   assert.match(api, /dispatchEvent\(new CustomEvent\(SEGMENTER_STATUS_EVENT, \{ detail: status \}\)\)/);
   const field = readFileSync(new URL("../src/features/images/detailer-field.tsx", import.meta.url), "utf8");
-  // ...the Detailer's hook takes it, and polls on its own while a download runs.
   assert.match(field, /addEventListener\(SEGMENTER_STATUS_EVENT, onStatus\)/);
   assert.match(field, /status\?\.download\.downloading === true/);
   assert.match(field, /setInterval\(read, 2000\)/);
 });
 
 test("an imported default ADetailer run does not keep geometry stored from an earlier run", () => {
-  // The page merges a restore over the stored options; an infotext carries no crop factor, guide size or max size.
+  // An infotext carries no crop factor, guide size or max size.
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   assert.match(page, /setDetailerOptions\(\{ \.\.\.readDetailerOptions\(\), \.\.\.detail\.options \}\)/);
   const stored = { ...DETAILER_DEFAULTS, cropFactor: 6, guideSize: 1536, maxSize: 2048, guideSizeFor: "crop_region" as const };
@@ -310,21 +299,19 @@ test("an imported default ADetailer run does not keep geometry stored from an ea
 });
 
 test("the Detailer's own CFG sends the main negative prompt it inherits", () => {
-  // Base CFG 0 leaves the negative prompt unused; a Detailer CFG of 5 with no separate negative reads it.
+  // Base CFG 0 leaves the negative prompt unused, but a Detailer CFG of 5 reads it.
   const cfg = { ...DETAILER_DEFAULTS, guidance: 5 };
   assert.equal(detailerEngagesNegative(true, true, cfg, 1), true);
   assert.equal(detailerEngagesNegative(true, true, cfg, null), true);
-  // Not when off, unavailable, using the image's CFG, at or under the threshold, or with its own negative prompt.
   assert.equal(detailerEngagesNegative(false, true, cfg, 1), false);
   assert.equal(detailerEngagesNegative(true, false, cfg, 1), false);
   assert.equal(detailerEngagesNegative(true, true, DETAILER_DEFAULTS, 1), false);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, guidance: 1 }, 1), false);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: "blurry" }, 1), false);
-  // A separate negative template that reads the image's own ([PROMPT], an empty [SEP] part) still needs it sent.
+  // A negative template with [PROMPT] or an empty [SEP] part still needs the image's negative sent.
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: "[PROMPT], bad teeth" }, 1), true);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: " [SEP] bad teeth" }, 1), true);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: "bad teeth [SEP] [SKIP]" }, 1), false);
-  // The page's gate reads it, after the Detailer state it depends on.
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   const gate = page.indexOf("const negativeEngaged =");
   assert.ok(gate > page.indexOf("const detailerReady ="));

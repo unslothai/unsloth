@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A composition with no forward of its own (Qwen3-Omni) trains through its thinker."""
 
 import pytest
 import torch
@@ -72,7 +71,6 @@ class Composed(PreTrainedModel):
 
 
 def test_the_defect_before_the_fix():
-    """The arm that fails on main."""
     model = Composed(TinyConfig())
     with pytest.raises(TypeError, match = "unexpected keyword argument 'input_ids'"):
         model(input_ids = torch.tensor([[1, 2]]))
@@ -121,7 +119,6 @@ def test_the_off_switch_keeps_the_wrapper(monkeypatch):
 
 
 def test_a_multimodal_load_keeps_the_composition_for_generation(capsys):
-    """text_intent = False keeps the composition whole and prints the text_only hint."""
     from unsloth.models.vision import _text_trainable_core
 
     model = Composed(TinyConfig())
@@ -131,8 +128,7 @@ def test_a_multimodal_load_keeps_the_composition_for_generation(capsys):
 
 
 def test_the_thinker_carries_the_checkpoint_identity():
-    """PEFT writes name_or_path into the adapter's base_model_name_or_path; a thinker built
-    from thinker_config has none of its own, so it takes the wrapper's."""
+    """PEFT writes name_or_path into the adapter config, so the thinker takes the wrapper's."""
     from types import SimpleNamespace
     from unsloth.models.vision import _carry_loader_state_to_core
 
@@ -149,8 +145,7 @@ def test_the_thinker_carries_the_checkpoint_identity():
 
 
 def test_a_thinker_whose_output_accessor_says_none_is_still_found_by_its_lm_head():
-    """transformers 4.x returns None from get_output_embeddings unless a class overrides it;
-    Qwen3-Omni's thinker does not, but owns an lm_head."""
+    """transformers 4.x get_output_embeddings returns None unless overridden, despite an lm_head."""
     from transformers import PreTrainedModel, PretrainedConfig
     from unsloth.models.vision import _text_trainable_core
 

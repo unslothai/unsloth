@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ROCm SDPA self-check on a torch without enable_gqa (the 2.4 floor): the flash child must not count the
-TypeError of an argument Unsloth never sends there as a kernel failure, which would refuse flash for every call.
-
-CPU: the real child script runs in a subprocess with CUDA calls mapped to CPU (torch's CPU flash kernel) and
-F.scaled_dot_product_attention replaced by one that rejects enable_gqa, as torch 2.4's operator does."""
+"""CUDA calls map to CPU, and the fake SDPA rejects enable_gqa like torch 2.4."""
 
 import json
 import subprocess
@@ -53,6 +49,5 @@ def _child_report(backend):
 def test_flash_child_skips_enable_gqa_where_torch_has_none():
     report = _child_report("flash")
     assert report["ok"] is True, report
-    # The expanded K / V segments still ran: fp16 + bf16 at head dims 64 and 128.
     assert report["ran"] == 4, report
     assert not any("enable_gqa" in d for d in report["detail"]), report

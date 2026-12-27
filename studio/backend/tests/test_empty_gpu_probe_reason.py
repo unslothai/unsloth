@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Six causes share an empty GPU list, each must name itself; the explainer creates no HIP context."""
-
 import sys
 import types
 
@@ -50,7 +48,7 @@ def _clear_masks(monkeypatch):
 
 
 def _load_site_guard() -> str:
-    """Finds the guard by indentation, not a fixed window, so a longer comment cannot break it."""
+    """Found by indentation so a longer comment cannot break the test."""
     import inspect
     import textwrap
 
@@ -97,7 +95,6 @@ class TestItNamesTheCause:
         assert "enumerated 0 devices" in LlamaCppBackend._explain_empty_gpu_probe()
 
     def test_the_arch_gate_dropping_every_card(self, monkeypatch):
-        """The #7624 case: a build with no kernels for the cards actually present."""
         _clear_masks(monkeypatch)
         monkeypatch.setitem(sys.modules, "torch", _fake_torch())
         monkeypatch.setattr(
@@ -115,7 +112,6 @@ class TestItNamesTheCause:
         assert "gfx1100" in msg and "gfx1030" in msg, "name both sides or it is not actionable"
 
     def test_rocm_devices_present_but_both_probes_declined(self, monkeypatch):
-        """The reported host: cards visible to torch, amd-smi and the fallback empty."""
         _clear_masks(monkeypatch)
         monkeypatch.setitem(sys.modules, "torch", _fake_torch())
         monkeypatch.setattr(
@@ -144,7 +140,6 @@ class TestItReportsTheVisibilityMask:
         "var", ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"]
     )
     def test_an_empty_mask_is_called_out(self, monkeypatch, var):
-        """A container hiding every device looks identical to having none."""
         _clear_masks(monkeypatch)
         monkeypatch.setenv(var, "")
         monkeypatch.setitem(sys.modules, "torch", _fake_torch(available = False))
@@ -183,7 +178,6 @@ class TestItIsSafeToCallOnAnyPath:
         assert "could not be determined" in msg and "RuntimeError" in msg
 
     def test_it_is_never_empty(self, monkeypatch):
-        """An unexplained empty list is the defect; an empty explanation restores it."""
         _clear_masks(monkeypatch)
         for torch_mod in (None, _fake_torch(available = False), _fake_torch(count = 0)):
             monkeypatch.setitem(sys.modules, "torch", torch_mod)
@@ -191,8 +185,6 @@ class TestItIsSafeToCallOnAnyPath:
 
 
 class TestMacOSIsNotACpuVerdict:
-    """The probe reads only CUDA and HIP, so Macs look empty though they offload to Metal."""
-
     @pytest.mark.parametrize("torch_state", ["absent", "no_cuda", "rocm_like"])
     def test_the_reason_names_metal_rather_than_blaming_torch(self, monkeypatch, torch_state):
         _clear_masks(monkeypatch)
@@ -218,8 +210,7 @@ class TestMacOSIsNotACpuVerdict:
 
 
 class TestManualModeIsNotAnAbsentGpu:
-    """Both Manual modes empty ``gpus`` on purpose to stand the planner down, and the
-    GPU is fully used there. The reporting user's log is this case, not a failed probe."""
+    """Manual modes empty gpus on purpose while the GPU is still fully used."""
 
     def test_the_warning_reads_detected_gpus_not_gpus(self):
         assert (
@@ -227,7 +218,6 @@ class TestManualModeIsNotAnAbsentGpu:
         ), "without this every Manual-mode load warns that it is running on the CPU"
 
     def test_detected_gpus_is_captured_before_manual_empties_the_pool(self):
-        """The distinction only holds if the capture precedes the emptying."""
         import inspect
 
         from core.inference import llama_cpp as mod
@@ -240,10 +230,8 @@ class TestManualModeIsNotAnAbsentGpu:
 
 
 class TestItDoesNotAssertTheLaunchOutcome:
-    """An empty probe cannot show placement, since llama.cpp enumerates devices itself."""
-
     def test_the_message_reports_the_probe_not_the_placement(self):
-        # comments stripped: the guard's own note names the claim it forbids
+        # The guard's own comment names the claim it forbids.
         body = "\n".join(
             line for line in _load_site_guard().splitlines() if not line.lstrip().startswith("#")
         )
@@ -252,8 +240,7 @@ class TestItDoesNotAssertTheLaunchOutcome:
             assert claim not in body, f"the message must not assert {claim!r}"
 
     def test_an_explicit_gpu_pick_is_excluded(self):
-        """gpu_ids is restored into gpu_indices after this block and pinned for the
-        child, so those loads reach the GPU the user chose."""
+        """gpu_ids is restored after this block, so those loads reach the chosen GPU."""
         assert "not gpu_ids" in _load_site_guard()
 
     def test_the_pick_really_is_restored_after_the_warning(self):
@@ -269,8 +256,6 @@ class TestItDoesNotAssertTheLaunchOutcome:
 
 
 class TestIntelMacGetsItsRealReason:
-    """The load site warns on an Intel Mac, so the explainer must not answer "Metal"."""
-
     def test_an_intel_mac_does_not_get_the_metal_answer(self, monkeypatch):
         _clear_masks(monkeypatch)
         monkeypatch.setattr(mod, "_metal_capable_host", lambda: False)
@@ -288,7 +273,6 @@ class TestIntelMacGetsItsRealReason:
         assert "Metal" in LlamaCppBackend._explain_empty_gpu_probe()
 
     def test_the_explainer_and_the_load_site_use_the_same_check(self):
-        """Two different notions of "is this Mac fine" is how they drifted apart."""
         import inspect
 
         src = inspect.getsource(mod.LlamaCppBackend._explain_empty_gpu_probe)

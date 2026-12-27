@@ -3,7 +3,7 @@
 
 import { useCallback, useRef } from "react";
 
-/** The modal scroll lock may cancel native wheel scrolling, so apply the delta here. */
+/** A modal scroll lock can eat wheel events. */
 export function useWheelScrollRef<T extends HTMLElement>() {
   const detachRef = useRef<(() => void) | null>(null);
 

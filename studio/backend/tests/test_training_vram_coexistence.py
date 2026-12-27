@@ -22,8 +22,6 @@ _spec.loader.exec_module(tv)
 
 
 class _GpuCacheResetMixin:
-    """Reset module-level GPU caches between tests to prevent state leaks."""
-
     def tearDown(self):
         _hw_module._physical_gpu_count = None
         _hw_module._visible_gpu_count = None
@@ -65,8 +63,6 @@ def _fake_llama_backend(
 
 
 def _patch_backends(inf, llama):
-    """Stub core.inference + routes.inference modules so the lazy imports inside
-    training_vram resolve to fakes (avoids importing torch-heavy backends)."""
     core_inf = types.ModuleType("core.inference")
     core_inf.get_inference_backend = lambda: inf
     routes_inf = types.ModuleType("routes.inference")
@@ -167,7 +163,6 @@ class TestSummarizeResidentChat(_GpuCacheResetMixin, unittest.TestCase):
         self.assertTrue(out["loading"])
 
     def test_cpu_only_gguf_is_not_a_vram_resident(self):
-        # A llama-server confirmed to run entirely on CPU holds no VRAM.
         with _patch_backends(
             _fake_inference_backend(),
             _fake_llama_backend(active = True, identifier = "cpu.gguf", gpu_offload = False),
@@ -186,7 +181,6 @@ class TestSummarizeResidentChat(_GpuCacheResetMixin, unittest.TestCase):
         self.assertTrue(out["loading"])
 
     def test_bare_alive_subprocess_without_model_is_not_resident(self):
-        # Bare-alive subprocess (no model, only CUDA context) must NOT count.
         with _patch_backends(
             _fake_inference_backend(active = None, alive = True), _fake_llama_backend(active = False)
         ):
@@ -242,7 +236,6 @@ class TestSummarizeResidentStt(_GpuCacheResetMixin, unittest.TestCase):
         self.assertTrue(out["any"])
 
     def test_resident_transformers_does_not_mask_loading_gguf(self):
-        # A GGUF whisper-server binding its accelerator must not be hidden by a CPU model.
         sidecar = _fake_stt_sidecar(model = "small", device = "cpu")
         ggml = _fake_ggml_sidecar(loading = True)
         with _patch_stt(sidecar), _patch_ggml_stt(ggml):
@@ -284,14 +277,14 @@ class TestCanKeepAuto(_GpuCacheResetMixin, unittest.TestCase):
         return keep, info, auto_mock
 
     def test_keep_when_abundant(self):
-        # required 10 -> threshold 10*1.15+4 = 15.5; usable 30 >> 15.5.
+        # required 10 -> threshold 10*1.15+4 = 15.5
         meta = {"selection_mode": "auto", "required_gb": 10.0, "usable_gb": 30.0}
         keep, info, _ = self._run(([1], meta))
         self.assertTrue(keep)
         self.assertEqual(info["mode"], "auto")
 
     def test_unload_when_within_margin(self):
-        # required 10 -> threshold 15.5; usable 15.0 fits raw but not the margin.
+        # usable 15.0 fits raw but not the 15.5 margin threshold.
         meta = {"selection_mode": "auto", "required_gb": 10.0, "usable_gb": 15.0}
         keep, _, _ = self._run(([0], meta))
         self.assertFalse(keep)
@@ -313,7 +306,6 @@ class TestCanKeepAuto(_GpuCacheResetMixin, unittest.TestCase):
         auto_mock.assert_not_called()
 
     def test_xpu_gets_sized_like_cuda(self):
-        # XPU is sized like CUDA, not blanket-unloaded as a non-accelerator.
         meta = {"selection_mode": "auto", "required_gb": 10.0, "usable_gb": 30.0}
         keep, info, auto_mock = self._run(([0], meta), device = DeviceType.XPU)
         self.assertTrue(keep)
@@ -391,7 +383,7 @@ class TestCanKeepExplicit(_GpuCacheResetMixin, unittest.TestCase):
         self.assertFalse(keep)
 
     def test_multi_gpu_overhead_applied(self):
-        # usable with overhead = 20+10*0.85 = 28.5 < 22*1.15+4 = 29.3 -> unload (raw 30 would keep).
+        # usable 20+10*0.85 = 28.5 < 22*1.15+4 = 29.3, so unload (raw 30 would keep).
         devices = [
             {"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 4.0},
             {"index": 1, "vram_total_gb": 24.0, "vram_used_gb": 14.0},
@@ -482,7 +474,6 @@ class TestFreeChatModels(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(freed, ["gguf:gemma.gguf"])
 
     def test_leaves_cpu_only_gguf_alone(self):
-        # Killing a CPU-only llama-server cannot reclaim VRAM, so don't.
         inf = _fake_inference_backend()
         llama = _fake_llama_backend(active = True, identifier = "cpu.gguf", gpu_offload = False)
         with _patch_backends(inf, llama):
@@ -560,7 +551,7 @@ class TestFreeSttModel(_GpuCacheResetMixin, unittest.TestCase):
 
     def test_cancels_inflight_gguf_load_and_waits_to_settle(self):
         # A GGUF whisper-server in startup has no loaded_model yet; cancel and wait for it.
-        sidecar = _fake_stt_sidecar()  # Transformers idle
+        sidecar = _fake_stt_sidecar()
         ggml = _fake_ggml_sidecar(loading = True)
         with _patch_stt(sidecar), _patch_ggml_stt(ggml):
             freed = tv.free_stt_model_for_training(reason = "test")

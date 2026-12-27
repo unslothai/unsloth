@@ -12,17 +12,14 @@ type AvatarCacheEntry =
   | { kind: "miss-permanent"; until: number }
   | { kind: "miss-transient"; until: number; failures: number };
 
-// Stale-while-revalidate after this TTL.
 const URL_TTL_MS = 24 * 60 * 60 * 1000;
 
-// Transient misses back off exponentially; the count lives in the entry to survive remounts.
+// Cache entries hold the failure count so backoff survives remounts.
 const TRANSIENT_MISS_BASE_TTL_MS = 60_000;
 const TRANSIENT_MISS_MAX_TTL_MS = 30 * 60_000;
 
-// Bound each fetch so a stalled connection cannot hold a concurrency permit forever.
 const AVATAR_FETCH_TIMEOUT_MS = 10_000;
 
-// Debounced so rows scrolled past quickly never hit HF.
 const AVATAR_FETCH_DEBOUNCE_MS = 200;
 
 const cache = new LruMap<string, AvatarCacheEntry>(256);
@@ -33,10 +30,10 @@ const persisted = new Map<string, PersistedAvatarEntry>();
 const STORAGE_KEY = "unsloth:hf-owner-avatars:v1";
 const MAX_PERSISTED_AVATARS = 256;
 
-// A 404 owner is persisted too, or every launch re-asks HF twice per such owner.
+// Persist 404s too, or each launch re-asks HF.
 const MISS_PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-// url null = both profile endpoints 404'd; held until expiresAt.
+// url null = both profile endpoints 404'd.
 interface PersistedAvatarEntry {
   key: string;
   url: string | null;
@@ -96,7 +93,7 @@ function hydratePersistedAvatars(): void {
       }
     }
   } catch {
-    // Ignore corrupt or inaccessible storage.
+    // Ignore broken storage.
   }
 }
 
@@ -119,13 +116,12 @@ function writePersisted(): void {
   try {
     readStorage()?.setItem(STORAGE_KEY, JSON.stringify([...persisted.values()]));
   } catch {
-    // Ignore quota or private-mode storage errors.
+    // Ignore quota/private-mode storage errors.
   }
 }
 
 hydratePersistedAvatars();
 
-/** Re-hydrate from storage, as a relaunch would. */
 export function resetAvatarCacheForTests(): void {
   cache.clear();
   inflight.clear();
@@ -133,7 +129,7 @@ export function resetAvatarCacheForTests(): void {
   hydratePersistedAvatars();
 }
 
-// Mirrors the modelInfo limiter in hf-cache.ts.
+// Mirrors hf-cache.ts modelInfo limiter.
 const MAX_AVATAR_CONCURRENT = 6;
 let activeFetches = 0;
 const waiting: Array<() => void> = [];
@@ -156,12 +152,11 @@ function release(): void {
   waiting.shift()?.();
 }
 
-// Keyed by endpoint and lowercased owner; hits and 404s outlive a late mirror switch.
 function avatarKey(name: string): string {
   return `${getHfEndpoint()}::${name.trim().toLowerCase()}`;
 }
 
-// Expired misses read as absent; transient ones stay cached to escalate the next backoff.
+// Expired transient misses stay cached to escalate backoff.
 function readCache(name: string): AvatarCacheEntry | null {
   const entry = cache.get(avatarKey(name));
   if (!entry) return null;
@@ -177,9 +172,8 @@ export function readCachedHfOwnerAvatar(name: string): string | null {
   return entry?.kind === "url" ? entry.url : null;
 }
 
-/** An <img> failed: expire every owner cached with that URL so the next mount asks HF again. */
 export function expireHfOwnerAvatarUrl(url: string): void {
-  // The cache and the persisted list evict in different orders, so walk both.
+  // Cache and persisted list evict in different orders: walk both.
   const keys = [...cache.entries()]
     .filter(([, entry]) => entry.kind === "url" && entry.url === url)
     .map(([key]) => key);
@@ -290,7 +284,7 @@ export function useHfOwnerAvatar(
 
   useEffect(() => {
     if (!key) return;
-    // Subscribed even when disabled, so remote={false} rows pick up a logo another view fetched.
+    // Subscribes even if disabled, for logos other views fetch.
     const syncFromCache = () => {
       const next = readCachedHfOwnerAvatar(key);
       setState((prev) =>
@@ -300,7 +294,7 @@ export function useHfOwnerAvatar(
     syncFromCache();
     const unsubscribe = subscribeAvatarKey(avatarKey(key), syncFromCache);
 
-    // Disabled (virtualized rows): never hit the network, to avoid a per-row lookup storm.
+    // Disabled rows never fetch: avoids per-row lookup storms.
     if (!online || !enabled) {
       return unsubscribe;
     }
