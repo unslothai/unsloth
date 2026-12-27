@@ -16,8 +16,7 @@ SPILLS = (QWEN, *NO_LEND, *KEEPS_CTX)
 HELD = (0, 717, 1638, 2560)
 SMALL = 600
 LOW_RAM_MIB = 18 * 1024
-# In the llama.cpp release after the one the fixtures describe.
-NEXT_LIB = {"lib_names": ["GGML_HIP_FREE_WAIT_MS"]}
+OLDER_LIB = {"lib_without": ["GGML_HIP_FREE_WAIT_MS"]}
 
 
 def _cid(
@@ -40,12 +39,12 @@ def plans(tmp_path_factory):
             "Shared Usage": 0,
             "Total Committed": held,
         }
-        profiles[f"held{held}"] = {"wddm": counters, **NEXT_LIB}
-        profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB, **NEXT_LIB}
-        profiles[f"held{held}now"] = {"wddm": counters}
+        profiles[f"held{held}"] = {"wddm": counters}
+        profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB}
+        profiles[f"held{held}older"] = {"wddm": counters, **OLDER_LIB}
     cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
     cids += [_cid(m, SMALL) for m in NO_LEND]
-    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "now")]
+    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "older")]
     # The names of the llama.cpp release decide which switches a launch gets.
     rows = H.plan_variants(
         tmp_path_factory.mktemp("plans"), [(cids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
@@ -91,7 +90,7 @@ def test_the_context_stays_where_the_launch_fits_beside_other_programs(plans, mo
 
 
 @pytest.mark.parametrize("held", HELD[2:])
-@pytest.mark.parametrize("model, ram, lib", [*((m, 64, "") for m in NO_LEND), (QWEN, 32, "now")])
+@pytest.mark.parametrize("model, ram, lib", [*((m, 64, "") for m in NO_LEND), (QWEN, 32, "older")])
 def test_without_lending_the_context_leaves_room_for_the_expert_cache(plans, model, ram, lib, held):
     """RX 9060 XT beside 1.6 GB: today's context wrote 15% (Qwen4) and 33% (Gemma 4, f16 K/V) slower than these."""
     empty, beside = plans[_cid(model, 0, ram, lib)], plans[_cid(model, held, ram, lib)]
