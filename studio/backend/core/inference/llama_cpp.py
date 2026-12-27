@@ -3654,9 +3654,33 @@ def _finalize_reasoning_only_cumulative(
 
 # #22104: client replays drop model-only messages, busting the prompt cache; replay turns as last sent.
 _LIVE_TOOL_TURNS_LOCK = threading.Lock()
-_LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
+_LIVE_TOOL_TURNS: "collections.OrderedDict[tuple[str, str], dict[int, dict]]" = (
+    collections.OrderedDict()
+)
 _LIVE_TOOL_TURN_THREADS = 32
 _LIVE_TOOL_TURNS_PER_THREAD = 64
+
+
+def forget_chats(account_id: str, thread_ids: Optional[Iterable[str]] = None) -> None:
+    """Drops what memory keeps of deleted and ended chats, or of all chats of the account."""
+    from core.inference import cloud_compaction, cut_thought, turn_record
+
+    ids = None if thread_ids is None else set(thread_ids)
+
+    def gone(key: tuple) -> bool:
+        return key[0] == account_id and (ids is None or key[1] in ids)
+
+    for lock, kept in (
+        (_STICKY_RECALL_LOCK, _STICKY_RECALL),
+        (_LIVE_TOOL_TURNS_LOCK, _LIVE_TOOL_TURNS),
+        (turn_record._SENT_LOCK, turn_record._SENT),
+        (cloud_compaction._memory_lock, cloud_compaction._memory_summaries),
+        (cut_thought._lock, cut_thought._pending),
+        (cut_thought._lock, cut_thought._taken),
+    ):
+        with lock:
+            for key in list(filter(gone, kept)):
+                del kept[key]
 
 
 def _exact_tool_replay_enabled() -> bool:
@@ -3697,7 +3721,7 @@ def _open_live_tool_turn(
         "sent": None,
     }
     with _LIVE_TOOL_TURNS_LOCK:
-        turns = _LIVE_TOOL_TURNS.pop(thread_id, None) or {}
+        turns = _LIVE_TOOL_TURNS.pop(_sticky_key(thread_id), None) or {}
         # Same prefix length: a retry or an edit of this turn replaces it.
         turns.pop(len(incoming), None)
         # Earlier turns keep only their tail: a whole prompt per turn grows quadratically.
@@ -3712,7 +3736,7 @@ def _open_live_tool_turn(
         turns[len(incoming)] = turn
         while len(turns) > _LIVE_TOOL_TURNS_PER_THREAD:
             turns.pop(next(iter(turns)))
-        _LIVE_TOOL_TURNS[thread_id] = turns
+        _LIVE_TOOL_TURNS[_sticky_key(thread_id)] = turns
         while len(_LIVE_TOOL_TURNS) > _LIVE_TOOL_TURN_THREADS:
             _LIVE_TOOL_TURNS.popitem(last = False)
     return turn
@@ -3761,7 +3785,7 @@ def _splice_live_tool_turns(
     from core.inference.turn_record import rows_after_cut
 
     with _LIVE_TOOL_TURNS_LOCK:
-        turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
+        turns = list((_LIVE_TOOL_TURNS.get(_sticky_key(thread_id)) or {}).values())
     plans = []
     for turn in turns:
         prefix = turn["prefix"]
