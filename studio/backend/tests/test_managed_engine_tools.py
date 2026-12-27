@@ -321,6 +321,17 @@ def test_server_engines_keep_image_parts_with_client_tools(native, monkeypatch, 
     assert isinstance(content, list) and image in content
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_context_usage_uses_the_managed_window(native, stream):
+    backend, requests = native
+    run(route_test._request(enable_tools = True, enabled_tools = ["get_context_usage"], stream = stream))
+    result = next(m["content"] for m in requests[-1]["messages"] if m["role"] == "tool")
+    assert not result.startswith("Error:"), result
+    report = json.loads(result)
+    assert report["context_window_tokens"] == backend._managed_engine.context
+    assert report["tokens_used"] == 13
+
+
 def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch):
     from core.inference import studio_tool_loop
 

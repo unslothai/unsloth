@@ -112,6 +112,7 @@ class ManagedToolTransport:
             body.pop("tools", None)
             body.pop("tool_choice", None)
         self.prefilled_thought_closers = self.thought_closers(body, continuing)
+        self.sent_messages = body["messages"]
         if truncation_line:
             yield truncation_line
         if self._reply_cap is not None:
@@ -502,6 +503,7 @@ async def managed_tool_chat(
                         session_id = payload.session_id,
                         thread_id = payload.thread_id,
                         model = engine.model,
+                        managed_window = engine.context,
                         tool_choice = payload.tool_choice,
                         supports_vision = bool(info.get("is_vision")),
                         promoted_image_parts = promoted_image_parts,

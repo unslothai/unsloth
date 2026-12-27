@@ -429,6 +429,7 @@ class ToolLoopRun:
     loaded_mcp_tools: tuple = ()
     # None declares deferred schemas on the wire. An empty exchange keeps the listing fixed.
     mcp_match_exchange: dict | None = None
+    managed_window: int | None = None
 
 
 @dataclass(frozen = True)
@@ -2321,12 +2322,15 @@ async def _stream_with_studio_tools(
                     kwargs["context_tokens"] = 0
                 if accepts_kwarg(execute_tool, "request_text"):
                     kwargs["request_text"] = request
-                if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                result_window = window
+                if call.tool_name == CONTEXT_USAGE_TOOL_NAME:
+                    result_window = window or run.managed_window
+                if result_window and accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(allowed_tool_names)
                     sent = getattr(transport, "sent_messages", None) or conversation
                     budget, spent, exact = _result_budget_tokens(
-                        window,
+                        result_window,
                         run.max_tokens,
                         sent,
                         controller.active_tools(include_deferred = not held),
@@ -2341,7 +2345,7 @@ async def _stream_with_studio_tools(
                         execute_tool, "context_usage"
                     ):
                         kwargs["context_usage"] = {
-                            "context_window": window,
+                            "context_window": result_window,
                             "tokens_used": spent,
                             "exact": exact,
                             "messages": len(sent) + 1 + len(tool_messages),

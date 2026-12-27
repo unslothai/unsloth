@@ -36283,6 +36283,7 @@ async def _proxy_to_external_provider(
                     supports_vision = _takes_tool_images,
                     promoted_image_parts = tuple(_external_promoted_parts),
                     served_window = _tool_result_window if managed is None else None,
+                    managed_window = managed.context_length if managed is not None else None,
                     max_tokens = _external_max_tokens,
                     loaded_mcp_tools = loaded_mcp_tools,
                     mcp_match_exchange = mcp_exchange,
