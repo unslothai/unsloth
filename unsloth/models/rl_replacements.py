@@ -11836,6 +11836,7 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
             self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
         )
     count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    processes = self.accelerator.num_processes
     # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
     if window and all("labels" in x for x in window):
         cached = self.__dict__.get("_unsloth_gold_window")
@@ -11845,12 +11846,13 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
                 total = self.accelerator.reduce(total, reduction = "sum")
             cached = self._unsloth_gold_window = (window, total)
         num_items_in_batch = cached[1]
+    else:
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
     share = count(inputs) / torch.as_tensor(
         num_items_in_batch, device = inputs["labels"].device
     ).clamp_min(1)
-    return share * (
-        self.accelerator.num_processes if self.args.average_tokens_across_devices else 1
-    )
+    return share * (processes if self.args.average_tokens_across_devices else 1)
 
 
 def gold_trainer_compute_loss(function_name, function):

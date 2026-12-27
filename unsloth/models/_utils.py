@@ -18917,13 +18917,24 @@ def _raise_if_no_lora_targets_left(
 
 
 def counted_processes(trainer):
-    """The factor for a loss divided by the Trainer's token count. Some Trainers (4.57) count a batch that tensor
-    parallel ranks share once per rank, newer ones once."""
-    processes = int(getattr(getattr(trainer, "accelerator", None), "num_processes", 1) or 1)
-    counter = getattr(getattr(trainer, "_get_num_items_in_batch", None), "__code__", None)
-    if "get_tp_size" in getattr(counter, "co_names", ()):
-        processes //= max(int(trainer.get_tp_size() or 1), 1)
-    return processes
+    """The factor for a loss divided by the Trainer's token count: num_processes, without the tensor parallel ranks if
+    the count leaves them out. Transformers divides it by parallelism_config (< 5.19) or by get_tp_size()."""
+    accelerator = getattr(trainer, "accelerator", None)
+    name, names = "_get_num_items_in_batch", ()
+    for counter in (
+        getattr(trainer, name, None),
+        *(vars(c).get(name) for c in type(trainer).__mro__),
+    ):
+        if counter is not None:
+            names = getattr(getattr(inspect.unwrap(counter), "__code__", None), "co_names", ())
+            if name not in names:  # else an override that calls the next one
+                break
+    tp_size = 1
+    if "get_tp_size" in names:
+        tp_size = trainer.get_tp_size()
+    elif "non_data_parallel_size" in names:
+        tp_size = getattr(getattr(accelerator, "parallelism_config", None), "tp_size", 1)
+    return int(getattr(accelerator, "num_processes", 1) or 1) // max(int(tp_size or 1), 1)
 
 
 def _model_ties_embeddings(model):

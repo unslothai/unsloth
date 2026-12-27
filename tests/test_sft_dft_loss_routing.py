@@ -175,15 +175,22 @@ def _shared_batch_rank(rank, world, port, queue):
         trainer = _trainer_class()("dft")
         args = trainer.args
         args.average_tokens_across_devices, args.world_size, args.n_gpu = True, world, 1
-        trainer.accelerator = SimpleNamespace(num_processes = world, gather = gather)
+        trainer.accelerator = SimpleNamespace(
+            num_processes = world, gather = gather, parallelism_config = None
+        )
         trainer.get_tp_size = lambda: world
         trainer.get_cp_size = trainer.get_sp_size = lambda: 1
         count = transformers.Trainer._get_num_items_in_batch
         trainer._get_num_items_in_batch = count.__get__(trainer)
         labels = torch.tensor([[1, 2, -100], [3, -100, -100]])
-        items = trainer._get_num_items_in_batch([{"labels": labels}], torch.device("cpu"))
-        loss = trainer.compute_loss(_FusedModel(), {}, num_items_in_batch = items)
-        queue.put(loss.item())
+        losses = []
+        # accelerate >= 1.10 has a parallelism_config for a tensor parallel model, older releases do not.
+        for config in (None, SimpleNamespace(tp_size = world, non_data_parallel_size = world)):
+            trainer.accelerator.parallelism_config = config
+            items = trainer._get_num_items_in_batch([{"labels": labels}], torch.device("cpu"))
+            loss = trainer.compute_loss(_FusedModel(), {}, num_items_in_batch = items)
+            losses.append(loss.item())
+        queue.put(losses)
     except BaseException as e:
         queue.put(repr(e))
     finally:
@@ -207,7 +214,7 @@ def test_tensor_parallel_ranks_with_one_batch_give_its_loss():
     for process in ranks:
         process.join()
     # DDP does not average tensor parallel ranks: each one holds the loss of the whole batch.
-    assert losses == [pytest.approx(_dft(_FusedModel().log_probs.detach(), 3))] * 2
+    assert losses == [[pytest.approx(_dft(_FusedModel().log_probs.detach(), 3))] * 2] * 2
 
 
 def test_dft_without_loss_kwargs_is_a_per_micro_batch_mean():
