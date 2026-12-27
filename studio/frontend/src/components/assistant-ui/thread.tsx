@@ -2579,7 +2579,12 @@ function useShownThreadId(): string | null {
 
 function useFileLoadKey(threadId: string | null) {
   const split = useChatSplitStore((s) => s.split !== null);
-  return useBrowserStore((s) => split && threadId ? chatKeyOfThread(threadId) : s.chat);
+  const target = useNativeAttachmentTargetKey();
+  const nonce = useContext(NewChatNonceContext);
+  const key = threadId
+    ? chatKeyOfThread(threadId)
+    : target?.startsWith("project:") ? target : `single:${nonce ?? "new"}`;
+  return useBrowserStore((s) => split ? key : s.chat);
 }
 
 export const Thread: FC<{
@@ -4098,6 +4103,11 @@ const Composer: FC<{
   const referenceThreadId = threadId ?? activeThreadId ?? null;
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
+  const enhancingThisChat = useCallback(
+    (state: ReturnType<typeof usePromptEnhanceRun.getState>) =>
+      state.running && state.owner === composerIdentity,
+    [composerIdentity],
+  );
   composerIdentityRef.current = composerIdentity;
   const stillOnScreen = useCallback(
     (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
@@ -5905,7 +5915,7 @@ const Composer: FC<{
   }, []);
   const startDictation = useCallback(() => {
     if (audioUpload.busy || dictationEntryDisabled) return;
-    if (usePromptEnhanceRun.getState().running) {
+    if (enhancingThisChat(usePromptEnhanceRun.getState())) {
       toast.error(translate("chatComposer.toast.waitForPromptRewrite"));
       return;
     }
@@ -5934,7 +5944,7 @@ const Composer: FC<{
     } catch {
       notifyStudioDictationUnavailable();
     }
-  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
+  }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, enhancingThisChat, threadListItemRemoteId]);
   useEffect(() => {
     if (!chatActive) return;
     const clearMic = setMicAudioClipTarget({
@@ -6182,7 +6192,7 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
-      if (usePromptEnhanceRun.getState().running) {
+      if (enhancingThisChat(usePromptEnhanceRun.getState())) {
         event.preventDefault();
         toast.error(translate("chatComposer.toast.waitForPromptRewrite"));
         return;
@@ -6439,6 +6449,7 @@ const Composer: FC<{
     [
       aui,
       inactivePane,
+      enhancingThisChat,
       stageSelectionQuotes,
       canQueueAttachmentPrompt,
       canQueueCurrentPrompt,
@@ -6636,7 +6647,7 @@ const Composer: FC<{
     () => rightControlHandlersRef.current.startDictation(),
     [],
   );
-  const enhanceRunning = usePromptEnhanceRun((s) => s.running);
+  const enhanceRunning = usePromptEnhanceRun(enhancingThisChat);
   const rightControlsDisabled =
     inactivePane ||
     disabled ||

@@ -228,12 +228,18 @@ test("only the owning pane watches the project panel's pending attachment", () =
   const store = runtime("A");
   changeSplit(store, chat("B"));
   focusPane(store, true);
+  let target = "project:P:nonce";
   const key = new Function(
     "useChatSplitStore", "useBrowserStore", "chatKeyOfThread",
+    "useNativeAttachmentTargetKey", "useContext", "NewChatNonceContext",
     stripTypeScriptTypes(body) + ";return useFileLoadKey;",
   )((select: Function) => select(useChatSplitStore.getState()),
-    (select: Function) => select({ chat: "single:B" }), (id: string) => "single:" + id);
+    (select: Function) => select({ chat: "single:B" }), (id: string) => "single:" + id,
+    () => target, () => "new-1", null);
   assert.deepEqual([key("A"), key("B")], ["single:A", "single:B"]);
+  assert.equal(key(null), "project:P:nonce");
+  target = "single:implicit:nonce";
+  assert.equal(key(null), "single:new-1");
 });
 
 test("an open split cannot claim a Compare or detached continuation", () => {

@@ -6089,8 +6089,8 @@ export function ChatPage({
                       {!splitFocused && <WorkspaceBridges />}
                       {baseView.mode === "project" ? (
                         <ProjectLanding
-                          splitThreadId={splitThreadId}
                           key={baseView.projectId}
+                          splitThreadId={splitThreadId}
                           projectId={baseView.projectId}
                           projectName={currentProject?.name ?? t("chatPage.projectFallback")}
                           items={currentProjectItems}

@@ -44,11 +44,22 @@ test("another writer wins: the rewrite stops without touching its text", () => {
   assert.match(RUN, /if \(!settled\) write\(before\);/);
 });
 
+test("a rewrite blocks only its own composer", () => {
+  assert.match(THREAD, /usePromptEnhanceRun\(enhancingThisChat\)/);
+  const selector = THREAD.split("const enhancingThisChat = useCallback(")[1].split(",\n    [composerIdentity]")[0];
+  const blocked = new Function("composerIdentity", "state",
+    ts.transpile(`return (${selector})(state)`));
+  const run = { running: true, owner: "A" };
+  assert.equal(blocked("A", run), true);
+  assert.equal(blocked("B", run), false);
+  assert.equal(blocked("A", { running: false }), false);
+});
+
 test("sending waits for a running rewrite", () => {
   const submit = THREAD.slice(
     THREAD.indexOf("const handleSubmit = useCallback("),
   );
-  const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
+  const guard = submit.indexOf("enhancingThisChat(usePromptEnhanceRun.getState())");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
   assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
@@ -57,7 +68,7 @@ test("dictation waits for a running rewrite", () => {
   const start = THREAD.slice(
     THREAD.indexOf("const startDictation = useCallback("),
   );
-  const guard = start.indexOf("usePromptEnhanceRun.getState().running");
+  const guard = start.indexOf("enhancingThisChat(usePromptEnhanceRun.getState())");
   assert.ok(
     guard > 0 && guard < start.indexOf("aui.composer().startDictation()"),
   );
