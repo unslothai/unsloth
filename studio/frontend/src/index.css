@@ -5994,13 +5994,13 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	--fade-to: bottom;
 	--fade-mask: linear-gradient(
 		to var(--fade-to),
-		transparent,
-		rgb(0 0 0 / 0.06) calc(var(--fade-before) * 0.15),
-		rgb(0 0 0 / 0.22) calc(var(--fade-before) * 0.3),
-		rgb(0 0 0 / 0.5) calc(var(--fade-before) * 0.5),
-		rgb(0 0 0 / 0.78) calc(var(--fade-before) * 0.7),
-		rgb(0 0 0 / 0.94) calc(var(--fade-before) * 0.85),
-		#000 var(--fade-before),
+		transparent var(--fade-start, 0px),
+		rgb(0 0 0 / 0.06) calc(var(--fade-start, 0px) + var(--fade-before) * 0.15),
+		rgb(0 0 0 / 0.22) calc(var(--fade-start, 0px) + var(--fade-before) * 0.3),
+		rgb(0 0 0 / 0.5) calc(var(--fade-start, 0px) + var(--fade-before) * 0.5),
+		rgb(0 0 0 / 0.78) calc(var(--fade-start, 0px) + var(--fade-before) * 0.7),
+		rgb(0 0 0 / 0.94) calc(var(--fade-start, 0px) + var(--fade-before) * 0.85),
+		#000 calc(var(--fade-start, 0px) + var(--fade-before)),
 		#000 calc(100% - var(--fade-after)),
 		rgb(0 0 0 / 0.94) calc(100% - var(--fade-after) * 0.85),
 		rgb(0 0 0 / 0.78) calc(100% - var(--fade-after) * 0.7),
@@ -6019,7 +6019,14 @@ body[data-edit-bar-open] [data-overlay-rail] {
 
 .media-rail-scrim {
 	--rail-scrim: color-mix(in oklab, var(--background), black 7%);
-	background: linear-gradient(to right, var(--rail-scrim) 70%, transparent);
+	background: linear-gradient(
+		to var(--rail-scrim-to, right),
+		var(--rail-scrim) 45%,
+		color-mix(in oklab, var(--rail-scrim) 85%, transparent) 58%,
+		color-mix(in oklab, var(--rail-scrim) 50%, transparent) 73%,
+		color-mix(in oklab, var(--rail-scrim) 15%, transparent) 88%,
+		transparent
+	);
 }
 
 .dark .media-rail-scrim {
@@ -6028,7 +6035,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 
 @media (max-width: 639px) {
 	.media-rail-scrim {
-		background: linear-gradient(to top, var(--rail-scrim) 70%, transparent);
+		--rail-scrim-to: top;
 	}
 }
 

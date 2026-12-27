@@ -16,7 +16,7 @@ import {
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useRef, useState } from "react";
+import { type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useEffect, useRef, useState } from "react";
 
 import {
   Dialog,
@@ -36,6 +36,7 @@ import {
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import type { GalleryImage } from "@/features/images/api";
+import { type ZoomDirection, registerZoomScope } from "@/features/interface-zoom";
 import { useEditSession } from "@/features/images/edit-bar/edit-session";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -323,15 +324,35 @@ export function MediaViewer({
       actions.onDelete,
   );
 
+  const canZoom = open && media && zoomable && fitScale !== null;
+  const zoomTo = (direction: ZoomDirection) =>
+    setZoom((now) => {
+      if (direction === 0 || fitScale === null) return "fit";
+      const scale = now === "fit" ? fitScale : now;
+      return (
+        (direction > 0
+          ? MEDIA_ZOOMS.find((step) => step > scale + 0.001)
+          : [...MEDIA_ZOOMS].reverse().find((step) => step < scale - 0.001)) ?? now
+      );
+    });
   const zoomKey = (key: string): boolean => {
-    if (fitScale === null || !zoomable) return false;
-    const scale = zoom === "fit" ? fitScale : zoom;
-    if (key === "0") setZoom("fit");
-    else if (key === "+" || key === "=") setZoom(MEDIA_ZOOMS.find((step) => step > scale + 0.001) ?? zoom);
-    else if (key === "-") setZoom([...MEDIA_ZOOMS].reverse().find((step) => step < scale - 0.001) ?? zoom);
-    else return false;
+    const direction = key === "0" ? 0 : key === "+" || key === "=" ? 1 : key === "-" ? -1 : null;
+    if (!canZoom || direction === null) return false;
+    zoomTo(direction);
     return true;
   };
+  const content = useRef<HTMLDivElement>(null);
+  const latestZoom = useRef(zoomTo);
+  useEffect(() => {
+    latestZoom.current = zoomTo;
+  });
+  useEffect(() => {
+    if (!canZoom) return;
+    return registerZoomScope({
+      contains: (element) => element === document.body || (content.current?.contains(element) ?? false),
+      zoom: (direction) => latestZoom.current(direction),
+    });
+  }, [canZoom]);
   const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
   const editKey = editing?.galleryId ?? itemKey;
   const tool = useEditSession((state) => (editing ? state.mode : null));
@@ -500,6 +521,7 @@ export function MediaViewer({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={content}
         showCloseButton={false}
         data-reload-snapshot-sensitive={redactFromReload ? "" : undefined}
         onKeyDown={(event) => {
@@ -639,7 +661,7 @@ export function MediaViewer({
                 </div>
               </div>
             )}
-            <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start gap-2 p-3">
               <div
                 className={cn(
                   "pointer-events-auto flex h-10 min-w-0 max-w-[min(28rem,40vw)] items-center gap-2 rounded-full pl-3.5 pr-4",

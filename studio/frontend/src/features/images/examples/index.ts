@@ -26,7 +26,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     id: "poppy",
     name: "Poppy against the sky",
     src: poppy,
-    size: [864, 1152],
+    size: [960, 1152],
     prompt:
       "Realistic photograph of a single wild orange poppy in tall grass against a deep blue sky, seen from low on the ground, sunlight on the crinkled petals",
     style:
@@ -43,14 +43,14 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
   },
   {
-    id: "cloud",
-    name: "Cloud in a room",
-    src: cloud,
-    size: [1360, 768],
+    id: "float",
+    name: "Pool letters",
+    src: float,
+    size: [1152, 864],
     prompt:
-      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
+      'Aerial photograph straight down on a turquoise swimming pool: big glossy inflatable letters spell the word "FLOAT" on the water in coral, yellow, white and pink, bright noon sun, rippling caustic light, crisp shadows on the pool floor, pale stone edge, playful editorial photo',
     style:
-      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
+      "aerial photograph straight down, bright noon sun, turquoise water, crisp shadows, playful editorial photo",
   },
   {
     id: "fox",
@@ -77,14 +77,24 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "turtle",
-    name: "Sea turtle",
-    src: turtle,
-    size: [1360, 768],
+    id: "cloud",
+    name: "Cloud in a room",
+    src: cloud,
+    size: [1152, 864],
     prompt:
-      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
+      "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
     style:
-      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
+      "surreal photograph in an empty pastel pink room, tall arched window, long soft shadows, minimal and dreamy",
+  },
+  {
+    id: "balloon",
+    name: "Balloon at sunrise",
+    src: balloon,
+    size: [960, 1040],
+    prompt:
+      "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over misty green fields at sunrise, soft pink and gold sky, lots of open sky",
+    style:
+      "realistic photograph at sunrise, thin mist, soft pink and gold sky, lots of open space, calm and minimal",
   },
   {
     id: "cake",
@@ -117,24 +127,34 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "balloon",
-    name: "Balloon at sunrise",
-    src: balloon,
-    size: [864, 1152],
-    prompt:
-      "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over misty green fields at sunrise, soft pink and gold sky, lots of open sky",
-    style:
-      "realistic photograph at sunrise, thin mist, soft pink and gold sky, lots of open space, calm and minimal",
-  },
-  {
-    id: "float",
-    name: "Pool letters",
-    src: float,
+    id: "turtle",
+    name: "Sea turtle",
+    src: turtle,
     size: [1152, 864],
     prompt:
-      'Aerial photograph straight down on a turquoise swimming pool: big glossy inflatable letters spell the word "FLOAT" on the water in coral, yellow, white and pink, bright noon sun, rippling caustic light, crisp shadows on the pool floor, pale stone edge, playful editorial photo',
+      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
     style:
-      "aerial photograph straight down, bright noon sun, turquoise water, crisp shadows, playful editorial photo",
+      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
+  },
+  {
+    id: "watermelon",
+    name: "Watermelon slope",
+    src: watermelon,
+    size: [864, 1152],
+    prompt:
+      "Risograph print of an enormous slice of watermelon used as a ski slope, tiny skiers in colorful suits gliding down the red flesh between giant black seeds, a small chairlift climbing the green rind, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat butter yellow sky, bold shapes, summery and surreal",
+    style:
+      "risograph print, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat color sky, bold shapes",
+  },
+  {
+    id: "frog",
+    name: "Frog chef",
+    src: frog,
+    size: [1152, 864],
+    prompt:
+      "Handmade claymation film still: a small green frog chef in a tall white hat flipping a pancake in a cozy kitchen inside a mushroom, tiny copper pans, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field, delightful and funny",
+    style:
+      "handmade claymation film still, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field",
   },
   {
     id: "flamingos",
@@ -155,25 +175,5 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
     style:
       "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
-  },
-  {
-    id: "frog",
-    name: "Frog chef",
-    src: frog,
-    size: [1152, 864],
-    prompt:
-      "Handmade claymation film still: a small green frog chef in a tall white hat flipping a pancake in a cozy kitchen inside a mushroom, tiny copper pans, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field, delightful and funny",
-    style:
-      "handmade claymation film still, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field",
-  },
-  {
-    id: "watermelon",
-    name: "Watermelon slope",
-    src: watermelon,
-    size: [864, 1152],
-    prompt:
-      "Risograph print of an enormous slice of watermelon used as a ski slope, tiny skiers in colorful suits gliding down the red flesh between giant black seeds, a small chairlift climbing the green rind, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat butter yellow sky, bold shapes, summery and surreal",
-    style:
-      "risograph print, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat color sky, bold shapes",
   },
 ];
