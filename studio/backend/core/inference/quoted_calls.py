@@ -10,7 +10,7 @@ import re
 from itertools import chain
 from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
-from core.inference.context_window import _DID_NOT_RUN_MARKERS
+from core.inference.context_window import _DID_NOT_RUN_MARKERS, is_loop_notice
 
 _LOOK_UP = "search_conversation"
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
@@ -85,7 +85,8 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
     for at, message in enumerate(messages):
         for call in message.get("tool_calls") or ():
             called[call.get("id")] = (call.get("function") or {}).get("name")
-        if message.get("role") not in ("user", "tool"):
+        # The loop lists calls it did not run, for the model to make again.
+        if message.get("role") not in ("user", "tool") or is_loop_notice(message):
             continue
         # It shows earlier messages of this chat, which are read themselves, and writes out the model's own calls.
         if (message.get("name") or called.get(message.get("tool_call_id"))) == _LOOK_UP:

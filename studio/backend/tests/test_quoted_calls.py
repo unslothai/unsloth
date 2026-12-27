@@ -12,7 +12,11 @@ from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop, too
 from core.inference.llama_keepwarm import unattended_activity
 from core.inference.quoted_calls import is_quoted_call
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
-from core.inference.tool_loop_controller import ToolLoopController, unrun_calls_card
+from core.inference.tool_loop_controller import (
+    ToolLoopController,
+    tool_call_limit_nudge,
+    unrun_calls_card,
+)
 
 from core.rag.conversation_archive import render_turn
 
@@ -291,6 +295,68 @@ def test_a_yes_to_a_quoted_call_counts_for_that_answer_only(run):
     assert not controller.quotes_a_call(decision, call, _READ)
 
 
+_MANY = [{"command": f"echo {n}"} for n in range(10)]
+
+
+def _batches(arguments):
+    return [
+        "".join(
+            f"<tool_call>{json.dumps({'name': 'terminal', 'arguments': a})}</tool_call>"
+            for a in part
+        )
+        for part in arguments
+    ]
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["live", "saved chat"])
+def test_a_call_left_out_by_the_limit_per_turn_can_be_made_again(monkeypatch, saved):
+    """The loop lists calls beyond the first eight and tells the model to make them again."""
+    monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
+    chat = [{"role": "user", "content": "Run them."}]
+    first, again = _batches([_MANY, _MANY[8:]])
+    if saved:
+        calls = [
+            {"id": f"c{n}", "function": {"name": "terminal", "arguments": json.dumps(a)}}
+            for n, a in enumerate(_MANY)
+        ]
+        chat += [
+            {"role": "assistant", "content": "", "tool_calls": calls[:8]},
+            *({"role": "tool", "tool_call_id": f"c{n}", "content": "OK"} for n in range(8)),
+            dict(tool_call_limit_nudge(calls[8:], 8)),
+        ]
+    turns = [again] if saved else [first, again]
+    mode = {
+        "confirm_tool_calls": True,
+        "permission_mode": "off",
+        "session_id": "s",
+        "max_tool_iterations": 4,
+    }
+    offered = [{"type": "function", "function": {"name": "terminal"}}]
+    wanted = [("terminal", a) for a in (_MANY[8:] if saved else _MANY)]
+
+    streams = [[_sse({"content": text}), _done()] for text in [*turns, "Done."]]
+    backend, _payloads = _backend_and_payloads(monkeypatch, streams)
+    ran = _record_tool_calls(monkeypatch, "OK")
+    list(backend.generate_chat_completion_with_tools(messages = list(chat), tools = offered, **mode))
+    assert ran == wanted
+
+    left, native = iter([*turns, "Done."]), []
+
+    def turn(_conversation, **_kwargs):
+        yield next(left)
+
+    list(
+        run_safetensors_tool_loop(
+            single_turn = turn,
+            messages = list(chat),
+            tools = offered,
+            execute_tool = lambda name, given, **_k: native.append((name, given)) or "OK",
+            **mode,
+        )
+    )
+    assert native == wanted
+
+
 archive_calls = compacted.archive_calls
 _CHECK = {"command": "pytest -q"}
 
@@ -400,3 +466,24 @@ def test_a_call_of_the_models_own_unrun_list_can_be_made(monkeypatch, quoted):
     )
     assert one in writer.prompts[1][-1]["content"] and len(writer.prompts) == 3
     assert [given["content"] for given in ran] == ([] if quoted else ["echo 1"])
+
+
+def test_the_loop_of_connections_lets_a_call_left_out_be_made_again(executed, monkeypatch):
+    monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
+    function = {"name": "python", "arguments": json.dumps({"code": "print(1)"})}
+    call = {"tool_calls": [{"index": 0, "id": "c0", "function": function}]}
+    transport = external.FakeTransport(
+        [
+            [external._sse(call), external._sse(finish = "tool_calls"), external._DONE],
+            [external._sse({"content": "ok"}), external._sse(finish = "stop"), external._DONE],
+        ]
+    )
+    left_out = dict(tool_call_limit_nudge([{"function": function}], 8))
+    external._run(
+        transport,
+        messages = [{"role": "user", "content": "Run them."}, left_out],
+        tools = [external.PY],
+        permission_mode = "off",
+        confirm_calls = True,
+    )
+    assert [call["arguments"] for call in executed] == [{"code": "print(1)"}]
