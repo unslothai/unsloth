@@ -195,7 +195,7 @@ def plan(
         biggest = max(biggest, pack)
     else:
         blocked = N * c_pad * D * H * W
-        if names in ("CBLOCKED_NCDHW", "WINOGRAD_HW_CBLOCKED"):
+        if names == "CBLOCKED_NCDHW":
             extra += blocked * elt
             biggest = max(biggest, blocked)
         if names == "CBLOCKED_NCDHW":
@@ -717,12 +717,7 @@ def _variant_key(
         _arch(None) if arch is None else arch,
     ]
     if route.startswith("WINOGRAD"):  # one configuration and runtime sizes for every resolution
-        configs, tail = [config() for config in wino_configs], None
-        if route == "WINOGRAD_HW_CBLOCKED":
-            pack = format_prepack_shape_key_3d(N, C, D, H, W, _BLOCK)
-            configs.append(config_prepack(shape_key = pack, M = D * H * W))
-            tail = _int_spec(D * H * W)
-        return json.dumps(head + [[sorted(c.items()) for c in configs], tail])
+        return json.dumps(head + [sorted(config().items()) for config in wino_configs])
     if route not in _DIRECT_ROUTES:
         return json.dumps(head + [list(x_shape)])
     OD, P, Q = mod._out_dhw(D, H, W, T, R, S, stride, padding, dilation)

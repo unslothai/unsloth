@@ -270,14 +270,12 @@ def launch_extents(
         ext["weight pack"] = K_out * 27 * c_pad
         if route == "CBLOCKED_NCDHW":
             ext["NCDHWc input pack"] = N * c_pad * D * H * W
-    elif route in ("WINOGRAD_HW", "WINOGRAD_HW_CBLOCKED"):
+    elif route == "WINOGRAD_HW":
         tile_h, tile_w = (P + 3) // 4, (Q + 3) // 4
         tiles = winograd_strip_rows(c_pad, D, OD, K_out, tile_h, tile_w) * tile_w
         ext["Winograd V"] = 36 * D * tiles * c_pad
         ext["Winograd M"] = 36 * OD * tiles * K_out
         ext["Winograd filter"] = 3 * 36 * K_out * c_pad
-        if route == "WINOGRAD_HW_CBLOCKED":
-            ext["NCDHWc input pack"] = N * c_pad * D * H * W
     else:
         raise ValueError(f"unknown conv3d route {route!r}")
     return ext

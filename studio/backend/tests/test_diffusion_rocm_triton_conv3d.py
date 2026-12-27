@@ -428,14 +428,12 @@ def test_memory_estimate_counts_one_strip_of_winograd_buffers(monkeypatch):
     k = _Kernels()
     # Wan 2.2 decoder, 720p, 384 channels, 4 frames with cache
     route, extra, _biggest = R.plan(k, *_WAN_720P)
-    assert route.name.startswith("WINOGRAD_HW")
+    assert route.name == "WINOGRAD_HW"
     whole = 36 * (4 + 2) * 44 * 80 * 384 * 2  # V + M of the frame in one piece: 0.5 GiB
     rows = real_utils.winograd_strip_rows(384, 4, 2, 384, 44, 80)
     assert 1 <= rows < 44 and whole * rows // 44 <= real_utils.WINOGRAD_STRIP_BYTES
     out, filters = 384 * 2 * 176 * 320 * 2, 3 * 36 * 384 * 384 * (2 + 4)
-    assert extra == whole * rows // 44 + out + filters + (
-        384 * 4 * 176 * 320 * 2 if "CBLOCKED" in route.name else 0
-    )
+    assert extra == whole * rows // 44 + out + filters
 
 
 def test_winograd_that_is_not_ready_runs_the_direct_kernel(gpu, monkeypatch):
@@ -733,12 +731,8 @@ def test_the_load_builds_the_winograd_variants_of_both_resolutions(cold, monkeyp
     job = cold.kicks[-1]
     built = {s["key"] for s in job["specs"]}
     needed = {k for k in _keys(WAN_480) | _keys(WAN_720) if "WINOGRAD" in k}
-    wino = [s for s in job["specs"] if "WINOGRAD" in s["key"]]
     assert job["winograd"] and len(needed) >= 5
-    print("winograd variants", len(wino), "missing", [k[:60] for k in needed - built])
-    assert (
-        len(needed - built) <= 1
-    )  # 1024 -> 512 at 178 x 322: too large to stand in for, built after the first decode
+    assert needed <= built
     with real.direct_only():
         direct = _keys([(w, x) for w, x in WAN_480])
     assert {

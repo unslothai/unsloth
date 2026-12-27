@@ -211,6 +211,16 @@ def test_install_rocm_skips_other_classes_and_archs(rocm, monkeypatch):
     assert F.install(vae) == 0 and not any("forward" in m.__dict__ for m in vae.modules())
 
 
+def test_frames_that_an_upsampler_hands_over_permuted_take_the_kernel(rocm, monkeypatch):
+    wan = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_wan")
+    norm = wan.WanRMS_norm(8, images = False)
+    x = torch.randn(1, 2, 8, 6, 10).permute(0, 2, 1, 3, 4)
+    seen = []
+    monkeypatch.setattr(F, "_rms_nchw_fusable", lambda y, _n: seen.append(y.is_contiguous()))
+    want = torch.nn.functional.silu(type(norm).forward(norm, x))
+    assert torch.equal(F.rms_norm_act_nchw(x, norm, act = True), want) and seen == [True]
+
+
 def test_a_wan_clip_decodes_the_same_through_the_norm_pass(rocm, monkeypatch):
     """Several latent frames, so the decoder's caches of earlier frames are used too."""
     calls = _fake_kernel(monkeypatch)

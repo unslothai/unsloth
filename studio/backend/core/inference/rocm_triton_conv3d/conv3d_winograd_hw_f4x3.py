@@ -60,7 +60,7 @@ def _get_config_output():
 
 
 _winograd_hw_f4x3_input_transform_kernel_repr = make_kernel_repr(
-    "_winograd_hw_f4x3_input_transform_kernel", ["BLOCK_C", "CBLOCKED"]
+    "_winograd_hw_f4x3_input_transform_kernel", ["BLOCK_T", "BLOCK_C"]
 )
 _winograd_hw_f4x3_batched_gemm_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_batched_gemm_kernel",
@@ -68,7 +68,7 @@ _winograd_hw_f4x3_batched_gemm_kernel_repr = make_kernel_repr(
 )
 _winograd_hw_f4x3_output_transform_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_output_transform_kernel",
-    ["BLOCK_K", "HAS_BIAS", "ACTIVATION"],
+    ["BLOCK_T", "BLOCK_K", "HAS_BIAS", "ACTIVATION"],
 )
 
 
@@ -92,22 +92,13 @@ def _winograd_hw_f4x3_input_transform_kernel(
     pad_w,
     BLOCK_T: tl.constexpr,
     BLOCK_C: tl.constexpr,
-    Cb: tl.constexpr,
-    CBLOCKED: tl.constexpr,
 ):
     """Apply BᵀdB to every input plane, BLOCK_T neighbouring tiles at a time."""
-    if CBLOCKED:
-        # X: NCDHWc [N, C_blocks, D, H, W_in, Cb]
-        stride_x_w: tl.constexpr = Cb
-        stride_x_h = W_in * Cb
-        stride_x_d = H * W_in * Cb
-        stride_x_cblock = D * H * W_in * Cb
-    else:
-        # X: NCDHW [N, C, D, H, W_in]
-        stride_x_w: tl.constexpr = 1
-        stride_x_h = W_in
-        stride_x_d = H * W_in
-        stride_x_c = D * H * W_in
+    # X: [C, D, H, W_in]
+    stride_x_w: tl.constexpr = 1
+    stride_x_h = W_in
+    stride_x_d = H * W_in
+    stride_x_c = D * H * W_in
 
     pid = tl.program_id(0)
     c_block = tl.program_id(1)
@@ -123,12 +114,7 @@ def _winograd_hw_f4x3_input_transform_kernel(
     offs_c = (c_block * BLOCK_C + tl.arange(0, BLOCK_C))[None, :]
     c_mask = offs_c < C
 
-    if CBLOCKED:
-        cblock_idx = offs_c // Cb
-        c_local = offs_c % Cb
-        base = X + d * stride_x_d + cblock_idx * stride_x_cblock + c_local
-    else:
-        base = X + d * stride_x_d + offs_c * stride_x_c
+    base = X + d * stride_x_d + offs_c * stride_x_c
 
     _winograd_f4x3_input_transform(
         X,

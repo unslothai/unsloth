@@ -692,6 +692,10 @@ def rms_norm_act_nchw(
     act: bool = True,
 ) -> Any:
     """Output keeps x's own contiguous layout; unsupported inputs run the stock module."""
+    if (
+        x.dim() == 5 and not x.is_contiguous()
+    ):  # Wan's enlarging steps hand their frames over permuted
+        x = x.contiguous()
     if not _rms_nchw_fusable(x, norm):
         _count("rocm_rms_stock")
         y = type(norm).forward(norm, x)  # the class forward: this module's own is the patched one

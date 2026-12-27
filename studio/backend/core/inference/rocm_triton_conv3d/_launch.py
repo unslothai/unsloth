@@ -436,24 +436,7 @@ def _launch_3x3x3_cblocked(
 
 
 def _launch_winograd_hw_f4x3(
-    x,
-    U,
-    bias_fp32,
-    y,
-    N,
-    C,
-    D,
-    H,
-    W_in,
-    K_out,
-    OD,
-    P,
-    Q,
-    C_pad,
-    padding,
-    activation,
-    block_k = 64,
-    x_blocked = None,
+    x, U, bias_fp32, y, N, C, D, H, W_in, K_out, OD, P, Q, C_pad, padding, activation
 ):
     """Launch 2.5-D Winograd F(4x4,3x3) over H/W and direct depth, one strip of tile rows after the other."""
     if N > 1:
@@ -476,8 +459,6 @@ def _launch_winograd_hw_f4x3(
                 C_pad,
                 padding,
                 activation,
-                block_k,
-                None if x_blocked is None else x_blocked[item],
             )
         return
     pd, ph, pw = padding
@@ -490,20 +471,18 @@ def _launch_winograd_hw_f4x3(
     T_v = D * T_hw
     T_out = OD * T_hw
 
-    cblocked = x_blocked is not None
-    x_in = x_blocked if cblocked else x
-    transform_dtype = _winograd_transform_storage_dtype(x_in.dtype)
+    transform_dtype = _winograd_transform_storage_dtype(x.dtype)
     input_config = _get_config_wino_hw_input()
     gemm_config = _get_config_wino_hw_gemm()
     spare = gemm_config["BLOCK_M"] * C_pad  # the last program of the GEMM reads past the end
-    V = torch.empty(36 * T_v * C_pad + spare, device = x_in.device, dtype = transform_dtype)
-    M = torch.empty((36, T_out, K_out), device = x_in.device, dtype = transform_dtype)
+    V = torch.empty(36 * T_v * C_pad + spare, device = x.device, dtype = transform_dtype)
+    M = torch.empty((36, T_out, K_out), device = x.device, dtype = transform_dtype)
     output_config = _get_config_wino_hw_output()
 
     for row0 in range(0, tile_H, rows):
         row0 = min(row0, tile_H - rows)  # the last strip may repeat rows of the one before
         _winograd_hw_f4x3_input_transform_kernel[_make_wino_input_grid(rows, tile_W, C_pad, D)](
-            x_in,
+            x,
             V,
             C,
             C_pad,
@@ -516,8 +495,6 @@ def _launch_winograd_hw_f4x3(
             row0,
             ph,
             pw,
-            Cb = block_k,
-            CBLOCKED = cblocked,
             **input_config,
         )
         _winograd_hw_f4x3_batched_gemm_kernel[_make_wino_gemm_grid(T_out, K_out)](
