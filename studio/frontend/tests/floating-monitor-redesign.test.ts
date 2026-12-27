@@ -24,9 +24,10 @@ test("refresh rate keeps the old 5 s default and only accepts listed intervals",
   }
 });
 
-test("the floating monitor polls at the stored rate, not a hard-coded 5 s", () => {
-  assert.match(floatingMonitor, /pollMs: refreshMs/);
-  assert.doesNotMatch(floatingMonitor, /pollMs: 5000/);
+test("the floating monitor polls at the stored rate through the loop the Monitor page shares", () => {
+  assert.match(floatingMonitor, /monitorRefreshMs\(state\.refreshMs\)/);
+  assert.match(floatingMonitor, /useLiveMonitorPolling\(refreshMs, !visible\)/);
+  assert.doesNotMatch(floatingMonitor, /useSystemInfo\(/);
 });
 
 test("the panel has no native resize grip: it sizes to its content", () => {
@@ -47,12 +48,14 @@ test("the card drags from its background, and controls and resize edges keep the
 });
 
 test("at a fast refresh the GPU rows follow it instead of the backend's 10 s GPU cache", () => {
-  assert.match(floatingMonitor, /gpuFollowsPoll: true/);
   const hook = readSrc("hooks/use-system.ts");
   assert.match(hook, /params\.set\("gpu_max_age", String\(gpuMaxAgeMs \/ 1000\)\)/);
-  assert.match(hook, /gpuMaxAgeMs: gpuFollowsPoll \? pollMs : undefined/);
-  // Settings keeps the default cache: only the monitor opts in.
-  assert.doesNotMatch(readSrc("features/settings/tabs/resources-tab.tsx"), /gpuFollowsPoll/);
+  assert.match(
+    readSrc("features/monitor/use-live-monitor.ts"),
+    /fetchSystemInfo\(\{ force: true, gpuMaxAgeMs: intervalMs \}\)/,
+  );
+  // Settings keeps the default cache: only the monitors opt in.
+  assert.doesNotMatch(readSrc("features/settings/tabs/resources-tab.tsx"), /gpuMaxAgeMs/);
 });
 
 test("a normal reading is not tinted with the theme accent, which is red in some themes", () => {
@@ -62,36 +65,49 @@ test("a normal reading is not tinted with the theme accent, which is red in some
   assert.doesNotMatch(floatingMonitor, /text-primary|text-control-accent/);
 });
 
-test("CPU, GPU load and power take no warning level: a busy host is the normal case", () => {
+test("CPU, GPU load and VRAM take no warning level: a busy or full card is the normal case", () => {
   const load = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.gpuLoad"\)\}[\s\S]*?\/>/)?.[0];
-  const power = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.power"\)\}[\s\S]*?\/>/)?.[0];
+  const vram = floatingMonitor.match(/testId="floating-monitor-vram"[\s\S]*?<\/MeterRow>/)?.[0];
+  const card = floatingMonitor.match(/testId="floating-monitor-gpu-card"[\s\S]*?\n            \/>/)?.[0];
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
-  for (const row of [load, power, cpu]) {
+  for (const row of [load, vram, card, cpu]) {
     assert.ok(row);
     assert.doesNotMatch(row, /level=/);
   }
-  assert.match(floatingMonitor, /level=\{temperatureLevel\(row\.temperatureC\)\}/);
+  assert.match(floatingMonitor, /TELEMETRY_LINE_TEXT\[temperatureLevel\(row\.temperatureC\)\]/);
   assert.match(floatingMonitor, /level=\{usageLevel\(ramPercent\)\}/);
 });
 
 test("a card's name shows once: its readings sit under it with the VRAM row", () => {
   assert.match(floatingMonitor, /const soloTelemetry = soloCard \? telemetry\.get\(soloCard\) : undefined;/);
-  assert.match(floatingMonitor, /!soloTelemetry &&\s+cardLabel &&/);
-  assert.match(floatingMonitor, /\{!soloTelemetry && totalVramRow\}/);
+  assert.match(floatingMonitor, /name=\{shortCardName\(soloCard\.name\)\}[\s\S]*?\{totalVramRow\}\s+<\/GpuSection>/);
+  assert.doesNotMatch(floatingMonitor, /cardLabel/);
   assert.match(floatingMonitor, /const details = card \? telemetry\.get\(card\) : undefined;/);
 });
 
-test("bars come in two sizes, GPU rows the thinner, and each is named for assistive tech", () => {
+test("every bar is one size, and each is named for assistive tech", () => {
   const meter = readSrc("components/monitor-memory.tsx");
-  assert.match(meter, /aria-label=\{label\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
+  assert.match(meter, /aria-label=\{label\}\s+className="h-1\.5"/);
   assert.doesNotMatch(floatingMonitor, /<Progress|className="h-1 /);
-  const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
-  assert.doesNotMatch(cpu ?? "", /compact/);
-  assert.match(floatingMonitor, /testId="floating-monitor-gpu-card"[\s\S]*?compact=\{true\}/);
 });
 
 test("past two cards each card is one row with its readings on a line, so eight fit a screen", () => {
   assert.match(floatingMonitor, /const MAX_CARD_SECTIONS = 2;/);
   assert.match(floatingMonitor, /const section = details !== undefined && vram\.rows\.length <= MAX_CARD_SECTIONS;/);
   assert.match(floatingMonitor, /footer=\{!section && details && <TelemetryLine row=\{details\} \/>\}/);
+});
+
+test("the popup leads with the model and the GPU, and links to the page and its options", () => {
+  const body = floatingMonitor.slice(floatingMonitor.indexOf('data-testid="floating-monitor-content"'));
+  const at = (part: string) => {
+    const index = body.indexOf(part);
+    assert.ok(index >= 0, part);
+    return index;
+  };
+  assert.ok(at("<ModelSection />") < at("{discreteVram && ("));
+  assert.ok(at("{discreteVram && (") < at("{unusableGpus.map("));
+  assert.ok(at("{unusableGpus.map(") < at('"floating-monitor-ram"'));
+  assert.ok(at('"floating-monitor-ram"') < at('testId="floating-monitor-cpu"'));
+  assert.match(floatingMonitor, /navigate\(\{ to: "\/monitor" \}\)/);
+  assert.match(floatingMonitor, /<MonitorOptions onOpenSettings=\{onOpenSettings\} \/>/);
 });

@@ -319,6 +319,8 @@ export function ResourcesTab() {
     setIsOpen,
     showDetails,
     setShowDetails,
+    showSpeed,
+    setShowSpeed,
     detailMetrics: storedDetailMetrics,
     setDetailMetric,
     refreshMs,
@@ -1327,6 +1329,16 @@ export function ResourcesTab() {
               ))}
             </SelectContent>
           </Select>
+        </SettingsRow>
+        <SettingsRow
+          label={t("floatingPanels.monitor.modelSpeed")}
+          description={t("floatingPanels.monitor.speedChart")}
+        >
+          <Switch
+            aria-label={t("floatingPanels.monitor.modelSpeed")}
+            checked={showSpeed}
+            onCheckedChange={setShowSpeed}
+          />
         </SettingsRow>
         <SettingsRow
           label={t("settings.resources.liveMonitor.detailedView")}

@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PauseIcon } from "@/lib/media-control-icons";
+import { useT } from "@/i18n";
+import "@/i18n/en/surfaces";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { useNavigate } from "@tanstack/react-router";
@@ -12,6 +14,7 @@ import { LiveDot, MONITOR_ROOT } from "./monitor-parts";
 import { PlayIcon } from "./play-icon";
 
 export function MonitorPanel({ active }: { active: boolean }): ReactElement {
+  const t = useT();
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
   const [onScreen, setOnScreen] = useState(false);
@@ -36,20 +39,20 @@ export function MonitorPanel({ active }: { active: boolean }): ReactElement {
           {shownStatus ? (
             <>
               <LiveDot tone={shownStatus.tone} />
-              <span className="truncate">{shownStatus.label}</span>
+              <span className="truncate">{t(shownStatus.label)}</span>
             </>
           ) : null}
         </span>
         <div className="flex items-center gap-1">
-          <Segmented legend="Time window" value={windowMs} options={windowOptions} onChange={setWindowMs} />
+          <Segmented legend={t("monitorPage.timeWindow")} value={windowMs} options={windowOptions} onChange={setWindowMs} />
           <IconButton
-            label={paused ? "Resume" : "Pause"}
+            label={paused ? t("monitorPage.resume") : t("monitorPage.pause")}
             icon={paused ? PlayIcon : PauseIcon}
             sizePx={paused ? 16.5 : 18}
             pressed={paused}
             onClick={() => setPaused((value) => !value)}
           />
-          <IconButton label="Open Monitor page" icon={ArrowUpRight01Icon} onClick={openPage} />
+          <IconButton label={t("floatingPanels.monitor.openPage")} icon={ArrowUpRight01Icon} onClick={openPage} />
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">

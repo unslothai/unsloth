@@ -8,7 +8,11 @@ import {
   sharesHostMemoryDevice,
   type VramReportingGpu,
 } from "../hooks/gpu-vram.ts";
-import type { GpuDevice } from "../hooks/use-system.ts";
+import type {
+  GpuDevice,
+  SystemGpuInfo,
+  SystemInfoResponse,
+} from "../hooks/use-system.ts";
 import type { LoadedModelEntry } from "../features/loaded-models/loaded-models-sources.ts";
 import type { NpuStatus } from "../features/npu/api.ts";
 
@@ -22,10 +26,15 @@ export interface CardUsage {
 }
 
 const VENDOR_PREFIX = /^(?:AMD\s+Radeon(?:\(TM\))?|NVIDIA(?:\s+GeForce)?|Intel(?:\(R\))?\s+Arc(?:\(TM\))?)\s+/i;
+// "(RADV NAVI31)", "(NVK AD102)": the driver, not the card.
+const MESA_SUFFIX = /\s+\((?:RADV|NVK|AMD open-source driver)\b[^)]*\)$/i;
+const APPLE_NAME = /^Apple Silicon \((Apple M[^)]*)\)$/;
 
 export function shortCardName(name: string | undefined): string {
   if (!name) return "GPU";
-  return name.replace(VENDOR_PREFIX, "") || name;
+  return (
+    name.replace(APPLE_NAME, "$1").replace(MESA_SUFFIX, "").replace(VENDOR_PREFIX, "") || name
+  );
 }
 
 export interface VramCards {
@@ -71,6 +80,85 @@ export function vramCards(
   const showTotal =
     rows.length === 0 || (usedGb !== null && rows.some((row) => row.usedGb === null));
   return { cards, totalGb: vramTotalGb(cards), usedGb, rows, showTotal };
+}
+
+type GpuInventories = Pick<SystemInfoResponse, "gpu" | "inference_gpu">;
+
+export function displayedGpu(
+  system: GpuInventories | null | undefined,
+): SystemGpuInfo | null {
+  if (!system) return null;
+  return system.gpu?.available
+    ? system.gpu
+    : (system.inference_gpu ?? system.gpu ?? null);
+}
+
+/** Cards only llama.cpp can use; one it may share with the training view is left out. */
+export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDevice[] {
+  const { gpu, inference_gpu: inference } = system ?? {};
+  if (!(gpu?.available && inference?.available) || inference.backend === gpu.backend) {
+    return [];
+  }
+  const backends = inference.backend?.split("+") ?? [];
+  if (backends.length > 1) {
+    return inference.devices.filter((device) => device.index_kind === "vulkan");
+  }
+  if (backends[0] === "vulkan") {
+    return inference.devices.filter(
+      (device) => device.is_displayed_gpu === false && !sharesHostMemoryDevice(device),
+    );
+  }
+  return inference.devices;
+}
+
+export interface MonitorGpu {
+  key: string;
+  device: GpuDevice;
+  name: string;
+  /** "GPU 1" when there are several; a GGUF-only card's own number would clash. */
+  label: string | null;
+  ggufOnly: boolean;
+  /** Null where the card has no memory of its own to fill. */
+  vramTotalGb: number | null;
+}
+
+function ownVramGb(device: GpuDevice): number | null {
+  const total = vramTotalGb([device]);
+  const { dedicated } = gpuMemoryTotalsGb([device]);
+  return total > 0 && !(sharesHostMemoryDevice(device) && dedicated === 0) ? total : null;
+}
+
+export function monitorGpus(system: GpuInventories | null | undefined): MonitorGpu[] {
+  const shown = displayedGpu(system);
+  const main = shown?.available ? shown.devices : [];
+  const extra = ggufOnlyCards(system);
+  return [
+    ...main.map((device, position) => {
+      const ordinal = device.visible_ordinal ?? device.index ?? position;
+      return {
+        key: String(ordinal),
+        device,
+        name: shortCardName(device.name),
+        label: main.length > 1 ? `GPU ${ordinal}` : null,
+        ggufOnly: false,
+        vramTotalGb: ownVramGb(device),
+      };
+    }),
+    ...extra.map((device, position) => ({
+      key: `gguf-${device.index ?? position}`,
+      device,
+      name: shortCardName(device.name),
+      label: null,
+      ggufOnly: true,
+      vramTotalGb: ownVramGb(device),
+    })),
+  ];
+}
+
+export function unusableGpuNames(system: GpuInventories | null | undefined): string[] {
+  if (!system?.gpu?.mismatch || displayedGpu(system)?.available) return [];
+  const names = (system.gpu.physical_devices ?? []).map((card) => card.name || "GPU");
+  return names.length > 0 ? names : ["GPU"];
 }
 
 export function holdsModelsInVram(cards: readonly GpuDevice[]): boolean {
