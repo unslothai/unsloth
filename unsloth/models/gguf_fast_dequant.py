@@ -26,7 +26,7 @@ class NeedsFloat32(Exception):
 
 
 class HalfArray(np.ndarray):
-    """16 bit values as uint16 (numpy has no bfloat16); reading numbers raises `NeedsFloat32`."""
+    """16 bit values as uint16: numpy has no bfloat16."""
 
     def __array_ufunc__(self, *args, **kwargs):
         raise NeedsFloat32

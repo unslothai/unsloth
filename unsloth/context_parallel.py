@@ -446,6 +446,7 @@ from .utils.ulysses_qwen4 import (
     QWEN4_MODEL_TYPES,
     is_ulysses_qwen4_attention,
     is_ulysses_qwen4_table_layer,
+    needs_newer_transformers,
     wrap_qwen4_attention_forward,
     wrap_qwen4_table_layer,
 )
@@ -1330,10 +1331,10 @@ class ContextParallelManager:
         pad = (-seq_len) % (self.size * self.align if ulysses else 2 * self.size)
         padded = self.__dict__.get("_padded_input_ids")
         prepared = not pad and padded is not None and padded[0]() is input_ids
-        # Before alignment padding and sharding: LongRoPE picks its factors from the caller's positions.
+        self.caller_seq_len = padded[1] if prepared else seq_len
         positions = inputs.get("position_ids")
         self.position_bound = (
-            positions[:, : padded[1] if prepared else seq_len].amax()
+            positions[:, : self.caller_seq_len].amax()
             if isinstance(positions, torch.Tensor)
             else None
         )
@@ -2319,6 +2320,12 @@ def _check_cp_model(
             "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
+        if backend == "ulysses" and needs_newer_transformers(model):
+            import transformers
+            raise NotImplementedError(
+                "Unsloth: context parallelism on this model needs transformers 5.26 or newer, not "
+                f"{transformers.__version__}. Upgrade with: pip install 'transformers>=5.26'"
+            )
         raise NotImplementedError(
             "Unsloth: context parallelism supports Unsloth's fast attention (Llama-style, Qwen3, Mistral, Granite, "
             "Cohere) with either backend, and with Ulysses any Hugging Face attention model (attention through "
@@ -3285,6 +3292,7 @@ def attach_rl_hooks(manager, model) -> None:
     decoders = _decoders(model)
     if not decoders:
         raise NotImplementedError("Unsloth: context parallelism could not find the text decoder.")
+    manager.shard_at_decoder = True
     for decoder in decoders:
         decoder._unsloth_cp_rl_manager = manager
         decoder._unsloth_cp_rl_takes_use_cache = _accepts_keyword(decoder.forward, "use_cache")
@@ -3830,6 +3838,12 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
+        if getattr(self.args, "neftune_noise_alpha", None):
+            from .utils.packing import install_packed_neftune_alpha
+
+            # DPO and GRPO shard at the decoder, after the outer model's pre-hooks.
+            for decoder in _decoders(self.model):
+                install_packed_neftune_alpha(decoder)
         _install_cp_router_aux(self, manager, rl = True)
         if kind == "grpo_trainer":
             # CP peers hold the same rollouts, so TRL's world gathers see each row size times: count it once.

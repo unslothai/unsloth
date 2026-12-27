@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* CSS :has() here slowed the whole app. */
+/* CSS :has() slowed the app. */
 export const BADGE_ROW_ATTRIBUTE = "data-badge-row";
 const BADGE_ROW = ":scope > a:nth-of-type(2) > img";
 

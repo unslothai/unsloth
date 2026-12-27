@@ -53,7 +53,7 @@ export function loadTrustedLinkHosts(
   }
 }
 
-/** Exact origin: no subdomains, other ports or schemes. */
+/** Exact origin: no subdomains, other ports, schemes. */
 export function isTrustedLinkHost(
   url: string,
   storage: TrustStorage | null = defaultStorage(),
@@ -84,6 +84,6 @@ export function forgetTrustedLinkHosts(
   try {
     storage?.removeItem(TRUSTED_LINK_HOSTS_KEY);
   } catch {
-    // No storage: nothing was remembered.
+    // no storage
   }
 }

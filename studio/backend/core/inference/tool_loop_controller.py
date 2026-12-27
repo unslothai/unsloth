@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
+from core.inference.context_window import LoopNotice
 from core.inference.llama_tool_schema import unrelaxed
 from core.inference.mcp_images import (
     SENTINEL as MCP_IMAGES,
@@ -335,7 +336,7 @@ class ToolCallCompletion:
     def model_message(self) -> dict[str, Any]:
         """No-op decisions are not tool output, so they return as a hidden user nudge."""
         if not self.executed:
-            return {"role": "user", "content": self.result}
+            return LoopNotice(role = "user", content = self.result)
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
@@ -1022,6 +1023,32 @@ def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
 
+_STUDIO_NOTE = re.compile(
+    r"\[(?:No room in the window for this result, so |[^\n\]]+ returned exactly this "
+    r"(?:\d+ times; it will not change|for the last \d+ calls))[^\n]*\]"
+    r"|Hint: (?:that absolute path does not exist in this sandbox\.|Full access is on, "
+    r"|'[^\n]*' does not exist on this machine\.|[^\n]* was missing and is installed now\.)[^\n]*"
+    # Quotes what the installer printed, which can be many lines.
+    r"|Hint: [^\n]* is needed and could not be installed \([\s\S]*"
+)
+
+
+def own_output(result: str) -> str:
+    """A result without the notes Studio wrote under it."""
+    if is_tool_error(result):
+        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        # Followed by anything but a further note, it is a quote in the output.
+        if above and (not after or after.startswith("\n\n")):
+            result = above
+    while True:
+        result = result.rstrip()
+        starts = (result.rfind("\n["), result.rfind("\nHint: "))
+        note = next((s for s in starts if s > 0 and _STUDIO_NOTE.fullmatch(result, s + 1)), None)
+        if note is None:
+            return result
+        result = result[:note]
+
+
 TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
 
 
@@ -1304,7 +1331,7 @@ def deferred_nudge_text(msgs: Sequence[dict]) -> str:
 def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
     """A nudge must never split tool_calls from their role=tool replies."""
     if msgs:
-        conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
+        conversation.append(LoopNotice(role = "user", content = deferred_nudge_text(msgs)))
 
 
 # Enough to list a turn or two of calls; the rest is counted, as an endless list would fill the window.
@@ -1352,13 +1379,46 @@ def tool_call_limit_nudge(
                 "if you still need their results."
             )
         follow_up += " Do not describe results you did not receive."
-    return {
-        "role": "user",
-        "content": (
+    return LoopNotice(
+        role = "user",
+        content = (
             f"{len(tool_calls)} more tool call(s) in this batch were not executed because "
             f"at most {limit} tool calls run per turn: {'; '.join(described)}. {follow_up}"
         ),
-    }
+    )
+
+
+# Every one stays in the prompts of the chat.
+_UNRUN_CALLS_CHARS = 1_200
+
+
+def unrun_calls_card(calls: Sequence[str]) -> tuple[str, dict, str]:
+    """Name, arguments and result of the one card that stands for calls written as plain text."""
+    lines, room, listed = [], _UNRUN_CALLS_CHARS, 0
+    for call, times in Counter(calls).items():
+        room -= len(call)
+        if lines and room < 0:
+            lines.append(f"and {len(calls) - listed} more")
+            break
+        listed += times
+        call = call[:_UNRUN_CALLS_CHARS] + "..." * (len(call) > _UNRUN_CALLS_CHARS)
+        lines.append(f"{call} ({times} times)" if times > 1 else call)
+    try:
+        first = json.loads(calls[0])
+    except ValueError:
+        first = {}
+    # Read from the text: the call may be spelled too badly to parse.
+    written = re.search(r'"(?:name|function)"\s*:\s*"([^"]+)"', calls[0])
+    name = first.get("name") or first.get("function") or (written[1] if written else "tool")
+    arguments = first.get("parameters") or first.get("arguments")
+    if not isinstance(arguments, dict) or len(calls[0]) > _UNRUN_CALLS_CHARS:
+        arguments = {}
+    result = (
+        f"None of these {len(calls)} calls ran, because they were written as plain text:\n"
+        + "\n".join(lines)
+        + "\n\nDo not write them again. Answer the user's request yourself now, in the format the user asked for."
+    )
+    return name, arguments, result
 
 
 def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:

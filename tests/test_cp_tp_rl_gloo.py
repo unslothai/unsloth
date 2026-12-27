@@ -12,11 +12,11 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
-# Up to 3 training runs per test top CI's 330 s on busy runners.
+# Up to 3 training runs per test may top CI's 330 s.
 pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
 _MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
-# (one process, each cp rank) compiled layers; None: uncompared. Qwen4 cp skips 2 of 3 layers.
+# (one process, each cp rank) compiled layers; None: uncompared.
 COMPILED = {
     "mm:qwen4_moe": (3, 1),
     "mm:qwen4_exp": (3, 1),
@@ -247,12 +247,11 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         "mm:qwen3_5": "Qwen3_5Config",
         "mm:qwen4_moe": "Qwen4MoeConfig",
         "mm:qwen4_exp": "Qwen4ExpConfig",
-        "Qwen3Moe": "Gemma4Config",  # transformers 5.x
+        "Qwen3Moe": "Gemma4Config",
     }.get(arch)
     if needs and not hasattr(transformers, needs):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if arch == "mm:gemma3" and kind != "grpo" and not hasattr(transformers, "Gemma4Config"):
-        # transformers 4.x refuses SFT; its TRL's DPO needs images in every row.
         pytest.skip(reason = "Gemma 3 text rows through the vision model need transformers 5")
     if "packed" in run and (
         kind != "sft" or arch in ("mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")

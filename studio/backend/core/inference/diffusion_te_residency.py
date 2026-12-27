@@ -66,14 +66,18 @@ def live_free_mib(device: Any) -> Optional[tuple[int, int]]:
 
         from utils.hardware import trusted_mem_get_info
 
-        from .diffusion_memory import _graph_held_cache_bytes, user_budget_reserve_bytes
+        from .diffusion_memory import (
+            _graph_held_cache_bytes,
+            credit_page_cache,
+            user_budget_reserve_bytes,
+        )
 
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in trusted_mem_get_info(dev))
+        free, total = credit_page_cache(*(int(x) for x in trusted_mem_get_info(dev)), dev)
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -330,6 +334,7 @@ class EncoderResidency:
     def _release_plain(self, reason: str) -> int:
         import torch
 
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_vae_oom import _empty_cache, _host_free_mib, _return_to
 
         if not self._still_plain():
@@ -337,7 +342,7 @@ class EncoderResidency:
                 action = "keep", why = "the encoders are no longer whole on the card", reason = reason
             )
             return 0
-        host = _host_free_mib()
+        host = _host_free_mib(_mapped_denoiser_mib(self._pipe()))
         if host is not None and self.mib + HOST_MARGIN_MIB > host:
             self._record(action = "keep", why = f"host RAM is short ({host} MiB free)", reason = reason)
             _note(self.logger, "warning", "diffusion.te_residency: %d MiB of text encoders stay on the card for %s: "

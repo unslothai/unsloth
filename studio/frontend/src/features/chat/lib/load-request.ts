@@ -13,11 +13,11 @@ export interface LlamaServerLoadSettings extends ServerTuningValues {
   reasoningBudgetMessage?: string | null;
   nBatch?: number | null;
   nUbatch?: number | null;
-  /** undefined keeps saved list. */
+  /** undefined keeps saved list */
   llamaExtraArgs?: string[] | null;
 }
 
-// Omit blank settings: null strips inherited flags
+// Omit blank: null strips inherited flags
 export function llamaServerLoadFields(
   settings: LlamaServerLoadSettings,
   target: {

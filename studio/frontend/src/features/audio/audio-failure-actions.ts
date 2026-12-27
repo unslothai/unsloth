@@ -70,7 +70,6 @@ export interface AudioFailureContext {
   onChooseModel: () => void;
 }
 
-/** Actions for a failure, mapped onto existing controls; anything unclassified keeps "Choose a different model". */
 export function audioFailureActions(
   failure: AudioFailure | null,
   ctx: AudioFailureContext,
