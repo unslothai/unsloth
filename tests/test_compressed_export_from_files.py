@@ -846,3 +846,85 @@ def test_export_bounds_reads_of_unquantized_tables(tmp_path, monkeypatch, capsys
         assert torch.equal(got[key], source[key].bfloat16())
         assert got[key].dtype == torch.bfloat16
         assert key not in reads, f"{key} was materialized in full"
+
+
+def _on_a_disk(monkeypatch, tmp_path, room):
+    """Counts the bytes of `tmp_path`: `room` are free at the start. Returns the most that was used at once."""
+    real = _load("_compressed_shards.py")
+    monkeypatch.setattr(real, "SHARD_BYTES", 60_000)
+    monkeypatch.setattr(real, "_DISK_HEADROOM_BYTES", 20_000)  # the headers of small files
+    monkeypatch.setattr(child, "_shards", lambda: real)
+
+    def used():
+        return sum(p.stat().st_size for p in tmp_path.rglob("*") if p.is_file())
+
+    start, most = used(), [0]
+
+    def disk_usage(path):
+        most[0] = max(most[0], used() - start)
+        return types.SimpleNamespace(free = start + room - used())
+
+    begin = real._Writer._begin
+
+    def counted(self, *args):
+        disk_usage(None)
+        begin(self, *args)
+
+    monkeypatch.setattr(real._Writer, "_begin", counted)
+    monkeypatch.setattr(real.shutil, "disk_usage", disk_usage)
+    return real, most
+
+
+def _in_shards(folder, kind = "qwen3"):
+    _tiny(folder, kind, num_hidden_layers = 4).save_pretrained(folder, max_shard_size = "60KB")
+    (folder / "model.safetensors").unlink(missing_ok = True)
+    return sorted(folder.glob("*.safetensors"))
+
+
+@pytest.mark.parametrize("kind", ["qwen3", "qwen3_moe"])
+def test_a_temporary_merge_is_deleted_only_when_the_disk_is_too_full(tmp_path, monkeypatch, kind):
+    _llm_compressor()
+    files = _in_shards(tmp_path / "m", kind)
+    assert len(files) > 3
+    size = sum(p.stat().st_size for p in files)
+    monkeypatch.setattr(shards, "SHARD_BYTES", 60_000)
+    monkeypatch.setattr(child, "_shards", lambda: shards)
+    want, config = _run(monkeypatch, tmp_path / "m", tmp_path / "want", "FP8_DYNAMIC")
+
+    temporary = "--model-is-temporary"
+    for name, flags, room in (("user", (), 0), ("roomy", (temporary,), 2 * size)):
+        with monkeypatch.context() as m:
+            _, most = _on_a_disk(m, tmp_path, room)
+            _same(_run(m, tmp_path / "m", tmp_path / name, "FP8_DYNAMIC", *flags)[0], want)
+        assert sorted((tmp_path / "m").glob("*.safetensors")) == files
+        assert most[0] > size // 3
+    room = size * 2 // 5
+    _, most = _on_a_disk(monkeypatch, tmp_path, room)
+    got, new_config = _run(
+        monkeypatch, tmp_path / "m", tmp_path / "tight", "FP8_DYNAMIC", temporary
+    )
+    _same(got, want)
+    assert new_config["quantization_config"] == config["quantization_config"]
+    assert (
+        most[0] < room < sum(p.stat().st_size for p in (tmp_path / "tight").glob("*.safetensors"))
+    )
+    assert set((tmp_path / "m").glob("*.safetensors")) < set(files)
+
+
+def test_a_failure_after_the_merge_is_gone_is_an_error(tmp_path, monkeypatch, capsys):
+    _llm_compressor()
+    _in_shards(tmp_path / "m")
+    real, _ = _on_a_disk(monkeypatch, tmp_path, 1000)
+    quantize, calls = real._quantize, []
+
+    def fails(*args):
+        calls.append(1)
+        if len(calls) == 9:
+            raise ValueError("no such luck")
+        return quantize(*args)
+
+    monkeypatch.setattr(real, "_quantize", fails)
+    with pytest.raises(OSError, match = "disk was too full.*no such luck"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--model-is-temporary")
+    assert "loading the whole model" not in capsys.readouterr().out
+    assert not list((tmp_path / "o").glob("*.safetensors"))

@@ -10,6 +10,7 @@ import shutil
 
 SHARD_BYTES = 4 << 30
 _COPY_BYTES = 8 << 20
+_DISK_HEADROOM_BYTES = 2 << 30
 # The limit of the safetensors library.
 MAX_HEADER_BYTES = 100_000_000
 
@@ -798,6 +799,26 @@ def _write_config(model, files, folder, out, todo, more_ignore):
     compressor.update_config(out)
 
 
+def _bytes_left(files, taken):
+    """Most bytes the output still needs per file, from that file on: 8 bits per weight of a quantized layer."""
+    size, left = 0, {}
+    for key in reversed(list(files.where)):
+        size += math.prod(files.shapes[key]) * (1 if key in taken else 2)
+        left[files.where[key]] = size
+    return left
+
+
+def _free_read_file(files, path, out, needed):
+    """Delete a file of the temporary merge that was read to its end, only if the output would not fit without that."""
+    if os.path.islink(path) or shutil.disk_usage(out).free > needed * 1.05 + _DISK_HEADROOM_BYTES:
+        return 0
+    if files.open is not None and files.open[0] == path:
+        files.close()
+    size = os.path.getsize(path)
+    os.remove(path)
+    return size
+
+
 def export(
     auto_model,
     folder,
@@ -807,6 +828,7 @@ def export(
     out_of_memory,
     trust_remote_code = False,
     variant = "",
+    folder_is_temporary = False,
 ):
     """Quantizes `folder` into `out`; returns how many layers `keep_lora` changed. `CannotStream`: nothing written."""
     import torch
@@ -866,9 +888,14 @@ def export(
 
     header = _header_bytes(files, taken, todo)
     writer, done, kept, on_cpu, full = _Writer(out, variant, header), set(), 0, 0, 0
+    left, reading, freed = _bytes_left(files, taken) if folder_is_temporary else {}, None, 0
     try:
         with torch.no_grad():
-            for key in files.where:
+            for key, path in files.where.items():
+                # The keys are in file order, and a group is read at its first key.
+                if left and reading not in (None, path):
+                    freed += _free_read_file(files, reading, out, left[path])
+                reading = path
                 name = taken.get(key)
                 if name is None:
                     writer.copy_tensor(key, files)
@@ -906,11 +933,25 @@ def export(
             if os.path.isfile(path) and not os.path.islink(path):
                 shutil.copyfile(path, os.path.join(out, name))
         writer.finish()
+    except Exception as e:
+        writer.abandon()
+        if freed:
+            # Loading the whole model instead needs the files that are gone.
+            raise OSError(
+                f"the export stopped after the disk was too full to keep the 16-bit files: {type(e).__name__}: {e}"
+            ) from e
+        raise
     except BaseException:
         writer.abandon()
         raise
     finally:
         files.close()
+    if freed:
+        print(
+            f"Unsloth: little free disk, so {freed / 1024**3:.1f} GB of the temporary 16-bit model were deleted "
+            "as soon as they were read.",
+            flush = True,
+        )
     if on_cpu:
         print(
             f"Unsloth: the card was full, so {on_cpu} of {len(todo)} layers were quantized on the CPU.",
