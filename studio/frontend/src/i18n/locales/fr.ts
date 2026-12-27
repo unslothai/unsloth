@@ -113,6 +113,11 @@ export const fr = {
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
+  paidPicture: {
+    ask: "Créer des images avec {model} ? {provider} vous facture chaque image. Votre choix vaut pour toute cette réponse ({count} images au maximum).",
+    setting: "Demander avant les images payantes",
+    settingDescription: "Un chat demande avant de commander des images à un fournisseur qui les facture.",
+  },
   imageStop: {
     oneOrdered: "Arrêté. Une image était déjà commandée et sera tout de même enregistrée.",
     manyOrdered: "Arrêté. {count} images étaient déjà commandées et seront tout de même enregistrées.",

@@ -743,7 +743,10 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
-  const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
+  const base: Parameters<typeof withLocalCreateImage>[0] = {
+    enable_tools: true,
+    enabled_tools: ["web_search", "generate_image"],
+  };
   assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
     ...base,
     image_generator: "org/flux:flux-Q4_K.gguf",
@@ -754,12 +757,17 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   ]) {
     assert.equal(withLocalCreateImage(off, "org/flux"), off);
   }
+  // Only a turn that orders from a provider can waive the question, and only once the user said so.
+  const paid = "external::p1::gpt-image-2.6-flare";
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, paid), false);
+  assert.equal(withLocalCreateImage(base, paid, false).confirm_paid_images, false);
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, "org/flux", false), false);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, useCreateImageStore\.getState\(\)\.askBeforePaid\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);

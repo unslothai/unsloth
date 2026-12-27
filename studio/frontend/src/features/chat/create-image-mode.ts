@@ -95,11 +95,13 @@ export function withLocalCreateImage<
     enable_tools?: boolean | null;
     enabled_tools?: string[] | null;
     image_generator?: string;
+    confirm_paid_images?: boolean;
   },
->(payload: T, generator: string): T {
+>(payload: T, generator: string, askBeforePaid = true): T {
   if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
     return payload;
-  return { ...payload, image_generator: generator };
+  const paidWithoutAsking = !askBeforePaid && isExternalModelId(generator);
+  return { ...payload, image_generator: generator, ...(paidWithoutAsking && { confirm_paid_images: false }) };
 }
 
 export type ImageModelChoice = {
