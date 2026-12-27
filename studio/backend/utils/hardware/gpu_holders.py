@@ -14,8 +14,11 @@ logger = get_logger(__name__)
 
 LINUX_OTHERS_ENV = "UNSLOTH_LINUX_SETTLE_COUNTS_OTHERS"
 _KFD = Path("/sys/class/kfd/kfd")
+_PROC = Path("/proc")
+_PF_EXITING = 0x4
 _NVML_INSUFFICIENT_SIZE = 7
 _NVML_NOT_AVAILABLE = ctypes.c_ulonglong(-1).value
+_NVML_NO_INSTANCE = 0xFFFFFFFF
 
 
 class _NvmlProcess(ctypes.Structure):
@@ -51,6 +54,8 @@ def _nvidia_holders(uuid: Any) -> dict[int, int]:
         if rc != 0:
             return {}
         for row in rows[: count.value]:
+            if row.gpu_instance != _NVML_NO_INSTANCE:
+                return {}  # MIG: the card lists the processes of every instance
             if row.used != _NVML_NOT_AVAILABLE:
                 held[row.pid] = max(held.get(row.pid, 0), int(row.used))
     return held
@@ -60,9 +65,9 @@ def _kfd_gpu_id(props: Any) -> Optional[str]:
     """gpu_id of the card torch names by its PCI address; the only one if torch does not say."""
     found = []
     for node in (_KFD / "topology/nodes").iterdir():
-        gpu_id = (node / "gpu_id").read_text().strip()
+        gpu_id = (node / "gpu_id").read_text(encoding = "utf-8").strip()
         if gpu_id != "0":
-            text = (node / "properties").read_text().split()
+            text = (node / "properties").read_text(encoding = "utf-8").split()
             found.append((gpu_id, dict(zip(text[::2], text[1::2]))))
     bus = getattr(props, "pci_bus_id", None)
     if isinstance(bus, int):
@@ -83,18 +88,30 @@ def _amd_holders(props: Any) -> dict[int, int]:
     held = {}
     for process in (_KFD / "proc").iterdir():
         try:
-            held[int(process.name)] = int((process / f"vram_{gpu_id}").read_text())
+            used = (process / f"vram_{gpu_id}").read_text(encoding = "utf-8")
+            held[int(process.name)] = int(used)
         except (OSError, ValueError):
             continue  # it ended, or does not use this card
     return held
 
 
-def _is_running(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rpartition(")")[2].split()[0] not in ("Z", "X")
+def _stays(pid: int, loaded_servers: Collection[int]) -> bool:
+    """Running, and not a child of ours unless it is one of ``loaded_servers``."""
+    at = pid
+    while at:
+        try:
+            state, parent, *rest = (
+                (_PROC / str(at) / "stat").read_bytes().rpartition(b")")[2].split()
+            )
+        except OSError:
+            return False
+        # The kernel closes the card's files before the process becomes a zombie.
+        if at == pid and (state in (b"Z", b"X") or int(rest[4]) & _PF_EXITING):
+            return False
+        at = int(parent)
+        if at == os.getpid():
+            return pid in loaded_servers
+    return True
 
 
 def staying_bytes(
@@ -112,13 +129,7 @@ def staying_bytes(
         # torch has this card open, so a list without us counts in another PID namespace.
         if held.pop(os.getpid(), None) is None or not held:
             return 0
-        from utils.process_lifetime import collect_descendants_known
-
-        children, known = collect_descendants_known(os.getpid())
-        if not known:
-            return 0
-        ours = {pid for pid, _identity in children} - set(loaded_servers)
-        return sum(used for pid, used in held.items() if pid not in ours and _is_running(pid))
+        return sum(used for pid, used in held.items() if _stays(pid, loaded_servers))
     except Exception as exc:  # noqa: BLE001 - without the reading the caller waits as before
         logger.debug("GPU holders unreadable: %s", exc)
         return 0
