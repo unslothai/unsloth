@@ -334,6 +334,7 @@ import {
 import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   reasoningIsOn,
   researchReasoningRequested,
   externalMaxOutputTokensNeedsConnectionCap,
@@ -396,6 +397,9 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  reasoningEffortSaved,
+  threadScopedDefault,
+  threadScopedOverride,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -414,6 +418,7 @@ import {
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
@@ -3340,6 +3345,25 @@ function autoLoadReasoningEnabled(
   });
 }
 
+function autoLoadReasoningEffort(loadResp: LoadModelResponse, ...modelIds: string[]) {
+  const live = useChatRuntimeStore.getState().reasoningEffort;
+  const { reasoningStyle, reasoningEffortLevels, reasoningEffortDefault } =
+    reasoningCapsFromLoad(loadResp);
+  if (reasoningStyle === "enable_thinking") return live;
+  // Every new chat stores the installation's level, so only a different one is the chat's own.
+  const own = threadScopedOverride("reasoningEffort");
+  if (own && own !== threadScopedDefault("reasoningEffort")) return live;
+  return (
+    localReasoningEffort(modelIds, reasoningEffortLevels, reasoningEffortDefault) ??
+    reasoningEffortOnLoad(
+      live,
+      reasoningEffortLevels,
+      reasoningEffortDefault,
+      !reasoningEffortSaved(),
+    )
+  );
+}
+
 function withLoadRecommendedSampling(
   current: InferenceParams,
   loadResp: LoadModelResponse,
@@ -4404,6 +4428,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
@@ -4431,6 +4456,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
@@ -4750,6 +4776,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, DEFAULT_CHAT_MODEL_REPO),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // n_parallel was omitted; a staged override would seem applied and be resent.
           nParallel: null,

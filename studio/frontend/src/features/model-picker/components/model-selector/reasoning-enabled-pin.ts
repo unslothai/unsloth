@@ -39,7 +39,9 @@ const LOCAL_EFFORT_KEY = "unsloth_local_model_reasoning_effort";
 
 function readLocalEfforts(): Record<string, unknown> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(LOCAL_EFFORT_KEY) ?? "{}");
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(LOCAL_EFFORT_KEY) ?? "{}",
+    );
     if (saved && typeof saved === "object" && !Array.isArray(saved)) {
       return saved as Record<string, unknown>;
     }
@@ -50,7 +52,10 @@ function readLocalEfforts(): Record<string, unknown> {
 }
 
 /** The level the user picked while this local model was loaded. */
-export function persistLocalReasoningEffort(modelId: string, effort: string): void {
+export function persistLocalReasoningEffort(
+  modelId: string,
+  effort: string,
+): void {
   try {
     localStorage.setItem(
       LOCAL_EFFORT_KEY,
@@ -71,9 +76,11 @@ export function localReasoningEffort<T extends string>(
   modelDefault: string | null | undefined,
 ): T | null {
   const efforts = readLocalEfforts();
-  const offered = (level: unknown) => levels.find((candidate) => candidate === level) ?? null;
+  const offered = (level: unknown) =>
+    levels.find((candidate) => candidate === level) ?? null;
   for (const id of modelIds) {
-    const picked = id && Object.hasOwn(efforts, id) ? offered(efforts[id]) : null;
+    const picked =
+      id && Object.hasOwn(efforts, id) ? offered(efforts[id]) : null;
     if (picked) return picked;
   }
   return Object.keys(efforts).length > 0 ? offered(modelDefault) : null;
