@@ -95,6 +95,7 @@ _NO_CALLS = {
     "both keys": _call()[:-1] + ', "arguments": {"command": "ls"}}',
     "another field": _call()[:-1] + ', "note": "an example"}',
     "arguments as text": json.dumps({"name": "terminal", "arguments": '{"command": "id"}'}),
+    "two names": _call()[:-1] + ', "function": "python"}',
     "a name that is no text": '{"name": ["terminal"], "parameters": {}}',
     "nested": json.dumps({"example": json.loads(_call())}),
     "call:": 'call:terminal{command:"id"}',
@@ -113,9 +114,11 @@ def test_without_a_list_of_tools_nothing_is_read():
     assert plain_json_calls(_call(), enabled_tool_names = None) == []
 
 
-def test_the_kind_may_stand_beside_the_name():
-    text = json.dumps({"type": "function", **json.loads(_call())})
-    assert len(plain_json_calls(text, enabled_tool_names = _OFFERED)) == 1
+@pytest.mark.parametrize("key", ["name", "function"])
+def test_the_kind_may_stand_beside_the_name(key):
+    text = json.dumps({"type": "function", key: "terminal", "parameters": {"command": "id"}})
+    (call,) = plain_json_calls(text, enabled_tool_names = _OFFERED)
+    assert call["function"] == {"name": "terminal", "arguments": '{"command": "id"}'}
     text = text.replace('"function"', '"example"')
     assert plain_json_calls(text, enabled_tool_names = _OFFERED) == []
 

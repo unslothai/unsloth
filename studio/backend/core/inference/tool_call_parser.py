@@ -3807,10 +3807,12 @@ def plain_json_calls(
             call = json.loads(rest[: end + 1], object_pairs_hook = _once)
         except (ValueError, RecursionError):
             return []
-        name, arguments = call.get("name"), call.get("parameters", call.get("arguments"))
+        kind = call.pop("type", "function")
+        name = call.pop("name" if "name" in call else "function", None)
+        arguments = call.pop("parameters" if "parameters" in call else "arguments", None)
         if (
-            {*call} - {"type"} not in ({"name", "parameters"}, {"name", "arguments"})
-            or call.get("type", "function") != "function"
+            call
+            or kind != "function"
             or not (isinstance(name, str) and isinstance(arguments, dict))
             or name not in (enabled_tool_names or ())
         ):
