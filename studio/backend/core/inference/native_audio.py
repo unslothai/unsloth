@@ -1206,7 +1206,15 @@ class NativeAudioBackend:
             dtype = self._dtype(),
             **token_kwargs,
         )
-        pipeline.to(self.device)
+        from .diffusion_fast_load import mapped_upload
+
+        parts = [
+            p
+            for p in (getattr(pipeline, "components", None) or {}).values()
+            if hasattr(p, "parameters")
+        ]
+        with mapped_upload(parts, self.device):
+            pipeline.to(self.device)
         entry.update(pipeline = pipeline, sample_rate = int(pipeline.sampling_rate))
 
     def generate_audio_response(

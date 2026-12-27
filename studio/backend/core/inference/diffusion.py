@@ -18374,7 +18374,15 @@ class DiffusionBackend:
             )
         drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
-        pipe.to(device)
+        from .diffusion_fast_load import mapped_upload
+
+        parts = [
+            p
+            for p in (getattr(pipe, "components", None) or {}).values()
+            if hasattr(p, "parameters")
+        ]
+        with mapped_upload(parts, device, logger = logger):
+            pipe.to(device)
         return pipe
 
     def _bf16_table_plan(
@@ -20011,7 +20019,9 @@ class DiffusionBackend:
                     "memory mode to use ControlNet, or generate without it."
                 )
             else:
-                cn_model = cn_model.to(state.device)
+                from .diffusion_fast_load import mapped_upload
+                with mapped_upload([cn_model], state.device, logger = logger):
+                    cn_model = cn_model.to(state.device)
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)

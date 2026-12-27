@@ -96,6 +96,19 @@ def test_minimax_h3_image_stays_on_the_chip(monkeypatch):
     assert placement() == h3.PLACE_RESIDENT
 
 
+def test_unpacked_gguf_weights_and_the_reload_check_count_the_page_cache(monkeypatch):
+    from core.inference import diffusion_gguf_dense_cache as dense
+    from core.inference import same_media_load
+
+    _card(monkeypatch, integrated = True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: 0)
+    free, _total = dm.cuda_mem_get_info()
+    assert free > DRIVER_FREE
+    assert dense.device_memory("cuda") == (free, TOTAL)
+    assert same_media_load._others_mib(0) == (TOTAL - free) >> 20
+
+
 # Raw driver readings that never decide what fits on a shared-memory chip.
 RAW_READINGS = {
     "diffusion_attention.py": 1,
@@ -123,14 +136,14 @@ def test_no_loader_or_trainer_reads_the_driver_directly():
     folder = Path(dm.__file__).parent
     found = {}
     for path in sorted([*folder.glob("*.py"), *(folder.parent / "training").glob("diffusion*.py")]):
-        if not path.name.startswith(("diffusion", "video", "rocm_card_room")):
+        if not path.name.startswith(("diffusion", "video", "rocm_card_room", "same_media")):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "mem_get_info"
-                and ast.unparse(node.func.value).endswith("torch.cuda")
+                and not ast.unparse(node.func.value).endswith("torch.xpu")
             ):
                 found[path.name] = found.get(path.name, 0) + 1
     assert found == RAW_READINGS

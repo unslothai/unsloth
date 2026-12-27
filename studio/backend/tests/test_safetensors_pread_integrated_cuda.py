@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import sys
 import types
@@ -481,3 +482,23 @@ def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chi
     assert not [e for e in events if e.get("type") == "error"], events
     libraries = [library for library, backend in seen if backend == "pread"]
     assert libraries == (["transformers", "diffusers"] if integrated else [])
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_ideogram4, diffusion_lora_files
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    seen = _spy_backends(monkeypatch)
+    path = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(2, 2)}, str(path))
+    want = "pread" if integrated else "mmap"
+
+    assert torch.equal(diffusion_lora_files.read_lora_file(str(path))["w"], torch.ones(2, 2))
+    assert (seen.pop()[1] or "mmap") == want
+    with contextlib.ExitStack() as stack:
+        diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
+    assert (seen.pop()[1] or "mmap") == want

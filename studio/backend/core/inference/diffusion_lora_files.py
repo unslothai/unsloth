@@ -69,7 +69,9 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 def read_lora_file(path: str) -> dict:
     from safetensors.torch import load_file
-    return load_file(str(path))
+
+    from .safetensors_pread import shared_memory_backend
+    return load_file(str(path), **shared_memory_backend())
 
 
 # "0": a rewritten file ignores its diffusers lora_adapter_metadata.
