@@ -1286,6 +1286,11 @@ def evaluate(
                         source = getattr(lmodel, "_unsloth_fp8_source", None) or {}
                         if source.get("model_name") == effective_base and source.get("revision"):
                             base_kwargs["revision"] = source["revision"]
+                        gguf = getattr(lmodel, "_unsloth_gguf_load_args", None)
+                        if gguf:
+                            base_kwargs.update(
+                                gguf_file = gguf["gguf_file"], gguf_packed = gguf["gguf_packed"]
+                            )
                 else:
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = effective_base or model, **load_kwargs

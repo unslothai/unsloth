@@ -1865,17 +1865,28 @@ def test_compare_base_scores_adapter_then_base(env, tmp_path, monkeypatch, backe
     assert "Base vs fine-tuned" in result.output
 
 
-def test_compare_base_uses_the_loaded_revision(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "expected",
+    [
+        {"revision": "v1"},
+        {"gguf_file": "q4/model.gguf", "gguf_packed": True},
+        {"gguf_file": "model.gguf", "gguf_packed": False},
+    ],
+)
+def test_compare_base_reuses_loaded_base(env, tmp_path, monkeypatch, expected):
     adapter = str(_adapter(tmp_path))
     flm = sys.modules["unsloth"].FastLanguageModel
     load = flm.from_pretrained
-    revisions = []
+    calls = []
 
     def pinned(model_name, **kwargs):
-        revisions.append(kwargs.get("revision"))
+        calls.append({k: kwargs[k] for k in expected if k in kwargs})
         model, tokenizer = load(model_name, **kwargs)
         if model_name == adapter:
-            model._unsloth_fp8_source = {"model_name": "org/base", "revision": "v1"}
+            if "revision" in expected:
+                model._unsloth_fp8_source = {"model_name": "org/base", **expected}
+            else:
+                model._unsloth_gguf_load_args = expected
         return model, tokenizer
 
     monkeypatch.setattr(flm, "from_pretrained", staticmethod(pinned))
@@ -1883,7 +1894,7 @@ def test_compare_base_uses_the_loaded_revision(env, tmp_path, monkeypatch):
         adapter, "-t", "gsm8k", "--compare-base", "--no-load-in-4bit", "-o", str(tmp_path)
     )
     assert result.exit_code == 0, result.output
-    assert revisions == [None, "v1"]
+    assert calls == [{}, expected]
 
 
 def test_compare_base_workers_run_both_models_without_writing(env, tmp_path, monkeypatch):
