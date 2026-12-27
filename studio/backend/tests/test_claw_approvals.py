@@ -337,6 +337,24 @@ async def test_the_first_answer_stands(claw, monkeypatch, first, second):
     tool_approvals.abort_tool_decision(slot, "ap-late")
 
 
+@pytest.mark.asyncio
+async def test_the_question_names_who_charges_for_a_picture(claw, monkeypatch):
+    broker = claw[0].broker
+    monkeypatch.setattr(workspace, "session_id", lambda: "s-claw")
+    turn = approvals.TurnInfo("chat", "t-1", None, ["studio"], timeout_s = 60, refuse = False)
+    frame = {
+        **_start_frame("ap-paid"),
+        "tool_name": "generate_image",
+        "arguments": {"prompt": "a cat"},
+    }
+    broker.on_frame(
+        {**frame, "paid_picture": {"model": "Flux", "provider": "Acme", "limit": 4}}, turn
+    )
+    (request,) = broker.pending()
+    assert request.summary.startswith("Acme charges you for each picture Flux makes.")
+    assert "at most 4 pictures" in request.summary and '{"prompt": "a cat"}' in request.summary
+
+
 async def _call(
     service,
     on_event,

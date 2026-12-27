@@ -4,6 +4,7 @@
 import { useEffect, useRef } from "react";
 import {
   generatorRepo,
+  isConnectedGenerator,
   useCreateImageConfirmStore,
   useCreateImagePickerStore,
   useCreateImageStore,
@@ -27,8 +28,11 @@ export function useClawImagePick(onPicked: () => void): void {
   useEffect(() => {
     const stop = useCreateImageStore.subscribe(({ generator }) => {
       const { latest } = useCreateImageConfirmStore.getState();
-      if (!waiting || !latest || latest === waiting.before || !generator) return;
-      if (generatorRepo(generator).toLowerCase() !== latest.repoId.toLowerCase()) return;
+      if (!waiting || !generator) return;
+      if (!isConnectedGenerator(generator)) {
+        if (!latest || latest === waiting.before) return;
+        if (generatorRepo(generator).toLowerCase() !== latest.repoId.toLowerCase()) return;
+      }
       const { chatOn } = waiting;
       waiting = null;
       void patchClawSettings({ images: { model: generator } }).then(

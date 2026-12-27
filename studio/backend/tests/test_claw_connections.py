@@ -117,6 +117,7 @@ def _turn(
     model = f"external::conn-1::{MODEL}",
     tools = True,
     messages = ({"role": "user", "content": "hi"},),
+    tool_fields = {},
     **extra,
 ):
     return engine.run_turn(
@@ -124,7 +125,7 @@ def _turn(
         messages = list(messages), model = model, timezone = "UTC",
         tool_fields = {
             "enable_tools": tools, "enabled_tools": ["terminal"], "permission_mode": "off",
-            "confirm_tool_calls": True, "run_tools_locally": True,
+            "confirm_tool_calls": True, "run_tools_locally": True, **tool_fields,
         },
         cancel_event = cancel, timeout_s = None, extra_fields = {"session_id": "s1", **extra},
         on_event = events.append, confirmation_rule = lambda name, arguments: cancel.asks,
@@ -165,6 +166,37 @@ async def test_a_connection_asks_as_the_settings_say(
         assert tool_approvals.resolve_tool_decision(_asked(events), answer, "s1")
     assert (await turn).content == reply
     assert not cancel.is_set()
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+async def test_a_picture_that_costs_money_is_asked_about_or_refused(provider, monkeypatch, refuse):
+    from core.inference import hosted_images
+
+    made = []
+    monkeypatch.setattr(hosted_images, "is_charged", lambda *_a: True)
+    monkeypatch.setattr(
+        studio_tool_loop, "execute_tool", lambda name, *_a, **_kw: made.append(name) or "a cat"
+    )
+    call = {"name": "generate_image", "arguments": '{"prompt": "a cat"}'}
+    provider.answer = lambda body: {
+        **_answer(body),
+        **(
+            {}
+            if body["messages"][-1]["role"] == "tool"
+            else {"tool_calls": [{**_CALL, "function": call}]}
+        ),
+    }
+    pictures = {"enabled_tools": ["generate_image"], "image_generator": "external::conn-1::flux"}
+    # Nothing else asks here: the permission is Run automatically.
+    cancel, events = _cancel(asks = False, **({"approval_refuse": True} if refuse else {})), []
+    turn = asyncio.ensure_future(_turn(cancel, events, tool_fields = pictures))
+    if not refuse:
+        assert await _until(lambda: _asked(events) or turn.done())
+        (start,) = [e for e in events if e.get("awaiting_confirmation")]
+        assert start["paid_picture"]["provider"] == "Connection"
+        assert tool_approvals.resolve_tool_decision(_asked(events), "allow", "s1")
+    assert (await turn).content == (tool_approvals.TOOL_REFUSED_MESSAGE if refuse else "a cat")
+    assert made == ([] if refuse else ["generate_image"])
 
 
 @pytest.mark.parametrize(

@@ -297,6 +297,15 @@ def summarize(tool: str, arguments: Any) -> str:
     return text if len(text) <= SUMMARY_CHARS else text[: SUMMARY_CHARS - 3] + "..."
 
 
+def _price(paid: Any) -> str:
+    if not isinstance(paid, dict):
+        return ""
+    return (
+        f"{paid.get('provider')} charges you for each picture {paid.get('model')} makes. "
+        f"Your answer counts for this whole reply (at most {paid.get('limit')} pictures).\n"
+    )
+
+
 def detail(tool: str, arguments: Any) -> str:
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
@@ -443,13 +452,14 @@ class ApprovalBroker:
         session = workspace.session_id() or ""
         approval_id = str(tool["approval_id"])
         now = int(time.time() * 1000)
+        price = _price(tool.get("paid_picture"))
         request = ApprovalRequest(
             key = self._new_key(),
             kind = "tool",
             approval_id = approval_id,
             session_id = session,
             tool = str(tool.get("tool_name") or "tool"),
-            summary = summarize(str(tool.get("tool_name") or ""), tool.get("arguments")),
+            summary = price + summarize(str(tool.get("tool_name") or ""), tool.get("arguments")),
             host_access = tool_decision_grants_host_access(approval_id, session),
             origin = turn.origin,
             thread_id = turn.thread_id,
@@ -458,7 +468,7 @@ class ApprovalBroker:
             browser = None,
             created_at = now,
             expires_at = now + int(turn.timeout_s * 1000),
-            detail = detail(str(tool.get("tool_name") or ""), tool.get("arguments")),
+            detail = price + detail(str(tool.get("tool_name") or ""), tool.get("arguments")),
             call = _call_key(tool),
         )
         self.requests[request.key] = request

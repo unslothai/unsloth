@@ -197,6 +197,7 @@ async def run_turn(
         _ToolSteps,
         produce_collected,
     )
+    from core.inference.hosted_images import parse_generator
     from models.inference import ChatCompletionRequest
     from state.tool_policy import confirmation_override
 
@@ -215,7 +216,7 @@ async def run_turn(
     def time_left() -> float:
         return max(0.0, min(progressed_at + _PROGRESS_TIMEOUT_S, deadline) - loop.time())
 
-    if provider is not None:
+    if provider is not None and parse_generator(tool_fields.get("image_generator")) is None:
         tool_fields = {k: v for k, v in tool_fields.items() if k != "image_generator"}
     request = _producer_request(app, run_id, cancel_event, timezone, loaded_only = True)
     if tool_fields.get("tool_choice") != "none":

@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   type McpServerConfig,
+  connectedGeneratorName,
   generatorRepo,
   listMcpServers,
   readyImageModel,
@@ -195,7 +196,9 @@ function CreateImageRow({
             openClawImagePicker();
           }}
         >
-          <span className="truncate">{generatorRepo(known).split("/").pop()?.replace(/-GGUF$/i, "")}</span>
+          <span className="truncate">
+            {connectedGeneratorName({ generator: known }) ?? generatorRepo(known).split("/").pop()?.replace(/-GGUF$/i, "")}
+          </span>
           <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-3 shrink-0" />
         </span>
       ) : null}

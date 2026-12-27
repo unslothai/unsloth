@@ -42,6 +42,7 @@ const TOOLS: Record<string, ReplyStepId> = {
   send_file: "files",
   view_image: "image",
   generate_image: "image",
+  edit_picture: "image",
   image_generation: "image",
   generate_video: "video",
   job: "jobs",

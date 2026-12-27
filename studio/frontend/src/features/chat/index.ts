@@ -42,7 +42,9 @@ export {
 } from "./load-chat-page";
 export { readyImageModel } from "./create-image-ready";
 export {
+  connectedGeneratorName,
   generatorRepo,
+  isConnectedGenerator,
   useCreateImageConfirmStore,
   useCreateImagePickerStore,
   useCreateImageStore,

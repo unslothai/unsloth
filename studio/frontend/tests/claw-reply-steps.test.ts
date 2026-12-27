@@ -43,6 +43,10 @@ test("only thoughts, or a single step, open straight to the content", () => {
   assert.equal(replyWork([thought, tool("python")], false).direct, false);
 });
 
+test("a changed picture is a step with pictures too", () => {
+  assert.deepEqual(replyWork([tool("edit_picture")], false).steps.map((step) => step.id), ["image"]);
+});
+
 test("made pictures show once: in the reply, or as the file that was sent", () => {
   const result = { text: "", sessionId: "s", images: ["out/cat.png"] };
   const made = { session: "s", kind: "image", files: ["out/cat.png"] };
