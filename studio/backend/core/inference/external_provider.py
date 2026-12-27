@@ -810,16 +810,14 @@ def _refuses_thinking(line: str) -> bool:
     return "bound to a different conversation" in line and '"error"' in line
 
 
-def _refused_line(line: str, sent_block: bool) -> str:
+def _refused_line(line: str, response_text: str, sent_block: bool) -> str:
     """Marks a refusal of the block an earlier compaction returned, so the chat is sent without it."""
-    if not sent_block:
-        return line
     error = _json.loads(line.removeprefix("data: "))["error"]
-    text = str(error.get("message")).lower()
-    if error.get("code") != "429" and str(error.get("code")).startswith("4"):
-        if any(name in text for name in ("compaction", "encrypted content", "encrypted_content")):
-            return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
-    return line
+    # Claude names the reason only in details.error_code, which the message can leave out.
+    about_it = re.search(r"compaction|encrypted.content", response_text, re.IGNORECASE)
+    if not (sent_block and about_it and error["code"] in ("400", "403", "404", "422")):
+        return line
+    return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -3971,6 +3969,7 @@ class ExternalProviderClient:
                             self.provider_type,
                             response.headers.get("Retry-After"),
                         ),
+                        error_text,
                         signed_block,
                     )
                     return
@@ -6669,6 +6668,7 @@ class ExternalProviderClient:
                                 self.provider_type,
                                 response.headers.get("Retry-After"),
                             ),
+                            error_text,
                             sent_block,
                         )
                         yield error_line if stream else error_line.removeprefix("data: ")

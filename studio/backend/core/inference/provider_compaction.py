@@ -13,14 +13,14 @@ from typing import Any, AsyncIterator, Callable, NamedTuple, Optional
 
 from core.inference.cloud_compaction import (
     SUMMARY_IDLE_TIMEOUT_S,
+    SUMMARY_TIMEOUT_S,
     SummaryEmpty,
     SummaryFailed,
     collect_summary,
+    is_context_overflow_error,
     sse_payload,
 )
 
-# The result arrives whole, so nothing shows progress until it is done.
-TIMEOUT_S = 900.0
 # platform.claude.com/docs/en/build-with-claude/compaction-on-demand#leave-room-for-the-summary
 _CLAUDE_MAX_TOKENS = 16_000
 _CLAUDE_MAX_TOKENS_AT_TOP_EFFORT = 64_000
@@ -79,9 +79,10 @@ async def _until_block(stream: AsyncIterator[str], found: dict) -> AsyncIterator
             if isinstance(event, dict) and event.get("type") == "compaction_block":
                 found["block"] = {key: event[key] for key in _BLOCK_FIELDS if event.get(key)}
             if isinstance(usage := payload.get("usage"), dict):
-                found["tokens"] = usage.get("completion_tokens")
+                thought = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                found["tokens"] = (usage.get("completion_tokens") or 0) - (thought or 0)
             if isinstance(error := payload.get("error"), dict):
-                found["status"] = str(error.get("code") or "")
+                found["error"] = error
             yield line
     finally:
         await stream.aclose()
@@ -101,11 +102,9 @@ async def compact(
     """The chat's own request plus the ask to compact it, so its cached prefix is reused and the
     thinking Claude signed after these messages stays valid."""
     calls_off = isinstance(payload.tool_choice, str) and payload.tool_choice == "none"
+    limit = _reply_limit(writer, payload.reasoning_effort, count(messages), payload.context_window)
     found: dict[str, Any] = {}
     try:
-        limit = _reply_limit(
-            writer, payload.reasoning_effort, count(messages), payload.context_window
-        )
         try:
             await collect_summary(
                 _until_block(
@@ -124,15 +123,15 @@ async def compact(
                         enable_prompt_caching = payload.enable_prompt_caching,
                         prompt_cache_ttl = payload.prompt_cache_ttl,
                         openai_code_exec_container_id = payload.openai_code_exec_container_id,
-                        anthropic_code_exec_container_id = payload.anthropic_code_exec_container_id,
                         thread_id = thread_id,
-                        read_timeout = TIMEOUT_S + SUMMARY_IDLE_TIMEOUT_S,
+                        read_timeout = SUMMARY_TIMEOUT_S + SUMMARY_IDLE_TIMEOUT_S,
                         compact = True,
                     ),
                     found,
                 ),
-                first_line_timeout = TIMEOUT_S,
-                total_timeout = TIMEOUT_S,
+                # The result arrives whole: silence is not a stall.
+                first_line_timeout = SUMMARY_TIMEOUT_S,
+                idle_timeout = SUMMARY_TIMEOUT_S,
             )
         except SummaryEmpty:
             pass
@@ -140,7 +139,7 @@ async def compact(
         if not block.get("signature" if writer.provider == "anthropic" else "encrypted_content"):
             raise SummaryEmpty("the provider returned nothing to continue from")
     except SummaryFailed:
-        if not _passing(found.get("status", "")):
+        if _would_repeat(found.get("error")):
             remember_failure(thread_id, writer.model)
         raise
     state = {**writer._asdict(), "block": block}
@@ -151,14 +150,21 @@ async def compact(
     return state
 
 
-# A refusal or an unfinished result would only repeat, and is billed again. /compact still asks.
+# An unusable result would only repeat, and is billed again. /compact still asks.
 _FAILURES_MAX = 64
 _failures: "OrderedDict[tuple[str, str], None]" = OrderedDict()
 _failures_lock = threading.Lock()
 
 
-def _passing(status: str) -> bool:
-    return status in ("408", "409", "429") or (len(status) == 3 and status[0] == "5")
+def _would_repeat(error: Optional[dict]) -> bool:
+    """Not for a bad key, an empty balance, a busy server, or a chat or saved block that will differ."""
+    if error is None:
+        return True
+    return (
+        str(error.get("code")) in ("400", "404", "422")
+        and not error.get("compaction_refused")
+        and not is_context_overflow_error(str(error.get("message")))
+    )
 
 
 def remember_failure(thread_id: Optional[str], model: str) -> None:
@@ -168,6 +174,11 @@ def remember_failure(thread_id: Optional[str], model: str) -> None:
         _failures[(thread_id, model)] = None
         while len(_failures) > _FAILURES_MAX:
             _failures.popitem(last = False)
+
+
+def forget_failure(thread_id: Optional[str], model: str) -> None:
+    with _failures_lock:
+        _failures.pop((thread_id, model), None)
 
 
 def failed_before(thread_id: Optional[str], model: str) -> bool:

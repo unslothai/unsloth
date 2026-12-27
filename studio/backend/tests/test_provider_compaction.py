@@ -7,6 +7,7 @@ import itertools
 import json
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,7 @@ def _event_stream(events: list[dict]) -> bytes:
 class _Api(_Handler):
     """Claude and OpenAI as their compaction guides describe them, refusing what they refuse."""
 
-    failure: str | None = None
+    failure: str | tuple[int, str] | None = None
     revoked = False
 
     def _refuse(self, status: int, message: str) -> None:
@@ -65,6 +66,21 @@ class _Api(_Handler):
         beta = self.headers.get("anthropic-beta") or ""
         (self._claude if "messages" in body else self._openai)(body, beta)
 
+    def _think_then_pause(self, events: list[dict]) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        thought = {"type": "response.reasoning_summary_text.delta", "delta": "hm"}
+        usage = {"input_tokens": 900, "output_tokens": 70}
+        response = {"status": "completed", "output": [], "usage": usage}
+        done = {"type": "response.completed", "response": response}
+        self.wfile.write(_event_stream([thought]))
+        self.wfile.flush()
+        time.sleep(1)
+        self.wfile.write(_event_stream([*events, done]))
+
     def _claude(self, body: dict, beta: str) -> None:
         parts = [
             p for m in body["messages"] if isinstance(m["content"], list) for p in m["content"]
@@ -78,7 +94,13 @@ class _Api(_Handler):
             if len(blocks) > 1 or keys != {"type", "content", "signature"}:
                 return self._refuse(400, "compaction_block_misplaced")
             if self.revoked:
-                return self._refuse(400, "The compaction block's signature is invalid.")
+                details = {"error_code": "compaction_signature_invalid"}
+                error = {
+                    "type": "invalid_request_error",
+                    "message": "Resend it.",
+                    "details": details,
+                }
+                return self._send(400, json.dumps({"error": error}).encode(), "application/json")
         if "compaction" not in body:
             text = "SUMMARY BY MODEL" if _is_provider_summary_call(body) else "ok"
             return self._send(200, _event_stream(_claude_text(text)))
@@ -87,11 +109,15 @@ class _Api(_Handler):
             or "context_management" in body
         ):
             return self._refuse(400, "not allowed with compaction")
+        if isinstance(self.failure, tuple):
+            return self._refuse(*self.failure)
         if self.failure == "refused":
             return self._refuse(400, "This model does not support that parameter.")
         if self.failure == "overloaded":
             return self._refuse(529, "Overloaded")
-        words = "x" * 200_000 if self.failure == "too long" else f"CLAUDE WROTE {next(_written)}"
+        words = {"too long": "word " * 40_000, "bulky": "word " * 4_400}.get(
+            self.failure or "", f"CLAUDE WROTE {next(_written)}"
+        )
         block = {"type": "compaction", "content": words, "signature": "sig" * 400}
         stop = {"empty": "end_turn", "cut off": "max_tokens"}.get(self.failure or "", "compaction")
         usage = {"iterations": [{"type": "compaction", "input_tokens": 900, "output_tokens": 70}]}
@@ -115,18 +141,26 @@ class _Api(_Handler):
         events: list[dict] = [{"type": "response.output_text.delta", "delta": text}]
         status = "completed"
         if kinds[-1] == "compaction_trigger":
+            if isinstance(self.failure, tuple):
+                return self._refuse(*self.failure)
             if self.failure == "refused":
                 return self._refuse(400, "Unknown input item type.")
             if self.failure == "overloaded":
                 return self._refuse(503, "Overloaded")
-            if self.failure == "too long":
+            usage["output_tokens"] = {"too long": 60_000, "bulky": 5_500}.get(
+                self.failure or "", 70
+            )
+            if self.failure == "thoughtful":
                 usage["output_tokens"] = 60_000
+                usage["output_tokens_details"] = {"reasoning_tokens": 59_930}
             item = {
                 "type": "compaction",
                 "id": "c",
                 "encrypted_content": f"enc{next(_written)}" * 9_000,
             }
             events = [{"type": "response.output_item.done", "item": item}]
+            if self.failure == "slow":
+                return self._think_then_pause(events)
             if self.failure in ("empty", "cut off"):
                 events = []
                 status = "incomplete" if self.failure == "cut off" else status
@@ -167,7 +201,7 @@ def _fresh(monkeypatch):
 def _ask(
     provider: str,
     chat: list[dict],
-    failure: str | None = None,
+    failure: str | tuple[int, str] | None = None,
     **fields,
 ):
     """The client's chunks and every request the provider got."""
@@ -276,15 +310,117 @@ def test_unsloth_writes_the_summary_when_the_provider_does_not(provider, failure
 
 
 @both
-def test_only_a_passing_failure_is_asked_again(provider):
-    for failure, asked in (("refused", False), ("too long", False), ("overloaded", True)):
-        thread = _saved_thread(f"again-{failure}-{provider}")
-        chat = _long_chat()
-        _ask(provider, chat, failure, thread_id = thread)
-        _, calls = _ask(provider, _more(_more(chat, 9_000)), failure, thread_id = thread)
-        assert ("compact" in _kinds(calls)) is asked
-        _, calls = _ask(provider, chat[:5], thread_id = thread, compact_context = True)
+@pytest.mark.parametrize(
+    "failure, asked",
+    [
+        ("refused", False),
+        ("too long", False),
+        ("empty", False),
+        ("overloaded", True),
+        ((401, "Invalid API key."), True),
+        ((413, "request_too_large"), True),
+        ((400, "prompt is too long: 9000 tokens > 8000 maximum"), True),
+    ],
+)
+def test_only_a_failure_that_would_repeat_is_not_asked_again(provider, failure, asked):
+    thread = _saved_thread(f"again-{failure}-{provider}")
+    chat = _long_chat()
+    _ask(provider, chat, failure, thread_id = thread)
+    chat = _more(_more(chat, 9_000))
+    _, calls = _ask(provider, chat, thread_id = thread)
+    assert ("compact" in _kinds(calls)) is asked
+    if not asked:
+        _, calls = _ask(provider, _more(chat), thread_id = thread, compact_context = True)
         assert _kinds(calls) == ["compact", "chat"]
+
+
+@both
+def test_a_chat_too_full_to_compact_is_tried_again_later(provider):
+    thread = _saved_thread(f"full-{provider}")
+    _, calls = _ask(provider, _long_chat(), thread_id = thread, context_window = 8_000)
+    assert "compact" not in _kinds(calls)
+    _, calls = _ask(provider, _more(_more(_long_chat(), 9_000)), thread_id = thread)
+    assert "compact" in _kinds(calls)
+
+
+@both
+def test_a_refused_block_does_not_end_compaction_for_the_chat(provider):
+    thread = _saved_thread(f"stale-{provider}")
+    chat = _long_chat()
+    _ask(provider, chat, thread_id = thread)
+    _Api.revoked = True
+    chat = _more(_more(chat, 9_000))
+    chunks, calls = _ask(provider, chat, thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"] and _reply(chunks) == "ok"
+    _Api.revoked = False
+    _, calls = _ask(provider, _more(_more(chat, 9_000)), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+
+
+@both
+def test_the_provider_is_asked_where_unsloths_summary_was_cut_off(provider):
+    thread = _saved_thread(f"cut-off-{provider}")
+    cloud_compaction.remember_cut_off(thread, MODELS[provider])
+    _, calls = _ask(provider, _long_chat(), "overloaded", thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+    _, calls = _ask(provider, _long_chat(), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"] and _block(calls[-1]) is not None
+
+
+@both
+def test_a_result_that_would_be_compacted_again_at_once_is_not_kept(provider):
+    """Smaller than the chat, but on its own it nearly fills the prompt the trigger allows."""
+    thread = _saved_thread(f"bulky-{provider}")
+    chat = _long_chat()
+    _, calls = _ask(provider, chat, "bulky", thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    for _ in range(3):
+        chat = _more(chat)
+        _, calls = _ask(provider, chat, "bulky", thread_id = thread)
+        assert _kinds(calls) == ["chat"]
+
+
+def test_openais_reasoning_is_not_priced_as_part_of_its_block():
+    thread = _saved_thread("thoughtful")
+    chunks, calls = _ask("openai", _long_chat(), "thoughtful", thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"] and _truncations(chunks)[0]["fits"]
+    [row] = studio_db.list_chat_thread_summaries(thread)
+    assert row["provider_state"]["tokens"] == 70
+
+
+@both
+def test_compacting_a_short_chat_by_hand_does_not_turn_it_off(provider):
+    thread = _saved_thread(f"short-{provider}")
+    short = _more([{"role": "user", "content": "hello"}])
+    _, calls = _ask(provider, short, "bulky", thread_id = thread, compact_context = True)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    _, calls = _ask(provider, _long_chat(), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+
+
+@both
+def test_a_compaction_that_worked_clears_an_earlier_failure(provider):
+    thread = _saved_thread(f"cleared-{provider}")
+    chat = _long_chat()
+    _ask(provider, chat, "refused", thread_id = thread)
+    _, calls = _ask(provider, _more(chat), thread_id = thread, compact_context = True)
+    assert _kinds(calls) == ["compact", "chat"]
+    _, calls = _ask(provider, _more(_more(_more(chat), 9_000)), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+
+
+def test_an_expired_claude_container_is_not_part_of_the_request():
+    """Nothing runs in it, and naming one that is gone fails the request."""
+    fields = {"anthropic_code_exec_container_id": "gone", "enabled_tools": ["code_execution"]}
+    _, calls = _ask("anthropic", _long_chat(), **fields)
+    assert _kinds(calls) == ["compact", "chat"]
+    assert "container" not in calls[0] and calls[0]["tools"] == calls[1]["tools"]
+
+
+def test_silence_after_openai_reasons_is_not_a_stall(monkeypatch):
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
+    _, calls = _ask("openai", _long_chat(), "slow")
+    assert _kinds(calls) == ["compact", "chat"]
 
 
 def test_another_provider_reads_what_claude_wrote_but_not_what_openai_did():
@@ -481,3 +617,52 @@ def test_a_tool_loop_compacts_with_the_tools_it_offers(monkeypatch):
     assert _kinds(calls)[:2] == ["compact", "chat"]
     assert calls[0]["tools"] == calls[1]["tools"] and calls[0].get("tool_choice") != {"type": "any"}
     assert calls[0]["system"] == calls[1]["system"]
+
+
+def test_a_tool_task_compacted_partway_keeps_its_thinking(monkeypatch):
+    _client_stays(monkeypatch)
+    answer = _Api._claude
+    rounds = itertools.count(1)
+
+    def works_first(self, body: dict, beta: str) -> None:
+        if _kind(body) != "chat" or next(rounds) > 1:
+            return answer(self, body, beta)
+        code = json.dumps({"code": "print('row ' * 2200)"})
+        thinking = {"type": "thinking", "thinking": "", "signature": ""}
+        call = {"type": "tool_use", "id": "t1", "name": "python", "input": {}}
+        events = [
+            {"type": "content_block_start", "index": 0, "content_block": thinking},
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "signed"},
+            },
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": call},
+            {
+                "type": "content_block_delta",
+                "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": code},
+            },
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {}},
+            {"type": "message_stop"},
+        ]
+        self._send(200, _event_stream(events))
+
+    monkeypatch.setattr(_Api, "_claude", works_first)
+    chunks, calls = _ask(
+        "anthropic",
+        _long_chat(turns = 4),
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
+        session_id = "s",
+        thread_id = _saved_thread("partway"),
+        reasoning_effort = "high",
+    )
+    assert _kinds(calls) == ["chat", "compact", "chat"] and _reply(chunks).endswith("ok")
+    _, question, working, result = (turn["content"] for turn in calls[-1]["messages"])
+    # Nothing comes between the block and the turn that holds the thinking, so it stays valid.
+    assert _block(calls[-1]) is not None and "latest question" in json.dumps(question)
+    assert working[0]["signature"] == "signed" and "row row" in json.dumps(result)

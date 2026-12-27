@@ -34238,6 +34238,7 @@ class _ExternalCompactionPlan:
         "writer",
         "state",
         "by_provider",
+        "cut_off",
     )
 
 
@@ -34262,7 +34263,6 @@ def _plan_external_compaction(
     )
 
     plan = _ExternalCompactionPlan()
-    plan.writer = writer
     plan.messages = messages
     plan.auto = bool(auto and payload.compaction_threshold)
     plan.force = force
@@ -34287,6 +34287,10 @@ def _plan_external_compaction(
         plan.pins = set()
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
+    asks_provider = writer is not None and (
+        force == "manual" or not provider_compaction.failed_before(thread_id, writer.model)
+    )
+    plan.writer = writer if asks_provider else None
 
     def _readable(state: dict) -> bool:
         return provider_compaction.reads(writer, state)
@@ -34319,10 +34323,10 @@ def _plan_external_compaction(
             plan.budget,
             "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
-    cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
+    plan.cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )
-    if summarise and (force or over) and cut_off:
+    if summarise and (force or over) and plan.cut_off and not plan.writer:
         plan.summary_failed = True
     elif summarise and (force or over):
         tail_tokens = 0 if force else cloud_compaction.tail_token_budget(plan.budget)
@@ -34358,8 +34362,6 @@ async def _compact_by_provider(
     from core.inference import cloud_compaction, provider_compaction
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
-    if plan.force != "manual" and provider_compaction.failed_before(thread_id, plan.writer.model):
-        return False
     if any(
         isinstance(message.get("content"), list)
         and any(
@@ -34386,9 +34388,13 @@ async def _compact_by_provider(
         current = cloud_compaction.apply_summary(
             plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
         )
-        if plan.count(current) >= plan.count(plan.current):
-            provider_compaction.remember_failure(thread_id, plan.writer.model)
-            raise cloud_compaction.SummaryFailed("the provider's result freed no room")
+        # Without room beside it for the turns that stay, the next message would compact again.
+        beside = plan.count([message for message in current if id(message) not in kept])
+        room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
+        if beside > room or plan.count(current) >= plan.count(plan.current):
+            if plan.force != "manual":
+                provider_compaction.remember_failure(thread_id, plan.writer.model)
+            raise cloud_compaction.SummaryFailed("the provider's result freed too little room")
     except cloud_compaction.SummaryFailed as exc:
         logger.warning(
             "external_provider.compaction_failed", error = str(exc), model = plan.writer.model
@@ -34405,6 +34411,7 @@ async def _compact_by_provider(
     )
     plan.summary, plan.covered, plan.current = summary, plan.cut, current
     plan.state, plan.by_provider = state, True
+    provider_compaction.forget_failure(thread_id, plan.writer.model)
     return True
 
 
@@ -34441,7 +34448,9 @@ async def _finish_external_compaction(
     )
     current = plan.current
     summary_failed = plan.summary_failed
-    if plan.to_summarise and not summarised_now:
+    if plan.to_summarise and not summarised_now and plan.cut_off:
+        summary_failed = True
+    elif plan.to_summarise and not summarised_now:
         if plan.covered and not plan.summary:
             # Only the provider can read what it wrote, so start again from the messages.
             plan.to_summarise = plan.body[: plan.cut]

@@ -513,11 +513,14 @@ async def collect_summary(
     stream: AsyncIterator[str],
     first_line_timeout: Optional[float] = None,
     total_timeout: Optional[float] = None,
+    idle_timeout: Optional[float] = None,
 ) -> str:
     if first_line_timeout is None:
         first_line_timeout = SUMMARY_FIRST_LINE_TIMEOUT_S
     if total_timeout is None:
         total_timeout = SUMMARY_TIMEOUT_S
+    if idle_timeout is None:
+        idle_timeout = SUMMARY_IDLE_TIMEOUT_S
     parts: list[str] = []
     finish_reason = None
 
@@ -550,7 +553,7 @@ async def collect_summary(
                     nonlocal deadline
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     scope.reschedule(limit if deadline is None else min(limit, deadline))
 
                 async with asyncio.timeout_at(  # novermin
@@ -572,7 +575,7 @@ async def collect_summary(
                     nonlocal deadline, timer
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     timer.cancel()
                     timer = loop.call_at(
                         limit if deadline is None else min(limit, deadline), _expire
