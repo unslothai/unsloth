@@ -53423,7 +53423,6 @@ class LlamaCppBackend:
                                 _mtp_will_engage
                                 and _spill_mtp_below_floor(after, cached = True)
                                 and not _spill_mtp_below_floor(_share_before, cached = True)
-                                # A fast link drafts below that floor too, at this micro-batch only.
                                 and not (
                                     ub == _QWEN4_MTP_LINK_FLOOR_UBATCH
                                     and _scratch_cache_type_kv == "q8_0"
