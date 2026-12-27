@@ -15,6 +15,10 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
+# Ryzen AI Max only, with 4-bit files as for pictures: wider files were picked for their precision.
+WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
+WAN_ARCHS = frozenset({"gfx1151"})
+VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
 ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
@@ -37,6 +41,13 @@ def enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def takes_file(family: Any, gguf_filename: Optional[str]) -> bool:
+    if getattr(family, "name", None) not in WAN_FAMILIES:
+        return True
+    from .diffusion_gguf_int8 import narrow_enough
+    return narrow_enough(gguf_filename)
+
+
 def _card_index(target: Any) -> int:
     import torch
     device = torch.device(getattr(target, "torch_device", None) or "cuda")
@@ -47,7 +58,7 @@ def early_build_spec(
     family: Any,
     target: Any,
     requested: Optional[str] = None,
-    families: Any = FAMILIES,
+    families: Any = VIDEO_FAMILIES,
 ) -> Optional[dict]:
     try:
         if getattr(family, "name", None) not in families:
@@ -97,7 +108,11 @@ def _refusal(
             or torch.cuda.get_device_properties(index).total_memory < _GFX1200_MIN_BYTES
         ):
             return "on gfx1200 only for LTX-2.5 on the 16 GB card"
+        if name in WAN_FAMILIES and arch not in WAN_ARCHS:
+            return "Wan takes it on Ryzen AI Max only"
         return None
+    if name in WAN_FAMILIES:
+        return "Wan takes it on Ryzen AI Max only"
     return auto_bf16_when_resident_cap_reason(
         _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )
@@ -144,7 +159,7 @@ def install(
     target: Any,
     *,
     requested: Optional[str] = None,
-    families: Any = FAMILIES,
+    families: Any = VIDEO_FAMILIES,
     types: Any = None,
     min_rows: int = MIN_ROWS,
     logger: Any = None,
@@ -249,6 +264,8 @@ def mark(
     for fqn, module in transformer.named_modules():
         if not (wanted(module, fqn) if listed is None else fqn in listed):
             continue
+        if family in WAN_FAMILIES and not fqn.startswith("blocks."):
+            continue  # the text projection would save no time
         on = (
             isinstance(module, GGUFLinear)
             and _packed(module, types)

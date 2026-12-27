@@ -134,6 +134,56 @@ def test_the_rx_9060_xt_takes_it_only_where_clips_were_rendered(
     assert w8.install(_dit(), family, radeon.target) == 2
 
 
+def _wan_dit():
+    from diffusers import WanTransformer3DModel
+    return WanTransformer3DModel(
+        patch_size = (1, 2, 2),
+        num_attention_heads = 2,
+        attention_head_dim = 256,
+        in_channels = 4,
+        out_channels = 4,
+        text_dim = 32,
+        freq_dim = 16,
+        ffn_dim = 1024,
+        num_layers = 2,
+        cross_attn_norm = True,
+        qk_norm = "rms_norm_across_heads",
+        rope_max_seq_len = 32,
+    ).eval()
+
+
+@pytest.mark.parametrize("name", ["wan2.2-ti2v-5b", "wan2.2-t2v-a14b"])
+@pytest.mark.parametrize(
+    "backend, arch, taken",
+    [
+        ("rocm", "gfx1151", True),
+        ("rocm", "gfx1201", False),
+        ("rocm", "gfx1200", False),
+        ("cuda", "gfx1151", False),
+    ],
+)
+def test_a_wan_gguf_takes_it_on_ryzen_ai_max_only(w8, radeon, name, backend, arch, taken):  # noqa: F811
+    radeon.arch, radeon.target.backend = arch, backend
+    family = types.SimpleNamespace(name = name)
+    assert (w8.early_build_spec(family, radeon.target) is not None) is taken
+    pytest.importorskip("peft")
+    from .test_video_gguf_lora import _pack
+
+    dit = _pack(_wan_dit(), torch.bfloat16)
+    # Q, K, V and out of both attentions, two feed-forward layers, in each of two blocks
+    assert w8.install(dit, family, radeon.target) == (20 if taken else 0)
+    assert len(w8._marked(dit)) == (20 if taken else 0)
+
+
+def test_only_four_bit_wan_files_take_it(w8):  # noqa: F811
+    wan = types.SimpleNamespace(name = "wan2.2-t2v-a14b")
+    for token, taken in (("Q4_K_M", True), ("Q2_K", True), ("Q5_K_M", False), ("Q8_0", False)):
+        file = f"HighNoise/Wan2.2-T2V-A14B-HighNoise-{token}.gguf"
+        assert w8.takes_file(wan, file) is taken
+        assert w8.takes_file(LTX, file)
+    assert not w8.takes_file(wan, None)
+
+
 @pytest.mark.parametrize("arch", ["gfx1101", "gfx1100"])
 def test_the_switch_tries_the_other_chips(w8, radeon, monkeypatch, arch):  # noqa: F811
     radeon.arch = arch
@@ -236,4 +286,40 @@ def test_a_small_ltx25_clip_rendered_by_the_backend_multiplies_in_int8(
     assert w8.call_count() == 20 * 11  # 8 steps, then 3 at the full size
     (before, _), (after, _) = _clip(saved, "stored"), _clip(saved, "int8")
     apart = np.abs(before.astype(np.int16) - after.astype(np.int16))
+    assert before.shape == after.shape and apart.max() > 0 and apart.mean() < 3
+
+
+def test_a_small_wan_clip_rendered_by_the_backend_multiplies_in_int8(
+    w8,  # noqa: F811
+    radeon,
+    monkeypatch,
+    saved,  # noqa: F811
+):
+    import numpy as np
+
+    pytest.importorskip("peft")
+    from . import test_video_gguf_lora as wan
+
+    radeon.arch = "gfx1151"
+
+    monkeypatch.setattr(wan, "_tiny_wan_dit", _wan_dit)
+    backend = wan._tiny_wan_backend(monkeypatch)
+    pipe = backend._state.pipe
+    dit = pipe.transformer.to(torch.bfloat16)
+    half = lambda v: v.to(torch.bfloat16) if torch.is_tensor(v) and v.is_floating_point() else v  # noqa: E731
+    dit.register_forward_pre_hook(
+        lambda _m, args, kwargs: (args, {k: half(v) for k, v in kwargs.items()}),
+        with_kwargs = True,
+    )
+    wan._pack(dit.blocks, torch.bfloat16)
+    shape = dict(width = 32, height = 32, num_frames = 5, steps = 3, guidance = 1.0, fps = 24)
+    backend.begin_generate(prompt = "a red fox in snow", seed = 7, video_id = "stored", **shape)
+    ltx._wait_idle(backend)
+    assert w8.call_count() == 0
+    assert w8.install(dit, backend._state.family, radeon.target, min_rows = 1) == 20
+    backend.begin_generate(prompt = "a red fox in snow", seed = 7, video_id = "int8", **shape)
+    ltx._wait_idle(backend)
+    assert w8.call_count() == 20 * 3
+    before, after = (np.asarray(saved[k][0][0], dtype = np.int16) for k in ("stored", "int8"))
+    apart = np.abs(before - after)
     assert before.shape == after.shape and apart.max() > 0 and apart.mean() < 3
