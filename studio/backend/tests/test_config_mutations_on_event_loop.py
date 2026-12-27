@@ -17,6 +17,7 @@ import routes.mcp_servers as mcp_routes
 import routes.providers as provider_routes
 from auth.authentication import (
     authenticated_via_api_key,
+    current_session_id,
     get_current_credential,
     get_current_subject,
     get_current_subject_allow_password_change,
@@ -32,6 +33,7 @@ class _Case(NamedTuple):
     read: str
     result: object
     status: int
+    session_id: str | None = None
 
 
 _MUTATIONS = {
@@ -64,16 +66,6 @@ _MUTATIONS = {
         "get_own_provider",
         None,
         404,
-    ),
-    "auth-logout": _Case(
-        "post",
-        "/api/auth/logout",
-        None,
-        auth_routes,
-        "storage",
-        "revoke_user_refresh_tokens",
-        None,
-        204,
     ),
 }
 
@@ -111,6 +103,27 @@ _ATOMIC_MUTATIONS = {
         None,
         401,
     ),
+    "auth-logout": _Case(
+        "post",
+        "/api/auth/logout",
+        None,
+        auth_routes,
+        "storage",
+        "revoke_user_refresh_tokens",
+        None,
+        204,
+    ),
+    "auth-logout-device": _Case(
+        "post",
+        "/api/auth/logout",
+        None,
+        auth_routes,
+        "storage",
+        "revoke_sessions",
+        1,
+        204,
+        session_id = "s1",
+    ),
 }
 
 
@@ -125,6 +138,7 @@ def _record(threads: list[int], result):
 def _drive(monkeypatch, case: _Case):
     threads: list[int] = []
     monkeypatch.setattr(getattr(case.module, case.store), case.read, _record(threads, case.result))
+    monkeypatch.setattr(auth_routes.storage, "list_sessions", lambda *_args: [])
     # A failed login from an earlier test would otherwise 429 this one.
     monkeypatch.setattr(auth_routes, "_LOGIN_BUCKETS", {})
     monkeypatch.setattr(auth_routes, "_LOGIN_IP_BUCKETS", {})
@@ -139,6 +153,7 @@ def _drive(monkeypatch, case: _Case):
     app.dependency_overrides[auth_routes.authenticated_without_credential] = lambda: False
     app.dependency_overrides[mcp_routes.request_admitted_without_credential] = lambda: False
     app.dependency_overrides[get_current_credential] = lambda: ("u", None)
+    app.dependency_overrides[current_session_id] = lambda: case.session_id
 
     loop_threads: list[int] = []
 

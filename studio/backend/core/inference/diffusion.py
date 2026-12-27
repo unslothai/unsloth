@@ -19,7 +19,7 @@ in the arbiter the routes call, not here.
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import collections
 import contextvars
 import functools
@@ -313,6 +313,7 @@ from .diffusion_memory import (
     apu_pool_takes,
     shared_pool_memory,
     replans_on_apu_pool,
+    other_programs_mib,
     request_device_memory,
     ApuPoolReplan,
     scoped_allow_oversized_load,
@@ -565,6 +566,7 @@ from .diffusion_te_vision import (
     family_drops_vision_tower,
     vision_tower_skipped,
 )
+from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -1613,6 +1615,8 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     import torch
 
     lora_files.set_kron_weights(pipe, weights)
+    if lora_changes.held(pipe):
+        invalidate_cfg_replica(pipe, "the LoRA's norm and bias changes got a new strength")
 
     if not _pinned_lora_scales_ready(pipe):
         setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
@@ -1821,6 +1825,24 @@ def _on_two_cards(pipe: Any) -> bool:
     try:
         return _CFG_ROUTERS.get(pipe) is not None
     except TypeError:  # not weakly referenceable: never armed
+        return False
+
+
+# The longest another model's load waits for a copy being built: 6.6 s measured on two RTX 3060.
+_COPY_RELEASE_WAIT_S = 20.0
+
+
+def _copy_armed(pipe: Any) -> bool:
+    from .diffusion_layer_split import is_layer_split
+    from .diffusion_multigpu import _CFG_ROUTERS
+    from .diffusion_tp2 import is_installed
+
+    transformer = getattr(pipe, "transformer", None)
+    if is_installed(transformer) or is_layer_split(transformer):
+        return False
+    try:
+        return _CFG_ROUTERS.get(pipe) is not None
+    except TypeError:
         return False
 
 
@@ -3341,34 +3363,34 @@ def _guard_vae_card(
             **guard_kwargs,
             "device_memory": reclaimable_snapshot_device_memory(guard_target),
         }
-    verdict = raise_on_image_activation_shortfall(**vae_kwargs)
-    if verdict.action != ACTIVATION_TILE or restore_vae is not None:
-        return None, False
-    restore, tiled = engage_vae_tiling(pipe, logger = logger)
-    try:
-        if not tiled and not verdict.overridden:
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
-        elif (
-            int(vae_kwargs.get("batch_size") or 1) > 1
-            and vae_kwargs.get("vae_sliced")
-            and not verdict.overridden
-            and not vae_is_sliced(getattr(pipe, "vae", None))
-        ):
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
-    except ValueError:
-        # The refusal: the caller never receives the handle, so undo the tiling here.
-        if restore is not None:
-            restore()
-        raise
-    except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
-        (logger or get_logger(__name__)).warning(
-            "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
-        )
-    except BaseException:
-        if restore is not None:
-            restore()
-        raise
-    return restore, tiled
+        verdict = raise_on_image_activation_shortfall(**vae_kwargs)
+        if verdict.action != ACTIVATION_TILE or restore_vae is not None:
+            return None, False
+        restore, tiled = engage_vae_tiling(pipe, logger = logger)
+        try:
+            if not tiled and not verdict.overridden:
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
+            elif (
+                int(vae_kwargs.get("batch_size") or 1) > 1
+                and vae_kwargs.get("vae_sliced")
+                and not verdict.overridden
+                and not vae_is_sliced(getattr(pipe, "vae", None))
+            ):
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
+        except ValueError:
+            # The refusal: the caller never receives the handle, so undo the tiling here.
+            if restore is not None:
+                restore()
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
+            (logger or get_logger(__name__)).warning(
+                "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
+            )
+        except BaseException:
+            if restore is not None:
+                restore()
+            raise
+        return restore, tiled
 
 
 def _guard_layer_cards(
@@ -3437,7 +3459,7 @@ def _guard_layer_cards(
                         )
             except Exception:  # noqa: BLE001 - the reading above still decides
                 pass
-        if need > int(free):
+        if need > int(free) and need > int(free) + other_programs_mib(int(ordinal)):
             raise ImageActivationShortfallError(
                 f"Generating at {guard_kwargs.get('width')}x{guard_kwargs.get('height')} needs about "
                 f"{need / 1024:.2f} GB of working memory on cuda:{int(ordinal)}, which runs part of the model split "
@@ -6278,6 +6300,25 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
     if not race_keys and not flux3_wanted and not _denoiser_streams_from_host(state):
         return
     if wanted or race_keys:
+        prime_coalesce_tokenizers(state.family, state.pipe)
+
+
+def flux3_pair_tokenizer_missing(state: Any) -> bool:
+    from .image_request_batching import batch_max
+
+    if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
+        return False
+    with _KEY_TOKENIZERS_LOCK:
+        copied = all(
+            tok in _KEY_TOKENIZERS
+            for tok in _pipe_tokenizers(state.pipe)
+            if getattr(tok, "is_fast", False)
+        )
+    return not copied and _flux3_pair_coalesce(None, state)
+
+
+def prime_flux3_pair_tokenizer(state: Any) -> None:
+    if flux3_pair_tokenizer_missing(state):
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -16250,6 +16291,7 @@ class DiffusionBackend:
                             pipe,
                             offloaded = plan.offload_policy != OFFLOAD_NONE or bool(split_expected),
                             split = bool(split_expected),
+                            resident = plan_keeps_transformer_resident(plan),
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
@@ -19022,7 +19064,7 @@ class DiffusionBackend:
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
     ) -> Optional[str]:
-        """Pre-download unified-memory refusal; checks total capacity, so a resident model is ignored."""
+        """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
             return None
         declared_files = list(declared_files or ())
@@ -19079,6 +19121,15 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
+        if (
+            message is not None
+            and kind == "gguf"
+            and sys.platform.startswith("linux")
+            and getattr(target, "backend", None) == "rocm"
+        ):
+            # As for video, credit the RAM a model being replaced can give back.
+            from .diffusion_memory import replaceable_ram_mib
+            plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
         if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
         return message
@@ -19934,7 +19985,11 @@ class DiffusionBackend:
                 if streams or memory.is_unified
                 else None
             )
-            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+            if (
+                short is not None
+                and no_room
+                and (resident or (memory.free_mib or 0) + other_programs_mib() > size_mib)
+            ):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
                 getattr(state, "kind", None), getattr(state, "transformer_quant", None)
@@ -20258,7 +20313,7 @@ class DiffusionBackend:
                 if not lora_files.kron_only_selection(pipe):
                     cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
                 # The scale mirror skips LoKR buffers, so LoKR or misaligned layers rebuild the replica.
-                kron = lora_files.kron_names(pipe)
+                kron = lora_files.kron_names(pipe) or lora_changes.held(pipe)
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
@@ -22841,6 +22896,12 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # Pictures' keys and values before the frames: the compiler may still refer to a layer.
+                            # No end_render: give_up_room reads it.
+                            with suppress(Exception):
+                                release_prefix_kv(getattr(state.pipe, "transformer", None))
+                                release_cfg_prefix_kv(state.pipe)
+                            _clear_exception_frames(exc)
                             # state.pipe owns the hooks: a workflow pipe's own cleanup moves nothing
                             if pipe is not state.pipe or not isinstance(exc, StopRequested):
                                 offload_after_failed_render(
@@ -22939,7 +23000,8 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
-                            q21_host_prefix.end_render(state.pipe)
+                            # A stopped or failed edit never reached the last step, which releases these.
+                            _release_prefix_kv(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 cuda_graph.set_bypass(
                                     state.cuda_graphs, cache_breaks_graph(state.transformer_cache)
@@ -23129,6 +23191,7 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
+                restore_denoiser = restore_resident
                 if te_bg_left is not None:
                     restore_resident = (
                         te_bg_left
@@ -23154,7 +23217,24 @@ class DiffusionBackend:
                             busy = self._te_restore_busy,
                             logger = logger,
                         ):
-                            restore_resident()
+                            if (
+                                te_bg_left is None
+                                or restore_denoiser is None
+                                or not cancel.is_set()
+                            ):
+                                restore_resident()
+                            else:  # Stop answers without waiting for the encoder
+                                try:
+                                    restore_denoiser()
+                                finally:
+                                    if not restore_in_background(
+                                        state.pipe,
+                                        te_bg_left,
+                                        lock = self._generate_lock,
+                                        busy = self._te_restore_busy,
+                                        logger = logger,
+                                    ):
+                                        te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if state is not None and not kick_bg:
@@ -23729,11 +23809,14 @@ class DiffusionBackend:
         }
 
     def _arm_after_load(self, state: Any) -> None:
-        if getattr(state, "after_load", None) is None:
-            return
         try:
-            if self.card_replicas_serving() or _on_two_cards(state.pipe):
-                # Skipped on two cards: it is not measured there and could start a second card's copy for no picture.
+            if getattr(state, "after_load", None) is None and not (
+                _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+            ):
+                return
+            if self.card_replicas_serving() or (
+                _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
+            ):
                 object.__setattr__(state, "after_load", None)
                 return
             bg_compile.after_load(self, state, logger)
@@ -23741,11 +23824,15 @@ class DiffusionBackend:
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
 
     def after_load_ready(self, state: Any) -> Optional[bool]:
-        """Whether ``after_load_pass`` may start now; None: the load is gone or already rendered."""
-        if self._state is not state or state.generation_count:
+        """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
+        if self._state is not state:
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
+        if state.generation_count and not (
+            _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+        ):
+            return None
         from core.rag.conversation_archive import inference_holders
 
         # a chat run goes on after its request ended, so ``work_in_flight`` misses it
@@ -23771,6 +23858,27 @@ class DiffusionBackend:
         with batch_idle_race.idle_render(left) as stopped:
             if stopped is None:
                 return False
+            pictures = 1
+            if _on_two_cards(state.pipe):
+                if not self._generate_lock.acquire(blocking = False):
+                    return False
+                try:
+                    if self._state is not state:
+                        return True
+                    if state.after_load is None or state.generation_count:
+                        prime_flux3_pair_tokenizer(state)
+                        return True
+                    from .diffusion_multigpu import prepare_copy_while_idle
+
+                    pictures = prepare_copy_while_idle(state.pipe)
+                    if pictures is not None and not stopped():
+                        prime_flux3_pair_tokenizer(state)
+                finally:
+                    self._generate_lock.release()
+                if pictures is None:
+                    return True
+                if stopped():
+                    return False
             logger.info(
                 "diffusion.bg_compile: the first image's %s starts, the load is over",
                 "compile" if compiles else "one-time work",
@@ -23815,10 +23923,11 @@ class DiffusionBackend:
                             (spec["id"], spec["weight"]) for spec in _baked_lora_specs(state.pipe)
                         ]
                         or None,
+                        batch_size = pictures,
                         live_preview = False,
                     )
                 complete = True
-            except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
+            except Exception as exc:  # noqa: BLE001
                 complete = left[0] <= 0
                 if not complete and not asked():
                     raise RuntimeError(
@@ -24005,6 +24114,21 @@ class DiffusionBackend:
             return te_residency.lend(
                 pipe, reason, logger = logger, at_least_mib = at_least_mib, need_mib = need_mib
             )
+        finally:
+            self._generate_lock.release()
+
+    @_invalidates_gpu_memory("diffusion copy release")
+    def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
+        pipe = getattr(self._state, "pipe", None)
+        if pipe is None or not _copy_armed(pipe):
+            return False
+        idle = batch_idle_race.running()
+        batch_idle_race.activity()
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
+            return False
+        try:
+            from .diffusion_multigpu import release_idle_copy
+            return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()
 

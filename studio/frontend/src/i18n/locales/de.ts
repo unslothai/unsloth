@@ -713,6 +713,7 @@ export const de = {
     sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
+    quoted: "Dieser Aufruf steht wörtlich in einer Datei, Seite oder Nachricht dieses Chats.",
   },
   askUser: {
     label: "Frage",
@@ -875,7 +876,7 @@ export const de = {
     title: "Nachrichteneingabe",
     draftPreview: "Formatierte Vorschau beim Tippen",
     draftPreviewDescription:
-      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich.",
+      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich. Gesendete Nachrichten werden ebenfalls formatiert angezeigt.",
     richPaste: "Formatiert einfügen",
     richPasteDescription: "Fügt Links, Tabellen und Formatierung als Markdown ein. {shortcut} fügt reinen Text ein. Vollständiger Rich-Text-Editor folgt bald.",
     showContext: "Auslastung des Kontextfensters anzeigen",
@@ -1590,6 +1591,8 @@ export const de = {
       askChanges: "Vor Änderungen fragen",
       askAlways: "Immer fragen",
       allowAlways: "Immer erlauben",
+      shareAgents: "Für Agents freigeben",
+      shareAgentsHint: "Über MCP verbundene Agents wie Claude Code können diese App nutzen, ohne ihre Anmeldedaten zu sehen. Tools, die auf „Fragen“ stehen, können sie nicht ausführen.",
       allSettings: "Alle Einstellungen",
       saveAnyway: "Trotzdem speichern",
       slackAccess: "Slack-Berechtigungen",
@@ -4753,6 +4756,8 @@ export const de = {
         exportModel: "Modell exportieren",
         listMedia: "Gespeicherte Medien",
         voices: "Stimmen",
+        findAppTools: "App-Tools finden",
+        useAppTool: "Freigegebene Apps nutzen",
         cancel: "Arbeit abbrechen",
       },
       toolDescriptions: {
@@ -4778,6 +4783,8 @@ export const de = {
         exportModel: "Ein trainiertes Modell exportieren, zum Beispiel als GGUF.",
         listMedia: "Gespeicherte Bilder, Audios und Videos durchsuchen.",
         voices: "Gespeicherte Stimmen auflisten, speichern, umbenennen oder löschen.",
+        findAppTools: "Nachsehen, was die für Agents freigegebenen Apps können.",
+        useAppTool: "Ein Tool einer für Agents freigegebenen App ausführen.",
         cancel: "Laufende Arbeit stoppen, etwa einen Trainingslauf oder einen Export.",
       },
     },

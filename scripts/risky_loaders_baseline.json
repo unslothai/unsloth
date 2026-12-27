@@ -867,6 +867,14 @@
       "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
     },
     {
+      "file": "unsloth/_compressed_shards.py",
+      "rule": "unsafe-deserialize",
+      "sink": "torch.load",
+      "digest": "5b8674d40007ecb4",
+      "count": 1,
+      "reason": "Reads only the tensor names of the 16-bit merge that this export has just written, inside its folder, with weights_only=True: no pickled code runs."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
