@@ -270,6 +270,7 @@ def test_a_2k_edit_on_a_small_card_tiles_or_is_refused(ada, free, action):
     assert verdict.action == action
 
 
+# RTX 3060 12 GB, klein INT8 compiled: (photo, None = read at 1 MP), output, blocks streamed, step peak in MiB.
 MEASURED_3060 = [
     (None, (2016, 1520), False, 1473),
     ((4032, 3024), (2016, 1520), True, 2547),

@@ -4220,6 +4220,7 @@ def _request_ref_image_args(
         and struct.unpack(">II", pngs[0][16:24]) == size
         and reference_matches(size, *size)
     ):
+        # sd.cpp otherwise reads a photo at 1 MP at most, off the grid of a larger output.
         return f"vae_input_max_pixels={size[0] * size[1]}"
     return sd_cpp_args_mod.ref_image_args_for_family(
         getattr(getattr(state, "family", None), "name", None), bool(pngs)
