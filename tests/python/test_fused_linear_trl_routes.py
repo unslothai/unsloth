@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL >= 1.15's fused lm_head served by unsloth_zoo's fused linear kernel, and KTO's no-grad KL pass scored from
-hidden states."""
 
 from __future__ import annotations
 
@@ -24,12 +22,9 @@ N, H, V = 11, 8, 29
 
 
 class _Kernel:
-    """Stands in for TRL's ChunkedLogProbFunction and records every call it serves."""
-
     _calls = 0
     _last = ()
 
-    # TRL 1.15's signature: the patch reads it (a ``bias`` argument, an ``outputs`` tuple) before it adapts the kernel.
     @staticmethod
     def forward(
         ctx,
@@ -53,13 +48,10 @@ class _Kernel:
 
 
 class _OpaqueKernel(_Kernel):
-    """unsloth_zoo's CPU dispatch: callable through ``apply``, but no readable ``forward``."""
-
     forward = None
 
 
 def _reference(hidden, weight, bias, targets, temperature, softcap, logit_scale):
-    """TRL's outputs in float64: scale, softcap, then temperature; mean_logits after the temperature."""
     z = hidden.double() @ weight.double().t() + bias.double()
     z = z * logit_scale
     if softcap is not None:
@@ -113,8 +105,6 @@ def _lazy_zoo():
 
 
 def test_adapter_logged_entropy_keeps_the_forward_gradient():
-    """TRL 1.15 DPO asks for the entropy and detaches it (a metric): a frozen head must then take the forward
-    gradient, with no recompute backward, as TRL's kernel skips its entropy work when no gradient arrives."""
     if not _lazy_zoo():
         pytest.skip("unsloth_zoo without the lazy entropy gradient")
     hidden, weight, bias, targets = _inputs(4)
@@ -140,7 +130,6 @@ def test_adapter_logged_entropy_keeps_the_forward_gradient():
 
 
 def test_adapter_entropy_gradient_when_used():
-    """TRL's GRPO entropy bonus backpropagates the entropy: it still gets its gradient."""
     hidden, weight, bias, targets = _inputs(5)
     got = unsloth_rl._UnslothFusedLinearHead(_Kernel).apply(
         hidden, weight, bias, targets, 0.7, 4096, None, 1.0, ("log_probs", "entropy")
@@ -180,8 +169,6 @@ def test_adapter_hands_unreproduced_calls_to_trl(case):
 
 
 def test_adapter_hands_support_ids_calls_to_trl():
-    """TRL > 1.16 passes a 10th argument, ``support_ids`` (score over a per-row kept set): the zoo kernel scores the
-    full vocabulary, so those calls go to TRL's kernel with every argument; calls without it stay on the zoo kernel."""
     hidden, weight, bias, targets = _inputs(3)
     support = torch.zeros(hidden.shape[0], 4, dtype = torch.long)
     before = _Kernel._calls
@@ -214,8 +201,6 @@ def test_patch_is_idempotent(monkeypatch):
 
 @pytest.mark.parametrize("kernel", ["modern", "no_bias"])
 def test_device_and_fused_head_wrappers_see_each_other(kernel, monkeypatch):
-    """A split model's device wrapper and the fused head adapter, in either order and patched again: no nesting, and
-    a TRL 1.1 - 1.13 kernel (no ``bias``) never gets the adapter."""
     base = _Kernel if kernel == "modern" else _NoBiasKernel
     utils = types.ModuleType("trl.trainer.utils")
     utils._ChunkedLogProbFunction = unsloth_rl._ApplyOnInputDevice(base)
@@ -237,8 +222,6 @@ def test_device_and_fused_head_wrappers_see_each_other(kernel, monkeypatch):
 
 
 def test_stock_logps_hook_finds_fused_pass_rewrites():
-    """A rewritten method that only calls the fused-pass helpers (KTO _compute_kl_logps, DPO ref precompute) is still
-    the owner, so a subclass overriding get_batch_logps below it is detected."""
     from unsloth.models import rl_replacements as rr
 
     class Rewritten:
@@ -254,7 +237,6 @@ def test_stock_logps_hook_finds_fused_pass_rewrites():
 
 
 def test_adapter_honours_the_kill_switch_after_install(monkeypatch):
-    """UNSLOTH_FUSED_LINEAR=0 set after the adapter was installed (a notebook re-run) still serves TRL's kernel."""
     hidden, weight, bias, targets = _inputs(4)
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "0")
     before = _Kernel._calls
@@ -265,7 +247,7 @@ def test_adapter_honours_the_kill_switch_after_install(monkeypatch):
 
 
 def test_patch_leaves_a_kernel_without_a_readable_forward_alone(monkeypatch):
-    """With no signature to read, the adapter cannot tell how many outputs TRL unpacks (5 vs 6 on TRL >= 1.17)."""
+    """Without a signature, TRL's unpacked output count is unknown (5 vs 6 on TRL >= 1.17)."""
     utils = types.ModuleType("trl.trainer.utils")
     utils._ChunkedLogProbFunction = _OpaqueKernel
     monkeypatch.setitem(sys.modules, "trl.trainer.utils", utils)
@@ -289,8 +271,6 @@ def test_patch_respects_the_kill_switch(monkeypatch):
 
 
 class _NoBiasKernel(_Kernel):
-    """TRL 1.1 - 1.13's ``_ChunkedLogProbFunction``: no ``bias`` (and no ``outputs``) argument."""
-
     @staticmethod
     def forward(
         ctx,
@@ -306,7 +286,7 @@ class _NoBiasKernel(_Kernel):
 
 
 def test_patch_leaves_kernels_without_bias(monkeypatch):
-    """The adapter's positional layout has ``bias`` third: wrapping an older kernel would shift every argument."""
+    """The adapter takes `bias` third, so wrapping an older kernel would shift every argument."""
     utils = types.ModuleType("trl.trainer.utils")
     utils._ChunkedLogProbFunction = _NoBiasKernel
     monkeypatch.setitem(sys.modules, "trl.trainer.utils", utils)
@@ -355,7 +335,6 @@ def test_preference_selectors_respect_the_kill_switch(selector, monkeypatch):
     ["forward_hook", "forward_pre_hook", "patched_forward", "backward_hook", "backward_pre_hook"],
 )
 def test_preference_selectors_reject_hooked_heads(selector, hook):
-    """The chunked / fused kernels read the head's weight directly, skipping whatever its forward would add."""
     model, trainer = _HeadLM(), _selector_trainer()
     assert _selected(selector, trainer, model)
     head = model.lm_head
@@ -364,7 +343,6 @@ def test_preference_selectors_reject_hooked_heads(selector, hook):
     elif hook == "forward_pre_hook":
         head.register_forward_pre_hook(lambda module, args: (args[0] * 2,))
     elif hook == "backward_hook":
-        # Reading the weight directly would skip it: the head's gradients would silently change.
         head.register_full_backward_hook(
             lambda module, grad_in, grad_out: tuple(None if g is None else g * 0.5 for g in grad_in)
         )
@@ -378,7 +356,7 @@ def test_preference_selectors_reject_hooked_heads(selector, hook):
 
 
 def _kto_kl_source():
-    """TRL's own _compute_kl_logps, read from its file: importing unsloth rebinds KTOTrainer to the generated class."""
+    """Read from TRL's file because importing unsloth rebinds KTOTrainer."""
     import ast
     import importlib.util
 
@@ -413,7 +391,6 @@ def test_kto_kl_pass_is_rewritten_once():
 
 
 def test_kto_scores_completion_tokens_only():
-    """The KTO helper sends only completion positions to the head and keeps the per-position vocab sums exact."""
     gen = torch.Generator().manual_seed(5)
     hidden = torch.randn(2, 9, H, generator = gen)
     head = torch.nn.Linear(H, V, bias = False)
@@ -434,7 +411,6 @@ def test_kto_scores_completion_tokens_only():
 
 
 def _buffer_bytes(monkeypatch):
-    """Records the bytes of every logits buffer the zoo kernel allocates."""
     sizes = []
     init = fused_linear._Buffers.__init__
 
@@ -457,9 +433,6 @@ def _bounded_inputs(trainable_head, seed = 3):
 @pytest.mark.parametrize("grad", [False, True])
 @pytest.mark.parametrize("trainable_head", [False, True])
 def test_adapter_bounds_its_logits_buffer_by_chunk_size(trainable_head, grad, monkeypatch):
-    # TRL's tile is [min(N, TOKEN_CHUNK_SIZE), chunk_size] in the compute dtype: chunk_size counts vocab columns.
-    # Recompute tiles shrunk to 8 KiB (TRL's 32768-column tile covers the zoo's 256 MiB ones at N >= 4096), so only
-    # the [rows, V] chunked forward needs the row cap.
     monkeypatch.setattr(fused_linear, "_BWD_TILE_BYTES", 8 * 1024)
     hidden, weight, targets = _bounded_inputs(trainable_head)
     n, v, chunk_size = hidden.shape[0], weight.shape[0], 100
@@ -485,11 +458,10 @@ def test_adapter_bounds_its_logits_buffer_by_chunk_size(trainable_head, grad, mo
     torch.testing.assert_close(got[0].detach().double(), want[0], atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(got[1].detach().double(), want[1], atol = 1e-5, rtol = 1e-5)
 
-    # TRL's default (32768 columns) is a bigger tile than the zoo kernel's own buffer here: no cap.
     sizes.clear()
     with torch.set_grad_enabled(grad):
         adapter.apply(hidden, weight, None, targets, 1.0, 32768, None, 1.0, ("entropy",))
-    # One [N, V] buffer; zoo may pad its row stride (unslothai/unsloth-zoo#2190 pads to 16 for Triton).
+    # zoo may pad the [N, V] row stride for Triton (unslothai/unsloth-zoo#2190).
     pad = getattr(fused_linear, "_FWD_PAD", 1)
     assert kwargs[-1]["max_rows_per_chunk"] is None
     assert max(sizes) == n * (-(-v // pad) * pad) * 4, (sizes, n, v, pad)
@@ -498,8 +470,7 @@ def test_adapter_bounds_its_logits_buffer_by_chunk_size(trainable_head, grad, mo
 @pytest.mark.parametrize("grad", [False, True])
 @pytest.mark.parametrize("chunk_size", [1, 100])
 def test_adapter_hands_tiles_below_its_own_to_trl(chunk_size, grad):
-    # Recompute tiles cannot shrink below min(N x V, 256 MiB) without starving the GEMM: TRL serves the shape, for
-    # the no-grad pass too.
+    # Zoo recompute tiles cannot shrink below min(N x V, 256 MiB), so TRL serves the shape.
     hidden, weight, targets = _bounded_inputs(False, seed = 4)
     before = _Kernel._calls
     with torch.set_grad_enabled(grad):
@@ -510,8 +481,7 @@ def test_adapter_hands_tiles_below_its_own_to_trl(chunk_size, grad):
 
 
 def test_adapter_keeps_its_own_budget_at_trls_default_chunk_size():
-    # At TRL's default the zoo kernel's whole-call peak is already below TRL's (frozen / trainable heads), so only an
-    # explicitly smaller chunk_size bounds it: 8k tokens x 152k vocab would otherwise cap the no-grad pass at 441 rows.
+    # At TRL's default chunk_size zoo's peak is already lower, so only a smaller one caps rows.
     adapter = unsloth_rl._UnslothFusedLinearHead(_Kernel)
     hidden = torch.zeros(8192, 8, dtype = torch.bfloat16)
     weight = torch.zeros(151936, 8, dtype = torch.bfloat16)

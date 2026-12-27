@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compatibility checks for env/tool mask support with older unsloth_zoo."""
 
 from __future__ import annotations

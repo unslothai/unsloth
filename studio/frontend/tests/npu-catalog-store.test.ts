@@ -32,7 +32,15 @@ function harness() {
   const running: { model: string; percent: number | null }[] = [];
   const backend = { reachable: true };
   const cancelled: string[] = [];
-  const panel: Record<string, { rows: number; percents: (number | null)[]; ended: unknown[]; shown: number; cancel: () => Promise<void> }> = {};
+  const panel: Record<string, {
+    rows: number;
+    percents: (number | null)[];
+    ended: unknown[];
+    shown: number;
+    cancel: () => Promise<void>;
+  }> = {};
+  const cancelFails = { now: false };
+  const session = { owner: true };
   const pull = (follow: boolean) => (id: string, onProgress: Progress) =>
     new Promise<void>((resolve, reject) => {
       pulls.push({
@@ -46,6 +54,7 @@ function harness() {
     new URL("../src/features/npu/npu-catalog-store.ts", import.meta.url),
     {
       zustand,
+      "@/features/auth/account-session": { isAccountOwner: () => session.owner },
       "./display-name": displayName,
       "@/lib/toast": {
         toast: { error: (title: string) => toasts.push(title) },
@@ -72,7 +81,7 @@ function harness() {
         NpuDownloadError,
         NpuDownloadCancelled,
         cancelNpuModelDownload: async (id: string) => {
-          if (!backend.reachable) throw new Error("Failed to fetch");
+          if (cancelFails.now) throw new Error("Failed to fetch");
           cancelled.push(id);
         },
         listNpuDownloads: async () => {
@@ -102,6 +111,8 @@ function harness() {
     backend,
     cancelled,
     panel,
+    session,
+    cancelFails,
   };
 }
 
@@ -378,6 +389,17 @@ test("a cancelled pull ends quietly and is not followed again", async () => {
   assert.equal(activity.at(-1), false);
 });
 
+test("a failed cancel names the model as the lists do", async () => {
+  const { store, listings, toasts, cancelFails } = harness();
+  const id = "qwen3.5-9b-FLM";
+  const listed = store.refreshNpuModels();
+  listings[0].resolve([{ id, hf_repo: "FastFlowLM/Qwen3.5-9B-NPU2" }] as never);
+  await listed;
+  cancelFails.now = true;
+  await store.cancelNpuDownload(id);
+  assert.deepEqual(toasts, ["Could not cancel Qwen3.5-9B-NPU2"]);
+});
+
 test("a cancel that lands while finishing never reports success, even if the model registered", async () => {
   const { store, pulls, listings, toasts } = harness();
   const id = "gemma3-4b-FLM";
@@ -499,11 +521,11 @@ test("the downloads panel gets one row per pull, its progress, and how it ended"
 });
 
 test("the panel's cancel stops the pull, and hears about it when that fails", async () => {
-  const { store, panel, cancelled, backend, toasts } = harness();
+  const { store, panel, cancelled, cancelFails, toasts } = harness();
   void store.followNpuDownload("gemma3-4b-FLM");
   await panel["gemma3-4b-FLM"].cancel();
   assert.deepEqual(cancelled, ["gemma3-4b-FLM"]);
-  backend.reachable = false;
+  cancelFails.now = true;
   await assert.rejects(panel["gemma3-4b-FLM"].cancel());
   assert.deepEqual(toasts, ["Could not cancel gemma3-4b-FLM"]);
   await store.cancelNpuDownload("gemma3-4b-FLM");
@@ -518,6 +540,15 @@ test("pulls the backend still runs are followed after a reload, and none is star
   backend.reachable = false;
   await store.followRunningNpuDownloads();
   assert.equal(pulls.length, 1);
+});
+
+test("a listing returned after sign-out does not restore a row", async () => {
+  const { store, running, pulls, session } = harness();
+  running.push({ model: "gemma3-4b-FLM", percent: 61 });
+  const pending = store.followRunningNpuDownloads();
+  session.owner = false;
+  await pending;
+  assert.equal(pulls.length, 0);
 });
 
 test("a cancel sent before the backend knew the pull is sent again once it runs", async () => {

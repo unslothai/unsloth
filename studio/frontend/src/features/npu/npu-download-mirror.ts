@@ -17,16 +17,13 @@ const REPORT_MS = 1000;
 export type NpuDownloadOutcome = "complete" | "cancelled" | "error";
 
 export interface NpuDownloadMirror {
-  /** Only Studio's own downloader reports the whole model's bytes; Lemonade's are per file. */
   sized: (event: NpuDownloadEvent) => void;
   progress: (percent: number | null) => void;
-  /** Puts the row back when signing out cleared the panel; the pull itself went on. */
   show: () => void;
   cancel: () => Promise<void>;
   finish: (outcome: NpuDownloadOutcome, error?: string) => void;
 }
 
-/** Shows an NPU pull in the downloads panel, which cannot poll it: Lemonade's runtime owns it. */
 export function mirrorNpuDownload(
   id: string,
   model: NpuModel | undefined,
@@ -37,7 +34,6 @@ export function mirrorNpuDownload(
   const start = () =>
     startExternalJob({
       key,
-      // Without the owner, so a Hub card of the same repo does not take this for its own download.
       repoId: model ? npuDisplayName(model) : id,
       variant: "NPU",
       expectedBytes: total,
@@ -50,23 +46,32 @@ export function mirrorNpuDownload(
       downloadedBytes: Math.round((total * (percent ?? 0)) / 100),
       expectedBytes: total,
     });
-  // Events come once per percent, so without this a stalled pull would keep its last speed.
-  const timer = setInterval(report, REPORT_MS);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const publish = () => {
+    if (!total) {
+      updateExternalActivity(key, npuDownloadLabel(percent), []);
+      return;
+    }
+    report();
+    // A stalled transfer needs samples for the speed estimate to decay.
+    timer ??= setInterval(report, REPORT_MS);
+  };
   return {
     sized: ({ bytes_total, total_files }) => {
-      if (bytes_total && total_files === undefined) total = bytes_total;
+      // Lemonade reports per-file sizes, not the model total.
+      if (bytes_total && total_files === undefined && bytes_total !== total) {
+        total = bytes_total;
+        publish();
+      }
     },
     progress: (next) => {
       percent = next;
-      report();
-      // Read only while the size is unknown, when the bar cannot show how far it is.
-      updateExternalActivity(key, npuDownloadLabel(percent), []);
+      publish();
     },
     show: () => {
       if (getState().jobs[key]) return;
       start();
-      report();
-      updateExternalActivity(key, npuDownloadLabel(percent), []);
+      publish();
     },
     cancel: () => cancelExternalJob(key),
     finish: (outcome, error) => {

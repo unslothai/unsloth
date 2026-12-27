@@ -19,7 +19,7 @@ test("a mounted page with no stop keeps generating", () => {
 });
 
 test("Stop breaks the run loop, so a count > 1 request does not start its next run", () => {
-  // The backend cancel only reaches the denoise in flight; the page must not POST the next run.
+  // The backend cancel only reaches the denoise in flight.
   assert.equal(
     shouldContinueGenerating({ mounted: true, stopRequested: true }),
     false,

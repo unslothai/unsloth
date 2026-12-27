@@ -318,7 +318,7 @@ def _record_children(
 
 @pytest.mark.parametrize("arch", ["gfx1103", "gfx1152", "gfx1153", "gfx1102", ""])
 def test_unverified_arch_probes_without_aotriton_experimental_kernels(monkeypatch, arch):
-    """#17985: Studio's experimental opt-in ran gfx1103's experimental AOTriton kernels in the children and hung the GPU."""
+    """#17985: experimental AOTriton kernels run by the probe children hung the gfx1103 GPU."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: arch)
     monkeypatch.setenv("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     calls = _record_children(monkeypatch, fused = "unavailable")
@@ -337,7 +337,7 @@ _VERIFIED = ("gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1151", "gfx
 
 @pytest.mark.parametrize("arch", _VERIFIED)
 def test_verified_arch_keeps_the_experimental_opt_in(monkeypatch, arch):
-    """gfx1151 / gfx1100 / gfx1201 need the opt-in on AOTriton < 0.12: their probes and fused kernels are unchanged."""
+    """gfx1151 / gfx1100 / gfx1201 need the experimental opt-in on AOTriton < 0.12."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: arch)
     monkeypatch.setenv("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     calls = _record_children(monkeypatch)
@@ -353,7 +353,6 @@ def test_verified_arch_keeps_the_experimental_opt_in(monkeypatch, arch):
 
 
 def test_unverified_arch_keeps_fused_kernels_aotriton_releases(monkeypatch):
-    """Only the experimental opt-in is withheld: kernels AOTriton ships as supported still run fused."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: "gfx1102")
     _record_children(monkeypatch)
     assert att._probe_rocm_sdpa_kernels("cuda:0", torch.float16) == (
@@ -367,20 +366,18 @@ def test_unverified_arch_keeps_fused_kernels_aotriton_releases(monkeypatch):
 
 @pytest.mark.parametrize("arch,disabled", [("gfx1103", True), ("gfx1151", False)])
 def test_unanswered_probe_fails_closed_only_on_unverified_archs(monkeypatch, arch, disabled):
-    """The parent keeps the experimental opt-in, so an unverified card keeps only fused kernels a child confirmed."""
+    """The parent keeps the opt-in, so unverified cards keep only child-confirmed fused kernels."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: arch)
     _record_children(monkeypatch, fused = "timeout")
     expected = ("math",) if disabled else ()
     assert att._probe_rocm_sdpa_kernels("cuda:0", torch.bfloat16) == expected
     assert torch.backends.cuda.flash_sdp_enabled() is not disabled
     assert torch.backends.cuda.mem_efficient_sdp_enabled() is not disabled
-    # The retry backoff keeps reporting what the parent now runs.
     assert att._probe_rocm_sdpa_kernels("cuda:0", torch.bfloat16) == expected
     assert att._SDPA_PROBE_CACHE == {}
 
 
 def test_forced_math_reads_as_math_only_and_is_retried(monkeypatch):
-    """Callers bound the score matrix while MATH is forced; a later answer replaces it instead of a memoized MATH."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: "gfx1103")
     answers = iter([(), ("math", "flash", "mem_efficient")])
     monkeypatch.setattr(att, "_run_rocm_sdpa_children", lambda device, dtype: next(answers))
@@ -400,7 +397,6 @@ def test_forced_math_reads_as_math_only_and_is_retried(monkeypatch):
 
 
 def test_unanswered_read_only_probe_leaves_the_flags(monkeypatch):
-    """A candidate card reads as math-only, like a direct probe, but the running card's switches stay as they are."""
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: "gfx1103")
     _record_children(monkeypatch, fused = "timeout")
     with att.read_only_sdpa_probe():
@@ -423,7 +419,6 @@ def _split_cards(monkeypatch, secondary_arch):
 
 
 def test_split_guard_disables_fused_for_an_unanswered_unverified_card(monkeypatch):
-    """An unanswered card whose experimental kernels are unverified would run them unconfirmed: it counts as math-only."""
     _split_cards(monkeypatch, "gfx1103")
     disabled = att.guard_rocm_fused_sdpa_cards(["cuda:0", "cuda:1"], torch.bfloat16)
     assert set(disabled) == {"flash", "mem_efficient"}
@@ -432,7 +427,6 @@ def test_split_guard_disables_fused_for_an_unanswered_unverified_card(monkeypatc
 
 
 def test_read_only_timeout_keeps_math_through_the_retry_backoff(monkeypatch):
-    """A direct check inside the backoff after a read-only timeout must not read as unknown and keep the fused flags."""
     _split_cards(monkeypatch, "gfx1103")
     with att.read_only_sdpa_probe():
         assert att._sdpa_capability(SimpleNamespace(device = "cuda:1", dtype = torch.bfloat16)) == (
@@ -446,7 +440,6 @@ def test_read_only_timeout_keeps_math_through_the_retry_backoff(monkeypatch):
 
 
 def test_split_guard_keeps_fused_for_an_unanswered_verified_card(monkeypatch):
-    """A verified arch's opt-in is measured: an unanswered probe stays unknown and the answering cards decide."""
     _split_cards(monkeypatch, "gfx1100")
     assert att.guard_rocm_fused_sdpa_cards(["cuda:0", "cuda:1"], torch.bfloat16) == ()
     assert torch.backends.cuda.flash_sdp_enabled()
@@ -473,7 +466,7 @@ def test_allow_env_probes_what_the_parent_runs(monkeypatch):
     ],
 )
 def test_hsa_override_is_judged_by_the_silicon(monkeypatch, platform, silicon, verified):
-    """HSA_OVERRIDE_GFX_VERSION=11.0.0 on a 780M presents gfx1100; the kernels still run on gfx1103."""
+    """HSA_OVERRIDE_GFX_VERSION presents another arch; the kernels still run on the real silicon."""
     import sys
 
     monkeypatch.setattr(att, "_rocm_device_arch", lambda device: "gfx1100")
@@ -500,7 +493,7 @@ def test_device_arch_is_read_from_the_indexed_card(monkeypatch):
 
 
 def test_auto_flash_still_runs_on_integrated_gpus(monkeypatch):
-    """Strix Halo (gfx1151) is an APU too: auto flash is decided by the flash probe, not by host memory sharing."""
+    """gfx1151 is an APU too: the flash probe, not host memory sharing, decides."""
     monkeypatch.setattr(att, "_is_cuda_rocm", lambda t: True)
     monkeypatch.setattr(att, "_flash_attn_installed", lambda: True)
     monkeypatch.setattr(att, "_rocm_flash_attn_runs", lambda t: True)
@@ -525,7 +518,6 @@ def test_auto_flash_still_runs_on_integrated_gpus(monkeypatch):
     ],
 )
 def test_kfd_silicon_is_read_for_the_requested_device(monkeypatch, env, index, expected):
-    """A gfx1100 dGPU selected by a visibility mask is judged by its own node, not an unused gfx1103 beside it."""
     from utils.hardware import amd
 
     import sys

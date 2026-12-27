@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The consent scan must read the code a load can run: every model along an adapter chain (a base
-with its own adapter_config.json is swapped by transformers) and a checkpoint's EAGLE-3 drafter
-folder, which GGUF export converts under the same trust."""
+"""A base with its own adapter_config.json is swapped by transformers, so scan the whole chain."""
 
 import json
 
@@ -33,7 +31,7 @@ def test_code_two_adapter_hops_away_is_scanned(tmp_path):
     _write(base, "adapter_config.json", {"base_model_name_or_path": str(hidden)})
     _code_model(hidden)
 
-    # What the workers and the consent dialog pass: the adapter and its first base.
+    # The workers and the consent dialog pass only the adapter and its first base.
     decision = evaluate_remote_code_consent_for_targets(
         [str(adapter), str(base)], trust_remote_code = True
     )

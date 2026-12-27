@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 (community port) LoRA / QLoRA load rules: grouped o_a_proj stays 16-bit, padding-free needs the per-document relayout."""
 
 import pytest
 
@@ -10,7 +9,7 @@ torch = pytest.importorskip("torch")
 def test_4bit_keeps_the_grouped_output_projection_in_16bit():
     from unsloth.models.vision import _architecture_skip_modules
 
-    # bitsandbytes swaps any nn.Linear subclass for a plain Linear4bit, dropping the per-group forward.
+    # bitsandbytes swaps nn.Linear subclasses for Linear4bit, dropping the per-group forward.
     for model_types in (
         ["deepseek_v41"],
         ["deepseek_v41", "deepseek_v41_text"],
@@ -25,8 +24,7 @@ def test_padding_free_needs_the_per_document_relayout_for_deepseek_v41():
     from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41
     from unsloth.utils.packing import packing_boundary_blocker
 
-    # Engram n-grams and the CSA2 compressor run over the whole row. The native port moves each packed document
-    # to its own row first (tests/test_deepseek_v41_packing_gate.py); any other implementation stays refused.
+    # The native port gives each packed document its own row; others stay refused.
     for model_type in ("deepseek_v41", "deepseek_v41_text"):
         want = model_type if transformers_has_deepseek_v41() else None
         assert packing_boundary_blocker(None, (model_type,)) == want
@@ -50,8 +48,6 @@ def test_vision_config_without_image_text_class_resolves_to_causal_lm():
 
     from unsloth.models._utils import resolve_model_class
 
-    # The composite config carries a vision_config (so the loader calls it a VLM), but the port maps only a
-    # causal LM; loader.py now falls back to it instead of raising "Unrecognized configuration class".
     config = DeepseekV41Config(text_config = {"num_hidden_layers": 4, "num_nextn_predict_layers": 0})
     assert resolve_model_class(AutoModelForImageTextToText, config) is None
     assert resolve_model_class(AutoModelForCausalLM, config).__name__ == "DeepseekV41ForCausalLM"
@@ -109,8 +105,7 @@ def test_no_placement_keeps_only_the_engram_table_off_the_device_map():
     )
     with torch.device("meta"):
         model = DeepseekV41ForCausalLM(config)
-    # `_no_placement_params = ["weight", "weight_scale_inv"]` is relative to the no-split engram table; a suffix
-    # match kept every weight of the model on CPU.
+    # A suffix match on the no-placement name "weight" would keep every model weight on CPU.
     assert no_placement_tensor_names(model) == {
         "model.engram_tables.1.weight",
         "model.engram_tables.1.weight_scale_inv",
@@ -134,7 +129,6 @@ def test_deepseek_v41_compiles_only_with_a_compile_safe_checkpoint():
     )
     assert branch
     body = branch.group(1)
-    # Compile stays on only with a new enough unsloth_zoo and torch specialize_float.
     assert "prepare_compiled_checkpoint" in body and "except ImportError" in body
     assert re.search(
         r"if \(\s*prepare_compiled_checkpoint is None\s*or not prepare_compiled_checkpoint\(\)\s*"

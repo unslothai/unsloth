@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The distributed tests' MASTER_PORT comes from outside the ephemeral range, in a per-worker slice."""
-
 import socket
 
 from tests import _rendezvous_port as rp

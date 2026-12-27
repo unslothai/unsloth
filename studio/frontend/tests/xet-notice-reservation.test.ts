@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The count and limit live on the server (concurrency: test_xet_notice_settings.py). The client
-// sends the legacy count once and fails CLOSED; a local fallback would restore the resetting bug.
+// The client fails CLOSED: a local fallback would restore the resetting bug.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -29,7 +28,7 @@ let respond: () => Promise<Response> = async () =>
     headers: { "Content-Type": "application/json" },
   });
 
-// Stub global fetch: ES module namespaces are frozen. The Tauri retry engages only under Tauri.
+// ES module namespaces are frozen, so stub global fetch.
 Object.defineProperty(globalThis, "fetch", {
   configurable: true,
   value: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -94,7 +93,6 @@ test("an error response shows nothing rather than falling back", async () => {
 });
 
 test("a legacy count is sent once, as a floor", async () => {
-  // Someone who spent their three in localStorage must not get three more.
   reset();
   store.set(LEGACY_COUNT_KEY, "3");
   await reserveXetNoticeFromServer();
@@ -106,7 +104,7 @@ test("a legacy count is sent once, as a floor", async () => {
 });
 
 test("a legacy count survives a failed reservation", async () => {
-  // Marking migrated before the POST succeeded dropped the floor on failure.
+  // Marking migrated before the POST succeeds drops the floor on failure.
   reset();
   store.set(LEGACY_COUNT_KEY, "3");
   respond = async () => {
@@ -126,7 +124,6 @@ test("a legacy count survives a failed reservation", async () => {
 });
 
 test("a 200 that is not a reservation does not end the migration", async () => {
-  // A proxy or older backend can 200 with other JSON; that is not proof the hint was stored.
   reset();
   store.set(LEGACY_COUNT_KEY, "3");
   respond = async () =>

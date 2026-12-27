@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A missing sqlite-vec library is warned once; KB polls degrade to an empty list, not a 500."""
-
 import sqlite3
 
 import pytest
@@ -15,14 +13,11 @@ UNAVAILABLE = "RAG is unavailable: the sqlite-vec extension could not be loaded.
 
 @pytest.fixture
 def reset_unavailable_warning(monkeypatch):
-    """Each test starts from an unwarned process that has not yet loaded the library."""
     monkeypatch.setattr(rag_db, "_unavailable_warned", False)
     monkeypatch.setattr(rag_db, "_extension_loaded", False)
 
 
 def _break_extension_load(monkeypatch, exc = None):
-    """Make sqlite_vec.load fail the way a missing vec0 dylib does."""
-
     class _Stub:
         @staticmethod
         def load(conn):
@@ -33,7 +28,6 @@ def _break_extension_load(monkeypatch, exc = None):
 
 
 def _client():
-    """The RAG router alone behind TestClient, with the subject dependency stubbed."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -292,8 +286,7 @@ def test_over_http_the_poll_is_200_and_create_is_503(
 def test_list_knowledge_bases_still_raises_real_database_errors(
     rag_home, reset_unavailable_warning, monkeypatch
 ):
-    # Only "the extension is not there" degrades. A locked or corrupt database is a
-    # real failure and must keep surfacing.
+    # Only a missing extension degrades; a locked or corrupt database must still raise.
     from routes import rag as rag_routes
 
     def _boom():

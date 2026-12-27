@@ -189,7 +189,6 @@ test("the pasted text is kept beside the file, not re-read from it", () => {
 });
 
 test("a file the paste check accepts always has its body, byte for byte", async () => {
-  // Both records are written together, so a passing identity check means the body is there.
   for (const text of [
     "x".repeat(4000),
     `${"é中🚀".repeat(500)}\r\n\ttrailing  `,
@@ -298,8 +297,6 @@ test("chat search still finds what the paste moved out of the message", () => {
   const body = `Fix the retry backoff\n${"detail\n".repeat(500)}closing line`;
   const sent = attachmentContentText("Fix.txt", body, true, body.length);
 
-  // The whole body, not the opening: a term late in a paste has to stay
-  // findable or the paste is searchable only by its first line.
   assert.equal(pastedTextContentBody(sent), body);
   assert.equal(
     attachmentsPastedText([{ content: [{ type: "text", text: sent }] }]),
@@ -375,7 +372,6 @@ test("normal pastes and file pastes fall through untouched", () => {
   );
   assert.equal(shortPaste.defaultPrevented, false);
 
-  // A clipboard image goes to the file-paste path even with a long text/plain rendering.
   const withFile = pasteEvent(
     clipboard("a".repeat(PASTED_TEXT_DEFAULT_MIN_CHARS), [
       new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" }),
@@ -419,7 +415,6 @@ test("an attachment that throws on the spot reports instead of vanishing", () =>
     },
   );
 
-  // The paste is already swallowed, so the toast is the only signal to the user.
   assert.equal(handled, true);
   assert.equal(event.defaultPrevented, true);
   assert.equal(errors, 1);
@@ -606,8 +601,7 @@ test("the chord follows the layout, not the board", () => {
 });
 
 test("the Option chord follows the layout too", () => {
-  // macOS routes the menu chord by letter; Option turns `key` into a glyph, so code and keyCode
-  // disagree on Dvorak.
+  // Option turns `key` into a glyph, so code and keyCode disagree on Dvorak.
   const optionOnDvorak = {
     code: "Period",
     key: "\u25ca",
@@ -732,7 +726,7 @@ test("every locale keeps the shortcut in the threshold description", async () =>
   const files = (await readdir(dir)).filter((name) => name.endsWith(".ts"));
   assert.ok(files.length >= 12, "every shipped locale is read");
   for (const name of files) {
-    // Import the resolved value: slicing source text broke when Prettier wrapped a locale.
+    // Import the resolved value: Prettier wrapping breaks source-text slicing.
     const module = (await import(new URL(name, dir).href)) as Record<
       string,
       unknown

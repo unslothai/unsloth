@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load refused by "Keep multiple models loaded: Always" reads as that however it arrives: the
-// X-Unsloth-Refusal header (shared with the memory refusal, so its VALUE decides), its dict in a
-// padded body, or only the backend's wording (chat drops headers today).
+// The refusal header is shared with the memory refusal, so its value decides.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -66,7 +64,7 @@ test("the matcher: header value first, then the backend's wording", () => {
     ...refusal.MULTI_MODEL_REFUSAL_MARKERS.map(
       (m): Row => [null, undefined, m, true],
     ),
-    [409, memory, "is set to Always", false], // the shared header's value wins
+    [409, memory, "is set to Always", false],
     [409, undefined, DETAIL, false],
     [409, {}, "", false],
   ];
@@ -77,7 +75,6 @@ test("the matcher: header value first, then the backend's wording", () => {
       `${JSON.stringify(headers)} ${message}`,
     );
   }
-  // The LoadModelError shape (an error with .headers) is read by them; other failures carry none.
   assert.equal(
     refused(Object.assign(new Error("Refused."), { headers: REFUSED })),
     true,
@@ -98,7 +95,6 @@ test("a chat load refused inside a padded body is recognised by its wording", as
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as { port: number };
-  // Only what loadModel needs answered is spelled out; every other import is a no-op.
   const used: Record<string, unknown> = {
     "@/features/auth": {
       authFetch: (path: string, init?: RequestInit) =>
@@ -133,7 +129,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
       chat.loadModel({ model_path: "unsloth/Qwen3-0.6B-GGUF" }),
       (err: unknown) => {
         assert.equal((err as Error).message, detail);
-        // chat-api drops the padded headers until LoadModelError carries them; the wording still matches.
+        // chat-api drops the padded headers; the wording still matches.
         return refused(err);
       },
     );
@@ -164,8 +160,7 @@ test("Images, Video and chat raise the refusal under its title, with the owner's
     for (const pin of required)
       assert.ok(source.includes(pin), `${path} missing: ${pin}`);
   }
-  // A refusal gets the owner's settings link; any other failure still ends in the engine settings, then the logs.
-  // Actions ahead of those (a managed engine's own log, #19166) do not change what a refusal shows.
+  // Actions ahead of the engine settings (#19166) do not change what a refusal shows.
   assert.match(
     readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
     /const action = refusal\s*\?\s*modelMemorySettingsAction\(\)\s*:\s*\((?:[\w.]+ \?\? )*engineSettingsAction\(message\) \?\? logsAction\);/,

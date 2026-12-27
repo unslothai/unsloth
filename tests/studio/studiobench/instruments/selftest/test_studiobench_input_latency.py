@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keystroke timing starts before the handler, so a blocking keydown stall is counted, not subtracted."""
-
 from __future__ import annotations
 
 import sys
@@ -30,7 +28,6 @@ CHARS = 12
 
 
 def _engine(pw):
-    """Chromium if it is downloaded, else whichever engine is. `None` means skip."""
     for name in ("chromium", "webkit", "firefox"):
         try:
             if Path(getattr(pw, name).executable_path).exists():
@@ -56,7 +53,7 @@ def _typed(page, *, delay_armed: bool) -> dict:
 
 def test_an_injected_keydown_stall_moves_keystroke_p95():
     playwright = pytest.importorskip("playwright.sync_api", reason = "playwright is not installed")
-    # A session-wide stub playwright.sync_api lacks __file__; importorskip would not catch it.
+    # The stub playwright.sync_api lacks __file__.
     if getattr(playwright, "__file__", None) is None:
         pytest.skip("playwright.sync_api is the CPU-job stub, so there is no browser to drive")
 
@@ -70,7 +67,7 @@ def test_an_injected_keydown_stall_moves_keystroke_p95():
             context.add_init_script(input_delay_init_script())
             context.add_init_script(resources.read_text("instruments/input.js"))
             page = context.new_page()
-            # goto, not set_content: document.open() removes window listeners, losing the injected stall.
+            # set_content's document.open() drops window listeners.
             page.goto(URL)
 
             quiet = _typed(page, delay_armed = False)
@@ -82,7 +79,6 @@ def test_an_injected_keydown_stall_moves_keystroke_p95():
     assert delayed["samples"] == CHARS, delayed
     assert delayed["injected_events"] >= CHARS, delayed
 
-    # This gate fails on an input-anchored clock.
     gate = evaluate_input_delay_gate(quiet["p95_ms"], delayed["p95_ms"])
     assert gate.passed, f"{gate.detail}: quiet={quiet}, delayed={delayed}"
 

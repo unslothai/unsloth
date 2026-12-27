@@ -26,7 +26,6 @@ export type Accelerator = {
   unifiedMemory: boolean;
 };
 
-/** Torch's GPU, else the one llama.cpp runs chat on: a CPU-torch host with a Vulkan build still has a GPU. */
 export function onboardingAccelerator(
   hardware: TorchHardware,
   inference: InferenceGpu,

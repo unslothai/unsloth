@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isAccountOwner } from "@/features/auth/account-session";
 import { reportDownloadsActive } from "@/lib/downloads-activity";
 import { toast } from "@/lib/toast";
 import { create } from "zustand";
@@ -31,7 +32,7 @@ interface NpuCatalogState {
   phases: Record<string, NpuDownloadPhase>;
 }
 
-// Outside the picker, which unmounts on close, so a pull's progress outlives it.
+// Lives outside the picker so pull progress survives its close.
 export const useNpuCatalogStore = create<NpuCatalogState>(() => ({
   models: null,
   listError: null,
@@ -46,9 +47,8 @@ useNpuCatalogStore.subscribe((state) =>
 
 let latestListing = 0;
 
-/** Whether the listing succeeded. */
 export async function refreshNpuModels(): Promise<boolean> {
-  // Only the newest answer lands: an older one could still list a finished pull as missing.
+  // Only the newest listing may land.
   const listing = ++latestListing;
   try {
     const models = await listNpuModels();
@@ -79,15 +79,6 @@ function setReconnecting(id: string, reconnecting: boolean): void {
   });
 }
 
-function setProgress(id: string, percent: number | null): void {
-  mirrors.get(id)?.progress(percent);
-  useNpuCatalogStore.setState((state) =>
-    state.progress[id] === percent
-      ? state
-      : { progress: { ...state.progress, [id]: percent } },
-  );
-}
-
 function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   useNpuCatalogStore.setState((state) => {
     if (state.phases[id] === phase) return state;
@@ -101,15 +92,18 @@ function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   });
 }
 
-const cancelWanted = new Set<string>();
+function nameOf(id: string): string {
+  return npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
+}
 
 async function requestCancel(id: string): Promise<void> {
-  if (following.has(id)) cancelWanted.add(id);
+  const pull = following.get(id);
+  if (pull) pull.cancelWanted = true;
   try {
     await cancelNpuModelDownload(id);
   } catch (error) {
-    cancelWanted.delete(id);
-    toast.error(`Could not cancel ${id}`, {
+    if (pull) pull.cancelWanted = false;
+    toast.error(`Could not cancel ${nameOf(id)}`, {
       description: error instanceof Error ? error.message : String(error),
     });
     throw error;
@@ -120,9 +114,11 @@ export async function cancelNpuDownload(id: string): Promise<void> {
   await requestCancel(id).catch(() => undefined);
 }
 
-const following = new Map<string, Promise<boolean>>();
-const mirrors = new Map<string, NpuDownloadMirror>();
-// Delay = RECONNECT_DELAY_MS x (1 + consecutive stalled reconnects), capped at MAX_BACKOFF.
+const following = new Map<string, {
+  job: Promise<boolean>;
+  mirror: NpuDownloadMirror;
+  cancelWanted: boolean;
+}>();
 const RECONNECT_DELAY_MS = 1000;
 const MAX_BACKOFF = 5;
 
@@ -154,40 +150,43 @@ export function followNpuDownload(
 ): Promise<boolean> {
   const current = following.get(id);
   if (current) {
-    mirrors.get(id)?.show();
-    return current;
+    current.mirror.show();
+    return current.job;
   }
   const mirror = mirrorNpuDownload(
     id,
     useNpuCatalogStore.getState().models?.find((model) => model.id === id),
     () => requestCancel(id),
   );
-  mirrors.set(id, mirror);
-  setProgress(id, percent);
-  // A pull that ends with no word was stopped elsewhere, as in another tab.
+  const setProgress = (next: number | null) => {
+    mirror.progress(next);
+    useNpuCatalogStore.setState((state) => ({
+      progress: { ...state.progress, [id]: next },
+    }));
+  };
+  setProgress(percent);
   let outcome: NpuDownloadOutcome = "cancelled";
   let failure: string | undefined;
 
   const run = async (): Promise<boolean> => {
     let joined = follow;
     let completed = false;
-    // A followed stream replays earlier events, so only a higher percent is progress.
+    // Followed streams replay events, so only a higher percent is progress.
     let best = percent ?? -1;
     const advance = (next: number | null | undefined): boolean => {
       if (next == null || next <= best) return false;
       best = next;
-      setProgress(id, next);
+      setProgress(next);
       return true;
     };
     let streamed = false;
     let opened = false;
     const onProgress = (event: NpuDownloadEvent) => {
       // A cancel sent before the backend knew the pull stopped nothing, so ask again now.
-      if (!opened && cancelWanted.has(id)) void mirror.cancel();
+      if (!opened && following.get(id)?.cancelWanted) void mirror.cancel();
       opened = true;
       mirror.sized(event);
       setReconnecting(id, false);
-      // A followed stream replays in order, so the last event read names the phase.
       setPhase(
         id,
         event.event === "verifying" || event.event === "finishing"
@@ -198,12 +197,10 @@ export function followNpuDownload(
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
-      if (cancelWanted.has(id)) return false;
+      if (following.get(id)?.cancelWanted) return false;
       outcome = "error";
       failure = description;
-      const name =
-        npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
-      toast.error(`Could not download ${name}`, { description });
+      toast.error(`Could not download ${nameOf(id)}`, { description });
       return false;
     };
     let stalledReconnects = 0;
@@ -217,7 +214,6 @@ export function followNpuDownload(
           onProgress,
         );
         await refreshNpuModels();
-        // A followed pull can end before its stream opens; the list says how.
         if (completed || listedDownloaded(id)) return true;
         if (reconnected) fail("The download ended without finishing.");
         return false;
@@ -243,8 +239,7 @@ export function followNpuDownload(
           }
         }
         await refreshNpuModels();
-        // A cancel that lands while finishing can still leave the model registered: the list
-        // shows it, but the caller asked for nothing to happen (no model switch).
+        // A cancel while finishing may leave the model listed; still return false.
         if (error instanceof NpuDownloadCancelled) return false;
         if (listedDownloaded(id)) return true;
         return fail(error instanceof Error ? error.message : String(error));
@@ -257,8 +252,6 @@ export function followNpuDownload(
     return done;
   }).finally(() => {
     following.delete(id);
-    mirrors.delete(id);
-    cancelWanted.delete(id);
     mirror.finish(outcome, failure);
     useNpuCatalogStore.setState((state) => {
       const progress = { ...state.progress };
@@ -270,13 +263,13 @@ export function followNpuDownload(
       return { progress, reconnecting, phases };
     });
   });
-  following.set(id, job);
+  following.set(id, { job, mirror, cancelWanted: false });
   return job;
 }
 
-/** Picks up the pulls the backend still runs, as after a page reload. */
 export async function followRunningNpuDownloads(): Promise<void> {
   const running = await listNpuDownloads().catch(() => []);
+  if (!isAccountOwner()) return;
   for (const { model, percent } of running) {
     void followNpuDownload(model, { follow: true, percent });
   }

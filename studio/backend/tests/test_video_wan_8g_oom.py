@@ -311,6 +311,22 @@ def test_price_scales_with_branches_and_compute_width():
     assert V.wan_ti2v_denoise_mib(tokens = 0) == V._WAN_TI2V_FIXED_MIB
 
 
+def test_one_timestep_row_per_frame_lowers_the_price_by_the_table(monkeypatch):
+    t = 27_280
+    table_mib = t * 7 * 3072 * 2 / 2**20
+    for branches, held in (("plain", 1), ("paired", 2)):
+        full = V.wan_ti2v_denoise_mib(tokens = t, branches = branches)
+        rows = V.wan_ti2v_denoise_mib(tokens = t, branches = branches, frame_rows = True)
+        assert full - rows == pytest.approx(held * table_mib * V._WAN_TI2V_PRICE_MARGIN, abs = 2)
+    from core.inference import video_wan_time_rows
+
+    state = _state()
+    _with_router(monkeypatch, state)
+    for held, branches in ((False, "plain"), (True, "paired")):
+        monkeypatch.setattr(video_wan_time_rows, "holds_frame_rows", lambda pipe, held = held: held)
+        assert _plan(state, floor = _FLOOR, available = 9_400)["branches"] == branches
+
+
 def test_c8_8gb_fp16_runs_the_branches_one_call_each(monkeypatch):
     state = _state()
     _with_router(monkeypatch, state)

@@ -35,7 +35,7 @@ test("no modal anywhere means nothing is blocked", () => {
 });
 
 test("the trigger's own pointer-events is not modal ownership", () => {
-  // The MCP hint anchor is pointer-events-none but still inside the dropdown's layer.
+  // The MCP hint anchor is pointer-events-none inside the dropdown's layer.
   assert.equal(isBlockedByActiveModal(trigger("none", "auto", "none")), false);
 });
 

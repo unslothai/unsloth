@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 float16 loads (fp16-only cards) read bf16 as stored instead of converting each component on the host.
-
-The text encoder keeps its bf16 Linears / Embeddings with an exact per-call cast; a transformer that a native quant
-rebuilds is read as stored, quantised from the float16 rounding of each weight, then left exactly as a float16 load
-would hold it. Every check here compares against the widened float16 load bit for bit."""
-
 from __future__ import annotations
 
 import copy
@@ -28,7 +22,6 @@ FP16, BF16, FP32 = torch.float16, torch.bfloat16, torch.float32
 
 
 def _widened_fp16(model, keep = ()):
-    """What from_pretrained(torch_dtype=float16) yields from a bf16 checkpoint."""
     with torch.no_grad():
         for name, p in model.named_parameters():
             if not any(k in name for k in keep):
@@ -37,7 +30,6 @@ def _widened_fp16(model, keep = ()):
 
 
 def _with_subnormals_(model):
-    """bf16 weights that do not survive a float16 round trip (below float16's normal range)."""
     with torch.no_grad():
         for m in model.modules():
             if isinstance(m, torch.nn.Linear):
@@ -49,7 +41,6 @@ def _with_subnormals_(model):
 
 
 def _pair(seed = 0):
-    """(bf16 stored model, its widened float16 twin)."""
     model, kw = _tiny_flux3()
     keep = tuple(model._keep_in_fp32_modules or ())
     stored = _with_subnormals_(_stored_bf16(model, keep = keep))
@@ -85,10 +76,9 @@ def test_storage_dtype_float16_kill_switch(monkeypatch):
 
 def test_transformer_storage_routing():
     pick = f3.transformer_storage_dtype
-    # default: only a wider compute dtype reads the transformer as stored (a dense float16 one would cast per step)
+    # Only a wider compute dtype reads as stored: a dense float16 one would cast per step.
     assert pick(BF16, FP32, None) is BF16
     assert pick(BF16, FP16, None) is None
-    # a native quant rebuilds the Linears: read as stored at any width
     assert pick(BF16, FP16, True) is BF16
     assert pick(BF16, FP32, True) is BF16
     assert pick(BF16, FP32, False) is None
@@ -138,7 +128,6 @@ def test_native_int8_from_stored_bf16_equals_the_float16_build():
     for k in a:
         assert a[k].dtype == b[k].dtype and a[k].shape == b[k].shape, k
         assert torch.equal(_bits(a[k]), _bits(b[k])), k
-    # nothing casts per call any more, and the marker that skips QKV fusion is gone
     assert not any(type(m).__name__.startswith("ManualCast") for m in stored.modules())
     assert mc.manual_cast_info(stored) is None
     assert sorted(type(m).__name__ for m in stored.modules()) == sorted(
@@ -147,7 +136,6 @@ def test_native_int8_from_stored_bf16_equals_the_float16_build():
 
 
 def test_codes_round_through_the_compute_dtype_first():
-    """Round through float16 first: bf16 to float16 is inexact below float16's normal range."""
     from core.inference.diffusion_native_quant import native_linear_class
 
     cls = native_linear_class()
@@ -157,7 +145,7 @@ def test_codes_round_through_the_compute_dtype_first():
     stored = copy.deepcopy(lin).to(BF16)
     widened = copy.deepcopy(stored).to(FP16)
     assert not torch.equal(stored.weight.float(), widened.weight.float())
-    # the first float owner converts whole (module.dtype); the Linear under test stays stored
+    # The first float owner converts whole (module.dtype); the tested Linear stays stored.
     mc.apply_manual_cast_(torch.nn.Sequential(torch.nn.Linear(1, 1).to(BF16), stored), FP16)
     assert type(stored).__name__ == "ManualCastLinear"
     want = cls(widened, "int8", act_int8 = True, rot_group = 0)
@@ -165,7 +153,7 @@ def test_codes_round_through_the_compute_dtype_first():
     assert got.compute_dtype is FP16
     assert torch.equal(got.weight_q, want.weight_q)
     assert torch.equal(got.weight_scale, want.weight_scale)
-    # the uncast bf16 values themselves quantise differently: the round through float16 is what makes them agree
+    # Raw bf16 values quantise differently: rounding through float16 makes them agree.
     raw = torch.nn.Linear(256, 4, bias = False).to(FP32)
     with torch.no_grad():
         raw.weight.copy_(stored.weight.float())
@@ -245,8 +233,6 @@ def test_qwen3vl_float16_manual_cast_matches_the_float16_load():
 
 
 def test_undo_never_reads_the_weight_of_a_quantised_linear():
-    """A native quantised Linear dequantises its whole weight on ``.weight``: the undo must not touch it."""
-
     class Quantised(torch.nn.Module):
         @property
         def weight(self):

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A retired FLUX.3 full copy that is already complete on disk keeps loading from disk. The copies were retired for
-size and hold the base's own files, so redirecting one to its base would need the base's -FP8 mirror: offline that is
-a LocalEntryNotFoundError for a model the install already holds, online the same weights downloaded again. An
-incomplete copy still loads through the base."""
+"""A complete retired copy keeps loading; redirecting needs the base's -FP8 mirror."""
 
 import json
 from unittest.mock import patch
@@ -25,7 +22,6 @@ def _write(path, data = b"x"):
 
 
 def _flux3_pipeline(root, *, complete = True):
-    """A FLUX.3 Modular Diffusers layout with every folder the loader reads (tiny placeholder weights)."""
     _write(root / flux3.FLUX3_INDEX, json.dumps({"_class_name": "Flux3ModularPipeline"}).encode())
     _write(root / "model.safetensors")
     _write(root / "text_encoder" / "config.json", b"{}")
@@ -53,7 +49,6 @@ def _snapshot(
 
 @pytest.fixture
 def offline_hub(tmp_path, monkeypatch):
-    """HF offline mode with a live hub cache under tmp_path; any Hub lookup is a cache miss."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(
         "utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path / "hub")
@@ -62,7 +57,6 @@ def offline_hub(tmp_path, monkeypatch):
 
 
 def _load_reads_local_index(request):
-    """What the FLUX.3 loader does first with the request: resolve the fetch repo, then read its manifest (cache only)."""
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     fetched = df.prefer_ungated_mirror(request.model_path)
@@ -107,7 +101,6 @@ def test_an_incomplete_copy_still_loads_through_its_base(tmp_path, offline_hub):
     snapshot = str(_snapshot(tmp_path, complete = False))
     request = DiffusionLoadRequest(model_path = snapshot, display_repo_id = _COPY)
     assert (request.model_path, request.display_repo_id) == (_BASE, None)
-    # Named by id, with only that partial snapshot cached.
     assert DiffusionLoadRequest(model_path = _COPY).model_path == _BASE
 
 
@@ -122,18 +115,16 @@ def test_a_copy_not_on_disk_loads_through_its_base(offline_hub):
 
 
 def test_the_copy_named_by_id_needs_its_main_ref(tmp_path, offline_hub):
-    """A load by id resolves refs/main, so a lone commit-pinned snapshot with no main ref cannot serve it offline."""
+    """A load by id needs refs/main to serve a snapshot offline."""
     snapshot = _snapshot(tmp_path)
     (snapshot.parent.parent / "refs" / "main").unlink()
     assert not df.retired_copy_loads_from_disk(_COPY)
     assert DiffusionLoadRequest(model_path = _COPY).model_path == _BASE
-    # Its path still loads from disk: a snapshot path needs no ref.
     assert df.retired_copy_loads_from_disk(str(snapshot))
 
 
 @pytest.mark.parametrize("by_id", [False, True])
 def test_its_root_transformer_pick_loads_the_copy_as_its_pipeline(tmp_path, offline_hub, by_id):
-    """The root model.safetensors is the copy's own transformer, so the pick loads the copy's pipeline from disk."""
     snapshot = str(_snapshot(tmp_path))
     source = _COPY if by_id else snapshot
     request = DiffusionLoadRequest(
@@ -153,7 +144,7 @@ def test_its_root_transformer_pick_loads_the_copy_as_its_pipeline(tmp_path, offl
 
 
 def _hf_cache_snapshot(tmp_path):
-    """A complete copy as huggingface_hub stores it: every snapshot file a symlink into blobs/."""
+    """HF cache layout: snapshot files are symlinks into blobs/."""
     import os
 
     snapshot = _snapshot(tmp_path)
@@ -168,8 +159,7 @@ def _hf_cache_snapshot(tmp_path):
 
 @pytest.mark.parametrize("pick", ["pipeline", "root"])
 def test_a_snapshot_in_the_hf_cache_layout_passes_the_route_validator(tmp_path, offline_hub, pick):
-    """The root file of a cached snapshot resolves into blobs/, outside the snapshot, which a single-file pick of that
-    path refuses ("gguf_filename must resolve to a file inside the repo"); as the pipeline load it validates."""
+    """A single-file pick refuses a root file resolving into blobs/, outside the snapshot."""
     from core.inference.diffusion import DiffusionBackend
 
     snapshot = str(_hf_cache_snapshot(tmp_path))
@@ -203,7 +193,7 @@ def test_a_root_transformer_pick_missing_its_file_loads_the_copys_pipeline(tmp_p
 
 
 def test_a_copy_without_transformer_weights(tmp_path, offline_hub):
-    """Its pipeline goes via the base; a companion base only has its config read, so it stays."""
+    """A companion base only has its config read, so it stays."""
     snapshot = str(_snapshot(tmp_path, complete = False))
     root = DiffusionLoadRequest(
         model_path = snapshot, gguf_filename = "model.safetensors", model_kind = "single_file"
@@ -213,7 +203,6 @@ def test_a_copy_without_transformer_weights(tmp_path, offline_hub):
         model_path = "/models/klein.gguf", gguf_filename = "klein.gguf", base_repo = snapshot
     )
     assert gguf.base_repo == snapshot
-    # A pipeline redirected to the base cannot use it as its base either: the pipeline opens the transformer weights.
     pipeline = DiffusionLoadRequest(model_path = snapshot, base_repo = snapshot, model_kind = "pipeline")
     assert (pipeline.model_path, pipeline.base_repo) == (_BASE, _BASE)
 
@@ -221,7 +210,7 @@ def test_a_copy_without_transformer_weights(tmp_path, offline_hub):
 def test_the_auto_switch_loads_a_copy_in_an_earlier_models_folder_from_its_snapshot(
     tmp_path, offline_hub
 ):
-    """By-id loads only see the active cache, so an earlier Models copy must load by snapshot."""
+    """By-id loads only see the active cache."""
     import asyncio
 
     from core.inference import media_auto_switch as mas

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""MiniMax-H3 GGUF: a Radeon PC with room starts from Q4_K, every other PC from UD-Q3_K_XL."""
+
+from types import SimpleNamespace
+
+import pytest
+
+import core.inference.video_gguf_default as gd
+
+REPO = "unsloth/MiniMax-H3-GGUF"
+Q3 = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+Q4 = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+REF_Q4 = "minimax_h3_ref2va_pruned-Q4_K.gguf"
+REF_Q6 = "minimax_h3_ref2va_pruned-Q6_K.gguf"
+FILES = [
+    Q3,
+    Q4,
+    "minimax_h3_fl2va_pruned-Q8_0.gguf",
+    REF_Q4,
+    REF_Q6,
+    "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+]
+
+
+@pytest.fixture
+def pc(monkeypatch):
+    def _set(
+        backend = "rocm",
+        ram = 62.0,
+        card = 16.0,
+        shares_ram = False,
+        from_disk = False,
+        engine = None,
+        pageable = False,
+        replaced = False,
+    ):
+        import torch
+
+        monkeypatch.delenv(gd.H3_LARGER_DEFAULT_ENV, raising = False)
+        monkeypatch.setattr(gd, "_cached_names", lambda _repo: [])
+        monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", lambda: int(ram * 1024))
+        monkeypatch.setattr(
+            "core.inference.diffusion_device.resolve_diffusion_device_target",
+            lambda *a, **k: SimpleNamespace(backend = backend),
+        )
+        monkeypatch.setattr(
+            "core.inference.host_pinning.device_integrated_status", lambda *a: shares_ram
+        )
+        monkeypatch.setattr(
+            "core.inference.video_minimax_h3._h3_gguf_maps_from_disk", lambda *a: from_disk
+        )
+        monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_cpp_binary", lambda: engine)
+        monkeypatch.setattr(
+            "core.inference.sd_cpp_args.vulkan_pageable_offload", lambda _binary: pageable
+        )
+        monkeypatch.setattr("core.inference.sd_cpp_backend._pin_moved", lambda *_a: replaced)
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda *a: SimpleNamespace(total_memory = int(card * 1024**3)),
+        )
+
+    return _set
+
+
+def _listed(names, downloaded = ()):
+    from hub.services.models.gguf_variants import _default_variant_key
+    from hub.utils.gguf import gguf_variant_key
+
+    rows = [
+        SimpleNamespace(filename = n, quant = gguf_variant_key(n)) for n in names if "qwen" not in n
+    ]
+    ready = [row for row in rows if row.filename in downloaded]
+    key = _default_variant_key(ready or rows, REPO)
+    return next(row.filename for row in rows if row.quant == key)
+
+
+@pytest.mark.parametrize(
+    "setup, want",
+    [
+        (dict(ram = 62), Q4),
+        (dict(ram = 46.5), Q4),
+        (dict(ram = 62, card = 11.98), Q4),
+        (dict(ram = 62, card = 8), Q3),
+        (dict(ram = 31), Q3),
+        (dict(ram = 31, from_disk = True), Q4),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli"), Q3),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli", pageable = True), Q4),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli", replaced = True), Q4),
+        (dict(ram = 15.5, from_disk = True), Q3),
+        (dict(ram = 62, shares_ram = True), Q4),
+        (dict(ram = 46.5, shares_ram = True), Q3),
+        (dict(ram = 31, shares_ram = True, from_disk = True), Q3),
+        (dict(ram = 62, shares_ram = None), Q3),
+        (dict(ram = 62, backend = "cuda"), Q3),
+        (dict(ram = 62, backend = "mps"), Q3),
+        (dict(ram = 62, backend = "xpu"), Q3),
+        (dict(ram = 62, backend = "cpu"), Q3),
+    ],
+)
+def test_the_list_and_the_load_take_the_same_file(pc, setup, want):
+    pc(**setup)
+    assert gd.pick_default_denoiser(REPO, FILES) == want
+    assert _listed(FILES) == want
+
+
+def test_the_switch_and_unreadable_hardware_keep_the_smaller_file(pc, monkeypatch):
+    pc()
+    monkeypatch.setenv(gd.H3_LARGER_DEFAULT_ENV, "0")
+    assert gd.pick_default_denoiser(REPO, FILES) == Q3
+    monkeypatch.delenv(gd.H3_LARGER_DEFAULT_ENV)
+
+    def _broken():
+        raise OSError("no reading")
+
+    monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", _broken)
+    assert gd.pick_default_denoiser(REPO, FILES) == Q3
+
+
+def test_reference_videos_and_other_repos_are_untouched(pc, monkeypatch):
+    pc()
+    with_card = gd.pick_default_denoiser(REPO, FILES, h3_task = "ref2va")
+    assert with_card == REF_Q6
+    ltx = ["ltx-2.5-22b-dev-UD-Q3_K_XL.gguf", "ltx-2.5-22b-dev-Q4_K.gguf"]
+    assert gd.pick_default_denoiser("unsloth/LTX-2.5-GGUF", ltx) == ltx[0]
+    assert gd.pick_default_denoiser(REPO, [Q3, REF_Q4]) == Q3
+
+
+@pytest.mark.parametrize(
+    "setup, held, want",
+    [
+        (dict(ram = 62), (Q3,), Q3),
+        (dict(ram = 62), (Q3, Q4), Q4),
+        (dict(ram = 62, card = 8), (Q3, Q4), Q3),
+        (dict(ram = 62), (REF_Q6,), Q4),
+        (dict(ram = 31), (Q4,), Q4),
+        (dict(ram = 31), (), Q3),
+        (dict(backend = "cuda"), (FILES[2],), Q3),
+        (dict(backend = "cuda"), (Q4,), Q3),
+    ],
+)
+def test_a_file_on_the_disk_is_used_and_nothing_else_is_fetched(pc, monkeypatch, setup, held, want):
+    import huggingface_hub
+
+    pc(**setup)
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(FILES))
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: list(held))
+    assert gd.resolve_default_video_gguf(REPO) == want
+    # The page's list before it knows which rows are complete, as when the text encoder is missing.
+    assert _listed(FILES) == want
+
+
+def test_other_repos_read_neither_hardware_nor_disk(monkeypatch):
+    def _never(*_a, **_k):
+        raise AssertionError("read for another repo")
+
+    for name in ("_h3_larger_file_allowed", "_h3_larger_file_fits", "_cached_names"):
+        monkeypatch.setattr(gd, name, _never)
+    names = ["model-UD-Q3_K_XL.gguf", "model-Q4_K.gguf"]
+    assert gd.default_for_this_pc(names[0], names, "someone/Model-GGUF") == names[0]
+    assert gd.default_for_this_pc(None, names, "someone/Model-GGUF") is None
+
+
+@pytest.mark.parametrize(
+    "ram_gib, shared, mapped",
+    [
+        (gd._H3_LARGER_RAM_GIB, False, False),
+        (gd._H3_LARGER_SHARED_RAM_GIB, True, False),
+        (gd._H3_LARGER_MAPPED_RAM_GIB, False, True),
+    ],
+)
+def test_the_smallest_pc_that_starts_from_q4_k_may_load_it(ram_gib, shared, mapped):
+    from core.inference import video_minimax_h3 as h3
+
+    gib = 1024**3
+    fit = h3.h3_native_memory_fit(
+        ("--offload-to-cpu",),
+        accelerator = "vulkan",
+        memory_mode = None,
+        dit_bytes = int(10.64 * gib),
+        te_bytes = h3.H3_NATIVE_AUTO_PAIR_BYTES[1],
+        vae_bytes = h3.H3_NATIVE_VAE_PAIR_BYTES,
+        pinned_free_bytes = int(ram_gib / 2 * gib),
+        host_ram_bytes = int((ram_gib - 5.5) * gib),
+        reserve_pinned = shared,
+        pageable_offload = True,
+        mappable = mapped,
+    )
+    assert fit.refusal is None

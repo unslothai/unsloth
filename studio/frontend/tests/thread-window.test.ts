@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sliding mount window math; the .tsx glue is pinned in progressive-mount-glue.test.ts.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -44,7 +42,6 @@ const meta = (index: number, weight = 20, role = index % 2 ? "assistant" : "user
   renders: true,
 });
 
-/** Rows of one height stacked from `firstTop`, as the glue would measure them. */
 function stack(win: RowWindow, firstTop: number, height: number): MountedRow[] {
   const rows: MountedRow[] = [];
   for (let index = win.start; index < win.end; index += 1) {
@@ -77,16 +74,14 @@ test("a part's weight is the lines it renders: text by line, collapsed parts by 
   assert.equal(messageWeight(undefined), 0);
   assert.equal(messageWeight([{ type: "text", text: "abcd" }]), 1);
   assert.equal(messageWeight([{ type: "text", text: "a\nb\nc" }]), 3);
-  // A long line wraps; forty short lines of code are forty lines, not one paragraph.
   assert.equal(messageWeight([{ type: "text", text: "x".repeat(450) }]), 6);
   const code = Array.from({ length: 40 }, () => "let a = 1;").join("\n");
   assert.equal(messageWeight([{ type: "text", text: code }]), 40);
   const tool = messageWeight([{ type: "tool-call" }]);
   assert.ok(tool > 0);
-  // A reasoning block renders collapsed however long it ran, so its text is not counted.
+  // Reasoning renders collapsed, so its text is not counted.
   assert.equal(messageWeight([{ type: "reasoning", text: "x".repeat(50_000) }]), tool);
   assert.ok(messageWeight([{ type: "image" }]) > tool);
-  // Sources are inline badges on lines the text already counted.
   assert.equal(messageWeight([{ type: "source" }]), 0);
 });
 
@@ -108,14 +103,12 @@ test("a message that renders no row takes no room", () => {
 
 test("the estimate learns what a line takes in each role from the rows measured so far", () => {
   const heights = new RowHeights();
-  // Replies here run 40px per line (code, tables), well off the prior.
   for (let index = 1; index < 41; index += 2) {
     const lines = 40 + index;
     heights.measure(meta(index, lines), 72 + lines * 40);
   }
   const guess = heights.heightOf(meta(999, 200));
   assert.ok(Math.abs(guess - (72 + 8000)) < 250, `expected about 8072, got ${guess}`);
-  // Prompts were not measured, so they keep their own prior rather than the replies' density.
   const prompt = heights.heightOf(meta(998, 2, "user"));
   assert.ok(prompt < 300, `a short prompt was estimated at ${prompt}`);
 });
@@ -138,7 +131,7 @@ test("measuring a row again replaces what it taught the estimate", () => {
   const once = new RowHeights();
   once.measure(meta(1, 80), 2000);
   const twice = new RowHeights();
-  // A row is measured while it is still rendering, then again at its settled height.
+  // A row is measured while still rendering, then again once settled.
   twice.measure(meta(1, 80), 90);
   twice.measure(meta(1, 80), 2000);
   assert.equal(twice.heightOf(meta(7, 180)), once.heightOf(meta(7, 180)));
@@ -154,7 +147,6 @@ test("the spacers are the heights of the rows on either side of the window", () 
     bottom: 107 + 108 + 109,
   });
   assert.deepEqual(spacerHeights(heights, metas, { start: 0, end: 10 }), { top: 0, bottom: 0 });
-  // A window past a thread that shrank counts nothing twice.
   assert.deepEqual(spacerHeights(heights, metas.slice(0, 3), { start: 5, end: 9 }), {
     top: 100 + 101 + 102,
     bottom: 0,
@@ -163,24 +155,18 @@ test("the spacers are the heights of the rows on either side of the window", () 
 
 test("a thread opens on the tail, sized by height and capped in rows", () => {
   const cover = VIEW + WINDOW_REACH_PX;
-  // Tall replies: two rows already cover the reach.
   assert.deepEqual(initialRowWindow(600, () => 2000, cover), { start: 598, end: 600 });
-  // Short rows: the row cap bounds the first commit.
   assert.deepEqual(initialRowWindow(6000, () => 20, cover), { start: 5984, end: 6000 });
 });
 
 test("a thread is windowed by its height, not its message count", () => {
   const cover = VIEW + WINDOW_REACH_PX;
-  // A few turns of very long replies (an agent run) is exactly the thread that needs it.
   assert.deepEqual(initialRowWindow(10, () => 12_000, cover), { start: 9, end: 10 });
-  // Many short messages are cheap to mount whole.
   assert.equal(initialRowWindow(200, () => 100, cover), null);
   const rows = Math.ceil(WINDOW_MIN_TOTAL_PX / 500);
   assert.equal(initialRowWindow(rows - 1, () => 500, cover), null, "just under the height floor");
   assert.notEqual(initialRowWindow(rows, () => 500, cover), null, "at the height floor");
-  // Too few messages to leave any out, however tall.
   assert.equal(initialRowWindow(WINDOW_MIN_ROWS - 1, () => 50_000, cover), null);
-  // The tail that fits reaches the first row: nothing would be withheld.
   assert.equal(initialRowWindow(WINDOW_MIN_ROWS, () => 5000, 1_000_000, 64), null);
 });
 
@@ -191,7 +177,6 @@ test("messages that render nothing do not use up the opening rows", () => {
 });
 
 test("a reader at rest inside the reach keeps the window as it is", () => {
-  // Fourteen 500px rows from 2500px above the viewport to 4500px below its top.
   const win = { start: 100, end: 114 };
   const rows = stack(win, -WINDOW_REACH_PX - 500, 500);
   assert.ok(sameWindow(slide(win, rows), win));
@@ -199,7 +184,7 @@ test("a reader at rest inside the reach keeps the window as it is", () => {
 
 test("scrolling up mounts rows above, a step at a time, and never past the first", () => {
   const win = { start: 100, end: 110 };
-  // The first mounted row starts 300px above the viewport: 1700px of the reach are uncovered.
+  // Starting 300px above the viewport leaves 1700px of reach uncovered.
   const next = slide(win, stack(win, -300, 500));
   assert.equal(next.start, 96, "four 500px rows cover the 1700px gap");
   assert.equal(next.end, 110);
@@ -211,7 +196,7 @@ test("scrolling up mounts rows above, a step at a time, and never past the first
 
 test("scrolling down mounts rows below, up to the end of the thread", () => {
   const win = { start: 100, end: 107 };
-  // Seven rows end 1000px below the viewport top, leaving 1800px of lower reach open.
+  // Seven rows end 1000px below the viewport top: 1800px of lower reach is open.
   const next = slide(win, stack(win, -2500, 500));
   assert.equal(next.start, 100);
   assert.equal(next.end, 111);
@@ -229,7 +214,7 @@ test("rows past the keep distance unmount; rows between reach and keep stay", ()
   assert.equal(next.start, firstKept?.index);
   assert.equal(next.end, (lastKept?.index ?? 0) + 1);
   assert.ok(next.start > win.start && next.end < win.end);
-  // Hysteresis: a row just past the reach is not dropped the moment it leaves it.
+  // Hysteresis: a row just past the reach is not dropped.
   const near = { start: 100, end: 112 };
   assert.ok(sameWindow(slide(near, stack(near, -WINDOW_REACH_PX - 700, 500)), near));
 });
@@ -241,10 +226,8 @@ test("nothing unmounts while trimming is held", () => {
 });
 
 test("a pinned row is held apart from the window, not by stretching the window to it", () => {
-  // Rows the next window leaves out but the reader is working in: before it, inside it, after it.
   const win = withPins({ start: 300, end: 310 }, [104, 305, 599, 600], 600);
   assert.deepEqual(win, { start: 300, end: 310, pins: [104, 599] });
-  // No pin leaves a plain window, so it compares equal to one that never had any.
   assert.deepEqual(withPins({ start: 300, end: 310, pins: [104] }, [], 600), { start: 300, end: 310 });
   assert.ok(!sameWindow(win, { start: 300, end: 310 }));
   assert.ok(!sameWindow(win, { start: 300, end: 310, pins: [104, 598] }));
@@ -257,9 +240,8 @@ test("the thread is laid out as rows and the spacers standing in for the rest", 
       slot.kind === "row" ? slot.index : `${slot.name}[${slot.from},${slot.to})`,
     );
   assert.deepEqual(names({ start: 3, end: 5 }, 8), ["top[0,3)", 3, 4, "bottom[5,8)"]);
-  // A full mount keeps its two spacers, so the nodes survive the window closing and re-opening.
+  // A full mount keeps both spacers so their nodes survive re-windowing.
   assert.deepEqual(names(null, 3), ["top[0,0)", 0, 1, 2, "bottom[3,3)"]);
-  // Each pin is its own row, and the spacers against the window stop at the nearest pin.
   assert.deepEqual(names({ start: 10, end: 12, pins: [2, 6, 15, 19] }, 20), [
     "gap[0,2)", 2, "gap[3,6)", 6, "top[7,10)", 10, 11, "bottom[12,15)", 15, "gap[16,19)", 19,
     "gap[20,20)",
@@ -270,7 +252,6 @@ test("the thread is laid out as rows and the spacers standing in for the rest", 
     else for (let index = slot.from; index < slot.to; index += 1) covered.push(index);
   }
   assert.deepEqual(covered, Array.from({ length: 20 }, (_, index) => index));
-  // A window clamped to a thread that shrank, and a pin past its end.
   assert.deepEqual(names({ start: 2, end: 9, pins: [7] }, 4), ["top[0,2)", 2, 3, "bottom[4,4)"]);
 });
 
@@ -285,19 +266,16 @@ test("the spacers against the window stop at a pinned row", () => {
     bottom: 112 + 113 + 114,
   });
   assert.deepEqual(spacerRows({ start: 10, end: 12 }, 20), { topFrom: 0, bottomTo: 20 });
-  // A window that starts right after a pin has a leading spacer standing for no rows.
   assert.deepEqual(spacerRows({ start: 7, end: 12, pins: [6] }, 20), { topFrom: 7, bottomTo: 20 });
 });
 
 test("a window follows a thread that grows at its tail and is clamped to one that shrinks", () => {
   const tail = { start: 590, end: 600 };
   assert.deepEqual(followCount(tail, 600, 602), { start: 590, end: 602 });
-  // A reader further up is left where they are, on the same object.
   const middle = { start: 300, end: 310 };
   assert.equal(followCount(middle, 600, 602), middle);
   assert.deepEqual(followCount(tail, 600, 595), { start: 590, end: 595 });
   assert.equal(followCount(tail, 600, 590), null);
-  // Pins come along: one the tail grew over is the window's now, one past the end is gone.
   assert.deepEqual(followCount({ start: 300, end: 310, pins: [100, 599] }, 600, 598), {
     start: 300,
     end: 310,
@@ -312,11 +290,11 @@ test("a window follows a thread that grows at its tail and is clamped to one tha
 
 test("a jump above the window re-opens it on the row the offset lands on", () => {
   const win = { start: 500, end: 510 };
-  // The viewport now sits 20 rows (10,000px) above the first mounted row.
+  // The viewport is 20 rows (10,000px) above the first mounted row.
   const firstTop = 10_000 + VIEW;
   const rows = stack(win, firstTop, 500);
   const next = slide(win, rows, { threadTop: firstTop - 500 * 500 });
-  // Offset into the spacer: (500 rows * 500px) - 10,800px = row 478.4.
+  // (500 rows * 500px) - 10,800px into the spacer is row 478.4.
   assert.equal(next.start, 478);
   assert.ok(next.end > next.start && next.end <= next.start + 5);
   assert.ok(next.end <= win.start, "the old rows are dropped, not kept across the gap");
@@ -342,7 +320,7 @@ test("a jump accounts for what the leading spacer carries beyond its rows", () =
   const win = { start: 500, end: 510 };
   const firstTop = 10_000 + VIEW;
   const plain = slide(win, stack(win, firstTop, 500), { threadTop: firstTop - 500 * 500 });
-  // 1000px of slack: the same viewport offset is two rows earlier in the thread.
+  // 1000px of slack puts the same offset two rows earlier.
   const slack = slide(win, stack(win, firstTop, 500), {
     threadTop: firstTop - 500 * 500 - 1000,
     slack: 1000,
@@ -352,7 +330,7 @@ test("a jump accounts for what the leading spacer carries beyond its rows", () =
 
 test("a short hop past the mounted rows extends the window instead of dropping it", () => {
   const win = { start: 100, end: 110 };
-  // The viewport is 1000px above the first row: inside the keep distance.
+  // 1000px above the first row is inside the keep distance.
   const next = slide(win, stack(win, 1000 + VIEW, 500));
   assert.ok(next.start < win.start);
   assert.ok(next.end > next.start);
@@ -375,7 +353,7 @@ test("a window past a thread that shrank is clamped before it is planned", () =>
 test("sliding converges: the planned window is a fixed point once the reach is covered", () => {
   let win: RowWindow = { start: 500, end: 501 };
   for (let step = 0; step < 50; step += 1) {
-    // The reader holds row 500's top at the viewport top; rows are 500px.
+    // Row 500's top stays at the viewport top; rows are 500px.
     const next = slide(win, stack(win, (win.start - 500) * 500, 500));
     if (sameWindow(next, win)) {
       assert.ok(win.start <= 496, "the upper reach is covered");
@@ -404,18 +382,14 @@ test("a full mount widens both ways and ends unrestricted", () => {
 
 test("a full mount pass is bounded by estimated height, not only by rows", () => {
   const win = { start: 100, end: 110 };
-  // Short messages: the row cap is what bounds the pass, as before.
   assert.deepEqual(planFill(win, 1000, 32, () => 200), { start: 68, end: 142 });
-  // Very long replies: the budget stops the pass after a few rows, split between both sides.
   const tall = planFill(win, 1000, 32, () => 6000);
   assert.deepEqual(tall, { start: 98, end: 111 });
   assert.ok((win.start - 98 + (111 - win.end)) * 6000 <= FILL_BUDGET_PX);
-  // A row taller than the whole budget still mounts, one a pass: a full mount must finish.
+  // A row taller than the budget still mounts, so a full mount finishes.
   assert.deepEqual(planFill(win, 1000, 32, () => FILL_BUDGET_PX * 3), { start: 99, end: 110 });
-  // Messages that render nothing cost nothing and do not count as the row a pass must add.
   const sparse = planFill(win, 1000, 32, (index) => (index % 2 ? 0 : FILL_BUDGET_PX * 3));
   assert.deepEqual(sparse, { start: 99, end: 111 }, "row 99 renders nothing; row 110 is the pass");
-  // One side exhausted: the other takes the whole budget.
   assert.deepEqual(planFill({ start: 0, end: 10 }, 1000, 32, () => 5000), { start: 0, end: 14 });
   let current: RowWindow | null = { start: 598, end: 600 };
   let passes = 0;
@@ -443,10 +417,8 @@ test("a fully mounted thread re-opens its window only when enough would unmount"
   assert.ok(win != null);
   assert.ok(win.start > 280 && win.start < 300);
   assert.ok(win.end > 300 && win.end < 320);
-  // Short thread: under the height floor, so it stays whole.
   const small = { start: 0, end: 40 };
   assert.equal(planEngage(stack(small, -2000, 200), 40, VIEW), null);
-  // Tall, but one long reply the reader is in; the rows after it are not worth a commit.
   const giant: MountedRow[] = [{ index: 0, top: -20_000, bottom: 22_000 }];
   for (let index = 1; index < 9; index += 1) {
     giant.push({ index, top: 22_000 + (index - 1) * 300, bottom: 22_000 + index * 300 });
@@ -457,27 +429,21 @@ test("a fully mounted thread re-opens its window only when enough would unmount"
 
 test("re-opening counts the rows on both sides of the reader", () => {
   const all = { start: 0, end: 200 };
-  // The reader is at the top: everything to unmount is below.
   const below = planEngage(stack(all, 0, 500), 200, VIEW);
   assert.deepEqual(below?.start, 0);
   assert.ok(below != null && below.end < 20);
-  // At the tail: everything to unmount is above.
   const above = planEngage(stack(all, -199 * 500, 500), 200, VIEW);
   assert.ok(above != null && above.start > 180);
   assert.equal(above?.end, 200);
 });
 
 test("the leading spacer takes a height surprise, so the reader's row does not move", () => {
-  // Rows mounted above came out 120px taller than estimated: the spacer gives that back.
   assert.deepEqual(absorbShift(5000, 120, false), { spacer: 4880, scroll: 0 });
-  // Shorter than estimated: the spacer grows.
   assert.deepEqual(absorbShift(5000, -80, false), { spacer: 5080, scroll: 0 });
 });
 
 test("only what the spacer cannot take is left for a scroll correction", () => {
-  // The spacer runs out: the rest is a scroll write.
   assert.deepEqual(absorbShift(100, 250, false), { spacer: 0, scroll: 150 });
-  // At the first row there is no spacer; whatever it still held is corrected by scrolling.
   assert.deepEqual(absorbShift(0, 40, true), { spacer: 0, scroll: 40 });
   assert.deepEqual(absorbShift(300, 40, true), { spacer: 0, scroll: -260 });
 });
@@ -490,17 +456,14 @@ test("a window holding the tail also holds the prompt its reply answers", () => 
   assert.deepEqual(holdTailTurn({ start: 9, end: 10 }, 10, 8), { start: 8, end: 10 });
   assert.deepEqual(holdTailTurn({ start: 5, end: 10 }, 10, 8), { start: 5, end: 10 });
   assert.deepEqual(holdTailTurn({ start: 9, end: 10 }, 10, -1), { start: 9, end: 10 });
-  // A window away from the tail is the reader's, not the tail's.
   assert.deepEqual(holdTailTurn({ start: 2, end: 6 }, 10, 1), { start: 2, end: 6 });
   assert.equal(holdTailTurn(null, 10, 8), null);
-  // A prompt many rows up (a long agent turn) is not worth mounting everything between.
   const far = { start: 50, end: 60 };
   assert.deepEqual(holdTailTurn(far, 60, 50 - TAIL_TURN_MAX_ROWS - 1), far);
   assert.deepEqual(holdTailTurn(far, 60, 50 - TAIL_TURN_MAX_ROWS), {
     start: 50 - TAIL_TURN_MAX_ROWS,
     end: 60,
   });
-  // A pin the widened window now covers is no longer a pin.
   assert.deepEqual(holdTailTurn({ start: 9, end: 10, pins: [2, 8] }, 10, 7), {
     start: 7,
     end: 10,
@@ -531,13 +494,11 @@ test("numbered equations are counted where KaTeX's page-wide counters would coun
   // A comment is not a tag: KaTeX drops it to the end of the line.
   assert.equal(numberedEquations(text("$$\\begin{equation}a % \\notag\n\\end{equation}$$")), 1);
   assert.equal(numberedEquations(text("$$\\begin{equation}a = 5\\%\\notag\\end{equation}$$")), 0);
-  // A nested environment's or a group's rows are not the outer one's.
   assert.equal(
     numberedEquations(text("$$\\begin{align}f &= \\begin{cases}1\\\\0\\end{cases}\\\\ g &= 2\\end{align}$$")),
     2,
   );
   assert.equal(numberedEquations(text("$$\\begin{gather}\\substack{a\\\\b}\\\\c\\end{gather}$$")), 2);
-  // Only display math renders them: bare, inline-coded or fenced, they are text.
   assert.equal(numberedEquations(text("\\begin{equation}a=b\\end{equation}")), 0);
   assert.equal(numberedEquations(text("Use `$$\\begin{equation}a\\end{equation}$$` here")), 0);
   assert.equal(
@@ -555,7 +516,6 @@ test("numbered equations are counted where KaTeX's page-wide counters would coun
 test("a spacer carries the equation counts of the rows it stands for", () => {
   const heights = new RowHeights();
   const metas = [0, 1, 2].map((index) => ({ ...meta(index), equations: index }));
-  // Estimated from the text until a row is counted in the DOM.
   assert.deepEqual(heights.equationsIn(metas, 0, 3), { html: 3, mathml: 3 });
   heights.countEquations(metas[2], { html: 5, mathml: 0 });
   assert.deepEqual(heights.equationsIn(metas, 1, 3), { html: 6, mathml: 1 });
@@ -623,6 +583,6 @@ test("a reply counts as streaming while its content keeps changing", () => {
   pulse.note(["a", "b", "c"], 5000);
   assert.equal(pulse.changes, 2);
   assert.equal(pulse.streaming(5001), true);
-  // A token a second is still one stream: a transition issued between two would be restarted.
+  // A transition issued between two tokens a second apart would be restarted.
   assert.ok(STREAM_QUIET_MS >= 1000);
 });

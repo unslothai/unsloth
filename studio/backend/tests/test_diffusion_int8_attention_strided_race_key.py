@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 dispatch race names a strided cuDNN incumbent by the call each card actually times: the strided call on
-the pin's probed cards at its probed dtype, diffusers' contiguous call everywhere else."""
-
 from __future__ import annotations
 
 import types
@@ -29,7 +26,7 @@ def _clean():
 def test_strided_race_name_follows_the_call_the_card_times():
     pin = Q.StridedCudnn((0,), torch.bfloat16)
     assert D._race_name(pin, 0, torch.bfloat16) == "dispatch:_native_cudnn:strided"
-    # an unprobed card or another dtype runs diffusers' contiguous call: it shares the plain verdict
+    # Unprobed cards and other dtypes time the contiguous call and share its verdict.
     assert D._race_name(pin, 1, torch.bfloat16) == "dispatch:_native_cudnn"
     assert D._race_name(pin, 0, torch.float16) == "dispatch:_native_cudnn"
     assert D._race_name(Q.StridedCudnn((0, 1), torch.bfloat16), 1, torch.bfloat16).endswith(
@@ -47,7 +44,6 @@ def test_strided_race_name_follows_the_call_the_card_times():
     ],
 )
 def test_dispatch_race_keys_each_card_by_its_timed_call(monkeypatch, cards, dtype, expected):
-    """Each card races the pin; its verdict name says whether its timed incumbent is strided."""
     from core.inference import diffusion_int8_attention as I8
     from core.inference import rocm_bf16
 

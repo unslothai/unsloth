@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
@@ -17,6 +18,9 @@ const { useExternalProvidersStore } = await import(
 );
 const { setProviderModelCapabilities } = await import(
   "../src/features/chat/external-providers.ts"
+);
+const { sanitizeThreadScopedSettings } = await import(
+  "../src/features/chat/utils/thread-scoped-settings.ts"
 );
 type RuntimeModule = typeof chatRuntime;
 const runtimeUrl = new URL(
@@ -561,14 +565,13 @@ test("a held edit committed on leave cannot re-arm Research on an incompatible l
   assert.equal(store.getState().deepResearchEnabled, false);
   store.getState().setActiveThreadId(THREAD);
   runtime.beginThreadScopedPairing(THREAD);
-  store.getState().setMcpEnabledForChat(true);
+  store.getState().setToolsEnabled(true);
   store.getState().setActiveThreadId(null);
   const commit = runtime.commitHeldThreadScopedEditsToTheirThread();
   assert.equal(store.getState().deepResearchEnabled, false);
-  assert.equal(store.getState().mcpEnabledForChat, false);
   await commit;
   assert.equal(threadRows.rows.get(THREAD)?.deepResearchEnabled, false);
-  assert.equal(threadRows.rows.get(THREAD)?.mcpEnabledForChat, true);
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
   assert.equal(storage.get("unsloth_chat_deep_research_enabled"), "true");
   store.getState().clearCheckpoint();
   store.getState().setCheckpoint(MODEL, null);
@@ -738,6 +741,172 @@ test("enabling Search on a chat whose stored Research is clamped off clears the 
   assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
   assert.equal(threadRows.rows.get(THREAD)?.deepResearchEnabled, false);
   assert.equal(runtime.threadScopedOverride("deepResearchEnabled"), false);
+});
+
+async function bootKimi(t: TestContext) {
+  const runtime = await boot(t);
+  const store = runtime.useChatRuntimeStore;
+  useExternalProvidersStore.getState().setProviders([{
+    id: "kimi",
+    providerType: "kimi",
+    name: "Kimi fixture",
+    baseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k2.5"],
+    createdAt: 0,
+    updatedAt: 0,
+  }]);
+  setProviderModelCapabilities("kimi", { "kimi-k2.5": { studio_tools: true } });
+  store.getState().setCheckpoint("external::kimi::kimi-k2.5", null);
+  store.setState({ supportsTools: true, supportsBuiltinWebSearch: true, reasoningEnabled: false });
+  const armResearchThenThinking = () => {
+    store.getState().setToolsEnabled(true);
+    store.getState().setDeepResearchEnabled(true);
+    store.getState().setReasoningEnabled(true);
+  };
+  const seen = () => {
+    const { toolsEnabled, reasoningEnabled, deepResearchEnabled } = store.getState();
+    return { search: toolsEnabled, thinking: reasoningEnabled, research: deepResearchEnabled };
+  };
+  const open = (id: string | null) => {
+    store.getState().setActiveThreadId(id);
+    store.getState().applyThreadScopedSettings(
+      id,
+      id === null ? null : sanitizeThreadScopedSettings(threadRows.rows.get(id) ?? {}),
+    );
+  };
+  const reopen = async () => {
+    await runtime.awaitThreadScopedSettingsWrite(THREAD);
+    open("another-chat");
+    await runtime.awaitThreadScopedSettingsWrite(THREAD);
+    open(THREAD);
+  };
+  const openResearchChat = () => {
+    threadRows.rows.set(THREAD, { toolsEnabled: false, reasoningEnabled: false });
+    threadRows.rows.set("another-chat", { toolsEnabled: false, reasoningEnabled: false, deepResearchEnabled: false });
+    open(THREAD);
+    armResearchThenThinking();
+  };
+  const grantFullAccess = (threadId: string) =>
+    store.getState().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "session" });
+  return { runtime, store, armResearchThenThinking, seen, open, reopen, openResearchChat, grantFullAccess };
+}
+
+test("Search stays off after Research when Kimi is thinking", async (t) => {
+  const { store, armResearchThenThinking, seen } = await bootKimi(t);
+  armResearchThenThinking();
+  store.getState().setDeepResearchEnabled(false);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  assert.equal(store.getState().codeToolsEnabled, true);
+});
+
+test("Search switched on over Research turns on when Kimi is thinking", async (t) => {
+  const { store, armResearchThenThinking, seen } = await bootKimi(t);
+  armResearchThenThinking();
+  // The Search button's two writes.
+  store.getState().setToolsEnabled(true);
+  store.getState().setReasoningEnabled(false, { persist: false });
+  assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+});
+
+test("a prompt queued under Research keeps Kimi thinking, without Search", async (t) => {
+  const { snapshotQueuedChatRunSettings } = await import(
+    "../src/features/chat/utils/queued-chat-run-settings.ts"
+  );
+  const { runtime, store, armResearchThenThinking } = await bootKimi(t);
+  armResearchThenThinking();
+  const thinking = runtime.withDeepResearchSpent(snapshotQueuedChatRunSettings(store.getState()));
+  assert.deepEqual([thinking.toolsEnabled, thinking.codeToolsEnabled, thinking.reasoningEnabled], [false, true, true]);
+  store.getState().setReasoningEnabled(false);
+  const plain = runtime.withDeepResearchSpent(snapshotQueuedChatRunSettings(store.getState()));
+  assert.deepEqual([plain.toolsEnabled, plain.reasoningEnabled], [true, false]);
+});
+
+test("a Kimi chat saved with Research and Thinking reopens with both, also after the run", async (t) => {
+  const { store, seen, reopen, openResearchChat } = await bootKimi(t);
+  openResearchChat();
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
+  store.getState().setDeepResearchEnabled(false, { remember: false });
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+});
+
+test("visiting a chat with Full access keeps the Search a Kimi chat paused for Research", async (t) => {
+  const { store, seen, reopen, openResearchChat, grantFullAccess } = await bootKimi(t);
+  openResearchChat();
+  grantFullAccess("another-chat");
+  await reopen();
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
+  store.getState().setReasoningEnabled(false);
+  store.getState().setDeepResearchEnabled(false);
+  assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+});
+
+test("a Kimi chat given Full access during Research reopens with Thinking", async (t) => {
+  const { runtime, seen, reopen, openResearchChat, grantFullAccess } = await bootKimi(t);
+  openResearchChat();
+  await runtime.awaitThreadScopedSettingsWrite(THREAD);
+  grantFullAccess(THREAD);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
+});
+
+test("leaving a Kimi Research chat for a temporary one keeps its Thinking and Research", async (t) => {
+  const { store, seen, reopen, openResearchChat } = await bootKimi(t);
+  openResearchChat();
+  store.getState().setIncognito(true);
+  store.getState().setActiveThreadId(null);
+  store.getState().setIncognito(false);
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
+});
+
+for (const research of [true, false]) {
+  test(`a new Kimi chat never has both Search and Thinking, ${research ? "after" : "without"} Research`, async (t) => {
+    const { store, seen, open, openResearchChat } = await bootKimi(t);
+    store.getState().setToolsEnabled(false);
+    store.setState({ reasoningEnabled: true });
+    if (research) openResearchChat();
+    else {
+      open(THREAD);
+      store.getState().setToolsEnabled(true);
+      store.getState().setReasoningEnabled(true);
+      store.getState().setToolsEnabled(false, { persist: false });
+    }
+    store.getState().setDeepResearchEnabled(false);
+    assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+    open(null);
+    assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+  });
+}
+
+test("Fetch switched on in Compare while Research is on stays on", async (t) => {
+  const runtime = await boot(t);
+  const store = runtime.useChatRuntimeStore;
+  const seen = () => [store.getState().webFetchToolsEnabled, store.getState().deepResearchEnabled];
+  store.setState({ supportsBuiltinWebFetch: true });
+  store.getState().setDeepResearchEnabled(true);
+  store.getState().setWebFetchToolsEnabled(true);
+  assert.deepEqual(seen(), [true, true]);
+  // Each pane's model load sets the pills it supports.
+  store.setState({ supportsTools: true, ...runtime.resolveToolsEnabledOnLoad(true), deepResearchEnabled: true });
+  assert.deepEqual(seen(), [true, true]);
+  store.getState().setDeepResearchEnabled(false);
+  store.getState().setDeepResearchEnabled(true);
+  assert.deepEqual(seen(), [true, true]);
+
+  store.getState().setWebFetchToolsEnabled(false);
+  store.getState().setDeepResearchEnabled(false);
+  assert.deepEqual(seen(), [false, false]);
+});
+
+test("a Research turn leaves Fetch out", () => {
+  const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
+  assert.match(adapter, /webFetchToolsEnabled &&\s*!deepResearchArmed &&\s*providerSupportsBuiltinWebFetch\(/);
 });
 
 test("Research follows the providers store when the browser mirror is empty", async (t) => {

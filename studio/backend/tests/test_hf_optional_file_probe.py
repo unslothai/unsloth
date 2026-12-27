@@ -17,7 +17,6 @@ import huggingface_hub
 
 
 def _http_error(name: str, *, fallback: str | None = None) -> Exception:
-    """Build an HTTP-shaped error for either supported Hub exception layout."""
     import requests
 
     from huggingface_hub import errors
@@ -60,7 +59,6 @@ def _patch_metadata(monkeypatch, behavior):
 
 
 def test_the_real_remote_404_reads_as_absent(monkeypatch):
-    """Both supported Hub exception layouts report a remote 404 as absent."""
     _patch_metadata(
         monkeypatch,
         _raise(_http_error("RemoteEntryNotFoundError", fallback = "EntryNotFoundError")),
@@ -76,7 +74,6 @@ def test_a_remote_404_is_the_only_absent_answer(monkeypatch):
 
 
 def test_offline_is_not_absence(monkeypatch):
-    """A local cache miss means offline, not remote absence."""
     _patch_metadata(monkeypatch, _raise(LocalEntryNotFoundError("offline")))
 
     assert hf_file_definitely_absent("Org/Model", "adapter_config.json") is False
@@ -93,7 +90,6 @@ def test_offline_is_not_absence(monkeypatch):
     ids = ["gated", "missing-repo", "timeout", "unexpected"],
 )
 def test_every_other_failure_falls_through_to_the_caller(monkeypatch, make_exc):
-    """Only confirmed remote 404s may short-circuit caller behavior."""
     _patch_metadata(monkeypatch, _raise(make_exc()))
 
     assert hf_file_definitely_absent("Org/Model", "config.json") is False
@@ -106,7 +102,6 @@ def test_a_present_file_is_not_absent(monkeypatch):
 
 
 def test_an_unimportable_hub_is_not_an_answer(monkeypatch):
-    """An import failure is not proof of absence."""
     import builtins
 
     real_import = builtins.__import__
@@ -122,7 +117,6 @@ def test_an_unimportable_hub_is_not_an_answer(monkeypatch):
 
 
 def test_the_probe_writes_nothing_to_the_cache(monkeypatch, tmp_path):
-    """A 404 probe leaves refs, snapshots, and no-exist markers unchanged."""
     repo_dir = tmp_path / "models--Org--Model"
     (repo_dir / "refs").mkdir(parents = True)
     (repo_dir / "snapshots" / ("a" * 40)).mkdir(parents = True)
@@ -163,7 +157,6 @@ def test_a_present_adapter_config_still_resolves_its_base(monkeypatch, tmp_path)
 
 
 def test_the_chat_template_search_skips_paths_the_listing_does_not_name(monkeypatch):
-    """The existing path lookup must gate absent template downloads."""
     from picker import service
 
     listed: list[str] = []
@@ -195,9 +188,7 @@ def _functions(path: Path) -> dict:
 
 
 def _called_names(node: ast.AST) -> set[str]:
-    """Every function and method name called anywhere inside *node*, nested defs included. A
-    read handed to the rejected-token retry (``call_hub_with_anonymous_retry(hf_hub_download,
-    ...)``) is called by it, so it counts as called here."""
+    """A function passed to call_hub_with_anonymous_retry counts as called."""
     names: set[str] = set()
     for child in ast.walk(node):
         if not isinstance(child, ast.Call):

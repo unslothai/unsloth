@@ -93,6 +93,7 @@ import { useAudioModelSlot } from "./hooks/use-audio-model-slot";
 import { useCloneGeneration } from "./hooks/use-clone-generation";
 import { useConvertGeneration } from "./hooks/use-convert-generation";
 import { adoptEditSource, useEditGeneration } from "./hooks/use-edit-generation";
+import { useGenerationRun } from "./hooks/use-generation-run";
 import { useSeparateGeneration } from "./hooks/use-separate-generation";
 import { useSpeakConnection } from "./hooks/use-speak-connection";
 import { useSpeechGeneration } from "./hooks/use-speech-generation";
@@ -353,8 +354,7 @@ export function AudioPage({
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
-      // Do not leave Generate enabled against residency the backend can no longer confirm. A later
-      // refresh adopts the recovered runtime.
+      // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
@@ -585,6 +585,24 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
+  const runGeneration = useGenerationRun({
+    busyRef,
+    setBusy,
+    updateGenerationPhase,
+    generateAbort,
+    setMode,
+    setAdvancedOpen,
+    refreshStatus,
+    activeRef,
+    modeRef,
+    refreshGallery,
+    selectClip: selectGeneratedClip,
+    setFallbackClip,
+    setSelectedId,
+    pendingTranscribeRelease,
+    replayQueuedTtsPick,
+  });
+
   const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
@@ -630,41 +648,17 @@ export function AudioPage({
   } = useSpeechGeneration({
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     refreshGallery,
     selectClip: selectGeneratedClip,
     setFallbackClip,
     setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     connection,
   });
 
   const music = useMusicGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     lyrics: prompt,
     description: audioInstructions,
     advancedOptionSpecs,
@@ -699,19 +693,7 @@ export function AudioPage({
     busy,
     busyRef,
     setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
     sttReady: cloneSttReady,
@@ -719,61 +701,20 @@ export function AudioPage({
   });
   const convert = useConvertGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const edit = useEditGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const separate = useSeparateGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     audioDevice,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     audioOptionValues,
   });
   const generationPresentation = audioGenerationPresentation(
@@ -1104,8 +1045,7 @@ export function AudioPage({
       }
       if (rememberedModelIsGone(id, inventory)) forgetModel(id);
     }
-    // A listing newer than the delete was just judged, so the marker is spent; kept, a package
-    // marker would forget a folder downloaded again later.
+    // A kept marker would forget a package folder downloaded again later.
     for (const repoId of settledDeleteMarkers(deleted, inventory)) {
       deleted.delete(repoId);
     }
@@ -1610,8 +1550,7 @@ export function AudioPage({
     if (!source) return;
     const target = transcribeTarget;
     alignerDownload.runWithAligner(transcribeOptions.request.timestamps, () => {
-      // The download can outlast the click: run only while Transcribe still shows the same audio
-      // and model, so a connection picked meanwhile never receives audio nobody sent it.
+      // The download can outlast the click: run only if Transcribe shows the same audio and model.
       if (
         !activeRef.current ||
         modeRef.current !== "transcribe" ||
@@ -1867,8 +1806,6 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      {/* Keep the tabs centered over the preview at every width. The model rail holds at its
-          (draggable) width when space permits and shrinks only to preserve the controls. */}
       <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(

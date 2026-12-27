@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply that degenerates into one repeated character (NaN logits: Qwen4 streams "/" every step) is cut short,
-its llama-server slot is erased so the next turn does not restore the poisoned state, and the user gets an error."""
+"""A one-character loop poisons the slot state, so the slot is erased."""
 
 import contextlib
 import functools
@@ -254,3 +253,62 @@ def test_a_slash_run_after_a_tool_parse_retry_erases_the_retry_slot(monkeypatch)
         )
     assert info.value.friendly == DEGENERATE_OUTPUT_MESSAGE
     assert erased == [3]
+
+
+# ── An endless cycle of ordinary text (#26859) ──
+
+
+_CYCLE = "(??) (??) (16,? ) "
+
+
+def _looping(field, n):
+    lead = [_sse({"reasoning_content": "Let me see. "})]
+    if field == "content":
+        lead.append(_sse({"content": "Here it is: "}))
+    return lead + [_sse({field: _CYCLE}) for _ in range(n)] + [_sse(finish = "length"), _DONE]
+
+
+def _final(backend):
+    # Tools are spent after one round, so the answer comes from the closing pass.
+    tool = {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}
+    return backend.generate_chat_completion_with_tools(
+        messages = [{"role": "user", "content": "hi"}],
+        tools = [tool],
+        max_tool_iterations = 0,
+        max_tokens = 400_000,
+    )
+
+
+def _texts(events):
+    return [e for e in events if isinstance(e, str)] + [
+        e["text"] for e in events if isinstance(e, dict) and e.get("type") == "content"
+    ]
+
+
+@pytest.mark.parametrize("run", [_plain, _tools, _final])
+@pytest.mark.parametrize("field, limit", [("reasoning_content", 32_768), ("content", 262_144)])
+def test_an_endless_cycle_ends_the_reply_and_keeps_it(monkeypatch, run, field, limit):
+    sent = _looping(field, 3 * limit // len(_CYCLE))
+    backend, _closed, erased = _backend(monkeypatch, [sent], busy_slots = set())
+    monkeypatch.setattr(backend, "_llama_post_json", lambda *_a, **_k: None)
+    events = list(run(backend))
+    shown = max(_texts(events), key = len)
+    assert limit <= len(shown) <= limit + 3_000
+    assert "Let me see." in shown and "</think>" in shown
+    kinds = [e.get("type") for e in events if isinstance(e, dict)]
+    assert kinds.count("repeating") == 1
+    meta = [e for e in events if isinstance(e, dict) and e.get("type") == "metadata"]
+    # one reply, not gone on with; a client sees an ordinary cut
+    assert len(meta) == 1 and meta[0]["finish_reason"] == "length"
+    assert "reasoning_checkpoint" not in meta[0]
+    assert erased == []
+
+
+@pytest.mark.parametrize("run", [_plain, _tools, _final])
+def test_a_line_asked_for_4000_times_arrives_whole(monkeypatch, run):
+    line = "The quick brown fox jumps over the lazy dog.\n"
+    stream = [_sse({"content": line}) for _ in range(4_000)] + [_sse(finish = "stop"), _DONE]
+    backend, _closed, _erased = _backend(monkeypatch, [stream], busy_slots = set())
+    events = list(run(backend))
+    assert max(_texts(events), key = len).strip() == (line * 4_000).strip()
+    assert not any(isinstance(e, dict) and e.get("type") == "repeating" for e in events)

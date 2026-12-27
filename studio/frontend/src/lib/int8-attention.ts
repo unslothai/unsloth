@@ -20,7 +20,7 @@ export const INT8_ATTENTION_HINT =
 export const ATTENTION_SELECT_HINT =
   "Attention kernel. Auto upgrades to cuDNN fused attention on NVIDIA when a speed profile is active. sage is SageAttention 2, one INT8 attention option (without a local install Unsloth fetches the Hugging Face kernels-hub build, which runs on Ampere, Ada and Hopper GPUs, and any other GPU keeps the default): fast (10-40%) but can black-frame some families (Qwen, Wan), so it never engages automatically. Studio's own INT8 attention kernel is the separate INT8 attention control below.";
 
-/** Null leaves the select alone (older backend, sd.cpp, MLX); a declined "on" snaps to "off". */
+/** Null leaves the select alone; a declined "on" snaps to "off". */
 export function int8AttentionSelection(
   resolved: ResolvedControl | undefined | null,
 ): Int8AttentionChoice | null {

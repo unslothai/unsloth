@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SDPA stays off cuDNN for the calls torch later refused (pytorch#193893, #196678).
-CPU only: versions and capability are mocked; the wrapper is checked via the backend flags it runs under."""
+"""CPU only: versions and capability are mocked."""
 
 import shutil
 import sys
@@ -19,14 +18,14 @@ import unsloth.import_fixes as fixes  # noqa: E402
 @pytest.mark.parametrize(
     "torch_version, cudnn, cap, expected",
     [
-        ("2.13.0+cu130", 92000, (10, 0), True),  # the issue's B200 setup on 2.13
-        ("2.11.0+cu128", 91900, (10, 0), True),  # the original report
-        ("2.12.1+cu130", 92000, (10, 3), True),  # GB300 / B300
-        ("2.13.0+cu130", 92000, (11, 0), True),  # Thor
-        ("2.13.0+cu130", 92500, (10, 0), True),  # 9.25.0 still broken
+        ("2.13.0+cu130", 92000, (10, 0), True),
+        ("2.11.0+cu128", 91900, (10, 0), True),
+        ("2.12.1+cu130", 92000, (10, 3), True),
+        ("2.13.0+cu130", 92000, (11, 0), True),
+        ("2.13.0+cu130", 92500, (10, 0), True),
         ("2.13.0+cu130", 92400, (10, 0), True),
-        ("2.13.0+cu130", 92401, (10, 0), False),  # 9.24.1 fixed
-        ("2.13.0+cu130", 92501, (10, 0), False),  # 9.25.1 fixed
+        ("2.13.0+cu130", 92401, (10, 0), False),
+        ("2.13.0+cu130", 92501, (10, 0), False),
         ("2.13.0+cu130", 92600, (10, 0), False),
         ("2.13.0+cu126", 91002, (10, 0), False),  # cu126 wheels ship cuDNN 9.10.2
         ("2.13.0+cu130", 91800, (10, 0), False),
@@ -46,13 +45,13 @@ def test_decode_gate(torch_version, cudnn, cap, expected):
 @pytest.mark.parametrize(
     "torch_version, cudnn, cap, expected",
     [
-        ("2.14.1+cu130", 92400, (9, 0), True),  # what pip install unsloth gets on H100
+        ("2.14.1+cu130", 92400, (9, 0), True),
         ("2.14.0+cu130", 92400, (9, 0), True),
-        ("2.13.0+cu130", 92000, (9, 0), True),  # the issue's version
+        ("2.13.0+cu130", 92000, (9, 0), True),
         ("2.11.0+cu128", 91900, (9, 0), True),
-        ("2.14.0+cu130", 92501, (9, 0), True),  # 9.25.1 still broken (issue comment)
+        ("2.14.0+cu130", 92501, (9, 0), True),  # 9.25.1 still broken
         ("2.14.0+cu126", 91002, (9, 0), True),  # torch's own guard is any cuDNN < 9.26
-        ("2.14.0+cu130", 92600, (9, 0), False),  # cuDNN 9.26 fixed
+        ("2.14.0+cu130", 92600, (9, 0), False),
         ("2.15.0+cu132", 92600, (9, 0), False),
         ("2.15.0+cu132", 92400, (9, 0), False),  # torch 2.15 refuses it itself
         ("2.14.0+cu130", 92400, (10, 0), False),
@@ -269,7 +268,7 @@ class TestWrapper:
             F.scaled_dot_product_attention(q, q, q)
         with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):  # cuDNN-only: left alone
             F.scaled_dot_product_attention(q, q, q)
-        with sdpa_kernel([SDPBackend.FLASH_ATTENTION]):  # cuDNN already off
+        with sdpa_kernel([SDPBackend.FLASH_ATTENTION]):
             F.scaled_dot_product_attention(q, q, q)
         assert [_flags(c) for c in calls] == [
             dict(cudnn = False, flash = False, efficient = False, math = True),
@@ -284,7 +283,7 @@ class TestWrapper:
         assert F.scaled_dot_product_attention is wrapped
 
     def test_compiled_fullgraph(self, recorder, monkeypatch):
-        # Must trace without a graph break, with the backend switch around the real SDPA.
+        # Must trace without a graph break.
         F, _ = recorder
         monkeypatch.setattr(fixes, "_sdpa_cudnn_known_bad", lambda *a: "dq_nan")
         real = torch._C._nn.scaled_dot_product_attention
@@ -327,7 +326,7 @@ def test_cudnn_off_tests_the_key_length_value():
 
 @pytest.fixture
 def cpu_dq_nan(monkeypatch):
-    """CPU SDPA as an affected H100: only the device check is mocked."""
+    """Only the device check is mocked."""
     import torch.nn.functional as F
 
     length = getattr(fixes, "_sdpa_cudnn_dq_nan_length", lambda k: k.shape[-2] % 128 == 64)
@@ -357,7 +356,6 @@ def _qkv(s_kv):
 
 @pytest.mark.parametrize("strict", [False, True])
 def test_compiled_dynamic_key_length_is_not_specialized(cpu_dq_nan, strict):
-    # One graph for lengths on and off 64 mod 128; strict mark_dynamic must compile.
     wrapped = cpu_dq_nan
     graphs = []
 
@@ -380,7 +378,6 @@ def test_compiled_dynamic_key_length_is_not_specialized(cpu_dq_nan, strict):
 
 
 def test_compiled_call_reads_policy_at_call_time(cpu_dq_nan):
-    # Compiled under one policy, called under another: the later policy decides and is kept.
     wrapped = cpu_dq_nan
     fn = torch.compile(lambda q, k, v: wrapped(q, k, v), backend = lambda gm, ex: gm.forward,
                        fullgraph = True)  # fmt: skip
@@ -393,7 +390,7 @@ def test_compiled_call_reads_policy_at_call_time(cpu_dq_nan):
         assert (cuda.flash_sdp_enabled(), cuda.math_sdp_enabled(), cuda.cudnn_sdp_enabled()) == (
             False, True, True,
         )  # fmt: skip
-    with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):  # cuDNN-only: left alone, as unwrapped SDPA
+    with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
         with pytest.raises(RuntimeError, match = "No viable backend"):
             fn(q, k, v)
         assert not cuda.math_sdp_enabled() and cuda.cudnn_sdp_enabled()
@@ -403,7 +400,7 @@ _RAISING = []
 
 
 def _raising_op():
-    """An opaque op that raises at run time (as a CUDA OOM would), not while Dynamo traces it."""
+    """Raises at run time, as a CUDA OOM would, not while Dynamo traces."""
     if not _RAISING:
 
         @torch.library.custom_op("unsloth_cudnn_sdpa_probe::boom", mutates_args = ())
@@ -420,7 +417,6 @@ def _raising_op():
 
 @pytest.mark.parametrize("mode", ["plain", "eager_graph"])
 def test_raising_sdpa_restores_the_policy(cpu_dq_nan, monkeypatch, mode):
-    # A raising SDPA (e.g. OOM) still restores the flags, also from an FX graph.
     import torch.nn.functional as F
 
     boom = _raising_op()
@@ -464,7 +460,7 @@ def _probe_op():
 
 @pytest.fixture
 def probe_dq_nan(cpu_dq_nan, monkeypatch):
-    """cpu_dq_nan over the probe op: an output of 2 * q ran the cuDNN kernel, 3 * q a fallback."""
+    """An output of 2 * q ran the cuDNN kernel, 3 * q a fallback."""
     import torch.nn.functional as F
 
     probe = _probe_op()
@@ -487,7 +483,7 @@ def _sdp_flags():
 
 @pytest.fixture
 def cudnn_sdp_on():
-    """Start from torch's default, cuDNN SDPA on: importing vLLM turns it off process-wide."""
+    """Importing vLLM turns cuDNN SDPA off process-wide."""
     was = torch.backends.cuda.cudnn_sdp_enabled()
     torch.backends.cuda.enable_cudnn_sdp(True)
     yield
@@ -506,7 +502,7 @@ _INDUCTOR = pytest.param(
 @pytest.mark.parametrize("backend", ["aot_eager", _INDUCTOR])
 @pytest.mark.parametrize("first", ["cudnn_only", "fallback"])
 def test_aot_compiled_call_follows_a_later_policy(cudnn_sdp_on, probe_dq_nan, backend, first):
-    # AOTAutograd fixes the backend at trace time: a later policy must not keep the old kernel.
+    # AOTAutograd fixes the backend at trace time.
     wrapped = probe_dq_nan
     fn = torch.compile(lambda q, k, v: wrapped(q, k, v), backend = backend, fullgraph = True,
                        dynamic = False)  # fmt: skip
@@ -518,7 +514,7 @@ def test_aot_compiled_call_follows_a_later_policy(cudnn_sdp_on, probe_dq_nan, ba
                 before = _sdp_flags()
                 ratio = (fn(q, k, v) / q).detach().flatten()[0].item()
                 expected = 3.0 if hit and policy is CUDNN_MATH else 2.0
-                assert ratio == pytest.approx(expected, rel = 0.01), (s_kv, policy)  # fp16 2q / 3q
+                assert ratio == pytest.approx(expected, rel = 0.01), (s_kv, policy)
                 eager = (wrapped(q, k, v) / q).detach().flatten()[0].item()
                 assert eager == pytest.approx(expected, rel = 0.01)
                 assert _sdp_flags() == before
@@ -549,7 +545,6 @@ def _cell(wrapper, name):
 
 
 def test_overlapping_calls_keep_cudnn_off(recorder):
-    # A call starting while another holds cuDNN off still runs without cuDNN after the first restores.
     import threading
 
     F, calls = recorder
@@ -600,7 +595,6 @@ def test_overlapping_calls_keep_cudnn_off(recorder):
 
 
 def test_many_threads_never_see_cudnn(recorder):
-    # 8 threads: every matching call runs with cuDNN off; flag back on, nothing held, at the end.
     import threading
     import time
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 prompt kernels of the ROCm library: set on Linux for a model that sits whole on one gfx1201 card, only when the
-installed libraries read each switch, on gfx1200 with the automatic expert cache, and on Strix Halo (gfx1151)."""
-
 from __future__ import annotations
 
 import struct
@@ -202,10 +199,23 @@ def test_strix_halo_user_value_wins(tmp_path, name):
     assert got == ({} if name in GFX11 else {k: v for k, v in STRIX_ALL.items() if k != name})
 
 
-def test_strix_halo_on_windows_stays_off(tmp_path, monkeypatch):
+def test_strix_halo_on_windows(tmp_path, monkeypatch):
     binary = _build(tmp_path, hip = STRIX_HIP, hip_name = "ggml-hip.dll", llama_name = "llama.dll")
     assert _strix(binary) == STRIX_ALL
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _strix(binary) == STRIX_ALL
+    assert _strix(binary, backend = "rocm", n_gpus = None) == STRIX_ALL
+    assert _strix(binary, [*STRIX, "--fit", "on"]) == {}
+    assert _strix(binary, backend = "vulkan") == {}
+    assert _strix(binary, [*STRIX, "--cache-type-v", "q8_0"]) == {}
+    assert _strix(binary, [*STRIX, "-ngl", "20"]) == {}
+    for gfx in ("gfx1100", "gfx1200", "gfx1201"):
+        assert _strix(binary, gfx = gfx) == {}
+        assert _strix(binary, RESIDENT, gfx = gfx, backend = "rocm") == {}
+    monkeypatch.setenv(GROUP, "0")
+    assert _strix(binary) == {}
+    monkeypatch.delenv(GROUP)
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset())
     assert _strix(binary) == {}
 
 
@@ -306,6 +316,19 @@ def test_strix_halo_moe_switches(tmp_path, monkeypatch, arch):
     assert _moe(tmp_path, arch) == {}
     monkeypatch.delenv(GROUP)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({arch}))
+    assert _moe(tmp_path, arch) == want
+    monkeypatch.setattr(lc, "_HIP_PROMPT_GFX11_WINDOWS", frozenset({"qwen4exp"}))
+    assert _moe(tmp_path, arch) == {}
+
+
+@pytest.mark.parametrize("arch", MOE)
+def test_strix_halo_moe_on_windows_as_shipped(tmp_path, monkeypatch, arch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _moe(tmp_path, arch) == MOE[arch][1]
+    assert _moe(tmp_path, arch, ["--fit", "on"]) == {}
+    assert _moe(tmp_path, arch, backend = "vulkan") == {}
+    monkeypatch.setenv(GROUP, "off")
     assert _moe(tmp_path, arch) == {}
 
 

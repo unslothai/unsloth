@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The GPUs section: contract parsing, the one-line summary, the override checks, and the rule that a
- * 0 or 1 GPU host (or a backend without the multi-GPU routes) sends nothing new. */
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -381,8 +378,12 @@ test("a refused choice shows only the refusal, not the mode it resolved to", () 
   );
 });
 
-test("Auto offload becomes Off beside a layout that cannot block swap, a typed count is kept", async () => {
+test("Auto offload becomes Off beside a layout the install cannot stream layers under", async () => {
   const { offloadForLayout } = await import("../src/features/training/lib/parallel-plan.ts");
+  const withAxes = (offload_axes?: unknown) =>
+    normalizeParallelCapabilities({ ...capabilitiesBody(2), offload_axes });
+  const every = withAxes(["cp", "dp", "ep", "fsdp", "pp", "tp"]);
+  const ddpOnly = withAxes(["dp"]);
   for (const fields of [
     { parallel_mode: "fsdp2" as const },
     { parallel_mode: "tp" as const },
@@ -398,9 +399,20 @@ test("Auto offload becomes Off beside a layout that cannot block swap, a typed c
     { parallel_mode: "custom" as const, parallel_spec: "fsdp_size=2" },
     { parallel_mode: "custom" as const, parallel_spec: "dp_shard=2" },
   ]) {
-    assert.equal(offloadForLayout("auto", fields), 0, JSON.stringify(fields));
-    assert.equal(offloadForLayout(8, fields), 8, JSON.stringify(fields));
+    const where = JSON.stringify(fields);
+    assert.equal(offloadForLayout("auto", fields, every), "auto", where);
+    // DDP alone: an older Unsloth, and a backend or a page state that does not say.
+    for (const caps of [ddpOnly, withAxes(), null]) {
+      assert.equal(offloadForLayout("auto", fields, caps), 0, where);
+      assert.equal(offloadForLayout(8, fields, caps), 8, where);
+    }
   }
+  // unsloth_zoo too old for tensor parallel alone.
+  const noTp = withAxes(["cp", "dp", "ep", "fsdp", "pp"]);
+  assert.equal(offloadForLayout("auto", { parallel_mode: "tp" }, noTp), 0);
+  assert.equal(offloadForLayout("auto", { parallel_mode: "pp" }, noTp), "auto");
+  const mixed = { parallel_mode: "custom" as const, parallel_spec: "pp=2,tp=2" };
+  assert.equal(offloadForLayout("auto", mixed, noTp), 0);
   for (const fields of [
     {},
     { parallel_mode: "auto" as const },
@@ -411,7 +423,7 @@ test("Auto offload becomes Off beside a layout that cannot block swap, a typed c
     { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=0" },
     { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=off,tp_size=1" },
   ]) {
-    assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
+    assert.equal(offloadForLayout("auto", fields, ddpOnly), "auto", JSON.stringify(fields));
   }
 });
 

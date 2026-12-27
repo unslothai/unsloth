@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit ``flash`` on ROCm: honored only when flash_attn imports and the per-device check passes; ``auto`` and every
-NVIDIA path unchanged; the CUDA flash-attn wheel is never pip installed onto ROCm. Hermetic, CPU only."""
-
 from __future__ import annotations
 
 import importlib
@@ -17,7 +14,7 @@ import pytest
 import core.inference.diffusion_attention as att
 from core.inference.diffusion_attention import select_attention_backend
 
-try:  # before any test puts a bare flash_attn module in sys.modules (diffusers' import probes its spec)
+try:  # Import before any test puts a bare flash_attn in sys.modules, since diffusers probes its spec.
     importlib.import_module("diffusers.models.attention_dispatch")
 except Exception:  # noqa: BLE001
     pass
@@ -44,8 +41,6 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setattr(att, "_ROCM_FLASH_LOCAL", __import__("threading").local(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BUCKETS", {}, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set(), raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_SEGMENTS_MEMO", {}, raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_TRACED_KEYS", set(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BASELINE", [None], raising = False)
     monkeypatch.setattr(att, "_rocm_flash_probe_fits", lambda device, need: True, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_ROUTED", {})
@@ -136,14 +131,11 @@ def test_rocm_check_that_passed_is_not_run_at_the_next_start(monkeypatch):
 
     assert next_start() == (False, 1)
     answer[0] = True
-    assert next_start() == (True, 1)  # a failure was not stored
+    assert next_start() == (True, 1)
     answer[0] = False
     assert next_start() == (True, 0)
     assert next_start(dtype = "torch.float16") == (False, 1)
-    assert next_start(toolchain = "tc-B") == (
-        False,
-        1,
-    )  # another driver, torch, card or flash_attn build
+    assert next_start(toolchain = "tc-B") == (False, 1)
     assert next_start(toolchain = None) == (False, 1)
 
 
@@ -260,7 +252,7 @@ def test_flash_off_cuda_still_native(monkeypatch, device):
     assert select_attention_backend(_target(device), "flash", speed_active = True) is None
 
 
-# origin/main behaviour on an NVIDIA target at SM90 (flash3 in range, flash4 out). Frozen: must never move.
+# Frozen NVIDIA (SM90) behaviour from origin/main that must never move.
 _NVIDIA_EXPECTED = {
     "auto": ("_native_cudnn", None),
     "native": (None, None),
@@ -597,7 +589,6 @@ def test_candidate_never_pip_installs(monkeypatch):
 
 
 def _diffusers_flash(monkeypatch, flash_attn_func):
-    """diffusers' real FLASH backend (unguarded, restored after the test) calling ``flash_attn_func``."""
     ad = pytest.importorskip("diffusers.models.attention_dispatch")
     backends = ad._AttentionBackendRegistry._backends
     monkeypatch.setitem(backends, ad.AttentionBackendName.FLASH, ad._flash_attention)
@@ -696,7 +687,6 @@ def test_status_reason_is_derived_from_the_engaged_backend():
         return open(att.__file__.replace("diffusion_attention.py", name), encoding = "utf-8").read()
 
     image, video = read("diffusion.py"), read("video.py")
-    # the entry is read off the attention modules (attention_resolved_entry), whose auto reason is this one
     assert (
         image.count(
             "attention_resolved_entry(\n                                attention_backend, attention_engaged"
@@ -707,10 +697,6 @@ def test_status_reason_is_derived_from_the_engaged_backend():
     assert '"cuDNN fused attention upgrade"' not in image
     assert video.count("attention_resolved_entry(") == 2
     assert "cuDNN fused attention on NVIDIA" not in video
-
-
-# Masked attention (HunyuanVideo 1.5 mixed padding) must never reach diffusers' flash backend, which raises on
-# attn_mask; and every attention geometry that receives the backend must pass the timing, not only the most common one.
 
 
 def test_auto_flash_engages_only_with_the_mask_guard(monkeypatch):
@@ -735,7 +721,6 @@ def test_auto_flash_engages_only_with_the_mask_guard(monkeypatch):
     pipe, set_to = _pipe_with_attention()
     assert att.apply_attention_backend(pipe, att.ROCM_FLASH_CANDIDATE, target = _target()) == "flash"
     assert installed and set_to == ["flash"]
-    # a diffusers build whose registry cannot be guarded: auto stays native rather than risk a masked call
     monkeypatch.setattr(att, "_install_rocm_flash_dispatch_guard", lambda: False)
     pipe2, set_to2 = _pipe_with_attention()
     assert att.apply_attention_backend(pipe2, att.ROCM_FLASH_CANDIDATE, target = _target()) is None
@@ -851,7 +836,6 @@ def test_every_attention_geometry_is_timed(monkeypatch, minority_wins, engaged):
 
 
 def test_num_heads_attention_modules_are_measured():
-    # Krea 2's attention exposes num_heads, not heads: without the fallback auto could never time it.
     import types
 
     from torch import nn
@@ -896,7 +880,6 @@ def _timer(timed, flash_ms = 70.0):
 
 
 def _restart(monkeypatch):
-    """A new process: the in-memory verdicts are gone, the cache dir is not."""
     monkeypatch.setattr(att, "ROCM_FLASH_ADMISSIONS", {})
     monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_CACHE", {})
 
@@ -1022,7 +1005,6 @@ def test_unwritable_cache_dir_still_admits(monkeypatch, tmp_path):
 def test_forced_modes_neither_read_nor_write_the_cache(monkeypatch, tmp_path, mode, engaged):
     _rocm(monkeypatch)
     _apply_env(monkeypatch)
-    # a stored verdict that would say the opposite of the forced mode
     timed = []
     monkeypatch.setattr(att, "_time_rocm_flash_block", _timer(timed, 70.0 if mode == "0" else 90.0))
     att.apply_attention_backend(
@@ -1062,7 +1044,6 @@ def test_toolchain_key_names_the_flash_attn_build(monkeypatch):
     fa.__version__ = "2.8.3"
     fa.__file__ = "/x/site-packages/flash_attn/__init__.py"
     monkeypatch.setitem(sys.modules, "flash_attn", fa)
-    # A real flash_attn build already imported (a ROCm host) would answer the backend through its USE_TRITON_ROCM.
     monkeypatch.delitem(sys.modules, "flash_attn.flash_attn_interface", raising = False)
     monkeypatch.delenv("FLASH_ATTENTION_TRITON_AMD_ENABLE", raising = False)
     ck = _REAL_TOOLCHAIN_KEY("cuda:0")
@@ -1085,9 +1066,6 @@ def test_toolchain_key_names_the_flash_attn_build(monkeypatch):
     pytest.importorskip("triton")
     monkeypatch.setenv("FLASH_ATTENTION_TRITON_AMD_ENABLE", "TRUE")
     assert "|triton" in _REAL_TOOLCHAIN_KEY("cuda:0")
-
-
-# A flash_attn rebuilt in place (same version, same path) must re-time: the key fingerprints the loaded kernel files.
 
 
 def _fake_build(
@@ -1181,8 +1159,6 @@ def test_rebuilt_flash_attn_binary_forces_retiming(monkeypatch, tmp_path):
     assert len(timed) == 2
 
 
-# Malformed cached records are a cache miss (re-timed), never a verdict, and never break the verdict log.
-
 _GOOD = {
     "native_ms": 80.0,
     "flash_ms": 70.0,
@@ -1239,7 +1215,7 @@ def test_malformed_cached_record_is_retimed(monkeypatch, tmp_path, field, value)
     (path,) = _cache_files(tmp_path)
     data = json.loads(path.read_text())
     (slot,) = data["verdicts"]
-    rec = dict(_GOOD)  # a stored win: a malformed copy of it must not admit flash
+    rec = dict(_GOOD)
     if field == "drop":
         rec.pop(value)
     else:
@@ -1263,7 +1239,6 @@ def test_malformed_cached_record_is_retimed(monkeypatch, tmp_path, field, value)
 
 
 def test_non_finite_probe_verdict_is_stored_and_reused(monkeypatch, tmp_path):
-    # a flash output with NaN is a real (native) answer: stored, read back, never re-timed and never raising
     _rocm(monkeypatch)
     _apply_env(monkeypatch)
     timed = []
@@ -1328,9 +1303,6 @@ def test_verdict_log_never_raises(rec):
     att._log_rocm_flash_verdict(Log(), "cuda:0", (), rec, "cached")
 
 
-# Accuracy is judged on the raw attention output: a wrong attention the residual + FFN would hide is still rejected.
-
-
 def test_wrong_attention_is_rejected_though_the_block_would_pass(monkeypatch):
     torch = pytest.importorskip("torch")
 
@@ -1344,7 +1316,6 @@ def test_wrong_attention_is_rejected_though_the_block_would_pass(monkeypatch):
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
     # inner == hidden as in a real DiT; at 1024 tokens the block output moves only ~1.7%
     rec = att._time_rocm_flash_block("cpu", torch.bfloat16, 256, 4, 64, tokens = 1024)
-    # the old block-level check would have admitted it
     assert rec["block_rel_l1"] <= att.ROCM_FLASH_BLOCK_TOL
     assert rec["rel_l1"] > 0.15 and rec["max_rel"] > 0.1
     assert att._rocm_flash_record_ok(rec) and not att._rocm_flash_wins(
@@ -1355,9 +1326,6 @@ def test_wrong_attention_is_rejected_though_the_block_would_pass(monkeypatch):
 @pytest.mark.parametrize("max_rel, wins", [(1e-2, True), (0.2, False)])
 def test_max_abs_error_alone_rejects(max_rel, wins):
     assert att._rocm_flash_wins({**_GOOD, "max_rel": max_rel}) is wins
-
-
-# Gates are per power-of-two length bucket; an unseen bucket is timed, never inheriting 4096.
 
 
 @pytest.mark.parametrize(
@@ -1379,7 +1347,6 @@ def test_length_buckets(tokens, bucket):
 
 
 def _length_env(monkeypatch, verdicts):
-    """An auto load admitted at 4096; ``verdicts[tokens]`` is the flash_ms (native 80) the bucket probe measures."""
     _rocm(monkeypatch)
     guarded, ran = _guarded_flash(monkeypatch)
     _apply_env(monkeypatch)
@@ -1455,9 +1422,6 @@ def test_bucket_probe_error_stays_native_without_retrying_every_call(monkeypatch
     assert timed == [4096, 32768, 32768] and ran == ["native", "native", "flash"]
 
 
-# An in-forward probe sits on top of the live request's tensors; no room for it defers, never rejects.
-
-
 def test_bucket_probe_without_room_beside_the_forward_is_deferred_not_rejected(monkeypatch):
     dit, guarded, ran, timed = _length_env(monkeypatch, {4096: 70.0, 32768: 60.0})
     needs = []
@@ -1469,7 +1433,6 @@ def test_bucket_probe_without_room_beside_the_forward_is_deferred_not_rejected(m
     assert att._ROCM_FLASH_BUCKETS == {} and len(getattr(dit, att.ROCM_FLASH_DEFERRED_ATTR)) == 1
     assert att._ROCM_FLASH_ROUTED == {"timing deferred": 2}
     assert not any(k[-1] == 32768 or 32768 in k for k in att.ROCM_FLASH_ADMISSIONS)
-    # Room again at the next generation: timed and admitted.
     monkeypatch.setattr(att, "_rocm_flash_probe_fits", lambda device, need: True)
     att.begin_attention_run(types.SimpleNamespace(pipe = types.SimpleNamespace(transformer = dit)))
     dit.run(guarded, [(40000, None)])
@@ -1503,7 +1466,6 @@ def test_cfg_replica_retries_its_deferred_bucket_at_the_next_generation(monkeypa
     replica.run(guarded, [(40000, None)])
     assert timed == [4096] and ran == ["native"]
     assert len(getattr(replica, att.ROCM_FLASH_DEFERRED_ATTR)) == 1
-    # Room on the replica card at the next generation: the same (kept) replica times the bucket again.
     monkeypatch.setattr(att, "_rocm_flash_probe_fits", lambda device, need: True)
     att.begin_attention_run(types.SimpleNamespace(pipe = pipe))
     replica.run(guarded, [(40000, None)])
@@ -1562,7 +1524,7 @@ def test_traced_segments_read_the_stored_verdicts_once_per_absent_bucket(monkeyp
     first = len(loads)
     assert first == 1
     assert att._rocm_flash_bucket_known(*args) is None
-    assert len(loads) == first  # an absent slot is not re-read on every traced call
+    assert len(loads) == first
 
 
 def test_a_moved_sdpa_baseline_drops_the_in_memory_verdicts(monkeypatch):
@@ -1692,7 +1654,6 @@ def test_bucket_verdicts_persist(monkeypatch, tmp_path):
 @pytest.mark.parametrize("order", ["auto_first", "explicit_first"])
 @pytest.mark.parametrize("explicit", ["flash", "mode1"])
 def test_explicit_flash_is_never_length_gated(monkeypatch, order, explicit):
-    # an auto model and an explicitly selected one share (heads, head_dim): only the auto one's calls are gated
     _rocm(monkeypatch)
     guarded, ran = _guarded_flash(monkeypatch)
     _apply_env(monkeypatch)
@@ -1791,8 +1752,6 @@ def test_failed_forward_does_not_leave_its_gate_active(monkeypatch):
 
 
 class _Dit:
-    """A DiT whose forward makes attention calls (masked or not) through the guarded FLASH backend."""
-
     def __init__(self):
         torch = pytest.importorskip("torch")
         self.inner = torch.nn.Module()
@@ -1820,7 +1779,6 @@ class _Dit:
         return fn
 
     def run(self, guarded, specs):
-        """One forward making a call per ``(q_tokens, kv_tokens or None)``, unmasked."""
         import torch
 
         for fn in self.hooks["pre"]:
@@ -1927,7 +1885,6 @@ def test_badge_reports_the_routes_the_run_took(monkeypatch, masks, value, phrase
     assert ran == ["native" if m else "flash" for m in masks]
     entry = state.resolved["attention_backend"]
     assert entry["value"] == value and phrase in entry["reason"] and entry["source"] == "auto"
-    # report only: the engaged backend (recipes, calibration and compile keys) is untouched, nothing was switched
     assert state.attention_backend == "flash" and dit.backends == ["flash"]
     ran.clear()
     dit(guarded, [False])
@@ -1935,8 +1892,6 @@ def test_badge_reports_the_routes_the_run_took(monkeypatch, masks, value, phrase
 
 
 def test_mixed_mask_model_keeps_flash_for_unmasked_calls_across_loads(monkeypatch, tmp_path):
-    # HunyuanVideo 1.5 style: padded batches mask, unpadded ones do not. A masked-only first run changes nothing for
-    # the next load, which serves its unmasked calls on flash.
     _rocm(monkeypatch)
     guarded, ran = _guarded_flash(monkeypatch)
     _apply_env(monkeypatch)
@@ -1954,7 +1909,6 @@ def test_mixed_mask_model_keeps_flash_for_unmasked_calls_across_loads(monkeypatc
 
 
 def test_each_generation_reports_its_own_calls(monkeypatch):
-    # run 1 flash, run 2 masked only, run 3 flash: each badge describes its own run, never a lifetime mix
     _rocm(monkeypatch)
     guarded, ran = _guarded_flash(monkeypatch)
     _apply_env(monkeypatch)
@@ -1969,7 +1923,6 @@ def test_each_generation_reports_its_own_calls(monkeypatch):
 
 
 def test_compiled_run_reports_routing_untracked(monkeypatch):
-    # a compiled / graphed run never re-enters the guard's Python: the badge says routing is not tracked
     _rocm(monkeypatch)
     _guarded_flash(monkeypatch)
     _apply_env(monkeypatch)
@@ -1986,8 +1939,6 @@ def test_compiled_run_reports_routing_untracked(monkeypatch):
 
 
 def test_route_tallies_are_per_thread(monkeypatch):
-    # an image and a video forward on two threads at once: each DiT's tally gets only its own calls, and each thread's
-    # gate is its own
     import threading
 
     _rocm(monkeypatch)
@@ -2021,9 +1972,6 @@ def test_route_tallies_are_per_thread(monkeypatch):
     tally_b = getattr(b, att.ROCM_FLASH_TALLY_ATTR)
     assert tally_a == {"attn_mask": 3} and tally_b == {"flash": 1}
     assert gates["a"] == getattr(a, att.ROCM_FLASH_GATE_ATTR) and gates["b"] is None
-
-
-# The activation memory guard must not trust the flash pick when calls can run native SDPA.
 
 
 @pytest.mark.parametrize("routed, quadratic", [(True, True), (False, False)])
@@ -2072,7 +2020,7 @@ def test_diffusers_dispatch_change_retimes(monkeypatch, tmp_path):
         is_causal = False,
         scale = None,
     ):
-        return query  # a diffusers release whose flash wrapper changed
+        return query
 
     monkeypatch.setitem(backends, ad.AttentionBackendName.FLASH, _flash_attention)
     assert _REAL_TOOLCHAIN_KEY("cuda:0") != key
@@ -2080,7 +2028,6 @@ def test_diffusers_dispatch_change_retimes(monkeypatch, tmp_path):
         _pipe_with_attention()[0], att.ROCM_FLASH_CANDIDATE, target = _target()
     )
     assert len(timed) == 2
-    # a Studio guard around the same function does not change it
     monkeypatch.setitem(backends, ad.AttentionBackendName.FLASH, ad._flash_attention)
     assert _REAL_GUARD() and _REAL_TOOLCHAIN_KEY("cuda:0") == key
     del binary
@@ -2101,9 +2048,7 @@ def test_both_generate_paths_mark_the_generation_boundary(module):
     assert gens and {"begin_attention_run", "report_attention_run"} <= called
 
 
-# Compiled execution (Studio compiles the denoiser's blocks on ROCm since its regional compile probe): an auto-gated
-# DiT's traced call takes its bucket's verdict at trace time, timing the bucket then if it is unknown, and the answer is
-# baked into the graph without a graph break. Real hooks, real torch.compile on CPU.
+# An auto-gated DiT's traced call bakes its bucket's verdict into the graph without a graph break.
 
 
 class _CompiledDit(__import__("torch").nn.Module):
@@ -2177,7 +2122,7 @@ def _compiled_env(
 
 @pytest.mark.parametrize("auto", [True, False])
 def test_compiled_auto_dit_takes_the_bucket_verdict_under_real_torch_compile(monkeypatch, auto):
-    # 4096 admitted at load; 8192 untimed until a traced call needs it, and it wins; 16384 loses
+    # 4096 is admitted at load, 8192 is timed when first traced and wins, 16384 loses.
     torch, dit, timed = _compiled_env(monkeypatch, auto, {4096: 70.0, 8192: 70.0})
     q = torch.zeros(1, 4608, 2, 16, dtype = torch.bfloat16)
     assert float(dit(q).flatten()[0]) == 1.0
@@ -2185,12 +2130,11 @@ def test_compiled_auto_dit_takes_the_bucket_verdict_under_real_torch_compile(mon
     counters = __import__("torch._dynamo.utils", fromlist = ["counters"]).counters
     counters.clear()
     compiled = torch.compile(dit, backend = "eager", fullgraph = True)
-    assert float(compiled(q).flatten()[0]) == 1.0  # traced: the known verdict, no graph break
+    assert float(compiled(q).flatten()[0]) == 1.0
     q8 = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
-    assert float(compiled(q8).flatten()[0]) == 1.0  # timed at trace time, then flash
+    assert float(compiled(q8).flatten()[0]) == 1.0
     q16 = torch.zeros(1, 17000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q16).flatten()[0]) == (-1.0 if auto else 1.0)
-    # explicit flash is never gated, so nothing past the load is timed for it
     assert timed == ([4096, 8192, 16384] if auto else [])
     assert not counters["graph_break"]
     assert getattr(att._ROCM_FLASH_LOCAL, "gate", None) is None
@@ -2232,8 +2176,7 @@ def _traces_statically_known_true():
     return name in trace_rules.manual_torch_name_rule_map
 
 
-# Cross attention: the key length is its own symbol. Telling self from cross attention must not compare the two
-# lengths with a guard, or a query length equal to the key length recompiles and a marked dynamic range is rejected.
+# Comparing query and key lengths with a guard recompiles or rejects a marked dynamic range.
 _needs_skt = pytest.mark.skipif(
     not _traces_statically_known_true(),
     reason = "this torch's Dynamo cannot trace statically_known_true",
@@ -2279,8 +2222,6 @@ def test_compiled_cross_attention_accepts_a_marked_query_range_spanning_the_key_
 def test_compiled_lengths_across_known_buckets_guard_only_where_the_route_changes(
     monkeypatch, native_8192
 ):
-    # every bucket already timed (persisted, read back after a restart): neighbouring buckets with the same verdict
-    # share one graph; a bucket whose verdict differs still gets its own
     flash_ms = {4096: 70.0, 8192: 90.0 if native_8192 else 70.0, 16384: 70.0}
     torch, dit, timed = _compiled_env(monkeypatch, True, flash_ms)
     bf16 = torch.bfloat16
@@ -2303,7 +2244,7 @@ def test_compiled_lengths_across_known_buckets_guard_only_where_the_route_change
         counts.append(len(frames))
     assert out == eager == ([1.0, -1.0, 1.0, 1.0, -1.0] if native_8192 else [1.0] * 5)
     assert counts == ([1, 2, 3, 3, 3] if native_8192 else [1, 1, 1, 1, 1])
-    assert timed == [4096, 8192, 16384]  # read back, never re-timed
+    assert timed == [4096, 8192, 16384]
     torch._dynamo.reset()
 
 
@@ -2311,7 +2252,7 @@ def test_cfg_replica_keeps_the_rocm_flash_gate_on_its_worker_thread(monkeypatch)
     mg = pytest.importorskip("core.inference.diffusion_multigpu")
     torch, dit, timed = _compiled_env(monkeypatch, True, {4096: 70.0, 8192: 110.0})
     q = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
-    assert float(dit(q).flatten()[0]) == -1.0  # 8192 lost its timing: native on the source
+    assert float(dit(q).flatten()[0]) == -1.0
     replica = mg.build_replica(dit, "cpu")
     worker = mg._ReplicaWorker(torch.device("cpu"))
     try:
@@ -2320,11 +2261,9 @@ def test_cfg_replica_keeps_the_rocm_flash_gate_on_its_worker_thread(monkeypatch)
         worker.close()
     assert float(out.flatten()[0]) == -1.0 and timed == [4096, 8192]
     assert getattr(att._ROCM_FLASH_LOCAL, "gate", None) is None
-    # a rebuilt replica (weights changed) is tracked too; the copy carries no replica set of its own
     again = mg.build_replica(dit, "cpu")
     assert att._ROCM_FLASH_REPLICAS_ATTR not in again.__dict__
     assert set(getattr(dit, att._ROCM_FLASH_REPLICAS_ATTR)) == {replica, again}
-    # on another card the gate is that card's, so its buckets are timed there
     copy = torch.nn.Module()
     att.track_rocm_flash_replica(dit, copy, "cuda:1")
     gate = getattr(copy, att.ROCM_FLASH_GATE_ATTR)
@@ -2343,9 +2282,6 @@ def test_traced_call_with_no_room_for_its_probe_runs_native(monkeypatch):
         is None
     )
     torch._dynamo.reset()
-
-
-# Cross-attention is timed as the rectangle that runs (long video query x short text key), never as a square.
 
 
 def test_cross_attention_is_not_decided_by_a_square_probe(monkeypatch):
@@ -2384,7 +2320,7 @@ def test_named_partition_is_in_run_accounting(monkeypatch):
     monkeypatch.setattr(att, "_time_rocm_flash_block", _timer([]))
     ref = _Dit()
     pipe = types.SimpleNamespace(transformer_ref = ref)
-    assert att._attention_dits(pipe) == []  # the stock enumeration cannot see it
+    assert att._attention_dits(pipe) == []
     view = _NamedDiTView(pipe, "transformer_ref")
     assert att.apply_attention_backend(view, att.ROCM_FLASH_CANDIDATE, target = _target()) == "flash"
     state = _state(pipe, "flash")
@@ -2488,9 +2424,6 @@ def test_context_width_is_part_of_the_geometry(monkeypatch):
     assert rec["geometry"]["context"] == 48 and att._rocm_flash_record_ok(rec)
 
 
-# MiniMax-H3's resident INT8 load fuses to_q / to_k / to_v into to_qkv before the backend is applied.
-
-
 def test_fused_qkv_geometry_is_collected():
     torch = pytest.importorskip("torch")
 
@@ -2508,9 +2441,6 @@ def test_fused_qkv_geometry_is_collected():
         assert att._dit_attention_geometries(types.SimpleNamespace()) == ((32, 2, 16),)
     finally:
         att._attention_dits = original
-
-
-# The key carries the ROCm runtime / kernel driver the process runs on, not only the wheel's build.
 
 
 def test_driver_change_retimes(monkeypatch, tmp_path):
@@ -2556,10 +2486,6 @@ def test_attention_status_reason():
     assert att.attention_status_reason("flash", None) == "diffusers default"
 
 
-# The in-memory admission key keeps geometry, query length, key length and batch in separate fields: a cross-attention
-# geometry whose context width equals a bucket edge must not alias a narrower geometry at rectangular lengths.
-
-
 def test_admission_key_does_not_alias_geometry_and_lengths(monkeypatch):
     _apply_env(monkeypatch)
     monkeypatch.setattr(att, "_rocm_flash_toolchain_key", lambda device: None)
@@ -2591,16 +2517,13 @@ def test_admission_key_does_not_alias_geometry_and_lengths(monkeypatch):
     assert (
         att._rocm_flash_geometry_admitted("cuda:0", "bf16", (32, 2, 16, 256), tokens = 4096) is True
     )
-    # (32, 2, 16) at 256 x 4096 flattens to the same tuple as (32, 2, 16, 256) at 4096: it must be timed on its own
+    # (32, 2, 16) at 256 x 4096 flattens to the same tuple as (32, 2, 16, 256) at 4096.
     assert (
         att._rocm_flash_geometry_admitted("cuda:0", "bf16", (32, 2, 16), tokens = 256, kv_tokens = 4096)
         is False
     )
     assert timed == [(32, 2, 16, 4096, None, 256), (32, 2, 16, 256, 4096, None)]
     assert len(att.ROCM_FLASH_ADMISSIONS) == 2
-
-
-# Native re-apply drops ROCm flash tracking so the badge and memory guard stop reading flash.
 
 
 def test_reapply_to_native_removes_rocm_flash_tracking(monkeypatch):
@@ -2622,8 +2545,7 @@ def test_reapply_to_native_removes_rocm_flash_tracking(monkeypatch):
 
 
 class _CompiledDitWithBreak(_CompiledDit):
-    """A traced attention call followed by a graph break in the same frame: Dynamo compiles the prefix and restarts
-    the frame's analysis, replaying it against its speculation log (diffusers' Wan blocks under regional compile)."""
+    """Dynamo replays the frame against its speculation log after a graph break, as in Wan blocks."""
 
     def forward(self, q):
         import torch
@@ -2634,8 +2556,7 @@ class _CompiledDitWithBreak(_CompiledDit):
 
 
 def test_traced_probe_survives_a_dynamo_restart_of_the_frame(monkeypatch):
-    # The traced call times an untimed bucket (8192) during the first analysis; the restart after the graph break
-    # must see the same segments, else SpeculationLogDivergence (Wan2.2 on gfx1151 with flash-attn, auto backend).
+    # The restart after a graph break must see the same segments, else SpeculationLogDivergence.
     torch, dit, timed = _compiled_env(
         monkeypatch, True, {4096: 70.0, 8192: 70.0}, _CompiledDitWithBreak
     )
@@ -2644,37 +2565,95 @@ def test_traced_probe_survives_a_dynamo_restart_of_the_frame(monkeypatch):
     q8 = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q8).flatten()[0]) == 1.0
     assert timed == [4096, 8192]
-    # A later trace after an eager verdict sees it: the key moves with verdicts the traced calls did not add.
     q16 = torch.zeros(1, 17000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q16).flatten()[0]) == -1.0
     torch._dynamo.reset()
 
 
-def test_a_new_sdpa_baseline_drops_the_memoized_segments(monkeypatch):
-    # A load that changes the enabled native SDPA kernels clears the verdicts; the traced segments built from the old
-    # verdicts must go with them, or a later trace would bake the old baseline's route into its graph.
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 4096, 4096, 1)] = True
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-A")
-    att._sync_rocm_flash_baseline()
-    att._ROCM_FLASH_SEGMENTS_MEMO[("stale",)] = ((8192, 4096, True, None),)
-    att._ROCM_FLASH_TRACED_KEYS.add(("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1))
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-B")
-    att._sync_rocm_flash_baseline()
-    assert att._ROCM_FLASH_SEGMENTS_MEMO == {} and att._ROCM_FLASH_TRACED_KEYS == set()
-    assert att._ROCM_FLASH_BUCKETS == {}
+class _CompiledCrossDitWithBreak(_CompiledDit):
+    def forward(self, q, text):
+        import torch
+
+        out = self._guarded(q, q, q, None)
+        out = self._guarded(out, text, text, None)
+        torch._dynamo.graph_break()
+        return out * 1
 
 
-def test_segments_memo_key_follows_eager_verdicts_not_traced_ones(monkeypatch):
-    args = ("cuda:0", "torch.bfloat16", 2, 16, ((32, 2, 16),), None, 1)
-    k0 = att._rocm_flash_segments_key(args)
-    traced = ("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1)
-    att._ROCM_FLASH_BUCKETS[traced] = True
-    att._ROCM_FLASH_TRACED_KEYS.add(traced)
-    assert (
-        att._rocm_flash_segments_key(args) == k0
-    )  # a traced call's verdict keeps the key (Dynamo restart)
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)] = False
-    assert att._rocm_flash_segments_key(args) != k0  # an eager / stored verdict moves it
+def _cross_env(monkeypatch):
+    env = _compiled_env(
+        monkeypatch, True, {4096: 70.0, 8192: 70.0, 16384: 90.0}, _CompiledCrossDitWithBreak
+    )
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a: True)
+    monkeypatch.setattr(
+        att,
+        "_rocm_flash_attention_share",
+        lambda geometry, tokens, kv: 0.02 if (tokens, kv) == (256, 512) else 0.5,
+    )
+    return env
+
+
+@pytest.mark.parametrize("length", [9000, 17000])
+def test_a_verdict_of_the_text_attention_keeps_the_self_attention_route(monkeypatch, length):
+    # After a graph break Dynamo retraces, and self attention must get its first answer again.
+    torch, dit, timed = _cross_env(monkeypatch)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, length, 2, 16, dtype = torch.bfloat16)
+    text = torch.zeros(1, 512, 2, 16, dtype = torch.bfloat16)
+    bucket = 8192 if length == 9000 else 16384
+    expected = 2.0 if bucket == 8192 else -2.0
+    assert float(compiled(q, text).flatten()[0]) == expected
+    assert timed == [4096, bucket, bucket]  # at the load, self attention, text attention
+    other = 17000 if length == 9000 else 9000
+    q = torch.zeros(1, other, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q, text).flatten()[0]) == -expected
+    assert len(timed) == 5
+    torch._dynamo.reset()
+
+
+def test_verdicts_of_another_thread_keep_the_routes_of_a_running_trace(monkeypatch):
+    class _Dit(_CompiledDitWithBreak):
+        def forward(self, q):
+            out = self._guarded(q, q, q, None)
+            _settle_elsewhere()
+            __import__("torch")._dynamo.graph_break()
+            return out * 1
+
+    torch, dit, timed = _compiled_env(monkeypatch, True, {4096: 70.0, 8192: 70.0}, _Dit)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q).flatten()[0]) == 1.0
+    assert att._ROCM_FLASH_BUCKETS[_ELSEWHERE] is False
+    torch._dynamo.reset()
+
+
+_ELSEWHERE = ("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)
+
+
+@__import__("torch").compiler.assume_constant_result
+def _settle_elsewhere():
+    att._ROCM_FLASH_BUCKETS[_ELSEWHERE] = False
+
+
+def test_a_trace_keeps_its_answers_and_the_next_one_asks_again():
+    guards = pytest.importorskip("torch._guards")
+    asked = []
+
+    def ask(*args):
+        asked.append(args)
+        return len(asked)
+
+    with guards.compile_context(guards.CompileContext(None)):
+        assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [1, 1]
+        with guards.compile_context(guards.CompileContext(None)):
+            assert att._once_per_trace(ask, 1) == 2
+        assert att._once_per_trace(ask, 1) == 1
+        assert att._once_per_trace(ask, 2) == 3
+    with guards.compile_context(guards.CompileContext(None)):
+        assert att._once_per_trace(ask, 1) == 4
+    assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [5, 6]
 
 
 _KLEIN = (3072, 24, 128)
@@ -2716,7 +2695,6 @@ def test_klein_text_bucket_ignores_an_older_stored_flash_timing(monkeypatch, tmp
     monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a, **k: False)
     timed = []
     monkeypatch.setattr(att, "_time_rocm_flash_block", _tie_timer(timed, 4.43, 4.63))
-    # stored under the math kernel, then ignored once fused SDPA serves the shape
     assert att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", _KLEIN, tokens = 256) is True
     assert timed == [256] and len(_cache_files(tmp_path)) == 1
     _restart(monkeypatch)
@@ -2757,8 +2735,150 @@ def test_buckets_where_flash_can_win_are_still_timed(
 
 
 def test_attention_share_bound_matches_the_probe_block():
-    # 256-511 token self-attention at hidden 3072: 4 * 511 * 3072 / (4 * 511 * 3072 + 24 * 3072**2)
+    # 4 * 511 * 3072 / (4 * 511 * 3072 + 24 * 3072**2) is the bound at 511 tokens.
     assert att._rocm_flash_attention_share(_KLEIN, 256, 256) == pytest.approx(2044 / (2044 + 73728))
     assert att._rocm_flash_attention_share(_KLEIN, 256, 256) < att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(_KLEIN, 512, 512) > att.ROCM_FLASH_MIN_GAIN
     assert att._rocm_flash_attention_share(("x", 1, 1), 256, 256) == 1.0
+
+
+# ---- a batch runs flash_attn's Triton kernel one row per launch
+def _triton_flash(monkeypatch, name = "flash_attn.flash_attn_triton_amd.interface_v2"):
+    """A flash_attn whose ``fwd`` has the package's signature and records the rows of each launch."""
+    torch = pytest.importorskip("torch")
+    launches = []
+
+    def fwd(
+        q,
+        k,
+        v,
+        out,
+        alibi_slopes,
+        dropout_p,
+        softmax_scale,
+        causal,
+        window_size_left,
+        window_size_right,
+        softcap,
+        return_softmax,
+        gen_ = None,
+    ):
+        launches.append(q.shape[0])
+        if out is None:
+            out = torch.zeros_like(q)
+        out.copy_((q * softmax_scale + k.mean(1, keepdim = True) * v.mean(1, keepdim = True)))
+        lse = q.sum(-1).transpose(1, 2).float()
+        return out, lse, (torch.ones(1) if return_softmax else None), torch.tensor([1, 2])
+
+    gpu = types.ModuleType(name)
+    gpu.fwd = fwd
+    interface = types.ModuleType("flash_attn.flash_attn_interface")
+    interface.flash_attn_gpu = gpu
+    package = types.ModuleType("flash_attn")
+    package.__path__ = []
+    monkeypatch.setitem(sys.modules, "flash_attn", package)
+    monkeypatch.setitem(sys.modules, "flash_attn.flash_attn_interface", interface)
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV, raising = False)
+    return torch, gpu, launches
+
+
+def _fwd_args(
+    torch,
+    batch,
+    dropout = 0.0,
+    scores = False,
+    alibi = None,
+):
+    gen = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(batch, 6, 2, 4, generator = gen) for _ in range(3))
+    return q, k, v, None, alibi, dropout, 0.5, False, -1, -1, 0.0, scores, None
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3, 4])
+def test_flash_batch_runs_one_row_per_launch_with_the_same_result(monkeypatch, batch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    args = _fwd_args(torch, batch)
+    want = gpu.fwd(*args)
+    launches.clear()
+    assert att._install_rocm_flash_rows() is True
+    got = gpu.fwd(*args)
+    assert launches == [1] * batch
+    assert torch.equal(got[0], want[0]) and torch.equal(got[1], want[1])
+    assert got[2] is None and torch.equal(got[3], want[3])
+    out = torch.empty_like(args[0])
+    assert gpu.fwd(*args[:3], out, *args[4:])[0] is out and torch.equal(out, want[0])
+
+
+def test_flash_rows_leave_dropout_scores_alibi_and_gradients_to_the_package(monkeypatch):
+    torch, gpu, launches = _triton_flash(monkeypatch)
+    att._install_rocm_flash_rows()
+    for extra in ({"dropout": 0.1}, {"scores": True}, {"alibi": torch.ones(3, 2)}):
+        launches.clear()
+        gpu.fwd(*_fwd_args(torch, 3, **extra))
+        assert launches == [3], extra
+    for needs_grad in range(3):  # training: the backward pass gets the state of one launch
+        launches.clear()
+        args = _fwd_args(torch, 3)
+        args[needs_grad].requires_grad_()
+        with torch.no_grad():
+            gpu.fwd(*args)
+        assert launches == [3], needs_grad
+
+
+def test_flash_rows_install_once_only_on_the_triton_build_and_can_be_turned_off(monkeypatch):
+    _, gpu, _ = _triton_flash(monkeypatch)
+    stock = gpu.fwd
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert att._install_rocm_flash_rows() is False and gpu.fwd is stock
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert att._install_rocm_flash_rows() is True
+    wrapped = gpu.fwd
+    assert att._install_rocm_flash_rows() is True and gpu.fwd is wrapped
+    assert wrapped.__wrapped__ is stock
+    _, ck, _ = _triton_flash(monkeypatch, "flash_attn_2_cuda")
+    stock = ck.fwd
+    assert att._install_rocm_flash_rows() is False and ck.fwd is stock
+
+
+def test_flash_rows_time_a_batch_again_and_keep_the_single_image_verdict(monkeypatch):
+    """A stored verdict of a batch timed in one launch must not decide for one launch per row."""
+    _triton_flash(monkeypatch)
+    timed = []
+
+    def timing(
+        device,
+        dtype,
+        hidden,
+        heads,
+        head_dim,
+        tokens = 4096,
+        batch = 1,
+        **kw,
+    ):
+        timed.append(batch)
+        slow = batch > 1 and att.os.environ.get(att.ROCM_FLASH_ROWS_ENV) == "0"
+        return {
+            "native_ms": 70.0,
+            "flash_ms": 90.0 if slow else 50.0,
+            "rel_l1": 1e-4,
+            "max_rel": 1e-3,
+            "block_rel_l1": None,
+            "finite": True,
+            "tokens": tokens,
+            **({} if batch == 1 else {"batch": batch}),
+        }
+
+    monkeypatch.setattr(att, "_time_rocm_flash_block", timing)
+    geometry = (3840, 30, 128)
+
+    def admitted(batch):
+        monkeypatch.setattr(att, "ROCM_FLASH_ADMISSIONS", {})  # a new process
+        monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set())
+        return att._rocm_flash_geometry_admitted("cuda:0", "torch.bfloat16", geometry, batch = batch)
+
+    monkeypatch.setenv(att.ROCM_FLASH_ROWS_ENV, "0")
+    assert admitted(1) is True and admitted(4) is False and timed == [1, 4]
+    monkeypatch.delenv(att.ROCM_FLASH_ROWS_ENV)
+    assert admitted(1) is True and timed == [1, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]
+    assert admitted(4) is True and timed == [1, 4, 4]

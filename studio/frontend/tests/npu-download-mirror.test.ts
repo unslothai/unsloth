@@ -48,6 +48,7 @@ test("a pull found after a reload takes its size from Studio's downloader, not o
   mirror.progress(41);
   assert.equal(row("gemma3-4b-FLM").expectedBytes, 0);
   mirror.sized({ event: "progress", bytes_total: 4e9 });
+  assert.equal(row("gemma3-4b-FLM").fraction, 0.41);
   mirror.progress(50);
   assert.deepEqual([row("gemma3-4b-FLM").expectedBytes, row("gemma3-4b-FLM").downloadedBytes], [4e9, 2e9]);
   mirror.finish("error", "disk full");

@@ -27,9 +27,7 @@ def _default_projects_home() -> Path:
 def _stored_settings() -> dict:
     from utils.paths.storage_roots import studio_db_path
 
-    # Resolving paths must not create a database during installation or a first launch.
-    # Only an absent database means defaults: permission/I/O errors must not silently
-    # reroute a new project or remove a private location from confinement.
+    # Only an absent DB means defaults; I/O errors must not reroute or unconfine projects.
     try:
         os.stat(run_as(OWNER, studio_db_path))
     except FileNotFoundError:
@@ -154,8 +152,7 @@ def _validate_projects_home(value: str) -> Path:
             raise ValueError(
                 "Choose a projects folder outside Unsloth's internal, account and model cache folders."
             )
-    # Deleting a project recursively removes its managed workspace. Nesting a new
-    # project's home there would also remove the new project's files.
+    # Deleting a project removes its workspace, including homes nested inside.
     for root in reserved_project_workspace_roots():
         if root and is_path_within(str(candidate), os.path.realpath(root), allow_root = True):
             raise ValueError("Choose a projects folder outside existing project workspaces.")

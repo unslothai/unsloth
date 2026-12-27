@@ -1,9 +1,5 @@
-<#
-    Find-InstalledUv, executed rather than read; the shell suite only greps setup.ps1.
-
-    On Windows a non-PE .exe is never launched: CreateProcess would raise the modal
-    "Unsupported 16-Bit Application" dialog, so Start-Process is shadowed for those.
-#>
+# SPDX-License-Identifier: AGPL-3.0-only
+<# On Windows a non-PE .exe must never be launched: CreateProcess raises a modal dialog. #>
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')
@@ -14,7 +10,6 @@ BeforeAll {
         if (-not $src) { throw "could not extract $fn from setup.ps1" }
         . ([scriptblock]::Create($src))
     }
-    # Read from setup.ps1 so a change to the number cannot leave these cases stale.
     $script:SetupUvMinVersionSource = (Select-String -Path $setup -Pattern '^\$SetupUvMinVersion = "([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value
     if (-not $script:SetupUvMinVersionSource) { throw "could not read `$SetupUvMinVersion from setup.ps1" }
@@ -39,7 +34,7 @@ BeforeAll {
     }
 
     function Copy-RunnableExe {
-        # Must launch alone; pwsh.exe needs its runtime files, curl.exe and tar.exe do not.
+        # The stand-in must launch alone; pwsh.exe needs its runtime files.
         param([Parameter(Mandatory)][string]$Destination)
         foreach ($src in $script:RunnableExeCandidates) {
             if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
@@ -86,8 +81,7 @@ BeforeAll {
         }
     }
 
-    # A plain function, not a Pester Mock: an unmatched Mock filter behaves differently in
-    # Pester 5 and 6. Non-PE files throw as a refused launch does.
+    # A function, not a Pester Mock: unmatched Mock filters behave differently in Pester 5 and 6.
     $script:RefusedLaunches = [System.Collections.Generic.List[string]]::new()
     function Start-ProcessUnlessNonPe {
         [CmdletBinding()]
@@ -107,8 +101,7 @@ BeforeAll {
     }
 
     function New-FakeUv {
-        # ok: runs and exits 0. broken: exists, cannot launch. folder: a directory named uv.exe.
-        # old: runs, answers below the floor (POSIX only, where the stand-in is a script).
+        # ok: exits 0. broken: cannot launch. folder: a directory. old: below the floor, POSIX only.
         param([Parameter(Mandatory)][string]$Dir, [string]$Kind = 'ok')
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         $exe = Join-Path $Dir 'uv.exe'
@@ -322,7 +315,6 @@ Describe "Find-InstalledUv" {
 }
 
 Describe "the uv version floor" {
-    # install.ps1 refuses a uv below the same floor outright.
     It "reads <line> as clearing <floor>: <expected>" -ForEach @(
         @{ line = 'uv 0.12.1 (0123456 2026-01-01)'; floor = '0.9.3'; expected = $true }
         @{ line = 'uv 0.9.3';                       floor = '0.9.3'; expected = $true }
@@ -347,7 +339,6 @@ Describe "the uv version floor" {
     }
 
     It "compares numerically, not as text" {
-        # 0.12.1 sorts below 0.9.3 as a string; that is the comparison this must not be.
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.12.1' -Minimum '0.9.3' | Should -BeTrue
     }
 
