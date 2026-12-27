@@ -1661,10 +1661,17 @@ def _family_from_hub_evidence(
     return detect_family("", override = name) if name else None
 
 
+def _names_another_model(needles: Sequence[str]) -> bool:
+    """A video model or one Unsloth excludes: neither is in this module's image families."""
+    from .video_families import detect_video_family
+    return any(excluded_model_reason(n) or detect_video_family(n) is not None for n in needles)
+
+
 def _family_from_content(
     fam: Optional[DiffusionFamily], repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
+    from .diffusion_own_files import own_prequant_file
 
     path = local_pick_file(repo_id, gguf_filename)
     if not path:
@@ -1675,9 +1682,12 @@ def _family_from_content(
     )
     if fam is None and not vetoed:
         fam = _family_from_gguf_arch(path)
-    name, _ = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
+    name, refused = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
     if name is None:
-        return None
+        if refused or vetoed or _names_another_model(needles):
+            return None
+        own = own_prequant_file(repo_id, gguf_filename)
+        return detect_family(own.base) if own is not None else None
     if fam is not None and fam.name == name:
         return fam
     return detect_family("", override = name)
