@@ -7400,7 +7400,8 @@ def patch_peft_for_gguf_packed_linears():
                 return original_merge(self, *args, **kwargs)
             _densify_in_place(base)
             try:
-                return original_merge(self, *args, **kwargs)
+                # From the outermost patch again: lora_merge's rounding, which keeps a small LoRA, needs a dense base.
+                return LoraLinear.merge(self, *args, **kwargs)
             finally:
                 if not self.merged_adapters:
                     _restore_packed_in_place(base)

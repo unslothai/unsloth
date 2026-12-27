@@ -6473,6 +6473,7 @@ class _LaunchFacts(NamedTuple):
     fit_target_mib: float = 0
     draft_kind: str = ""
     argv: tuple[str, ...] = ()
+    load_mode: Optional[str] = None
 
     @classmethod
     def read(
@@ -6512,6 +6513,9 @@ class _LaunchFacts(NamedTuple):
             )[0],
             draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
             argv = tuple(argv),
+            load_mode = _normalized_load_mode(
+                _last_flag_value(argv, frozenset({"--load-mode", "-lm"}))
+            ),
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
@@ -6589,12 +6593,14 @@ class _AsAutoTry(NamedTuple):
     blank_ubatch: bool = False
     ubatch_cap: int = 0
     auto_draft: bool = False
+    auto_load: bool = False
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
     extra_args: tuple[str, ...] = ()
     only_args: bool = False
     own_settings: bool = False
     all_auto: bool = False
+    only_load: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6637,7 +6643,8 @@ class _AsAutoPlan(Exception):
                 and auto.draft_kind == own.draft_kind
                 and self.now.draft_depth in (None, auto.draft_depth)
             )
-            and args_repeat(self.now.extra_args, auto.argv)
+            and (not self.now.auto_load or auto.load_mode == own.load_mode)
+            and args_repeat(self.now.extra_args, auto.argv, _server_thread_count())
         )
 
     def _repeats_auto(self, auto: _LaunchFacts, same: bool) -> bool:
@@ -6648,9 +6655,12 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
-    def _only_defaults(self) -> bool:
-        """llama-server does the same without these arguments, so nothing can be lost."""
-        return self.now.only_args and args_are_server_defaults(self.now.extra_args)
+    def _only_repeats(self, auto: _LaunchFacts) -> bool:
+        if self.now.extra_args and not args_are_server_defaults(
+            self.now.extra_args, _server_thread_count(), auto.load_mode
+        ):
+            return False
+        return self.now.only_args or self.now.only_load and self._set_values_kept(auto)
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
@@ -6659,7 +6669,7 @@ class _AsAutoPlan(Exception):
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
             and self._set_values_kept(auto)
             and (
-                self._only_defaults()
+                self._only_repeats(auto)
                 or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
             )
         )
@@ -6682,10 +6692,12 @@ class _AsAutoPlan(Exception):
             and _DEFAULT_LLAMA_N_UBATCH < own.ubatch < auto.ubatch
         ):
             raise self.again(tries = (self.now._replace(ubatch_cap = own.ubatch), *rest))
-        if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
+        if self.now.extra_args and not args_repeat(
+            self.now.extra_args, auto.argv, _server_thread_count()
+        ):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
-            better = self._only_defaults() or (
+            better = self._only_repeats(auto) or (
                 not auto.same_server(own) and auto.gives_back(own, True)
             )
             if not self.now.own_settings:
@@ -6698,18 +6710,31 @@ class _AsAutoPlan(Exception):
                 own = auto
                 rest = (*(t for t in rest if t.extra_args), self.now)
             raise self.again(own = own, tries = rest)
+        if self.now.only_load and self.now.own_settings:
+            if same and same_kv and self._only_repeats(auto):
+                if not rest:
+                    return
+                if not auto.same_server(own):
+                    own, rest = auto, (*(t for t in rest if not t.own_settings), self.now)
+            raise self.again(own = own, tries = rest)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
             raise self.again(tries = rest)
-        if (self.now.auto_slots or self.now.auto_batch or self.now.auto_draft) and not (
-            same and same_kv and self._set_values_kept(auto)
-        ):
+        if any(
+            (
+                self.now.auto_slots,
+                self.now.auto_batch,
+                self.now.auto_draft,
+                self.now.auto_load,
+            )
+        ) and not (same and same_kv and self._set_values_kept(auto)):
             if same_kv or self.now.keep_kv:
                 raise self.again(tries = rest)
             raise self.again(tries = (self.now._replace(keep_kv = True), *rest))
-        kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
-            own, self._repeats_auto(auto, same and same_kv)
+        kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
+            self._only_repeats(auto)
+            or auto.gives_back(own, self._repeats_auto(auto, same and same_kv))
         )
         if same and same_kv and not kept:
             return
@@ -6719,14 +6744,18 @@ class _AsAutoPlan(Exception):
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
             # The other tries keep the drafter as it was set.
-            raise self.again(tries = rest if self.now.auto_draft or self.now.extra_args else ())
+            raise self.again(
+                tries = rest
+                if self.now.auto_draft or self.now.extra_args
+                else tuple(t for t in rest if t.own_settings)
+            )
         slots = own.slots if own.slots > auto.slots else 0
         keep = (False,) if not kv_type else (True,) if same else (False, True)
         args = self.now.extra_args
         raise self.again(
             tries = tuple(_AsAutoTry(ctx, k, slots, extra_args = args) for k in keep)
             + typed_kv
-            + (tuple(t for t in rest if t.own_settings or not t.extra_args) if args else ()),
+            + tuple(t for t in rest if t.own_settings or args and not t.extra_args),
             max_ctx = max(self.max_ctx, auto.ctx),
         )
 
@@ -6754,6 +6783,16 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
     )
 
 
+def _load_mode_set_by_user(intent: GgufLoadIntent) -> bool:
+    return _normalized_load_mode(intent.load_mode) is not None and not extra_args_select_load_mode(
+        intent.extra_args
+    )
+
+
+def _server_thread_count() -> Optional[int]:
+    return _linux_math_core_count() if _x86_64_linux() else None
+
+
 def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
     mode = _canonicalize_spec_mode(intent.speculative_type) or "auto"
     named = mode in ("mtp", "mtp+ngram", "dspark", "dflash", "eagle3")
@@ -6769,6 +6808,7 @@ def _settings_as_auto(intent: GgufLoadIntent) -> bool:
             or _slots_set_by_user(intent)
             or _batch_set_by_user(intent)
             or _drafter_set_by_user(intent)
+            or _load_mode_set_by_user(intent)
         )
         and not _extra_args_set_any_flag(
             intent.extra_args, _CTX_OVERRIDE_FLAGS | _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
@@ -6795,6 +6835,7 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
             _drafter_set_by_user(asked),
             _slots_set_by_user(asked),
             _batch_set_by_user(asked),
+            _load_mode_set_by_user(asked),
         )
         by_hand = tuple(
             _AsAutoTry(
@@ -6802,18 +6843,26 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
                 auto_batch = b,
                 blank_batch = b and asked.n_batch is None,
                 blank_ubatch = b and asked.n_ubatch is None,
+                auto_load = m,
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
-                all_auto = (d, n, b) == set_now,
+                all_auto = (d, n, b, m) == set_now,
+                only_load = m
+                and not (d or n or b or both or asked.n_ctx)
+                and not _requested_kv_type(asked.cache_type_kv),
                 **both,
             )
             for d in (True, False)[not set_now[0] :]
             for n in (True, False)[not set_now[1] :]
             for b in (True, False)[not set_now[2] :]
-            if n or b or d
+            for m in (True, False)[not set_now[3] :]
+            if n or b or d or m
         )
         if int(asked.n_ctx or 0) or _requested_kv_type(asked.cache_type_kv):
             by_hand += (_AsAutoTry(all_auto = not any(set_now), **both),)
+        if set_now[3] and len(by_hand) > 1:
+            left_out = _AsAutoTry(auto_load = True, only_load = True, own_settings = True, **both)
+            by_hand = (left_out, *by_hand)
         return by_hand
 
     tries = _tries(intent) if _settings_as_auto(intent) else ()
@@ -6880,7 +6929,7 @@ def _trial_backend(backend):
 
 
 def _plan_again_as_auto(load: Callable):
-    """A context, K/V type, slots or batch size equal to Auto's own must not start a worse launch than Auto.
+    """A setting equal to Auto's own must not start a worse launch than Auto's.
 
     The user's own plan runs up to the start of its server. Auto's is then worked out in silence on a copy of the
     backend; only if it wins does the load begin again with it."""
@@ -17342,6 +17391,42 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return depth == 2
 
 
+_DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
+_DFLASH_COPY_DRAFTS = "2:1e-6,7:0.8"
+_DFLASH_COPY_DRAFTS_N_MAX = 7
+
+
+def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """DFlash2 alone with the drafts Studio picks, all experts in RAM or on the card. A restart may repeat the raised count."""
+    return (
+        _accumulated_spec_types(cmd, env) == {"draft-dflash"}
+        # Not timed while a PC with too little RAM reads experts from the disk.
+        and _extra_args_device(cmd, frozenset({"--load-mode"})) == "none"
+        and _extra_args_spec_draft_n_max(cmd)
+        in (_DFLASH_DRAFT_N_MAX_SPILLED, _DFLASH_COPY_DRAFTS_N_MAX)
+        and "--spec-draft-adaptive" not in cmd
+        and not str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        # llama.cpp aborts unless n_ubatch > n_max + 1; _raise_rs_keep_tail_batch ran with the lower count.
+        and _launched_batch_sizes(cmd, env, None, causal = False)[1] >= _DFLASH_COPY_DRAFTS_N_MAX + 2
+        and _moe_cache_on(cmd, env)
+    )
+
+
+def _dflash_copy_drafts_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    """The rule ends every draft itself, so the launch must allow its longest one."""
+    out = list(cmd)
+    if (
+        env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS
+        and _DFLASH_COPY_DRAFTS_ENV not in os.environ
+        and _extra_args_spec_draft_n_max(cmd) == _DFLASH_DRAFT_N_MAX_SPILLED
+    ):
+        flags = ("--spec-draft-n-max", "--draft-max")
+        at = [i for i in range(len(out) - 1) if out[i] in flags]
+        if at:
+            out[at[-1] + 1] = str(_DFLASH_COPY_DRAFTS_N_MAX)
+    return out
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -20409,6 +20494,21 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
+    # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
+    # the same. At the fullest 406 instead of 484 MiB and 296 instead of 288 MiB stay free.
+    _PinOptIn(
+        _DFLASH_COPY_DRAFTS_ENV,
+        "UNSLOTH_DFLASH_COPY_DRAFTS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _dflash_beside_moe_cache,
+        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+        host = _x86_64_linux,
+        value = _DFLASH_COPY_DRAFTS,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({86, 89}),
+    ),
 )
 
 
@@ -23043,6 +23143,7 @@ class LlamaCppBackend:
         # As requested, not resolved (auto may resolve to draft-mtp).
         self._requested_spec_mode: Optional[str] = None
         self._spec_draft_n_max: Optional[int] = None
+        self._draft_count_set = False
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
         self._n_experts: Optional[int] = None
@@ -45209,6 +45310,17 @@ class LlamaCppBackend:
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
+        if (
+            getattr(self, "_draft_count_set", False)
+            or getattr(self, "_spec_draft_n_max", None) is not None
+            or _extra_args_spec_draft_n_max(user_args or ()) is not None
+            or (
+                _arch in _QWEN4_ARCHS
+                and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+            )
+        ):
+            # The user asked for this many drafts, or it is Flash Next, which was not measured.
+            rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -45483,6 +45595,7 @@ class LlamaCppBackend:
         _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
         if _pin_env is not None:
             env = _pin_env
+        cmd = _dflash_copy_drafts_argv(cmd, env)
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
@@ -45661,6 +45774,11 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        # Auto's trial plans without the user's draft count, but must not launch or compare another one.
+        self._draft_count_set = (
+            spec_draft_n_max is not None
+            or _extra_args_spec_draft_n_max(intent.extra_args) is not None
+        )
         if _as_auto_trial and _as_auto_try.auto_draft:
             speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel
@@ -45676,6 +45794,15 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.auto_batch:
             n_batch = n_ubatch = None
         load_mode = intent.load_mode
+        # Set by hand and repeated by Auto: no retry may drop it.
+        _as_auto_mode = None
+        if _as_auto_trial:
+            _as_auto_mode = _normalized_load_mode(
+                _last_flag_value(_as_auto_try.extra_args, frozenset({"--load-mode", "-lm"}))
+                or (load_mode if _as_auto_try.auto_load else None)
+            )
+            if _as_auto_try.auto_load:
+                load_mode = None
         spec_draft_cache_type = intent.spec_draft_cache_type
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
@@ -60397,6 +60524,8 @@ class LlamaCppBackend:
                     )
                     _fit_load_mode = None
                 _resolved_load_mode = load_mode or _fit_load_mode
+                if not _resolved_load_mode and _as_auto_mode == "mmap":
+                    _resolved_load_mode = "mmap"
                 if (
                     _pin_ram_notice
                     and not load_mode
@@ -60506,7 +60635,9 @@ class LlamaCppBackend:
 
                 # Only when the fit chose the load mode: a user's own pick survives every fallback.
                 self._fit_load_mode_flags = (
-                    list(_load_mode_managed) if (_fit_load_mode and not load_mode) else []
+                    list(_load_mode_managed)
+                    if (_fit_load_mode and not load_mode and not _as_auto_mode)
+                    else []
                 )
                 # An unreadable Vulkan probe must not mark the lock inapplicable: weights may be host-backed.
                 self._memory_mlock_applicable = _mem_host_resident or (
@@ -63554,6 +63685,7 @@ class LlamaCppBackend:
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
+                        _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
                         _fp4_env = self._fp4_act_prec_spawn_env(
                             _spawn_argv,
                             _attempt_env,
