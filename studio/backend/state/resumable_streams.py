@@ -197,8 +197,12 @@ def wrap(
         activity.start_admitted()
         llama_keepwarm.transfer_request_count(scope)
     stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
-    response.body_iterator = _follow(stream, 0)
-    return response
+    # Of its own class: the chat routes' responses notice a closed connection only at the next chunk.
+    follower = StreamingResponse(
+        _follow(stream, 0), status_code = response.status_code, background = response.background
+    )
+    follower.raw_headers = response.raw_headers
+    return follower
 
 
 def resume(stream_id: str, owner: tuple[str, str], offset: int):

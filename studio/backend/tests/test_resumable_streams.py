@@ -335,3 +335,47 @@ def test_an_approval_nobody_can_answer_ends_soon_after_the_page_closed(monkeypat
 
     asyncio.run(run())
     assert decided == (["allow", "answered"] if comes_back else ["deny", "expired"])
+
+
+def test_a_closed_connection_is_noticed_while_the_reply_says_nothing():
+    from routes.inference import _SameTaskStreamingResponse
+
+    async def run():
+        sid = _id("w")
+        assert resumable_streams.reserve(sid, OWNER)
+        go_on, closed, sent = asyncio.Event(), asyncio.Event(), []
+
+        async def body():
+            yield "one"
+            await go_on.wait()
+            yield "two"
+
+        async def receive():
+            await closed.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        response = resumable_streams.wrap(
+            sid,
+            _SameTaskStreamingResponse(
+                body(), media_type = "text/event-stream", headers = {"X-A": "b"}
+            ),
+        )
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}}
+        served = asyncio.ensure_future(response(scope, receive, send))
+        await asyncio.sleep(0.1)
+        stream = resumable_streams._STREAMS[sid]
+        assert stream.readers == 1
+        closed.set()
+        await asyncio.wait_for(served, 5)
+        assert stream.readers == 0 and not stream.done
+        go_on.set()
+        await asyncio.wait_for(stream.task, 5)
+        return sent, bytes(stream.data)
+
+    sent, kept = asyncio.run(run())
+    headers = dict(sent[0]["headers"])
+    assert headers[b"x-a"] == b"b" and headers[b"content-type"].startswith(b"text/event-stream")
+    assert kept == b"onetwo"
