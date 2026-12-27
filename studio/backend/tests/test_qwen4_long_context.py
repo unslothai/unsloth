@@ -495,6 +495,27 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
         }
 
 
+def test_a_32gb_windows_pc_gets_no_larger_reserve_without_the_prompt_switches(tmp_path):
+    cell = "cuda-win|qwen4_35b_a3b_iq3xxs|v12|g4|r32|w50"
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
+        "total_mib": 12227,
+        "free_mib": 11700,
+        "width": 16,
+    }
+    offs = [
+        {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "1"},
+        {"UNSLOTH_MOE_PROMPT_CHAIN": "off"},
+        {"UNSLOTH_MOE_EXPERTS_AT": "off"},
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    runs = H.plan_variants(tmp_path, [([cell], env, release) for env in ({}, *offs)], {"w50": card})
+    assert _flag(runs[0][cell][2], "--fit-target") == "1152"
+    for env, run in zip(offs, runs[1:]):
+        assert "LLAMA_MOE_EXPERTS_AT" not in run[cell][0]["env_added"], env
+        assert "--fit-target" not in run[cell][2] and "--batch-size" not in run[cell][2], env
+
+
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}

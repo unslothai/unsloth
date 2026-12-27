@@ -15877,15 +15877,13 @@ _QWEN4_WINDOWS_SHORT_SWITCHES = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT
 def _qwen4_windows_short_launch(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> bool:
-    """The launch of a PC with too little RAM for the long context, before the larger reserve."""
+    """The larger reserve without the prompt switches wrote 0.6x beside a second program, so both or neither."""
     reads = (*_QWEN4_WINDOWS_SHORT_SWITCHES, _LM_POOL_ENV)
+    reserved = [*cmd, "--fit-target", str(_QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB)]
     return bool(
         lib_dir is not None
-        and _is_qwen4_iq3_xxs(cmd)
-        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_WINDOWS_SHORT_CTX)
-        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
         and _single_device_fit_margin(cmd, env) is None
-        and not _lends_kv(env)
+        and _qwen4_windows_short_prompts(reserved, env)
         and not any(name in env for name in (*reads, _CUDA_GRAPH_RESERVE_ENV))
         and all(
             _moe_switch(name.replace("LLAMA_", "UNSLOTH_", 1)) != "off"
