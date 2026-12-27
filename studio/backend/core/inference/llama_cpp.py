@@ -15497,6 +15497,7 @@ def _qwen4_prompt_group_batch(
     gpu_backend: str,
     single_gpu: bool,
     qwen4_q4: bool = False,
+    lends: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
     """--batch-size 3072 or []; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it past the measured plans, =0 disables."""
@@ -15508,7 +15509,9 @@ def _qwen4_prompt_group_batch(
     except ValueError:
         return []
     measured_q4 = (
-        qwen4_q4 and spec_type in _MOE_PROMPT_GROUP_DRAFTS and sys.platform.startswith("linux")
+        qwen4_q4
+        and spec_type in _MOE_PROMPT_GROUP_DRAFTS
+        and (lends or sys.platform.startswith("linux"))
     )
     pinned_auto = _argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env)
     sized_mmap_switch = _moe_switch(_MOE_PROMPT_GROUP_SIZED_MMAP_ENV, switch_env)
@@ -15541,7 +15544,7 @@ def _qwen4_prompt_group_batch(
     if (
         not qwen4_iq3
         or not pinned_auto
-        or not sys.platform.startswith("linux")
+        or not (lends or sys.platform.startswith("linux"))
         or _moe_switch(_QWEN4_PROMPT_GROUPS_ENV, switch_env) == "off"
         or not 0 < ctx <= _QWEN4_PROMPT_GROUP_MAX_CTX
         or spec_type != "draft-mtp"
@@ -15678,6 +15681,8 @@ _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # A fuller card has no expert cache left for the KV cache to grow into.
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
+# Native Windows, timed at 11,700 MiB free (2026-12-27).
+_QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
@@ -15690,9 +15695,15 @@ def _qwen4_lend_card(total_mib: Optional[int]) -> Optional[tuple]:
 
 
 def _qwen4_lends(
-    binary: Optional[str], total_mib: Optional[int], model_path: Optional[str]
+    binary: Optional[str],
+    total_mib: Optional[int],
+    model_path: Optional[str],
+    *,
+    windows_card: bool = False,
 ) -> bool:
-    if not binary or not sys.platform.startswith("linux") or _qwen4_lend_card(total_mib) is None:
+    """windows_card: the launch has the one card this was timed on under Windows."""
+    linux = sys.platform.startswith("linux")
+    if not binary or not (linux or windows_card) or _qwen4_lend_card(total_mib) is None:
         return False
     if not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS):
         return False
@@ -15750,7 +15761,37 @@ def _qwen4_long_context(
         ):
             return _QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START
         return None
+    if sys.platform == "win32" and not _qwen4_windows_long_launch(cmd, env, lib_dir):
+        return None
     return (want, start) if start <= now < want else None
+
+
+def _is_qwen4_iq3_xxs(cmd: Sequence[str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+
+
+def _qwen4_windows_lend_fit_target_mib(cmd: Sequence[str]) -> int:
+    return int(_LLAMA_FIT_TARGET_DEFAULT_MIB) + (
+        _QWEN4_LONG_CTX_IQ3_RESERVE_MIB if _is_qwen4_iq3_xxs(cmd) else 0
+    )
+
+
+def _qwen4_windows_long_launch(
+    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
+) -> bool:
+    """Only the launch that was timed. Auto adds the fit target there, so one the user set keeps the shorter context."""
+    grown = list(cmd)
+    grown[grown.index("-c") + 1] = str(_QWEN4_LONG_CTX_PICKED)
+    kv = "f16" if _is_qwen4_iq3_xxs(cmd) else "q8_0"
+    return bool(
+        lib_dir is not None
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _single_device_fit_margin(cmd, env) is None
+        and _effective_main_cache_types(cmd, env) == (kv, kv)
+        and _argv_loads_pinned(cmd, env)
+        and _qwen4_keep_env(grown, env, lib_dir)
+    )
 
 
 def _qwen4_lean_ram_launch(
@@ -15781,6 +15822,8 @@ def _qwen4_keep_env(
         if lean_ram
         else (_QWEN4_LONG_CTX_QUANTS[1], _QWEN4_LONG_CTX_PICKED, None)
     )
+    if sys.platform == "win32" and model.startswith(_QWEN4_LONG_CTX_QUANTS[0]):
+        quant, kv = _QWEN4_LONG_CTX_QUANTS[0], "q8_0"
     if (
         not model.startswith(quant)
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
@@ -16960,6 +17003,27 @@ def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str
         and fit_is_effectively_on(cmd, env)
         and _single_device_fit_margin(cmd, env) == 2048
         and not _lends_kv(env)
+    )
+
+
+def _qwen4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launches timed at 11,700 MiB free: 131,072 tokens on a 12 GB card whose K/V cache takes from the expert cache."""
+    iq3 = _is_qwen4_iq3_xxs(cmd)
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[iq3],
+        _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        384,
+        launch = (_QWEN4_LONG_CTX_PICKED, 1536, "f16" if iq3 else "q8_0", "draft-mtp"),
+        pinned = True,
+        linux_only = False,
+    )
+    return (
+        _lends_kv(env)
+        and _prompt_free_floor_launch(cmd, env, row = row)
+        and _argv_moe_cache_auto(cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _single_device_fit_margin(cmd, env) == _qwen4_windows_lend_fit_target_mib(cmd)
     )
 
 
@@ -18868,6 +18932,33 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
         sets = (("LLAMA_MOE_EXPERTS_AT", "1"), ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "192")),
         markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+    ),
+    # RTX 5090 played as a 12 GB card, 11,700 MiB free, with the longer context: 8K / 29K prompts of UD-IQ3_XXS
+    # 1.58x / 1.68x, of UD-Q4_K_XL 1.15x / 1.05x.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        sets = (("LLAMA_MOE_EXPERTS_AT", "1"), ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "384")),
+        markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
@@ -24786,6 +24877,16 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
             return False
+
+    def _qwen4_windows_lend_card(self, gpu_id: int, free_mib: int) -> bool:
+        """An RTX 50 behind PCIe 4.0 x8 or faster, with the free memory the longer context was timed with."""
+        low, high = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB
+        return (
+            _x86_64_windows()
+            and low < free_mib <= high
+            and self._single_cuda_gpu_sm(gpu_id) == 120
+            and (self._nvidia_host_links().get(gpu_id) or 0.0) >= _PCIE_4_X8_GBPS
+        )
 
     def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
         """ROCm plan on discrete cards of an AMD-only host: HIP beside CUDA proves nothing about the card."""
@@ -59680,7 +59781,13 @@ class LlamaCppBackend:
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     and (explicit_ctx or not args_that_plan(extra_args))
-                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
+                    and _qwen4_lends(
+                        binary,
+                        total_by_idx.get(_detected_gpus[0][0]),
+                        model_path,
+                        windows_card = not explicit_ctx
+                        and self._qwen4_windows_lend_card(*_detected_gpus[0][:2]),
+                    )
                 ):
                     _plan_long_ctx = functools.partial(
                         _qwen4_long_context,
@@ -59697,7 +59804,13 @@ class LlamaCppBackend:
                         _long_ctx is None
                         and not explicit_ctx
                         and not _user_named_batch
-                        and n_ubatch == _MOE_SPILL_N_UBATCH
+                        # Windows plans 1,024 with a little less free memory, and was timed at 1,536 there too.
+                        and n_ubatch
+                        in (
+                            (1024, _MOE_SPILL_N_UBATCH)
+                            if sys.platform == "win32"
+                            else (_MOE_SPILL_N_UBATCH,)
+                        )
                     ):
                         _long_ctx = _plan_long_ctx(
                             _with_flag_value(cmd, "--ubatch-size", str(_QWEN4_PROMPT_GROUP_UBATCH))
@@ -59706,11 +59819,15 @@ class LlamaCppBackend:
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
-                # Lean-RAM 64K was only measured at its full context.
-                if _lean_ram and 0 < _as_auto_cap < _long_ctx[0]:
+                # Lean-RAM 64K and Windows were only measured at their full context.
+                if (
+                    _long_ctx
+                    and (_lean_ram or sys.platform == "win32")
+                    and 0 < _as_auto_cap < _long_ctx[0]
+                ):
                     _long_ctx = None
                 if _long_ctx and _long_ctx_ubatch:
-                    n_ubatch = _QWEN4_PROMPT_GROUP_UBATCH
+                    _ubatch_was, n_ubatch = n_ubatch, _QWEN4_PROMPT_GROUP_UBATCH
                     cmd[cmd.index("--ubatch-size") + 1] = str(n_ubatch)
                     if self._moe_spill_batch_tokens is not None:
                         _tok_raised = self._moe_spill_batch_tokens[0]
@@ -59723,7 +59840,7 @@ class LlamaCppBackend:
                     logger.info(
                         "Qwen4: --ubatch-size %d instead of %d, for the longer context.",
                         n_ubatch,
-                        _MOE_SPILL_N_UBATCH,
+                        _ubatch_was,
                     )
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
@@ -61234,6 +61351,7 @@ class LlamaCppBackend:
                                 single_gpu = _fit_devices == 1 and len(_detected_gpus or ()) == 1,
                                 qwen4_q4 = self._is_qwen4_model(model_path)
                                 and "ud-q4_k_xl" in os.path.basename(model_path or "").lower(),
+                                lends = bool(_long_ctx),
                             )
                             if not label
                             and not _spawn_attempt
@@ -61309,6 +61427,11 @@ class LlamaCppBackend:
                             _plain_base = run_cmd
                             run_cmd = list(run_cmd)
                             run_cmd[run_cmd.index("-c") + 1] = str(_grow_ctx)
+                            if _lend_now and sys.platform == "win32":
+                                run_cmd += [
+                                    "--fit-target",
+                                    str(_qwen4_windows_lend_fit_target_mib(run_cmd)),
+                                ]
                         if _kv_resident_now:
                             _kv_resident_pair = _kv_resident_now
                             run_cmd = [*run_cmd, *_kv_resident_now]

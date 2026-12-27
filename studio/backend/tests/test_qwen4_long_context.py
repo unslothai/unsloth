@@ -381,6 +381,64 @@ def test_a_32gb_pc_keeps_64k_when_nothing_else_is_on_the_card(tmp_path):
     assert _flag(on[cell + "named"][2], "--ubatch-size") == "2048"
 
 
+def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
+    iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|" for q in ("iq3xxs", "q4kxl"))
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
+        "total_mib": 12227,
+        "free_mib": 11700,
+        "width": 16,
+    }
+    profiles = {
+        "w50": card,
+        "whole": {**card, "free_mib": 12227},
+        "desktop": {**card, "free_mib": 11520},
+        "w40": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")},
+        "x4": {**card, "width": 4},
+        "picked": {**card, "ctx": 65536},
+        "slots": {**card, "n_parallel": 2},
+        "target": {**card, "extra_args": ("--fit-target", "1536")},
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    grown = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in ("w50", "whole")]
+    kept = [f"{q}r64|{p}" for q in (iq3, q4) for p in profiles if p not in ("w50", "whole")]
+    kept += [iq3 + "r32|w50", q4 + "r32|w50"]
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            (grown + kept, {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+            (grown + kept, {ENV: "0"}, release),
+        ],
+        profiles,
+    )
+    for cell in grown:
+        row, _, argv = on[cell]
+        was = off[cell][2]
+        assert _flag(was, "-c") == "32768" and _flag(argv, "-c") == "131072"
+        assert _flag(argv, "--batch-size") == "3072" and _flag(argv, "--ubatch-size") == "1536"
+        assert _flag(argv, "--fit-target") == ("1104" if cell.startswith(iq3) else "1024")
+        assert "--batch-size" not in was and "--fit-target" not in was
+        new = row["env_added"].items() - off[cell][0]["env_added"].items()
+        assert dict(new) == {
+            "LLAMA_KV_LEND": "20480",
+            "LLAMA_KV_LEND_KEEP": "2",
+            "LLAMA_KV_LEND_SHRINK": "1",
+            "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+            "LLAMA_KV_LEND_STEP": "8192",
+            "LLAMA_MOE_EXPERTS_AT": "1",
+            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+            "LLAMA_MOE_PROMPT_CHAIN": "1",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+            "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+        }
+        retry = row["retry_argv"]
+        assert _flag(retry, "-c") == "32768" and _flag(retry, "--fit-target") is None
+        assert "LLAMA_KV_LEND" not in row["retry_env_added"]
+    for cell in kept:
+        assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+        assert on[cell][2] == off[cell][2], cell
+
+
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}

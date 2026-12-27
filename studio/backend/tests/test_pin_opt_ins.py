@@ -78,6 +78,8 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -2990,6 +2992,48 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
         ("--cache-type-k", "q8_0"),
         ("--load-mode", "mmap"),
         ("--spec-type", "draft-mtp"),
+    ):
+        assert run((flag, value)) == {}, flag
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert run() == {}
+
+
+def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_switches(
+    tmp_path, linux, monkeypatch
+):
+    args = [*_from_ram("1536", IQ3_GGUF), "--spec-type", "draft-mtp", "-c", "131072"]
+    args += ["--fit", "on", "--fit-target", "1104"]
+    every = {CHAIN: "1", EXPERTS_AT: "1", POOL: "384", "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1"}
+    lends = {"LLAMA_KV_LEND": "20480"}
+
+    def run(extra = (), **kw):
+        (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+        kw = {"arch": "qwen4exp", "gpu_free_mib": (11700,), "cuda_sm": 120, "env": {**lends}, **kw}
+        kw = {"link_gbps": 15.752, **kw}
+        env = _run(_build(at, {"llama.dll": tuple(every)}), [*args, *extra], **kw)[1]
+        return {k: v for k, v in env.items() if k in every}
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for free in (11521, 11700, 12288):
+        assert run(gpu_free_mib = (free,)) == every, free
+    q4 = ("-m", Q4_GGUF, "--fit-target", "1024", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+    assert run(q4) == every
+    for kw in (
+        {"env": {}},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"gpu_free_mib": (11520,)},
+        {"gpu_free_mib": (12289,)},
+        {"link_gbps": 7.88},
+        {"cuda_sm": 89},
+    ):
+        assert run(**kw) == {}, kw
+    for flag, value in (
+        ("-m", Q4_GGUF),
+        ("-c", "65536"),
+        ("--fit-target", "1024"),
+        ("--ubatch-size", "1024"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "draft-dflash"),
     ):
         assert run((flag, value)) == {}, flag
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
