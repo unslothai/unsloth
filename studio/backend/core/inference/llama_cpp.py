@@ -36527,10 +36527,11 @@ class LlamaCppBackend:
         )
 
     def _parking_measured(self, binary: Optional[str], model_path: Optional[str]) -> bool:
-        # Qwen3.8 Flash Next is qwen4exp too, but was never measured.
+        # Qwen3.8 Flash Next is qwen4exp too, and Qwen3.8 is qwen35 with MTP: both were never measured.
         return (
             (
                 self._architecture in _GEMMA4_ARCHS
+                or (self._architecture == "qwen35" and not self._nextn_predict_layers)
                 or (self._architecture in _QWEN4_ARCHS and self._is_qwen4_model(model_path))
             )
             and _x86_64_linux()
