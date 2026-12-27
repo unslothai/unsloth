@@ -288,8 +288,6 @@ const HEADER_ICON = { width: 16, height: 16 } as const;
 
 const CompactCardsContext = createContext(false);
 
-let panelThreadItemId: string | null = null;
-
 function HeaderTip({ label, children }: { label: string; children: ReactElement }) {
   return (
     <Tooltip>
@@ -982,16 +980,17 @@ export function ThreadDocumentsBar({
   const enabled = useChatRuntimeStore((s) => s.ragEnabled);
   const source = useChatRuntimeStore((s) => s.ragSource);
   const paired = useChatRuntimeStore((s) => !s.threadScopedSettingsPending);
-  const previous = useRef({ threadId, enabled, source });
+  const hidden = useChatRuntimeStore((s) => s.ragPanelHidden);
+  const previous = useRef({ threadId, enabled, source, hidden: false });
   useEffect(() => {
-    if (focused && paired) previous.current = { threadId, enabled, source };
-  }, [focused, paired, threadId, enabled, source]);
+    if (focused && paired) previous.current = { threadId, enabled, source, hidden };
+  }, [focused, paired, threadId, enabled, source, hidden]);
   const saved = !focused && previous.current.threadId === threadId ? previous.current : null;
   const ragEnabled = saved?.enabled ?? enabled;
   const ragSource = saved?.source ?? source;
   const setRagSource = useChatRuntimeStore((s) => s.setRagSource);
   const setRagEnabled = useChatRuntimeStore((s) => s.setRagEnabled);
-  const ragPanelHidden = useChatRuntimeStore((s) => s.ragPanelHidden);
+  const ragPanelHidden = focused ? hidden : saved?.hidden ?? false;
   const setRagPanelHidden = useChatRuntimeStore((s) => s.setRagPanelHidden);
   const ragToolDisabled = useRagToolDisabled();
   const projectAttachmentDefault = useChatRuntimeStore(
@@ -1207,13 +1206,6 @@ export function ThreadDocumentsBar({
 
   // The list item id is stable while a new chat materializes.
   const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
-  // Tracked outside the component: the first send remounts this bar in the same chat.
-  useEffect(() => {
-    if (panelThreadItemId !== null && panelThreadItemId !== threadItemId) {
-      useChatRuntimeStore.getState().setRagPanelHidden(false);
-    }
-    panelThreadItemId = threadItemId;
-  }, [threadItemId]);
   const { enqueue: queueAttach, queued } = useUploadQueue<RagUploadItem>(
     attach,
     uploading || projectUploading,

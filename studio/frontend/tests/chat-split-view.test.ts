@@ -236,6 +236,24 @@ test("only the owning pane watches the project panel's pending attachment", () =
   assert.deepEqual([key("A"), key("B")], ["single:A", "single:B"]);
 });
 
+test("an open split cannot claim a Compare or detached continuation", () => {
+  const source = readSrc("components/assistant-ui/thread.tsx").split("const ContinueMessageBarForLastMessage:")[1];
+  const start = source.indexOf("const runThreadId =");
+  const guard = source.slice(start, source.indexOf("const chatActive =", start));
+  const check = source.slice(source.indexOf("const lostFocus =", start), source.indexOf("if (!stillThere", start));
+  const evaluate = new Function(
+    "useInComparePane", "useInDetachedChat", "useAuiState", "useChatSplitStore", "state",
+    stripTypeScriptTypes(guard + check) + ";return [splitOpen, Boolean(lostFocus)]",
+  );
+  const split = { split: chat("B") };
+  for (const [compare, side] of [[false, false], [true, false], [false, true]]) {
+    const result = evaluate(() => compare, () => side, () => "C",
+      Object.assign((select: Function) => select(split), { getState: () => split }),
+      { activeThreadId: null });
+    assert.deepEqual(result, [!compare && !side, !compare && !side]);
+  }
+});
+
 test("a pane waiting for focus cannot send with the outgoing settings", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /onResumeClick=\{settingsBlocked \? undefined : resumeQueue\}/);

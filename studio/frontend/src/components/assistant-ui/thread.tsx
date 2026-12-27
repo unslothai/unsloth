@@ -2819,6 +2819,15 @@ export const Thread: FC<{
     !detached && s.returnTo !== undefined && s.split?.threadId !== targetThreadId,
   );
   const chatActive = useChatActive() && !otherPaneFocused;
+  // The first send remounts the composer, not the thread list item.
+  const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
+  useLayoutEffect(() => {
+    if (!chatActive || detached || hideComposer) return;
+    useChatRuntimeStore.getState().setRagPanelHidden(filesPanel.hidden);
+    return () => {
+      filesPanel.hidden = useChatRuntimeStore.getState().ragPanelHidden;
+    };
+  }, [filesPanel, chatActive, detached, hideComposer]);
   useEffect(() => {
     if (chatActive && paired && pendingDrop.length) addFiles(pendingDrop.splice(0));
   }, [chatActive, paired, addFiles, pendingDrop]);
@@ -8896,7 +8905,10 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const [heldElsewhereFor, setHeldElsewhereFor] = useState<string | null>(null);
   const claimHeldElsewhere = heldElsewhereFor === messageId;
   const runThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
-  const splitOpen = useChatSplitStore((s) => s.split !== null);
+  const compare = useInComparePane();
+  const detached = useInDetachedChat();
+  const sharesFocus = !compare && !detached;
+  const splitOpen = useChatSplitStore((s) => sharesFocus && s.split !== null);
   const chatActive = useChatActive();
   const pairing = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const replySettings = useContext(ReplySettingsContext);
@@ -8927,7 +8939,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
           .getState()
           .messages.some((message) => message.id === messageId);
         const state = useChatRuntimeStore.getState();
-        const lostFocus = (splitOpen || useChatSplitStore.getState().split) &&
+        const lostFocus = sharesFocus && (splitOpen || useChatSplitStore.getState().split) &&
           (state.threadScopedSettingsPending || state.activeThreadId !== runThreadId);
         if (!stillThere || (lostFocus && !replySettings?.has(runThreadId))) {
           forgetAutoContinue(messageId);
@@ -8953,6 +8965,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     aui,
     autoContinuing,
     replySettings,
+    sharesFocus,
     splitOpen,
     parentId,
     messageId,
