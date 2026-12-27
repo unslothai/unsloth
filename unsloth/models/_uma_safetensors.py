@@ -55,6 +55,7 @@ def is_integrated_unified_memory_gpu():
 
 
 def _driver_counts_cached_files():
+    # Not on WSL2: a file in its cache leaves the driver's reading unchanged (RTX Spark).
     return (
         sys.platform == "linux"
         and not _is_rocm_torch(torch)
