@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, a CUDA card that Qwen4 fills with 8-bit K/V: enough stays free to record every CUDA graph."""
+"""Windows, a 32 GB CUDA card that one Qwen4 UD-Q4_K_XL chat fills with 8-bit K/V: enough stays free to record every CUDA graph."""
 
 from __future__ import annotations
 
@@ -28,9 +28,15 @@ _CARD = {
 }
 
 
-def _plans(tmp_path, group, profiles, env):
+def _plans(
+    tmp_path,
+    group,
+    profiles,
+    env,
+    model = _MODEL,
+):
     H.needs_fork()
-    cells = [H.cell_from_id(f"{group}|{_MODEL}|v32|g4|r64|{name}") for name in profiles]
+    cells = [H.cell_from_id(f"{group}|{model}|v32|g4|r64|{name}") for name in profiles]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     now, off = H.plan_variants(tmp_path, [(cells, {}, release), (cells, env, release)], profiles)
     return {c["profile"]: (now[c["id"]][2], off[c["id"]][2]) for c in cells}
@@ -40,31 +46,66 @@ def _ctx(argv):
     return int(H.flag(argv, "-c", "--ctx-size"))
 
 
-def test_only_the_8_bit_launch_that_fills_the_card_gives_some_context_back(tmp_path):
+_OFF = {L._QWEN4_WIN_GRAPH_ROOM_ENV: "0"}
+_SHAPE = (
+    "-ub",
+    "--ubatch-size",
+    "--parallel",
+    "--fit",
+    "--spec-type",
+    "--spec-draft-n-max",
+    "--cache-type-k",
+)
+
+
+def test_one_chat_that_fills_a_32_gb_card_without_a_picture_file_gives_a_little_context_back(
+    tmp_path,
+):
+    text = {**_CARD, "disable_vision": True}
     profiles = {
-        "q8": {**_CARD, "kv": "q8_0"},
-        "default": _CARD,
-        "f16": {**_CARD, "kv": "f16"},
-        "q8_small_ctx": {**_CARD, "kv": "q8_0", "ctx": 131072},
+        "q8": {**text, "kv": "q8_0"},
+        "q8_1gib_less": {**text, "kv": "q8_0", "free_mib": 30417},
     }
-    plans = _plans(tmp_path, "cuda-win", profiles, {L._QWEN4_WIN_GRAPH_ROOM_ENV: "0"})
-    now, off = plans.pop("q8")
-    assert H.flag(now, "-ub", "--ubatch-size") == H.flag(off, "-ub", "--ubatch-size") == "2048"
-    assert 0.94 * _ctx(off) < _ctx(now) < _ctx(off)
-    for flag in ("--parallel", "--fit", "--spec-type", "--spec-draft-n-max", "--cache-type-k"):
-        assert H.flag(now, flag) == H.flag(off, flag), flag
+    for name, (now, off) in _plans(tmp_path, "cuda-win", profiles, _OFF).items():
+        assert 0.95 * _ctx(off) < _ctx(now) < _ctx(off), name
+        for flag in _SHAPE:
+            assert H.flag(now, flag) == H.flag(off, flag), (name, flag)
+
+
+def test_the_other_launches_stay_the_same(tmp_path):
+    text = {**_CARD, "disable_vision": True}
+    profiles = {
+        "picture_q8": {**_CARD, "kv": "q8_0"},
+        "f16": text,
+        "two_chats": {**text, "kv": "q8_0", "n_parallel": 2},
+        "typed": {**text, "kv": "q8_0", "ctx": 380416},
+        "typed_flag": {**text, "extra_args": ("-c", "380416")},
+        "24_gb": {**text, "kv": "q8_0", "total_mib": 24564, "free_mib": 23836},
+        "much_less_free": {**text, "kv": "q8_0", "free_mib": 28400},
+    }
+    for name, (now, off) in _plans(tmp_path, "cuda-win", profiles, _OFF).items():
+        for flag in ("-c", "--ctx-size", *_SHAPE):
+            assert H.flag(now, flag) == H.flag(off, flag), (name, flag)
+
+
+def test_the_iq3_file_stays_the_same(tmp_path):
+    text = {**_CARD, "disable_vision": True}
+    plans = _plans(
+        tmp_path,
+        "cuda-win",
+        {"q8": {**text, "kv": "q8_0"}, "f16": text},
+        _OFF,
+        "qwen4_35b_a3b_iq3xxs",
+    )
     for name, (now, off) in plans.items():
-        for flag in ("-c", "-ub", "--ubatch-size", "--parallel", "--fit", "--spec-type"):
+        for flag in ("-c", *_SHAPE):
             assert H.flag(now, flag) == H.flag(off, flag), (name, flag)
 
 
 def test_linux_keeps_its_launch(tmp_path):
-    plans = _plans(
-        tmp_path,
-        "cuda-linux",
-        {"q8": {**_CARD, "kv": "q8_0"}},
-        {L._QWEN4_WIN_GRAPH_ROOM_ENV: "0"},
-    )
-    now, off = plans["q8"]
-    assert _ctx(now) == _ctx(off)
-    assert H.flag(now, "-ub", "--ubatch-size") == H.flag(off, "-ub", "--ubatch-size")
+    text = {**_CARD, "disable_vision": True}
+    for name, (now, off) in _plans(
+        tmp_path, "cuda-linux", {"q8": {**text, "kv": "q8_0"}, "f16": text}, _OFF
+    ).items():
+        for flag in ("-c", *_SHAPE):
+            assert H.flag(now, flag) == H.flag(off, flag), (name, flag)
