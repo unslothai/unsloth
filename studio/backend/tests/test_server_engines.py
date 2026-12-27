@@ -2502,7 +2502,6 @@ def test_strata_auto_load_skips_an_apu_it_has_no_build_for(strata_on_rocm, monke
 
 
 def test_strata_judges_the_kernel_target_under_an_hsa_override(strata_on_rocm, monkeypatch):
-    # Strata reads KFD and ignores the override, so it still refuses the card torch sees as gfx1030.
     strata_on_rocm("gfx1034")
     monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
     monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1030"})
@@ -2531,7 +2530,6 @@ def test_strata_is_offered_where_a_mask_names_the_gpu_cpu_torch_cannot_see(
     hardware.DETECTION_COMPLETE.set()
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
-    # The load assigns GPU 0 from the mask.
     assert engine_install.support_reason("strata") is None
     monkeypatch.delenv("HIP_VISIBLE_DEVICES")
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
@@ -2541,7 +2539,6 @@ def test_strata_is_offered_where_a_mask_names_the_gpu_cpu_torch_cannot_see(
 def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, monkeypatch):
     _inventory(monkeypatch, {"gfx": "gfx90c"})
     assert "found gfx90c" in engine_install.support_reason("strata")
-    # With one AMD GPU the pick can only be that one.
     assert "found gfx90c" in engine_install.support_reason("strata", 0)
     assert engine_install.support_reason("strata", 1) is None
 
@@ -2572,7 +2569,6 @@ def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monke
     torch = SimpleNamespace(cuda = SimpleNamespace(device_count = lambda: 2))
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1034"})
-    # The inventory can omit the card torch could not name.
     _inventory(monkeypatch, {"gfx": "gfx1034"})
     assert engine_install.support_reason("strata") is None
     assert "found gfx1034" in engine_install.support_reason("strata", 0)
