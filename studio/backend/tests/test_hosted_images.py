@@ -224,12 +224,22 @@ def test_chat_edits_a_picture_the_user_attached(chat):
     first, second = (f"data:image/png;base64,{_b64(_png(color))}" for color in ("red", "blue"))
     token = chat_media_swap.attached_pictures.set((first, second))
     try:
-        assert "attached-1 to attached-2" in str(generate_image_tool.connected_image_schema("m"))
+        assert "edit_image" not in str(generate_image_tool.connected_image_schema("m"))
+        assert "attached-1" in str(generate_image_tool.edit_picture_schema())
         # The connection may be the owner's, so no user is told that it is their own account.
         assert "own account" not in str(generate_image_tool.connected_image_schema("m"))
         run({"prompt": "make it night", "edit_image": "attached-2"})
         assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
         assert "no picture named" in run({"prompt": "x", "edit_image": "attached-3"})
+        edit = lambda args: generate_image_tool.run_edit_picture(args, workdir = str(_workdir))  # noqa: E731
+        edit({"prompt": "make it night"})
+        edit({"prompt": "make it night", "picture": "attached-1"})
+        assert [call[0].init_image for call in calls[1:]] == [second, first]
+        name = json.loads(edit({"prompt": "add snow"}).split("__IMAGES__:")[1])[0]
+        made = chat_media_swap.last_made_picture.set(name)
+        edit({"prompt": "brighter"})
+        chat_media_swap.last_made_picture.reset(made)
+        assert base64.b64decode(calls[-1][0].init_image) == (_workdir / name).read_bytes()
     finally:
         chat_media_swap.attached_pictures.reset(token)
 
@@ -330,6 +340,33 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
     assert said == generate_image_tool.ERR_NOT_LOADED
 
 
+@pytest.mark.parametrize(
+    "model, edits",
+    [
+        ("unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_M.gguf", False),
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
+        ("somebody/a-model", True),
+    ],
+)
+def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
+    chat, monkeypatch, model, edits
+):
+    from core.inference import chat_media_swap, generate_image_tool
+
+    run, calls, _workdir = chat
+    monkeypatch.setattr(generate_image_tool, "_own_computer", lambda _: True)
+    assert generate_image_tool.connected_can_edit("p", model) is edits
+    schema = str(generate_image_tool.connected_image_schema(model, edits))
+    assert ("edit_image" in schema) is edits
+    monkeypatch.setattr(generate_image_tool, "connected_can_edit", lambda *_: edits)
+    token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+    try:
+        said = run({"prompt": "make it night", "edit_image": "attached-1"})
+    finally:
+        chat_media_swap.attached_pictures.reset(token)
+    assert (said == generate_image_tool.CANNOT_EDIT) is not edits and len(calls) == int(edits)
+
+
 def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
     from core.inference import chat_media_swap, generate_image_tool
     from storage import providers_db
@@ -414,6 +451,36 @@ def test_a_connected_generator_works_for_the_owner_beside_other_accounts(monkeyp
         asyncio.run(run)
     assert getattr(raised.value, "status_code", None) == code
     assert attached_pictures.get() == ()
+
+
+def test_the_picture_to_change_is_the_newest_of_the_chat():
+    from models.inference import ChatCompletionRequest
+    from routes import inference as routes
+
+    photo = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_b64(_png())}"}}
+    said = "Generated a 64x64 image (seed 7) and saved it as image-1a2b3c4d.png. Prompt used: a fox"
+    talk = [
+        {"role": "user", "content": [{"type": "text", "text": "make it night"}, photo]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "edit_picture", "arguments": '{"prompt": "night"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": said},
+        {"role": "user", "content": "brighter"},
+    ]
+    newest = lambda messages: routes._last_made_picture(  # noqa: E731
+        ChatCompletionRequest(model = "m", messages = messages)
+    )
+    assert newest(talk) == "image-1a2b3c4d.png"
+    assert newest(talk[:1]) is None
+    assert newest([*talk, talk[0]]) is None
 
 
 @pytest.mark.parametrize("name", ["../secret.png", ".hidden", "/etc/hosts"])
