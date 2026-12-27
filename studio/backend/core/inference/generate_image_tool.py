@@ -799,16 +799,16 @@ def _own_computer(provider_id: str) -> bool:
     return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
 
 
-def connected_can_edit(provider_id: str, model: str) -> bool:
+def connected_edit_workflow(provider_id: str, model: str) -> Optional[str]:
     """A model on the user's own computer goes by its name; cloud models and unknown ones answer for themselves."""
     if not _own_computer(provider_id):
-        return True
+        return "edit"
     from core.inference.diffusion import _family_workflows
     from core.inference.diffusion_families import detect_family
     from core.inference.remote_unsloth_images import repo_of
 
     family = detect_family(repo_of(model))
-    return family is None or "edit" in _family_workflows(family)
+    return "edit" if family is None else edit_workflow(_family_workflows(family))
 
 
 def _run_connected(
@@ -830,7 +830,8 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
-    if arguments.get("edit_image") and not connected_can_edit(provider_id, model):
+    kind = connected_edit_workflow(provider_id, model) if arguments.get("edit_image") else None
+    if arguments.get("edit_image") and kind is None:
         return CANNOT_EDIT
     # The user's own computer charges nothing, and Stop reaches it.
     paid = not _own_computer(provider_id)
@@ -843,12 +844,15 @@ def _run_connected(
 
     sized = arguments.get("width") or arguments.get("height")
     try:
+        fields = _edit_fields(arguments, workdir)
+        if fields:
+            fields["workflow"] = kind
+        if sized:
+            fields.update(width = side("width"), height = side("height"))
+        elif kind == "reference":
+            fields.update(_shape_of(fields["init_image"], {}))
         request = DiffusionGenerateRequest(
-            prompt = prompt,
-            **({"width": side("width"), "height": side("height")} if sized else {}),
-            provider_id = provider_id,
-            model = model,
-            **_edit_fields(arguments, workdir),
+            prompt = prompt, provider_id = provider_id, model = model, **fields
         )
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"

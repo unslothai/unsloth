@@ -341,30 +341,34 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "model, edits",
+    "model, kind",
     [
-        ("unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_M.gguf", False),
-        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
-        ("somebody/a-model", True),
+        ("unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_M.gguf", None),
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", "edit"),
+        ("unsloth/FLUX.2-klein-4B-GGUF:flux-2-klein-4b-Q4_K_M.gguf", "reference"),
+        ("somebody/a-model", "edit"),
     ],
 )
 def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
-    chat, monkeypatch, model, edits
+    chat, monkeypatch, model, kind
 ):
     from core.inference import chat_media_swap, generate_image_tool
 
     run, calls, _workdir = chat
     monkeypatch.setattr(generate_image_tool, "_own_computer", lambda _: True)
-    assert generate_image_tool.connected_can_edit("p", model) is edits
+    assert generate_image_tool.connected_edit_workflow("p", model) == kind
+    edits = kind is not None
     schema = str(generate_image_tool.connected_image_schema(model, edits))
     assert ("edit_image" in schema) is edits
-    monkeypatch.setattr(generate_image_tool, "connected_can_edit", lambda *_: edits)
+    monkeypatch.setattr(generate_image_tool, "connected_edit_workflow", lambda *_: kind)
     token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
     try:
         said = run({"prompt": "make it night", "edit_image": "attached-1"})
     finally:
         chat_media_swap.attached_pictures.reset(token)
-    assert (said == generate_image_tool.CANNOT_EDIT) is not edits and len(calls) == int(edits)
+    assert (said == generate_image_tool.CANNOT_EDIT) is not edits
+    assert [call[0].workflow for call in calls] == ([kind] if edits else [])
+    assert not edits or ("width" in calls[0][0].model_fields_set) is (kind == "reference")
 
 
 def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
