@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import importlib.util
 import secrets
 from pathlib import Path
@@ -8,10 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
 
-from auth import storage
+from auth import authentication, storage
 from auth.authentication import create_access_token
+from state import tool_policy
+from utils.claude_desktop import KEY_NAME
 
 START = storage.UNSLOTH_START_API_KEY_NAME
 
@@ -76,6 +80,32 @@ def test_the_purpose_is_stamped_by_the_server_not_the_caller(client):
         "/api/auth/api-keys", headers = {"Authorization": f"Bearer {create_access_token(owner)}"}
     )
     assert {k["purpose"] for k in listed.json()["api_keys"]} == {None}
+
+
+def test_only_unsloth_marks_a_claude_desktop_key(client):
+    owner = storage.DEFAULT_ADMIN_USERNAME
+    typed = _mint(client, create_access_token(owner), KEY_NAME)
+    minted = _mint(client, create_access_token(owner, desktop = True), KEY_NAME)
+    assert typed.json()["api_key"]["purpose"] is None
+    assert minted.json()["api_key"]["purpose"] == storage.CLAUDE_DESKTOP_API_KEY_PURPOSE
+
+
+@pytest.mark.parametrize("purpose", [None, storage.CLAUDE_DESKTOP_API_KEY_PURPOSE])
+def test_only_a_marked_key_may_search_the_web(monkeypatch, purpose):
+    monkeypatch.setattr(authentication, "_inference_key_may_call", lambda credentials: True)
+    owner = storage.DEFAULT_ADMIN_USERNAME
+    key, _ = storage.create_api_key(owner, name = KEY_NAME, access = "inference", purpose = purpose)
+
+    async def policy():
+        await authentication.get_current_credential(
+            HTTPAuthorizationCredentials(scheme = "Bearer", credentials = key)
+        )
+        before = tool_policy.get_tool_policy()
+        tool_policy.allow_web_search_for_request()
+        assert not tool_policy.conversation_recall_allowed()
+        return before, tool_policy.get_tool_policy()
+
+    assert asyncio.run(policy()) == (False, None if purpose else False)
 
 
 def test_only_the_unsloth_start_key_may_use_a_saved_connection():

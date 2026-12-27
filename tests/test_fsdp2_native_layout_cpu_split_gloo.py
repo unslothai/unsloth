@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 shard layout (gloo world of 2):
-
-* a large root embedding table split into its own unit (Gemma4 `embed_tokens_per_layer`,
-  _large_root_embeddings) is its own dtype group: a 16-bit table next to float32 root parameters
-  leaves both homogeneous, with nothing replicated or upcast;
-* a frozen one (a LoRA model's per-layer embeddings, 4.4 GiB on Gemma4 E2B) stays whole on every rank, as on
-  1 GPU: as its own unit it was all-gathered whole every step and ran 2xT4 out of memory. shard_frozen keeps
-  the unit;
-* a CPU mesh (TrainingArguments(use_cpu = True) -> FSDP2Config(device = "cpu")) on a CUDA host plans
-  without the GPU's capacity: the per-block sharded layout, as on a CPU-only host."""
-
 import multiprocessing
 import os
 
@@ -34,13 +23,12 @@ from test_fsdp2_native_trainer_ckpt_gloo import _free_port  # noqa: E402
 from test_fsdp2_native_trainer_args_gloo import _lora  # noqa: E402
 from test_fsdp2_native_guards_gloo import _tiny_llama  # noqa: E402
 
-# Spawned gloo ranks die with an access violation on Windows runners (also on main).
+# Spawned gloo ranks die with an access violation on Windows runners.
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 
 
 def _layout_flags(calls):
-    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
-    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    # Only the layout agreement has several flags; others are single flags.
     layout = [c for c in calls if len(c) >= 4]
     assert len(layout) == 1, calls
     return layout[0]
@@ -54,7 +42,7 @@ def _case_split(
     cpu_offload_units = None,
 ):
     torch.manual_seed(0)
-    model = _tiny_llama()  # float32 root: embed_tokens, norm, lm_head
+    model = _tiny_llama()
     for layer in model.model.layers:
         layer.to(torch.bfloat16)
     hidden = model.config.hidden_size
@@ -193,7 +181,7 @@ def test_split_root_table_is_its_own_dtype_group():
     pytest.importorskip("transformers")
     for rank, r in _run("split").items():
         assert r["extra_units"] == 1 and r["table_was"] == "torch.bfloat16", (rank, r)
-        assert r["replicated"] == 0, (rank, r)  # neither the table nor the float32 root
+        assert r["replicated"] == 0, (rank, r)
         assert r["table_dtype"] == "torch.bfloat16" and r["table_dtensor"] == "DTensor", (rank, r)
         assert r["root_dtypes"] == ["torch.float32"], (rank, r)
 
@@ -203,7 +191,7 @@ def test_frozen_split_table_stays_whole_on_every_rank():
     for rank, r in _run("split_frozen").items():
         assert r["extra_units"] == 0 and r["replicated"] == 1, (rank, r)
         assert r["table_dtensor"] == "Parameter" and r["table_shape"][0] == 4096, (rank, r)
-        assert r["table_dtype"] == "torch.bfloat16", (rank, r)  # its own dtype group: never upcast
+        assert r["table_dtype"] == "torch.bfloat16", (rank, r)
     for case in (
         "split_frozen_shard",
         "split_frozen_env0",

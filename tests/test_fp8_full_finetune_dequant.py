@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning a block-fp8 checkpoint dequantizes it on load (the 16bit weights are what trains)."""
-
 import inspect
 import json
 import os
@@ -22,7 +20,7 @@ try:
 except Exception:
     _HAS_DEQUANTIZE = False
 
-# Records the quantization config FastModel hands transformers, then stops before any weight is read.
+# Captures the quantization config, then stops before any weight is read.
 _CAPTURE = """
 import json, sys, torch
 sys.path.insert(0, {tests_dir!r})
@@ -107,7 +105,7 @@ def test_full_finetuning_refused_without_dequantize_flag(tmp_path):
     assert kind == "refused" and "full finetuning an FP8 checkpoint" in got, got
 
 
-# Real 4.57.x trips the fp8 capability check on the spoofed sm80; only the simulated old config is tested.
+# Real 4.57.x trips the fp8 check on spoofed sm80, so only a simulated config is tested.
 @pytest.mark.skipif(not _HAS_DEQUANTIZE, reason = "transformers has no fp8 dequantize flag")
 def test_lora_load_not_refused_without_dequantize_flag(tmp_path):
     kind, got = _run(tmp_path, dict(load_in_4bit = False), old_transformers = True)
@@ -142,7 +140,7 @@ print("RESULT " + json.dumps(dict(n = len(loaded), bad = bad, fp8 = int(fp8), sa
 
 
 def _write_tiny_tokenizer(path):
-    """FastModel.from_pretrained loads a tokenizer before it returns: a word level one, offline."""
+    """from_pretrained needs a tokenizer; this one is built offline."""
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 

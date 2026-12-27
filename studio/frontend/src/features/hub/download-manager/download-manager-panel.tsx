@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { useHubDownloadQueue, useQueuedHubEntries } from "./use-hub-download-queue";
 import {
   Tooltip,
@@ -282,7 +283,7 @@ function DownloadRow({
       ) : null}
       {!starting && job.details?.length ? (
         <details className="text-ui-11">
-          <summary>Installation details</summary>
+          <DisclosureSummary className="w-fit">Installation details</DisclosureSummary>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">
             {job.details.join("\n")}
           </pre>

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Audio processors load as processors, not as their text tokenizer (Dia, Higgs Audio, Granite Speech)."""
-
 import ast
 import re
 from pathlib import Path
@@ -23,7 +21,7 @@ def _helpers():
 
 
 class _Loader:
-    """Mimics a processor whose from_pretrained forwards padding_side into a codec model's __init__."""
+    """Like a processor whose from_pretrained forwards padding_side into a codec model's __init__."""
 
     def __init__(self, error = None):
         self.calls = []
@@ -76,7 +74,6 @@ def test_processor_loads_use_the_retry():
 
 @pytest.mark.slow
 def test_real_dia_processor_rejects_padding_side():
-    """The defect being worked around, against the installed transformers (skipped offline)."""
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "DiaProcessor"):
         pytest.skip("transformers has no Dia")
@@ -146,7 +143,7 @@ def test_speech_models_get_no_task_wrapper():
 
 
 def test_causal_lm_wrapper_breaks_whisper_training():
-    """The defect: PeftModelForCausalLM passes input_ids = None into Whisper's **kwargs."""
+    """PeftModelForCausalLM passes input_ids = None into Whisper's **kwargs."""
     peft = pytest.importorskip("peft")
     model, batch = _tiny_whisper()
     broken = peft.get_peft_model(

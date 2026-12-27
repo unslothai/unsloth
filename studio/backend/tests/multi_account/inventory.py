@@ -45,7 +45,7 @@ def looks_like_object_id(name: str) -> bool:
 
 
 def walk_router(router, prefix: str = ""):
-    """FastAPI <=0.128 flattens includes; >=0.141 stores lazy _IncludedRouter entries."""
+    """FastAPI <=0.128 flattens includes, >=0.141 does not."""
     for route in router.routes:
         original = getattr(route, "original_router", None)
         if original is not None:

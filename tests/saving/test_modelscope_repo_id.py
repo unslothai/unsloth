@@ -106,7 +106,7 @@ def merge_name(monkeypatch, tmp_path):
         {
             "os": os,
             "logger": logger,
-            "get_model_name": lambda name, load_in_4bit: name.removesuffix("-unsloth-bnb-4bit"),
+            "get_16bit_model_name": lambda name: name.removesuffix("-unsloth-bnb-4bit"),
         },
     )
     return fn, calls, logger

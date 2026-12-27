@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""unsloth does not import sentence_transformers itself; it patches the package when (or if) it is imported,
-with the same result in either import order."""
-
 import importlib.util
 import json
 import os

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batched multi-LoRA training on one frozen base: tokens (id -1 = no adapter) are stable-sorted by
-adapter once per batch and kernels gather through that order. UNSLOTH_MULTI_LORA_TRITON=0, or no
-CUDA/XPU, uses a PyTorch loop; LoRA dropout unsupported."""
+"""Multi-LoRA on one frozen base, no dropout; id -1 = no adapter; UNSLOTH_MULTI_LORA_TRITON=0: PyTorch loop."""
 
 from __future__ import annotations
 
@@ -58,12 +56,10 @@ __all__ = [
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
-    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    # Inlined, not imported: tests load this file standalone.
     if getattr(torch.version, "hip", None):
         return True
-    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
-    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    # Never str() a TorchVersion: Dynamo cannot trace it under fullgraph.
     version = getattr(torch, "__version__", None)
     if type(version) is not str:
         version = getattr(getattr(torch, "version", None), "__version__", None)
@@ -84,7 +80,7 @@ _COMPILE_STACKS_ENABLED = (
 
 
 def set_multi_lora_triton(enabled: bool) -> None:
-    """Turn the Triton kernels on or off (off = the PyTorch fallback); ``UNSLOTH_MULTI_LORA_TRITON=0``."""
+    """Turn the Triton kernels on or off (off = PyTorch fallback); UNSLOTH_MULTI_LORA_TRITON=0 also turns them off."""
     global _TRITON_ENABLED
     _TRITON_ENABLED = bool(enabled) and HAS_TRITON
 
@@ -95,10 +91,7 @@ def _use_triton(X: torch.Tensor) -> bool:
 
 @dataclass
 class MultiLoraBatch:
-    """``sorted_idx[seg_start[u]:seg_start[u + 1]]`` are adapter u's rows; id -1 sorts last, in no segment.
-
-    Shapes depend only on the token count, so a new batch never changes a kernel grid or compiled graph.
-    """
+    """sorted_idx[seg_start[u]:seg_start[u + 1]] are adapter u's rows; id -1 sorts last, in no segment."""
 
     sorted_idx: torch.Tensor
     seg_start: torch.Tensor
@@ -112,7 +105,7 @@ class MultiLoraBatch:
         num_adapters: int,
         seq_len: Optional[int] = None,
     ) -> "MultiLoraBatch":
-        """``adapter_ids``: one id per token (any shape), or one per row with ``seq_len`` tokens each."""
+        """adapter_ids: one id per token (any shape), or one per row with seq_len tokens each."""
         ids = adapter_ids.reshape(-1).to(torch.int64)
         if seq_len is not None:
             ids = ids.repeat_interleave(seq_len)
@@ -209,8 +202,7 @@ if HAS_TRITON:
         if SCALE:
             acc *= tl.load(SCALES + u).to(tl.float32)
         if ROUND:
-            # tf32 dots read the top 11 significant bits and drop the rest (round toward zero). Rounding to
-            # nearest here makes them exact, so dH carries fp16's precision with fp32's range.
+            # tf32 dots truncate to the top 11 significant bits; rounding to nearest here makes them exact.
             bits = acc.to(tl.int32, bitcast = True)
             acc = ((bits + 0x1000) & -8192).to(tl.float32, bitcast = True)
         ptrs = OUT + out_rows[:, None] * stride_out + offs_n[None, :]
@@ -390,7 +382,7 @@ def _launch_seg_wgrad(
     )
 
 
-# triton_op lets Dynamo trace the launches without a graph break; wrap_triton rejects interpreter kernels.
+# triton_op lets Dynamo trace launches without a graph break; wrap_triton rejects interpreter kernels.
 _INTERPRETED = os.environ.get("TRITON_INTERPRET", "0") == "1"
 if HAS_TRITON and hasattr(torch.library, "triton_op") and not _INTERPRETED:
     _wrap = torch.library.wrap_triton
@@ -532,14 +524,13 @@ class MultiLoRA_W(torch.autograd.Function):
         W, W_quant = ctx.custom_saved_tensors
         X, H, A, B, scales, sorted_idx, seg_start = ctx.saved_tensors
         batch = MultiLoraBatch(sorted_idx, seg_start, A.shape[0])
-        # Not dY.is_contiguous(): torch 2.6 Dynamo bans is_* on backward inputs (graph break / fullgraph error).
+        # Not dY.is_contiguous(): torch 2.6 Dynamo bans is_* on backward inputs.
         dY = dY.reshape(-1, dY.shape[-1]).contiguous()
         dtype = X.dtype
         if dY.dtype != dtype:
             dY = dY.to(dtype)
         U, R, _ = A.shape
-        # fp16 dH = scale * dY @ B can overflow while every true gradient is finite: keep it fp32 there.
-        # bf16 / fp32 have fp32 range, so they keep their dtype and kernels.
+        # fp16 dH = scale * dY @ B can overflow while every true gradient is finite, so it stays fp32.
         dH_dtype = torch.float32 if dtype == torch.float16 else dtype
         dH = torch.empty(X.shape[0], R, dtype = dH_dtype, device = X.device)
         _seg_mm(
@@ -591,7 +582,7 @@ def multi_lora_delta(X, A, B, scales, batch: MultiLoraBatch):
 
 
 def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLoraBatch]):
-    """``F.linear(X, W, bias)`` plus each token's adapter delta. ``W`` may be a 4-bit / quantized weight."""
+    """F.linear(X, W, bias) plus each token's adapter delta; W may be a 4-bit / quantized weight."""
     if batch is None or X.shape[:-1].numel() != batch.num_tokens:
         raise ValueError(
             "Call set_multi_lora_batch(model, ...) with this batch's adapter ids first."
@@ -600,9 +591,7 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
         Y = MultiLoRA_W.apply(X, W, W_quant, A, B, scales, batch.sorted_idx, batch.seg_start)
     else:
         Wd = fast_dequantize(W, W_quant, dtype = X.dtype) if W_quant is not None else W
-        # Inference tensors (the dequant, or a base built under inference mode) can't be saved for dX.
-        # Compiled, neither occurs (the dequant skips inference mode, MultiLoraLinear copied an inference-mode
-        # base weight) and Dynamo can't trace is_inference().
+        # Inference tensors can't be saved for dX; Dynamo can't trace is_inference().
         if (
             not torch.compiler.is_compiling()
             and Wd.is_inference()
@@ -626,8 +615,7 @@ _FP8_WEIGHT_DTYPES = tuple(
 
 
 def _base_weight_and_quant(base_layer: nn.Module):
-    """(W, W_quant) of a frozen base. An fp8 weight (FP8Linear and friends) keeps
-    its scales beside it in weight_scale_inv / weight_scale, plus the module's block_size."""
+    """(W, W_quant) of a frozen base; an fp8 weight keeps its scales beside it on the module."""
     W = base_layer.weight
     W_quant = _base_quant_state(base_layer, W)
     if W_quant is not None or W.dtype not in _FP8_WEIGHT_DTYPES:
@@ -636,8 +624,7 @@ def _base_weight_and_quant(base_layer: nn.Module):
     if W_quant is None:
         W_quant = getattr(base_layer, "weight_scale", None)
     block_size = getattr(base_layer, "block_size", None)
-    # The dequant reads the block size off the tensors (a one-column grid would read as per-row scales, a
-    # 64 x 64 grid as 128 x 128); W.t() in backward keeps no attributes, so W_quant carries it too.
+    # The dequant reads block_size off the tensors; W.t() in backward drops attributes, so W_quant carries it too.
     if block_size is not None or getattr(base_layer, "quant_method", None) == "fp8":
         W.block_size = list(block_size or (128, 128))
         if W_quant is not None:
@@ -660,10 +647,7 @@ def _refuse_int8_base(name: str, base: nn.Module) -> None:
 
 
 class MultiLoraLinear(nn.Module):
-    """Frozen base linear with ``num_adapters`` LoRA adapters, separate (A, B) params each (PEFT init).
-
-    Separate params keep optimizer state per adapter, so an absent adapter's AdamW state is untouched.
-    """
+    """Separate (A, B) params per adapter, so an absent adapter's AdamW state is untouched."""
 
     def __init__(
         self,
@@ -697,7 +681,11 @@ class MultiLoraLinear(nn.Module):
             raise ValueError("Need one rank and one alpha per adapter.")
         self.ranks = ranks
         out_features, in_features = base.out_features, base.in_features
-        device = base.weight.device
+        # A packed base's `weight` may be on the meta device.
+        packed = base._parameters.get("weight_packed")
+        device = base.__dict__.get("_unsloth_gguf_packed_home")
+        if device is None:
+            device = (base.weight if packed is None else packed).device
         kw = dict(dtype = dtype, device = device)
         self.lora_A = nn.ParameterList(
             [nn.Parameter(torch.zeros(k, in_features, **kw)) for k in ranks]
@@ -753,7 +741,7 @@ def inject_multi_lora(
     lora_alpha: float | Iterable[float] = 16,
     use_rslora: bool = False,
 ) -> list[str]:
-    """Freeze ``model`` and wrap every linear layer named, or dotted-suffixed by, a target, as PEFT does."""
+    """Freeze model and wrap every linear layer named, or dotted-suffixed by, a target, as PEFT does."""
     targets = (target_modules,) if isinstance(target_modules, str) else tuple(target_modules)
     found = [
         (name, module)
@@ -776,7 +764,7 @@ def inject_multi_lora(
 
 
 class MultiLoraExpertParam(nn.Module):
-    """LoRA on one fused expert stack: per adapter, A (E, r, in) and B (E, out, r), each expert as PEFT inits it."""
+    """LoRA on one fused expert stack: per adapter, A (E, r, in) and B (E, out, r)."""
 
     def __init__(
         self,
@@ -835,8 +823,7 @@ class MultiLoraExpertParam(nn.Module):
         adapter: int,
         reversed_io: bool = False,
     ) -> tuple:
-        """Zoo's stash (first (E, in, r), second (E, r, out), scaling, E); ``reversed_io`` swaps the factors' roles
-        as Zoo's _reversed_lora_weights_for_grouped_mm does."""
+        """Zoo's stash: first (E, in, r), second (E, r, out), scaling, E; reversed_io swaps the factors' roles."""
         A, B = self.lora_A[adapter], self.lora_B[adapter]
         if reversed_io:
             return B.contiguous(), A.contiguous(), self.scales[adapter], self.num_experts
@@ -858,8 +845,7 @@ class MultiLoraExpertParam(nn.Module):
         return self._grouped_stacks(reversed_io, dtype)[:3]
 
     def _grouped_stacks(self, reversed_io: bool, dtype: torch.dtype) -> tuple:
-        """Every adapter's factors as (E*(U+1), in, R) and (E*(U+1), R, out), group e*(U+1) + u, R the largest rank
-        rounded up to 8, plus per-group output scales; group e*(U+1) + U is zero."""
+        """Factors (E*(U+1), in, R) and (E*(U+1), R, out), group e*(U+1) + u; group e*(U+1) + U is zero."""
         R = -(-max(self.ranks) // 8) * 8
         firsts, seconds, scales, masks = [], [], [], []
         scale_dtype = torch.float64 if dtype == torch.float64 else torch.float32
@@ -898,7 +884,7 @@ class MultiLoraExpertParam(nn.Module):
             return torch.baddbmm(W, lhs, rhs, alpha = self.scales[adapter])
 
     def peft_tensors(self, adapter: int, b_layout: str) -> tuple[torch.Tensor, torch.Tensor]:
-        """PEFT ParamWrapper's packing: lora_A (E*r, in) expert-major, lora_B (out, E*r) in ``b_layout``."""
+        """PEFT ParamWrapper's packing: lora_A (E*r, in) expert-major, lora_B (out, E*r) in b_layout."""
         A, B = _full(self.lora_A[adapter]), _full(self.lora_B[adapter])
         E, out, k = B.shape
         flat_A = A.reshape(E * k, A.shape[-1])
@@ -921,7 +907,7 @@ def _compiled_expert_stacks():
 
 @functools.lru_cache(maxsize = None)
 def _peft_expert_in_axis(is_transposed: bool) -> int:
-    """Which axis of an (E, d1, d2) stack the installed PEFT's ParamWrapper calls in_features (it moved in 0.19)."""
+    """Axis of an (E, d1, d2) stack the installed PEFT's ParamWrapper calls in_features (it moved in 0.19)."""
     import peft
 
     class Experts(nn.Module):
@@ -985,7 +971,6 @@ def _adapter_groups(batch: MultiLoraBatch) -> list:
 
 
 def _token_adapters(batch: MultiLoraBatch) -> torch.Tensor:
-    """Each token's adapter id (-1 = none)."""
     ids = batch.token_ids
     if ids is None:
         ids = batch.__dict__.get("_token_adapters")
@@ -1026,8 +1011,7 @@ def _zoo_moe_utils():
 
 
 def _triton_routes_lora(moe_utils, device: torch.device) -> bool:
-    """Zoo's policy sends LoRA-sized grouped GEMMs to Triton on this device. A passing Triton self-check alone is not
-    enough: on ROCm the self-check passes on every arch while only some route there (the rest loop per group)."""
+    """On ROCm the Triton self-check passes on every arch, but only some route LoRA-sized grouped GEMMs to Triton."""
     max_rows = getattr(moe_utils, "_triton_grouped_mm_max_rows", None)
     if max_rows is None:
         return True
@@ -1054,8 +1038,7 @@ def _saving_for_checkpoint() -> bool:
 
 
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
-    """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
-    Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
+    """Whether Zoo's grouped GEMM runs as a kernel here; looping over E * (U + 1) groups would be slower."""
     moe_utils = _zoo_moe_utils()
     if moe_utils is None:
         return False
@@ -1068,7 +1051,7 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
     except torch.OutOfMemoryError:
-        raise  # no verdict: the caller probes again later instead of recording "unsupported"
+        raise  # no verdict: the caller probes again later
     except Exception:  # noqa: BLE001
         return False
 
@@ -1116,7 +1099,6 @@ def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
     if callable(apply_gate):
         # The fp32 gate goes with the fp32 route combine in _grouped: either flag takes Zoo's gate.
         if _own_gate_flagged(base) or _fp32_reference(base):
-            # Zoo's single-job forward: fp32-reference experts (DeepSeek-V4.1, Inkling-2) gate in fp32.
             apply_own_gate = getattr(_zoo_moe_utils(), "_apply_own_gate", None)
             if apply_own_gate is not None:
                 return apply_own_gate(base, gate_up)
@@ -1140,10 +1122,7 @@ def _warn_once(message: str, level: int = logging.WARNING) -> None:
 
 
 class MultiLoraExperts(nn.Module):
-    """Frozen fused experts. Mode "grouped": one pass for every adapter, rows sorted by (expert, adapter), the frozen
-    stacks in E-group GEMMs and each adapter's LoRA in E*(U+1)-group GEMMs over the same rows. Otherwise each
-    adapter's tokens run the experts' own forward with only its factors, as a lone PEFT job does: through Zoo's
-    stash when its MoE forward reads one ("stash"), else with the delta folded in ("fold")."""
+    """Frozen fused experts: "grouped" runs all adapters in one pass; "stash" / "fold" run one adapter at a time."""
 
     def __init__(
         self,
@@ -1176,8 +1155,7 @@ class MultiLoraExperts(nn.Module):
             self.adapters[name] = MultiLoraExpertParam(
                 E, in_features, out_features, num_adapters, r, lora_alpha, use_rslora, device = device
             )
-        # How a lone PEFT run of these experts applies LoRA ("stash" or "fold"), and how this module runs
-        # ("grouped", or the same as peft_mode); both decided on the first call with an adapter.
+        # peft_mode is how a lone PEFT run applies LoRA; both modes are decided on the first call with an adapter.
         self.peft_mode: Optional[str] = None
         self.mode: Optional[str] = None
         # After a probe OOM: probe again once no checkpoint recomputation of an earlier forward is pending.
@@ -1308,9 +1286,7 @@ class MultiLoraExperts(nn.Module):
         return (E, d1, d2) if input_major else (E, d2, d1)
 
     def _compute_dtype(self, hidden_states: torch.Tensor) -> torch.dtype:
-        """As Unsloth Zoo's MoE forward: a half activation runs as it is, half stacks set the dtype, quantized ones
-        take Zoo's ``moe_compute_dtype``; float32 stacks stay float32 even under autocast (grouped GEMM is not
-        autocast-cast)."""
+        """As Zoo's MoE forward; float32 stacks stay float32 under autocast, which does not cast grouped GEMM."""
         if hidden_states.dtype in _HALF:
             return hidden_states.dtype
         param = self.base_layer.gate_up_proj
@@ -1341,7 +1317,7 @@ class MultiLoraExperts(nn.Module):
         if not all(isinstance(p, torch.Tensor) for p in params):
             return "no fused gate_up_proj / down_proj"
         if any(p.dtype.is_floating_point and p.dtype.itemsize == 1 for p in params):
-            # Raw float8 stacks (FP8Experts) carry their scales beside them; the grouped GEMMs cannot read them.
+            # Raw float8 stacks carry their scales beside them; the grouped GEMMs cannot read them.
             return "FP8 experts"
         if len(args) != 2 or hidden_states.dim() != 2:
             return "an experts forward not called as (hidden_states, top_k_index, top_k_weights)"
@@ -1380,7 +1356,6 @@ class MultiLoraExperts(nn.Module):
         return None
 
     def _grouped_parity(self, hidden_states: torch.Tensor, args, groups) -> Optional[str]:
-        """A few rows per adapter through both paths; None when they agree."""
         ids = _token_adapters(next(iter(self.adapters.values())).batch)
         picks = [rows[:4] for _, rows in groups]
         sel = torch.cat(picks)
@@ -1405,8 +1380,7 @@ class MultiLoraExperts(nn.Module):
     def _project(
         self, moe_utils, name: str, x, offs_expert, offs_pair, counts, plan, dtype, pair_slots
     ) -> torch.Tensor:
-        """Frozen base over E expert groups through Zoo's base GEMM (its weight provider, recompute and selective
-        dequant, as the single-job forward), plus every adapter's LoRA over the E * (U + 1) pair groups."""
+        """Frozen base over E expert groups through Zoo's base GEMM, plus LoRA over the E * (U + 1) pair groups."""
         base = self.base_layer
         src, proj = getattr(base, name), name.removesuffix("_proj")
         hidden, model_type = (
@@ -1441,8 +1415,7 @@ class MultiLoraExperts(nn.Module):
     ) -> torch.Tensor:
         T, k = top_k_index.shape
         if T * k == 0:
-            # Nothing routed: zeros still tied to the hidden states and every adapter (empty slices, so exact 0 even
-            # for an inf / NaN adapter), as backward and default DDP need.
+            # Zeros tied to the hidden states and every adapter, as backward and default DDP need.
             zero = hidden_states.reshape(-1)[:0].sum() + sum(
                 p.reshape(-1)[:0].sum()
                 for adapter in self.adapters.values()
@@ -1453,16 +1426,14 @@ class MultiLoraExperts(nn.Module):
         U = self.num_adapters
         Ug = U + 1
         dtype = self._compute_dtype(hidden_states)
-        # Route = expert * Ug + adapter, slot U for rows of no adapter (zero factors) and for dropped routes
-        # (expert id outside [0, E): they read a zero row and get weight 0, so they add exactly 0 and nothing can
-        # overflow or turn a gradient NaN); sorted, each expert's rows stay contiguous.
+        # Route = expert * Ug + adapter; slot U takes rows of no adapter and dropped routes (zero row, weight 0).
         index = top_k_index.long()
         valid = (index >= 0) & (index < E)
         slot = torch.where(adapter_ids < 0, U, adapter_ids).to(index.device).unsqueeze(1)
         key = (torch.where(valid, index, 0) * Ug + torch.where(valid, slot, U)).reshape(-1)
         order = torch.argsort(key, stable = True)
         pair_slots = key[order]
-        # Fixed-size counts: bincount's output size depends on the data, so it syncs on CUDA and breaks a compiled graph.
+        # Fixed-size counts: bincount's data-dependent size syncs on CUDA and breaks a compiled graph.
         counts = torch.zeros(E * Ug, dtype = torch.int32, device = key.device)
         counts.scatter_add_(0, key, torch.ones_like(key, dtype = torch.int32))
         offs_pair = torch.cumsum(counts, 0, dtype = torch.int32)
@@ -1499,8 +1470,7 @@ class MultiLoraExperts(nn.Module):
                 pair_slots,
             )
             inter = _expert_gate(base, h)
-            # From here on as Unsloth Zoo's MoE forward combines routes: its gate-gradient identity when enabled,
-            # then its fused weighted unpermute (deterministic fallback without Triton).
+            # Combines routes as Unsloth Zoo's MoE forward does, with its gate-gradient identity when enabled.
             weights = torch.where(valid, top_k_weights, 0).reshape(-1)[order]
             gategrad = getattr(moe_utils, "_moe_gategrad_enabled", lambda: False)()
             gategrad = gategrad and hasattr(moe_utils, "_MoEGateGradIdentity")
@@ -1552,7 +1522,7 @@ class MultiLoraExperts(nn.Module):
             # Grouped GEMM only traces in bfloat16 (its meta checks the dtype on every device).
             grouped = self._compute_dtype(hidden_states) == torch.bfloat16
         elif grouped:
-            # With one adapter's tokens there is nothing to fuse: its own pass is the same work in fewer groups.
+            # With one adapter's tokens there is nothing to fuse.
             grouped = sum(u is not None for u, _ in _adapter_groups(batch)) >= 2
         if grouped and torch.compiler.is_compiling():
             # Every adapter's factors are in the graph, so absent adapters get exact zero grads.
@@ -1616,7 +1586,7 @@ def inject_multi_lora_experts(
     lora_alpha: float | Iterable[float] = 16,
     use_rslora: bool = False,
 ) -> list[str]:
-    """Wrap every fused experts module holding a ``target_parameters`` entry, matched on path suffix as PEFT does."""
+    """Wrap every fused experts module holding a ``target_parameters`` entry, matched on path suffix as in PEFT."""
     targets = (
         (target_parameters,) if isinstance(target_parameters, str) else tuple(target_parameters)
     )
@@ -1653,7 +1623,7 @@ def inject_multi_lora_experts(
 
 
 def _reads_experts_directly(parent: nn.Module, child: str, params: list) -> Optional[str]:
-    """The targeted parameter a parent's forward reads off its experts (e.g. a grouped-GEMM fast path), if any."""
+    """The targeted parameter a parent's forward reads off its experts directly, if any."""
     try:
         source = inspect.getsource(type(parent).forward)
     except (OSError, TypeError):
@@ -1718,7 +1688,7 @@ def _distributed() -> bool:
 
 @torch.no_grad()
 def drop_absent_adapter_grads_(model: nn.Module, process_group = None) -> list[int]:
-    """Set grads to None for adapters with no valid tokens since the last call on any rank; call before ``step()``."""
+    """Drop grads of adapters with no valid tokens on any rank since the last call; call before ``step()``."""
     layers = _layers(model)
     first = layers[0][1] if layers else None
     present = (
@@ -1759,13 +1729,12 @@ def adapter_token_counts(
     )
 
 
-# fp32 logits per chunk: a full fp32 copy of B x T logits is several times the bf16 logits and OOMs.
+# fp32 logits elements per chunk: a full fp32 copy of the B x T logits can run out of memory.
 _CE_CHUNK_ELEMENTS = 1 << 25
 
 
 class _ChunkedTokenCrossEntropy(torch.autograd.Function):
-    """Chunked per-token cross entropy of ``logits[:, :-1]``; saves only logits, labels and per-token fp32
-    max and log-sum-exp (no fp32 logits copy) and backward forms ``softmax - onehot`` from them."""
+    """Chunked per-token cross entropy of ``logits[:, :-1]``; backward forms ``softmax - onehot`` without fp32 copy."""
 
     @staticmethod
     def forward(ctx, logits, labels, ignore_index, chunk):
@@ -1854,15 +1823,7 @@ def per_adapter_loss(
     grad_scale: Optional[torch.Tensor] = None,
     head: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Causal LM loss averaged within each adapter, summed over adapters.
-
-    ``row_adapter_ids``: (B,) or per token (B, T). Pass ``model`` for ``drop_absent_adapter_grads_``, and under
-    gradient accumulation ``num_items_in_batch`` = per-adapter ``adapter_token_counts`` summed over the window.
-    ``grad_scale``: per-row (B,) or per-token (B, T) fp32 factor on each logit's gradient (fp16 loss
-    scaling), applied before the gradient is rounded to the logits dtype; values stay unscaled.
-    ``head``: ``(weight, bias, (multiply, divide, softcap))`` of the lm_head; ``logits`` are hidden states (B, T, H).
-    Returns (total, this rank's per-adapter losses).
-    """
+    """Pass model for drop_absent_adapter_grads_; num_items_in_batch: per-adapter tokens over accumulation steps."""
     shift_labels = labels[:, 1:]
     if head is None:
         token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
@@ -1919,7 +1880,7 @@ def _local(t: torch.Tensor) -> torch.Tensor:
     return t.to_local() if hasattr(t, "to_local") else t
 
 
-# Square sums go through slices of this many elements, so an expert factor's gradient is never cast whole.
+# Elements per slice, so an expert factor's gradient is never cast to fp32 whole.
 _SQUARE_SUM_CHUNK = 1 << 24
 
 
@@ -1928,10 +1889,10 @@ def _square_sum(t: torch.Tensor) -> torch.Tensor:
     t = t.detach()
     chunk = _SQUARE_SUM_CHUNK
     if t.layout != torch.strided:
-        return t.float().pow(2).sum()  # sparse: as before
+        return t.float().pow(2).sum()
     if t.numel() <= chunk:
         cast = t.float()
-        return (cast.pow(2) if cast is t else cast.pow_(2)).sum()  # bitwise as before
+        return (cast.pow(2) if cast is t else cast.pow_(2)).sum()
     if t.is_contiguous():
         parts = t.view(-1).split(chunk)
     else:
@@ -1969,7 +1930,6 @@ def _grad_sq(model: nn.Module, process_group = None) -> torch.Tensor:
 
 
 def per_adapter_grad_norm(model: nn.Module, process_group = None) -> torch.Tensor:
-    """(U,) gradient L2 norm of each adapter over every multi-LoRA layer (0 for an adapter without grads)."""
     return _grad_sq(model, process_group).sqrt()
 
 
@@ -1999,7 +1959,7 @@ def adapter_state_dict(
     adapter: int,
     prefix: str = "base_model.model.",
 ) -> dict:
-    """Adapter ``adapter`` as a PEFT LoRA state dict (``<name>.lora_A.weight`` / ``lora_B.weight``)."""
+    """Adapter ``adapter`` as a PEFT LoRA state dict."""
     out = {}
     for name, layer in _layers(model):
         if isinstance(layer, MultiLoraLinear):
@@ -2013,8 +1973,7 @@ def adapter_state_dict(
         depth = len(experts.parameter_names)
         for i, param in enumerate(experts.parameter_names):
             key = f"{prefix}{name}" + ".base_layer" * (depth - 1 - i)
-            # Experts whose forward ignores the stash load through PEFT's own ParamWrapper delta, which is
-            # rank-major whatever Zoo uses; how they trained here (grouped or not) does not matter.
+            # Experts whose forward ignores the stash load through PEFT's ParamWrapper delta, which is rank-major.
             layout = "rank_major" if experts.peft_mode == "fold" else b_layout
             A, B = experts.adapters[param].peft_tensors(adapter, layout)
             num_experts = _full(experts.adapters[param].lora_B[adapter]).shape[0]
@@ -2032,11 +1991,7 @@ def _vanilla_expert_factors(
     layout: str,
     param: str | None = None,
 ):
-    """Apply Zoo's moe_lora_factor_swap save rules (bypassed by this export) so vanilla PEFT loads it.
-
-    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does. A Zoo
-    that decides per stack (fast_inference holds vLLM's [E, 2I, H], not the patched class's layout) reads the
-    live stack; an older one reads the class flag."""
+    """Apply Zoo's moe_lora_factor_swap save rules, which this export bypasses, so vanilla PEFT loads it."""
     try:
         from unsloth_zoo.temporary_patches import moe_lora_factor_swap as swap
     except Exception:  # noqa: BLE001 - Zoo without the converter: nothing is rewritten on any save

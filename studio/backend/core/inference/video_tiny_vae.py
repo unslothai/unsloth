@@ -8,10 +8,6 @@
 # copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
 
-"""Tiny Wan decoder (TAEHV, ~11M params) for previews and opt-in draft decode; reads normalised
-latents, no latents_mean / latents_std; weights lightx2v/Autoencoders fetch in background; until
-cached, previews keep their linear map or none and the full VAE decodes, so no render fails."""
-
 from __future__ import annotations
 
 import logging
@@ -24,7 +20,7 @@ logger = logging.getLogger(__name__)
 TINY_VAE_ENV = "UNSLOTH_VIDEO_TINY_VAE"
 DRAFT_DECODE_ENV = "UNSLOTH_VIDEO_DRAFT_DECODE"
 TINY_VAE_REPO = "lightx2v/Autoencoders"
-# latent channels -> (checkpoint, pixel-shuffle patch). Wan2.1 VAE z=16 (1.3B, 14B, A14B), Wan2.2 VAE z=48 (TI2V-5B).
+# latent channels -> (checkpoint, pixel-shuffle patch): 16 is the Wan2.1 VAE, 48 the Wan2.2 TI2V-5B VAE.
 _CHECKPOINTS = {16: ("taew2_1.safetensors", 1), 48: ("taew2_2.safetensors", 2)}
 _WAN_PREFIX = "wan"
 
@@ -37,7 +33,6 @@ def _env_on(name: str, default: bool) -> bool:
 
 
 def enabled() -> bool:
-    """Kill switch for both uses: ``UNSLOTH_VIDEO_TINY_VAE=0`` keeps the linear previews and the full decode only."""
     return _env_on(TINY_VAE_ENV, True)
 
 
@@ -48,7 +43,7 @@ def family_supported(family: Optional[str]) -> bool:
 def checkpoint_for(
     family: Optional[str], latent_channels: Optional[int]
 ) -> Optional[tuple[str, int]]:
-    """``(file, patch)`` for a Wan family's latent width, else None (another family's latents would decode to noise)."""
+    """None for non-Wan families: their latents would decode to noise."""
     if not family_supported(family):
         return None
     try:
@@ -58,14 +53,12 @@ def checkpoint_for(
 
 
 def family_latent_channels(family: Optional[str]) -> Optional[int]:
-    """Wan2.2-TI2V-5B is the only z=48 Wan; every other Wan family decodes through the Wan2.1 VAE (z=16)."""
     if not family_supported(family):
         return None
     return 48 if "5b" in str(family).lower() else 16
 
 
 def draft_decode_wanted(requested: Optional[bool]) -> bool:
-    """Off unless asked (request flag, else ``UNSLOTH_VIDEO_DRAFT_DECODE=1``): the final clip is the full VAE's."""
     if not enabled():
         return False
     if requested is not None:
@@ -114,7 +107,7 @@ def _build(latent_channels: int, patch: int) -> Any:
             super().__init__()
             self.latent_channels, self.patch = latent_channels, patch
             n = (256, 128, 64, 64)
-            # Time upscale per stage (False, True, True): 4x, so 4 frames per latent with the first 3 trimmed.
+            # Time upscale per stage is 1, 2, 2: 4 frames per latent, with the first 3 trimmed.
             self.decoder = nn.Sequential(
                 Clamp(), conv(latent_channels, n[0]), nn.ReLU(inplace = True),
                 MemBlock(n[0]), MemBlock(n[0]), MemBlock(n[0]), nn.Upsample(scale_factor = 2), TGrow(n[0], 1),
@@ -133,8 +126,7 @@ def _build(latent_channels: int, patch: int) -> Any:
             latents,
             chunk_frames: int = 2,
         ):
-            """Causal over time, so ``chunk_frames`` latent frames at a time with each MemBlock's last input carried
-            over: the same frames as one pass (to float rounding) at a fraction of the peak memory."""
+            """Causal over time: carrying each MemBlock's last input across chunks matches one pass up to rounding."""
             b, t = latents.shape[0], latents.shape[2]
             step = max(1, int(chunk_frames or t))
             carry: dict = {}
@@ -169,7 +161,6 @@ _FAILED: set = set()
 
 
 def _hub_cache() -> Optional[str]:
-    """Studio's HF cache root (Settings can move it); the import default hides it from loaders."""
     try:
         from utils.hf_cache_settings import active_hf_hub_cache
         return str(active_hf_hub_cache())
@@ -202,7 +193,6 @@ def _fetch(filename: str) -> None:
 
 
 def prefetch(family: Optional[str], *, local_files_only: bool = False) -> None:
-    """Start the one-off background download (23 MB) of this family's checkpoint; never blocks, never raises."""
     if not enabled():
         return
     hit = checkpoint_for(family, family_latent_channels(family))
@@ -226,13 +216,11 @@ def load_from_file(path: str, latent_channels: int, patch: int, *, device: Any, 
 
 
 def decode_dtype(device: Any) -> Any:
-    """fp16 on CUDA / ROCm / MPS (what the checkpoints are), fp32 on CPU (no fast fp16 convs there)."""
     import torch
     return torch.float32 if torch.device(device).type == "cpu" else torch.float16
 
 
 def get_decoder(family: Optional[str], latent_channels: int, device: Any) -> Optional[Any]:
-    """The cached decoder for this family / latent width / device, or None when it is not usable (yet)."""
     if not enabled():
         return None
     hit = checkpoint_for(family, latent_channels)
@@ -268,8 +256,7 @@ def get_decoder(family: Optional[str], latent_channels: int, device: Any) -> Opt
 
 
 class TinyVaeDraftDecode:
-    """Context manager that swaps ``vae.decode`` for the tiny decoder for one render, mapping the pipeline's
-    un-normalised latents back with the VAE's own ``latents_mean`` / ``latents_std``. ``engaged`` says whether it did."""
+    """The pipeline's latents are un-normalised; the VAE's latents_mean / latents_std map them back."""
 
     def __init__(self, vae: Any, decoder: Any):
         self.vae, self.decoder, self.engaged, self.calls = vae, decoder, False, 0
@@ -300,7 +287,7 @@ class TinyVaeDraftDecode:
         except Exception as exc:  # noqa: BLE001 - a draft never fails a render: the full decode instead
             failed = f"{type(exc).__name__}: {exc}"
         if failed is not None:
-            # outside the handler, so the failed attempt's activations are freed before the full decode runs
+            # Outside the handler, so the failed attempt's activations are freed before the full decode.
             logger.warning("video.draft_decode: tiny decode failed (%s); full VAE decode", failed)
             return self._inner(z, return_dict = return_dict, **_kw)
         self.calls += 1
@@ -319,7 +306,7 @@ class TinyVaeDraftDecode:
             return self
         self._had_own = "decode" in self.vae.__dict__
         self._original = self.vae.__dict__.get("decode")
-        # what decoded before the swap (the load-time OOM / untiled layers included): the fallback
+        # The fallback keeps the load-time OOM / untiled layers.
         self._inner = self.vae.decode
         self.vae.decode = self._draft
         self.engaged = True

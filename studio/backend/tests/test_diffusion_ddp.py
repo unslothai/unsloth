@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for data-parallel DiT LoRA training (diffusion_ddp) on gloo: the gradient all-reduce, the fallback
-rules, and the real loop on a tiny Qwen-Image-2.1 where two ranks at batch 1 train exactly the run one process trains
-at batch 2, with identical replicas and rank 1 reading the conditioning warm."""
-
 from __future__ import annotations
 
 import json
@@ -28,8 +24,7 @@ TINY_PIPE = "hf-internal-testing/tiny-qwenimage21-pipe"
 
 
 def _store_file() -> str:
-    # A FileStore rendezvous, not a TCPStore on a port picked up front: under xdist another worker can bind that port
-    # before rank 0 does, rank 1 then waits out its whole store timeout and the test dies on pytest-timeout.
+    # Use a FileStore: a port picked up front can be taken by another xdist worker.
     return os.path.join(tempfile.mkdtemp(prefix = "ddp_store_"), "store")
 
 
@@ -65,9 +60,6 @@ def _init(rank: int, world: int, store_file: str):
     return diffusion_ddp.activate_for_tests(rank, world, store)
 
 
-# ---- child entry points -------------------------------------------------------------------------------------
-
-
 def _child_grads(rank: int, world: int, store_file: str, out: str) -> None:
     ctx = _init(rank, world, store_file)
     torch.manual_seed(rank)
@@ -81,7 +73,7 @@ def _child_grads(rank: int, world: int, store_file: str, out: str) -> None:
     flag = ctx.any_flag(rank == 1)
     quiet = ctx.any_flag(False)
     pick = ctx.agree_precision("bf16" if rank == 0 else "nf4")
-    # Diverged generators (a resume restores each card's from rank 0's save): sync_rng continues rank 0's stream.
+    # Generators diverge on resume; sync_rng must continue rank 0's stream.
     torch.manual_seed(100)
     ref_draw = torch.rand(6)
     torch.manual_seed(100 if rank == 0 else 7)
@@ -138,7 +130,7 @@ def _child_train(
     picks = precisions.split(",") if precisions else []
     _cpu_patches(dit, picks[rank] if picks else "bf16")
     if "fp8" in picks:
-        # The fp8 conversion itself is CUDA-only: the agreed base is what is under test, so it reports success.
+        # The fp8 conversion is CUDA-only; only the agreed base is under test.
         dit._load_fp8_prequant_transformer = lambda *a, **k: None
         dit._apply_fp8_training = lambda *a, **k: True
     if world > 1:
@@ -211,9 +203,6 @@ def _child_train(
     )
 
 
-# ---- tests ---------------------------------------------------------------------------------------------------
-
-
 def test_all_reduce_averages_grads_and_loss_and_flags(tmp_path):
     _spawn("grads", 2, str(tmp_path))
     r0, r1 = (torch.load(tmp_path / f"grads_{r}.pt") for r in range(2))
@@ -222,7 +211,7 @@ def test_all_reduce_averages_grads_and_loss_and_flags(tmp_path):
         assert torch.allclose(r0["reduced"][k], want) and torch.equal(
             r0["reduced"][k], r1["reduced"][k]
         )
-    # A parameter without a gradient takes part as zeros and gets the (zero) mean.
+    # A gradient-less parameter joins the all-reduce as zeros.
     assert torch.equal(r0["reduced"]["none"], torch.zeros(2))
     assert r0["loss"] == r1["loss"] == pytest.approx(1.5)
     assert r0["flag"] is True and r1["flag"] is True
@@ -329,8 +318,6 @@ class _LaunchSeen(Exception):
 
 @pytest.mark.parametrize("world, batch, expected", [(2, 1, 8), (1, 1, 16), (2, 2, 4), (3, 1, 6)])
 def test_epoch_steps_count_the_whole_world(monkeypatch, tmp_path, world, batch, expected):
-    """num_epochs counts dataset passes, and a micro-step consumes N x train_batch_size images; 16
-    images for 1 epoch on 2 GPUs at batch 1 is 8 steps, and ranks get the resolved count."""
     from PIL import Image
 
     import core.training.diffusion_dit_trainer as dit
@@ -394,11 +381,10 @@ def test_two_ranks_at_batch_one_train_the_one_process_batch_two_run(tmp_path, ti
     r1 = torch.load(tmp_path / "train_w2_b1_r1.pt")
     ref = torch.load(tmp_path / "train_w1_b2_r0.pt")
 
-    # The replicas never drift: identical adapters on both ranks.
     assert r0["lora"].keys() == r1["lora"].keys() == ref["lora"].keys()
     for k in r0["lora"]:
         assert torch.equal(r0["lora"][k], r1["lora"][k]), k
-    # Same global batch, same draws: the two-rank run is the batch-2 run (up to the batch-1 vs batch-2 GEMM order).
+    # Same global batch and draws; tolerance covers batch-1 vs batch-2 GEMM order.
     for k in r0["lora"]:
         assert torch.allclose(r0["lora"][k], ref["lora"][k], rtol = 1e-4, atol = 1e-6), k
     lw2 = [e["loss"] for e in r0["events"] if e["type"] == "progress"]
@@ -415,7 +401,7 @@ def test_two_ranks_at_batch_one_train_the_one_process_batch_two_run(tmp_path, ti
     )
     assert [r["steps"] for r in mg["ranks"]] == [int(steps)] * 2
     assert "multi_gpu" not in [e for e in ref["events"] if e["type"] == "complete"][-1]
-    # Throughput counts the whole global batch; rank 1 read rank 0's conditioning warm, so it loaded no encoders.
+    # Rank 1 reads rank 0's warm conditioning, so it loads no encoders.
     assert r1["conditioners"] == 0 and r0["conditioners"] == 1
     assert Path(done["lora_path"]).exists()
     assert not (tmp_path / "out_w2_b1_r1").exists()
@@ -423,14 +409,12 @@ def test_two_ranks_at_batch_one_train_the_one_process_batch_two_run(tmp_path, ti
 
 @pytest.mark.allow_network
 def test_two_ranks_without_a_latent_cache_encode_only_their_slice(tmp_path, tiny_pipe_dir):
-    """No latent cache: each rank decodes and VAE-encodes its own image only (it encoded the whole global batch), the
-    replicas stay identical, and the noise and crop streams stay shared."""
     from PIL import Image
 
     data = tmp_path / "data"
     data.mkdir()
     for i in range(5):
-        # Non-square: the random crop draws an offset, so a skipped image must still advance the shared stream.
+        # Non-square, so the crop draws an offset a skipped image must still consume.
         Image.new("RGB", (96 + 8 * i, 64), (200, 30 * i, 40)).save(data / f"img{i}.png")
         (data / f"img{i}.txt").write_text(f"a red tile {i}")
     steps = 3
@@ -450,8 +434,6 @@ def test_two_ranks_without_a_latent_cache_encode_only_their_slice(tmp_path, tiny
 def test_ranks_that_resolve_different_bases_train_the_tighter_one_and_say_so(
     tmp_path, tiny_pipe_dir
 ):
-    """Auto reads each card's own free memory: when GPU 1 is busier, every rank trains its pick, and rank 0 warns
-    with both picks instead of silently training a different base than its own card resolved."""
     from PIL import Image
 
     data = tmp_path / "data"
@@ -484,8 +466,7 @@ def test_the_precision_agreement_warning_names_every_pick():
 
 
 def test_skipping_an_image_advances_the_crop_stream_like_loading_it(tmp_path):
-    """A rank skips the images outside its slice from the header alone; its stream must match a rank that decoded
-    them, including an EXIF-rotated image whose crop range follows the rotated size."""
+    """Header-only skip must draw the crop like decoding, with the EXIF-rotated size."""
     import random
 
     from PIL import Image
@@ -538,8 +519,7 @@ def test_ranks_pin_nccl_to_loopback_unless_the_user_chose(monkeypatch):
 
 
 def test_a_checkpoint_resumes_only_at_its_gpu_count():
-    """Every rank draws train_batch_size images, so a 2-GPU bundle continued on 1 GPU would train at half the global
-    batch on a different sampler stream: refused, like a batch-size change."""
+    """Each rank draws a batch, so a checkpoint is tied to its GPU count."""
     from core.training.diffusion_checkpoint import CheckpointIdentity, with_world_size
 
     base = CheckpointIdentity(
@@ -566,8 +546,6 @@ def test_a_checkpoint_resumes_only_at_its_gpu_count():
 
 
 def test_the_resume_preflight_refuses_a_checkpoint_from_another_gpu_count(tmp_path):
-    """Codex 4654543902: through the real save + preflight_resume path, a 2-GPU batch-1 bundle (global batch 2) is
-    refused on 1 GPU before the model loads, and accepted on 2."""
     from core.training import diffusion_checkpoint as dc
 
     def ident(world):
@@ -609,9 +587,7 @@ def test_the_resume_preflight_refuses_a_checkpoint_from_another_gpu_count(tmp_pa
         dc.preflight_resume(str(two), identity = ident(1), target_steps = 6)
     _path, step = dc.preflight_resume(str(two), identity = ident(2), target_steps = 6)
     assert step == 3
-    # The start route has no world yet: cannot tell, so it defers to the trainer's own check.
     dc.preflight_resume(str(two), identity = ident(None), target_steps = 6)
-    # A bundle from before the field trained on one GPU.
     legacy = outputs_root() / f"ddp_resume_legacy_{tmp_path.name}"
     bundle(legacy, ident(None))
     dc.preflight_resume(str(legacy), identity = ident(1), target_steps = 6)
@@ -621,7 +597,6 @@ def test_the_resume_preflight_refuses_a_checkpoint_from_another_gpu_count(tmp_pa
 
 @pytest.mark.parametrize("world", [1, 2])
 def test_the_trainer_checks_the_resume_at_the_planned_gpu_count(monkeypatch, tmp_path, world):
-    """The identity the trainer hands preflight_resume carries the world after plan_world's fallbacks."""
     from PIL import Image
 
     import core.training.diffusion_dit_trainer as dit
@@ -663,8 +638,7 @@ def test_the_trainer_checks_the_resume_at_the_planned_gpu_count(monkeypatch, tmp
 if __name__ == "__main__":
     import faulthandler
 
-    # Under pytest-timeout (330 s) a stuck rank used to be killed with only the parent's stack in the log. A rank
-    # still running at 240 s now prints every thread's stack and exits non-zero, so _spawn fails and says where.
+    # Dump stacks at 240 s, before pytest-timeout (330 s) kills a stuck rank.
     faulthandler.dump_traceback_later(240, exit = True)
     mode, rank, world, store_file, *rest = sys.argv[1:]
     fn = {"grads": _child_grads, "train": _child_train}[mode]
@@ -673,15 +647,14 @@ if __name__ == "__main__":
     finally:
         import torch.distributed as dist
 
-        # The workers do this in DistContext.close(); a gloo group left alive can stall interpreter shutdown.
+        # Like DistContext.close(); a live gloo group can stall interpreter shutdown.
         if dist.is_initialized():
             dist.destroy_process_group()
     faulthandler.cancel_dump_traceback_later()
 
 
 def test_worker_ranks_start_in_the_callers_directory(monkeypatch, tmp_path):
-    """Rank 0 resolves relative data / model / cache / resume paths against the caller's cwd, so the workers must
-    start there too (the backend reaches them through PYTHONPATH)."""
+    """Relative paths resolve against the caller's cwd, so workers start there too."""
     import io
 
     import torch.distributed as dist

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Strict Dynamo regions (block compile's first call, the prefix grouper's checked call) turn suppress_errors off,
-and still run on torch builds without that flag (AMD's ROCm torch 2.11): patching a missing flag raised, which
-block compile took as a compile failure and demoted every block to the stock forward."""
-
 import pathlib
 import re
 import types

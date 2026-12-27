@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""An unguarded `os.geteuid` in a decorator or import-time expression raises at collection on Windows."""
+"""An unguarded `os.geteuid` evaluated at import raises during test collection on Windows."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ TESTS = REPO_ROOT / "tests"
 
 
 def _is_os_geteuid(node: ast.AST) -> bool:
-    """Matches `os.geteuid` lookups that fail on Windows: the attribute and the two-argument `getattr`."""
     if (
         isinstance(node, ast.Attribute)
         and node.attr == "geteuid"
@@ -40,7 +39,6 @@ def _is_augmented_geteuid(node: ast.AST) -> bool:
 
 
 def _getattr_geteuid(node: ast.AST) -> ast.Call | None:
-    """The `getattr(os, "geteuid", ...)` call this node is, if it is one."""
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -57,7 +55,7 @@ def _getattr_geteuid(node: ast.AST) -> ast.Call | None:
 
 
 def _lambda_accepts(lam: ast.Lambda, call: ast.Call) -> bool:
-    """Whether a lambda takes the call; unpacked args give True, as misses beat false alarms."""
+    """Unpacked args count as accepted, since misses beat false alarms."""
     if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
         keyword.arg is None for keyword in call.keywords
     ):
@@ -75,12 +73,10 @@ def _lambda_accepts(lam: ast.Lambda, call: ast.Call) -> bool:
         for arg, default in zip(lam.args.kwonlyargs, lam.args.kw_defaults)
         if default is None and arg.arg not in by_name
     ]
-    # **kwargs cannot satisfy a required keyword-only parameter.
     return not missing_keywords
 
 
 def _fallback_takes(fallback: ast.AST, call: ast.Call) -> bool:
-    """A literal fallback never survives on Windows; lambdas are checked, others pass."""
     if isinstance(fallback, ast.Lambda):
         return _lambda_accepts(fallback, call)
     return not isinstance(
@@ -95,14 +91,13 @@ def _fallback_takes(fallback: ast.AST, call: ast.Call) -> bool:
             ast.ListComp,
             ast.DictComp,
             ast.SetComp,
-            # -1 is a UnaryOp around a Constant, not a Constant
+            # -1 is a UnaryOp, not a Constant.
             ast.UnaryOp,
         ),
     ) and not _is_literal_arithmetic(fallback)
 
 
 def _is_literal_arithmetic(node: ast.AST) -> bool:
-    """Only BinOps with all-literal leaves qualify: 1 + 2 does, a + b could be anything."""
     if not isinstance(node, ast.BinOp):
         return False
     return all(
@@ -112,16 +107,13 @@ def _is_literal_arithmetic(node: ast.AST) -> bool:
 
 
 def _geteuid_sites(expr: ast.AST):
-    """Every os.geteuid lookup performed when THIS expression is evaluated. A lambda's
-    body is not: it runs when the lambda is called, so `helper = lambda: os.geteuid()`
-    is as safe as the same line inside a def. Its defaults are evaluated here and stay."""
+    """A lambda's body is not evaluated with the expression, but its defaults are."""
     # An immediately called lambda is not deferred; a star-unpacked generator is consumed here.
     unpacked = {
         node.value
         for node in ast.walk(expr)
         if isinstance(node, ast.Starred) and isinstance(node.value, ast.GeneratorExp)
     }
-    # A comprehension runs eagerly, so a generator it iterates is advanced.
     unpacked.update(
         generator.iter
         for node in ast.walk(expr)
@@ -159,7 +151,6 @@ def _geteuid_sites(expr: ast.AST):
             and node.level == 0  # `from .os import geteuid` is a local module, not stdlib
             and any(alias.name == "geteuid" for alias in node.names)
         ):
-            # `from os import geteuid` raises ImportError on Windows at the import itself
             yield node
         elif isinstance(node, ast.Call):
             inner = _getattr_geteuid(node.func)
@@ -203,7 +194,6 @@ def _is_hasattr_geteuid(node: ast.AST) -> bool:
 
 
 def _windows_value(node: ast.AST) -> bool | None:
-    """Windows truth value of an expression, or None; the polarity of `os.name` comparisons matters."""
     if isinstance(node, ast.Constant) and isinstance(node.value, bool):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -234,7 +224,6 @@ def _windows_value(node: ast.AST) -> bool | None:
 
 
 def _spared_on_windows(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    """Whether some enclosing operator can keep os.geteuid unreached on a platform without it."""
     child = node
     parent = parents.get(child)
     while parent is not None:
@@ -256,7 +245,7 @@ def _spared_on_windows(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
 
 
 def _is_guarded(expr: ast.AST) -> bool:
-    """Only `os.name` comparisons and `hasattr(os, 'geteuid')` guard a call; `is_ci() or ...` does not."""
+    """Only `os.name` comparisons and `hasattr(os, 'geteuid')` guard a call."""
     parents: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(expr):
         for child in ast.iter_child_nodes(node):
@@ -265,7 +254,6 @@ def _is_guarded(expr: ast.AST) -> bool:
 
 
 def _definition_expressions(node: ast.AST, eager_annotations: bool):
-    """The parts of a `def` or `class` evaluated where it is written, not where it runs."""
     yield from node.decorator_list
     if isinstance(node, ast.ClassDef):
         yield from node.bases
@@ -277,7 +265,6 @@ def _definition_expressions(node: ast.AST, eager_annotations: bool):
     yield from args.defaults
     yield from (default for default in args.kw_defaults if default)
     if eager_annotations:
-        # Without future annotations these are evaluated at the def, like a decorator.
         if node.returns is not None:
             yield node.returns
         every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
@@ -292,9 +279,7 @@ MATCH_SYNTAX = sys.version_info >= (3, 10)
 
 
 def _normalise_os_aliases(tree: ast.Module) -> ast.Module:
-    """Rewrite `import os as _os` so every later `_os.geteuid()` reads as `os.geteuid()`.
-    Cheaper and less error-prone than threading an alias set through every predicate, and
-    the alias is only ever rebound by shadowing, which no test module here does."""
+    """Aliases are only rebound by shadowing, which no test module here does."""
     aliases = {
         alias.asname
         for node in ast.walk(tree)
@@ -319,14 +304,13 @@ def _has_future_annotations(tree: ast.Module) -> bool:
 
 
 def _offending_sites(tree: ast.Module):
-    """Every unguarded import-time lookup, in source order."""
     for expr in _import_time_expressions(tree):
         if not _is_guarded(expr):
             yield from _geteuid_sites(expr)
 
 
 def _import_time_expressions(tree: ast.Module):
-    """Yields import-time expressions; try, loops, with and match blocks are skipped whole."""
+    """try, loops, with and match blocks are skipped whole."""
     _normalise_os_aliases(tree)
     # PEP 649 makes annotations lazy from 3.14, and requires-python spans both sides.
     eager_annotations = not _has_future_annotations(tree) and not LAZY_ANNOTATIONS
@@ -352,7 +336,6 @@ def _import_time_expressions(tree: ast.Module):
                 yield from block(statement.orelse)
             return
         if TYPE_ALIAS is not None and isinstance(statement, TYPE_ALIAS):
-            # `type X = ...` (3.12+) is lazy: the value is not evaluated on import.
             return
         if isinstance(statement, ast.AnnAssign) and not eager_annotations:
             # The value and a non-name target are evaluated even when the annotation is a string.
@@ -392,7 +375,6 @@ def test_no_test_module_calls_os_geteuid_unguarded_at_import():
 
 
 def test_the_scan_still_recognises_an_unguarded_call():
-    """Must flag an unguarded call in both shapes; the live one is a decorator on a method."""
     bad_module = ast.parse(
         "import os, pytest\n"
         '@pytest.mark.skipif(os.geteuid() == 0, reason = "x")\n'
@@ -428,9 +410,6 @@ def test_the_scan_still_recognises_an_unguarded_call():
 
 
 def test_an_unrelated_call_to_the_left_is_not_a_guard():
-    """`is_ci() or os.geteuid() == 0` short-circuits only when is_ci() is true, so on
-    Windows it still raises the rest of the time. Treating any call as protective would
-    wave through exactly what this scan exists to catch."""
     tree = ast.parse(
         "import os, pytest\n"
         '@pytest.mark.skipif(is_ci() or os.geteuid() == 0, reason = "x")\n'
@@ -445,7 +424,6 @@ def test_an_unrelated_call_to_the_left_is_not_a_guard():
 
 
 def test_a_default_argument_is_import_time():
-    """Default arguments are evaluated at the def, so they break collection like decorators."""
     tree = ast.parse("import os\ndef helper(uid = os.geteuid()):\n    return uid\n")
     flagged = [
         expr
@@ -456,7 +434,6 @@ def test_a_default_argument_is_import_time():
 
 
 def test_a_runtime_call_inside_a_function_is_not_flagged():
-    """Only import-time calls break collection; body calls would flag every POSIX helper."""
     tree = ast.parse("import os\ndef test_x():\n    if os.geteuid() == 0:\n        return\n")
     assert not [
         expr
@@ -470,7 +447,6 @@ def _flagged(source: str) -> list[int]:
 
 
 def test_an_os_name_guard_is_read_for_polarity_not_presence():
-    """A posix guard in an 'or' spares nothing on Windows; read polarity, not mere presence."""
     assert _flagged(
         "import os, pytest\n"
         '@pytest.mark.skipif(os.name == "posix" or os.geteuid() == 0, reason = "x")\n'
@@ -496,8 +472,6 @@ def test_an_os_name_guard_is_read_for_polarity_not_presence():
 
 
 def test_an_annotation_is_import_time_only_without_the_future_import():
-    """Without `from __future__ import annotations` an annotation is evaluated at the
-    `def`; with it, it is a string and cannot raise."""
     body = "import os\ndef helper(uid: os.geteuid() = 1) -> os.geteuid():\n    return uid\n"
     assert _flagged(body)
     assert not _flagged("from __future__ import annotations\n" + body)
@@ -506,7 +480,6 @@ def test_an_annotation_is_import_time_only_without_the_future_import():
 
 
 def test_a_nested_definition_is_not_import_time():
-    """Decorators of defs nested in a function are not import-time and must not be reported."""
     assert not _flagged(
         "import os, pytest\n"
         "def test_outer():\n"
@@ -522,8 +495,6 @@ def test_a_nested_definition_is_not_import_time():
 
 
 def test_a_two_argument_getattr_is_the_same_lookup():
-    """`getattr(os, "geteuid")()` raises exactly as `os.geteuid()` does; only the
-    three-argument form has a fallback, and that is the one already in the tree."""
     assert _flagged(
         "import os, pytest\n"
         '@pytest.mark.skipif(getattr(os, "geteuid")() == 0, reason = "x")\n'
@@ -533,16 +504,11 @@ def test_a_two_argument_getattr_is_the_same_lookup():
 
 
 def test_a_lambda_body_is_not_import_time():
-    """`helper = lambda: os.geteuid()` does not look anything up until it is called, so
-    it is as safe as the same line inside a def. A lambda's defaults are evaluated at the
-    lambda, so those still count."""
     assert not _flagged("import os\nhelper = lambda: os.geteuid()\n")
     assert _flagged("import os\nhelper = lambda uid = os.geteuid(): uid\n")
 
 
 def test_a_statement_level_platform_guard_is_honoured():
-    """`if os.name == "posix":` decides what runs, so a lookup in its body is not reached
-    on Windows. Yielding the whole `if` and walking it would report the body regardless."""
     assert not _flagged('import os\nif os.name == "posix":\n    ROOT = os.geteuid() == 0\n')
     assert not _flagged(
         'import os\nif os.name == "nt":\n    pass\nelse:\n    ROOT = os.geteuid() == 0\n'
@@ -552,7 +518,6 @@ def test_a_statement_level_platform_guard_is_honoured():
 
 
 def test_a_getattr_fallback_has_to_be_callable():
-    """Linux misses a None fallback's TypeError on Windows; a literal fallback is no fallback."""
     assert _flagged('import os\nROOT = getattr(os, "geteuid", None)() == 0\n')
     assert _flagged('import os\nROOT = getattr(os, "geteuid", 1)() == 0\n')
     assert not _flagged('import os\nROOT = getattr(os, "geteuid", lambda: 1)() == 0\n')
@@ -560,8 +525,6 @@ def test_a_getattr_fallback_has_to_be_callable():
 
 
 def test_a_direct_import_fails_before_any_decorator_can_skip():
-    """`from os import geteuid` raises ImportError on Windows at the import line, so no
-    skipif downstream can help. The statement guard still applies to it."""
     assert _flagged("from os import geteuid\n")
     assert _flagged("from os import getpid, geteuid\n")
     assert not _flagged('import os\nif os.name == "posix":\n    from os import geteuid\n')
@@ -569,7 +532,6 @@ def test_a_direct_import_fails_before_any_decorator_can_skip():
 
 
 def test_a_class_header_is_evaluated_where_the_class_is_written():
-    """Bases and keywords run at the class line, as a decorator does, so they are checked."""
     assert _flagged("import os\nclass C(Base if os.geteuid() else Other):\n    pass\n")
     assert _flagged("import os\nclass D(metaclass = meta(os.geteuid())):\n    pass\n")
     assert not _flagged(
@@ -578,7 +540,6 @@ def test_a_class_header_is_evaluated_where_the_class_is_written():
 
 
 def test_a_lambda_fallback_has_to_take_the_call():
-    """Windows picks the lambda fallback and calls it wrongly; Linux never shows this."""
     assert _flagged('import os\nROOT = getattr(os, "geteuid", lambda required: 1)() == 0\n')
     assert not _flagged('import os\nROOT = getattr(os, "geteuid", lambda: 1)() == 0\n')
     assert not _flagged('import os\nROOT = getattr(os, "geteuid", lambda *a: 1)() == 0\n')
@@ -586,41 +547,32 @@ def test_a_lambda_fallback_has_to_take_the_call():
 
 
 def test_an_immediately_invoked_lambda_runs_its_body_here():
-    """A lambda body is deferred only because it is not called yet. `(lambda: ...)()`
-    calls it on the spot, so the deferral must not apply to that one."""
     assert _flagged("import os\nROOT = (lambda: os.geteuid())() == 0\n")
     assert not _flagged("import os\nhelper = lambda: os.geteuid()\n")
 
 
 def test_the_os_module_is_found_under_an_alias():
-    """`import os as _os` then `_os.geteuid()` raises the same AttributeError, and the
-    guard spelling moves with it."""
     assert _flagged("import os as _os\nROOT = _os.geteuid() == 0\n")
     assert not _flagged('import os as _os\nROOT = _os.name != "posix" or _os.geteuid() == 0\n')
     assert not _flagged("import os\nROOT = shutil.geteuid() == 0\n")
 
 
 def test_an_uninvoked_lookup_with_a_literal_fallback_is_fine():
-    """`GETEUID = getattr(os, "geteuid", None)` binds None on Windows and collection
-    succeeds; it is only calling the result that fails. Feature detection is not a bug."""
     assert not _flagged('import os\nGETEUID = getattr(os, "geteuid", None)\n')
     assert _flagged('import os\nROOT = getattr(os, "geteuid", None)() == 0\n')
 
 
 def test_a_non_callable_container_fallback_is_no_fallback():
-    """`getattr(os, "geteuid", [])()` picks the list on Windows and raises TypeError."""
     for fallback in ("[]", "{}", "()", "{1}", '"text"', "0"):
         assert _flagged(f'import os\nROOT = getattr(os, "geteuid", {fallback})() == 0\n'), fallback
 
 
 def test_an_invoked_fallback_lambda_runs_its_body_on_windows():
-    """On Windows getattr picks the lambda fallback and runs it, so its body is reached there."""
     assert _flagged('import os\nROOT = getattr(os, "geteuid", lambda: os.geteuid())() == 0\n')
     assert not _flagged('import os\nROOT = getattr(os, "geteuid", lambda: 1)() == 0\n')
 
 
 def test_unmodelled_control_flow_is_skipped_whole():
-    """Code under `try`, loops, `with` or `match` is skipped whole rather than guessed at."""
     for source in (
         "try:\n    from os import geteuid\nexcept ImportError:\n    geteuid = None\n",
         'import os\nwhile os.name == "posix":\n    ROOT = os.geteuid() == 0\n',
@@ -641,24 +593,18 @@ def test_unmodelled_control_flow_is_skipped_whole():
 
 
 def test_a_generator_expression_does_not_look_anything_up_yet():
-    """`(os.geteuid() for _ in xs)` builds a generator and evaluates nothing but the first
-    iterable. Whether the call around it consumes the generator is not readable from the
-    source, `iter(...)` does not, so the body stays deferred either way."""
     assert not _flagged("import os\nGEN = (os.geteuid() for _ in range(1))\n")
     assert not _flagged("import os\nROOT = any(os.geteuid() == 0 for _ in range(1))\n")
     assert _flagged("import os\nGEN = (x for x in [os.geteuid()])\n")
 
 
 def test_an_annotation_is_a_string_under_the_future_import():
-    """`x: os.geteuid() = 1` looks nothing up when the module carries
-    `from __future__ import annotations`, though the value beside it is still evaluated."""
     assert bool(_flagged("import os\nx: os.geteuid() = 1\n")) is not LAZY_ANNOTATIONS
     assert not _flagged("from __future__ import annotations\nimport os\nx: os.geteuid() = 1\n")
     assert _flagged("from __future__ import annotations\nimport os\nx: int = os.geteuid()\n")
 
 
 def test_a_lambda_fallback_short_of_a_keyword_only_argument():
-    """**kwargs cannot fill a required keyword-only parameter; the fallback fails on Windows."""
     assert _flagged(
         'import os\nROOT = getattr(os, "geteuid", lambda *, required, **kw: 1)() == 0\n'
     )
@@ -671,36 +617,28 @@ def test_a_lambda_fallback_short_of_a_keyword_only_argument():
 
 
 def test_a_negative_number_is_still_a_literal():
-    """-1 is a UnaryOp around a Constant, so the literal check missed it."""
     assert _flagged('import os\nROOT = getattr(os, "geteuid", -1)() == 0\n')
     assert _flagged('import os\nROOT = getattr(os, "geteuid", not True)() == 0\n')
 
 
 def test_starred_unpacking_exhausts_the_generator_here():
-    """A star unpacking consumes the generator on the spot, which a call around it does not."""
     assert _flagged("import os\nROOT = [*(os.geteuid() for _ in range(1))]\n")
     assert _flagged("import os\nROOT = f(*(os.geteuid() for _ in range(1)))\n")
     assert not _flagged("import os\nGEN = (os.geteuid() for _ in range(1))\n")
 
 
 def test_a_store_creates_the_attribute_rather_than_reading_it():
-    """`os.geteuid = lambda: 0` works on Windows: it creates the attribute that is not
-    there. tests/test_allow_cpu_import_driverless.py does exactly this."""
     assert not _flagged("import os\nos.geteuid = lambda: 0\n")
     assert _flagged("import os\nROOT = os.geteuid() == 0\n")
 
 
 def test_a_lazy_type_alias_evaluates_nothing():
-    """`type UID = os.geteuid()` on 3.12+ is lazy: the value waits for UID.__value__,
-    which importing the module never reads."""
     if TYPE_ALIAS is None:
         pytest.skip("PEP 695 type aliases need Python 3.12")
     assert not _flagged("import os\ntype UID = os.geteuid()\n")
 
 
 def test_a_deferred_annotation_does_not_defer_its_target():
-    """`slots[os.geteuid()]: int` evaluates the subscript at import whatever PEP 563 or
-    649 does with the annotation beside it."""
     assert _flagged(
         "from __future__ import annotations\nimport os\nslots = {}\nslots[os.geteuid()]: int\n"
     )
@@ -708,34 +646,27 @@ def test_a_deferred_annotation_does_not_defer_its_target():
 
 
 def test_an_augmented_assignment_reads_before_it_writes():
-    """`os.geteuid += 1` is a Store in the AST but fetches the attribute first, unlike a
-    plain assignment, which creates it."""
     assert _flagged("import os\nos.geteuid += 1\n")
     assert not _flagged("import os\nos.geteuid = lambda: 0\n")
 
 
 def test_a_destructured_generator_is_advanced_here():
-    """`ROOT, = (os.geteuid() for _ in xs)` has to advance the generator to unpack it."""
     assert _flagged("import os\nROOT, = (os.geteuid() for _ in range(1))\n")
     assert not _flagged("import os\nGEN = (os.geteuid() for _ in range(1))\n")
 
 
 def test_literal_arithmetic_is_still_a_literal():
-    """`1 + 2` is a BinOp and still a number nobody can call; `a + b` could be anything."""
     assert _flagged('import os\nROOT = getattr(os, "geteuid", 1 + 2)() == 0\n')
     assert not _flagged('import os\nROOT = getattr(os, "geteuid", a + b)() == 0\n')
 
 
 def test_a_relative_import_is_not_the_stdlib_os():
-    """A package with its own os.py makes `from .os import geteuid` a local import that
-    collects fine on Windows."""
     assert not _flagged("from .os import geteuid\n")
     assert not _flagged("from ..os import geteuid\n")
     assert _flagged("from os import geteuid\n")
 
 
 def test_an_eager_comprehension_advances_the_generator_it_iterates():
-    """A list, set or dict comprehension advances the generator it iterates on the spot."""
     assert _flagged("import os\nROOT = [x for x in (os.geteuid() for _ in range(1))]\n")
     assert _flagged("import os\nROOT = {x for x in (os.geteuid() for _ in range(1))}\n")
     assert not _flagged("import os\nGEN = (x for x in (os.geteuid() for _ in range(1)))\n")

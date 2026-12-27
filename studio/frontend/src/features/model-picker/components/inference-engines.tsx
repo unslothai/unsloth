@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +28,7 @@ import {
 } from "@/hooks/use-gpu-info";
 import { useSystemInfo } from "@/hooks/use-system";
 import { formatGiB } from "@/lib/memory/format";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
@@ -284,7 +286,7 @@ export function EngineInstall({
       )}
       {failed && (
         <details>
-          <summary>{t("managedEngines.details")}</summary>
+          <DisclosureSummary className="w-fit">{t("managedEngines.details")}</DisclosureSummary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-ui-11">
             {engine.job.message}
           </pre>
@@ -500,8 +502,7 @@ export function InferenceEnginePicker({
   useEffect(() => {
     onReadyChange(ready);
   }, [ready, onReadyChange]);
-  // A precision kept from another GPU (INT4 saved on NVIDIA, opened on AMD) resets once the
-  // engine's status says it is unsupported, not only on an engine switch.
+  // Resets an unsupported precision once engine status says so, not only on an engine switch.
   useEffect(() => {
     if (!selected) return;
     const kept = precisionAfterEngineSwitch(precision, selected);
@@ -525,7 +526,7 @@ export function InferenceEnginePicker({
         <span>{t("managedEngines.picker")}</span>
         {showInstallNotice && allBlocked ? (
           <span className="pe-2 text-ui-13 text-muted-foreground">
-            {needsFallback && selected ? nameOf(selected) : "llama.cpp"}
+            {needsFallback && selected ? nameOf(selected) : UNSLOTH_LLAMA_CPP_NAME}
           </span>
         ) : (
           <Select

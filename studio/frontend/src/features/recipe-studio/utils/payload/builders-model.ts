@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type { ModelConfig, ModelProviderConfig } from "../../types";
 import { parseJsonObject } from "./parse";
 
@@ -8,19 +9,13 @@ export function buildModelProvider(
   config: ModelProviderConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // The backend overrides local providers' request settings, so skip parsing hidden JSON that
-  // could block validation with stale imported values.
   if (config.is_local === true) {
     return {
       name: config.name,
       endpoint: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       provider_type: "openai",
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_headers: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_body: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       is_local: true,
     };
   }
@@ -39,15 +34,10 @@ export function buildModelProvider(
   return {
     name: config.name,
     endpoint: config.endpoint,
-    // biome-ignore lint/style/useNamingConvention: api schema
     provider_type: providerType,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key_env: config.api_key_env?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key: config.api_key?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_headers: extraHeaders ?? {},
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_body: extraBody ?? {},
   };
 }
@@ -56,16 +46,16 @@ function assignFiniteNumber(
   target: Record<string, unknown>,
   key: string,
   rawValue: string | undefined,
-  transform: (value: number) => number = (value) => value,
+  whole = false,
 ): void {
   const trimmed = rawValue?.trim();
   if (!trimmed) {
     return;
   }
 
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed, whole));
   if (Number.isFinite(parsed)) {
-    target[key] = transform(parsed);
+    target[key] = whole ? Math.trunc(parsed) : parsed;
   }
 }
 
@@ -75,13 +65,12 @@ function buildImageInferenceParameters(
   config: ModelConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // biome-ignore lint/style/useNamingConvention: api schema
   const inference: Record<string, unknown> = { generation_type: "image" };
   assignFiniteNumber(
     inference,
     "timeout",
     config.inference_timeout,
-    Math.trunc,
+    true,
   );
   const imageOptions: Record<string, unknown> = {};
   const size = config.image_size?.trim();
@@ -91,7 +80,7 @@ function buildImageInferenceParameters(
     }
     imageOptions.size = size;
   }
-  assignFiniteNumber(imageOptions, "steps", config.image_steps, Math.trunc);
+  assignFiniteNumber(imageOptions, "steps", config.image_steps, true);
   assignFiniteNumber(imageOptions, "guidance", config.image_guidance);
   const extraBody = parseJsonObject(
     config.inference_extra_body,
@@ -115,12 +104,12 @@ function buildInferenceParameters(
   const inference: Record<string, unknown> = {};
   assignFiniteNumber(inference, "temperature", config.inference_temperature);
   assignFiniteNumber(inference, "top_p", config.inference_top_p);
-  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens);
+  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens, true);
   assignFiniteNumber(
     inference,
     "timeout",
     config.inference_timeout,
-    Math.trunc,
+    true,
   );
 
   const extraBody = parseJsonObject(
@@ -150,13 +139,10 @@ export function buildModelConfig(
   return {
     alias: config.name,
     model,
-    // biome-ignore lint/style/useNamingConvention: api schema
     gguf_variant: ggufVariant || undefined,
     provider: config.provider || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     inference_parameters:
       Object.keys(inference).length > 0 ? inference : undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     skip_health_check: config.skip_health_check || undefined,
   };
 }

@@ -170,6 +170,9 @@ function generalTab(initialToken: string) {
     },
     "lucide-react": componentStub,
     "@/lib/tick-icon": { Tick02Icon: {} },
+    "@/lib/llama-cpp-name": {
+      UNSLOTH_LLAMA_CPP_NAME: "Unsloth optimized llama.cpp",
+    },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": new Proxy({}, { get: () => ({}) }),
     "@/lib/folder-icons": new Proxy({}, { get: () => ({}) }),
@@ -199,6 +202,10 @@ function generalTab(initialToken: string) {
       loadTrayIconVisible: noop,
       updateTrayIconVisible: noop,
     },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
+    },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,
@@ -213,6 +220,8 @@ function generalTab(initialToken: string) {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
     },
+    "../components/network-section": componentStub,
+    "../components/signed-in-devices-row": componentStub,
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
     "../components/desktop-port-row": componentStub,
@@ -240,6 +249,15 @@ function generalTab(initialToken: string) {
         supported: false,
         update: noop,
         value: false,
+      }),
+    },
+    "../hooks/use-server-setting": {
+      useServerSetting: () => ({
+        error: null,
+        save: never,
+        saving: false,
+        setError: noop,
+        settings: null,
       }),
     },
     "../stores/keyboard-shortcuts-store": {

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A NaN gradient norm gives a NaN clip coefficient, which torch's clip_grad_norm_ (the Trainer's GPU route)
-multiplies into every gradient. The CPU optimizer step must do the same on its gradient accumulation path (a
-Python min(1.0, nan) is 1.0) and its 4-bit moment path (which ignores the 1 / coef scale), not apply a full
-unclipped step to the weights whose own gradients are finite."""
+"""A NaN norm must yield NaN gradients like clip_grad_norm_; Python min(1.0, nan) is 1.0."""
 
 import math
 import os
@@ -25,7 +22,6 @@ def _hp():
 
 
 def _torch_reference():
-    # Trainer's GPU route: one weight's gradient is NaN, the other's finite.
     bad = torch.nn.Parameter(torch.zeros(8))
     good = torch.nn.Parameter(torch.zeros(8))
     bad.grad = torch.full((8,), NAN)
@@ -44,13 +40,11 @@ def test_accumulated_clip_coefficient_keeps_nan():
     w._acc_cur_sq, w._acc_seen = {}, 0.0
     w._acc_prev_total, w._acc_prev_seen, w._acc_prev_sq = 4.0, 0.0, {}
     coef = w._acc_policy("bad", NAN)
-    # The GA = 1 in-backward path's coefficient, for comparison.
     in_backward = float(w._coef(torch.tensor(NAN), 1.0))
     assert math.isnan(in_backward)
     assert math.isnan(
         coef
     ), f"accumulated clip coefficient {coef} for a NaN norm (in-backward path: {in_backward})"
-    # Finite norms are unchanged: clipped below the limit, 1.0 at or under it.
     w._acc_cur_sq, w._acc_seen = {}, 0.0
     assert w._acc_policy("a", 16.0) == pytest.approx(1.0 / (4.0 + 1e-6), rel = 1e-12)
     w._acc_cur_sq, w._acc_seen = {}, 0.0
@@ -78,7 +72,7 @@ def test_flush_accumulated_scales_small_gradients_by_nan():
     w.engine, w.owned = _Engine(), {}
     w.optimizer = torch.optim.AdamW([small])
     w._dispatched, w._acc_cur_sq = set(), {}
-    w._acc_seen = NAN  # an owned weight's accumulated gradient was NaN
+    w._acc_seen = NAN
     w.steps = 0
     norm = w._flush_accumulated(1.0, True)
     assert math.isnan(float(norm))
@@ -115,7 +109,6 @@ def test_4bit_step_applies_a_nan_coefficient():
     s = _q4_slot(m, shape)
     assert isinstance(s.exp_avg, m._Q4)
     engine._step_grad(s, grad.clone(), _hp(), NAN, None)
-    # Reference: the same step with the NaN coefficient multiplied in first (what clip_grad_norm_ hands AdamW).
     ref_engine = _q4_engine(m)
     ref = _q4_slot(m, shape)
     ref_engine._step_grad(ref, grad.clone().mul_(NAN), _hp(), None, None)
@@ -130,7 +123,7 @@ def test_4bit_step_applies_a_nan_coefficient():
 
 @pytest.mark.parametrize("c", [1.0, 0.5, 0.0])
 def test_4bit_step_finite_coefficients_unchanged(c):
-    # 1.0 leaves the gradient, 0.5 is applied by _q4_step, 0.0 by _step_grad (1 / c would overflow).
+    # 1.0 is a no-op, 0.5 goes to _q4_step, 0.0 to _step_grad (1 / c overflows).
     _, m = _load_step()
     shape = (4, 128)
     torch.manual_seed(0)

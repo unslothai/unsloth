@@ -25,7 +25,6 @@ for (const [kind, marker] of [
   test(`a ${kind} check survives a save and reopen`, () => {
     const config = {
       ...makeValidatorConfig("v1", kind, kind, []),
-      // biome-ignore lint/style/useNamingConvention: api schema
       target_columns: ["answer"],
     };
     const errors: string[] = [];
@@ -33,7 +32,6 @@ for (const [kind, marker] of [
     assert.deepEqual(errors, []);
     assert.equal(column.validator_type, "local_callable");
     assert.deepEqual(column.validator_params, {
-      // biome-ignore lint/style/useNamingConvention: api schema
       validation_function: marker,
     });
 
@@ -84,7 +82,6 @@ for (const downstreamType of ["text", "code"] as const) {
     const source = makeLlmConfig("src", "text", []);
     const validator = {
       ...makeValidatorConfig("v1", "json", "json", []),
-      // biome-ignore lint/style/useNamingConvention: api schema
       target_columns: [source.name],
     };
     const downstream = makeLlmConfig("down", downstreamType, [source]);
@@ -122,7 +119,6 @@ test("changing a JSON check's field keeps the edge to a step reading its result"
   const downstream = makeLlmConfig("c", "text", [first, second]);
   const validator = {
     ...makeValidatorConfig("v1", "json", "json", []),
-    // biome-ignore lint/style/useNamingConvention: api schema
     target_columns: [first.name],
   };
   const configs = {
@@ -137,7 +133,6 @@ test("changing a JSON check's field keeps the edge to a step reading its result"
   ];
   const next = syncEdgesForConfigPatch(
     validator,
-    // biome-ignore lint/style/useNamingConvention: api schema
     { target_columns: [second.name] },
     configs,
     edges,

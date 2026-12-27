@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A partial row is priced by the bytes a resume still has to fetch, not the variant total."""
-
 from __future__ import annotations
 
 import sys
@@ -10,6 +8,8 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+
+from ._sparse_file import extend_sparse
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -49,12 +49,11 @@ def blobs(monkeypatch, tmp_path):
 def _write(path: Path, size: int) -> Path:
     path.write_bytes(b"")
     with path.open("wb") as handle:
-        handle.truncate(size)
+        extend_sparse(handle, size)
     return path
 
 
 def _split_plan():
-    """Two shards of one quant, 2 GB each."""
     return plan_from_expected_files(
         "Q4_K_M",
         [
@@ -74,13 +73,12 @@ def test_nothing_on_disk_still_prices_the_whole_variant(blobs):
 
 
 def test_an_unresumable_partial_is_priced_as_a_full_refetch(blobs):
-    # 1.18+ writes <etag>.<nonce>.incomplete and never reopens it, so those bytes are gone.
+    # huggingface_hub 1.18+ never reopens <etag>.<nonce>.incomplete files.
     _write(blobs / f"{SHARD_A}.deadbeef{hf_cache_state.INCOMPLETE_SUFFIX}", 2 * GB)
     assert variant_remaining_bytes("Org/Model", _split_plan()) == 4 * GB
 
 
 def test_a_one_file_quant_reads_back_its_full_size(blobs):
-    """With nothing to keep, a resume costs the whole quant, and the number must say so."""
     plan = plan_from_expected_files(
         "Q4_K_M",
         [ExpectedFile(path = "model-Q4_K_M.gguf", size = 4 * GB, sha256 = SHARD_A)],
@@ -146,7 +144,7 @@ def test_an_unnamed_variant_is_not_priced(blobs, state):
 
 
 def test_a_local_row_is_not_capped_by_the_shards_it_already_has(blobs, state):
-    """Shards on disk undercount a partial download, so a local row must not be capped by them."""
+    """Shards on disk undercount a partial download, so they must not cap a local row."""
     shard_c = "c" * 64
     _write_manifest(
         [
@@ -164,16 +162,14 @@ MB = 1024**2
 
 
 def _sparse(path: Path, written: int, logical: int) -> Path:
-    """A real sparse file: *written* bytes allocated, *logical* bytes reported."""
     with path.open("wb") as handle:
         handle.write(b"\xa5" * written)
-        handle.truncate(logical)
+        extend_sparse(handle, logical)
     return path
 
 
 def test_a_sparse_partial_is_priced_by_the_bytes_it_actually_holds(blobs):
-    """hf_transfer's parallel Range writer leaves a partial whose st_size runs ahead of what has
-    been written, so crediting the logical size read "0 B left" for a file barely started."""
+    """hf_transfer's parallel writes leave st_size ahead of the bytes written."""
     from filelock import FileLock
 
     plan = plan_from_expected_files(
@@ -197,9 +193,6 @@ def test_a_sparse_partial_is_priced_by_the_bytes_it_actually_holds(blobs):
 
 
 def test_one_shard_in_two_case_variant_repo_dirs_is_credited_once(blobs, monkeypatch):
-    """The Hub resolves repo ids case-insensitively while huggingface_hub keeps the caller's
-    casing in the folder name, so a case-sensitive filesystem holds models--Org--Model beside
-    models--org--model. Summing the directories counted one shard twice."""
     root = blobs.parent.parent
     twin = root / "models--org--model" / "blobs"
     twin.mkdir(parents = True)

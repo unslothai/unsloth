@@ -60,7 +60,6 @@ test("non-default values map to request fields", () => {
       variation_seed: 42,
     },
   );
-  // An explicit per-run variation seed wins over the field; an empty field leaves it to the server.
   assert.deepEqual(
     sdControlsRequestFields(
       SDXL,
@@ -129,7 +128,7 @@ test("recipe restore and rows", () => {
   assert.equal(restored.variationSeed, "12");
   assert.equal(restored.clipSkip, 2);
   assert.equal(restored.promptWeighting, true);
-  // A run with weighting off records false; restoring it must keep the prompt literal.
+  // A recorded prompt_weighting of false must keep the prompt literal on restore.
   assert.equal(sdControlsFromRecipe({ prompt_weighting: false }).promptWeighting, false);
   assert.equal(sdControlsFromRecipe({ prompt_weighting: null }).promptWeighting, true);
   assert.equal(sdControlsFromRecipe({ prompt_weighting: true }).promptWeighting, true);
@@ -243,31 +242,29 @@ test("pasted A1111 Clip skip, CFG Rescale and Variation seed restore into the SD
     variationStrength: 0.3,
   });
   assert.equal(variationApplies(r, SDXL), true);
-  // SDXL's prompt weighting reads the emphasis and escapes, so nothing is reported.
   assert.deepEqual(importNotApplied(r, "sdxl", false, SDXL), []);
   assert.deepEqual(importNotApplied(r, "flux", true, null), [
     "Clip skip 3",
     "CFG rescale 0.7",
     "variation seed 99 (strength 0.3)",
   ]);
-  // Past the model's CLIP skip range the restore clamps, and says so.
   assert.deepEqual(
     importNotApplied({ ...r, clip_skip: 14 }, "sdxl", false, { ...SDXL, clip_skip: { ...SDXL.clip_skip, max: 12 } }),
     ["Clip skip 14 (clamped to 12)"],
   );
-  // The backend refuses a variation seed for img2img / inpaint, so it is named and not restored.
+  // The backend refuses a variation seed for img2img and inpaint.
   const img2img = { ...r, workflow: "img2img" };
   assert.equal(variationApplies(img2img, SDXL), false);
   assert.deepEqual(importNotApplied(img2img, "sdxl", false, SDXL), ["variation seed 99 (strength 0.3)"]);
-  // A structured Unsloth recipe records prompt_weighting: true, not the parser-only prompt_emphasis.
+  // A structured Unsloth recipe records prompt_weighting, not the parser-only prompt_emphasis.
   const weighted = { prompt: "a (fox:1.5)", prompt_weighting: true };
   assert.deepEqual(importNotApplied(weighted, "flux", false, null), ["prompt weighting"]);
   assert.deepEqual(importNotApplied(weighted, "sdxl", true, null), []);
   assert.deepEqual(importNotApplied(weighted, "sdxl", false, SDXL), []);
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /if \(!variationApplies\(merged, sdCaps\)\)/);
-  assert.match(src, /isNativeEngineStatus\(status\)\),\n\s+sdCaps,/);
-  // importNotApplied already names the controls a model lacks; the page must not add them again.
+  assert.match(src, /engineWeightsPrompt\(status\),\n\s+sdCaps,/);
+  // importNotApplied already names missing controls; the page must not add them again.
   assert.doesNotMatch(src, /notApplied\.unshift\(`CLIP skip|notApplied\.unshift\(`CFG rescale|notApplied\.unshift\("variation seed"\)/);
 });
 
@@ -275,7 +272,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   const { canVaryImage } = await import("../src/features/images/lib/sd-controls.ts");
   assert.equal(canVaryImage({ model: "sdxl", workflow: "txt2img" }, "sdxl"), true);
   assert.equal(canVaryImage({ model: null, workflow: null }, "sdxl"), true);
-  // Made with another model, or from a source image the gallery does not keep: its recipe cannot replay here.
+  // The gallery keeps no source image, so img2img and ControlNet recipes cannot replay.
   assert.equal(canVaryImage({ model: "other", workflow: "txt2img" }, "sdxl"), false);
   assert.equal(canVaryImage({ model: "sdxl", workflow: "img2img" }, "sdxl"), false);
   assert.equal(canVaryImage({ model: "sdxl", workflow: "controlnet" }, "sdxl"), false);
@@ -285,7 +282,6 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.doesNotMatch(vary.slice(0, vary.indexOf("}, [busy")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(selected, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
-  // The Vary restore is silent, and the import path reports what was not applied itself.
   assert.match(src, /if \(via === "vary"\) return true;/);
   assert.match(src, /false,\n\s+"import",\n\s+\);/);
 });
@@ -295,9 +291,9 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
     "../src/features/images/lib/image-metadata.ts"
   );
   const literal = { prompt: "a (fox:1.5)", prompt_weighting: false };
-  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)";
+  const note = "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)";
   assert.equal(literalPromptNotApplied(literal, true, null), note);
-  // Diffusers SDXL turns weighting off; diffusers without the control never parsed the syntax anyway.
+  // Diffusers models without the weighting control never parsed the syntax.
   assert.equal(literalPromptNotApplied(literal, false, SDXL), null);
   assert.equal(literalPromptNotApplied(literal, false, null), null);
   assert.equal(literalPromptNotApplied({ prompt_weighting: true }, true, null), null);
@@ -306,7 +302,7 @@ test("a literal-prompt recipe restored onto sd.cpp names prompt weighting off as
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /via === "restore"\n\s+\? literalPromptNotApplied\(image, Boolean\(status\?\.loaded && isNativeEngineStatus\(status\)\), sdCaps\)/,
+    /via === "restore"\n\s+\? literalPromptNotApplied\(image, engineWeightsPrompt\(status\), sdCaps\)/,
   );
 });
 
@@ -339,7 +335,7 @@ test("Vary is disabled with a reason when the load cannot apply the selected rec
   const recipe = { ...BUILD, loras: ["style:0.8"], cfg_rescale: 0.7, clip_skip: 2, prompt_weighting: false };
   assert.equal(varyBlockedReason(recipe, true, SDXL, BUILD), null);
   assert.equal(varyBlockedReason({ ...BUILD, loras: [] }, false, SDXL, BUILD), null);
-  // Speed=Auto compiled after the render: supports_lora is now false, so the adapters would be dropped.
+  // Speed=Auto may compile after the render, turning supports_lora off and dropping adapters.
   assert.match(varyBlockedReason({ ...BUILD, loras: ["style:0.8"] }, false, SDXL, BUILD) ?? "", /its LoRAs/);
   const noRescale = { ...SDXL, cfg_rescale: null, clip_skip: { ...SDXL.clip_skip, max: 2 } };
   assert.match(varyBlockedReason({ ...BUILD, cfg_rescale: 0.7 }, true, noRescale, BUILD) ?? "", /CFG rescale 0\.7/);
@@ -361,7 +357,6 @@ test("Vary is disabled unless the selected image came off the exact loaded build
     text_encoder_quant: "fp8",
   };
   const image = { ...loaded, schema_version: 1, model: "sdxl", workflow: "txt2img" };
-  // The exact same build keeps Vary on; null and absent quant fields read alike.
   assert.equal(varyBlockedReason(image, true, SDXL, loaded), null);
   assert.equal(varyBlockedReason({ ...image, transformer_quant: undefined }, true, SDXL, loaded), null);
   for (const [field, value, label] of [
@@ -377,11 +372,10 @@ test("Vary is disabled unless the selected image came off the exact loaded build
       field,
     );
   }
-  // Older records: no schema_version (build not stored) or no engine (stored before it was recorded) cannot be checked.
+  // Records lacking schema_version or engine cannot have their build checked.
   const { schema_version: _drop, ...noSchema } = image;
   assert.match(varyBlockedReason(noSchema, true, SDXL, loaded) ?? "", /does not record which engine/);
   assert.match(varyBlockedReason({ ...image, engine: null }, true, SDXL, loaded) ?? "", /does not record which engine/);
-  // The build check comes before the variation-seed one.
   assert.match(varyBlockedReason({ ...image, engine: "mlx", variation_strength: 0.2 }, true, SDXL, loaded) ?? "", /different build/);
 });
 
@@ -389,18 +383,14 @@ test("Vary compares the load-time baked LoRAs, attention backend and step cache 
   const { varyBlockedReason } = await import("../src/features/images/lib/sd-controls.ts");
   const loaded = { engine: "diffusers", model_kind: "pipeline", baked_loras: ["ink", "sloth"], attention_backend: "_native_cudnn", transformer_cache: "fbcache" };
   const image = { ...loaded, schema_version: 1, baked_loras: ["sloth", "ink"] };
-  // The same adapter set in another order is the same build.
   assert.equal(varyBlockedReason(image, true, SDXL, loaded), null);
-  // A baked record against a load without the bake, a different set, or a bake the record lacks.
   for (const other of [{ ...loaded, baked_loras: [] }, { ...loaded, baked_loras: undefined }, { ...loaded, baked_loras: ["sloth"] }])
     assert.match(varyBlockedReason(image, true, SDXL, other) ?? "", /different build \(baked loras\)/);
   assert.match(varyBlockedReason({ ...image, baked_loras: [] }, true, SDXL, loaded) ?? "", /baked loras/);
-  // An empty and an absent set read alike on both sides.
   const plain = { engine: "diffusers", schema_version: 1 };
   assert.equal(varyBlockedReason({ ...plain, baked_loras: [] }, true, SDXL, { engine: "diffusers" }), null);
   assert.match(varyBlockedReason({ ...image, attention_backend: null }, true, SDXL, loaded) ?? "", /attention backend/);
   assert.match(varyBlockedReason({ ...image, transformer_cache: "static" }, true, SDXL, loaded) ?? "", /transformer cache/);
-  // The status type declares the field the page passes in.
   assert.match(readSrc("features/images/api.ts"), /baked_loras\?: string\[\] \| null;/);
 });
 
@@ -429,12 +419,31 @@ test("pasted A1111 Emphasis: None restores prompt weighting off, and sd.cpp name
   const settings = recipeSettings(r, { width: 1024, height: 1024, steps: 20, guidance: 7 });
   assert.equal(settings.prompt_weighting, false);
   assert.equal(sdControlsFromRecipe(settings).promptWeighting, false);
-  // Diffusers SDXL turns weighting off; diffusers without the control reads it literally already.
   assert.deepEqual(importNotApplied(r, "sdxl", false, SDXL), []);
   assert.deepEqual(importNotApplied(r, "sdxl", false, null), []);
   assert.deepEqual(importNotApplied(r, "sdxl", true, null), [
-    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)",
+    "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)",
   ]);
+});
+
+test("sd.cpp weights the prompt only where its status says so, and older backends say nothing", async () => {
+  const { importNotApplied, literalPromptNotApplied } = await import("../src/features/images/lib/image-metadata.ts");
+  const { engineWeightsPrompt } = await import("../src/lib/resolved-precision.ts");
+  const native = { loaded: true, engine: "sd_cpp" };
+  assert.equal(engineWeightsPrompt(native), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: null }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: true }), true);
+  assert.equal(engineWeightsPrompt({ ...native, parses_prompt_attention: false }), false);
+  assert.equal(engineWeightsPrompt({ ...native, loaded: false }), false);
+  assert.equal(engineWeightsPrompt({ loaded: true, engine: "diffusers" }), false);
+  assert.equal(engineWeightsPrompt(null), false);
+  assert.equal(literalPromptNotApplied({ prompt_weighting: false }, false, null), null);
+  const r = { prompt: "a (fox:1.5), \\(x\\)", prompt_emphasis: ["(fox:1.5)"], prompt_escaped_brackets: ["\\("] };
+  assert.deepEqual(importNotApplied(r, "z-image", false, null, true), [
+    "prompt emphasis ((fox:1.5)) is passed as plain text",
+  ]);
+  assert.equal(importNotApplied(r, "z-image", false, null).length, 2);
+  assert.deepEqual(importNotApplied(r, "flux.1", true, null, true), []);
 });
 
 test("a gallery restore names the SD controls the current load drops or clamps", async () => {
@@ -442,7 +451,7 @@ test("a gallery restore names the SD controls the current load drops or clamps",
   const recipe = { clip_skip: 3, cfg_rescale: 0.7, variation_seed: 42, variation_strength: 0.3 };
   assert.deepEqual(sdControlsNotRestored(recipe, SDXL), []);
   assert.deepEqual(sdControlsNotRestored({ clip_skip: 1, cfg_rescale: 0 }, null), []);
-  // Same SDXL repo reloaded on the native engine: no sd_controls, so Generate sends none of them.
+  // The native engine reports no sd_controls, so Generate sends none of them.
   assert.deepEqual(sdControlsNotRestored(recipe, null), [
     "CLIP skip 3",
     "CFG rescale 0.7",

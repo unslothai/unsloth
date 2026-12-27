@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG-parallel on the default speed tier and on Z-Image, CPU only (the replica shares the CPU device).
-
-The deferred speed profile arms a whole-step CUDA graph on the denoiser's forward slot, where the CFG-parallel router
-sits: the graph must install under the router so the guidance branches keep routing. Z-Image hands its split guided
-call to the router as an explicit pair, since its halves are fresh tensors that identity pairing never matches."""
+"""The graph must install under the router; Z-Image's fresh split halves need explicit pairing."""
 
 from __future__ import annotations
 
@@ -80,7 +76,7 @@ def test_graph_wrapper_installs_under_the_router_and_branches_keep_routing():
     router, replicas = _router(dit)
     pipe = _Pipe(dit)
     mg._CFG_ROUTERS[pipe] = router
-    # what the deferred speed profile arms on the default tier (not enabled here: a CPU tensor is never captured)
+    # What the deferred speed profile arms; not enabled here, since CPU tensors are never captured.
     graph = cg.GraphedForward(dit).install()
     assert dit.__dict__["forward"] is router and router.inner is graph
     assert not mg.drop_displaced_cfg_router(pipe, "test")
@@ -110,7 +106,7 @@ def test_primary_branch_replays_through_the_inner_graph(monkeypatch):
 
     monkeypatch.setattr(graph, "_eager", counting)
     _cfg_loop(dit, torch.randn(2, 4), steps = 4)
-    # step 0 runs both branches on the source (the replica is built at its odd branch), then only the even ones
+    # Step 0 runs both branches on the source, building the replica at the odd one.
     assert len(seen) == 4 + 1
     assert router.stats["steps_parallel"] == 3
 
@@ -134,13 +130,12 @@ def test_replica_jobs_and_captures_never_overlap():
     assert entered.wait(5)
     b = threading.Thread(target = capture)
     b.start()
-    assert not captured.wait(0.3)  # the capture waits for the replica forward
+    assert not captured.wait(0.3)
     release.set()
     assert captured.wait(5)
     a.join(5)
     b.join(5)
 
-    # and the other way round: a replica job waits for a recording to end
     recording = threading.Event()
     stop = threading.Event()
     ran = threading.Event()
@@ -222,7 +217,7 @@ def _zimage_steps(model, pipe, steps):
     neg = torch.randn(40, 16, generator = g)
     with torch.no_grad(), zs.render(pipe, 1):
         for i in range(steps):
-            # what ZImagePipeline passes on a guided step: fresh repeated latents and timesteps every call
+            # As ZImagePipeline does: fresh latent and timestep objects on every guided call.
             t = torch.tensor([1.0 - i / steps]).repeat(2)
             out = model([latent.clone(), latent.clone()], t, [cond, neg], return_dict = False)[0]
             latent = latent - 0.1 * (out[1] + 3.0 * (out[0] - out[1]))
@@ -255,7 +250,7 @@ def test_zimage_split_runs_its_halves_as_one_parallel_pair(_zs):
 
 
 def test_zimage_compiled_only_eager_split_still_runs_the_parallel_pair(_zs):
-    # Studio arms compiled_only; on an eager denoiser the batched fast path must not bypass an active router.
+    # Studio arms compiled_only; an eager denoiser's batched path must not bypass the router.
     model = _zimage()
     pipe = types.SimpleNamespace(transformer = model)
     assert _zs.install_zimage_cfg_split(pipe, offload_policy = "none", compiled_only = True) is None
@@ -290,7 +285,7 @@ def test_zimage_pair_falls_back_to_the_source_when_the_replica_fails(_zs):
 
 
 def test_a_graph_armed_at_load_moves_under_a_later_router(monkeypatch):
-    # speed tier armed at load (no deferral): the graph is in the slot first, then install_cfg_parallel runs
+    # The graph is armed at load, so it sits in the slot before install_cfg_parallel runs.
     torch.manual_seed(0)
     dit = _Dit()
     latents = torch.randn(2, 4)
@@ -325,7 +320,7 @@ def test_a_graph_armed_at_load_moves_under_a_later_router(monkeypatch):
 
 def test_a_queued_replica_job_holds_captures_off_until_it_has_dropped_its_inputs():
     worker = mg._ReplicaWorker(torch.device("cpu"))
-    worker.call(lambda: None)  # thread started and bound
+    worker.call(lambda: None)
     assert cg._OUTSIDE_JOBS == 0
     gate = threading.Event()
     dropped = []
@@ -354,14 +349,12 @@ def test_a_queued_replica_job_holds_captures_off_until_it_has_dropped_its_inputs
     assert mg._ReplicaWorker.wait(done) == 1
     assert captured.wait(5)
     t.join(5)
-    # the job's inputs were released while the hold was still counted
     assert dropped == [1]
     assert cg._OUTSIDE_JOBS == 0
     worker.close()
 
 
 def test_a_graph_installs_under_a_router_nested_in_a_static_step_skip():
-    # deferred speed: the auto static skip wraps the router armed at load, then the graph arms
     from core.inference.diffusion_step_skip import StaticStepSkip
 
     torch.manual_seed(0)
@@ -500,8 +493,6 @@ def test_the_replica_is_built_with_captures_held_off(_zs, monkeypatch):
 
 
 class _FakeCopy:
-    """A carried input on another card: ``to`` records whether a capture hold was up, or fails like a full card."""
-
     device = torch.device("cuda", 0)
 
     def __init__(self, fail = False):
@@ -565,7 +556,7 @@ def test_a_prefetch_refused_by_a_long_recording_makes_no_copy(monkeypatch):
 
 def test_a_capture_that_outwaits_replica_work_is_refused_not_recorded(monkeypatch):
     monkeypatch.setattr(cg, "OUTSIDE_WAIT_S", 0.05)
-    cg.capture_hold()  # replica-side work that never drains (this thread has no held_work of its own)
+    cg.capture_hold()  # Replica-side work that never drains.
     try:
         ran = []
         with pytest.raises(cg.CaptureRefused):
@@ -626,7 +617,7 @@ def test_a_refused_worker_job_reports_an_error_and_the_worker_keeps_serving(monk
     assert recording.wait(5)
     ran = []
     try:
-        # started while the capture records: the start-up bind is refused, the thread lives on
+        # Started during a capture: the start-up bind is refused, but the thread lives on.
         worker = mg._ReplicaWorker(torch.device("cpu"))
         with pytest.raises(cg.OutsideWorkRefused):
             worker.call(lambda: ran.append(1))
@@ -670,7 +661,7 @@ def test_a_replica_build_refused_by_a_recording_makes_no_allocator_call(monkeypa
         end()
     assert router.replica is None and replicas == []
     assert "replica unavailable" in router.disabled_reason
-    # the capture was still recording: no empty_cache while it ran
+    # No empty_cache while the capture is still recording.
     assert flushes == []
     assert cg._OUTSIDE_JOBS == 0 and cg._CAPTURE_DEPTH == 0
 
@@ -729,7 +720,6 @@ def test_a_refused_prefetch_sends_the_rest_of_the_step_to_the_source_without_wai
                 latents = _step(dit, latents, t, cond, uncond)
         finally:
             end()
-        # one wait on the recording (the first prefetch); every later replica attempt went to the source at once
         assert waits == [True]
         assert router.disabled_reason is None
         assert router.stats["steps_parallel"] == 1 and router.stats["exclusion_skips"] >= 2
@@ -761,7 +751,7 @@ def test_a_held_capture_still_waits_for_another_threads_held_work(monkeypatch):
     r = threading.Thread(target = recording_worker)
     r.start()
     try:
-        # the other worker's held work is still running: this worker's own hold is discounted, the other's is not
+        # This worker's own hold is discounted; the other worker's still blocks the capture.
         assert not captured.wait(0.3)
     finally:
         other_go.set()
@@ -803,14 +793,13 @@ def test_a_held_capture_alone_records_at_once_and_two_record_one_after_the_other
         t.start()
     for t in threads:
         t.join(10)
-    # both parked holders do not wait each other out: one records, then the other, well inside the wait
     assert errors == [] and overlap == [1, 1]
     assert __import__("time").perf_counter() - t0 < 2.0
     assert cg._OUTSIDE_JOBS == 0 and cg._CAPTURE_DEPTH == 0 and cg._OUTSIDE_PARKED == [0]
 
 
 class _FxTrace:
-    """torch <= 2.13's process-wide FX tracing flag; ``waiter``'s warm calls wait for a compile to start, forcing the overlap."""
+    """torch <= 2.13 keeps one process-wide FX tracing flag; waiter forces the overlap."""
 
     def __init__(
         self,
@@ -904,7 +893,7 @@ def test_a_pair_new_to_the_primary_never_overlaps_the_replica_half():
     router, _replicas = _router(dit)
     _pairs(dit, router, x, torch.randn(3, 4), uncond, 2)
     _FX[0].waiter = "replica"
-    _pairs(dit, router, x, torch.randn(7, 4), uncond, 2)  # a new primary-side length: it compiles
+    _pairs(dit, router, x, torch.randn(7, 4), uncond, 2)
     assert _FX[0].errors == [] and router.disabled_reason is None
     assert ("primary", (2, 4), (7, 4)) in _FX[0].compiled
     assert router.stats["pairs_parallel"] == 4
@@ -925,7 +914,7 @@ def test_a_prediction_new_to_the_replica_is_not_launched_beside_the_primary_bran
 
 
 class _ProtectedDit(_TracedDit):
-    """A compiled forward that guards on the NVFP4 protect schedule: a step that flips it recompiles."""
+    """Guards on the NVFP4 protect schedule, so a step that flips it recompiles."""
 
     def __init__(self, ctl):
         super().__init__()
@@ -974,7 +963,6 @@ def test_a_pair_whose_protect_state_flips_never_overlaps_its_recompile():
             assert pair is not None and pair[1] is not None, router.disabled_reason
             ctl.advance()
     assert replicas and replicas[0].protect is ctl
-    # step 2 is protected: both sides compile that state, one after the other
     assert ("primary", (2, 4), (3, 4), True) in _FX[0].compiled
     assert ("replica", (2, 4), (5, 4), True) in _FX[0].compiled
     assert _FX[0].errors == [] and router.disabled_reason is None
@@ -1008,5 +996,4 @@ def test_a_prediction_is_not_launched_into_a_protect_state_flip():
     out = loop(latents.clone())
     assert torch.equal(out, reference)
     assert _FX[0].errors == [] and router.disabled_reason is None
-    # step 0 builds the replica; steps 1-3 run their odd branch there, step 3 from a prediction
     assert router.stats["replica_calls"] == 3 and router.stats["predicted_hits"] == 1

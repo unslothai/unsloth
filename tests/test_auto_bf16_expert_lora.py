@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""get_peft_model with lora_dtype unset trains MoE expert LoRA in bfloat16 when float32 adapters and gradients would
-take more than a quarter of the free GPU memory (Inkling-2-Mini r 16 on a 24 GB card OOMed at 2048 tokens with float32
-adapters and fits with bfloat16 ones). Dense LoRA, an explicit lora_dtype, a float16 GPU and the kill switch keep
-float32. Reads the helpers from loader.py's source (CPU only)."""
-
 import ast
 import pathlib
 
@@ -43,7 +38,7 @@ def _choice():
             True,
             True,
             True,
-        ),  # Inkling-2-Mini r16, 24 GB card: 36% -> bfloat16
+        ),
         (
             1.48 * GIB,
             1.51 * GIB,
@@ -51,8 +46,8 @@ def _choice():
             True,
             True,
             False,
-        ),  # same model on an 80 GB card: 5% -> float32
-        (0, 0.1 * GIB, 0.5 * GIB, True, True, False),  # dense LoRA never switches
+        ),
+        (0, 0.1 * GIB, 0.5 * GIB, True, True, False),
         (
             1.48 * GIB,
             1.51 * GIB,
@@ -88,16 +83,20 @@ def test_wrapper_only_tags_adapters_when_lora_dtype_is_unset():
     assert ".to(" not in auto and "cast_lora_adapters_" not in auto
 
 
-def test_auto_lora_dtype_guards():
+def _auto_lora_dtype_source():
     body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
-    body = body[: body.index("\ndef ")]
+    return body[: body.index("def _lora_dtype_peft(fn):")]
+
+
+def test_auto_lora_dtype_guards():
+    body = _auto_lora_dtype_source()
     for guard in (
         '"UNSLOTH_AUTO_BF16_LORA"',
         "torch.cuda.is_available()",
         "_float16_frozen_weights(model)",
         '".experts." in name',
         "torch.cuda.mem_get_info(device)",
-        "or is_distributed()",
+        "if is_distributed():",
         "torch.cuda.is_bf16_supported()",
     ):
         assert guard in body, guard
@@ -138,9 +137,9 @@ def test_trainer_keeps_float32_for_optimizers_without_rounding(name):
     optimizer = getattr(torch.optim, name)([auto], lr = 0.1)
     assert _trainer_setup(sr, optimizer) == 1
     assert auto.dtype == torch.float32
-    assert torch.equal(auto.detach(), before)  # no bfloat16 round trip in the values
+    assert torch.equal(auto.detach(), before)
     assert not hasattr(auto, "_unsloth_auto_fp32")
-    # Adagrad builds its state eagerly: restored all the same.
+    # Adagrad builds its state eagerly.
     auto.grad = torch.ones_like(auto)
     optimizer.step()
 
@@ -153,7 +152,7 @@ def test_trainer_casts_tagged_adapters_for_rounded_optimizers():
     optimizer = torch.optim.AdamW([auto], lr = 0.1)
     assert _trainer_setup(sr, optimizer) == 0
     assert auto.dtype == torch.bfloat16
-    assert not hasattr(auto, "_unsloth_auto_fp32")  # the float32 copy is freed
+    assert not hasattr(auto, "_unsloth_auto_fp32")
 
 
 def _auto_cast_params():
@@ -173,8 +172,8 @@ def test_uncovered_optimizer_restores_auto_adapters_to_float32():
     optimizer = torch.optim.SGD([auto, explicit], lr = 0.1)
     assert sr.enable_bf16_stochastic_rounding(optimizer, verbose = False) == 0
     assert sr.restore_unrounded_auto_bf16_adapters_(optimizer) == 1
-    assert auto.dtype == torch.float32  # the automatic choice is undone
-    assert explicit.dtype == torch.bfloat16  # lora_dtype = torch.bfloat16 stays the caller's
+    assert auto.dtype == torch.float32
+    assert explicit.dtype == torch.bfloat16
 
 
 def test_rounding_off_restores_auto_adapters(monkeypatch):
@@ -200,9 +199,62 @@ def test_rounded_optimizer_keeps_auto_adapters_bf16():
     assert auto.dtype == torch.bfloat16
 
 
+def _own_optimizer(file, name):
+    import importlib.util
+
+    path = ROOT / "unsloth" / "optimizers" / file
+    spec = importlib.util.spec_from_file_location("_test_auto_bf16_own", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return getattr(module, name)
+
+
+@pytest.mark.parametrize(
+    "file, name, bits",
+    (
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 4),
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 8),
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 32),
+        ("bf16_adamw.py", "AdamWBF16", 32),
+    ),
+)
+def test_optimizers_that_round_themselves_keep_auto_adapters_bf16(monkeypatch, file, name, bits):
+    import torch
+
+    monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
+    sr = _sr_module()
+    rounded_itself = file == "bf16_adamw.py"  # takes bfloat16 weights only
+    dtype = torch.bfloat16 if rounded_itself else torch.float32
+    p = torch.nn.Parameter(torch.ones((4, 4) if bits == 32 else (64, 64), dtype = dtype))
+    p._unsloth_auto_bf16_lora = True
+    optimizer = _own_optimizer(file, name)([p], lr = 1e-3, weight_decay = 0.0)
+    if bits == 8:
+        monkeypatch.setattr(optimizer, "_bits", lambda *args, **kwargs: 8)
+    assert _trainer_setup(sr, optimizer) == 0
+    assert p.dtype == torch.bfloat16
+    assert not hasattr(p, "_unsloth_auto_fp32")
+    # Steps are a quarter of the spacing below 1.0: round-to-nearest would never move weights.
+    for _ in range(12):
+        p.grad = torch.ones_like(p)
+        optimizer.step()
+    state = {4: "m_codes", 8: "state1", 32: "exp_avg"}[bits]
+    assert state in optimizer.state[p]
+    assert float(p.detach().float().mean()) == pytest.approx(1 - 12e-3, abs = 3e-3)
+
+
+def test_rounding_off_restores_auto_adapters_of_adamw_4bit(monkeypatch):
+    import torch
+
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
+    auto = _tagged(torch.float32)
+    before = auto.detach().clone()
+    optimizer = _own_optimizer("adamw_4bit.py", "AdamW4bitFromTrainer")([auto], lr = 1e-3)
+    assert _trainer_setup(_sr_module(), optimizer) == 1
+    assert auto.dtype == torch.float32 and torch.equal(auto.detach(), before)
+
+
 def test_auto_choice_needs_the_rounding_and_tags_what_it_casts():
-    body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
-    body = body[: body.index("\ndef ")]
+    body = _auto_lora_dtype_source()
     assert "not bf16_stochastic_rounding_enabled()" in body
     wrapper = SOURCE[SOURCE.index("def _lora_dtype_peft(fn):") :]
     assert "p._unsloth_auto_bf16_lora = True" in wrapper[: wrapper.index("\ndef ", 10)]

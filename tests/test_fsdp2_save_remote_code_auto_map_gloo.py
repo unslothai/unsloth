@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trust_remote_code model saved under native FSDP2 keeps its own auto_map and modeling file (fully_shard's
-FSDP<Class> used to land in auto_map, breaking reload). One gloo rank, CPU."""
-
 import multiprocessing
 import os
 

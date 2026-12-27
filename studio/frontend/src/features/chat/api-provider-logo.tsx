@@ -6,7 +6,14 @@ import { DashboardSquare01Icon, GithubIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isCustomProviderType } from "./external-providers";
+import { createFontRepaint } from "./letter-tile-fonts";
 import { providerLogoPath } from "./provider-logo-path";
+import {
+  CUSTOM_ICON_SHAPE_CLASS,
+  type ProviderIconShape,
+  useProviderIcon,
+  useProviderIconShape,
+} from "./stores/provider-icons-store";
 
 export function apiProviderLogoSrc(
   providerType: string | undefined | null,
@@ -19,8 +26,11 @@ interface ApiProviderLogoProps {
   providerType: string | undefined | null;
   className?: string;
   title?: string;
-  /** The connection's name: a type with no logo shows its first letter on a colour from it. */
   name?: string;
+  providerId?: string | null;
+  /** null = the type's logo. */
+  customSrc?: string | null;
+  shape?: ProviderIconShape;
 }
 
 export function letterTileColor(name: string): string {
@@ -40,7 +50,6 @@ export function letterTileColor(name: string): string {
 }
 
 const DARK_INVERT_LOGOS = new Set(["openai", "openai_codex", "ollama", "liquid", "typesafe", "vercel", "xai", "zai", "kimi", "opencode", "opencode_go"]);
-// Pale brand marks get a hairline edge on light surfaces instead of inverting.
 const LIGHT_OUTLINE_LOGOS = new Set(["openrouter"]);
 
 interface TileJob {
@@ -48,13 +57,18 @@ interface TileJob {
   color: string;
 }
 
-// Tiles paint in one batch, all reads before any write: one layout effect per tile forced N layouts.
+// Batch reads before writes to avoid a layout per tile.
 const liveTiles = new Map<HTMLCanvasElement, TileJob>();
 const queuedTiles = new Set<HTMLCanvasElement>();
 const paintedTiles = new WeakMap<HTMLCanvasElement, string>();
 let tileFlushQueued = false;
-let tileFontWait = false;
 let tileResizeObserver: ResizeObserver | null = null;
+
+const repaintAfterFonts = createFontRepaint(() => {
+  for (const canvas of liveTiles.keys()) {
+    queueTile(canvas, true);
+  }
+});
 
 function queueTile(canvas: HTMLCanvasElement, force = false) {
   if (force) {
@@ -63,7 +77,7 @@ function queueTile(canvas: HTMLCanvasElement, force = false) {
   queuedTiles.add(canvas);
   if (!tileFlushQueued) {
     tileFlushQueued = true;
-    // After the commit's layout effects and before the frame paints, as a layout effect draws.
+    // After layout effects, before paint.
     queueMicrotask(flushTiles);
   }
 }
@@ -77,11 +91,12 @@ function flushTiles() {
     if (!job || canvas.offsetWidth <= 0) {
       return null;
     }
-    // Layout size; a CSS scale on an ancestor only raises the backing resolution.
+    // Ancestor CSS scale only raises backing resolution.
     const size = canvas.offsetWidth;
     const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
-    const font = `600 ${size * 0.54}px ${getComputedStyle(canvas).fontFamily}`;
-    return { canvas, job, size, dpr, font };
+    const family = getComputedStyle(canvas).fontFamily;
+    const font = `600 ${size * 0.54}px ${family}`;
+    return { canvas, job, size, dpr, family, font };
   });
   for (const plan of plans) {
     if (!plan) {
@@ -116,17 +131,13 @@ function flushTiles() {
       size / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2,
     );
   }
-  // Drawn before the font loads, the letter sat off centre: repaint every tile once it has.
-  const fonts = document.fonts;
-  if (fonts && fonts.status !== "loaded" && !tileFontWait) {
-    tileFontWait = true;
-    void fonts.ready.then(() => {
-      tileFontWait = false;
-      for (const canvas of liveTiles.keys()) {
-        queueTile(canvas, true);
-      }
-    });
-  }
+  // Repaint once fonts load, or letters sit off centre.
+  repaintAfterFonts(
+    document.fonts,
+    plans.flatMap((plan) =>
+      plan ? [{ family: plan.family, letter: plan.job.letter }] : [],
+    ),
+  );
 }
 
 function observeTileSize(canvas: HTMLCanvasElement) {
@@ -138,10 +149,7 @@ function observeTileSize(canvas: HTMLCanvasElement) {
   tileResizeObserver.observe(canvas);
 }
 
-/**
- * A letter in its circle, painted on a canvas and placed by its measured ink: HTML and SVG text
- * centre the glyph's advance and snap it to device pixels, which left letters a pixel off.
- */
+/** Canvas: HTML and SVG text sat a pixel off centre. */
 function LetterTile({
   letter,
   name,
@@ -174,7 +182,33 @@ function LetterTile({
   );
 }
 
-export function ApiProviderLogo({ providerType, className, title, name }: ApiProviderLogoProps) {
+export function ApiProviderLogo({
+  providerType,
+  className,
+  title,
+  name,
+  providerId,
+  customSrc,
+  shape,
+}: ApiProviderLogoProps) {
+  const stored = useProviderIcon(providerId);
+  const storedShape = useProviderIconShape(providerId);
+  const custom = customSrc === undefined ? stored : customSrc;
+  if (custom) {
+    return (
+      <img
+        src={custom}
+        alt=""
+        title={title}
+        aria-hidden
+        className={cn(
+          "shrink-0",
+          CUSTOM_ICON_SHAPE_CLASS[shape ?? storedShape],
+          className,
+        )}
+      />
+    );
+  }
   if (providerType === "github_copilot") {
     return (
       <span title={title} aria-hidden className="inline-flex shrink-0">

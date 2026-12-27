@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import re
 import secrets
 from typing import Any, Literal, Optional
@@ -25,12 +26,82 @@ from studio_mcp.outputs import (
     TrainingRuns,
     TrainingStarted,
 )
+from studio_mcp.tools.data import STALE_REF
 from studio_mcp.tools import READ_ONLY, WRITES, as_dict, integer, leaf_name, opt_text, route_json
 
 
 TRAINING_ROUTES = {"llm": "/api/train/start", "diffusion": "/api/train/diffusion/start"}
-# The dataset formats the trainer knows; the route itself accepts any string and fails later.
 FORMAT_TYPES = ("auto", "alpaca", "chatml", "sharegpt", "conversational", "raw")
+
+
+OTHER_NAMES = {
+    "llm": {
+        "model": "model_name",
+        "base_model": "model_name",
+        "dataset": "hf_dataset",
+        "dataset_name": "hf_dataset",
+        "dataset_id": "hf_dataset",
+        "dataset_path": "local_datasets",
+        "dataset_ref": "local_datasets",
+        "epochs": "num_epochs",
+        "num_train_epochs": "num_epochs",
+        "steps": "max_steps",
+        "train_steps": "max_steps",
+        "lr": "learning_rate",
+        "per_device_train_batch_size": "batch_size",
+        "train_batch_size": "batch_size",
+        "max_length": "max_seq_length",
+        "context_length": "max_seq_length",
+        "rank": "lora_r",
+        "lora_rank": "lora_r",
+        "r": "lora_r",
+        "seed": "random_seed",
+        "output_dir": "project_name",
+    },
+    "diffusion": {
+        "model": "base_model",
+        "model_name": "base_model",
+        "dataset": "data_dir",
+        "steps": "train_steps",
+        "max_steps": "train_steps",
+        "epochs": "num_epochs",
+        "lr": "learning_rate",
+        "batch_size": "train_batch_size",
+        "rank": "lora_rank",
+        "lora_r": "lora_rank",
+        "random_seed": "seed",
+    },
+}
+
+
+def _unknown_settings(config: dict[str, Any], kind: str, model: Any) -> None:
+    known = set(model.model_fields) | {"split"}
+    problems = []
+    for key in config:
+        if key in known:
+            continue
+        meant = OTHER_NAMES[kind].get(key) or next(
+            iter(difflib.get_close_matches(key, known, n = 1, cutoff = 0.75)), None
+        )
+        problems.append(f"{key!r}" + (f" (did you mean {meant!r}?)" if meant else ""))
+    if problems:
+        raise ToolError(
+            f"Unknown training setting{'s' if len(problems) > 1 else ''}: {', '.join(problems[:10])}. "
+            "Unsloth Studio would ignore it, so nothing was started."
+        )
+
+
+def _checked_dataset(validated: Any) -> None:
+    local = validated.local_datasets
+    for value in local:
+        if value.startswith("ref:"):
+            raise ToolError(STALE_REF.format(ref = value))
+    if local or validated.hf_dataset or validated.s3_config or validated.resume_from_checkpoint:
+        return
+    raise ToolError(
+        "The config names no dataset. Set hf_dataset to a Hugging Face dataset id, or local_datasets "
+        'to a list of refs from datasets(action="list") or datasets(action="upload").'
+    )
 
 
 def _checked_config(config: dict[str, Any], kind: str) -> Any:
@@ -42,21 +113,24 @@ def _checked_config(config: dict[str, Any], kind: str) -> Any:
     if kind == "llm" and "format_type" in config and config["format_type"] not in FORMAT_TYPES:
         raise ToolError(f"format_type must be one of {', '.join(FORMAT_TYPES)}.")
     model = TrainingStartRequest if kind == "llm" else DiffusionTrainingStartRequest
+    _unknown_settings(config, kind, model)
     try:
-        return model.model_validate(config)
+        validated = model.model_validate(config)
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
             for error in exc.errors()[:10]
         )
         raise ToolError(f"Invalid training config: {problems}") from None
+    if kind == "llm":
+        _checked_dataset(validated)
+    return validated
 
 
 TRAINABLE_TTS = (
     "Trainable text-to-speech models: unsloth/orpheus-3b-0.1-ft, sesame/csm-1b, "
     "unsloth/Spark-TTS-0.5B, unsloth/Llama-OuteTTS-1.0-1B."
 )
-# Never echoed by validate_only: secrets, and the host paths the request validators resolve refs into.
 HIDDEN_CONFIG_KEYS = {
     "llm": frozenset(
         {
@@ -93,7 +167,6 @@ def _shown_scalar(value: Any) -> bool:
     if not isinstance(value, str):
         return isinstance(value, (bool, int, float))
     text = value.strip()
-    # A host path or a ref: handle in any field, such as a model_name given as a local folder.
     return not (
         text.startswith(("/", "\\", "~", "ref:", "file:"))
         or (len(text) > 2 and text[1] == ":" and text[2] in "\\/")
@@ -138,21 +211,26 @@ async def _checked_trainable(
     name = str(validated.model_name or "").strip()
     from utils.datasets.remote_images import is_network_share
 
-    # Probing a share signs Windows in to its host (NTLM); the start route judges the path itself.
     if is_network_share(name):
         return validated, None
     shown = _asked_name(asked, name)
     leaf = re.split(r"[\\/]", name.rstrip("/\\"))[-1].lower()
-    # audio.cpp rows are GGUF folders too; their refusal says more.
     if looks_like_audio_cpp(name):
         raise ToolError(
             f"{shown} runs on audio.cpp, which Unsloth Studio can run but not train. {TRAINABLE_TTS}"
         )
     if validated.model_format == "gguf" or leaf.endswith(("-gguf", ".gguf")):
-        raise ToolError(f"GGUF models are inference-only and cannot be trained. {TRAINABLE_TTS}")
+        source = re.sub(r"(?i)-gguf$", "", shown.split(":", 1)[0])
+        named = (
+            f" Try {source}, the model it was made from."
+            if source != shown and "/" in source
+            else ""
+        )
+        raise ToolError(
+            f"GGUF models are inference-only and cannot be trained.{named} For text to speech: {TRAINABLE_TTS}"
+        )
     audio_type = NATIVE_AUDIO_MODEL_IDS.get(name.lower())
     if audio_type is None:
-        # Imported here so a test can patch the module attribute; any failure is no verdict.
         from utils.models import model_config
         try:
             audio_type, _known = await asyncio.to_thread(
@@ -192,7 +270,8 @@ async def start_training(
     Instead of hf_dataset, "local_datasets" takes the ref values datasets(action="upload") and datasets(action="list") return.
     Common options: max_steps or num_epochs, learning_rate (a string such as "2e-4"), batch_size, gradient_accumulation_steps, max_seq_length, load_in_4bit, lora_r, lora_alpha, train_split.
     list_models with ``model`` returns that model's defaults to start from, and datasets(action="check_format") detects the dataset's format: use it when it is one of the format_type values above, otherwise "auto" (image and audio datasets included).
-    hf_token for a gated model goes in the config.
+    A setting Unsloth Studio does not know is refused rather than ignored.
+    For a gated model, send the X-Unsloth-HF-Token header or put hf_token in the config.
 
     Text-to-speech: Unsloth Studio trains unsloth/orpheus-3b-0.1-ft, sesame/csm-1b, unsloth/Spark-TTS-0.5B and unsloth/Llama-OuteTTS-1.0-1B, on a CUDA GPU only (not on Apple Silicon).
     The dataset needs an audio column ("audio" or "speech") and a text column ("text", "sentence", "transcript" or "transcription"), plus an optional speaker column ("source" or "speaker_id"); name other columns with "custom_format_mapping": {"<column>": "audio" | "text" | "speaker_id"}.
@@ -208,28 +287,32 @@ async def start_training(
     The result's ``start_request_id`` cancels a start that has not begun (cancel kind "training_start"); ``job_id`` stops a running job (cancel kind "training", or "diffusion_training" for kind "diffusion", whose progress is studio_status's ``diffusion_training``).
     """
     config = dict(config)
-    # validate_only echoes the config, and an id it made up would cancel nothing.
     if kind == "llm" and not validate_only and not config.get("start_request_id"):
         config["start_request_id"] = f"mcp-{secrets.token_hex(8)}"
     validated = _checked_config(config, kind)
     note = None
     if kind == "llm":
-        # A real start gets the same refusals, and a codec TTS model the audio dataset setting it needs.
         validated, note = await _checked_trainable(
             validated, current_caller(), config.get("model_name")
         )
         if validated.is_dataset_audio:
             config["is_dataset_audio"] = True
+    header_token = current_caller().hf_token
+    if header_token and not config.get("hf_token"):
+        config["hf_token"] = header_token
     if validate_only:
+        shown = _shown_config(validated, kind)
+        refs = [ref for ref in config.get("local_datasets") or () if str(ref).startswith("ref:")]
+        if refs:
+            shown["local_datasets"] = refs
         return TrainingStarted(
             status = "valid",
             message = " ".join(filter(None, ("The config is valid; nothing was started.", note))),
-            config = _shown_config(validated, kind),
+            config = shown,
         )
     start_request_id = opt_text(config.get("start_request_id"))
     try:
         payload = await route_json("POST", TRAINING_ROUTES[kind], json_body = config)
-        # The route refuses some starts with a 200 and status "error".
         raise_for_status_field(payload)
     except ToolError:
         if start_request_id:
@@ -246,7 +329,6 @@ async def start_training(
 
 
 async def _acknowledge_start(start_request_id: str) -> None:
-    # A refused start hides the real run's status until acknowledged; the ack is best effort.
     try:
         await forward(
             current_caller(),
@@ -257,7 +339,6 @@ async def _acknowledge_start(start_request_id: str) -> None:
         pass
 
 
-# Scalars from a run's saved config worth showing; nothing that names a file or a folder.
 RUN_CONFIG_KEYS = (
     "model_name",
     "dataset",
@@ -354,7 +435,6 @@ async def list_training_runs(
     )
 
 
-# A run outlives the call that started it and keeps using its key.
 FACTS = {"start_training": {profile.OUTLIVES_CALL}}
 
 TOOLS = ((start_training, WRITES), (list_training_runs, READ_ONLY))

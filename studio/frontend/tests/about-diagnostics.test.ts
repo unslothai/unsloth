@@ -48,7 +48,7 @@ test("formats the full About diagnostics snapshot", () => {
       "Unsloth: 2.0.1",
       "Package: 1.4.0",
       "Backend Version: 2026.1.0",
-      "llama.cpp: b7000",
+      "Unsloth optimized llama.cpp: b7000",
       "whisper.cpp: w1.2",
       "audio.cpp: a2",
       "MLX: 0.25.0",
@@ -109,7 +109,7 @@ test("omits missing and empty fields", () => {
 
   assert.equal(
     text,
-    ["Unsloth: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
+    ["Unsloth: dev", "Unsloth optimized llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
       "\n",
     ),
   );
@@ -136,7 +136,7 @@ test("uses engine status fallbacks and environment package versions", () => {
   assert.equal(
     text,
     [
-      "llama.cpp: b7000",
+      "Unsloth optimized llama.cpp: b7000",
       "whisper.cpp: w1.2",
       "audio.cpp: a9",
       "OS: Linux",

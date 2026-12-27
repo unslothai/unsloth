@@ -40,6 +40,8 @@ export interface ChatPreferencesState {
   setFollowUpBehavior: (value: ComposerFollowUpBehavior) => void;
   confirmDeleteChats: boolean;
   setConfirmDeleteChats: (value: boolean) => void;
+  confirmDeleteMessages: boolean;
+  setConfirmDeleteMessages: (value: boolean) => void;
   alwaysDeleteChatFiles: boolean;
   setAlwaysDeleteChatFiles: (value: boolean) => void;
   showResponseModel: boolean;
@@ -60,6 +62,8 @@ export interface ChatPreferencesState {
   setToolVisibility: (value: DisplayVisibility) => void;
   foldToolActivityIntoThinking: boolean;
   setFoldToolActivityIntoThinking: (value: boolean) => void;
+  followUpQuestions: boolean;
+  setFollowUpQuestions: (value: boolean) => void;
   pastedTextMinChars: number;
   setPastedTextMinChars: (value: number) => void;
   autoScrollWhileGenerating: boolean;
@@ -68,18 +72,23 @@ export interface ChatPreferencesState {
   setNotifyWhenReplyFinishes: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
-  /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
+  /** New chat composer height, 0 (top) to 100 (bottom). */
   newChatComposerPosition: number;
   setNewChatComposerPosition: (value: number) => void;
   showTurnNavigation: boolean;
   setShowTurnNavigation: (value: boolean) => void;
   richTextPaste: boolean;
   setRichTextPaste: (value: boolean) => void;
+  temporaryChatByDefault: boolean;
+  setTemporaryChatByDefault: (value: boolean) => void;
 }
 
-export const COMPOSER_POSITION_MIDDLE = 50;
-// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
+// Above the middle so a downward picker fits; higher on web for browser chrome.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
+/** Both platform defaults: settings sync, and old web records hold 45. */
+export function isDefaultComposerPosition(value: number): boolean {
+  return value === 45 || value === 40;
+}
 export const COMPOSER_POSITION_BOTTOM = 100;
 // Records from the old on/off setting carry only newChatComposerAtBottom.
 export function normaliseComposerPosition(value: unknown, legacyBottom = false): number {
@@ -111,6 +120,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       confirmDeleteChats: true,
       setConfirmDeleteChats: (confirmDeleteChats) =>
         set({ confirmDeleteChats }),
+      confirmDeleteMessages: true,
+      setConfirmDeleteMessages: (confirmDeleteMessages) =>
+        set({ confirmDeleteMessages }),
       alwaysDeleteChatFiles: false,
       setAlwaysDeleteChatFiles: (alwaysDeleteChatFiles) =>
         set({ alwaysDeleteChatFiles }),
@@ -137,6 +149,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       foldToolActivityIntoThinking: false,
       setFoldToolActivityIntoThinking: (foldToolActivityIntoThinking) =>
         set({ foldToolActivityIntoThinking }),
+      followUpQuestions: false,
+      setFollowUpQuestions: (followUpQuestions) => set({ followUpQuestions }),
       pastedTextMinChars: PASTED_TEXT_DEFAULT_MIN_CHARS,
       setPastedTextMinChars: (pastedTextMinChars) =>
         set({ pastedTextMinChars }),
@@ -156,6 +170,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
       richTextPaste: true,
       setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      temporaryChatByDefault: false,
+      setTemporaryChatByDefault: (temporaryChatByDefault) =>
+        set({ temporaryChatByDefault }),
     }),
     {
       name: "unsloth_chat_preferences",
@@ -167,7 +184,6 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           : persisted,
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
-        // Records written before the three-state settings carry two booleans instead.
         const legacy = persisted as
           | {
               collapseThinkingByDefault?: unknown;
@@ -179,6 +195,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ...normalizeComposerPreferences(saved),
           shareComposerDraft: saved?.shareComposerDraft === true,
           confirmDeleteChats: saved?.confirmDeleteChats ?? true,
+          confirmDeleteMessages: saved?.confirmDeleteMessages ?? true,
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
           showLinkPreviews: saved?.showLinkPreviews !== false,
@@ -200,6 +217,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           foldToolActivityIntoThinking:
             saved?.foldToolActivityIntoThinking ?? false,
+          followUpQuestions: saved?.followUpQuestions === true,
           pastedTextMinChars: normalisePastedTextMinChars(
             saved?.pastedTextMinChars,
           ),
@@ -208,6 +226,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
+          temporaryChatByDefault: saved?.temporaryChatByDefault === true,
           newChatComposerPosition: normaliseComposerPosition(
             saved?.newChatComposerPosition,
             (persisted as { newChatComposerAtBottom?: unknown } | undefined)
@@ -220,7 +239,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
 );
 
 syncAcrossWindows(useChatPreferencesStore);
-// Here, not in the setter: another window's switch arrives as a rehydrate, which skips setters.
+// Not in the setter: another window's switch rehydrates, which skips setters.
 useChatPreferencesStore.subscribe((state, prev) => {
   if (state.shareComposerDraft && !prev.shareComposerDraft) adoptCurrentDraft();
 });

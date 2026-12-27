@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton Lion and AdEMAMix steps, bit-identical to bitsandbytes' CUDA kernels on NVIDIA (op order and nvcc fma
-contraction follow its SASS). AdEMAMix decays the weight before its step, as bitsandbytes >= 0.51;
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps bitsandbytes 0.50's decay after the step (Lion decays first in both). AdEMAMix's m1 and m2 codes share state1 ([2, *shape]: m1, then m2), and
-their absmax share absmax1 ([2, blocks]). bitsandbytes reads m2's absmax at absmax1[(n + 256 * b) // 256], which is
-absmax1[1, b] only when n % 256 == 0; otherwise the last m1 block and the first m2 block share a slot and race.
-These kernels keep absmax1[1, b]: the same bits as bitsandbytes when n % 256 == 0, a well-defined state otherwise."""
+"""Matches bitsandbytes, but m2 uses absmax1[1, b]: bitsandbytes' index races with m1 unless n % 256 == 0."""
 
 import torch
 import triton
@@ -50,6 +45,11 @@ __all__ = [
 _ELEMS_32 = 1024
 
 
+def _floors():
+    from ..optimizers.own_8bit import floors_second_moment
+    return floors_second_moment()
+
+
 @triton.jit
 def _rcp(x, EXACT: tl.constexpr):  # EXACT: rcp.approx as nvcc fast math, else IEEE 1 / x
     # fast-math x / c with c uniform: nvcc hoists rcp.approx(c) and multiplies
@@ -68,11 +68,20 @@ def _absmax(s):
 
 
 @triton.jit
-def _signed_codes(Q1, s, new, EXACT: tl.constexpr):  # EXACT: PTX fast-math ops, else IEEE
+def _signed_codes(
+    Q1,
+    s,
+    new,
+    EXACT: tl.constexpr,  # PTX fast-math ops, else IEEE
+    KEEP_ZERO: tl.constexpr = False,  # a -0.0 moment keeps the zero code
+):
     q = _quantize(Q1, _div(s, new[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q).to(tl.int32, bitcast = True) < 0
     s_neg = s.to(tl.int32, bitcast = True) < 0
-    q = tl.where(code_neg != s_neg, tl.where(s > 0.0, q + 1, q - 1), q)
+    flip = code_neg != s_neg
+    if KEEP_ZERO:
+        flip = flip & (s != 0.0)
+    q = tl.where(flip, tl.where(s > 0.0, q + 1, q - 1), q)
     return (q & 255).to(tl.uint8)
 
 
@@ -245,6 +254,7 @@ def _ademamix8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
     BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
+    V_FLOOR: tl.constexpr,  # a positive second moment never encodes to zero (own_8bit.v_floor)
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -290,10 +300,12 @@ def _ademamix8bit_blockwise_kernel(
         p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY, DECAY_FIRST, False, EXACT
     )
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
-    tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT), valid)
+    tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT, V_FLOOR), valid)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
-    tl.store(S1 + N + offs, _signed_codes(Q1, s3, new3, EXACT), valid)
+    tl.store(S1 + N + offs, _signed_codes(Q1, s3, new3, EXACT, V_FLOOR), valid)
 
 
 @triton.jit(do_not_specialize = ["N", "STEP"])
@@ -515,7 +527,7 @@ def ademamix_8bit_blockwise_step(
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
         weight_decay = float(weight_decay)
-        mode = (weight_decay > 0.0, decay_first())
+        mode = (weight_decay > 0.0, decay_first(), _floors())
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step, lr,
@@ -554,6 +566,7 @@ def ademamix_8bit_blockwise_step(
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
+        V_FLOOR = _floors(),
     )  # fmt: skip
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)

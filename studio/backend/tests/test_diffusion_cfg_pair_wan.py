@@ -313,8 +313,7 @@ def test_the_wan_pair_switch_keeps_a_single_wan_on_the_doubled_batch(monkeypatch
 
 
 def test_a_module_walk_beside_a_paired_step_sees_every_block():
-    """T4: the cast cache writes beside the render and walks the denoiser by name; while a paired step swapped the
-    block list for the second branch's prologue it read a one-block list (``ModuleList has no attribute 11``)."""
+    """A paired step swaps the block list; module walks must see all blocks."""
     import threading
 
     from core.inference import diffusion_cast_cache as cc
