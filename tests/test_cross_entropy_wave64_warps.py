@@ -89,6 +89,16 @@ def test_mixed_wave_sizes(order, vocab, monkeypatch, clear_warp_cache):
     assert probes == list(order)
 
 
+def test_mixed_targets_in_one_graph(monkeypatch, clear_warp_cache):
+    _fake_targets(monkeypatch, True, [32, 64])
+
+    @torch.compile(backend = "eager", fullgraph = True)
+    def limits(x):
+        return x + utils_mod.max_num_warps(0), x + utils_mod.max_num_warps(1)
+
+    assert limits(torch.tensor(0)) == (32, 16)
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA or ROCm")
 @pytest.mark.parametrize("vocab", [40000, 128256, 262144])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

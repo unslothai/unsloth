@@ -81,13 +81,21 @@ else:
         return x.to(dtype)
 
 
+_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
+    torch._dynamo, "assume_constant_result", lambda fn: fn
+)
+
+
 @functools.cache
+@_assume_constant_result
 def _hip_target_at(index):
+    # Dynamo guards the tensor's device index but cannot trace the driver query.
     try:
         with torch.cuda.device(index):
-            return triton.runtime.driver.active.get_current_target()
+            target = triton.runtime.driver.active.get_current_target()
+            return target.arch, target.warp_size
     except Exception:
-        return None
+        return None, None
 
 
 def _hip_target(device):
@@ -100,7 +108,7 @@ def _hip_target(device):
 
 
 def is_cdna(device = None):
-    return is_hip() and getattr(_hip_target(device), "arch", None) in (
+    return is_hip() and _hip_target(device)[0] in (
         "gfx940",
         "gfx941",
         "gfx942",
@@ -138,7 +146,7 @@ def max_num_warps(device = None):
     if not is_hip():
         return 32
     # 1024 threads per block. An unknown target may be wave64.
-    return 32 if getattr(_hip_target(device), "warp_size", None) == 32 else 16
+    return 32 if _hip_target(device)[1] == 32 else 16
 
 
 is_cdna.cache_clear = max_num_warps.cache_clear = _hip_target_at.cache_clear
@@ -2895,12 +2903,7 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
-# Folded at trace time: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
-_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
-    torch._dynamo, "assume_constant_result", lambda fn: fn
-)
-
-
+# torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
 @_assume_constant_result
 def _autocast_available(device_type):
     check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
