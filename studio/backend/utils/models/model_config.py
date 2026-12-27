@@ -3510,7 +3510,9 @@ def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
     from hub.services.models.gguf_variants import _will_serve
 
     found = (
-        _find_local_gguf_by_variant(name, gguf_variant) if gguf_variant else detect_gguf_model(name)
+        _find_local_gguf_by_variant(name, gguf_variant, exact_key = True)
+        if gguf_variant
+        else detect_gguf_model(name)
     )
     return found if _will_serve(found) else None
 
@@ -3524,6 +3526,8 @@ def _find_local_gguf_by_variant(
     directory: str,
     variant: str,
     model_root: Optional[str] = None,
+    *,
+    exact_key: bool = False,
 ) -> Optional[str]:
     p = _resolve_gguf_dir(Path(directory))
     if p is None:
@@ -3553,6 +3557,10 @@ def _find_local_gguf_by_variant(
             continue
         quant = _extract_quant_label(rel)
         fallback_variant = re.sub(r"-\d{3,}-of-\d{3,}$", "", rel.rsplit(".", 1)[0])
+        if exact_key and not _variant_matches(
+            path_selector, rel, fallback_variant, _gguf_variant_key(rel)
+        ):
+            continue
         # Stem tokens come from the basename, never a parent folder's quant.
         stripped = re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", quant, flags = re.IGNORECASE)
         basename_stem = fallback_variant.rsplit("/", 1)[-1]

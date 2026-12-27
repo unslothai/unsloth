@@ -171,6 +171,24 @@ def test_each_size_loads_from_where_it_is(folder_size):
     assert Path(config("Q8_0").gguf_verified[2]) == folder_size.cached
 
 
+def test_checkpoint_folder_does_not_claim_the_root_quant(folder_size):
+    from utils.models.model_config import ModelConfig
+
+    local = folder_size.path.parent / "distilled" / folder_size.cached.name
+    local.parent.mkdir()
+    folder_size.path.rename(local)
+    qualified = "distilled/model-Q8_0"
+    assert _on_device(_variants(REPO, offline = True)) == {qualified: True, "Q8_0": True}
+
+    def config(variant):
+        return ModelConfig.from_identifier(REPO, gguf_variant = variant, require_llama_server = False)
+
+    assert Path(config(qualified).gguf_file) == local
+    root = config("Q8_0")
+    assert not root.is_local
+    assert Path(root.gguf_verified[2]) == folder_size.cached
+
+
 def test_the_hub_is_only_probed_for_a_size_the_folder_lacks(folder_size, monkeypatch):
     from core.inference import llama_cpp
     from models.inference import EstimateMemoryRequest, LoadRequest, ValidateModelRequest
