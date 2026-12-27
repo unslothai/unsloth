@@ -140,7 +140,7 @@ test("the Images page routes Generate, Queue, Compare and refusals through the r
   // The Reapply load keeps the selection even for a resident model another client loaded.
   assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras\)/);
   assert.match(page, /if \(!reapplyLoad\(true\)\)/);
-  assert.match(page, /if \(!external && loraReload\) \{\s*toast\.error\(LORA_RELOAD_TITLE/);
+  assert.match(page, /const reloadReason = toQueue && tryLoras \? loraReloadReason\(status, loras\) : loraReload;\s*if \(!external && reloadReason\) \{\s*toast\.error\(LORA_RELOAD_TITLE/);
   assert.match(page, /err instanceof LoraReloadRefusalError/);
   const api = readSrc("features/images/api.ts");
   assert.match(api, /isLoraReloadRefusal\(response\.status, response\.headers\.get\(MEMORY_REFUSAL_HEADER\)\)/);
