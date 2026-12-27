@@ -4119,6 +4119,7 @@ class InferenceOrchestrator:
 
         # Same profile as the renderer, so no tool is dropped over a marker this model ignores.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -4421,6 +4422,8 @@ class InferenceOrchestrator:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,

@@ -61,7 +61,14 @@ class _Engine:
         self.calls = []
 
     def status(self):
-        return {"loaded": True, "repo_id": "org/m", "base_repo": None, "family": self.family}
+        edit_only = {"workflows": ["edit"]} if self.family == "qwen-image-edit" else {}
+        return {
+            "loaded": True,
+            "repo_id": "org/m",
+            "base_repo": None,
+            "family": self.family,
+            **edit_only,
+        }
 
     def generate_progress(self):
         return {"active": False}
@@ -84,6 +91,15 @@ class _Engine:
         ("sdxl", {}, (1024, 1024)),
         ("minimax-h3-image", {"workflow": "edit", "init_image": "x"}, (None, None)),
         ("minimax-h3-image", {"init_image": "x"}, (1024, 1024)),
+        ("qwen-image-edit", {"init_image": "x"}, (None, None)),
+        ("qwen-image-edit", {"workflow": "edit", "init_image": "x"}, (None, None)),
+        ("qwen-image-edit", {"init_image": "x", "width": 1920, "height": 1088}, (1920, 1088)),
+        ("flux.3-klein", {"workflow": "edit", "init_image": "x"}, (None, None)),
+        (
+            "flux.3-klein",
+            {"workflow": "edit", "init_image": "x", "width": 1024, "height": 1024},
+            (1024, 1024),
+        ),
     ],
 )
 def test_the_generate_route_resolves_an_omitted_size_per_family(

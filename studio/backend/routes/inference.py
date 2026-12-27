@@ -422,6 +422,14 @@ _VLLM_CONTEXT_LIMIT_RE = _re.compile(
 )
 
 
+def _cuda_hang_stopped() -> Optional[str]:
+    try:
+        stopped = getattr(get_llama_cpp_backend(), "cuda_hang_stopped", None)
+    except Exception:
+        return None
+    return stopped if isinstance(stopped, str) else None
+
+
 def _friendly_error(exc: Exception) -> str:
     """Extract a user-friendly message from known llama-server errors."""
     if isinstance(exc, context_refusal.ContextBudgetExceeded):
@@ -444,7 +452,7 @@ def _friendly_error(exc: Exception) -> str:
     if isinstance(exc, httpx.TimeoutException):
         return "Timed out communicating with the model server. Try again shortly."
     if isinstance(exc, httpx.RequestError):
-        return _LOST_CONNECTION_MSG
+        return _cuda_hang_stopped() or _LOST_CONNECTION_MSG
     msg = str(exc)
     m = _OVERSIZE_TOKENS_RE.search(msg)
     if m:
@@ -460,7 +468,7 @@ def _friendly_error(exc: Exception) -> str:
             "Shorten the prompt or request fewer output tokens."
         )
     if "Lost connection to llama-server" in msg:
-        return _LOST_CONNECTION_MSG
+        return _cuda_hang_stopped() or _LOST_CONNECTION_MSG
     template_msg = _template_raise_message(msg, _loaded_chat_template())
     if template_msg:
         return f"An internal error occurred: {template_msg}"
@@ -12504,6 +12512,9 @@ def _automatic_model_load_may_run() -> bool:
 
 def _no_model_loaded_detail(base: str) -> str:
     from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
+
+    if stopped := _cuda_hang_stopped():
+        return stopped
     if get_openai_auto_switch_enabled():
         return base
     return base + (
@@ -60298,14 +60309,8 @@ async def _generate_diffusion_image_run(
         else None
     )
     # An edit naming no size matches Image 1, not the schema's 1024 square default.
-    size_omitted = request.workflow == "edit" and not (
-        {"width", "height"} & request.model_fields_set
-    )
-    txt2img_size_omitted = (
-        request.workflow is None
-        and request.init_image is None
-        and not ({"width", "height"} & request.model_fields_set)
-    )
+    size_unset = not ({"width", "height"} & request.model_fields_set)
+    size_omitted = request.workflow == "edit" and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -60517,7 +60522,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if txt2img_size_omitted:
+        if request.workflow is None and size_unset:
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -60527,13 +60532,14 @@ async def _generate_diffusion_image_run(
                     logger.debug(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
-            size = (
-                default_txt2img_size(status)
-                if status is not None and status.get("loaded")
-                else None
+            loaded = status is not None and status.get("loaded")
+            size = default_txt2img_size(status) if loaded and request.init_image is None else None
+            size_omitted = bool(
+                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
             )
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
+            if size is not None or size_omitted:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")
