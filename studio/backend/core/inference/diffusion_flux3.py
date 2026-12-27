@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from . import diffusion_cond_blocks as cond_blocks
-from .stop_pacing import StopRequested
+from .stop_pacing import StopRequested, quiet_modular_stop
 
 logger = get_logger(__name__)
 
@@ -689,6 +689,7 @@ class _Flux3KleinPipelineMixin:
         import diffusers
 
         if self._modular is None:
+            quiet_modular_stop(_Flux3Interrupted)
             self._modular = flux3_blocks(self.config.blocks_class_name).init_pipeline()
             _bridge_text_step(self, self._modular)
             _bridge_reference_preprocess(self._modular)

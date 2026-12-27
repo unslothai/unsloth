@@ -9415,12 +9415,11 @@ def tp_trainer_setup(
             )
         _split_mixed_param_groups(inner)
         _tp_localize_bnb(optimizer)
-        if sync is not None and not getattr(inner, "_unsloth_tp_dp_hooked", False):
-            inner.register_step_pre_hook(functools.partial(_dp_sync_before_step, sync))
-            inner._unsloth_tp_dp_hooked = True
         return optimizer
 
     trainer.__dict__["create_optimizer"] = create_optimizer_tp
+    if sync is not None:
+        _add_dp_sync(trainer, sync)
     # transformers 5.x's _mixed_mesh_grad_norm skips the dp average: keep Accelerator.clip_grad_norm_.
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False
     return True
@@ -9496,19 +9495,40 @@ def _dp_average(params, mesh):
             del flat
 
 
-def _dp_sync_before_step(sync, optimizer, args, kwargs):
+def _add_dp_sync(trainer, sync):
+    """Averages the replicas' gradients once before every optimizer step (after clipping, which may have done it)."""
+    if sync.get("added"):
+        return
+    sync["added"] = True
+    from transformers import TrainerCallback
+
+    class _UnslothReplicaSync(TrainerCallback):
+        # Not an optimizer hook: stochastic rounding runs those once per weight, and an expert's sum would repeat.
+        def on_pre_optimizer_step(
+            self,
+            args,
+            state,
+            control,
+            optimizer = None,
+            **kwargs,
+        ):
+            _dp_sync_before_step(sync, trainer.optimizer if optimizer is None else optimizer)
+
+    trainer.add_callback(_UnslothReplicaSync())
+
+
+def _dp_sync_before_step(sync, optimizer):
     if (
         "keep_state" in sync
     ):  # ep_native._room_for_rows: the optimizer's memory is part of the peak from here on
         sync["keep_state"]["steps"] += 1
     if sync["synced"]:
         sync["synced"] = False  # clip_grad_norm_ already averaged this step's gradients
-        return None
+        return
     _dp_average([p for group in optimizer.param_groups for p in group["params"]], sync["mesh"])
     if sync.get("model") is not None:
         from .ep_native import ep_sync_expert_grads
         ep_sync_expert_grads(sync["model"])
-    return None
 
 
 # Same-layout resumes read the per-rank files; other layouts reshard the adapter and optimizer.pt.

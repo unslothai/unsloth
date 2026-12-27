@@ -897,3 +897,47 @@ def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
     monkeypatch.setattr(archive.config, "CONVERSATION_ARCHIVE_TOP_K", 3)
 
     assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2
+
+
+def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    notes = [("- The user attached these files: “a.txt”, “b.txt”", ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    cost = _count(sent) - _count(without_notes(sent))
+    assert cost > 0
+    for room, lent, recalled in (
+        (two, 0, True),
+        (two - cost, cost, True),
+        (two - cost - 20, cost, False),
+        # A small reply limit lends less than the notes take.
+        (two - cost, cost // 4, False),
+    ):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room, lent = lent)
+        assert result["recalled"] == recalled
+        # The block stays as it was: a change there makes the server read the prompt again.
+        lines = lambda rows: rows[0]["content"].partition("\n- ")[2]
+        assert lines(result["conversation"]) == lines(sent)
+
+
+def test_notes_that_already_borrow_do_not_cost_the_look_up(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+    from core.inference.context_window import prompt_budget, reply_lends
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    names = ", ".join(f"“report_{i}.txt”" for i in range(two))
+    notes = [("- The user attached these files: " + names, ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    assert _count(sent) - _count(without_notes(sent)) > two
+    # The prompt is at its line or past it: the usual budget is zero.
+    for lent, recalled in ((two, True), (two - 20, False), (0, False), (-5, False)):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = 0, lent = lent)
+        assert result["recalled"] == recalled
+    target = prompt_budget(8000, 2000)
+    assert [reply_lends(8000, 2000, target + over) for over in (-50, 0, 60, 500)] == [
+        500,
+        500,
+        440,
+        0,
+    ]

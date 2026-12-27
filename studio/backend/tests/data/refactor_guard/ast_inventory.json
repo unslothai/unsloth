@@ -1115,6 +1115,7 @@
       "_ASKS_USER": "'(?i)\\\\byour?\\\\b|^\\\\W*(?:(?:does|do|is|are)\\\\s+)?(?:(?:that|this|these|those)(?:\\\\s+\\\\w+)?\\\\s+)?(?:look|sound|seem)s?\\\\s+(?:good|right|ok(?:ay)?|fine)\\\\b|^\\\\W*(?:are\\\\s+we\\\\s+)?(?:ready|good)\\\\s+to\\\\s+(?:go|proceed|continue|apply)\\\\b' flags=34",
       "_ATTR_FUNC_OPEN_RE": "'<function\\\\s+name=\"' flags=32",
       "_BACKTICK_RUN_RE": "'`+' flags=32",
+      "_BARE_JSON_CALL_BEGINS_RE": "'(?:\\\\A|\\\\})[\\\\s;]*(\\\\{)\\\\s*\"(?:name|function)\"\\\\s*:\\\\s*\"([^\"]+)\"' flags=32",
       "_BARE_JSON_NAME_RE": "'\"name\"\\\\s*:\\\\s*\"([^\"]+)\"' flags=32",
       "_BEFORE_LAST_SENTENCE": "'(?s).*(?:[.!?](?=\\\\s)|[。！？\\\\n](?=[^.!?。！？\\\\n]))' flags=48",
       "_BLOCKED_BODY_MASK_RUN_RE": "'\\ue000+' flags=32",
@@ -1212,6 +1213,7 @@
       "re.compile(\"(?im)(\\\\b(i['\\\\u2019](ll|m going to|m gonna)|i am (going to|gonna)|i will|i shall)\\\\b(?!\\\\s+(?:not|never)\\\\b)(?!\\\\s+\" + _HELP_OFFER + ')|\\\\b(?:let me|allow me)\\\\b(?!\\\\s+(?:not|never|know)\\\\b)(?!\\\\s+' + _SIGN_OFF + ')(?!\\\\s+to\\\\s+' + _HELP_OFFER + \")|(?:^|[.!?]\\\\s+)\\\\s*(?:the\\\\s+)?first\\\\s+step\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:my|our)\\\\s+(?:plan|approach|step)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+(?:i|we|let['’]?s|let us)\\\\b|(?:^|[.!?]\\\\s+)\\\\s*first\\\\s*[,:–—-]?\\\\s+\" + _ACTION_VERB + \"\\\\b|\\\\bstep \\\\d+[ \\\\t*_]*(?::[ \\\\t*_\\\\r]*$|(?:[:,.)\\\\u2013\\\\u2014-][ \\\\t*_]*)?(?:\\\\r?\\\\n(?:[ \\\\t]*\\\\r?\\\\n)?[ \\\\t*_#>-]*(?:\\\\d+[.)][ \\\\t*_]*)?)?(?:(?:let['’]?s|let us)\\\\b|\" + _ACTION_VERB + \"\\\\b))|\\\\bhere['\\\\u2019]?s (?:my |the |a )?(?:plan|approach)|\\\\b(?:now i|next i)\\\\b(?!\\\\s+have\\\\b(?!\\\\s+to\\\\b)(?!\\\\s+(?:enough|sufficient|everything|what|all\\\\s+the|a\\\\s+(?:clear|good|full|complete|better)|the\\\\s+(?:\\\\w+\\\\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))\\\\b[^.!?\\\\n]*[.!:…\\\\s]*\\\\Z)))\")": 1,
       "re.compile('\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:')": 1,
       "re.compile('\"name\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
+      "re.compile('(?:\\\\A|\\\\})[\\\\s;]*(\\\\{)\\\\s*\"(?:name|function)\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
       "re.compile('(?:^|[{,\\\\[])\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:\\\\s*<\\\\|\"\\\\|>')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)')": 1,
@@ -1404,6 +1406,9 @@
         "kind": "assign"
       },
       "_BARE_JSON_ARGS_KEYS": {
+        "kind": "assign"
+      },
+      "_BARE_JSON_CALL_BEGINS_RE": {
         "kind": "assign"
       },
       "_BARE_JSON_CLASSIFY_KEYS": {
@@ -2477,6 +2482,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "conversation, reply: str | None=None"
+      },
+      "bare_calls_alone": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "text: str, enabled_tool_names: Optional[set]"
       },
       "blocked_bare_json_chain_may_continue": {
         "decorators": [],
