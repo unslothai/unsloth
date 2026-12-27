@@ -5846,6 +5846,7 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
         model_name = _llama_public_model_id(llama_backend, payload.model),
         full_access = full_access,
         user_folder = await _tools_run_in_user_folder(payload, server_tools),
+        project_metadata = await _project_metadata_block(payload),
     )
     messages = _append_to_system_message(messages, nudge)
     from core.inference.tool_loop_controller import restore_replayed_tool_results
@@ -6923,6 +6924,132 @@ def _plain_content(message):
     return content
 
 
+def _escape_controls(value) -> str:
+    """A metadata field as displayed: control characters and line separators become escapes, so a
+    value can never add or split a metadata line. Spaces, backslashes and other characters stay
+    as written, so a path is not altered."""
+    text = str(value or "")
+    if not any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in text):
+        return text
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        elif ch in "\u2028\u2029":
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _one_line(value) -> str:
+    """A name or id on one line: runs of whitespace collapse to a single space."""
+    return _escape_controls(" ".join(str(value or "").split()))
+
+
+def _project_metadata_block_sync(payload, *, external_provider: bool = False) -> str:
+    """Authoritative project metadata (UP-4): describes where TOOLS run, never where the model's
+    inference runs — the two are separate and never interchangeable. Local inference gets the
+    paths; an authorized external provider gets a privacy-aware block without absolute paths.
+    The working directory is the one the executor uses (core.agents_md.project_folder): a chosen
+    folder that is missing or replaced makes the tools refuse, so it is reported as such and
+    never as the managed workspace. A checkpoint file is only an unverified hint: the harness
+    records no authoritative checkpoint. No new registry and no new checkpoint storage."""
+    session_id = getattr(payload, "session_id", None)
+    if not isinstance(session_id, str) or not session_id.startswith("project-"):
+        return ""
+    from auth.policy import api_full_access_refused
+    from core.agents_md import project_folder
+    from storage.studio_db import (
+        available_project_working_folder,
+        get_chat_project,
+        project_working_folder_status,
+    )
+    from utils.account_context import is_owner_context
+
+    try:
+        project = get_chat_project(session_id[len("project-") :])
+    except Exception:
+        return ""
+    if not project:
+        return ""
+    name = _one_line(project.get("name")) or "(unnamed project)"
+    root = project.get("rootPath") or ""
+    folder = project_folder(project)
+    chosen = folder is not None and available_project_working_folder(project) is not None
+    if folder is not None:
+        workdir = _escape_controls(str(folder))
+        kind = "chosen folder" if chosen else "managed workspace"
+        note = ""
+    elif project.get("workingFolder") and is_owner_context() and not api_full_access_refused():
+        # The tools call require_project_working_folder, which raises for a folder that is gone.
+        status = project_working_folder_status(project)
+        if status == "missing":
+            workdir, kind = _escape_controls(project["workingFolder"]), "chosen folder"
+            note = "MISSING — tools will refuse to run; reconnect it or choose the folder again"
+        elif status == "replaced":
+            workdir, kind = _escape_controls(project["workingFolder"]), "chosen folder"
+            note = (
+                "REPLACED — the folder at that path is not the one chosen; tools will refuse to run"
+            )
+        else:
+            workdir, kind, note = "", "chosen folder", "not available to this caller"
+    elif project.get("workingFolder"):
+        # Not the owner, or full access refused: the path is not shown.
+        workdir, kind, note = "", "chosen folder", "not available to this caller"
+    else:
+        workdir, kind, note = "", "", ""
+    lines = [
+        "Project metadata (authoritative — where tools run, not the model):",
+        f"- Registered project: {name} (id {_one_line(project.get('id'))})",
+    ]
+    if root:
+        lines.append(
+            "- Managed project storage: path withheld (external provider)"
+            if external_provider
+            else f"- Managed project storage: {_escape_controls(root)}"
+        )
+    if kind:
+        detail = f"{kind}, {note}" if note else kind
+        if external_provider:
+            lines.append(
+                f"- Working directory (tools run here): {detail}; path withheld (external provider)"
+            )
+        elif workdir:
+            lines.append(f"- Working directory (tools run here): {workdir} ({detail})")
+        else:
+            lines.append(f"- Working directory (tools run here): {detail}")
+    if external_provider:
+        lines.append("- Model inference: external provider — tools still run on the host above")
+    hint = ""
+    for candidate in (
+        os.path.join(str(folder), "CONTEXT_CHECKPOINT.md") if folder is not None else "",
+        os.path.join(root, "CONTEXT_CHECKPOINT.md") if root else "",
+    ):
+        if candidate and os.path.isfile(candidate):
+            hint = candidate
+            break
+    if hint:
+        lines.append(
+            "- Checkpoint file found, unverified (path withheld)"
+            if external_provider
+            else f"- Checkpoint file found, unverified: {_escape_controls(hint)}"
+        )
+    return "\n".join(lines)
+
+
+async def _project_metadata_block(payload, *, external_provider: bool = False) -> str:
+    # The database and folder checks block: keep them off the loop (see _tools_run_in_user_folder).
+    return await asyncio.to_thread(
+        _project_metadata_block_sync, payload, external_provider = external_provider
+    )
+
+
+def _append_project_metadata(nudge: str, project_metadata: str) -> str:
+    return (nudge + "\n\n" + project_metadata) if project_metadata else nudge
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -6972,6 +7099,7 @@ def _build_tool_action_nudge(
     full_access_only: bool = False,
     user_folder: bool = False,
     skill_sections: Optional[list[str]] = None,
+    project_metadata: str = "",
 ) -> str:
     from core.inference.brief_tools import in_few_words
 
@@ -7021,7 +7149,9 @@ def _build_tool_action_nudge(
 
     app_notes = mcp_server_notes(tools, compact = compact)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
+        return _append_project_metadata(
+            " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip), project_metadata
+        )
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -7045,7 +7175,7 @@ def _build_tool_action_nudge(
         tips.append(app_notes)
         if brief and has_web:
             tips.append(_TOOL_ADDRESS_TIP)
-        return " ".join(tip for tip in tips if tip)
+        return _append_project_metadata(" ".join(tip for tip in tips if tip), project_metadata)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
         if has_research:
@@ -7053,7 +7183,7 @@ def _build_tool_action_nudge(
         if has_skills:
             tips.append(skill_tip)
         tips.extend((ask_tip, app_notes))
-        return " ".join(tip for tip in tips if tip)
+        return _append_project_metadata(" ".join(tip for tip in tips if tip), project_metadata)
 
     compact_web_tip = compact
     tool_tip_parts: list[str] = []
@@ -7084,7 +7214,9 @@ def _build_tool_action_nudge(
     if has_web:
         tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # The date goes on the system prompt, so tool-less chats still get it.
-    return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
+    return _append_project_metadata(
+        _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts), project_metadata
+    )
 
 
 _RAG_GROUNDING_NUDGE = (
@@ -35488,6 +35620,7 @@ async def _proxy_to_external_provider(
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, studio_tool_payloads),
                 full_access_only = True,
+                project_metadata = await _project_metadata_block(payload, external_provider = True),
             )
             if payload.tool_choice != "none":
                 _codex_nudge = _apply_compaction_nudge(
@@ -36185,6 +36318,7 @@ async def _proxy_to_external_provider(
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
             full_access_only = True,
+            project_metadata = await _project_metadata_block(payload, external_provider = True),
         )
         # Without this nudge the model doesn't know evicted turns exist; skip it when calls are disabled.
         if not _calls_disabled:
@@ -40366,6 +40500,7 @@ async def produce_openai_chat_completions(
                 model_name = model_name,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                project_metadata = await _project_metadata_block(payload),
             )
 
             _nudge = await _apply_rag_nudge(_nudge, tools_to_use, rag_scope = payload.rag_scope)
@@ -42638,6 +42773,7 @@ async def produce_openai_chat_completions(
             model_name = model_name,
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, _sf_tools_to_use),
+            project_metadata = await _project_metadata_block(payload),
         )
 
         _sf_nudge = await _apply_rag_nudge(_sf_nudge, _sf_tools_to_use, rag_scope = payload.rag_scope)
@@ -51570,6 +51706,7 @@ async def _mlx_count_chat_tokens(
                 model_name = public_model_id(active) or payload.model,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, _count_studio_tools),
+                project_metadata = await _project_metadata_block(payload),
             ),
             _count_studio_tools,
             rag_scope = payload.rag_scope,
@@ -52223,6 +52360,7 @@ async def chat_count_tokens(
                     model_name = _llama_public_model_id(llama_backend, payload.model),
                     full_access = bool(payload.bypass_permissions),
                     user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                    project_metadata = await _project_metadata_block(payload),
                 ),
                 tools_to_use,
                 rag_scope = payload.rag_scope,
@@ -54394,6 +54532,7 @@ async def anthropic_messages(
             model_name = model_name,
             full_access = _full_access,
             user_folder = await _tools_run_in_user_folder(payload, openai_tools),
+            project_metadata = await _project_metadata_block(payload),
         )
 
         if _nudge:
