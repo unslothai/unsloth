@@ -2139,6 +2139,7 @@ _TEARDOWN_TASK_RECANCEL_S = 0.01
 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S = 15.0
 _LIVE_PROGRESS_POLL_S = 0.25
 _ABANDONED_POLL_S = 0.5
+_PAUSE_POLL_S = 2.0
 _LIVE_DECODE_FRAME_INTERVAL_S = 0.25
 _APPROVAL_CACHE_RECLAIM_POLL_S = 0.25
 
@@ -8928,6 +8929,9 @@ class _PrefillProgressSignal:
         self._decode: Optional[dict] = None
         self._decode_sent_at = 0.0
         self._decode_started = False
+        self.samples = 0
+        self.decoded = 0
+        self.tool_running = False
         # Counters, not a frame: the event loop sends each new compaction report once.
         self._compactions = 0
         self._compactions_sent = 0
@@ -8938,6 +8942,13 @@ class _PrefillProgressSignal:
         self._prefill_sent = self._prefill
         self._decode = None
         self._decode_started = False
+        self.decoded = 0
+
+    def tool_event(self, event: dict) -> None:
+        # A tool_start without arguments_text is still being written, not running.
+        self.tool_running = event["type"] == "tool_start" and "arguments_text" in event
+        if event["type"] == "tool_end":
+            self.round_ended()
 
     def compacting(self) -> None:
         if self._live:
@@ -8954,8 +8965,10 @@ class _PrefillProgressSignal:
         return self._live
 
     def __call__(self, sample: dict) -> None:
+        self.samples += 1
         progress = sample.get("prompt_progress")
         if isinstance(progress, dict):
+            self.decoded = 0
             processed = progress.get("processed")
             # Any change counts, so a new prefill round with a lower count renews too.
             if processed is not None and processed != self._last_processed:
@@ -8994,6 +9007,7 @@ class _PrefillProgressSignal:
         tokens = _live_count(sample.get("predicted_n"))
         if not tokens:
             return
+        self.decoded = tokens
         if not self._decode_started:
             # The first token has no decode rate; allow a full interval for speculative timing to settle.
             self._decode_started = True
@@ -9042,11 +9056,75 @@ class _PrefillProgressSignal:
         return True
 
 
+class _PauseWatch:
+    _AHEAD = 32
+
+    def __init__(self, llama_backend, signal: _PrefillProgressSignal):
+        slots = _positive_int_or_none(getattr(llama_backend, "effective_parallel_slots", None))
+        self._backend = llama_backend if signal.live and slots != 1 else None
+        self._signal = signal
+        self._samples = -1
+        self._ask_at = 0.0
+        self._asked: Optional[asyncio.Task] = None
+        self._shown = False
+
+    def _paused(self, slots) -> bool:
+        mine = self._signal.decoded
+        waits = False
+        for slot in slots or ():
+            if not isinstance(slot, dict) or not slot.get("is_processing"):
+                continue
+            step = slot.get("next_token")
+            # Older llama.cpp builds send an object here, not a list.
+            if isinstance(step, list) and step:
+                step = step[0]
+            decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
+            near = 0 <= (decoded or 0) - mine <= self._AHEAD
+            # A paused slot shows n_prompt_tokens 0, or is_preempted when parked.
+            if decoded and (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
+                waits = waits or near or not mine
+            elif near:
+                return False
+        return waits
+
+    def poll(self) -> Optional[str]:
+        if self._backend is None:
+            return None
+        now = time.monotonic()
+        if self._signal.samples != self._samples or self._signal.tool_running:
+            self._samples = self._signal.samples
+            self._ask_at = now + _PAUSE_POLL_S
+            return self.end()
+        if self._asked is not None:
+            if not self._asked.done():
+                return None
+            slots, self._asked = self._asked.result(), None
+            if slots is False:
+                self._backend = None
+            elif self._paused(slots) and not self._shown:
+                self._shown = True
+                return 'data: {"type":"admission_status","state":"waiting","reason":"context_full"}\n\n'
+        elif now >= self._ask_at and not self._shown:
+            self._ask_at = now + _PAUSE_POLL_S
+            self._asked = asyncio.create_task(_llama_slots(self._backend))
+        return None
+
+    def end(self) -> Optional[str]:
+        if self._asked is not None:
+            self._asked.cancel()
+            self._asked = None
+        if not self._shown:
+            return None
+        self._shown = False
+        return 'data: {"type":"admission_status","state":"admitted"}\n\n'
+
+
 async def _stall_wait_frames(
     next_task,
     signal: _PrefillProgressSignal,
     first_timeout: float,
     abandoned: Optional[Callable[[], bool]] = None,
+    pause: Optional[_PauseWatch] = None,
 ):
     timeout = first_timeout
     waited = 0.0
@@ -9055,6 +9133,10 @@ async def _stall_wait_frames(
         if abandoned is not None:
             poll = min(poll, _ABANDONED_POLL_S)
         done_tasks, _ = await asyncio.wait({next_task}, timeout = poll)
+        if pause is not None:
+            frame = pause.end() if done_tasks else pause.poll()
+            if frame is not None:
+                yield frame
         if done_tasks:
             # Steps faster than the poll get their pending frames sent here.
             for _ in range(2):
@@ -26059,7 +26141,7 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
-async def _llama_busy_slots(llama_backend) -> Optional[int]:
+async def _llama_slots(llama_backend) -> Union[list, bool, None]:
     port = getattr(llama_backend, "_port", None)
     if not getattr(llama_backend, "is_loaded", False) or not port:
         return None
@@ -26072,11 +26154,21 @@ async def _llama_busy_slots(llama_backend) -> Optional[int]:
                 headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
                 timeout = 2.0,
             )
+        if response.status_code == 501:
+            return False
         response.raise_for_status()
-        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+        slots = response.json()
+        return slots if isinstance(slots, list) else None
     except Exception as exc:
         logger.debug("llama-server /slots read failed: %s", exc)
         return None
+
+
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    slots = await _llama_slots(llama_backend)
+    if not isinstance(slots, list):
+        return None
+    return sum(1 for s in slots if isinstance(s, dict) and s.get("is_processing"))
 
 
 def _live_requests_on(slot) -> int:
@@ -39700,6 +39792,7 @@ async def produce_openai_chat_completions(
             _gguf_monitor_callback,
             live = bool(payload.stream and _ui_events and not _wants_multiple_choices(payload)),
         )
+        _gguf_pause = _PauseWatch(llama_backend, _gguf_prefill_signal)
         _gguf_perf_callback = _gguf_prefill_signal if payload.stream else _gguf_monitor_callback
 
         # mcp_enabled also opens the tool loop but must still honor a CLI --disable-tools policy.
@@ -40216,7 +40309,11 @@ async def produce_openai_chat_completions(
                                 else _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
                             )
                             async for stall_line in _stall_wait_frames(
-                                next_task, _gguf_prefill_signal, wait_timeout, abandoned
+                                next_task,
+                                _gguf_prefill_signal,
+                                wait_timeout,
+                                abandoned,
+                                _gguf_pause,
                             ):
                                 yield stall_line
                             if not next_task.done():
@@ -40286,8 +40383,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] in ("tool_start", "tool_end"):
-                            if event["type"] == "tool_end":
-                                _gguf_prefill_signal.round_ended()
+                            _gguf_prefill_signal.tool_event(event)
                             if event["type"] == "tool_start":
                                 # Gated on _ui_events: the stamp is set once, and a caller blind to the card would report the tool run as TTFT.
                                 if _ui_events:
@@ -40986,6 +41082,7 @@ async def produce_openai_chat_completions(
                                 _gguf_prefill_signal,
                                 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
                                 abandoned,
+                                _gguf_pause,
                             ):
                                 yield stall_line
                             if not next_task.done():
@@ -57687,7 +57784,7 @@ def _refuse_disabled_nvfp4_request(request: Any) -> None:
         raise HTTPException(status_code = 400, detail = str(exc))
 
 
-async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
+async def _refuse_disabled_nvfp4_checkpoint(request: Any, allow_network: bool = True) -> None:
     """Must run after account checks."""
     from core.inference.diffusion_nvfp4_flag import (
         nvfp4_diffusion_enabled,
@@ -57701,6 +57798,9 @@ async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
             refuse_disabled_nvfp4_checkpoint,
             getattr(request, "model_path", None),
             getattr(request, "base_repo", None),
+            getattr(request, "gguf_filename", None),
+            getattr(request, "hf_token", None),
+            allow_network,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
@@ -58198,7 +58298,7 @@ async def load_diffusion_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, allow_network)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "image", user_initiated = user_initiated

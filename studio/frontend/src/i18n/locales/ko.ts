@@ -4036,6 +4036,8 @@ export const ko = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "메모리 대기 중: 실행 중인 다른 채팅이 공유 컨텍스트를 채우고 있습니다. 이 채팅은 자동으로 계속됩니다.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "응답" },
