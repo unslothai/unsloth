@@ -14,9 +14,12 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 from auth.storage import get_or_create_credential_encryption_key
+from utils.encryption_support import (
+    EncryptionUnavailable,
+    encryption_available,
+    require_encryption,
+)
 from utils.paths import ensure_dir, studio_db_path
 
 logger = logging.getLogger(__name__)
@@ -95,6 +98,12 @@ def ensure_schema() -> None:
     conn.close()
 
 
+def _cipher():
+    require_encryption()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return AESGCM(get_or_create_credential_encryption_key())
+
+
 def _encrypted_secret(
     credential_kind: str, scope_id: str, plaintext: str
 ) -> tuple[bytes, bytes, str]:
@@ -102,9 +111,9 @@ def _encrypted_secret(
         raise ValueError("Credential kind and scope are required")
     if not plaintext:
         raise ValueError("Credential value cannot be empty")
-    key = get_or_create_credential_encryption_key()
+    cipher = _cipher()
     nonce = os.urandom(_NONCE_BYTES)
-    ciphertext = AESGCM(key).encrypt(
+    ciphertext = cipher.encrypt(
         nonce,
         plaintext.encode("utf-8"),
         _associated_data(credential_kind, scope_id),
@@ -127,10 +136,12 @@ def seal(credential_kind: str, scope_id: str, plaintext: str) -> str:
 def unseal(credential_kind: str, scope_id: str, value: str) -> Optional[str]:
     try:
         raw = base64.b64decode(value[len(_SEALED) :], validate = True)
-        plaintext = AESGCM(get_or_create_credential_encryption_key()).decrypt(
+        plaintext = _cipher().decrypt(
             raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], _associated_data(credential_kind, scope_id)
         )
         return plaintext.decode("utf-8")
+    except EncryptionUnavailable:
+        return None
     except Exception:
         logger.warning(
             "Saved credential is unreadable; re-entry is required (kind=%s)", credential_kind
@@ -208,12 +219,14 @@ def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Opti
     if row["format_version"] != _FORMAT_VERSION:
         return (None, True)
     try:
-        plaintext = AESGCM(get_or_create_credential_encryption_key()).decrypt(
+        plaintext = _cipher().decrypt(
             bytes(row["nonce"]),
             bytes(row["ciphertext"]),
             _associated_data(credential_kind, scope_id),
         )
         return (plaintext.decode("utf-8"), True)
+    except EncryptionUnavailable:
+        return (None, True)
     except Exception:
         logger.warning(
             "Saved credential is unreadable; re-entry is required (kind=%s)",
@@ -227,7 +240,9 @@ def get_secret(credential_kind: str, scope_id: str) -> Optional[str]:
 
 
 def has_secret(credential_kind: str, scope_id: str) -> bool:
-    return get_secret(credential_kind, scope_id) is not None
+    """True also for a key that only waits for its library: whoever moves its connection must know of it."""
+    value, stored = get_secret_with_presence(credential_kind, scope_id)
+    return value is not None or (stored and not encryption_available())
 
 
 def secret_row_exists(credential_kind: str, scope_id: str) -> bool:
@@ -360,5 +375,8 @@ def resolve_provider_api_key(provider_id: Optional[str], encrypted_api_key: Opti
         from core.inference.key_exchange import decrypt_api_key
         return decrypt_api_key(encrypted_api_key)
     if provider_id:
-        return get_provider_api_key(provider_id) or ""
+        key = get_provider_api_key(provider_id)
+        if key is None and provider_api_key_saved(provider_id):
+            require_encryption()
+        return key or ""
     return ""

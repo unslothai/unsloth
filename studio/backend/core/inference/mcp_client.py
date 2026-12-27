@@ -858,6 +858,7 @@ def connection_error_detail(
     fallback: str = "Could not connect. Try again.",
 ) -> str:
     from fastapi import HTTPException
+    from utils.code_integrity import refused_library_message
     from utils.utils import safe_curated_detail
 
     chain = _error_chain(error)
@@ -866,6 +867,8 @@ def connection_error_detail(
             return str(item)
         if isinstance(item, HTTPException) and isinstance(item.detail, str):
             return item.detail
+    if (refused := refused_library_message(error, "Using MCP servers")) is not None:
+        return refused
     if is_stdio(url):
         return _local_error_detail(chain, url) or safe_curated_detail(error, fallback)
     parts = urlsplit(url)

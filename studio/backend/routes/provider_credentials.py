@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from storage import credential_secrets
 from hub.services.models import account_access
 from utils.account_context import OWNER, current_account_id, run_as
+from utils.encryption_support import EncryptionUnavailable
 
 logger = structlog.get_logger(__name__)
 
@@ -84,6 +85,8 @@ def resolve_provider_api_key_or_400(
             if saved_key is not None:
                 return saved_key
         return credential_secrets.resolve_provider_api_key(saved_provider_id, encrypted_api_key)
+    except EncryptionUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "external_provider.api_key_decrypt_failed",

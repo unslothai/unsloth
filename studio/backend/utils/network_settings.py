@@ -204,15 +204,30 @@ def get_network_settings() -> NetworkSettings:
         return NetworkSettings()
 
 
+def _unreadable_password(proxy_url: str) -> str:
+    """The saved password of the same proxy while its library does not load: nobody saw it, so nobody removed it."""
+    from storage.credential_secrets import is_sealed
+    from utils.encryption_support import encryption_available
+
+    stored = _read_stored()
+    value = stored.get("proxy_password")
+    if is_sealed(value) and stored.get("proxy_url") == proxy_url and not encryption_available():
+        return value
+    return ""
+
+
 def _save(settings: NetworkSettings) -> None:
     from storage.studio_db import upsert_app_settings
     from storage.credential_secrets import seal
 
     password = settings.proxy_password
+    sealed = (
+        seal(*_PROXY_SECRET, password) if password else _unreadable_password(settings.proxy_url)
+    )
     stored = {
         "proxy_mode": settings.proxy_mode,
         "proxy_url": settings.proxy_url,
-        "proxy_password": seal(*_PROXY_SECRET, password) if password else "",
+        "proxy_password": sealed,
         "proxy_bypass": list(settings.proxy_bypass),
     }
     run_as(OWNER, upsert_app_settings, {SETTINGS_KEY: stored}, read_back = False)

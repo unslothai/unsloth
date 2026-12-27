@@ -5,12 +5,21 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Optional
 
 import anyio
 import anyio.to_thread
+
+from utils.code_integrity import refused_library_message
+
+logger = logging.getLogger(__name__)
+
+
+def _refused(error: Exception) -> Optional[str]:
+    return refused_library_message(error, "Using Unsloth from other apps (MCP)")
 
 
 def combine_lifespans(*lifespans: Callable[[Any], Any]) -> Callable[[Any], Any]:
@@ -106,7 +115,14 @@ class LazyLifespanApp:
         # If already built or wanted at startup, build and start now, so startup still fails if it cannot.
         start_now = self._built is not None or await anyio.to_thread.run_sync(self._startup_wants)
         if start_now and self._built is None:
-            await anyio.to_thread.run_sync(self.build)
+            try:
+                await anyio.to_thread.run_sync(self.build)
+            except Exception as exc:
+                # Windows blocks a library of this app only: Studio starts, and each request tries again.
+                if (refused := _refused(exc)) is None:
+                    raise
+                logger.warning(refused)
+                start_now = False
         async with anyio.create_task_group() as tg:
             tg.start_soon(self._host, cycle)
             self._cycle = cycle
@@ -121,6 +137,14 @@ class LazyLifespanApp:
                 cycle.wanted.set()
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if self._built is None and scope["type"] == "http":
+            try:
+                await anyio.to_thread.run_sync(self.build)
+            except Exception as exc:
+                if (refused := _refused(exc)) is not None:
+                    from starlette.responses import JSONResponse
+                    await JSONResponse({"detail": refused}, status_code = 503)(scope, receive, send)
+                    return
         cycle = self._cycle
         if scope["type"] == "lifespan" or cycle is None or cycle.stopping.is_set():
             # No parent lifespan: the request passes on unstarted, as an eager build would.

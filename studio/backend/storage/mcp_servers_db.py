@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from storage.studio_db import connect_studio_db
+from utils.encryption_support import EncryptionUnavailable, encryption_available, require_encryption
 from utils.paths import studio_db_path, ensure_dir
 
 _SECRET_COLUMNS = ("headers_json", "oauth_client_secret", "url")
@@ -107,7 +108,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
         " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
     )
-    _seal_saved_rows(conn)
+    try:
+        _seal_saved_rows(conn)
+    except EncryptionUnavailable:
+        pass  # rows of an older version stay as they are until a start that can encrypt them
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
     conn.execute(
@@ -215,6 +219,19 @@ def create_server(
         conn.close()
 
 
+def _keep_unreadable_secrets(conn: sqlite3.Connection, id: str, changes: dict) -> None:
+    """An edit made without seeing the saved token could overwrite it, or send it to a new address later."""
+    from storage.credential_secrets import is_sealed
+
+    if not changes.keys() & set(_SECRET_COLUMNS) or encryption_available():
+        return
+    row = conn.execute(
+        "SELECT headers_json, oauth_client_secret, url FROM mcp_servers WHERE id = ?", (id,)
+    ).fetchone()
+    if row is not None and any(is_sealed(row[column]) for column in _SECRET_COLUMNS):
+        require_encryption()
+
+
 def update_server(id: str, changes: dict) -> bool:
     """Apply column updates and bump ``updated_at``. Returns True on a hit."""
     if not changes:
@@ -234,6 +251,7 @@ def update_server(id: str, changes: dict) -> bool:
 
     conn = get_connection()
     try:
+        _keep_unreadable_secrets(conn, id, changes)
         cursor = conn.execute(
             f"UPDATE mcp_servers SET {', '.join(sets)} WHERE id = ?",
             params,
