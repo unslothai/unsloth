@@ -225,25 +225,38 @@ def stage(
     _remove_staging(root, keep = token)
 
 
-def _current_settings(database: Path) -> dict[str, tuple]:
+def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tuple]:
+    archive.drop_local_tables(conn)
     if not database.is_file():
         return {}
-    keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
     try:
-        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
-            rows = conn.execute(
-                "SELECT key, value_json, updated_at FROM app_settings"
-                f" WHERE key IN ({', '.join('?' * len(keys))})",
-                keys,
-            ).fetchall()
-    except sqlite3.Error as exc:
+        conn.execute("ATTACH DATABASE ? AS live", (database.resolve().as_uri() + "?mode=ro",))
+        tables = dict(conn.execute("SELECT name, sql FROM live.sqlite_master WHERE type='table'"))
+    except sqlite3.DatabaseError as exc:
+        if exc.sqlite_errorcode not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
         logger.warning("restore.current_settings_unreadable", error = str(exc))
         return {}
+    # Keep the provider endpoints and their credentials together, from this account only.
+    for table in archive.LOCAL_TABLES:
+        if table in tables:
+            conn.execute(tables[table])
+            conn.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table}")
+    if "app_settings" not in tables:
+        return {}
+    keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
+    rows = conn.execute(
+        "SELECT key, value_json, updated_at FROM live.app_settings"
+        f" WHERE key IN ({', '.join('?' * len(keys))})",
+        keys,
+    )
     return {row[0]: row for row in rows}
 
 
-def _keep_current_settings(current: Path, staged: Path, includes_media: bool) -> None:
-    kept = _current_settings(current)
+def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_media: bool) -> None:
+    kept = _copy_local_data(conn, current)
+    if not conn.execute("PRAGMA main.table_info(app_settings)").fetchone():
+        return
     locations = kept.pop(_LOCATIONS_SETTING, None)
     if locations is not None:
         restored = {"uploads", *(contents.MEDIA_FOLDERS if includes_media else ())}
@@ -256,18 +269,11 @@ def _keep_current_settings(current: Path, staged: Path, includes_media: bool) ->
         if chosen:
             kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(chosen), locations[2])
     keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
-    with closing(sqlite3.connect(staged)) as conn:
-        found = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
-        ).fetchone()
-        if found is None:
-            return
-        conn.executemany("DELETE FROM app_settings WHERE key = ?", [(key,) for key in keys])
-        conn.executemany(
-            "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
-            list(kept.values()),
-        )
-        conn.commit()
+    conn.executemany("DELETE FROM main.app_settings WHERE key = ?", [(key,) for key in keys])
+    conn.executemany(
+        "INSERT INTO main.app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+        kept.values(),
+    )
 
 
 def _fold_log(database: Path) -> None:
@@ -324,9 +330,13 @@ class _Swap:
             for account_id in (None, *accounts)
             for name in contents.item_names(media)
         ]
-        _keep_current_settings(self.root / "studio.db", self.staged / "studio.db", media)
         for account_id in (None, *accounts):
-            _fold_log(self.root / contents.account_prefix(account_id) / "studio.db")
+            name = contents.account_prefix(account_id) + "studio.db"
+            current, staged = self.root / name, self.staged / name
+            if current.is_file() or staged.is_file():
+                with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
+                    _keep_current_settings(conn, current, media)
+                _fold_log(current)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):

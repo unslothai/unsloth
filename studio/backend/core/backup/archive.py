@@ -31,6 +31,7 @@ FORMAT = "unsloth-backup"
 FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
+LOCAL_TABLES = ("credential_secrets", "llm_providers", "mcp_servers", "mcp_saved_tools")
 
 _NAME = re.compile(r"unsloth-backup-[A-Za-z0-9 ()_-]{1,80}\.zip")
 _OWN_NAME = re.compile(r"unsloth-backup-\d{8}-\d{6}\.zip")
@@ -101,12 +102,29 @@ def require_free_space(needs: Iterable[tuple[Path, int]]) -> None:
             )
 
 
-def copy_database(source: Path, target: Path) -> None:
-    uri = f"{source.resolve().as_uri()}?mode=rw"
+def drop_local_tables(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA secure_delete=ON")
+    for table in LOCAL_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS main.{table}")
+
+
+def copy_database(source: contents.Source, target: Path, missing: set[str]) -> None:
+    uri = f"{source.path.resolve().as_uri()}?mode=rw"
     with closing(sqlite_gate.connect(uri, uri = True, timeout = 30.0)) as live:
-        with closing(sqlite_gate.connect(target)) as copy:
+        with closing(sqlite_gate.connect(target)) as copy, copy:
             live.backup(copy)
             copy.execute("PRAGMA journal_mode=DELETE")
+            account, name = contents.split_account(source.name)
+            if name == "studio.db":
+                drop_local_tables(copy)
+                if copy.execute("PRAGMA table_info(app_settings)").fetchone():
+                    copy.execute("DELETE FROM app_settings WHERE key='network_settings'")
+            elif name == "file_history/index.sqlite":
+                prefix = contents.account_prefix(account) + "file_history/objects/"
+                missing.update(
+                    f"{prefix}{digest[:2]}/{digest[2:]}"
+                    for (digest,) in copy.execute("SELECT hash FROM blobs")
+                )
 
 
 def sweep_leftovers(root: Path, folder: Path, install_id: str) -> None:
@@ -193,6 +211,7 @@ def create(
     partial = folder / f".{name}.{install_id[:12]}.partial"
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
+    missing: set[str] = set()
     transfer = _Transfer(total, progress, cancelled)
 
     try:
@@ -207,13 +226,14 @@ def create(
                     path = source.path
                     if source.database:
                         path = work / uuid.uuid4().hex
-                        copy_database(source.path, path)
+                        copy_database(source, path, missing)
                     try:
                         handle_in = open(path, "rb")
                     except FileNotFoundError:
                         continue
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
+                    missing.discard(source.name)
                     entries.append(
                         {
                             "path": source.name,
@@ -224,6 +244,8 @@ def create(
                     )
                     if source.database:
                         path.unlink()
+                if missing:
+                    raise BackupError("The file history changed during backup. Try again.")
                 library = [
                     s for s in sources if contents.split_account(s.name)[1].startswith("library/")
                 ]

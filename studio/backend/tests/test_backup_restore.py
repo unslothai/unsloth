@@ -15,7 +15,7 @@ import pytest
 
 from auth import storage
 from core.backup import BackupBusy, BackupError, archive, contents, restore
-from storage import credential_secrets, rag_db, studio_db
+from storage import credential_secrets, providers_db, rag_db, studio_db
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account, run_as
 from utils.paths import relocations
 
@@ -137,6 +137,8 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert stat.S_IMODE(made.stat().st_mode) == 0o600 or os.name == "nt"
 
     _populate(root, "after")
+    credential_secrets.save_hf_token("current")
+    run_as(alice, credential_secrets.save_provider_api_key, "model", "new")
     run_as(alice, _setting, "alice after")
     _write(home / "transcripts" / "two.json", b"{}")
     run_as(bob, _setting, "bob has no part in the backup's accounts")
@@ -150,6 +152,8 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert result["ok"] and restore.pending_restore() is None
 
     assert _setting() == "before" and run_as(alice, _setting) == "alice before"
+    assert credential_secrets.get_hf_token() == "current"
+    assert run_as(alice, credential_secrets.get_provider_api_key, "model") == "new"
     assert (root / "AGENTS.md").read_text() == "before"
     assert sorted(p.name for p in (root / "library").iterdir()) == ["before", "old"]
     assert old.stat().st_mtime_ns == 1_500_000_000_123_456_700
@@ -172,6 +176,7 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
 def test_nothing_that_signs_in_is_in_a_backup(root):
     _account("alice")
     _setting("x")
+    credential_secrets.save_hf_token("local")
     _write(root / "mcp-oauth-tokens" / "token", b"secret")
     _write(root / "security" / "remote_code_approvals.json", b"{}")
     _write(root / "outputs" / "run" / "model.safetensors", b"weights")
@@ -179,8 +184,15 @@ def test_nothing_that_signs_in_is_in_a_backup(root):
     outside = _write(root.parent / "outside", b"secret")
     if os.name != "nt":
         (root / "library" / "link").symlink_to(outside)
-    names = zipfile.ZipFile(_back_up(root)).namelist()
-    assert names == ["studio.db", "manifest.json"]
+    with zipfile.ZipFile(_back_up(root)) as backup:
+        assert backup.namelist() == ["studio.db", "manifest.json"]
+        copy = _write(root.parent / "copy.db", backup.read("studio.db"))
+    with sqlite3.connect(copy) as db:
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='credential_secrets'"
+        ).fetchone()
+    db.close()
+    assert credential_secrets.get_hf_token() == "local"
     excluded = (
         "auth mcp-oauth-tokens security outputs exports runs loras controlnets embeddings "
         "upscale_models cache compiled_cache search_thumbs data-designer logs run sandbox "
@@ -212,6 +224,32 @@ def test_library_changes_during_backup_do_not_publish_an_inconsistent_copy(root,
     with pytest.raises(BackupError, match = "Library"):
         _back_up(root, progress = change)
     assert changed and not list((root / "backups").iterdir())
+
+
+def test_file_history_changed_before_snapshot(root):
+    from core.inference.file_history import FileHistory
+
+    _setting("before")
+    history = FileHistory(str(root / "file_history"))
+    work = root.parent / "work"
+    work.mkdir()
+    token = history.begin("chat", str(work), "turn", {})
+
+    def write_file(_progress):
+        if not token.done:
+            info = _write(work / "note", b"new").stat()
+            history.end(token, {"note": (info.st_mtime_ns, info.st_size)})
+
+    try:
+        with pytest.raises(BackupError, match = "file history"):
+            _back_up(root, progress = write_file)
+        assert token.done and not list((root / "backups").iterdir())
+        made = _back_up(root)
+        (digest,) = history._db.execute("SELECT after_blob FROM file_versions").fetchone()
+        with zipfile.ZipFile(made) as backup:
+            assert f"file_history/objects/{digest[:2]}/{digest[2:]}" in backup.namelist()
+    finally:
+        history._db.close()
 
 
 def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
@@ -284,6 +322,8 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch):
     _use_home(other, monkeypatch)
     storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
     studio_db.upsert_app_settings({"backup": {"folder": "/new"}}, read_back = False)
+    providers_db.create_provider("local", "custom", "Local", "https://example.org")
+    credential_secrets.save_provider_api_key("local", "destination")
     required = sum(
         e.size for e in archive.inspect(made).entries if not e.name.startswith("accounts/")
     )
@@ -299,7 +339,9 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch):
     assert studio_db.get_app_setting("keyless_api_access_scope") is None
     assert studio_db.get_app_setting("backup") == {"folder": "/new"}
     assert not (other / "accounts").exists(), "alice has no account here"
-    assert credential_secrets.get_hf_token_with_presence() == (None, True)
+    assert credential_secrets.get_hf_token_with_presence() == (None, False)
+    assert providers_db.get_own_provider("local")["base_url"] == "https://example.org"
+    assert credential_secrets.get_provider_api_key("local") == "destination"
     credential_secrets.save_hf_token("hf_new")
     assert credential_secrets.get_hf_token() == "hf_new"
     conn = sqlite3.connect(other / "rag" / "rag.db")
