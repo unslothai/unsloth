@@ -1184,7 +1184,8 @@ class TurnRecord:
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
         self.exchanges = self.over = 0
-        # The first message after a run that lost calls: what it asks for may stand in them.
+        self._first_after = False
+        # Goes on from a run that lost calls: what its first message asks for may stand in them.
         self.looks_back = False
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
@@ -1297,7 +1298,7 @@ class TurnRecord:
             return None
         sent, asked, run = found
         self.exchanges, self.over = sent.exchanges, sent.over
-        self.looks_back = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
+        self._first_after = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )
@@ -1547,6 +1548,7 @@ def fit_as_sent(
         before = count_tokens(list(messages))
         if before <= target:
             return None
+    turn_record.looks_back = turn_record._first_after
     alive = {id(message) for message in prompt}
     dropped = sum(
         id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages
