@@ -210,8 +210,14 @@ test("beside ROCm training the CUDA card is the extra one, and the Radeon shows 
 });
 
 test("memory an iGPU borrows from the system is never called VRAM", () => {
-  const pooled = { ...igpu, shared_memory_host_backed_gb: 36.23 };
-  const gpus = monitorGpus({ gpu: gpuInfo("rocm", [r9700(0, 14.6), pooled]) });
+  const vram = (total: number, borrowed: number) =>
+    monitorGpus({
+      gpu: gpuInfo("rocm", [
+        { ...igpu, memory_total_gb: total, shared_memory_host_backed_gb: borrowed },
+      ]),
+    })[0].vramTotalGb;
+  assert.deepEqual([vram(36.23, 36.23), vram(36.23, 34.26), vram(112, 16)], [null, null, 96]);
+  const gpus = monitorGpus({ gpu: gpuInfo("rocm", [r9700(0, 14.6), igpu]) });
   assert.deepEqual(
     gpus.map((gpu) => [gpu.label, gpu.vramTotalGb]),
     [

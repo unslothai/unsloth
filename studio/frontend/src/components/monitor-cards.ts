@@ -131,8 +131,10 @@ export interface MonitorGpu {
 
 function ownVramGb(device: GpuDevice): number | null {
   const total = vramTotalGb([device]);
-  const { dedicated } = gpuMemoryTotalsGb([device]);
-  return total > 0 && !(sharesHostMemoryDevice(device) && dedicated === 0) ? total : null;
+  const { dedicated, shared } = gpuMemoryTotalsGb([device]);
+  // Same carve-out rule as carveOutVramGb.
+  const borrows = sharesHostMemoryDevice(device) && (dedicated === 0 || dedicated < shared);
+  return total > 0 && !borrows ? total : null;
 }
 
 export function monitorGpus(system: GpuInventories | null | undefined): MonitorGpu[] {
