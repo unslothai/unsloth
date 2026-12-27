@@ -4068,10 +4068,10 @@ def _controlnet_request_mib(
     return need + (_controlnet_window_mib(pipe) if streams else 0)
 
 
-def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
-    from .diffusion_memory import _available_system_memory_mib
+def _controlnet_ram_short(size_mib: Optional[int], pipe: Any = None) -> Optional[int]:
+    from .diffusion_memory import _allocatable_host_memory_mib, _mapped_denoiser_mib
     for retry in (True, False):
-        free = _available_system_memory_mib() if size_mib else None
+        free = _allocatable_host_memory_mib(_mapped_denoiser_mib(pipe)) if size_mib else None
         if free is None or size_mib + 1024 <= free:
             return None
         if retry:
@@ -19864,7 +19864,11 @@ class DiffusionBackend:
             )
             streams = streams or no_room
             memory = reclaimable_snapshot_device_memory(target)
-            short = _controlnet_ram_short(size_mib) if streams or memory.is_unified else None
+            short = (
+                _controlnet_ram_short(size_mib, state.pipe)
+                if streams or memory.is_unified
+                else None
+            )
             if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
