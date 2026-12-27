@@ -922,7 +922,6 @@ function MarkdownPre({ children }: ComponentProps<"pre">) {
   const trimmed = trimTrailingNewlines(source);
   const blockOf = (text: string) => (
     <div className="relative isolate">
-      {/* The page behind a file name. Streamdown keeps what it drew at a place, so it needs a key. */}
       {text === trimmed ? code : cloneElement(code, { key: "file" }, text)}
       <CodeBlockActions
         disabled={isIncomplete}

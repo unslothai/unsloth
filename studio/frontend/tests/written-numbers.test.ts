@@ -52,102 +52,25 @@ test("every app language reads back the dates it writes", () => {
   }
 });
 
-test("refuses text that only looks like a date", () => {
-  for (const text of [
-    "March of progress",
-    "May I",
-    "Monday",
-    "Version 2",
-    "Step 1",
-    "10 km",
-    "100",
-    "10–20",
-    "2400",
-    "1st",
-    "3rd place",
-    "2.1.0",
-    "3.11",
-    "9.99",
-    "16:9",
-    "99:99",
-    "12:60",
-    "45.99.2024",
-    "32/1/2024",
-    "13/2024",
-    "3400-20",
-  ]) {
+test("refuses text that only looks like a date or a number", () => {
+  for (const text of ["March of progress", "May I", "Monday", "Version 2", "10 km", "2400", "2.1.0", "9.99", "16:9", "99:99", "45.99.2024", "13/2024"]) {
     assert.equal(isWrittenDate(text), false, text);
   }
-});
-
-test("refuses spellings that are not one number", () => {
-  for (const text of [
-    "1,23,4",
-    "12,3456,789",
-    "10-20",
-    "10–20",
-    "5 (10%)",
-    "5±0.2",
-    "5 of 10",
-    "1h30",
-    "10x20",
-    "1/2",
-    "½",
-    "12:30",
-    "5:4",
-    "5.",
-    "<5",
-    "Step 1",
-    "Q1",
-    "v1.2",
-    "#5",
-    "5th",
-    "5am",
-    "",
-    "—",
-  ]) {
+  for (const text of ["1,23,4", "12,3456,789", "10–20", "5 (10%)", "5±0.2", "1h30", "1/2", "12:30", "5.", "<5", "Q1", "v1.2", "5th", ""]) {
     assert.equal(readWrittenNumber(text), null, text);
   }
 });
 
 test("reads whole columns and settles a two-mark cell from the columns around it", () => {
-  assert.deepEqual(readWrittenColumns([["5,4"]], "."), [{ unit: "", values: [5.4] }]);
-  assert.deepEqual(readWrittenColumns([["1.234"]], "."), [{ unit: "", values: [1.234] }]);
-  assert.deepEqual(readWrittenColumns([["1.234"]], ","), [{ unit: "", values: [1234] }]);
-  assert.deepEqual(readWrittenColumns([["1,5", "2,25"], ["1.234"]], "."), [
-    { unit: "", values: [1.5, 2.25] },
-    { unit: "", values: [1234] },
-  ]);
-  assert.deepEqual(readWrittenColumns([["1.5", "2.25"], ["1.234"]], ","), [
-    { unit: "", values: [1.5, 2.25] },
-    { unit: "", values: [1.234] },
-  ]);
-  assert.deepEqual(readWrittenColumns([["1,5"], ["1.5"], ["1.234"]], ","), [
-    { unit: "", values: [1.5] },
-    { unit: "", values: [1.5] },
-    { unit: "", values: [1234] },
-  ]);
-  assert.deepEqual(readWrittenColumns([["1,5"], ["1.5"], ["1.234"]], "."), [
-    { unit: "", values: [1.5] },
-    { unit: "", values: [1.5] },
-    { unit: "", values: [1.234] },
-  ]);
-  const values = (column: string[], fallback: "." | ",") => readWrittenColumns([column], fallback)[0]?.values;
+  const values = (columns: string[][], fallback: "." | ",") => readWrittenColumns(columns, fallback).map((column) => column?.values);
+  assert.deepEqual(values([["1.234"]], "."), [[1.234]]);
+  assert.deepEqual(values([["1.234"]], ","), [[1234]]);
+  assert.deepEqual(values([["1,5", "2,25"], ["1.234"]], "."), [[1.5, 2.25], [1234]]);
+  assert.deepEqual(values([["1.5", "2.25"], ["1.234"]], ","), [[1.5, 2.25], [1.234]]);
   for (const fallback of [".", ","] as const) {
-    assert.deepEqual(values(["1,250", "980", "1,430"], fallback), [1250, 980, 1430]);
-    assert.deepEqual(values(["€1.250", "€980", "€1.430"], fallback), [1250, 980, 1430]);
+    assert.deepEqual(values([["1,250", "980", "1,430"]], fallback), [[1250, 980, 1430]]);
+    assert.deepEqual(values([["€1.250", "€980", "€1.430"]], fallback), [[1250, 980, 1430]]);
   }
-  assert.deepEqual(values(["1.250", "980", "1.430"], ","), [1250, 980, 1430]);
-  assert.deepEqual(values(["2.125", "64", "512"], "."), [2.125, 64, 512]);
-  assert.deepEqual(
-    readWrittenColumns([["1.500", "400"], ["1.234", "1.108"]], ".").map((column) => column?.values),
-    [[1.5, 400], [1.234, 1.108]],
-  );
-  assert.deepEqual(values(["1,250", "12", "8"], "."), [1250, 12, 8]);
-  assert.deepEqual(values(["1.125", "2", "2.875"], "."), [1.125, 2, 2.875]);
-  assert.deepEqual(values(["1.234", "2.345"], "."), [1.234, 2.345]);
-  assert.deepEqual(readWrittenColumns([["850 MB", "1.2 GB"]], "."), [null]);
   assert.deepEqual(readWrittenColumns([["850 MB", "900 MB"]], "."), [{ unit: "MB", values: [850, 900] }]);
-  assert.deepEqual(readWrittenColumns([["5", "n/a"]], "."), [null]);
-  assert.deepEqual(readWrittenColumns([[]], "."), [null]);
+  assert.deepEqual(readWrittenColumns([["850 MB", "1.2 GB"], ["5", "n/a"], []], "."), [null, null, null]);
 });

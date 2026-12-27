@@ -30,7 +30,6 @@ export function usesTailwind(source: string): boolean {
   return /\bclassName\s*[=:]/.test(source);
 }
 
-// The module-runner helpers the compiled code calls. `lookup`, from around them, finds a module.
 // `importedNames` is absent for namespace, `export *` and side-effect imports.
 const MODULE_RUNNER = `{
     import: async (id, meta) => {

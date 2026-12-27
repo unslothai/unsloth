@@ -6,7 +6,7 @@
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { TextAlignLeft01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ComponentProps,
   type ComponentPropsWithoutRef,
@@ -23,20 +23,18 @@ import type { ExtraProps } from "streamdown";
 import { datedListOf, galleryOf, placeOf, textOf } from "./reply-shapes";
 import { type ReplyShapes, ReplyShapesContext, useReplyChoice } from "./reply-shapes-context";
 
-export function AsWrittenButton({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
-  const t = useT();
-  const label = t("replyShapes.asWritten");
+type ToggleProps = { on: boolean; onChange: (on: boolean) => void };
+
+export function ShapeToggle({ on, onChange, label, icon }: ToggleProps & { label: string; icon: IconSvgElement }) {
   return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-pressed={on}
-      onClick={() => onChange(!on)}
-    >
-      <HugeiconsIcon icon={TextAlignLeft01Icon} size={14} />
+    <button type="button" title={label} aria-label={label} aria-pressed={on} onClick={() => onChange(!on)}>
+      <HugeiconsIcon icon={icon} size={14} />
     </button>
   );
+}
+
+export function AsWrittenButton(props: ToggleProps) {
+  return <ShapeToggle {...props} label={useT()("replyShapes.asWritten")} icon={TextAlignLeft01Icon} />;
 }
 
 // Registering these replaces Streamdown's own, so their classes and their rule for drawing again are restated.
@@ -92,13 +90,11 @@ function withDate(content: ReactNode): ReactNode {
   return children;
 }
 
-function ShapeActions({ written, onWritten }: { written: boolean; onWritten: (on: boolean) => void }) {
-  return (
-    <span className="aui-shape-actions">
-      <AsWrittenButton on={written} onChange={onWritten} />
-    </span>
-  );
-}
+const ShapeActions = (props: ToggleProps) => (
+  <span className="aui-shape-actions">
+    <AsWrittenButton {...props} />
+  </span>
+);
 
 function replyList(Tag: "ol" | "ul", marker: string, name: string) {
   const List = memo(({ children, className, node, ...props }: ComponentPropsWithoutRef<"ol"> & ExtraProps) => {
@@ -112,7 +108,7 @@ function replyList(Tag: "ol" | "ul", marker: string, name: string) {
         ? {
             ...reply,
             shapes: false,
-            timeline: { ...dates, button: <ShapeActions written={written} onWritten={setWritten} /> },
+            timeline: { ...dates, button: <ShapeActions on={written} onChange={setWritten} /> },
           }
         : reply;
     return (
@@ -188,7 +184,7 @@ export const ReplyParagraph = memo(
           {...props}
         >
           {children}
-          {gallery && <ShapeActions written={written} onWritten={setWritten} />}
+          {gallery && <ShapeActions on={written} onChange={setWritten} />}
         </p>
       </ReplyShapesContext.Provider>
     );

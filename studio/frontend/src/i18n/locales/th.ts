@@ -8480,7 +8480,6 @@ export const th = {
       startOver: "เริ่มใหม่",
     },
     details: {
-      title: "คำตอบแบบโต้ตอบ",
       allowed: "อนุญาต",
       drawings: "ภาพวาด",
       drawingsAndPages: "ภาพวาดและหน้า",

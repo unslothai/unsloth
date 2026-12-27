@@ -2,48 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-"""The frame that a page inside a reply runs in, with its policies and headers.
+"""The frame that a page inside a reply runs in. The page sits in a second frame inside it."""
 
-The page sits in a second frame inside it. The policy's ``frame-src 'none'`` keeps that one at its own
-address, so a page can't open another program on this computer or the variant with network access."""
-
-from __future__ import annotations
-
-_OFFLINE_CSP = (
-    "default-src 'none'; "
-    "script-src 'unsafe-inline' 'unsafe-eval' data:; "
-    "style-src 'unsafe-inline'; "
-    "img-src data: blob:; "
-    "font-src data:; "
-    "media-src data: blob:; "
-    "connect-src 'none'; "
-    "frame-src 'none'; "
-    "object-src 'none'; "
-    "base-uri 'none'; "
-    "form-action 'none'; "
-    "frame-ancestors {ancestors}; "
-    "sandbox allow-scripts allow-forms"
-)
-_NETWORK_CSP = (
-    "default-src http: https: data: blob:; "
-    "script-src 'unsafe-inline' 'unsafe-eval' http: https: data: blob:; "
-    "script-src-elem 'unsafe-inline' http: https: data: blob:; "
-    "style-src 'unsafe-inline' http: https: data: blob:; "
-    "style-src-elem 'unsafe-inline' http: https: data: blob:; "
-    "img-src http: https: data: blob:; "
-    "font-src http: https: data: blob:; "
-    "media-src http: https: data: blob:; "
-    "connect-src http: https: ws: wss: data: blob:; "
-    "worker-src http: https: blob:; "
-    "frame-src 'none'; "
-    "object-src 'none'; "
-    "base-uri 'none'; "
-    "form-action 'none'; "
-    "frame-ancestors {ancestors}; "
-    "sandbox allow-scripts allow-forms"
-)
-
-_HTML = """<!doctype html>
+LIVE_PAGE_FRAME_HTML = """<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -103,24 +64,3 @@ _HTML = """<!doctype html>
     </script>
   </body>
 </html>"""
-
-
-def live_page_frame(allow_network: bool, ancestors: str) -> tuple[str, dict[str, str]]:
-    """The outer frame of a page and its headers. ``ancestors``: the windows that may hold it."""
-    headers = {
-        "Cache-Control": "no-store",
-        "Content-Security-Policy": (_NETWORK_CSP if allow_network else _OFFLINE_CSP).format(
-            ancestors = ancestors
-        ),
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-        # A process of its own in Chromium 137+, so a stuck page doesn't freeze the others. The
-        # stricter word blocks scripts and pictures from servers that don't send a matching header.
-        "Document-Isolation-Policy": (
-            "isolate-and-credentialless" if allow_network else "isolate-and-require-corp"
-        ),
-    }
-    if not allow_network:
-        # A CSP does not cover WebRTC. Chromium 152+ closes it on this header.
-        headers["Connection-Allowlist"] = "()"
-    return _HTML, headers

@@ -13,8 +13,8 @@ import {
 } from "../../settings/stores/appearance-custom-store.ts";
 import type { LiveColorSet } from "./drawing-style.ts";
 
-export type PageTokens = Record<"ink" | "muted" | "surface" | "accent" | "background", string>;
-export type LiveColors = {
+type PageTokens = Record<"ink" | "muted" | "surface" | "accent" | "background", string>;
+type LiveColors = {
   scheme: "light" | "dark";
   page: LiveColorSet;
   white: LiveColorSet;
@@ -39,11 +39,7 @@ function legible(color: string, toward: string, page: string, contrast = LINE_CO
   return toward;
 }
 
-function withMeanings(
-  base: Pick<LiveColorSet, "ink" | "muted" | "surface" | "accent">,
-  background: string,
-  scheme: LiveColors["scheme"],
-): LiveColorSet {
+function colorsOnPage({ background, ...base }: PageTokens, scheme: LiveColors["scheme"]): LiveColorSet {
   const line = (color: string) => legible(color, base.ink, background);
   const meaning = (name: "good" | "bad" | "flow") =>
     line(mixColors(MEANINGS[scheme][name], base.accent, 0.12));
@@ -57,28 +53,17 @@ function withMeanings(
   };
 }
 
-export function colorsOnPage({ background, ...base }: PageTokens, scheme: LiveColors["scheme"]): LiveColorSet {
-  return withMeanings(base, background, scheme);
+function pageOf(background: string, ink: string, accent: string): PageTokens {
+  return { background, ink, muted: mixColors(background, ink, 0.6), surface: mixColors(background, ink, 0.04), accent };
 }
 
-export function colorsOnWhite(text: string, accent: string): LiveColorSet {
-  const ink = legible(text, "#000000", WHITE, TEXT_CONTRAST);
-  return withMeanings(
-    { ink, muted: mixColors(WHITE, ink, 0.6), surface: mixColors(WHITE, ink, 0.04), accent },
-    WHITE,
-    "light",
-  );
+function colorsOnWhite(text: string, accent: string): LiveColorSet {
+  return colorsOnPage(pageOf(WHITE, legible(text, "#000000", WHITE, TEXT_CONTRAST), accent), "light");
 }
 
 function standardPage(scheme: LiveColors["scheme"]): PageTokens {
   const { accent, background, foreground } = COLOR_THEMES.standard[scheme];
-  return {
-    background,
-    ink: foreground,
-    muted: mixColors(background, foreground, 0.6),
-    surface: mixColors(background, foreground, 0.04),
-    accent,
-  };
+  return pageOf(background, foreground, accent);
 }
 
 function readPage(scheme: LiveColors["scheme"]): PageTokens {

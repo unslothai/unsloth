@@ -6889,17 +6889,14 @@ class TestGgufVisionToolRouting:
             "override",
             "other",
             "disabled",
-            "disabled followup",
             "api",
         ],
     )
-    @pytest.mark.parametrize("live", [None, True])
-    def test_qwen4_vision_date_only_prompt(self, monkeypatch, case, live):
+    def test_qwen4_vision_date_only_prompt(self, monkeypatch, case):
         import routes.inference as inf_mod
         from core.inference.llama_cpp import LlamaCppBackend
-        from utils.live_replies_prompt import live_replies_prompt
 
-        date = "" if case.startswith("disabled") else "The current date is 2026-12-18."
+        date = "The current date is 2026-12-18." if case != "disabled" else ""
         monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
         monkeypatch.setattr(inf_mod, "_request_has_api_key", lambda _request: case == "api")
         model = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -6913,7 +6910,7 @@ class TestGgufVisionToolRouting:
             messages = [{"role": "user", "content": text["text"]}]
         if case == "history":
             messages += [{"role": "assistant", "content": "Red"}, {"role": "user", "content": "Hi"}]
-        if case in ("followup", "disabled followup", "strict"):
+        if case in ("followup", "strict"):
             messages[:0] = [
                 {"role": "user", "content": "Say hi"},
                 {"role": "assistant", "content": "Hi"},
@@ -6937,7 +6934,6 @@ class TestGgufVisionToolRouting:
             generate = _generate,
             backend_kwargs = {
                 "is_vision": True,
-                "context_length": 32768,
                 "reasoning_always_on": False,
                 "chat_template": template,
                 "chat_template_override": template if case == "override" else None,
@@ -6953,20 +6949,17 @@ class TestGgufVisionToolRouting:
                 "messages": messages,
                 "enable_thinking": case == "on",
                 "image_base64": _RED_PNG_B64 if case == "legacy" else None,
-                "live_replies": live,
             },
         )
 
-        undated = case.startswith("disabled") or case == "api"
-        if undated and not live:
+        if case in ("disabled", "api"):
             assert sent[0]["role"] == "user"
             return
-        guide = live_replies_prompt(SimpleNamespace(live_replies = live))
-        expected = "\n\n".join(filter(None, ("" if undated else date, guide)))
+        expected = date
         cue = "Provide only the requested answer, without a thinking process or thinking tags."
-        if case in ("off", "legacy", "disabled", "api"):
+        if case in ("off", "legacy"):
             expected += "\n\n" + cue
-        elif case.endswith("followup"):
+        elif case == "followup":
             assert sent[1:3] == messages[:2]
             assert sent[3] == {"role": "system", "content": cue}
             assert sent[4]["role"] == "user"

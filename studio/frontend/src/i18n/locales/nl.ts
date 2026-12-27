@@ -8849,7 +8849,6 @@ export const nl = {
       startOver: "Opnieuw beginnen",
     },
     details: {
-      title: "Interactieve antwoorden",
       allowed: "Toegestaan",
       drawings: "Tekeningen",
       drawingsAndPages: "Tekeningen en pagina's",

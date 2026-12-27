@@ -8365,7 +8365,6 @@ export const ar = {
       startOver: "البدء من جديد",
     },
     details: {
-      title: "الردود التفاعلية",
       allowed: "المسموح به",
       drawings: "رسومات",
       drawingsAndPages: "رسومات وصفحات",

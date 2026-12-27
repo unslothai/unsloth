@@ -4,7 +4,7 @@
 // Studio's own script in a live page. It runs before the page's code, as text inside the page, so
 // nothing outside livePage() exists there.
 
-export interface PageSetup {
+interface PageSetup {
   data: Record<string, string>;
   close: string;
   /** Without network access WebRTC goes too, because the policy doesn't cover it. */
@@ -373,7 +373,6 @@ function livePage({ data, close, network }: PageSetup) {
         const steps = (move.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
         return "transitionProperty" in move || steps.some((step) => "backgroundColor" in step);
       });
-  /** Whether the ground is made of Studio's colours: only then others change it. The reader sees nothing of it. */
   const isThemed = (element: Element): boolean => {
     if (!colors) return false;
     const css = colors.textContent ?? "";

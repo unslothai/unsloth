@@ -24,7 +24,7 @@ async function askServer(model: string, toolText: boolean): Promise<LiveRepliesS
     : null;
 }
 
-export function addsToolText(state: ReturnType<typeof useChatRuntimeStore.getState>): boolean {
+function addsToolText(state: ReturnType<typeof useChatRuntimeStore.getState>): boolean {
   const tools = state.toolsEnabled || codeToolsOn(state) || state.mcpEnabledForChat || state.ragEnabled;
   return state.supportsTools && tools && state.autoCompactEnabled && !state.incognito;
 }
@@ -34,7 +34,7 @@ async function sendsInstructions(threadId: string | null): Promise<boolean> {
   return (await projectInstructionsFor(threadId ?? undefined)) !== "";
 }
 
-export async function readLiveRepliesState(
+async function readLiveRepliesState(
   model: string,
   version: string | number | null,
   threadId: string | null,

@@ -8412,7 +8412,6 @@ export const ru = {
       startOver: "Начать заново",
     },
     details: {
-      title: "Интерактивные ответы",
       allowed: "Разрешено",
       drawings: "Рисунки",
       drawingsAndPages: "Рисунки и страницы",

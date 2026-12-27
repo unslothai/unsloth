@@ -8416,7 +8416,6 @@ export const ptBR = {
       startOver: "Começar de novo",
     },
     details: {
-      title: "Respostas interativas",
       allowed: "Permitido",
       drawings: "Desenhos",
       drawingsAndPages: "Desenhos e páginas",

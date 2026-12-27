@@ -4,9 +4,9 @@
 import type { LivePageChanges, LivePageRow, LivePageSaveFailure } from "../api/live-pages-api";
 
 export type LivePageId = { chatId: string; messageId: string; pageKey: string };
-export type LivePageSaveAnswer = LivePageRow | LivePageSaveFailure;
+type LivePageSaveAnswer = LivePageRow | LivePageSaveFailure;
 
-export interface LivePagesStoreDeps {
+interface LivePagesStoreDeps {
   prepare: () => Promise<void>;
   read: (chatId: string, signal: AbortSignal) => Promise<LivePageRow[] | null>;
   save: (
@@ -77,12 +77,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   const unsavedOf = (id: LivePageId): LivePageChanges => {
     const row = store.row(id);
     const fields = unsaved.get(saveKey(id));
-    if (!row || !fields) return {};
-    return {
-      ...(fields.has("startMark") && { startMark: row.startMark }),
-      ...(fields.has("height") && { height: row.height }),
-      ...(fields.has("data") && { data: row.data }),
-    };
+    return row && fields ? Object.fromEntries([...fields].map((field) => [field, row[field]])) : {};
   };
 
   /** Without the mark: the page may have stopped answering since, and each start saves its own. */
@@ -99,7 +94,6 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     for (const field of Object.keys(sent) as (keyof LivePageChanges)[]) {
       if (sent[field] !== row?.[field]) continue;
       unsaved.get(saveKey(id))?.delete(field);
-      // The rows that are being read may be older.
       if (chat.reading) chat.meanwhile.push([id, { [field]: sent[field] }]);
     }
   };

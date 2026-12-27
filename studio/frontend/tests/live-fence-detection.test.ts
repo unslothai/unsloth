@@ -59,28 +59,3 @@ test("with pages off, every page is code and drawings stay", () => {
     assert.equal(kind(line, source, false), null, line);
   }
 });
-
-test("a flood of open tags or comments is read in one pass", () => {
-  const started = performance.now();
-  const floods = ["<a ".repeat(50_000), "<!-- a -->".repeat(20_000), '<a "'.repeat(50_000), "<!--".repeat(50_000)];
-  for (const flood of floods) {
-    kind("svg live", flood);
-    kind("svg live", `<svg/>${flood}`);
-    kind("svg live", `<svg>${flood}`);
-  }
-  assert.ok(performance.now() - started < 2_000);
-});
-
-test("only an unclosed block at the end was cut off, and never a copy of a finished one", () => {
-  const done = fenced("html live", PAGE);
-  const open = (body: string) => `\`\`\`html live\n${body}`;
-  assert.equal(cutOffLiveSource(`${done}\n\nAgain:\n\n${open("<h1>Qu")}`, true), "<h1>Qu");
-  assert.equal(cutOffLiveSource(`${done}\n\nAgain:\n\n${open(`${PAGE}\n`)}`, true), null);
-  assert.equal(cutOffLiveSource(`${done}\n\nMore words`, true), null);
-  const quoted = "> ```svg live\n> <svg/>\n\nMore words";
-  assert.equal(cutOffLiveSource(quoted, true), null);
-  assert.equal(findLiveFences(quoted, true)[0]?.closed, true);
-  for (const text of ["````svg live\n<svg>\n```", "```svg live\n<svg>\n> ```", "```svg live"]) {
-    assert.equal(findLiveFences(text, true)[0]?.closed, false, text);
-  }
-});

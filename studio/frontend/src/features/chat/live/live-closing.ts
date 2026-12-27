@@ -28,14 +28,12 @@ function goesOn(rest: string): boolean {
   return false;
 }
 
-/** The end of a block at `at`, if a closing run or words follow there. */
 function endingAt(body: string, at: number, mayGoOn = false): Ending | null {
   const rest = body.slice(at);
   if (TWO_RUNS_RE.test(rest)) return null;
   const run = RUN_BEHIND_RE.exec(rest)?.[0];
   if (run) return { at, skip: run.length };
   if (!WORDS_BELOW_RE.test(rest)) return null;
-  // A page can go on after a picture or a script, so there it takes a paragraph without any tag.
   return mayGoOn && (!PARAGRAPH_RE.test(rest) || goesOn(rest)) ? null : { at, skip: 0 };
 }
 
@@ -58,7 +56,6 @@ function endingOf(info: string, body: string, opening: string): Ending | null {
   for (const last of body.matchAll(RUN_BEHIND_CODE_RE)) {
     const ending = last[1].startsWith(opening) ? endingAt(body, last.index + last[0].length) : null;
     if (!ending) continue;
-    // Backticks in the middle of a script are the page's own.
     const start = ending.at + ending.skip;
     const [below] = body.slice(start, start + 2_000).split(/^[ \t]*(?:`{3}|~{3})/m, 1);
     if (!CODE_BELOW_RE.test(below)) return ending;
@@ -88,7 +85,6 @@ export function closeLiveBlocks(text: string): string {
     let closed = false;
     while (stop) {
       closed = !stop[1].trim() && !stop[3].trim() && stop[2].startsWith(run) && stop[1].length <= indent.length + 3;
-      // The next live block shows that this one is over.
       if (closed || (isLive && stop[2].startsWith(run) && mayHoldLive(stop[0]))) break;
       stop = nextFence(stop.index + stop[0].length);
     }

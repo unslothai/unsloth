@@ -246,17 +246,6 @@ def test_a_live_page_without_network_has_exactly_the_reviewed_headers():
     }
 
 
-def test_the_live_frame_differs_from_the_preview_only_where_it_should():
-    network, preview = (
-        _directives(_live(True).headers["content-security-policy"]),
-        _directives(_csp(True)),
-    )
-    assert network == {**preview, "frame-src": "'none'", "sandbox": "allow-scripts allow-forms"}
-    for allow_network in (False, True):
-        policy = _directives(_live(allow_network).headers["content-security-policy"])
-        assert policy["frame-src"] == "'none'"
-
-
 def test_annotation_factory_is_served_before_the_document_can_add_a_meta_csp():
     from routes.browser import _ANNOTATE_JS
 

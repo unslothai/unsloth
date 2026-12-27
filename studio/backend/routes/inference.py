@@ -4380,7 +4380,7 @@ from utils.current_date_prompt_settings import (
     template_system_turn,
     replace_current_date_prompt_lines,
 )
-from utils.live_page_frame import live_page_frame
+from utils.live_page_frame import LIVE_PAGE_FRAME_HTML
 from utils.live_replies_prompt import fit_live_replies, guide_fits, live_replies_prompt
 
 if TYPE_CHECKING:
@@ -4687,24 +4687,30 @@ async def artifact_preview_frame(allow_network: bool = False, live: bool = False
     plus the sandbox already gate it), so the CSP is chosen from allow_network and live alone.
     """
 
-    if live:
-        html, headers = live_page_frame(allow_network, _ARTIFACT_PREVIEW_FRAME_ANCESTORS)
-        return Response(content = html, media_type = "text/html; charset=utf-8", headers = headers)
     csp = (
         _ARTIFACT_PREVIEW_FRAME_NETWORK_CSP if allow_network else _ARTIFACT_PREVIEW_FRAME_STRICT_CSP
     )
     headers = {
         "Cache-Control": "no-store",
-        "Content-Security-Policy": csp,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
     }
+    if live:
+        # frame-src keeps the page at its own address: no other local app, no networked variant.
+        csp = csp.replace("object-src", "frame-src 'none'; object-src") + " allow-forms"
+        if not allow_network:
+            csp = csp.replace("'unsafe-inline' data:", "'unsafe-inline' 'unsafe-eval' data:")
+        # Its own process in Chromium 137+, so a stuck page doesn't freeze the others.
+        headers["Document-Isolation-Policy"] = (
+            "isolate-and-credentialless" if allow_network else "isolate-and-require-corp"
+        )
+    headers["Content-Security-Policy"] = csp
     if not allow_network:
         # A CSP does not cover WebRTC, which can still send data out. Chromium 152+ closes it on
         # this header; with network access it would also cut what the user allowed.
         headers["Connection-Allowlist"] = "()"
     return Response(
-        content = _artifact_preview_frame_html(),
+        content = LIVE_PAGE_FRAME_HTML if live else _artifact_preview_frame_html(),
         media_type = "text/html; charset=utf-8",
         headers = headers,
     )
@@ -7790,6 +7796,12 @@ async def _connection_own_prompt(
     return _OwnPrompt("needs_prompt" if unknown else "ready")
 
 
+def _request_date_line(request: Any, include_api_key: bool) -> str:
+    if _date_gate_blocks(request, include_api_key):
+        return ""
+    return current_date_prompt_line(request = request)
+
+
 def _prompt_day(date_line: str, request: Any) -> Any:
     from datetime import date
     if date_line:
@@ -7824,11 +7836,7 @@ def _apply_current_date_prompt(
 ) -> str:
     """Date and live replies guide go before the user's system prompt so a trailing instruction in
     it stays the last word."""
-    date_line = (
-        ""
-        if _date_gate_blocks(request, include_api_key)
-        else current_date_prompt_line(request = request)
-    )
+    date_line = _request_date_line(request, include_api_key)
     if not date_line and not guide:
         return system_prompt
     today = _prompt_day(date_line, request)
@@ -7893,11 +7901,7 @@ def _prepend_current_date_to_messages(
     A ``guide`` always gets a turn, with ``own_prompt`` behind it: the caller leaves the guide out
     where the server's own prompt would be lost.
     """
-    date_line = (
-        ""
-        if _date_gate_blocks(request, include_api_key)
-        else current_date_prompt_line(request = request)
-    )
+    date_line = _request_date_line(request, include_api_key)
     if not date_line and not guide:
         return messages
     copied = [dict(msg) for msg in messages]
@@ -7972,10 +7976,6 @@ def _system_text_holds(content: Any, text: str) -> bool:
     )
 
 
-def _has_system_message(messages: list[dict]) -> bool:
-    return any(m.get("role") in ("system", "developer") for m in messages)
-
-
 def _date_a_fitted_system_turn(
     messages: list[dict],
     request: Any,
@@ -7984,7 +7984,7 @@ def _date_a_fitted_system_turn(
 ) -> list[dict]:
     # a checkpoint block the fit prepended displaces the server's prompt anyway, so it takes the date
     # and the live replies guide.
-    if not _has_system_message(messages):
+    if not _has_system_turn(messages):
         return messages
     return _prepend_current_date_to_messages(
         messages, request, include_api_key = include_api_key, guide = guide
@@ -21097,7 +21097,7 @@ def _names_the_resident_model(resident: Optional[str], model_path: str) -> bool:
 
 
 def _has_system_turn(messages) -> bool:
-    return any(m.role in ("system", "developer") for m in messages)
+    return any(_is_system_turn(m) for m in messages)
 
 
 def _resident_ollama_system_prompt(llama_backend) -> str:
@@ -36348,7 +36348,7 @@ async def _proxy_to_external_provider(
     _date_provider_type = None if _external_nudge else provider_type
     _live_guide = _fitted_guide = _live_guide_for(payload, request, external_studio_tools)
     _own_prompt = _OwnPrompt("ready")
-    if _live_guide and not _has_system_message(chat_messages):
+    if _live_guide and not _has_system_turn(chat_messages):
         _own_prompt = await _connection_own_prompt(
             client,
             provider_type,
@@ -36370,7 +36370,7 @@ async def _proxy_to_external_provider(
         and _date_provider_type in ("llama_cpp", "custom")
         and not _date_gate_blocks(request, run_studio_tool_loop)
         and current_date_prompt_line(request = request)
-        and not _has_system_message(chat_messages)
+        and not _has_system_turn(chat_messages)
     ):
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
@@ -52407,6 +52407,7 @@ async def get_live_replies_state(
         if hidden or not await asyncio.to_thread(_loaded_satisfies, model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         from core.inference.npu_backend import peek_npu_backend
+
         on_npu = _resident_npu_model() is not None
         if not guide_fits(
             peek_npu_backend().loaded_context_length if on_npu else _monitor_context_length()

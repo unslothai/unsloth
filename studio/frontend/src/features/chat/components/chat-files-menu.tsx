@@ -284,7 +284,7 @@ function unfinishedName({ name, live }: ChatFile): string {
   return live?.kind === "drawing" ? name.replace(/\.svg$/, ".txt") : name;
 }
 
-export async function saveChatFile(file: ChatFile): Promise<void> {
+async function saveChatFile(file: ChatFile): Promise<void> {
   if (file.sandbox) {
     await saveSandboxFile(file.sandbox.sessionId, file.sandbox.name, file.name);
   } else if (file.dataUrl) {
@@ -348,7 +348,6 @@ export async function openChatFile(
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
   let blob: Blob;
-  // By its name, half a page would run, and a drawing that can't be shown would be a broken picture.
   let plainText = false;
   if (options.load) {
     blob = await options.load();

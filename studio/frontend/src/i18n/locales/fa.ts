@@ -8746,7 +8746,6 @@ export const fa = {
       startOver: "شروع دوباره",
     },
     details: {
-      title: "پاسخ‌های تعاملی",
       allowed: "مجاز",
       drawings: "طرح‌ها",
       drawingsAndPages: "طرح‌ها و صفحه‌ها",

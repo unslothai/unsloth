@@ -135,7 +135,6 @@ export function LiveDrawing({
     const prepare = async () => {
       if (still) return stillPicture(drawing, colors, copyWidth(drawing, picture.current), { font });
       const src = drawingAddress(styledDrawing(drawing, colors, { font }));
-      // Loading the address that is shown would start its animation over.
       if (src !== latest.current.src) await loadPicture(src);
       return src;
     };
@@ -170,6 +169,7 @@ export function LiveDrawing({
     onChoice("play");
   };
 
+  const playLabel = moving ? t("browser.video.pause") : t("browser.video.play");
   const title = liveTitle(fence, liveNames());
   const size = drawing ?? shown?.size;
   if (!size) {
@@ -192,7 +192,7 @@ export function LiveDrawing({
         buttons={
           moves && (
             <Button size="sm" variant="outline" onClick={moving ? pause : play}>
-              {moving ? t("browser.video.pause") : t("browser.video.play")}
+              {playLabel}
             </Button>
           )
         }
@@ -242,10 +242,7 @@ export function LiveDrawing({
             }
           >
             {moves && (
-              <LiveButton
-                label={moving ? t("browser.video.pause") : t("browser.video.play")}
-                onClick={moving ? pause : play}
-              >
+              <LiveButton label={playLabel} onClick={moving ? pause : play}>
                 {moving ? (
                   <HugeiconsIcon icon={PauseIcon} className="size-3.5" />
                 ) : (

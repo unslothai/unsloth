@@ -34,7 +34,6 @@ export function LivePageFrame({
   height: number | "100%";
   animated: boolean;
   onAsk: (text: string) => void;
-  /** The page ended while it had the keyboard. */
   onLeave: () => void;
 }) {
   const element = useRef<HTMLIFrameElement>(null);
@@ -93,7 +92,6 @@ export function LivePageFrame({
       onLoad={() => page.frameLoaded(frame.id, give)}
       className={cn(
         "block border-0 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-        // A page keeps 3px at its sides for focus rings. Without a ground of its own, its text still lines up.
         height === "100%" || ground ? "w-full" : "-mx-[3px] w-[calc(100%+6px)]",
         ground && "rounded-xl ring-1 ring-black/10 dark:ring-white/10",
       )}

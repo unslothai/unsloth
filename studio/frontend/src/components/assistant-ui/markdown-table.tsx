@@ -34,7 +34,7 @@ import {
 } from "streamdown";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 import { textDirection } from "./rehype-auto-direction";
-import { AsWrittenButton } from "./reply-shape-blocks";
+import { AsWrittenButton, ShapeToggle } from "./reply-shape-blocks";
 import { chartOf, figuresIn, textOf } from "./reply-shapes";
 import { ReplyShapesContext, useReplyChoice } from "./reply-shapes-context";
 
@@ -69,7 +69,6 @@ export function SidewaysScroll({ children }: { children: ReactNode }) {
     }
     const update = () => {
       const max = el.scrollWidth - el.clientWidth;
-      // From the left edge, as the fades are. Right to left, scrollLeft counts down from 0 at the right edge.
       const left = el.scrollLeft + (getComputedStyle(el).direction === "rtl" ? max : 0);
       el.toggleAttribute("data-fade-start", left > 1);
       el.toggleAttribute("data-fade-end", left < max - 1);
@@ -206,15 +205,7 @@ export function MarkdownTable({
       </TableScroll>
       <div className={large ? "aui-shape-actions" : "aui-md-table-actions"}>
         {chart && (
-          <button
-            type="button"
-            title={t("replyShapes.showChart")}
-            aria-label={t("replyShapes.showChart")}
-            aria-pressed={charted}
-            onClick={toggleChart}
-          >
-            <HugeiconsIcon icon={ChartColumnIcon} size={14} />
-          </button>
+          <ShapeToggle on={charted} onChange={toggleChart} label={t("replyShapes.showChart")} icon={ChartColumnIcon} />
         )}
         {!large && (
           <>

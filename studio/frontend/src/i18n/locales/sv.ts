@@ -8624,7 +8624,6 @@ export const sv = {
       startOver: "Börja om",
     },
     details: {
-      title: "Interaktiva svar",
       allowed: "Tillåtet",
       drawings: "Teckningar",
       drawingsAndPages: "Teckningar och sidor",

@@ -127,7 +127,6 @@ function readSvg(source: string): { alone: boolean; code: boolean; end: number |
   return { alone, code, end: closed ? end : null };
 }
 
-/** Where the drawing that a text begins with is complete, or null. */
 export function svgEnd(source: string): number | null {
   return readSvg(source)?.end ?? null;
 }
@@ -182,7 +181,6 @@ export interface HtmlFence {
 const FENCE_OPEN_RE = /^( {0,3})(`{3,})([^`\r\n]*)$/;
 
 // Line-based so multiple fences are found and backticks inside a <script> never split a block.
-// `skipLive` leaves out the blocks that a live reply draws itself.
 export function extractHtmlFences(text: string, skipLive = false): HtmlFence[] {
   const lines = text.split(/\r?\n/);
   const fences: HtmlFence[] = [];

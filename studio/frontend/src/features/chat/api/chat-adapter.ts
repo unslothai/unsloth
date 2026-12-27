@@ -6113,7 +6113,6 @@ export function createOpenAIStreamAdapter(
         survivingMessages,
         !queuedRunSettings && !continuation,
       );
-      // Decided once, so the request, the token count and the reply's mark agree.
       const liveMark = liveRepliesForRun({
         on: runtime.liveRepliesEnabled,
         characterRun,

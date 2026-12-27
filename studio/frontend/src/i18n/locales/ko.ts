@@ -8313,7 +8313,6 @@ export const ko = {
       startOver: "처음부터 다시 시작",
     },
     details: {
-      title: "인터랙티브 답변",
       allowed: "허용됨",
       drawings: "그림",
       drawingsAndPages: "그림 및 페이지",

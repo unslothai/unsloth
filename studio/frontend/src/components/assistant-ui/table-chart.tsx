@@ -3,6 +3,7 @@
 
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { useLocale } from "@/i18n";
+import { ticksAround } from "@/lib/written-numbers";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import {
   Bar,
@@ -42,16 +43,6 @@ const tooltip = (
     formatter={(_value, _name, item, at) => [item.payload.texts[at], item.payload.names[at]]}
   />
 );
-
-function ticksAround(values: number[]): number[] {
-  const [low, high] = [Math.min(...values), Math.max(...values)];
-  const rough = (high - low || Math.abs(high) || 1) / 4;
-  const size = 10 ** Math.floor(Math.log10(rough));
-  const step = size * ([1, 2, 2.5, 5].find((times) => times * size >= rough) ?? 10);
-  const first = Math.floor(low / step);
-  const last = Math.max(first + 1, Math.ceil(high / step));
-  return Array.from({ length: last - first + 1 }, (_, at) => (first + at) * step);
-}
 
 type Measure = { rem: number; widest: (texts: string[]) => number };
 

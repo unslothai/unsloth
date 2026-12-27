@@ -8486,7 +8486,6 @@ export const fr = {
       startOver: "Recommencer",
     },
     details: {
-      title: "Réponses interactives",
       allowed: "Autorisé",
       drawings: "Dessins",
       drawingsAndPages: "Dessins et pages",

@@ -11,7 +11,7 @@ import { type LiveFence, liveFence } from "../artifacts/html-fences.ts";
 import { closeLiveBlocks } from "./live-closing.ts";
 import { mayHoldLive } from "./live-word.ts";
 
-export type FoundLiveFence = LiveFence & { start: number; end: number; closed: boolean };
+type FoundLiveFence = LiveFence & { start: number; end: number; closed: boolean };
 
 const FENCE_RUN_RE = /^(?:`{3,}|~{3,})/;
 
@@ -29,7 +29,6 @@ function hasClosingLine(text: string, start: number, end: number): boolean {
   return close.test(text.slice(start + lastBreak + 1, end));
 }
 
-/** `start` and `end` count in closeLiveBlocks(reply). */
 export function findLiveFences(reply: string, pages?: boolean): FoundLiveFence[] {
   if (!mayHoldLive(reply)) return [];
   const text = closeLiveBlocks(reply);

@@ -106,7 +106,7 @@ type MessageLike = {
   metadata?: unknown;
 };
 
-export type LiveListing = { names: LiveNames; pages: boolean };
+type LiveListing = { names: LiveNames; pages: boolean };
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;

@@ -8783,7 +8783,6 @@ export const id = {
       startOver: "Mulai dari awal",
     },
     details: {
-      title: "Balasan interaktif",
       allowed: "Diizinkan",
       drawings: "Gambar",
       drawingsAndPages: "Gambar dan halaman",

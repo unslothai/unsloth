@@ -1075,7 +1075,6 @@ _GO_NO_SYSTEM_RE = re.compile(rf'\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_SYSTEM}\s+""',
 
 
 def _go_template_has_a_prompt(template: Any) -> bool:
-    """Whether an Ollama template writes words of its own only while a chat has no system turn."""
     if not isinstance(template, str):
         return False
 

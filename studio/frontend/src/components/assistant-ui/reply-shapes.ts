@@ -52,9 +52,9 @@ function elements(node: Element, ...tags: string[]): Element[] {
   );
 }
 
-export type TableCells = { headers: Element[]; rows: Element[][] };
+type TableCells = { headers: Element[]; rows: Element[][] };
 
-export function cellsOf(table: Element): TableCells | null {
+function cellsOf(table: Element): TableCells | null {
   const rows = elements(table, "thead", "tbody", "tfoot").flatMap((section) =>
     elements(section, "tr").map((row) => ({
       head: section.tagName === "thead",
@@ -122,7 +122,6 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const plain = (cell: Element) => textOf(cell).replaceAll(NO_TEXT, "").replace(/\s+/g, " ").trim();
   const names = cells.headers.map(plain);
   const columns = names.map((_, at) => cells.rows.map((row) => plain(row[at])));
-  // "11.2024" is a month: it has no value and says nothing about the decimal mark of the numbers.
   const areMonths = (column: string[]) => column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)) && isWrittenDate(text));
   const numbers = readWrittenColumns(columns.map((column) => (areMonths(column) ? [] : column)), decimalMarkOf(locale));
   const areIds = (at: number) =>

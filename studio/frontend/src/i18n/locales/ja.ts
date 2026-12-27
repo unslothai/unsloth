@@ -8276,7 +8276,6 @@ export const ja = {
       startOver: "最初からやり直す",
     },
     details: {
-      title: "インタラクティブ返信",
       allowed: "許可",
       drawings: "図",
       drawingsAndPages: "図とページ",

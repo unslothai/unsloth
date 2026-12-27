@@ -24,7 +24,6 @@ export type PageView = {
   built: BuiltPage | null;
   height: number | null;
   ground: string | null;
-  /** The ground is made of Studio's colours and changes with them. */
   themed: boolean;
   ran: boolean;
   errors: readonly PageError[];
@@ -57,7 +56,7 @@ export interface ManagedPage {
   remove: () => void;
 }
 
-export interface PageManagerDeps {
+interface PageManagerDeps {
   store: LivePagesStore;
   build: (
     block: PageBlock,

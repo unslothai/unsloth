@@ -4817,7 +4817,7 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
-export const DetachedChatContext = createContext(false);
+const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];

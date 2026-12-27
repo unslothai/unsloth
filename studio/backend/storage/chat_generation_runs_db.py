@@ -573,7 +573,6 @@ def _sync_assistant_status_locked(
 
 
 def _live_mark(request_payload: dict[str, Any]) -> Optional[str]:
-    """What the reply may hold, for its ``metadata.liveReplies``. The browser writes the same word."""
     if not request_payload.get("live_replies"):
         return None
     return "pages" if request_payload.get("live_pages") else "drawings"

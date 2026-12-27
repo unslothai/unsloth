@@ -196,7 +196,6 @@ export function buildCanvasFixPrompt(
       ? `${request}\nThis is a chat preview. Do not search the disk or web for the filename. Use browser_read_file and browser_edit_file if available. Otherwise use the HTML in this conversation or ask me for the source.`
       : `Fix the HTML preview from this chat. Return the corrected HTML in one code block. Work directly from the earlier HTML without tools. Only if the code was omitted, look it up with search_conversation or ask me to paste it.\nPreview label: "${name}".`;
   }
-  // A React preview's positions are in compiled code the model never saw.
   const errorLines = kind === "react" ? quotedErrors(errors, () => "") : quotedErrors(errors);
   return [prompt, ...errorLines].join("\n");
 }

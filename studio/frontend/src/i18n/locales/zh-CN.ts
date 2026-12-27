@@ -8211,7 +8211,6 @@ export const zhCN = {
       startOver: "重新开始",
     },
     details: {
-      title: "互动回复",
       allowed: "允许",
       drawings: "图形",
       drawingsAndPages: "图形和页面",

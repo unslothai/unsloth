@@ -631,7 +631,6 @@ class ChatLivePage(BaseModel):
     startMark: bool
     height: Optional[int] = None
     data: Optional[dict[str, str]] = None
-    updatedAt: int
 
 
 class ChatLivePagesResponse(BaseModel):

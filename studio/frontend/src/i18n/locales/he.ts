@@ -8447,7 +8447,6 @@ export const he = {
       startOver: "התחל מחדש",
     },
     details: {
-      title: "תשובות אינטראקטיביות",
       allowed: "מותר",
       drawings: "שרטוטים",
       drawingsAndPages: "שרטוטים ודפים",

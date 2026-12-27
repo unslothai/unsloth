@@ -3,7 +3,7 @@
 
 import { layOut } from "./drawing-layout.ts";
 
-export const SVG_NS = "http://www.w3.org/2000/svg";
+const SVG_NS = "http://www.w3.org/2000/svg";
 const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
 const KNOWN_PREFIX_NS = new Set([
   XMLNS_NS,
@@ -146,7 +146,6 @@ export function readDrawing(source: string, writing = false): Drawing | DrawingF
   if (isTooMuch(svg)) return "tooLarge";
   if (!writing && hidesPart(svg)) return "hiddenPart";
   const viewBox = layOut(svg, viewBoxOf(svg), writing);
-  // Again, because a box or an arrow becomes several parts.
   if (!viewBox || isTooMuch(svg)) return "tooLarge";
   const width = widthOf(svg, viewBox);
   svg.setAttribute("viewBox", viewBox.join(" "));

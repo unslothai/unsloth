@@ -8461,7 +8461,6 @@ export const it = {
       startOver: "Ricomincia",
     },
     details: {
-      title: "Risposte interattive",
       allowed: "Consentito",
       drawings: "Disegni",
       drawingsAndPages: "Disegni e pagine",

@@ -91,14 +91,6 @@ test("the card waits for the browser panel, and the files preference can decline
   assert.equal(sandboxHtmlAutoOpen({ ...live, panelAvailable: false, openFilesInBrowser: false }), "wait");
 });
 
-test("in a reply with live pages a page waits for the end, and doesn't open if the reply shows it", () => {
-  assert.equal(sandboxHtmlAutoOpen({ ...live, liveReply: "writing" }), "wait");
-  assert.equal(sandboxHtmlAutoOpen({ ...live, liveReply: "writing", openFilesInBrowser: false }), "wait");
-  assert.equal(sandboxHtmlAutoOpen({ ...live, liveReply: "showsPage" }), "never");
-  assert.equal(sandboxHtmlAutoOpen({ ...live, liveReply: "writing", messageCreatedAtMs: 3_999 }), "never");
-  assert.equal(sandboxHtmlAutoOpen({ ...live, liveReply: "writing", htmlFileCount: 2 }), "never");
-});
-
 test("a file that is gone reads as missing, anything else as a failure", () => {
   assert.equal(sandboxOpenFailure(new Error("HTTP 404")), "missing");
   assert.equal(sandboxOpenFailure(new Error("HTTP 410")), "missing");

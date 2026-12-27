@@ -12,12 +12,8 @@ import { validateChatSearch } from "../chat-search";
 
 const ANSWER_LIMIT_MS = 5000;
 
-function inTime<T>(answer: Promise<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("no answer in time")), ANSWER_LIMIT_MS);
-    void answer.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-}
+const inTime = <T>(answer: Promise<T>): Promise<T> =>
+  Promise.race([answer, new Promise<never>((_, reject) => setTimeout(reject, ANSWER_LIMIT_MS))]);
 
 async function command(name: "frozen_chat_read" | "frozen_chat_clear"): Promise<string | null> {
   try {

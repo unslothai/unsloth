@@ -221,10 +221,7 @@ def guide_fits(window: Optional[int], pages: Optional[str] = None) -> bool:
 
 
 def fit_live_replies(payload: Any, window: Optional[int]) -> None:
-    """Take out of a request what the context window has no room to teach: first pages, then drawings.
-
-    Only the window counts, not the length of the chat, so that every turn starts with the same prompt.
-    """
+    """Only the window counts, not the chat's length, so that every turn starts with the same prompt."""
     if not getattr(payload, "live_replies", None):
         return
     if payload.live_pages and not guide_fits(window, payload.live_pages):
@@ -234,10 +231,7 @@ def fit_live_replies(payload: Any, window: Optional[int]) -> None:
 
 
 def live_replies_prompt(payload: Any, python: bool = False) -> str:
-    """The guide for a chat or token count request, or "" when it didn't ask for live replies.
-
-    ``python``: Studio's own Python can save pages that this reader can load.
-    """
+    """``python``: Studio's own Python can save pages that this reader can load."""
     if not getattr(payload, "live_replies", None):
         return ""
     pages = getattr(payload, "live_pages", None)
@@ -245,5 +239,4 @@ def live_replies_prompt(payload: Any, python: bool = False) -> str:
 
 
 def is_live_replies_prompt(text: str) -> bool:
-    """Whether a text is exactly a guide, with nothing of the user's or the model's own around it."""
     return text in _GUIDES.values()

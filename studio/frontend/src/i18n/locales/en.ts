@@ -8444,7 +8444,6 @@ export const en = {
       startOver: "Start over",
     },
     details: {
-      title: "Live replies",
       allowed: "Allowed",
       drawings: "Drawings",
       drawingsAndPages: "Drawings and pages",

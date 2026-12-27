@@ -32,7 +32,6 @@ export function safeSvg(
 
 const RUNS = new Set(["script", "iframe", "frame", "embed", "object", "meta", "base"]);
 
-/** Takes out what could run once a drawing is a file of its own. Words in a foreignObject stay. */
 export function removeCode(svg: Element): void {
   for (const element of [svg, ...Array.from(svg.getElementsByTagName("*"))]) {
     if (RUNS.has(element.localName.toLowerCase())) {

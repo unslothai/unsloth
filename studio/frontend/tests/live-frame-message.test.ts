@@ -29,12 +29,6 @@ test("a height is a whole number up to 100,000", () => {
   }
 });
 
-test("a ground follows the theme only if the page says so", () => {
-  const ground = { event: "ground", color: "#f5f5f5" };
-  assert.deepEqual(read("ground", { color: "#f5f5f5", themed: true }), { ...ground, themed: true });
-  for (const themed of [undefined, false, "yes"]) assert.deepEqual(read("ground", { color: "#f5f5f5", themed }), { ...ground, themed: false });
-});
-
 test("progress is a map of texts, at most 20 KB as the server measures it", () => {
   const data = { best: "7", "": "" };
   assert.deepEqual(read("storage", { data }), { event: "storage", data });

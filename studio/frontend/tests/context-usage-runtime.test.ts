@@ -90,7 +90,6 @@ function harness(name = "ThreadContextUsageRecount") {
     threadScopedSettingsPending: false,
     queuedSettingsEpoch: 0,
     toolsEnabled: false,
-    allowArtifactNetworkAccess: false,
     supportsTools: true,
     supportsBuiltinImageGeneration: false,
     createImageEnabled: false,
@@ -285,7 +284,7 @@ test("changing reasoning after opening a legacy chat estimates and recounts its 
   assert.equal(h.world.recounts.length, 1);
 });
 
-for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "pageNetworkAccess", "tools"] as const) {
+for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "tools"] as const) {
   test(`returning to a saved reasoning mode recounts after ${setting} changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -303,8 +302,6 @@ for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "pa
       h.world.globalPrompt = { ...h.world.globalPrompt, systemPrompt: "Answer in English." };
     } else if (setting === "chatTemplate") {
       h.state.loadedChatTemplateOverride = "updated-template";
-    } else if (setting === "pageNetworkAccess") {
-      h.state.allowArtifactNetworkAccess = true;
     } else {
       h.state.toolsEnabled = true;
       h.state.queuedSettingsEpoch += 1;

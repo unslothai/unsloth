@@ -8823,7 +8823,6 @@ export const uk = {
       startOver: "Почати спочатку",
     },
     details: {
-      title: "Інтерактивні відповіді",
       allowed: "Дозволено",
       drawings: "Малюнки",
       drawingsAndPages: "Малюнки та сторінки",

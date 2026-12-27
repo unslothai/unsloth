@@ -8387,7 +8387,6 @@ export const hi = {
       startOver: "फिर से शुरू करें",
     },
     details: {
-      title: "इंटरैक्टिव जवाब",
       allowed: "अनुमति है",
       drawings: "ड्रॉइंग",
       drawingsAndPages: "ड्रॉइंग और पेज",

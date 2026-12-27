@@ -6,7 +6,6 @@
 import "@/i18n/en/surfaces";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { authFetch } from "@/features/auth";
 import { openHtmlInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
@@ -27,7 +26,7 @@ import { buildPageFixPrompt } from "../artifacts/canvas-console";
 import type { LiveFence } from "../artifacts/html-fences";
 import { needsNode } from "../artifacts/react-preview/node-availability";
 import { getArtifactFilename } from "../artifacts/types";
-import { CodeWithNote, LiveActions, LiveButton, useCodeView } from "./live-actions";
+import { CodeWithNote, LiveActions, LiveButton, LiveMenuItem, useCodeView } from "./live-actions";
 import { LiveExpand, useExpansion } from "./live-expand";
 import { LivePageFrame } from "./live-page-frame";
 import { useLiveReply } from "./live-reply";
@@ -198,7 +197,6 @@ export default function LivePage({
   useEffect(() => {
     if (!running) close();
   }, [running, close]);
-  // A page that grows under the reader's hand grows downwards.
   useLayoutEffect(() => {
     const inside = document.activeElement;
     if (running && inside?.tagName === "IFRAME" && place.current?.contains(inside)) detachFromBottom();
@@ -360,14 +358,8 @@ export default function LivePage({
             onExpand={expansion.expand}
             more={
               <>
-                <DropdownMenuItem onSelect={startOver}>
-                  <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} />
-                  {t("liveReplies.page.startOver")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={openBeside}>
-                  <HugeiconsIcon icon={LayoutAlignRightIcon} strokeWidth={1.75} />
-                  {t("liveReplies.page.openBeside")}
-                </DropdownMenuItem>
+                <LiveMenuItem icon={Refresh01Icon} label={t("liveReplies.page.startOver")} onSelect={startOver} />
+                <LiveMenuItem icon={LayoutAlignRightIcon} label={t("liveReplies.page.openBeside")} onSelect={openBeside} />
               </>
             }
           >

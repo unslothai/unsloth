@@ -8798,7 +8798,6 @@ export const cs = {
       startOver: "Začít znovu",
     },
     details: {
-      title: "Interaktivní odpovědi",
       allowed: "Povoleno",
       drawings: "Nákresy",
       drawingsAndPages: "Nákresy a stránky",

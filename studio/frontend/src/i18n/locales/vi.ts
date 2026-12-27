@@ -8776,7 +8776,6 @@ export const vi = {
       startOver: "Bắt đầu lại",
     },
     details: {
-      title: "Câu trả lời tương tác",
       allowed: "Được phép",
       drawings: "Bản vẽ",
       drawingsAndPages: "Bản vẽ và trang",

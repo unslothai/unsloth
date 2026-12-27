@@ -25,17 +25,15 @@ export async function chatFont(): Promise<PageFont> {
   const chat = document.querySelector(".aui-thread-root") ?? document.body;
   const family = getComputedStyle(chat).fontFamily;
   const size = useAppearanceCustomStore.getState().customization.uiFontSize ?? UI_FONT_SIZE_RANGE.default;
-  if (!/^["']?Inter Variable/.test(family)) {
-    if (latest?.family !== family || latest.size !== size) latest = { family, face: "", size };
-    return latest;
+  let file = "";
+  if (/^["']?Inter Variable/.test(family)) {
+    try {
+      file = await (face ??= loadInter());
+    } catch {
+      face = null;
+      return { family, face: "", size };
+    }
   }
-  face ??= loadInter();
-  try {
-    const file = await face;
-    if (latest?.family !== family || latest.face !== file || latest.size !== size) latest = { family, face: file, size };
-    return latest;
-  } catch {
-    face = null;
-    return { family, face: "", size };
-  }
+  if (latest?.family !== family || latest.face !== file || latest.size !== size) latest = { family, face: file, size };
+  return latest;
 }

@@ -245,17 +245,15 @@ export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<v
 }
 
 async function withTitledLiveBlocks(messages: MessageRecord[]): Promise<MessageRecord[]> {
-  if (!messages.some((message) => mayHoldLive(contentText(message)))) return messages;
+  const texts = messages.flatMap(({ content }) =>
+    Array.isArray(content) ? content.map((part) => (part.type === "text" ? part.text : "")) : String(content ?? ""),
+  );
+  if (!texts.some(mayHoldLive)) return messages;
   const [{ messagesWithLiveTitles }, { liveNames }] = await Promise.all([
     import("../live/live-text"),
     import("../live/live-names"),
   ]);
   return messagesWithLiveTitles(messages, liveNames());
-}
-
-function contentText({ content }: MessageRecord): string {
-  if (!Array.isArray(content)) return String(content ?? "");
-  return content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 }
 
 async function regenerateChatTitleNow(

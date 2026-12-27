@@ -8835,7 +8835,6 @@ export const pl = {
       startOver: "Zacznij od nowa",
     },
     details: {
-      title: "Interaktywne odpowiedzi",
       allowed: "Dozwolone",
       drawings: "Rysunki",
       drawingsAndPages: "Rysunki i strony",

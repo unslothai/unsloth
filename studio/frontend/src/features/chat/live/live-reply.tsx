@@ -11,7 +11,7 @@ import { cutOffLiveSource } from "./live-fences";
 import { type LiveMark, liveMarkOf } from "./live-replies";
 import { type SavedPage, savedPages } from "./python-page";
 
-export type LiveReply = {
+type LiveReply = {
   messageId: string;
   partIndex: number;
   mark: LiveMark;

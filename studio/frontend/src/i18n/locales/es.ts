@@ -8462,7 +8462,6 @@ export const es = {
       startOver: "Empezar de nuevo",
     },
     details: {
-      title: "Respuestas interactivas",
       allowed: "Permitido",
       drawings: "Dibujos",
       drawingsAndPages: "Dibujos y páginas",

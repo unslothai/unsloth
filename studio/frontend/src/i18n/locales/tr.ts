@@ -8774,7 +8774,6 @@ export const tr = {
       startOver: "Baştan başla",
     },
     details: {
-      title: "Etkileşimli yanıtlar",
       allowed: "İzin verilen",
       drawings: "Çizimler",
       drawingsAndPages: "Çizimler ve sayfalar",

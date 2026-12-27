@@ -18,7 +18,7 @@ import { ExpandArrowsIcon } from "@/lib/expand-icons";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { CodeXmlIcon, Download01Icon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { canExpand } from "./live-expand";
 import { useLiveReply } from "./live-reply";
@@ -28,8 +28,6 @@ export function useCodeView() {
   const [showCode, setCodeShown] = useState(false);
   const detachFromBottom = useDetachThreadFromBottom();
   const { running = false } = useLiveReply() ?? {};
-  // The button that was pressed goes away, so the block takes the keyboard. A menu or the large view
-  // hands it back to that button as it closes, hence the wait.
   const keepFocus = useCallback(() => {
     window.setTimeout(() => place.current?.focus({ preventScroll: true }));
   }, []);
@@ -63,6 +61,15 @@ export function LiveButton({
     <button type="button" title={label} aria-label={label} onClick={onClick}>
       {children}
     </button>
+  );
+}
+
+export function LiveMenuItem({ icon, label, onSelect }: { icon: IconSvgElement; label: string; onSelect: () => void }) {
+  return (
+    <DropdownMenuItem onSelect={onSelect}>
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} />
+      {label}
+    </DropdownMenuItem>
   );
 }
 
@@ -109,18 +116,9 @@ export function LiveActions({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4} className="w-auto min-w-40">
-          <DropdownMenuItem onSelect={onCode}>
-            <HugeiconsIcon icon={CodeXmlIcon} strokeWidth={1.75} />
-            {t("chatFiles.summary.code")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void copy()}>
-            <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} />
-            {t("messageActions.copy")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void download()}>
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
-            {t("imageViewer.download")}
-          </DropdownMenuItem>
+          <LiveMenuItem icon={CodeXmlIcon} label={t("chatFiles.summary.code")} onSelect={onCode} />
+          <LiveMenuItem icon={Copy01Icon} label={t("messageActions.copy")} onSelect={() => void copy()} />
+          <LiveMenuItem icon={Download01Icon} label={t("imageViewer.download")} onSelect={() => void download()} />
           {more}
         </DropdownMenuContent>
       </DropdownMenu>

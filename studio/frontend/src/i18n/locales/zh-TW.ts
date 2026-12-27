@@ -8384,7 +8384,6 @@ export const zhTW = {
       startOver: "重新開始",
     },
     details: {
-      title: "互動回覆",
       allowed: "允許",
       drawings: "圖形",
       drawingsAndPages: "圖形和頁面",

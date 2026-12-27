@@ -13779,7 +13779,6 @@ def _is_page(name: str) -> bool:
 
 
 def _page_version(workdir: "str | None", name: str) -> "str | None":
-    """Hash of the stored copy of a page; None without history, so the entry keeps name and size."""
     if not workdir or file_history.current_turn() is None:
         return None
     try:
@@ -13795,7 +13794,6 @@ def _file_entry(
     size: "int | None",
     edited: bool = False,
 ) -> dict:
-    """One row of the file list; a page also carries its version when history has one."""
     entry = {"name": name, "size": size}
     version = _page_version(workdir, name) if _is_page(name) else None
     if version is not None:
@@ -13805,27 +13803,20 @@ def _file_entry(
     return entry
 
 
-def _edit_file_created_sentinel(target: str, workdir: str) -> str:
-    name = _edit_file_downloadable_name(target, workdir)
-    if name is None:
-        return ""
-    try:
-        size = os.stat(target).st_size
-    except OSError:
-        return ""
-    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size)])
-
-
-def _edit_file_edited_sentinel(target: str, workdir: str) -> str:
+def _edit_file_sentinel(
+    target: str,
+    workdir: str,
+    edited: bool = False,
+) -> str:
     """Only a page is listed after an edit, so a reply shows the version the edit left."""
     name = _edit_file_downloadable_name(target, workdir)
-    if name is None or not _is_page(name):
+    if name is None or (edited and not _is_page(name)):
         return ""
     try:
         size = os.stat(target).st_size
     except OSError:
         return ""
-    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size, edited = True)])
+    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size, edited)])
 
 
 def _edit_file_parent(
@@ -14113,9 +14104,9 @@ def _edit_file(
     finally:
         _history_end_file(history)
     if session_id and created:
-        text += _edit_file_created_sentinel(created[0], _get_workdir(session_id))
+        text += _edit_file_sentinel(created[0], _get_workdir(session_id))
     elif session_id and edited:
-        text += _edit_file_edited_sentinel(edited[0], _get_workdir(session_id))
+        text += _edit_file_sentinel(edited[0], _get_workdir(session_id), edited = True)
     return text
 
 

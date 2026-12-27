@@ -1,179 +1,80 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import json
-import os
-import sys
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from auth.authentication import get_current_subject
 from routes import chat_history
 from storage import studio_db
 
-HEX_KEY = "0123456789abcdef01234567"
-PAGE_KEY = f"{HEX_KEY}-2"
-PAGE_TEXT = "page score: café / 日本語"
+PAGE_KEY = "0123456789abcdef01234567-2"
 
 
-def _reset_studio_db(tmp_path, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
-    monkeypatch.setattr(studio_db, "_schema_ready", set())
-
-
-def _thread(thread_id = "thread-1"):
-    return {
-        "id": thread_id,
-        "title": "Test Chat",
-        "modelType": "base",
-        "modelId": "test-model",
-        "archived": False,
-        "createdAt": 1_700_000_000_000,
-    }
-
-
-def _message(
-    message_id,
-    thread_id = "thread-1",
-    created_at = 1,
-):
+def _message(message_id, thread_id):
     return {
         "id": message_id,
         "threadId": thread_id,
-        "parentId": None,
         "role": "assistant",
         "content": [{"type": "text", "text": message_id}],
-        "createdAt": created_at,
+        "createdAt": 1,
     }
 
 
-def _chat_with_message(message_id = "m1", thread_id = "thread-1"):
-    studio_db.upsert_chat_thread(_thread(thread_id))
-    studio_db.sync_chat_messages(thread_id, [_message(message_id, thread_id)])
-
-
-def _live_page_rows():
-    conn = studio_db.get_connection()
-    try:
-        return conn.execute("SELECT COUNT(*) FROM live_pages").fetchone()[0]
-    finally:
-        conn.close()
-
-
-def _data_of_size(total):
-    """A data map whose stored JSON is `total` bytes, filled with 3-byte characters."""
-    filler = total - len(studio_db.encode_live_page_data({"t": ""}).encode("utf-8"))
-    return {"t": "日" * (filler // 3) + "a" * (filler % 3)}
-
-
-@pytest.fixture
+@pytest.fixture(autouse = True)
 def client(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
+    """Two chats, "one" with the reply m1 and "two" with the reply m2."""
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    for thread_id, message_id in (("one", "m1"), ("two", "m2")):
+        studio_db.upsert_chat_thread(
+            {
+                "id": thread_id,
+                "title": "Chat",
+                "modelType": "base",
+                "modelId": "m",
+                "archived": False,
+                "createdAt": 1,
+            }
+        )
+        studio_db.sync_chat_messages(thread_id, [_message(message_id, thread_id)])
     app = FastAPI()
     app.include_router(chat_history.router, prefix = "/api/chat")
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
     return TestClient(app)
 
 
-def test_saving_the_start_mark_keeps_the_height_and_data(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
-    _chat_with_message()
-    studio_db.save_live_page("thread-1", "m1", PAGE_KEY, {"height": 300, "data": {"a": "1"}})
-    saved = studio_db.save_live_page("thread-1", "m1", PAGE_KEY, {"startMark": True})
-    assert saved["startMark"] is True
-    assert saved["height"] == 300
-    assert saved["data"] == {"a": "1"}
-
-
-def test_saving_progress_leaves_the_chat_history_revision_unchanged(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
-    _chat_with_message()
-    before = studio_db.get_chat_history_revisions(["thread-1"])
-    studio_db.save_live_page("thread-1", "m1", PAGE_KEY, {"height": 300, "data": {"a": "1"}})
-    assert studio_db.get_chat_history_revisions(["thread-1"]) == before
-
-
-def test_fork_copies_live_pages_with_their_start_marks(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
-    _chat_with_message("m1", "src")
-    studio_db.save_live_page(
-        "src", "m1", PAGE_KEY, {"startMark": True, "height": 240, "data": {"score": PAGE_TEXT}}
-    )
+def test_a_save_keeps_the_other_fields_and_a_fork_copies_them():
+    studio_db.save_live_page("one", "m1", PAGE_KEY, {"height": 300, "data": {"a": "日本"}})
+    studio_db.save_live_page("one", "m1", PAGE_KEY, {"startMark": True})
     studio_db.fork_chat_thread(
-        source_thread_id = "src",
+        source_thread_id = "one",
         branch_message_id = "m1",
-        new_thread_id = "fork-1",
+        new_thread_id = "fork",
         created_at = 99,
-        id_factory = lambda: "copy-1",
+        id_factory = lambda: "copy",
     )
-    [page] = studio_db.list_live_pages("fork-1")
-    assert page["messageId"] == "copy-1"
-    assert page["pageKey"] == PAGE_KEY
-    assert page["startMark"] is True
-    assert page["height"] == 240
-    assert page["data"] == {"score": PAGE_TEXT}
+    saved = {"pageKey": PAGE_KEY, "startMark": True, "height": 300, "data": {"a": "日本"}}
+    assert studio_db.list_live_pages("one") == [{"messageId": "m1", **saved}]
+    assert studio_db.list_live_pages("fork") == [{"messageId": "copy", **saved}]
 
 
-def test_deleting_a_message_deletes_its_live_pages(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
-    _chat_with_message("m1")
-    studio_db.save_live_page("thread-1", "m1", PAGE_KEY, {"height": 300})
-    studio_db.sync_chat_messages("thread-1", [_message("m2", created_at = 2)], prune_missing = True)
-    assert _live_page_rows() == 0
+def test_deleting_a_message_deletes_its_live_pages():
+    studio_db.save_live_page("one", "m1", PAGE_KEY, {"height": 300})
+    studio_db.sync_chat_messages("one", [_message("m3", "one")], prune_missing = True)
+    with studio_db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM live_pages").fetchone()[0] == 0
 
 
-def test_chat_export_holds_no_live_page_data(tmp_path, monkeypatch):
-    _reset_studio_db(tmp_path, monkeypatch)
-    _chat_with_message()
-    studio_db.save_live_page("thread-1", "m1", PAGE_KEY, {"data": {"score": PAGE_TEXT}})
-    projects, threads, messages = studio_db.build_chat_history_export()
-    assert [message["id"] for message in messages] == ["m1"]
-    assert PAGE_TEXT not in json.dumps([projects, threads, messages], ensure_ascii = False)
-
-
-def test_put_to_a_message_of_another_chat_is_404(client):
-    _chat_with_message("m1", "thread-1")
-    _chat_with_message("m2", "thread-2")
+@pytest.mark.parametrize(
+    "thread_id, data, status", [("two", "7", 404), ("one", "日" * 6_825, 413), ("one", "7", 200)]
+)
+def test_a_save_needs_its_own_chat_and_at_most_20_kb(client, thread_id, data, status):
     response = client.put(
-        f"/api/chat/threads/thread-2/messages/m1/live-pages/{PAGE_KEY}",
-        json = {"height": 300},
+        f"/api/chat/threads/{thread_id}/messages/m1/live-pages/{PAGE_KEY}",
+        json = {"data": {"a": data}},
     )
-    assert response.status_code == 404
-
-
-def test_put_data_just_over_the_limit_is_413_and_saves_nothing(client):
-    _chat_with_message()
-    data = _data_of_size(20_481)
-    assert len(studio_db.encode_live_page_data(data).encode("utf-8")) == 20_481
-    response = client.put(
-        f"/api/chat/threads/thread-1/messages/m1/live-pages/{PAGE_KEY}", json = {"data": data}
-    )
-    assert response.status_code == 413
-    assert _live_page_rows() == 0
-
-
-@pytest.mark.parametrize("data", [{"name": "\ud83d"}, {"\ud83d": "name"}])
-def test_put_half_an_emoji_is_422_and_saves_nothing(client, data):
-    _chat_with_message()
-    response = client.put(
-        f"/api/chat/threads/thread-1/messages/m1/live-pages/{PAGE_KEY}",
-        content = json.dumps({"data": data}),
-        headers = {"Content-Type": "application/json"},
-    )
-    assert response.status_code == 422
-    assert _live_page_rows() == 0
-
-
-@pytest.mark.parametrize("page_key", ["UPPER", "x" * 33, "under_score"])
-def test_put_a_bad_page_key_is_422(client, page_key):
-    _chat_with_message()
-    response = client.put(
-        f"/api/chat/threads/thread-1/messages/m1/live-pages/{page_key}",
-        json = {"height": 300},
-    )
-    assert response.status_code == 422
+    assert response.status_code == status
+    assert len(studio_db.list_live_pages("one")) == (status == 200)

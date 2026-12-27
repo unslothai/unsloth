@@ -176,7 +176,6 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
 
 
 def _content_digest(workdir: str, rel: str, size: int) -> Optional[str]:
-    """SHA-256 of the file's content, or None when it no longer has ``size`` bytes."""
     try:
         fd = os.open(
             os.path.join(workdir, rel),
@@ -595,7 +594,6 @@ class FileHistory:
         return wrote
 
     def stored_version(self, workdir: str, rel: str) -> Optional[str]:
-        """Digest of the stored copy of ``rel``, while the file on disk still is that copy."""
         workdir = os.path.realpath(workdir)
         with self._lock:
             entry = self._load_state(workdir).get(rel)
@@ -609,7 +607,6 @@ class FileHistory:
             return entry.blob
 
     def read_version(self, workdir: str, rel: str, digest: str) -> Optional[bytes]:
-        """The stored copy with ``digest`` of ``rel``, if this folder recorded it under that name."""
         workdir = os.path.realpath(workdir)
         with self._lock:
             known = self._load_state(workdir).get(rel)

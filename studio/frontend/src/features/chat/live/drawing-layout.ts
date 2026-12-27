@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { readWrittenNumber, settledMark } from "../../../lib/written-numbers.ts";
+import { readWrittenNumber, settledMark, ticksAround } from "../../../lib/written-numbers.ts";
 import { pictureSpace } from "./box-picture.ts";
 
 type ViewBox = readonly [x: number, y: number, width: number, height: number];
@@ -58,7 +58,6 @@ export function runsThrough(d: string, thick: number, { x, y, w, h }: Rect): boo
   if (!pen) return false;
   const path = new Path2D(d);
   const wide = Math.max(4, thick);
-  // Once with a stroke as wide as the words: most lines are nowhere near them.
   pen.lineCap = pen.lineJoin = "round";
   pen.lineWidth = wide + Math.hypot(w, h);
   const near = pen.isPointInStroke(path, x + w / 2, y + h / 2);
@@ -95,7 +94,7 @@ function narrowest(text: string, size: number): number {
   return Math.max(textWidth(text, size) / 2.4, ...words.map((word) => textWidth(word.trimEnd(), size)));
 }
 
-function add(parent: Element, name: string, attributes: Record<string, string | number | null>): Element {
+export function add(parent: Element, name: string, attributes: Record<string, string | number | null>): Element {
   const element = (parent.ownerDocument as Document).createElementNS("http://www.w3.org/2000/svg", name);
   for (const [key, value] of Object.entries(attributes)) {
     if (value !== null && value !== "") element.setAttribute(key, typeof value === "number" ? String(Math.round(value * 10) / 10) : value);
@@ -297,7 +296,6 @@ function readArrows(elements: Element[], boxes: Box[]): Arrow[] {
     );
     if (!from || !to) return [];
     const text = wordsOf(element);
-    // Its arrow leads around the box that both are listed in, so its words say which two are meant.
     const listed = from.box === to.box && (from.element !== from.box.element || to.element !== to.box.element);
     const ends = listed ? [...new Set([from.element, to.element].map(wordsOf))].filter(Boolean).join(" → ") : "";
     return [{ element, text: [ends, text].filter(Boolean).join(": "), from: from.box, to: to.box }];
@@ -433,7 +431,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
   // Each arrow looks through the whole grid for its way. This much takes about half a second.
   if (arrows.length * ((columns * rows) ** 1.5 + arrows.length * 3) > 90_000) return null;
   const ways: Way[] = [];
-  // A loop comes last: it can take any corner of its box that the others leave free.
   const far = (arrow: Arrow) => (loops(arrow) ? 99 : Math.abs(arrow.from.col - arrow.to.col) + Math.abs(arrow.from.row - arrow.to.row));
   for (const arrow of [...arrows].sort((a, b) => far(a) - far(b))) {
     ways.push({ arrow, spots: findWay(arrow, first, columns, rows, ways) });
@@ -473,8 +470,6 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
     const beside = parts.flat().filter((part) => part.upright === upright && part.along === along);
     const reach = Math.max(...beside.map((part) => Math.abs(part.at)));
     const half = (upright ? gap : rowGap) / 2;
-    // Lanes at the edge move away from the boxes. All others share the side of a box, or the space between two.
-    // With nothing but loops there, they stay close, or a wide gap would make the whole picture smaller.
     const away = upright && beside.every(({ way }) => loops(way.arrow)) ? reach + LANE - half : Math.max(0, reach + LANE - half);
     if (along === 0) return middle + at - away;
     if (along === (upright ? columns : rows) * 2) return middle + at + away;
@@ -578,15 +573,7 @@ function drawSequence(page: Element, elements: Element[], arrowElements: Element
   return [...boxes, ...words, { x: 0, y: 0, w: 1, h: y + 2 }];
 }
 
-function ticksFor(values: number[]): number[] {
-  const [low, high] = [Math.min(0, ...values), Math.max(0, ...values)];
-  const rough = (high - low || 1) / 4;
-  const size = 10 ** Math.floor(Math.log10(rough));
-  const step = size * ([1, 2, 2.5, 5].find((times) => times * size >= rough) ?? 10);
-  const first = Math.floor(low / step);
-  const last = Math.max(first + 1, Math.ceil(high / step));
-  return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toPrecision(12)));
-}
+const ticksFor = (values: number[]) => ticksAround([0, ...values]).map((tick) => Number(tick.toPrecision(12)));
 
 const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--ink)"];
 const PLOT_HEIGHT = 230;
@@ -594,12 +581,10 @@ const TIMES: Record<string, number> = { k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 
 
 const amountsIn = (element: Element) => (element.getAttribute("value") ?? "").split(/,?(?:[\s;]+|$)/).filter(Boolean);
 
-/** The numbers of one chart, read together: "3,5" beside "1,250" tells what its comma means. NaN is no number. */
 function readAmounts(texts: string[], bars = texts.length): number[] {
   const numbers = texts.map(readWrittenNumber);
   const mark = settledMark([numbers.filter((number) => number !== null)], ".");
   const timesOf = (unit: string) => TIMES[unit.replace(/\p{Sc}/gu, "")] ?? 0;
-  // A chart in thousands stays in thousands, and a level without the "K" of all its bars means it too.
   const used = new Set(numbers.slice(0, bars).flatMap((number) => (number ? timesOf(number.unit) : [])));
   const all = (used.size === 1 && Math.max(...used)) || 1;
   return numbers.map((number, i) => {
@@ -613,7 +598,6 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
   const written = bars.map((bar) => amountsIn(bar).slice(0, SERIES.length));
   const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")], written.flat().length);
   const ticks = ticksFor(amounts.filter(Number.isFinite));
-  // What is left of the amounts belongs to the levels.
   const values = written.map((texts) => amounts.splice(0, texts.length));
   const [low, high] = [ticks[0], ticks[ticks.length - 1]];
   const series = Math.max(1, ...values.map(({ length }) => length));
@@ -794,7 +778,6 @@ function drawLabels(page: Element, elements: Element[], [x, y, width, height]: V
   return [x - side, top, width + 2 * side, bottom - top];
 }
 
-/** Null for a diagram that would hold up the window for too long. */
 export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBox | null {
   const named = (name: string) => Array.from(svg.getElementsByTagName(name));
   const boxes = named("box").filter((box) => (box.parentNode as Element).localName !== "box");

@@ -3,7 +3,6 @@
 
 type Bounds = readonly [left: number, top: number, right: number, bottom: number];
 type Point = readonly [x: number, y: number];
-/** Scale and shift, first for x and then for y. */
 type Place = readonly [scaleX: number, scaleY: number, x: number, y: number];
 type Seen = { bounds: Bounds; moves: boolean };
 type TextWidth = (text: string, size: number) => number;
@@ -21,7 +20,6 @@ const NUMBERS_IN_COMMAND: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, c: 
 const PLACE_NAME_RE = /^(?:[xy][12]?|c[xy]|d|points)$/;
 
 const numbersIn = (text: string | null) => (text?.match(NUMBER_RE) ?? []).map(Number);
-/** An attribute of a shape, or of the groups around it. */
 function inherited(shape: Element, name: string): string | null {
   for (let at: Element | null = shape; at && (at === shape || at.localName === "g"); at = at.parentNode as Element | null) {
     const value = at.getAttribute(name);
@@ -40,9 +38,7 @@ function boundsOf(points: readonly Point[]): Bounds {
   return [least(xs), least(ys), most(xs), most(ys)];
 }
 
-/** Where an arc reaches farthest between its two ends. */
 function arcPoints([x, y]: Point, [rx, ry, turn, large, sweep, toX, toY]: number[]): Point[] {
-  // A flat arc is measured as a circle and pressed flat again.
   const flat = turn % 180 === 0 && rx && ry ? Math.abs(ry / rx) : 1;
   const [halfX, halfY] = [(toX - x) / 2, (toY - y) / 2 / flat];
   const half = Math.hypot(halfX, halfY);
@@ -98,7 +94,6 @@ function pathPoints(d: string): Point[] {
       else at = steps[steps.length - 1];
       if (name === "a") points.push(...arcPoints(from, [...step.slice(0, 5), ...at]));
       if (name === "s" || name === "t") {
-        // The first bend of these mirrors the last one of the curve before.
         const family = name === "s" ? /[cs]/ : /[qt]/;
         const known: Point = bend && family.test(bend.name) ? bend.point : from;
         steps.unshift([2 * from[0] - known[0], 2 * from[1] - known[1]]);
@@ -178,12 +173,10 @@ const isMoved = (shape: Element) =>
       (child.localName === "animate" && PLACE_NAME_RE.test(child.getAttribute("attributeName") ?? "")),
   );
 
-/** What can be seen of the shapes, or null if that can't be told from their numbers alone. */
 function seenOf(shapes: readonly Element[], outer: Place, moved: boolean, textWidth: TextWidth): Seen[] | null {
   const all: Seen[] = [];
   for (const shape of shapes) {
     const turned = /rotate|matrix|skew/i.test(shape.getAttribute("transform") ?? "");
-    // A class or a style of its own may move it.
     const styled = shape.getAttribute("class") || /transform|translate|animation/i.test(shape.getAttribute("style") ?? "");
     if (turned || styled || shape.localName === "use" || shape.getAttribute("clip-path") || shape.getAttribute("mask")) return null;
     const place = placeIn(shape, outer);
@@ -211,12 +204,10 @@ export function pictureSpace(shapes: Element[], textWidth: TextWidth): string {
   let background = false;
   const seen = all.flatMap(({ moves, bounds }): Bounds[] => {
     const [left, top, right, bottom] = bounds;
-    // A background may be larger than the space.
     const covers = left <= 0 && top <= 0 && right >= WIDE && bottom >= HIGH;
     background ||= covers;
     if (covers) return [];
     if (!moves) return [bounds];
-    // What moves may come in from outside, so only its part inside counts.
     const inside: Bounds = [Math.max(left, 0), Math.max(top, 0), Math.min(right, WIDE), Math.min(bottom, HIGH)];
     return inside[0] < inside[2] && inside[1] < inside[3] ? [inside] : [];
   });

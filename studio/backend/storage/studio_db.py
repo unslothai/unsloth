@@ -6397,12 +6397,10 @@ def _live_page_from_row(row: sqlite3.Row) -> dict:
         "startMark": bool(row["start_mark"]),
         "height": row["height"],
         "data": json.loads(row["data_json"]) if row["data_json"] is not None else None,
-        "updatedAt": int(row["updated_at"]),
     }
 
 
 def list_live_pages(thread_id: str) -> Optional[list[dict]]:
-    """A chat's live pages, or None when the chat does not exist."""
     conn = get_connection()
     try:
         if conn.execute("SELECT 1 FROM chat_threads WHERE id = ?", (thread_id,)).fetchone() is None:
@@ -6424,10 +6422,9 @@ def list_live_pages(thread_id: str) -> Optional[list[dict]]:
 def save_live_page(
     thread_id: str, message_id: str, page_key: str, changes: dict[str, Any]
 ) -> Optional[dict]:
-    """Saves only the fields in `changes`; None when the message is not in this chat."""
-    values: dict[str, Any] = {}
+    values: dict[str, Any] = {"updated_at": now_ms()}
     if "startMark" in changes:
-        values["start_mark"] = 1 if changes["startMark"] else 0
+        values["start_mark"] = int(changes["startMark"])
     if "height" in changes:
         values["height"] = changes["height"]
     if "data" in changes:
@@ -6443,21 +6440,12 @@ def save_live_page(
         if owner is None:
             conn.rollback()
             return None
-        now = now_ms()
-        conn.execute(
-            "INSERT INTO live_pages (message_id, page_key, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(message_id, page_key) DO NOTHING",
-            (message_id, page_key, now),
-        )
-        if values:
-            assignments = ", ".join(f"{column} = ?" for column in (*values, "updated_at"))
-            conn.execute(
-                f"UPDATE live_pages SET {assignments} WHERE message_id = ? AND page_key = ?",
-                (*values.values(), now, message_id, page_key),
-            )
         row = conn.execute(
-            "SELECT * FROM live_pages WHERE message_id = ? AND page_key = ?",
-            (message_id, page_key),
+            f"INSERT INTO live_pages (message_id, page_key, {', '.join(values)}) "
+            f"VALUES (?, ?{', ?' * len(values)}) ON CONFLICT(message_id, page_key) DO UPDATE SET "
+            + ", ".join(f"{column} = excluded.{column}" for column in values)
+            + " RETURNING *",
+            (message_id, page_key, *values.values()),
         ).fetchone()
         conn.commit()
         return _live_page_from_row(row)

@@ -35,7 +35,6 @@ function endedBlocks(message: ThreadMessage, messages: readonly MessageWithFiles
           const saved = savedPages(fence.source, messages, message.id, index);
           const hash = saved ? savedPageKey(saved[0]) : pageHash(fence.source);
           if (hash === null) return { title, page: { file: saved?.[0]?.file ?? "" } };
-          // As page-manager.ts numbers equal pages.
           const number = (pages.get(hash) ?? 0) + 1;
           pages.set(hash, number);
           return { title, page: { key: number > 1 ? `${hash}-${number}` : hash } };
@@ -70,7 +69,7 @@ export default function LiveDetails({ message }: { message: ThreadMessage }) {
   }, [message, aui, t]);
   const allowed = liveMarkOf(message.metadata) === "pages" ? "drawingsAndPages" : "drawings";
   return (
-    <DetailSection title={t("liveReplies.details.title")}>
+    <DetailSection title={t("settings.chat.menu.liveReplies")}>
       <DetailRow label={t("liveReplies.details.allowed")} value={t(`liveReplies.details.${allowed}`)} />
       {blocks.map((block, index) =>
         "page" in block ? (

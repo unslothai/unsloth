@@ -8475,7 +8475,6 @@ export const de = {
       startOver: "Von vorn beginnen",
     },
     details: {
-      title: "Interaktive Antworten",
       allowed: "Erlaubt",
       drawings: "Zeichnungen",
       drawingsAndPages: "Zeichnungen und Seiten",

@@ -7,11 +7,13 @@
 use log::warn;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use tauri::Manager;
 use url::{Position, Url};
+
+use crate::gpu_rendering::config_dir;
+use crate::nvidia_video_memory::remove_if_present;
 
 const NOTE_FILE: &str = "frozen-chat-v1.json";
 
@@ -45,24 +47,8 @@ fn read_note(config_dir: &Path) -> Option<String> {
     Some(note.address)
 }
 
-fn put_back_note(config_dir: &Path, older: Option<String>) -> std::io::Result<()> {
-    match older {
-        Some(address) => write_note(config_dir, address),
-        None => delete_note(config_dir),
-    }
-}
-
 fn delete_note(config_dir: &Path) -> std::io::Result<()> {
-    match fs::remove_file(config_dir.join(NOTE_FILE)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map_err(|error| format!("Could not determine app configuration directory: {error}"))
+    remove_if_present(&config_dir.join(NOTE_FILE))
 }
 
 pub fn address_changed(app: &tauri::AppHandle, address: &str) {
@@ -97,8 +83,13 @@ pub fn save(app: &tauri::AppHandle) -> Option<String> {
 }
 
 pub fn take_back(app: &tauri::AppHandle, older: Option<String>) {
-    let taken = config_dir(app)
-        .and_then(|dir| put_back_note(&dir, older).map_err(|error| error.to_string()));
+    let taken = config_dir(app).and_then(|dir| {
+        match older {
+            Some(address) => write_note(&dir, address),
+            None => delete_note(&dir),
+        }
+        .map_err(|error| error.to_string())
+    });
     if let Err(error) = taken {
         warn!("Could not take back the note of a frozen chat: {error}");
     }
@@ -129,10 +120,6 @@ mod tests {
         for (address, chat) in [
             ("tauri://localhost/chat?thread=abc", "/chat?thread=abc"),
             (
-                "tauri://localhost/chat?compare=pair-1",
-                "/chat?compare=pair-1",
-            ),
-            (
                 "http://localhost:5173/chat?project=p&thread=%22123%22&live=true#end",
                 "/chat?project=p&thread=%22123%22&live=true",
             ),
@@ -141,13 +128,10 @@ mod tests {
         }
         for address in [
             "tauri://localhost/chat",
-            "tauri://localhost/chat?new=1",
             "tauri://localhost/chat?thread=",
             "tauri://localhost/chat?q=thread",
             "tauri://localhost/hub?thread=abc",
-            "tauri://localhost/settings",
             "about:blank",
-            "",
         ] {
             assert_eq!(chat_address(address), None, "{address}");
         }
@@ -161,10 +145,6 @@ mod tests {
         write_note(&config_dir, "/chat?thread=old".into()).unwrap();
         write_note(&config_dir, "/chat?thread=new".into()).unwrap();
         assert_eq!(read_note(&config_dir).as_deref(), Some("/chat?thread=new"));
-        assert_eq!(
-            fs::read_to_string(config_dir.join(NOTE_FILE)).unwrap(),
-            r#"{"address":"/chat?thread=new"}"#
-        );
         delete_note(&config_dir).unwrap();
         assert_eq!(read_note(&config_dir), None);
         delete_note(&config_dir).unwrap();

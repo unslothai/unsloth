@@ -16,7 +16,7 @@ import { cssNeedsWhite, type LiveColorSet } from "./drawing-style.ts";
 import { viewBoxOf } from "./drawing-svg.ts";
 import { pageScript } from "./page-script.ts";
 
-export interface PageTools {
+interface PageTools {
   runtime: RuntimeLoader;
   compile: (source: string, lang: "tsx", signal?: AbortSignal) => Promise<CompileResult>;
   compileReact: (block: {
@@ -51,7 +51,7 @@ export interface PageFont {
   size?: number;
 }
 
-export interface MissingLibrary {
+interface MissingLibrary {
   name: string;
   address: string;
 }
@@ -85,7 +85,6 @@ const ALIASES: Record<string, string> = {
 };
 const ORBIT_CONTROLS = "three/addons/controls/OrbitControls.js";
 const ADDRESS_RE = /^(?:https?:)?\/\//i;
-/** What stands before a package's name on the servers that always have it at the same place. */
 const BEFORE_PACKAGE_RE =
   /^(?:[^/]+\/(?:npm|ajax\/libs|gh\/[^/]+)|(?:www\.)?(?:unpkg\.com|esm\.run|cdn\.skypack\.dev|esm\.sh(?:\/(?:v\d+|stable))?))\//;
 const COMBINED_RE = /^((?:https?:)?\/\/[\w.-]*\bjsdelivr\.net\/)combine\/(.+)$/i;
@@ -140,7 +139,6 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
   const name = known(plain);
   if (!shipped.has(name)) {
     const file = url && fileName(url.pathname);
-    // Outside the known servers, the part before the version may be a folder: "releases/1.4.2/aframe.min.js".
     const inFolder =
       url && /^\d/.test(parts[at + 1] ?? "") && !BEFORE_PACKAGE_RE.test(url.hostname + url.pathname) &&
       /^[^/]+\/(?:js\/)?[^/]+$/.test(parts.slice(at + 1).join("/")) && !/^(?:index|main)?$/i.test(file ?? "");
@@ -243,7 +241,6 @@ const BASE_STYLES = [
     ".recharts-default-tooltip{border:0!important;border-radius:10px;background:var(--surface)!important;" +
     "box-shadow:0 0 0 1px var(--live-edge),0 4px 12px rgb(0 0 0/.12)}",
   "@media (prefers-reduced-motion:reduce){button{transition:none}}",
-  // As in a page without these styles. With the :not() it outweighs each display above and in the classes.
   "[hidden]:not([hidden=until-found]){display:revert-layer}",
 ].join("");
 const stated = (name: string) =>
@@ -269,7 +266,6 @@ const CLASSES: Record<string, string> = {
   good: `.good{color:${words("good")}}${stated("good")}`,
   bad: `.bad{color:${words("bad")}}${stated("bad")}`,
 };
-/** Between answers that stand right below each other. A row of the page's own has its own gap. */
 const ANSWER_GAP =
   ":where(:not([style*=flex],[style*=grid],[class*=flex],[class*=grid],[class*=space-]))>" +
   "button:where(.choice)+:where(.choice){margin-top:8px}";
@@ -304,7 +300,6 @@ function connectLibraries(names: Record<string, string>, own: ImportMap, globals
   const reg = ((globalThis as any).__unslothModules ??= {}) as Record<string, any>;
   if (reg["react-dom"]) {
     const { createRoot: create, hydrateRoot: hydrate } = reg["react-dom/client"];
-    // Otherwise WebKit reports a crash while drawing only as "Script error.".
     const hooks = {
       onUncaughtError: (error: unknown) => {
         const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);

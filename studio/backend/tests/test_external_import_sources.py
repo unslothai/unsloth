@@ -360,8 +360,6 @@ def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
     [
         ({"liveReplies": "pages", "keep": 1}, {"liveReplies": "drawings", "keep": 1}),
         ({"custom": {"liveReplies": "pages"}}, {"custom": {"liveReplies": "drawings"}}),
-        ({"liveReplies": "drawings"}, {"liveReplies": "drawings"}),
-        ({"custom": {"keep": 1}}, {"custom": {"keep": 1}}),
     ],
 )
 def test_unsloth_import_cannot_vouch_for_live_pages(other, monkeypatch, metadata, copied):

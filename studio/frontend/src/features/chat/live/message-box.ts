@@ -5,7 +5,7 @@ import { useAui } from "@assistant-ui/react";
 import { useCallback } from "react";
 import { useInComparePane, useInDetachedChat } from "../runtime-provider";
 
-export type MessageBox = {
+type MessageBox = {
   getState: () => { text: string; dictation?: unknown };
   setText: (text: string) => void;
 };
@@ -39,7 +39,6 @@ export function useAddToMessageBox(): (text: string) => void {
   );
 }
 
-/** Whether the reader just clicked or pressed a key in this page. The page's own word doesn't count. */
 export function mayAsk(frame: HTMLIFrameElement | null): boolean {
   if (!frame || document.activeElement !== frame || !navigator.userActivation?.isActive) return false;
   const now = performance.now();
