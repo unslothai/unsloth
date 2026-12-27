@@ -417,8 +417,9 @@ import {
   currentContextUsageReasoningKey,
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
+import { saveDraftPlaces } from "./utils/draft-files";
 import { orderBySelectedBranch } from "./utils/message-order";
-import { isAttachedAs } from "./utils/project-files";
+import { type ProjectPlace, isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -503,13 +504,16 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
-        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
+        const held = composer.getState().attachments.map((held) => (held as { file?: File }).file).find((held) => isAttachedAs(held, file));
+        const place = projectPlaceOf(file);
+        if (file) withProjectPlace(held ?? file, place && { ...projectPlaceOf(held), ...place, edits: prompt });
+        if (held) saveDraftPlaces([held]);
+        else if (file) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
       // No mark sending in the overlay: it would hide the reply.
-      sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
+      sendAnnotations: overlay ? null : (annotations, files, place) => sendDocumentAnnotations(aui, annotations, files, place),
       attachToChat: (file) =>
         aui
           .composer()
@@ -676,6 +680,7 @@ function sendDocumentAnnotations(
   aui: ReturnType<typeof useAui>,
   annotations: DocumentAnnotations,
   files: File[] = [],
+  place?: ProjectPlace,
 ): Promise<boolean> {
   const composer = aui.composer();
   const drafted = () => {
@@ -698,7 +703,7 @@ function sendDocumentAnnotations(
         ),
       Promise.resolve(),
     )
-    .then(() => composer.addAttachment(createAnnotationsFile(annotations)))
+    .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
     .then(() => {
       const form = [
         ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),

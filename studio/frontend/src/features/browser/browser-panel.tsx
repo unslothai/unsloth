@@ -49,6 +49,7 @@ import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
+  projectPlaceOf,
   useChatRuntimeStore,
   withProjectPlace,
 } from "@/features/chat";
@@ -2144,14 +2145,13 @@ function RequestEditsButton({
     <IconButton
       label={t("browser.file.requestEdits")}
       pressed={canAnnotate ? annotating : undefined}
-      onClick={() =>
-        canAnnotate
-          ? useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)
-          : (requestEdits ?? stageEditsPrompt)(
-              t("browser.file.requestEditsPrompt", { name: entry.name }),
-              fileOf(tabDownload(tab)),
-            )
-      }
+      onClick={() => {
+        if (canAnnotate) return useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
+        const file = fileOf(tabDownload(tab));
+        // Given a bare name, small models save a second file.
+        const name = (requestEdits && projectPlaceOf(file)?.file) ?? entry.name;
+        (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name }), file);
+      }}
       className={cn(className, annotating && activeClassName)}
     >
       <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />

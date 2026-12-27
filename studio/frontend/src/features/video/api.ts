@@ -102,6 +102,7 @@ export interface VideoStatus {
   load_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
+  baked_lora_files?: Record<string, string>;
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
@@ -174,10 +175,10 @@ export interface VideoLoadRequest {
 }
 
 export interface VideoReferenceVideo {
-  // Base64/data-URL video file, 2 to 15 seconds.
+  // Base64/data-URL video file, 2 to 15s.
   video: string;
   audio?: string;
-  // Send both endpoints or neither; duration must be 2 to 15s.
+  // Send both or neither; duration 2 to 15s.
   trim_start_seconds?: number;
   trim_end_seconds?: number;
 }

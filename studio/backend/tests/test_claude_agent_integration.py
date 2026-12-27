@@ -706,3 +706,10 @@ def test_a_summary_call_never_joins_the_claude_session(claude_agent_row, provide
     asyncio.run(inference._finish_external_compaction(plan, payload, client = client, model = "opus"))
     assert "thread_id" in seen
     assert seen["thread_id"] == sent
+
+
+def test_an_installer_error_masks_a_whole_url_login():
+    error = subprocess.CalledProcessError(
+        1, "uv", stderr = b"failed http://dan:pa@ss99word@proxy.local:3128"
+    )
+    assert "http://proxy.local:3128" in claude_agent_runtime._installer_reason(error)

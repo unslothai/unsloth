@@ -14,6 +14,7 @@ import {
   loadOpenAIAutoSwitchSettings,
   updateOpenAIAutoSwitchSettings,
 } from "../api/openai-auto-switch";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -111,35 +112,14 @@ export function MediaIdleUnloadSetting({
   residencyKey,
 }: { residencyKey?: unknown }) {
   const t = useT();
-  const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
-    null,
-  );
-  const [draft, setDraft] = useState("0");
-  const [error, setError] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: residencyKey only triggers the re-read
-  useEffect(() => {
-    let cancelled = false;
-    void loadOpenAIAutoSwitchSettings()
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setDraft(String(loaded.mediaAutoUnloadIdleSeconds));
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.general.modelAutoSwitch.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, residencyKey]);
+  const { settings, error, setError, saving, save } = useServerSetting({
+    reloadKey: residencyKey,
+    load: loadOpenAIAutoSwitchSettings,
+    loadError: t("settings.general.modelAutoSwitch.loadError"),
+    saveError: t("settings.general.modelAutoSwitch.saveError"),
+  });
+  const [edit, setEdit] = useState<string | null>(null);
+  const draft = edit ?? String(settings?.mediaAutoUnloadIdleSeconds ?? 0);
 
   const handleSave = async () => {
     const mediaAutoUnloadIdleSeconds = parseIdleSeconds(draft);
@@ -147,32 +127,19 @@ export function MediaIdleUnloadSetting({
       setError(t("settings.general.modelAutoSwitch.idleError"));
       return;
     }
-    setIsSaving(true);
-    setError(null);
-    try {
-      const saved = await updateOpenAIAutoSwitchSettings({
-        mediaAutoUnloadIdleSeconds,
-      });
-      setSettings(saved);
-      setDraft(String(saved.mediaAutoUnloadIdleSeconds));
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.general.modelAutoSwitch.saveError"),
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    const saved = await save(() =>
+      updateOpenAIAutoSwitchSettings({ mediaAutoUnloadIdleSeconds }),
+    );
+    if (saved) setEdit(null);
   };
 
   return (
     <MediaIdleUnloadRow
       draftSeconds={draft}
-      onDraftChange={setDraft}
+      onDraftChange={setEdit}
       onSave={() => void handleSave()}
       settings={settings}
-      isSaving={isSaving}
+      isSaving={saving}
       error={error}
     />
   );

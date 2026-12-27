@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isAccountOwner } from "@/features/auth/account-session";
 import { reportDownloadsActive } from "@/lib/downloads-activity";
 import { toast } from "@/lib/toast";
 import { create } from "zustand";
 import {
   NpuDownloadCancelled,
   NpuDownloadError,
+  type NpuDownloadEvent,
   type NpuDownloadPhase,
   type NpuModel,
   cancelNpuModelDownload,
@@ -16,6 +18,11 @@ import {
   listNpuModels,
 } from "./api";
 import { npuDisplayNameOf } from "./display-name";
+import {
+  type NpuDownloadMirror,
+  type NpuDownloadOutcome,
+  mirrorNpuDownload,
+} from "./npu-download-mirror";
 
 interface NpuCatalogState {
   models: NpuModel[] | null;
@@ -72,14 +79,6 @@ function setReconnecting(id: string, reconnecting: boolean): void {
   });
 }
 
-function setProgress(id: string, percent: number | null): void {
-  useNpuCatalogStore.setState((state) =>
-    state.progress[id] === percent
-      ? state
-      : { progress: { ...state.progress, [id]: percent } },
-  );
-}
-
 function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   useNpuCatalogStore.setState((state) => {
     if (state.phases[id] === phase) return state;
@@ -97,17 +96,29 @@ function nameOf(id: string): string {
   return npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
 }
 
-export async function cancelNpuDownload(id: string): Promise<void> {
+async function requestCancel(id: string): Promise<void> {
+  const pull = following.get(id);
+  if (pull) pull.cancelWanted = true;
   try {
     await cancelNpuModelDownload(id);
   } catch (error) {
+    if (pull) pull.cancelWanted = false;
     toast.error(`Could not cancel ${nameOf(id)}`, {
       description: error instanceof Error ? error.message : String(error),
     });
+    throw error;
   }
 }
 
-const following = new Map<string, Promise<boolean>>();
+export async function cancelNpuDownload(id: string): Promise<void> {
+  await requestCancel(id).catch(() => undefined);
+}
+
+const following = new Map<string, {
+  job: Promise<boolean>;
+  mirror: NpuDownloadMirror;
+  cancelWanted: boolean;
+}>();
 const RECONNECT_DELAY_MS = 1000;
 const MAX_BACKOFF = 5;
 
@@ -138,8 +149,24 @@ export function followNpuDownload(
   }: { follow?: boolean; percent?: number | null } = {},
 ): Promise<boolean> {
   const current = following.get(id);
-  if (current) return current;
-  setProgress(id, percent);
+  if (current) {
+    current.mirror.show();
+    return current.job;
+  }
+  const mirror = mirrorNpuDownload(
+    id,
+    useNpuCatalogStore.getState().models?.find((model) => model.id === id),
+    () => requestCancel(id),
+  );
+  const setProgress = (next: number | null) => {
+    mirror.progress(next);
+    useNpuCatalogStore.setState((state) => ({
+      progress: { ...state.progress, [id]: next },
+    }));
+  };
+  setProgress(percent);
+  let outcome: NpuDownloadOutcome = "cancelled";
+  let failure: string | undefined;
 
   const run = async (): Promise<boolean> => {
     let joined = follow;
@@ -149,11 +176,16 @@ export function followNpuDownload(
     const advance = (next: number | null | undefined): boolean => {
       if (next == null || next <= best) return false;
       best = next;
-      setProgress(id, next);
+      setProgress(next);
       return true;
     };
     let streamed = false;
-    const onProgress = (event: { event: string; percent?: number }) => {
+    let opened = false;
+    const onProgress = (event: NpuDownloadEvent) => {
+      // A cancel sent before the backend knew the pull stopped nothing, so ask again now.
+      if (!opened && following.get(id)?.cancelWanted) void mirror.cancel();
+      opened = true;
+      mirror.sized(event);
       setReconnecting(id, false);
       setPhase(
         id,
@@ -165,6 +197,9 @@ export function followNpuDownload(
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
+      if (following.get(id)?.cancelWanted) return false;
+      outcome = "error";
+      failure = description;
       toast.error(`Could not download ${nameOf(id)}`, { description });
       return false;
     };
@@ -212,8 +247,12 @@ export function followNpuDownload(
     }
   };
 
-  const job = run().finally(() => {
+  const job = run().then((done) => {
+    if (done) outcome = "complete";
+    return done;
+  }).finally(() => {
     following.delete(id);
+    mirror.finish(outcome, failure);
     useNpuCatalogStore.setState((state) => {
       const progress = { ...state.progress };
       const reconnecting = { ...state.reconnecting };
@@ -224,6 +263,14 @@ export function followNpuDownload(
       return { progress, reconnecting, phases };
     });
   });
-  following.set(id, job);
+  following.set(id, { job, mirror, cancelWanted: false });
   return job;
+}
+
+export async function followRunningNpuDownloads(): Promise<void> {
+  const running = await listNpuDownloads().catch(() => []);
+  if (!isAccountOwner()) return;
+  for (const { model, percent } of running) {
+    void followNpuDownload(model, { follow: true, percent });
+  }
 }

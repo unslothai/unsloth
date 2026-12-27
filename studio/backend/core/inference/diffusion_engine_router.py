@@ -27,6 +27,7 @@ from core.inference.diffusion_families import (
     family_sd_cpp_supported,
     modular_image_family_names,
     pipeline_available_family_names,
+    pipeline_device_refused,
 )
 from core.inference.sd_cpp_backend import (
     _card_lookup_inventory,
@@ -41,6 +42,8 @@ from core.inference.sd_cpp_backend import (
     clear_native_start_failure,
     ensure_sd_cpp_binary,
     last_native_start_failure,
+    native_host_label,
+    native_package_missing,
     note_native_start_failure,
     ensure_sd_server_binary,
     image_family_install_accelerator,
@@ -1088,6 +1091,49 @@ def select_and_activate_engine(
     return _activate(ENGINE_DIFFUSERS, reason)
 
 
+NO_ENGINE_PACKAGE_CODE = "no-engine-package"
+
+
+class NativePackageMissing(ValueError):
+    """No sd.cpp build exists for this host, so the pick must be refused before anything is downloaded."""
+
+
+def native_package_refusal(
+    fam: Optional[DiffusionFamily],
+    *,
+    model_kind: Optional[str] = "gguf",
+    gpu_ordinal: Optional[int] = None,
+    outgrows_torch: bool = False,
+) -> Optional[str]:
+    if fam is None or model_kind != "gguf" or not family_sd_cpp_supported(fam):
+        return None
+    target = resolve_diffusion_device_target()
+    if off_torch_sd_cpp_device(target.backend) is not None:
+        gpu_ordinal = None
+    accelerator = image_build_accelerator(target.backend, _selected_card(gpu_ordinal), fam)
+    if not native_package_missing(accelerator) or native_binary_installed(
+        gpu_ordinal = gpu_ordinal, fam = fam
+    ):
+        return None
+    label = getattr(fam, "label", None) or fam.name
+    head = (
+        f"This {label} GGUF cannot run on this PC: it needs stable-diffusion.cpp, which has no package for "
+        f"{native_host_label(accelerator)}."
+    )
+    runs_in_torch = family_pipeline_available(fam) and not pipeline_device_refused(
+        fam, getattr(target, "device", None)
+    )
+    if not runs_in_torch:
+        return f"{head} {label} has no other way to run here."
+    if outgrows_torch:
+        return f"{head} Diffusers could run it, but needs more memory than this PC has."
+    if not native_gguf_only(fam, model_kind):
+        return f"{head} Set the engine to Auto: Diffusers runs the same file."
+    formats = [q.upper() for q in ("fp8", "int8") if q in dict(getattr(fam, "prequant_repos", ()))]
+    files = f" ({' or '.join(formats)} file)" if formats else ""
+    return f"{head} Pick {fam.base_repo} instead, which runs here with Diffusers{files}."
+
+
 def native_gguf_only(fam: Optional[DiffusionFamily], model_kind: Optional[str]) -> bool:
     return model_kind == "gguf" and bool(getattr(fam, "native_transformer_files_only", False))
 
@@ -1355,8 +1401,12 @@ def predict_engine(
     # stage sd-cli's companions for a load the router sends to diffusers. With nothing resident (or
     # a moved pin) the install lands on the pinned prebuilt, which is current by definition.
     clear_native_start_failure()
+    package_refusal = native_package_refusal(
+        fam, model_kind = "gguf", gpu_ordinal = gpu_ordinal, outgrows_torch = outgrows_torch
+    )
     native_available = native_binary_installed(gpu_ordinal = gpu_ordinal, fam = fam) or (
         _install_allowed()
+        and package_refusal is None
         and (
             not native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
             or _resident_build_upgrades_on_load(gpu_ordinal, fam)
@@ -1377,6 +1427,8 @@ def predict_engine(
     if choice != ENGINE_SD_CPP and (
         requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind)
     ):
+        if package_refusal is not None:
+            raise NativePackageMissing(package_refusal)
         # Planning diffusers here would stage GB for a load that cannot run.
         why = (
             "native sd.cpp binary unavailable"

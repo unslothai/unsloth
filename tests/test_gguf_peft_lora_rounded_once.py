@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF base under PEFT's LoRA forward (FastModel) rounds base + LoRA once, like FastLanguageModel."""
+"""Packed GGUF under PEFT's LoRA forward (FastModel) rounds base + LoRA once."""
 
 import numpy as np
 import pytest
@@ -62,7 +62,6 @@ def _check(call, w, x, delta, exact, dy):
     assert _kept(exact.to(BF16) + delta, exact, delta) < 0.6  # the order it replaces
     assert torch.equal(dd, dy)
     assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
-    # Frozen input: it gets no gradient, the LoRA term still does.
     y = call(x.detach(), start * 1)
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
@@ -72,7 +71,7 @@ def _check(call, w, x, delta, exact, dy):
 def test_the_lora_term_is_added_before_the_rounding(name, permute, recompute, monkeypatch):
     monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [recompute])
     layer = _gguf(name, permute, bias = True)
-    # The caller puts bias into delta: not re-added.
+    # bias is already in delta.
     _check(lambda x, delta: layer._unsloth_lora_add(x)(delta), *_tensors(layer))
 
 
@@ -107,7 +106,7 @@ def test_declines_what_it_cannot_do():
     layer = _gguf("Q4_K")
     assert layer._unsloth_lora_add(torch.zeros(4, K // 2, dtype = BF16)) is None
     assert layer._unsloth_lora_add(torch.zeros(4, K, dtype = BF16, device = "meta")) is None
-    # Evaluation and generation keep the packed kernels for few rows, which take no delta.
+    # Eval keeps the packed few-row kernels, which take no delta.
     assert layer.eval()._unsloth_lora_add(torch.zeros(4, K, dtype = BF16)) is None
 
 

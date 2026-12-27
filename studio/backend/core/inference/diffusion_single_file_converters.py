@@ -20,6 +20,35 @@ def _strip_prefix(key: str) -> str:
     return key
 
 
+# Files re-saved with the container prefix name FLUX's norm .scale as .weight, which diffusers' converters do not know.
+_SCALE_NORM_CLASSES = frozenset(
+    {
+        "FluxTransformer2DModel",
+        "ChromaTransformer2DModel",
+        "Flux2Transformer2DModel",
+        "Flux3Transformer2DModel",
+    }
+)
+_SAVED_NORMS = (".query_norm.weight", ".key_norm.weight")
+
+
+def reads_saved_names(class_name: str, mapping_fn: Any) -> Any:
+    if getattr(mapping_fn, "_unsloth_saved_names", False):
+        return mapping_fn
+    norms = _SAVED_NORMS if class_name in _SCALE_NORM_CLASSES else ()
+
+    def original_name(key: str) -> str:
+        key = _strip_prefix(key)
+        return key[: -len("weight")] + "scale" if norms and key.endswith(norms) else key
+
+    def convert(checkpoint: Any = None, **kwargs: Any) -> Any:
+        checkpoint = {original_name(key): value for key, value in (checkpoint or {}).items()}
+        return mapping_fn(checkpoint = checkpoint, **kwargs)
+
+    convert._unsloth_saved_names = True
+    return convert
+
+
 def _plain_1d(value: Any) -> Any:
     """diffusers dequantises GGUF only inside swapped Linears; a packed 1-D vector would reach forward as raw bytes."""
     quant_shape = getattr(value, "quant_shape", None)
@@ -63,6 +92,9 @@ _KREA2_TOP = {
     "last.modulation.lin": "final_layer.scale_shift_table",
 }
 
+# Training leftovers in some files; no Krea 2 forward pass reads them.
+_KREA2_UNUSED = frozenset({"last.down.weight", "last.up.weight"})
+
 _KREA2_BLOCK = {
     "attn.wq.weight": "attn.to_q.weight",
     "attn.wk.weight": "attn.to_k.weight",
@@ -93,6 +125,8 @@ def krea2_checkpoint_to_diffusers(checkpoint: Any = None, **kwargs: Any) -> dict
     converted: dict = {}
     for raw_key, value in (checkpoint or {}).items():
         key = _strip_prefix(raw_key)
+        if key in _KREA2_UNUSED:
+            continue
         if value is not None and getattr(value, "dim", lambda: 2)() == 1:
             value = _plain_1d(value)
         new = _KREA2_TOP.get(key)

@@ -12,7 +12,7 @@ export const LR_SCHEDULERS: readonly LrScheduler[] = [
   "linear",
 ];
 
-/** Pair scheduler and warmup: diffusers ignores warmup on "constant". */
+/** "constant" ignores warmup. */
 export function lrSchedulePreset(
   defaults: DiffusionTrainableFamily["defaults"],
 ): { lrScheduler: LrScheduler; lrWarmupSteps: number } | Record<string, never> {

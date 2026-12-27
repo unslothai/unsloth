@@ -1,0 +1,696 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A tool run that was compacted while it worked: the next message goes on from its last prompt."""
+
+import collections
+import json
+
+import pytest
+import test_llama_cpp_tool_loop as loop
+
+from core.inference import llama_cpp, turn_record
+from core.inference.context_window import counted_without_thoughts
+from core.rag import config as rag_config
+
+CHAT = "run"
+WINDOW = 8192
+CALLS = 40
+TOOLS = [
+    {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    for name in ("terminal", "search_conversation")
+]
+# Each shows a thought; the second only those after the last user message.
+KEEPS = "{% for m in messages %}[{{ m.role }}]{{ m.reasoning_content or '' }}{{ m.content }}{% endfor %}"
+STRIPS = (
+    "{% set last = messages | map(attribute='role') | list %}"
+    "{% set ns = namespace(at=0) %}{% for r in last %}{% if r == 'user' %}{% set ns.at = loop.index0 %}"
+    "{% endif %}{% endfor %}{% for m in messages %}[{{ m.role }}]{% if loop.index0 > ns.at %}"
+    "{{ m.reasoning_content or '' }}{% endif %}{{ m.content }}{% endfor %}"
+)
+
+
+SWITCH = (
+    "{% if preserve_thinking is not defined or preserve_thinking %}"
+    + KEEPS
+    + "{% else %}"
+    + STRIPS
+    + "{% endif %}"
+)
+
+
+def _text(text):
+    return [{"type": "text", "text": text}]
+
+
+def _tokens(messages, *_a, **_kw):
+    return sum(
+        8 + (len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or ""))) // 3
+        for m in messages
+    )
+
+
+def _plain(message):
+    """What a template renders: the client writes null for no text, and spaces into the arguments."""
+    calls = [
+        (call["function"]["name"], json.loads(call["function"]["arguments"]))
+        for call in message.get("tool_calls") or ()
+    ]
+    return message["role"], message.get("content") or "", calls
+
+
+class Chat:
+    def __init__(
+        self,
+        monkeypatch,
+        saved = True,
+        template = KEEPS,
+        thought = "",
+        ids = "call-{}",
+        reserve = 0,
+    ):
+        monkeypatch.setattr(rag_config, "CONVERSATION_RECALL_RESERVE_TOKENS", reserve)
+        monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+        monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
+        monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
+        monkeypatch.setattr(llama_cpp, "_backend_supports_tools", lambda *_a: True)
+        monkeypatch.setattr(
+            "core.inference.tools.execute_tool",
+            lambda _name, arguments, **_kw: self.output(arguments["command"]),
+        )
+        self.streams, self.payloads = [], []
+        self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
+        self.backend._effective_context_length = WINDOW
+        self.backend._chat_template = template
+        self.thought, self.ids = thought, ids
+        monkeypatch.setattr(self.backend, "count_chat_tokens", _tokens)
+        self.saved, self.history, self.rows = saved, [], 0
+        if saved:
+            from storage import studio_db
+            studio_db.upsert_chat_thread(
+                {"id": CHAT, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+            )
+
+    @staticmethod
+    def output(command):
+        return f"output of {command}\n" + f"{command} line\n" * 40
+
+    def _save(
+        self,
+        role,
+        content,
+        truncation = None,
+    ):
+        if not self.saved:
+            return
+        from storage import studio_db
+
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{CHAT}-{self.rows}",
+                "threadId": CHAT,
+                "role": role,
+                "content": content,
+                "createdAt": self.rows + 2,
+                "parentId": f"{CHAT}-{self.rows - 1}" if self.rows else None,
+                "metadata": {"custom": {"contextTruncation": truncation}} if truncation else {},
+            }
+        )
+        self.rows += 1
+
+    def say_without_tools(self, text):
+        self.streams[:] = [[loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]]
+        list(
+            self.backend.generate_chat_completion(
+                messages = [*self.history, {"role": "user", "content": text}],
+                context_overflow = "truncate_oldest",
+                max_tokens = WINDOW,
+                **({"thread_id": CHAT} if self.saved else {}),
+            )
+        )
+        return list(map(_plain, self.payloads[-1]["messages"]))
+
+    def say(
+        self,
+        text,
+        calls = 0,
+        notice_at = None,
+        stop_after = None,
+        **asked,
+    ):
+        """One message; returns the prompts sent for it and the merged report the page saves."""
+        self._save("user", _text(text))
+        self.history.append({"role": "user", "content": text})
+        first = len(self.payloads)
+        commands = [f"step {first}-{index}" for index in range(calls)]
+        self.streams[:] = [
+            [
+                loop._sse({"reasoning_content": self.thought}) if self.thought else "",
+                loop._tool_call_sse("terminal", {"command": command}, self.ids.format(command)),
+                loop._finish("tool_calls"),
+                loop._done(),
+            ]
+            for command in commands
+        ]
+        if notice_at is not None:
+            plan = "I will now read the next file with the terminal."
+            self.streams.insert(
+                notice_at, [loop._sse({"content": plan}), loop._finish("stop"), loop._done()]
+            )
+        self.streams.append([loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()])
+        report, started, cards = {}, {}, []
+        for event in self.backend.generate_chat_completion_with_tools(
+            messages = [dict(message) for message in self.history],
+            tools = TOOLS,
+            max_tool_iterations = 999,
+            context_overflow = "truncate_oldest",
+            max_tokens = WINDOW,
+            nudge_tool_calls = True,
+            **asked,
+            **({"thread_id": CHAT} if self.saved else {}),
+        ):
+            if event.get("type") == "context_truncated":
+                report.update(event)
+            if event.get("type") == "tool_start":
+                started[event["tool_call_id"]] = event.get("arguments") or {}
+            if event.get("type") == "tool_end":
+                # Studio's own look-up is a card too, and the page sends it back like any other.
+                call_id = event["tool_call_id"]
+                cards.append((call_id, event["tool_name"], started[call_id], event["result"]))
+            if stop_after and len(cards) >= stop_after:
+                break
+        parts = []
+        for call_id, name, arguments, result in cards:
+            function = {"name": name, "arguments": json.dumps(arguments)}
+            thought = {"reasoning_content": self.thought} if self.thought else {}
+            self.history += [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    **(thought if name == "terminal" else {}),
+                    "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+                },
+                {"role": "tool", "tool_call_id": call_id, "name": name, "content": result},
+            ]
+            parts.append(
+                {
+                    "type": "tool-call",
+                    "toolCallId": call_id,
+                    "toolName": name,
+                    "args": arguments,
+                    "argsText": function["arguments"],
+                    "result": result,
+                }
+            )
+        if not stop_after:
+            self.history.append({"role": "assistant", "content": "Done."})
+            parts += _text("Done.")
+        self._save("assistant", parts, report or None)
+        return [list(map(_plain, sent["messages"])) for sent in self.payloads[first:]], report
+
+
+@pytest.fixture
+def chat(rag_conn, stub_embeddings, monkeypatch):
+    return lambda **options: Chat(monkeypatch, **options)
+
+
+def _results(prompt):
+    return [text for role, text, _ in prompt if role == "tool"]
+
+
+def _own(prompt):
+    """Without what Studio looked up by itself."""
+    searched = [any(name == "search_conversation" for name, _ in calls) for _, _, calls in prompt]
+    return [row for row, *of in zip(prompt, searched, [False, *searched]) if not any(of)]
+
+
+@pytest.mark.parametrize("saved, notice_at", [(True, None), (True, 30), (True, 38), (False, None)])
+def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice_at):
+    chat = chat(saved = saved)
+    sent, report = chat.say("Read all files.", calls = CALLS, notice_at = notice_at)
+    assert report["dropped_messages"] and len(_results(sent[-1])) < CALLS
+
+    for text in ("Make a commit.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
+        assert not report.get("checkpoint_started")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
+    chat = chat(saved = saved)
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    *before, (role, text, _) = chat.say_without_tools("Thanks.")
+    assert before == [*sent[-1], ("assistant", "Done.", [])]
+    assert role == "user" and text.endswith("Thanks.")
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat, refused):
+    steps = [
+        {"step": f"Step {index}", "status": "completed" if index < 2 else "pending"}
+        for index in range(5)
+    ]
+    call = {
+        "id": "p",
+        "type": "function",
+        "function": {"name": "update_todos", "arguments": json.dumps({"todos": steps})},
+    }
+    made = lambda index: [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{index}",
+                    "function": {"name": "terminal", "arguments": f'{{"command": "cat {index}"}}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": f"c{index}",
+            "content": f"file {index}\n" + "a line of it\n" * 60,
+        },
+    ]
+    asked = {"role": "user", "content": "Read all files."}
+    plan = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "p", "content": "Task list updated: 2 of 5 done."},
+    ]
+    if refused:
+        wrong = {**call, "id": "q", "function": {"name": "update_todos", "arguments": "{}"}}
+        plan += [
+            {"role": "assistant", "content": "", "tool_calls": [wrong]},
+            {"role": "tool", "tool_call_id": "q", "content": "Error: todos must be a list."},
+        ]
+    run = [asked, *plan, *(row for index in range(40) for row in made(index))]
+    record = turn_record.TurnRecord(lambda: run)
+    fitted, _ = llama_cpp._fit_context(
+        run,
+        context_length = WINDOW,
+        max_tokens = WINDOW,
+        count_tokens = _tokens,
+        can_reset = True,
+        turn_record = record,
+        checkpoint_source = [asked],
+    )
+    shown = [m["tool_calls"][0]["function"] for m in fitted if m.get("tool_calls")]
+    assert json.loads(shown[0]["arguments"])["todos"] == steps and shown[-1]["arguments"].endswith(
+        '39"}'
+    )
+    assert _tokens(fitted) <= WINDOW * 3 // 4
+
+
+def test_calls_from_before_the_run_change_nothing(chat):
+    chat = chat()
+    chat.say("Look at one file.", calls = 2)
+    sent, report = chat.say("Read all files.", calls = CALLS)
+    assert report["checkpoint_started"]
+    for text in ("Make a commit.", "Thanks."):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
+        assert not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_model_that_gives_every_call_the_same_id(chat, saved):
+    chat = chat(saved = saved, ids = "call_0")
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    for text, calls in (("Make a commit.", 0), ("Look at one more.", 1), ("Thanks.", 0)):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text, calls = calls)
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
+        assert not report["checkpoint_started"]
+
+
+def test_one_call_made_twice_under_one_id_compacts_as_before():
+    call = {"id": "call_0", "function": {"name": "terminal", "arguments": '{"command": "ls"}'}}
+    made = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "a"},
+    ]
+    other = {**call, "function": {**call["function"], "arguments": "{}"}}
+    done = {"role": "assistant", "content": "Done."}
+    assert turn_record.rows_after_cut([*made, done], call) == [done]
+    assert turn_record.rows_after_cut([*made, {**made[0], "tool_calls": [other]}, done], call)[
+        1:
+    ] == [done]
+    assert turn_record.rows_after_cut([*made, *made, done], call) is None
+
+
+@pytest.mark.parametrize("again", ["Make a commit.", "Something else."])
+def test_an_answer_made_again_and_a_branch_go_on_from_the_run(chat, again):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    before = [*sent[-1], ("assistant", "Done.", [])]
+    history, rows = list(chat.history), chat.rows
+    chat.say("Make a commit.")
+    chat.history, chat.rows = history, rows
+    sent, report = chat.say(again)
+    assert _own(sent[0]) == [*before, ("user", again, [])]
+    assert not report["checkpoint_started"]
+
+
+def test_a_stopped_run_keeps_its_results_too(chat):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS, stop_after = 34)
+    before = sent[-1]
+    sent, report = chat.say("Make a commit.")
+    assert sent[0][: len(before)] == before
+    assert not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize(
+    "template, thought, goes_on", [(STRIPS, "", True), (STRIPS, "Hm.", False), (KEEPS, "Hm.", True)]
+)
+def test_only_where_the_server_finds_the_run_in_its_cache(chat, template, thought, goes_on):
+    chat = chat(template = template, thought = thought)
+    chat.say("Read all files.", calls = CALLS)
+    _, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"] is not goes_on
+
+
+@pytest.mark.parametrize("calls", [33, 36])
+def test_the_run_never_leaves_only_its_thoughts(chat, monkeypatch, calls):
+    """That would free little, and the server would read all the rest again."""
+    chat = chat(thought = "I should read the next file now. " * 8, template = SWITCH)
+    chat.backend._supports_preserve_thinking = chat.backend._preserve_thinking_default = True
+
+    def tokens(messages, *_a, **_kw):
+        asked = max((i for i, m in enumerate(messages) if m["role"] == "user"), default = 0)
+        shown = messages[asked if counted_without_thoughts.get() else 0 :]
+        return _tokens(messages) + sum(len(m.get("reasoning_content") or "") // 3 for m in shown)
+
+    monkeypatch.setattr(chat.backend, "count_chat_tokens", tokens)
+    chat.say("Read all files.", calls = calls)
+
+    def thoughtless(payload):
+        calls = [m for m in payload["messages"] if m.get("tool_calls")]
+        ids = {m["tool_calls"][0]["id"] for m in calls if not m.get("reasoning_content")}
+        return {i for i in ids if not i.startswith("conv_recall_")}
+
+    as_sent = thoughtless(chat.payloads[-1])
+    for index in range(9):
+        first = len(chat.payloads)
+        _, report = chat.say(f"Look at file {index}.", calls = 2)
+        for payload in chat.payloads[first:]:
+            assert thoughtless(payload) == as_sent or not as_sent & thoughtless(payload)
+        if report["checkpoint_started"]:
+            break
+    assert report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
+    chat = chat()
+    if fits:
+        # The first run fits the window, the second message goes over the line.
+        chat.say("Read a few files.", calls = 14)
+    else:
+        chat.say("Read all files.", calls = CALLS)
+    for index in range(20):
+        sent, report = chat.say(f"Look at part {index}.", calls = 3)
+        if report.get("checkpoint_started"):
+            break
+    assert len(sent[0]) > len(sent[-1])
+    saved = report["boundary_messages"], report["boundary_exchanges"]
+    for text in ("Make a commit.", "Thanks."):
+        # Byte for byte: the page writes the same calls in another way.
+        before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+        _, report = chat.say(text)
+        assert chat.payloads[first]["messages"][: len(before)] == before
+        assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
+    # Without the memory of this process the same part of the chat stays.
+    turn_record._SENT.clear()
+    llama_cpp._LIVE_TOOL_TURNS.clear()
+    _, report = chat.say("One more.")
+    assert not report["checkpoint_started"]
+    assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
+
+
+@pytest.mark.parametrize("window", [8180, 8225, 8765])
+def test_a_shorter_note_alone_does_not_have_everything_read_again(chat, monkeypatch, window):
+    # At these sizes the note about the earlier turns is all that is over the line at some step.
+    monkeypatch.setitem(globals(), "WINDOW", window)
+    chat = chat()
+    for index in range(18):
+        sent, _ = chat.say(f"Look {index}", calls = 3)
+        for before, after in zip(sent, sent[1:]):
+            assert after[0] == before[0] or len(after) < len(before)
+
+
+def _look_ups(messages):
+    ids = [call["id"] for m in messages for call in m.get("tool_calls") or ()]
+    return [i for i in ids if i.startswith("conv_recall_")]
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_the_first_message_looks_up_what_the_run_lost(chat, tools):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    lost = "step 0-3 line"
+    assert lost not in str(chat.payloads[-1]["messages"])
+    before = len(sent[-1]) + 1
+    if not tools:
+        prompt = chat.say_without_tools("What did step 0-3 print?")
+        assert lost in prompt[-1][1] and len(prompt) == before + 1
+        return
+    sent, _ = chat.say("What did step 0-3 print?")
+    question, look_up, found = sent[0][before:]
+    assert question[1] == "What did step 0-3 print?" and lost in found[1]
+    # As on the first message only: the next one is looked up when earlier turns match it.
+    sent, _ = chat.say("Thanks.")
+    assert sent[0][-1] == ("user", "Thanks.", [])
+
+
+@pytest.mark.parametrize("reserve", [500, 3000])
+def test_the_first_message_goes_on_only_with_room_for_the_look_up(chat, reserve):
+    chat = chat(reserve = reserve)
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    room = WINDOW * 3 // 4 - _tokens(chat.payloads[-1]["messages"])
+    assert 500 < room - 100 < 3000
+    _, report = chat.say("What did step 0-3 print?")
+    assert report["checkpoint_started"] == (reserve > room)
+    assert _look_ups(chat.payloads[-1]["messages"])
+
+
+@pytest.mark.parametrize("calls", [56, 60])
+def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
+    chat, monkeypatch, calls
+):
+    monkeypatch.setitem(globals(), "WINDOW", 2 * WINDOW)
+    chat = chat(reserve = 2048)
+    chat.say("See this.\n<attachment name=plan.txt>\nbody\n</attachment>")
+    chat.say("Never restart the service. " + "The hall was painted in spring. " * 520)
+    _, report = chat.say("Read all files.", calls = calls)
+    before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+    assert "plan.txt" in before[0]["content"] and report["boundary_notes"]
+    goes_on = WINDOW * 3 // 4 - _tokens(before) > 2100
+    assert goes_on == (calls == 56)
+    _, after = chat.say("What did step 2-3 print?")
+    assert after["checkpoint_started"] != goes_on
+    assert after["boundary_notes"] == report["boundary_notes"]
+    sent = chat.payloads[first]["messages"]
+    assert (sent[: len(before)] == before) == goes_on
+    assert "step 2-3 line" in sent[-1]["content"] and _tokens(sent) <= WINDOW * 3 // 4
+
+
+@pytest.mark.parametrize("calls", [CALLS, CALLS - 4])
+def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
+    chat = chat()
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Give me a recipe for pea soup. " * 8)
+    chat.say("Correction: the allotment key now hangs beside the compost lid.")
+    sent, _ = chat.say("Read all files.", calls = calls)
+    run = found = _look_ups(chat.payloads[-1]["messages"])
+    assert run
+    left, seen = set(), set()
+    # The first is looked up, the second asks for what was said before the run.
+    for text in (
+        "Make a commit.",
+        "Where does the allotment key hang?",
+        "Thanks.",
+        "Tell me again where the allotment key hangs.",
+        "Bye.",
+    ):
+        before = [*sent[-1], ("assistant", "Done.", [])]
+        sent, report = chat.say(text)
+        assert not report["checkpoint_started"]
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
+        now = _look_ups(chat.payloads[-1]["messages"])
+        # What the run had looked up stays; of the later ones each can leave once.
+        assert now[: len(run)] == run and len(set(now)) == len(now)
+        assert [i for i in now if i in found] == [i for i in found if i in now]
+        assert not left.intersection(now)
+        left |= set(found) - set(now)
+        found, seen = now, seen | set(now)
+    assert seen - set(run)
+
+
+@pytest.mark.parametrize("calls", [0, 5])
+def test_a_look_up_leaves_only_when_little_stands_after_it(chat, monkeypatch, calls):
+    monkeypatch.setitem(globals(), "WINDOW", 20480)
+    chat = chat(reserve = 1024)
+    chat.say("Read all files.", calls = 61)
+    chat.say("What did step 0-3 print?", calls = calls)
+    before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+    look_up = _look_ups(before)[-1]
+    _, report = chat.say("Thanks.")
+    assert not report["checkpoint_started"]
+    after = chat.payloads[first]["messages"]
+    assert (look_up in _look_ups(after)) == (calls > 0)
+    if calls:
+        assert after[: len(before)] == before
+
+
+def test_after_a_restart_the_chat_compacts_as_before(chat):
+    chat = chat()
+    _, report = chat.say("Read all files.", calls = CALLS)
+    assert report["boundary_messages"] == 0
+    _, report = chat.say("Make a commit.")
+    # Nothing new was removed: no notice on the page, and nothing that only this process understands is saved.
+    assert report["boundary_messages"] == 0 and not report["checkpoint_started"]
+    turn_record._SENT.clear()
+    llama_cpp._LIVE_TOOL_TURNS.clear()
+    _, report = chat.say("Thanks.")
+    assert report["checkpoint_started"]
+
+
+@pytest.mark.parametrize(
+    "change", ["smaller window", "edited", "another server", "another request"]
+)
+def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
+    chat = chat()
+    chat.say("Read all files.", calls = CALLS)
+    if change == "smaller window":
+        chat.backend._effective_context_length = WINDOW // 4
+    elif change == "another server":
+        chat.backend._process = object()
+    elif change == "another request":
+        chat.history[0]["content"] = "Read every file."
+    else:
+        for message in chat.history:
+            for call in message.get("tool_calls") or ():
+                call["id"] = "new-" + call["id"]
+            if message["role"] == "tool":
+                message["tool_call_id"] = "new-" + message["tool_call_id"]
+    sent, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"]
+    assert len(_results(sent[0])) < 8
+
+
+def test_another_chat_never_gets_the_prompt(monkeypatch):
+    monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
+    call = {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}
+    asked = {"role": "user", "content": "Read all files."}
+    run = [asked, {"role": "assistant", "content": "", "tool_calls": [call]}]
+    run += [
+        {"role": "tool", "tool_call_id": "call-1", "content": "out"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    note = {"role": "assistant", "content": "a note"}
+    turn_record.TurnRecord(list, ("me", "a")).remember(run, [asked], [asked, note], [asked])
+    assert turn_record.TurnRecord(list, ("me", "a")).goes_on(run) == [asked, note, run[-1]]
+    for other in (("me", "b"), ("you", "a"), None):
+        assert turn_record.TurnRecord(list, other).goes_on(run) is None
+    # Another request in the same place: the prompt starts differently.
+    assert (
+        turn_record.TurnRecord(list, ("me", "a")).goes_on([{**asked, "content": "x"}, *run[1:]])
+        is None
+    )
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_run_made_again_never_gets_the_prompt_of_the_first(chat, saved):
+    chat = chat(saved = saved, ids = "call_0")
+    chat.say("Read all files.", calls = CALLS)
+    chat.history, chat.rows = [], 0
+    sent, _ = chat.say("Read all files.", calls = 1)
+    before = [*sent[-1], ("assistant", "Done.", [])]
+    sent, _ = chat.say("Make a commit.")
+    assert sent[0] == [*before, ("user", "Make a commit.", [])]
+
+
+@pytest.mark.parametrize("reads_again", [True, False])
+def test_thinking_switched_after_the_run(chat, reads_again):
+    chat = chat(template = "{% if enable_thinking %}[on]{% endif %}" * reads_again + KEEPS)
+    chat.say("Read all files.", calls = CALLS, enable_thinking = True)
+    _, report = chat.say("Make a commit.", enable_thinking = False)
+    assert report["checkpoint_started"] == reads_again
+
+
+def test_what_was_looked_up_inside_a_question_stays_there(chat, monkeypatch):
+    monkeypatch.setitem(globals(), "TOOLS", TOOLS[:1])
+    chat = chat(reserve = 1000)
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Give me a recipe for pea soup. " * 8)
+    chat.say("Read all files about the allotment key.", calls = 37)
+    for text in ("Make a commit about the allotment key.", "Thanks.", "Bye."):
+        before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+        assert "<recalled_conversation>" in str(before)
+        chat.say(text)
+        assert chat.payloads[first]["messages"][: len(before)] == before
+
+
+def test_a_compaction_that_removes_a_look_up_keeps_the_same_calls_later(chat):
+    chat = chat(reserve = 2048)
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Read all files about the allotment key.", calls = 45)
+    assert _look_ups(chat.payloads[-1]["messages"])
+    sent, report = chat.say("Read all files.", calls = 10)
+    assert report["checkpoint_started"]
+    before = _own(sent[-1])
+    sent, report = chat.say("Thanks.")
+    assert not report["checkpoint_started"] and _own(sent[0])[: len(before)] == before
+
+
+def test_the_page_counts_the_prompt_that_goes_on(chat, monkeypatch):
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    chat = chat()
+    chat.say("Read all files.", calls = CALLS)
+    chat.backend._supports_tools, chat.backend._is_diffusion = True, False
+    asked = [*chat.history, {"role": "user", "content": "Bye."}]
+    request = ChatCountTokensRequest(
+        model = "m",
+        messages = asked,
+        thread_id = CHAT,
+        context_overflow = "truncate_oldest",
+        enable_tools = True,
+    )
+    counted, *_ = inference._count_chat_context_tokens(
+        chat.backend, request, asked, TOOLS, None, None
+    )
+    before = _tokens(chat.payloads[-1]["messages"])
+    done = [{"role": "assistant", "content": "Done."}, asked[-1]]
+    assert counted == before + _tokens(done)
+
+
+@pytest.mark.parametrize("differs", ["the call", "what it printed", "an earlier turn"])
+def test_two_temporary_chats_that_open_the_same_way(chat, monkeypatch, differs):
+    chat = chat(saved = False, ids = "call_0")
+    chat.say("Look.", calls = 1)
+    chat.say("Read all files.", calls = CALLS)
+    record = dict(turn_record._SENT)
+    cut = next(iter(record.values())).cut["function"]["arguments"]
+    other = [dict(message) for message in chat.history]
+    asked = max(i for i, m in enumerate(other) if m["role"] == "user")
+    call = {"id": "call_0", "type": "function", "function": {"name": "terminal", "arguments": cut}}
+    if differs == "the call":
+        call["function"] = {"name": "terminal", "arguments": '{"command": "ls"}'}
+    printed = "x" if differs == "what it printed" else chat.output(json.loads(cut)["command"])
+    if differs == "an earlier turn":
+        other[2]["content"] = "x"
+    other[asked + 1 :] = [
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_0", "name": "terminal", "content": printed},
+        {"role": "assistant", "content": "Done."},
+    ]
+    chat.history = list(other)
+    sent, report = chat.say("Make a commit.")
+    assert sent[0] == [*map(_plain, other), ("user", "Make a commit.", [])] and not report
+    assert turn_record._SENT == record
