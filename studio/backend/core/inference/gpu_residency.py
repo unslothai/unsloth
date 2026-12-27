@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import threading
@@ -164,7 +165,7 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
             if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
         if owner == arb.DIFFUSION:
-            # An idle H3 server ends as well when an image model loads.
+            # An image model load also ends an idle H3 server.
             return total + server_host_mib({*held, owner}, idle_h3 = True)
         return total + server_host_mib({*held} - {owner})
     except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
@@ -327,7 +328,7 @@ def _private_host_mib(server: Any) -> int:
 
 
 def _ram_disk_kib(pid: int) -> int:
-    """KiB of RAM disk files pid maps: counted as its shared memory, but they stay when it ends."""
+    """KiB of RAM disk files pid maps: counted as its shared memory, but they outlive it."""
     from core.inference.diffusion_small_host import _RAM_FILESYSTEMS, _fs_type
 
     sizes: dict[str, int] = {}
@@ -669,7 +670,7 @@ def _cached_seed_bytes(fam: Any, request: Any, scheme: str) -> Optional[int]:
 
     if location:
         DB._union_over_cached_revs(location, grab)
-    # A shard left by an interrupted download is not a denoiser.
+    # An interrupted download's shard is not a denoiser.
     folder = (
         sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
         if any(complete)
@@ -764,16 +765,26 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
+    from core.inference.diffusion_own_files import own_file_for, own_file_load
     from core.inference.mac_native_route import gguf_outgrows_torch
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
     repo, name = request.model_path, request.gguf_filename
     if getattr(request, "text_encoder_file", None) or getattr(request, "vae_file", None):
-        return None  # supplied companions are priced from their headers at load time only
+        return None  # supplied companions are priced only at load, from their headers
     kind = resolve_model_kind(name, request.model_kind)
     fam = detect_family_for_pick(repo, name, request.family_override)
     if fam is None:
         return None
+    own = own_file_for(fam, repo, name) if kind == "single_file" else None
+    if own is not None:
+        try:
+            load = own_file_load(own, fam, request.base_repo)
+        except ValueError:
+            return None
+        request, repo, name, kind = copy.copy(request), load["repo_id"], None, "pipeline"
+        request.model_path, request.gguf_filename, request.base_repo = repo, None, None
+        request.transformer_quant, request.transformer_prequant_path = own.scheme, own
     blocker = mlx_load_blocker(
         transformer_quant = getattr(request, "transformer_quant", None),
         text_encoder_quant = getattr(request, "text_encoder_quant", None),
@@ -915,9 +926,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             weights = estimate_gguf_resident_mib(file_size_mib(path))
         base = (request.base_repo or "").strip()
         if not base:
+            from core.inference.diffusion_compat import klein_base_for_pick
             from hub.utils.companion_assets import read_companion_links
+
             linked = read_companion_links().get(str(repo).strip().lower()) or []
             base = linked[0] if linked else (named_variant_base(fam, repo, name) or "")
+            base = klein_base_for_pick(fam, base, repo, name, allow_network = False)
         base = resolve_base_repo(fam, base)
         if not whole:
             companions = max(
@@ -1174,7 +1188,7 @@ def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_
         device_memory = DeviceMemory("cuda", f"cuda:{ordinal}", "discrete_vram", free_mib, total_mib),
         model_dense_mib = need.weights_mib,
         runtime_headroom_mib = need.headroom_mib,
-        # Planned as auto: Balanced and Low VRAM hold less than an auto plan that stays resident.
+        # Planned as auto: Balanced and Low VRAM hold less than a resident auto plan.
         requested_mode = None,
     )
     return plan_keeps_transformer_resident(plan)
@@ -1263,7 +1277,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
 
 
 def chat_load_in_flight() -> bool:
-    """A chat load's GPUs are unknown before launch, so it overlaps all GPUs."""
+    """A chat load's GPUs are unknown before launch, so it overlaps all."""
     try:
         from core.inference import llama_keepwarm, model_slots
         from core.inference.llama_cpp import chat_load_active
@@ -1281,7 +1295,7 @@ def chat_growth_unpriced() -> bool:
 
 
 def _mlx_chat_unallocated_mib() -> Optional[int]:
-    """MiB priced but not allocated yet by resident MLX chat models; None when any is unpriced."""
+    """MiB priced but not allocated yet by resident MLX chat models; None if any is unpriced."""
     total = 0
     try:
         from core.inference import model_slots, orchestrator
@@ -1314,7 +1328,7 @@ def _orch_unallocated_mib(orch) -> Optional[int]:
 
 
 def mlx_replaced_credit_mib(orch) -> int:
-    """Each load spawns a fresh worker, so the replaced MLX model's memory comes back."""
+    """Each load spawns a new worker, so the replaced MLX model's memory returns."""
     try:
         if not any(
             isinstance(e, dict) and e.get("is_mlx")
@@ -1402,7 +1416,7 @@ def need_free_refusal(info: dict, slots: list[dict]) -> Exception:
     short = info.get("short_mib") or {}
     gpu = max(short, key = short.get) if short else None
     if gpu is None or not is_owner_context():
-        # No numbers (masked host, unified memory, probe error) or a managed account: the plain refusal.
+        # No numbers (masked host, unified memory, probe error) or a managed account: plain refusal.
         return arb.refusal_for(slots)
     message = (
         f"This model needs about {_gb(info['need_mib'][gpu])} GB of GPU memory, and {_gb(info['free_mib'][gpu])} GB "
@@ -1636,7 +1650,7 @@ def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) 
 
 
 def forget_media_price(owner: str, cancel: Any = None) -> None:
-    """Gives up on cancel, since an evictor holding the lock awaits our drain."""
+    """Gives up on cancel: a lock-holding evictor awaits our drain."""
     while not arb._lock.acquire(timeout = 0.05):
         if cancel is not None and cancel.is_set():
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -1778,7 +1792,7 @@ def coreside_locked(
         evict_or_refuse([arb.CHAT])
     if owner == arb.CHAT and not need_mib:
         if evict_first:
-            # No estimate before launch (a non-GGUF load, or a load with no retry to make room).
+            # No estimate before launch (a non-GGUF load, or one with no retry to make room).
             return evict_or_refuse(list(kept))
         records = _media_records()
         evict_or_refuse([n for n in kept if n not in records or _media_busy(n)[0]])

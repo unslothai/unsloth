@@ -150,7 +150,7 @@ def staged_output(out_dir: Path):
     try:
         yield staging
         out_dir.mkdir(exist_ok = True)
-        # Checked again: the folder may be swapped during the long conversion.
+        # Recheck: the folder may be swapped during the long conversion.
         refuse_symlink()
         # The last model's companions must not survive beside new weights.
         for name in ("model.q4nx", "config.json", "reap_report.json", *TOKENIZER_FILES):
@@ -161,7 +161,7 @@ def staged_output(out_dir: Path):
         shutil.rmtree(owned, ignore_errors = True)
 
 
-# The converter configures these by name, so check them even without FastFlowLM's table.
+# The converter configures these by name: check even without FastFlowLM's table.
 _FIXED_CONFIG_SHAPES = {"qwen35moe": {(40, 2048, 256): "Qwen3.6-35B-A3B"}}
 _GEOMETRY_KEYS = frozenset(
     {"block_count", "embedding_length", "expert_count", "nextn_predict_layers"}
@@ -176,7 +176,7 @@ def require_npu_geometry(gguf_path: str) -> None:
     from core.inference.npu_compat import runnable_shapes
 
     runnable = runnable_shapes()
-    # Omni is matched by name in the converter and has no published catalog config.
+    # Omni has no published catalog config; the converter matches it by name.
     names = (general.get(k, "").lower() for k in ("general.basename", "general.name"))
     if not arch or (arch == "qwen35" and any("omni" in n for n in names)):
         return

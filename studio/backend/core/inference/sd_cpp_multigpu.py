@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 from typing import Any, Callable, Optional, Sequence
@@ -143,14 +144,25 @@ def file_mib(path: Optional[str]) -> int:
 TEXT_ENCODER_FIELDS: tuple[str, ...] = ("clip_l", "clip_g", "t5xxl", "llm", "llm_vision", "qwen2vl")
 
 
-def card_limit_mib(ordinal: int) -> Optional[int]:
+def card_limit_mib(
+    ordinal: int,
+    *,
+    capped: bool = False,
+    fraction: Optional[float] = None,
+) -> Optional[int]:
+    """``capped``: under a lowered VRAM Budget (``fraction``, else the current one), the ``--max-vram`` the server on
+    this card gets."""
     from .diffusion_device import smi_free_total_mib
     from .diffusion_memory import _user_budget_reserve_mib
 
     free, total = smi_free_total_mib(int(ordinal))
     if free is None:
         return None
-    reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
+    budget_reserve = int(_user_budget_reserve_mib(total or free, fraction) or 0)
+    reserve = max(CARD_RESERVE_MIB, budget_reserve)
+    if capped and budget_reserve:
+        from .sd_cpp_args import GRAPH_CUT_BUDGET_RESERVE_BYTES
+        reserve = budget_reserve + (GRAPH_CUT_BUDGET_RESERVE_BYTES >> 20)
     return max(0, int(free) - reserve)
 
 
@@ -173,7 +185,7 @@ def split_for_load(
         primary = selection.primary
     if primary is None or int(primary) != int(selection.primary):
         return None
-    limit_of = limit_of or card_limit_mib
+    limit_of = limit_of or functools.partial(card_limit_mib, capped = True)
     if list(offload):
         if logger is not None:
             logger.info("sd_cpp.multigpu: one card (explicit offload %s)", " ".join(offload))

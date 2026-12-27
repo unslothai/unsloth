@@ -5,7 +5,7 @@ import type { ScenePatch, TemporaryCharacterChat } from "./api";
 import { DEFAULT_NOTE_DEPTH } from "./prompt/defaults.ts";
 import type { ChatScene, SceneSettings } from "./types";
 
-// Mirrors MAX_CAST in characters_db.py.
+// Mirrors characters_db.py MAX_CAST
 const MAX_CAST = 16;
 
 let waiting: { nonce: string; chat: TemporaryCharacterChat } | null = null;
@@ -32,7 +32,7 @@ function mergeSettings(stored: SceneSettings, patch: NonNullable<ScenePatch["set
   return merged as SceneSettings;
 }
 
-/** Mirrors update_chat_scene in characters_db.py. */
+/** Mirrors characters_db.py update_chat_scene */
 export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene {
   const cast = new Map(
     [...scene.cast].sort((a, b) => a.position - b.position).map((m) => [m.characterId, m.muted]),
@@ -53,7 +53,7 @@ export function applyScenePatch(scene: ChatScene, patch: ScenePatch): ChatScene 
   };
 }
 
-/** Removals apply first, so re-added members take this order. */
+/** Removals run first, so re-adds take this order. */
 export function scenePatchOf(scene: ChatScene, stored: ChatScene | null = null): ScenePatch {
   const { authorsNote } = scene.settings;
   return {

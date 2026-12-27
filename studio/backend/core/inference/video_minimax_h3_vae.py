@@ -1777,7 +1777,9 @@ def _host_quant_card(weights: list) -> Optional[Any]:
         if not torch.cuda.is_available() or _on_rocm():
             return None
         index = torch.cuda.current_device()
-        free, total = torch.cuda.mem_get_info(index)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(index)
         try:
             from .diffusion_memory import user_budget_reserve_bytes
             free -= int(user_budget_reserve_bytes(index, total) or 0)

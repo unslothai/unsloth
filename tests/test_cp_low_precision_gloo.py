@@ -30,6 +30,21 @@ def _decoder_linears(model):
 
 def convert_base(model, base):
     """Run before get_peft_model; codes must match on every rank."""
+    if base.endswith("_experts"):
+        import test_ep_packed_experts_gloo as experts
+
+        from unsloth.models import packed_expert_loader as packed
+        from unsloth.models.tp_native import _EXPERT_PRELOAD
+
+        experts._zoo_backend()
+        cuts = {n: getattr(p, _EXPERT_PRELOAD, None) for n, p in model.named_parameters()}
+        experts._quantize(model, base.removesuffix("_experts"))
+        for name in experts._packed_names(model):
+            if cuts[name] is not None:  # this rank read only its experts
+                module, _, stack = name.rpartition(".")
+                p = model.get_parameter(name)
+                packed._mark_cut(model.get_submodule(module), stack, p, (None, None, cuts[name]))
+        return model
     if base not in PACKED:
         return model
     g = torch.Generator().manual_seed(1234)
@@ -64,6 +79,12 @@ def convert_base(model, base):
 
 
 def attach_base(model, base):
+    if base.endswith("_experts"):
+        import test_ep_packed_experts_gloo as experts
+
+        stacks, before = len(experts._packed_names(model)), experts._uses()
+        assert stacks, base
+        return lambda: {"layers": stacks, "calls": experts._uses() - before}
     if base in PACKED:
         kept = [type(m).__name__ for m in model.modules() if type(m).__name__ in _PACKED_CLASSES]
         assert kept, base

@@ -22,7 +22,7 @@ def free_resampler(owner: Any) -> None:
 
 
 class AudioResampler:
-    """Copied in unsloth/import_fixes.py; keep in sync."""
+    """Copied in unsloth/import_fixes.py: sync both."""
 
     def __init__(self, av: Any, **options: Any) -> None:
         self._resampler = av.AudioResampler(**options)

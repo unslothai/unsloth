@@ -2173,6 +2173,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
         NV._query_cuda_device_info = lambda *x, **k: [
@@ -2327,11 +2328,36 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                if PROFILES[cell["profile"]].get("server_runs"):
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    log = PROFILES[cell["profile"]].get("server_log", "")
+                    super().__init__(
+                        [
+                            sys.executable,
+                            "-c",
+                            f"import time; print({log!r}, flush=True); time.sleep(60)",
+                        ],
+                        *pa,
+                        **kw,
+                    )
+                    return
                 raise SystemExit(0)
             super().__init__(args, *pa, **kw)
 
     sp.Popen = _PlanOnly
     L.subprocess.Popen = _PlanOnly
+    server_log = PROFILES[cell["profile"]].get("server_log")
+    if server_log:
+
+        def _log_was_read(self, *x, **k):
+            last = server_log.splitlines()[-1]
+            deadline = time.monotonic() + 30
+            while not any(last in line for line in list(self._stdout_lines)):
+                assert time.monotonic() < deadline, "the server log never arrived"
+                time.sleep(0.01)
+            return True
+
+        B._wait_for_health = _log_was_read
     if retry_mode:
         _start = B._start_llama_process
 
@@ -2558,7 +2584,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name in (
@@ -2646,6 +2671,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "cache_ram" in prof:
+        req_kw["cache_ram"] = prof["cache_ram"]
+    if "n_ubatch" in prof:
+        req_kw["n_ubatch"] = prof["n_ubatch"]
     if "n_parallel" in prof:
         req_kw["n_parallel"] = prof["n_parallel"]
     if "load_mode" in prof:
@@ -2654,6 +2683,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["disable_vision"] = True
     if "spec" in prof:
         req_kw["speculative_type"] = prof["spec"]
+    if "depth" in prof:
+        req_kw["spec_draft_n_max"] = prof["depth"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
@@ -2701,8 +2732,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         pass
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:600]
+    started = None
+    if prof.get("server_runs"):
+        started = dict(
+            reused = backend.adopt_load_intent_if_matched(intent),
+            requested_n_ctx = backend.requested_n_ctx,
+            cache_type_kv = backend.cache_type_kv,
+            context_length = backend.context_length,
+            max_context_length = backend.max_context_length,
+            warning = backend.last_load_warning,
+        )
+        backend.unload_model()
     return dict(
         id = cell["id"],
+        started = started,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),

@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
-"""Keep `allowScripts` pins in studio/frontend/package.json in sync with
-package-lock.json.
-
-`npm approve-scripts` writes version-pinned entries ("pkg@1.2.3": true).
-A dependency bump strands the pin, so the approval (or denial) silently
-stops matching and the package's install scripts fall back to
-"unreviewed". This tool re-pins existing entries to the versions the
-lockfile actually resolves; it never adds or removes entries, so
-approving a brand-new script-bearing package stays a human decision.
+"""Re-pin the `allowScripts` entries of studio/frontend/package.json to the versions in
+package-lock.json. A stale pin makes npm treat the install scripts as "unreviewed".
+Never adds or removes entries.
 
 Usage:
   python scripts/sync_allow_scripts_pins.py --check   # CI: exit 1 on drift
   python scripts/sync_allow_scripts_pins.py --fix     # rewrite package.json
 
-Pinned keys follow npm's allowScripts grammar: "name@1.2.3" or
-"name@1.2.3 || 1.2.4". Bare names (no version) match every version and
-are left alone. Entries whose range is not an exact-version disjunction
-(wildcards, tags) are left alone too.
+Pins are "name@1.2.3" or "name@1.2.3 || 1.2.4"; bare names, wildcards and tags stay.
 """
 
 from __future__ import annotations

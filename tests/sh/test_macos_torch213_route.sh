@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="${1:-$SCRIPT_DIR/../../install.sh}"
 _FUNC_FILE=$(mktemp)
 {
-    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_platform _cu130_torch213_host_ok _macos_torch213_platform _macos_torch213_host_ok _torch_release_in_window _previous_torch_pin _dir_has_entries _newer_torch_index; do
+    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_route_open _torch_index_url_leaf _cu130_torch213_platform _cu130_torch213_host_ok _macos_torch213_platform _macos_torch213_host_ok _torch_release_in_window _previous_torch_pin _dir_has_entries _newer_torch_index; do
         sed -n "/^${fn}()/,/^}/p" "$INSTALL_SH"
         echo ""
     done
@@ -134,6 +134,8 @@ UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.11.0"; unset UNSLOTH_TORCH_UPGRADE
 assert_eq "UNSLOTH_TORCH_UPGRADE=1 moves an existing home to 2.14.1" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
 UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0"; unset UNSLOTH_TORCH_UPGRADE
 assert_eq "UNSLOTH_TORCH_UPGRADE=1 (Repair) on a resident 2.13 takes the 2.14.1 window" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
+assert_eq "a Repair that cannot upgrade says why" "[WARN] not upgrading PyTorch to 2.14: offline mode is on (UV_OFFLINE)" \
+    "$(substep() { printf '%s' "$1"; }; UNSLOTH_TORCH_UPGRADE=1; UV_OFFLINE=1; _run_block true "2.11.0")"
 PACKAGE_NAME="unsloth-fork"; _run_block false ""; PACKAGE_NAME="unsloth"
 assert_eq "--package other than unsloth: fresh home keeps the old default" "torch>=2.6,<2.12.0" "$TORCH_CONSTRAINT"
 MACOS_MAJOR=13; _run_block false ""; MACOS_MAJOR=15

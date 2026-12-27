@@ -893,6 +893,7 @@ class ComponentOverrides:
     modules: dict[str, Any] = field(default_factory = dict)
     # Found beside a ComfyUI DiT, not requested: status keeps the caller's own precision ask.
     discovered: bool = False
+    discovered_stamps: Optional[dict] = field(default_factory = dict)
     te_quant_request: Optional[str] = None
 
     @property

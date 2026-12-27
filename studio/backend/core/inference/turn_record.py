@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a reset leaves of the dropped tool results. Rebuilt from the originals, never a summary of one."""
+"""What a reset leaves of the dropped tool results, rebuilt from the originals, never a summary."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from typing import NamedTuple, Optional
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
+    _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
@@ -29,7 +30,7 @@ from core.inference.context_window import (
 from core.inference.cut_thought import notes_alone
 from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
 from core.inference.message_content import is_injected
-from core.inference.tool_loop_controller import is_tool_error
+from core.inference.tool_loop_controller import is_tool_error, own_output
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
@@ -334,10 +335,13 @@ def _status(exchange: _Exchange) -> str:
     if "no context room left" in body[:400].lower():
         return "its result did not fit" + _saved_in(body[:400])
     code = _EXIT.match(body)
-    last = next((line.strip() for line in reversed(body.splitlines()) if line.strip()), "")
+    lines = own_output(body).splitlines()
+    last = next((line.strip() for line in reversed(lines) if line.strip()), "")
     if code or is_tool_error(body):
         state = f"failed, exit code {code[1]}" if code else "failed"
-        return f"{state}: {last[:120]}" + (f" ({cut})" if cut else "")
+        # A command that failed without a word leaves only its exit code.
+        said = f": {last[:120]}" if last and last != (code and code[0]) else ""
+        return state + said + (f" ({cut})" if cut else "")
     if cut:
         return f"finished, {cut}"
     if exchange.name in _SHELLS:
@@ -362,8 +366,8 @@ def _same_kind(ours: list[str], theirs: list[str]) -> bool:
 
 
 def _printed(text: str, cut: bool) -> tuple[str, str]:
-    """The last line of the output, or the first when the end was cut off or is one of many lines alike."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    """The last line of the output, or the first if the end was cut off or is one of many alike."""
+    lines = [line.strip() for line in own_output(text).splitlines() if line.strip()]
     if not lines:
         return "", ""
     # One line can be a whole result, so each is read once, and only when enough of them could be alike.
@@ -915,7 +919,7 @@ def _call_lines(
 
 
 def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
-    """For a vague request: how results begin, then passages with words the rest returns to, each word once."""
+    """For a vague request: how results begin, then passages with recurring words, each word once."""
     held = {id(unit) for unit in picked}
     left = [unit for unit in units if id(unit) not in held]
     words = [
@@ -1043,8 +1047,8 @@ def _standins(exchange: _Exchange) -> tuple[dict, dict]:
     pair = [host, {**reply, "content": exchange.body}]
     if _reply_shows_execution(exchange.body):
         host = compact_completed_tool_arguments(pair)[0][0]
-    else:
-        # The turn holds a declined call whole; the loop shows it like this.
+    elif len(call["function"]["arguments"]) >= _ARG_COMPACTION_TOTAL_FLOOR_CHARS:
+        # The turn may hold a declined call whole; without room the loop shows it like this.
         host = compact_refused_tool_arguments(pair, call["id"])[0]
     return dict(host), reply
 

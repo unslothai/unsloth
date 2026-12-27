@@ -317,7 +317,7 @@ RULES = (
     ),
     Rule(
         "tp x model",
-        "tensor parallel on attention / MLP blocks that own a parameter directly (gpt-oss attention sinks)",
+        "tensor parallel on attention / MLP blocks that own a parameter directly (attention sinks aside)",
         # tp_native stopped at another module first (NemoChonk's latent attention): the next rule names that one.
         lambda q: (
             q.tp > 1
@@ -330,8 +330,8 @@ RULES = (
     ),
     Rule(
         "tp x model",
-        "tensor parallel on models tensor parallel has no sharding rule for (multi-head latent attention, a q / k "
-        "norm over all heads)",
+        "tensor parallel on models tensor parallel has no sharding rule for (convolutions or gates inside the "
+        "attention)",
         lambda q: q.tp > 1 and bool(q.tp_blocker),
         "models/tp_native.py refuses the model before any weight loads (its reason follows the layout below)",
         "drop tp (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
@@ -1128,6 +1128,7 @@ MOE_FAMILIES = (
     "qwen4_exp",
     "qwen4_moe",
     "nemochonk",
+    "muse_spark",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1209,6 +1210,17 @@ _MOE_CP_AUX_FAMILY = (
 )
 _EP_CP = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_qwen3_moe_lora_matches_one_process"
 _EP_CP_FAMILY = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_moe_family_lora_matches_one_process"
+# Expert LoRA and 4-bit with the router loss and Unsloth's checkpoint; first match before the rows without either.
+_EP_CP_TRAINER = (
+    "tests/test_ep_x_cp_gloo.py::test_cp_trainer_with_checkpointing_matches_no_context_parallel"
+)
+_EP_CP_PACKED = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_with_packed_experts_matches_one_process"
+_EP_CP_TRAINER_CASES = {"lora+experts": "16bit", "qlora": "4bit"}
+_EP_CP_TRAINER_FAMILIES = {
+    "qwen3_moe": "qwen3_moe_wide",
+    "qwen4_exp": "qwen4_exp",
+    "qwen4_moe": "qwen4_moe",
+}
 _MOE_CP_AUX_GC = (
     "lora+experts",
     "cp",
@@ -1274,6 +1286,8 @@ _MOE_PP2_MORE_FAMILIES = (
     "qwen4_moe",
     "gemma4",
     "nemochonk",
+    "qwen3_next",
+    "muse_spark",
 )
 _MOE_CP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 _MOE_PP2_FAMILIES = (*_MOE_CP2_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
@@ -1377,6 +1391,9 @@ _MOE_TEXT_ONLY = {
 }
 # Families whose cp rows also ran Unsloth's checkpoint (path A and B); the others match HF checkpointing only.
 _MOE_UNSLOTH_GC_FAMILIES = ("qwen3_moe",)
+_TP_LAYOUTS = (
+    "tests/test_tp_attention_layouts_gloo.py::test_attention_layouts_under_tp2_match_one_process"
+)
 # (family, precision, aux, mode) -> (parity, engagement, compile) for the rows a test proves.
 _MOE_EVIDENCE = {
     ("qwen3_moe", "lora+experts", False, "ddp"): (_MOE_TEST + "[lora-ddp]",) * 2
@@ -1403,6 +1420,17 @@ _MOE_EVIDENCE = {
     + ("eager: no compiled region",),
     ("qwen3_moe", "full", True, "cp"): (_MOE_CP_AUX + "[full-cp2-right_pad]",) * 2
     + ("eager: no compiled region",),
+    **{
+        (family, precision, False, "tp"): (f"{_TP_LAYOUTS}[{group}-{precision}]",) * 2
+        + ("eager: no compiled region",)
+        for group, families in (
+            ("sinks", ("gpt_oss",)),
+            ("latent", ("deepseek_v2", "deepseek_v3", "deepseek_v32")),
+            ("wide_norm", ("olmoe", "minimax_m2")),
+        )
+        for family in families
+        for precision in ("lora", "full")
+    },
     # PEFT's all-linear also adapts the fused experts, except in the families listed as "lora" here.
     **{
         (family, precision, True, "cp"): (f"{_MOE_CP_AUX_FAMILY}[{family}-{cases}]",) * 2
@@ -1568,13 +1596,6 @@ _MOE_EVIDENCE = {
 
 
 # Cells table only; a real model is read by structure (_direct_params, _tp_blocker, _ep_blocker).
-_DIRECT_PARAM_FAMILIES = ("gpt_oss",)
-_TP_BLOCKED_FAMILIES = {
-    "deepseek_v2": "multi-head latent attention (MLA, kv_lora_rank)",
-    "deepseek_v3": "multi-head latent attention (MLA, kv_lora_rank)",
-    "deepseek_v32": "multi-head latent attention (MLA, kv_lora_rank)",
-    "olmoe": "q_norm / k_norm normalize all heads' features, not one head",
-}
 # From tp_native.expert_shard_problem on transformers 5.24.
 _EP_BLOCKED_FAMILIES = {
     "jetmoe": "its experts forward takes (layer_input,), not (hidden_states, top_k_index, top_k_weights)",
@@ -1621,10 +1642,6 @@ def _moe_note(family, precision, aux, mode):
             return f"refused by the ep x model rule (models/tp_native.py: {blocker})"
         return "expert parallel runs (models/ep_native.py); no gloo parity run covers this cell yet"
     if mode == "tp":
-        if family in _DIRECT_PARAM_FAMILIES:
-            return "refused by the tp x model rule (its attention owns the sinks parameter)"
-        if family in _TP_BLOCKED_FAMILIES:
-            return f"refused by the tp x model rule (models/tp_native.py: {_TP_BLOCKED_FAMILIES[family]})"
         return "tensor parallel MoE runs (models/tp_native.py, its own gloo tests); no registry parity row yet"
     if aux and mode in ("cp", "fsdp2_cp"):
         if family in CP_ROUTER_AUX_FAMILIES:
@@ -1641,13 +1658,10 @@ def _moe_note(family, precision, aux, mode):
             )
         if family not in (
             "qwen3_moe",
-            "gemma4",
-            "qwen3_5_moe",
-            "qwen4_exp",
-            "qwen4_moe",
             "deepseek_v41",
             "gpt_oss",
             *_MOE_PP_FAMILIES,
+            *_MOE_PP2_MORE_FAMILIES,
         ):
             if not aux:
                 return (
@@ -1655,8 +1669,8 @@ def _moe_note(family, precision, aux, mode):
                     "covers this family under pipeline parallel yet"
                 )
             return (
-                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen4Exp, Qwen4-MoE, "
-                "Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
+                "pipeline parallel carries the router auxiliary loss for Qwen3-MoE, Qwen3.5-MoE, Qwen3-Next, Qwen4Exp, "
+                "Qwen4-MoE, Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
             )
         if precision == "full":
             return (
@@ -1704,6 +1718,29 @@ def _ep_pp_cells(name, match, family, precision, aux):
     return out
 
 
+def _ep_cp_cells(name, match, family, precision, aux, mode):
+    if precision not in _EP_CP_TRAINER_CASES or family not in _EP_CP_TRAINER_FAMILIES:
+        return []
+    if mode == "cp" and (precision != "qlora" or family == "qwen3_moe"):
+        return []  # _MOE_CP2 and _MOE_CP_AUX_FAMILY
+    case = f"{_EP_CP_TRAINER_FAMILIES[family]}-{_EP_CP_TRAINER_CASES[precision]}"
+    layouts = ("cp2",) if mode == "cp" else ("ep2_cp2", "dp2_cp2-ep2_replicas")
+    proof = f"{_EP_CP_TRAINER}[{'|'.join(f'{case}-{layout}' for layout in layouts)}]"
+    two = {
+        **match,
+        "ep": _ONE if mode == "cp" else (2,),
+        "cp": (2,),
+        "dp": _ONE if mode == "cp" else (1, 2),
+        "cp_backend": ("ulysses",),
+        "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+        "block_swap": (False,),
+    }
+    note = ""
+    if precision == "qlora" and mode == "ep_cp" and family == "qwen3_moe":
+        note = f"experts stored in FP8 or NVFP4: {_EP_CP_PACKED}"
+    return [Cell(name + ", two ranks", two, proof, proof, "eager: no compiled region", note = note)]
+
+
 def _moe_cells():
     cells = []
     for family in MOE_FAMILIES:
@@ -1721,7 +1758,7 @@ def _moe_cells():
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
                     more = family in _MOE_PP2_MORE_FAMILIES
-                    # Gemma 4 and NemoChonk have no router loss to turn on.
+                    # Gemma 4, NemoChonk and Muse Spark have no router loss to turn on.
                     no_aux = more and aux and not family.startswith("qwen")
                     if (
                         mode == "pp"
@@ -1807,6 +1844,8 @@ def _moe_cells():
                                 )
                     if mode == "pp":
                         cells += _ep_pp_cells(name, match, family, precision, aux)
+                    if mode in ("cp", "ep_cp"):
+                        cells += _ep_cp_cells(name, match, family, precision, aux, mode)
                     if mode == "pp" and precision == "full" and family == "qwen3_moe" and not aux:
                         cells.append(
                             Cell(
@@ -2321,7 +2360,7 @@ def cell_status(query: Query) -> tuple:
         off = {k: v for k, v in cell.match.items() if getattr(query, k) not in v}
         if cell.min_torch is not None and tuple(query.torch) < cell.min_torch:
             off["torch"] = (".".join(map(str, cell.min_torch)) + "+",)
-        rank = (sum(k in layout for k in off), "family" in off, len(off))
+        rank = ("moe" in off, sum(k in layout for k in off), "family" in off, len(off))
         words = ", ".join(
             f"{k}={getattr(query, k)!r} (supported: {', '.join(map(str, v))})"
             for k, v in off.items()
@@ -2516,7 +2555,6 @@ def _direct_params(model) -> bool:
     try:
         from .models import tp_native
         _, layers = tp_native._decoder_layers(model)
-        text = tp_native._text_config(model)
     except Exception:
         return False
     for layer in layers:
@@ -2528,10 +2566,8 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
-            # tp_native._region shards a latent-query MQA's own sinks with its heads (DeepSeek-V4.1).
-            latent = attention and tp_native._is_latent_mqa(child, text)
             for name, param in child.named_parameters(recurse = False):
-                if not (latent and name in tp_native._HEAD_PARAMS and param.ndim == 1):
+                if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True
     return False
 

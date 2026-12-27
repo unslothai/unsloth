@@ -213,6 +213,7 @@ export {
   type RewindDialogRequest,
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
+export { useDeleteMessageDialogStore } from "./stores/delete-message-dialog-store";
 export {
   collectHiddenTurnIds,
   collectRewindTurnIds,

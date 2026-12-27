@@ -101,7 +101,9 @@ def _named_parameters(model):
 
 
 def _trainables(model):
-    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad]
+    from .pp_native import tied_copy_of
+    copy = tied_copy_of(model)
+    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad and p is not copy]
 
 
 def _tree_keys(model):
@@ -1651,8 +1653,11 @@ def _remap_embedding_bits(
     else:
         decay = set(trainer.get_decay_parameter_names(trainer.model))
         plain = [[], []]
+        from .pp_native import tied_copy_of
+
+        copy = tied_copy_of(trainer.model)
         for name, p in trainer.model.named_parameters():
-            if p.requires_grad:
+            if p.requires_grad and p is not copy:
                 plain[int(name not in decay)].append(p)
     if split_groups is not None:
         # Newer Trainer splits by mesh in first-seen order before AdamW4bit moves embeddings; older leaves it to TP.
