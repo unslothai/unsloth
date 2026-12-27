@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  EMPTY_MEDIA_CATALOG,
+  type MediaCatalog,
+  type RemoteArtifact,
+  type RemoteGroup,
+  type RemoteSettings,
+  lookupRecommendedSettings,
+  mergeCatalog,
+  mergeMediaCatalog,
+  parseMediaCatalog,
+} from "../src/features/media-catalog/media-catalog.ts";
+import {
+  type StarterDownloads,
+  type StarterHost,
+  promptAfterStarter,
+  starterCards,
+} from "../src/features/media-catalog/starter-choice.ts";
+import {
+  IMAGE_CATALOG,
+  artifactForRepoId,
+  groupForRepoId,
+  loadSpecFor,
+} from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+
+const shipped = parseMediaCatalog(
+  JSON.parse(readFileSync(new URL("../../backend/assets/media-models.json", import.meta.url), "utf8")),
+) as MediaCatalog;
+const merged = mergeMediaCatalog(shipped);
+
+const remoteGroup = (canonicalId: string, rows: Partial<RemoteArtifact>[], aliases: string[] = []): RemoteGroup => ({
+  canonicalId,
+  scope: "image",
+  displayName: "New name",
+  description: "Text-to-image",
+  aliases,
+  artifacts: rows.map((row) => ({
+    repoId: canonicalId,
+    format: "bf16",
+    loadKind: "pipeline",
+    label: "BF16",
+    approxSizeGb: 20,
+    ...row,
+  })),
+});
+
+test("a payload of another shape is refused, so the bundled lists stay", () => {
+  for (const raw of [null, "x", {}, { ...shipped, schemaVersion: 2 }, { schemaVersion: 1, updated: "2026-01-01" }]) {
+    assert.equal(parseMediaCatalog(raw), null);
+  }
+});
+
+test("an update adds and relabels, but never lifts a gate, lowers a size or takes another model's id", () => {
+  const gated = "ideogram-ai/ideogram-4-nf4-diffusers";
+  const list = mergeCatalog(
+    IMAGE_CATALOG,
+    [
+      remoteGroup("ideogram-ai/ideogram-4", [{ repoId: gated, approxSizeGb: 1, gated: false, label: "Small" }]),
+      remoteGroup(
+        "unsloth/Next-Image",
+        [{ loadKind: "single_file", filename: "next.safetensors" }, { repoId: "unsloth/Z-Image-Turbo" }],
+        ["unsloth/Qwen-Image"],
+      ),
+    ],
+    "image",
+  );
+  const own = artifactForRepoId(gated, IMAGE_CATALOG)?.artifact;
+  assert.deepEqual(artifactForRepoId(gated, list)?.artifact, { ...own, label: "Small" });
+  assert.deepEqual(loadSpecFor("unsloth/Next-Image", list), { kind: "single_file", filename: "next.safetensors" });
+  for (const id of ["unsloth/Z-Image-Turbo", "unsloth/Qwen-Image"]) {
+    assert.equal(groupForRepoId(id, list)?.canonicalId, id);
+  }
+});
+
+const settings = (rows: RemoteSettings[]) => mergeMediaCatalog({ ...EMPTY_MEDIA_CATALOG, settings: rows });
+
+test("a published recipe covers every version of its model, the most specific one wins, and a local folder takes none", () => {
+  const lists = settings([
+    { scope: "image", model: "unsloth/Z-Image-Turbo", steps: 10, guidance: 1 },
+    { scope: "image", model: "unsloth/Z-Image-Turbo-GGUF", steps: 11, guidance: 1 },
+    { scope: "image", model: "unsloth/Z-Image-Turbo-GGUF", steps: 12, guidance: 1, file: "q2_k", note: "Draft" },
+    { scope: "video", model: "unsloth/Z-Image-Turbo", steps: 99, guidance: 1 },
+  ]);
+  const steps = (id: string, file?: string) => lookupRecommendedSettings(id, "image", lists, file)?.steps;
+  assert.equal(steps("unsloth/Z-Image-Turbo"), 10);
+  assert.equal(steps("Tongyi-MAI/Z-Image-Turbo"), 10);
+  assert.equal(steps("unsloth/Z-Image-Turbo-GGUF"), 11);
+  assert.equal(steps("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q2_K.gguf"), 12);
+  assert.equal(steps("unsloth/Z-Image-Turbo-GGUF/z-image-turbo-Q2_K.gguf"), 12);
+  for (const id of ["unsloth/Qwen-Image", "/unsloth/Z-Image-Turbo", "C:\\unsloth\\Z-Image-Turbo", "./unsloth/x"]) {
+    assert.equal(steps(id), undefined, id);
+  }
+});
+
+const host = (hostClass: StarterHost["hostClass"], gpuGb: number, systemRamGb: number, isMac = false): StarterHost => ({
+  hostClass,
+  budgetKnown: true,
+  isMac,
+  budget: { gpuGb, systemRamGb, hostPooledMemory: isMac },
+});
+const mac = (gb: number) => host("gguf-only", gb, gb, true);
+const cpu = (gb: number) => host("cpu-only", 0, gb);
+const nvidia = (gpuGb: number, systemRamGb: number): StarterHost => ({
+  ...host("dense-quant", gpuGb, systemRamGb),
+  budget: { gpuGb, systemRamGb, denseQuantSchemes: ["fp8", "int8"], quantisedStreaming: true },
+});
+const torchFree = (host: StarterHost): StarterHost => ({ ...host, hostClass: "torch-free" });
+
+const cardsOf = (scope: "image" | "video", on: StarterHost, downloads?: StarterDownloads) =>
+  starterCards(shipped.starters.filter((s) => s.scope === scope), merged, on, downloads);
+
+test("every starter names a listed model and only files of that model", () => {
+  for (const entry of shipped.starters) {
+    const own = groupForRepoId(entry.model, merged[entry.scope]);
+    assert.ok(own, entry.id);
+    for (const file of entry.files) {
+      const hit = artifactForRepoId(file.repoId, merged[entry.scope]);
+      assert.equal(hit?.group.displayName, own.displayName, file.repoId);
+      assert.equal(hit?.artifact.format === "gguf", Boolean(file.variants), file.repoId);
+    }
+  }
+});
+
+test("each computer is offered the versions it can load, with their real download size", () => {
+  for (const [on, scope, id, repo, bytes] of [
+    [nvidia(8, 32), "image", "image-fast", "unsloth/Z-Image-Turbo-GGUF", 3850130496 + 8386589924],
+    [nvidia(24, 64), "image", "image-fast", "unsloth/Z-Image-Turbo", 14502000000],
+    [mac(64), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 22218334940],
+    [torchFree(mac(64)), "video", "video-sound", "unsloth/LTX-2.5-GGUF", 13584703872 + 29076773396],
+  ] as const) {
+    const option = cardsOf(scope, on).find((c) => c.entry.id === id)?.option;
+    assert.deepEqual([option?.id, option?.downloadBytes], [repo, bytes]);
+  }
+  for (const on of [mac(64), cpu(64), torchFree(mac(64)), torchFree(cpu(64)), torchFree(nvidia(24, 64))]) {
+    const cards = [...cardsOf("image", on), ...cardsOf("video", on)];
+    assert.ok(cards.length > 1 && cards.every((c) => c.option.meta.isGguf && c.option.meta.ggufFilename));
+  }
+});
+
+test("a card that does not fit, or a computer not yet known, offers nothing", () => {
+  assert.deepEqual(cardsOf("image", mac(8)), []);
+  assert.ok(cardsOf("image", mac(16)).length > 0);
+  assert.deepEqual(cardsOf("image", { ...nvidia(24, 64), budgetKnown: false }), []);
+});
+
+test("what is on disk leads and is loaded: a gated repo or another quant, but not another checkpoint", () => {
+  const have = (repo: string, quant?: string, filename = ""): StarterDownloads => ({
+    repos: new Set([repo]),
+    variants: quant ? { [repo]: [{ quant, filename, sizeBytes: 7640860480 }] } : {},
+  });
+  const sound = (on: StarterHost, downloads?: StarterDownloads) =>
+    cardsOf("video", on, downloads).find((c) => c.entry.id === "video-sound")?.option;
+  assert.equal(sound(nvidia(96, 256))?.id, "unsloth/LTX-2.5-GGUF");
+  assert.equal(sound(nvidia(96, 256), have("lightricks/ltx-2.5-diffusers"))?.id, "Lightricks/LTX-2.5-Diffusers");
+
+  const q8 = "qwen-image-2.1-turbo-Q8_0.gguf";
+  const [first] = cardsOf("image", mac(64), have("unsloth/qwen-image-2.1-turbo-gguf", "Q8_0", q8));
+  assert.deepEqual([first.option.downloaded, first.option.meta.ggufFilename], [true, q8]);
+
+  const dev = sound(mac(64), have("unsloth/ltx-2.5-gguf", "Q4_K_M", "ltx-2.5-22b-dev-Q4_K_M.gguf"));
+  assert.equal(dev?.downloaded, false);
+  assert.equal(dev?.meta.ggufFilename, "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf");
+});
+
+test("a card's example fills an empty box or another card's example, never the user's own words", () => {
+  const [first, second] = shipped.starters;
+  assert.equal(promptAfterStarter(second.prompt, first, shipped.starters), first.prompt);
+  assert.equal(promptAfterStarter("my cat", first, shipped.starters), "my cat");
+});

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import time
 from typing import Any, Callable, Optional
 
@@ -81,26 +82,36 @@ def resident_answers_media_request(
     if _resident_answers_exactly(resident, name):
         return True
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
-    pick = resolve_local_media_model(name, task = task)
+    pick = _resolve_pick(owner, name, task)
     return pick is not None and satisfied_by(resident, name, pick)
 
 
 def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
-    """A retired FLUX.3 full copy that is not downloaded answers with its downloaded base."""
+    """Also answers for a name whose files are downloaded from its mirror, as a page's own load does."""
     pick = resolve_local_media_model(name, task = task)
-    if pick is not None and owner == DIFFUSION:
-        return _prequant_base_as_repo(pick)
-    if pick is not None or owner != DIFFUSION:
-        return pick
-    from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
+    if pick is not None:
+        return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
+    from core.inference.diffusion_families import (
+        canonical_base,
+        mirror_repo,
+        retired_full_copy_base,
+    )
 
-    base = retired_full_copy_base(name)
-    if base is None:
-        return None
-    if any(
-        c and resolve_local_media_model(c, task = task) is not None for c in (base, mirror_repo(base))
-    ):
-        return MediaModelPick(base, base, None, "pipeline")
+    retired = retired_full_copy_base(name) if owner == DIFFUSION else None
+    mirror = mirror_repo(retired or name)
+    if mirror and os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        mirror = None
+    for source in (retired, mirror):
+        if not source:
+            continue
+        found = resolve_local_media_model(source, task = task)
+        if (
+            found is not None
+            and found.model_id.lower() == source.lower()
+            and not media_locality.normalized_pick(found).gguf_filename
+        ):
+            base = canonical_base(source)
+            return MediaModelPick(base, base, None, "pipeline")
     return None
 
 

@@ -5,6 +5,7 @@
 
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,26 @@ def test_env_forced_in_process_leaves_the_zoo_guard_in_charge(monkeypatch, raw):
     """Only None runs in-process on every datasets release."""
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, raw)
     assert dnp.resolve_responses_only_num_proc(_Trainer(_Split(SMALL)), None) is None
+
+
+@pytest.mark.parametrize("requested", [None, "automatic", 3])
+def test_a_zoo_without_the_policy_gets_a_plain_int(monkeypatch, requested):
+    """That zoo checks `type(num_proc) is not int` and would size a marked count again, uncapped."""
+    pytest.importorskip("unsloth_zoo")
+    import unsloth.dataset_num_proc as policy
+    from unsloth import chat_templates
+
+    seen = []
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.dataset_num_proc", None)
+    monkeypatch.setattr(policy, "_workers_unusable_reason", lambda: None)
+    monkeypatch.setattr(policy, "_auto_num_proc", lambda: 8)
+    monkeypatch.setattr(policy, "_affordable_workers", lambda: 1000)
+    monkeypatch.setattr(
+        chat_templates,
+        "_zoo_train_on_responses_only",
+        lambda trainer, **kwargs: seen.append(kwargs["num_proc"]),
+    )
+    if requested == "automatic":
+        requested = policy.AutoWorkers(8)
+    chat_templates.train_on_responses_only(_Trainer(_Split(BIG)), num_proc = requested)
+    assert type(seen[0]) is int and seen == [requested or 8]

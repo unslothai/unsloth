@@ -185,8 +185,8 @@ def rewrites(module: Any, files: Iterable[tuple[str, float]]) -> list[tuple]:
     return out
 
 
-def every_copy(module: Any) -> Any:
-    """``write(parameter, value)`` that also reaches its copies in RAM. Not while a render runs."""
+def ram_copies(module: Any) -> Any:
+    """``copies(parameter)``: what offloading holds of it in RAM. Not while a render runs."""
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
@@ -212,11 +212,18 @@ def every_copy(module: Any) -> Any:
     whole = kept.get("host") or {}
     held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
+    return lambda param: [swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
+
+
+def every_copy(module: Any) -> Any:
+    """``write(parameter, value)`` that also reaches its copies in RAM. Not while a render runs."""
+    copies = ram_copies(module)
 
     def write(param: Any, value: Any) -> None:
         # detach() and last: unlike .data it bumps the version that the MPS norm cache is keyed on.
-        copies = [swapped.get(id(param)), *(cpu.get(param) for cpu in held), param.detach()]
-        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
+        for copy in {
+            t.data_ptr(): t for t in (*copies(param), param.detach()) if t is not None
+        }.values():
             copy.copy_(value)
 
     return write

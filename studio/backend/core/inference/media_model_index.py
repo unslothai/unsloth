@@ -223,15 +223,13 @@ def _add_gguf_picks(
     return True
 
 
-def _is_pipeline_dir(path: Path) -> bool:
-    return any((path / name).is_file() for name in ("model_index.json", "modular_model_index.json"))
-
-
 def _loadable_directory(load_dir: Path) -> bool:
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     try:
-        if _is_pipeline_dir(load_dir):
+        if any(
+            (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
+        ):
             return True
     except OSError:
         return False
@@ -528,24 +526,8 @@ def invalidate_index() -> None:
 def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPick]:
     if not isinstance(name, str) or not name.strip():
         return None
-    index = _cached_index(task)
-    pick = index.get(name.strip().lower())
-    if pick is not None:
-        return None if pick is _AMBIGUOUS else pick
-
-    from core.inference.diffusion_families import mirror_repo
-
-    mirror = mirror_repo(name)
-    if not mirror or os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
-        return None
-    pick = index.get(mirror.lower())
-    # A mirror can also host standalone quants, which are not aliases for the pipeline.
-    if pick is None or pick.gguf_filename or pick.model_id.lower() != mirror.lower():
-        return None
-    try:
-        return pick if _is_pipeline_dir(Path(pick.model_path)) else None
-    except OSError:
-        return None
+    pick = _cached_index(task).get(name.strip().lower())
+    return None if pick is _AMBIGUOUS else pick
 
 
 def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
@@ -608,7 +590,16 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     if not status.get("loaded"):
         return False
     resident = str(status.get("repo_id") or "")
-    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
+    names = [name, pick.model_id, pick.model_path]
+    single_file = status.get("model_kind") == "single_file"
+    if single_file and pick.model_kind == "pipeline":
+        return False
+    if not single_file and not pick.gguf_filename and not resident_is_gguf(status):
+        from core.inference.diffusion_families import canonical_base
+
+        # A page loads the vendor's name while the files on disk carry the mirror's.
+        resident, names = canonical_base(resident), [canonical_base(alias) for alias in names]
+    if not any(same_identity(resident, alias) for alias in names):
         return False
     if not partition_matches(status, pick):
         return False

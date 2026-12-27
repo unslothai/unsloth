@@ -189,57 +189,6 @@ def test_a_cached_pipeline_resolves_to_its_snapshot_directory(catalog, tmp_path)
     assert pick.gguf_filename is None and pick.model_kind is None
 
 
-@pytest.mark.parametrize(
-    "base,mirror,owner",
-    [
-        ("black-forest-labs/FLUX.2-klein-4B", "unsloth/FLUX.2-klein-4B", arb.DIFFUSION),
-        ("Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF", arb.DIFFUSION),
-        ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "unsloth/Wan2.2-TI2V-5B-FP8", arb.VIDEO),
-        ("MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3", arb.VIDEO),
-    ],
-)
-def test_vendor_id_switches_to_a_cached_pipeline_mirror(
-    catalog, tmp_path, enabled, loads, monkeypatch, base, mirror, owner
-):
-    task = mas.IMAGE_TASK if owner == arb.DIFFUSION else mas.VIDEO_TASK
-    manifest = "modular_model_index.json" if "MiniMax" in base else "model_index.json"
-    repo, snapshot = _hf_cache_repo(tmp_path, mirror, files = [manifest])
-    (snapshot / manifest).write_text("{}")
-    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
-    assert mas.resolve_local_media_model(base, task = task) is None
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR")
-    _switch(base.upper(), owner = owner)
-    _switch(base, owner = owner)
-    assert loads == [(owner, mas.MediaModelPick(mirror, str(snapshot)))]
-    assert mas.available_media_model_ids(task) == [mirror]
-
-    direct = tmp_path / "direct"
-    direct.mkdir()
-    (direct / manifest).write_text("{}")
-    catalog.append(_info(base, direct, task = task))
-    mas.invalidate_index()
-    assert mas.resolve_local_media_model(base, task = task).model_path == str(direct)
-
-
-def test_vendor_id_requires_the_mirrors_own_pipeline(catalog, tmp_path, monkeypatch):
-    base, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
-    task = mas.IMAGE_TASK
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
-    catalog.append(_info(mirror, tmp_path, task = task))
-    for filename in ("model.safetensors", "z-image-Q4_K_M.gguf", "model_index.json"):
-        (tmp_path / filename).write_bytes(b"{}")
-        mas.invalidate_index()
-        assert mas.resolve_local_media_model(mirror, task = task) is not None
-        assert mas.resolve_local_media_model(base, task = task) is None
-    (tmp_path / "z-image-Q4_K_M.gguf").unlink()
-    mas.invalidate_index()
-    assert mas.resolve_local_media_model(base, task = task) is not None
-    catalog[:] = [_info("other/model", tmp_path, task = task, display_name = mirror)]
-    mas.invalidate_index()
-    assert mas.resolve_local_media_model(base, task = task) is None
-
-
 def test_a_standalone_gguf_resolves_to_its_directory(catalog, tmp_path):
     weights = tmp_path / "z-image-Q4_K_M.gguf"
     weights.write_bytes(b"\0")
@@ -2807,6 +2756,89 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     with pytest.raises(HTTPException) as excinfo:
         _switch("unsloth/not-a-model")
     assert excinfo.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "owner,task,upstream,mirror",
+    [
+        (arb.DIFFUSION, mas.IMAGE_TASK, "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"),
+        (
+            arb.VIDEO,
+            mas.VIDEO_TASK,
+            "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            "unsloth/Wan2.2-TI2V-5B-FP8",
+        ),
+    ],
+)
+def test_mirror_switch_loads_the_canonical_repo_once(
+    catalog, tmp_path, enabled, loads, owner, task, upstream, mirror
+):
+    repo, _ = _hf_cache_repo(tmp_path, mirror, files = ["model_index.json"])
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    _switch(upstream.upper(), owner = owner)
+    _switch(upstream, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(upstream, upstream, None, "pipeline"))]
+
+
+def test_mirror_opt_out_keeps_explicit_picks(catalog, tmp_path, monkeypatch):
+    upstream, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(_info(mirror, tmp_path, task = mas.IMAGE_TASK))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas._resolve_pick(arb.DIFFUSION, mirror, mas.IMAGE_TASK).model_id == mirror
+    assert mas._resolve_pick(arb.DIFFUSION, upstream, mas.IMAGE_TASK) is None
+
+
+def test_a_display_name_is_not_proof_of_a_downloaded_mirror(catalog, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(
+        _info("org/other", tmp_path, task = mas.IMAGE_TASK, display_name = "unsloth/Z-Image-GGUF")
+    )
+    assert mas._resolve_pick(arb.DIFFUSION, "Tongyi-MAI/Z-Image", mas.IMAGE_TASK) is None
+
+
+def _mirrored_names():
+    from core.inference import diffusion_families as families
+    for owner, task, pairs in (
+        (arb.DIFFUSION, mas.IMAGE_TASK, families._MIRROR_PAIRS),
+        (arb.VIDEO, mas.VIDEO_TASK, families._VIDEO_MIRROR_PAIRS),
+    ):
+        for upstream, mirror in pairs:
+            yield pytest.param(owner, task, upstream, mirror, id = upstream)
+
+
+@pytest.mark.parametrize(("owner", "task", "upstream", "mirror"), list(_mirrored_names()))
+def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
+    catalog, tmp_path, owner, task, upstream, mirror
+):
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    catalog.append(_info(mirror, snapshot, task = task))
+    # A GGUF in the mirror is another build.
+    (snapshot / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    (snapshot / "model-Q4_K_M.gguf").unlink()
+    (snapshot / "model_index.json").write_text("{}")
+    index.invalidate_index()
+    pick = mas._resolve_pick(owner, upstream, task)
+    assert pick == mas.MediaModelPick(upstream, upstream, None, "pipeline")
+    # Loaded by either name, it is the same model.
+    own = mas._resolve_pick(owner, mirror, task)
+    for resident in (upstream, mirror):
+        status = {"loaded": True, "repo_id": resident, "model_kind": "pipeline"}
+        assert index.resident_is_pick(status, upstream, pick)
+        assert index.resident_is_pick(status, mirror, own)
+        assert not index.resident_is_pick({**status, "repo_id": "org/other"}, upstream, pick)
+        assert mas.resident_answers_media_request(status, upstream, owner = owner)
+        # One file of either repo is another build.
+        single = {**status, "model_kind": "single_file", "gguf_filename": "model-FP8.safetensors"}
+        assert not index.resident_is_pick(single, upstream, pick)
+    (snapshot / "model_index.json").unlink()
+    (snapshot / "model-FP8.safetensors").write_bytes(b"")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
 
 
 def test_scan_folder_retains_the_native_media_alias(tmp_path, monkeypatch):
