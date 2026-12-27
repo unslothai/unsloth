@@ -9,82 +9,59 @@ import { forgetAgentsMd, refreshContextUsage } from "@/features/chat";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useEffect, useId, useState } from "react";
-import {
-  type ChatMemorySettings,
-  loadChatMemory,
-  updateChatMemory,
-} from "../api/chat-memory";
+import { useId } from "react";
+import { loadChatMemory, updateChatMemory } from "../api/chat-memory";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { chatMemoryBytes, normaliseChatMemory } from "../lib/chat-memory-size";
-import { usePersonalizationDraftsStore } from "../stores/personalization-drafts-store";
+import {
+  type InstructionsDraft,
+  usePersonalizationDraftsStore,
+} from "../stores/personalization-drafts-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
-const setDraft = (instructions: string | null) =>
+const setDraft = (instructions: InstructionsDraft | null) =>
   usePersonalizationDraftsStore.setState({ instructions });
 
 export function ChatMemorySection() {
   const t = useT();
   const editorId = useId();
-  const [settings, setSettings] = useState<ChatMemorySettings | null>(null);
+  const setting = useServerSetting({
+    load: () => loadChatMemory(t("settings.chat.memory.loadError")),
+    loadError: t("settings.chat.memory.loadError"),
+    saveError: t("settings.chat.memory.saveError"),
+  });
+  const { settings, error, saving } = setting;
   const unsaved = usePersonalizationDraftsStore((state) => state.instructions);
-  const draft = unsaved ?? settings?.text ?? "";
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const draft = unsaved?.text ?? settings?.text ?? "";
 
-  useEffect(() => {
-    let cancelled = false;
-    void loadChatMemory(t("settings.chat.memory.loadError"))
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.chat.memory.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const save = async (patch: { enabled?: boolean; text?: string }) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const saved = await updateChatMemory(
-        patch,
-        t("settings.chat.memory.saveError"),
-      );
-      setSettings(saved);
-      const submitted = patch.text;
-      if (submitted !== undefined) {
-        // Keep anything typed while the save was in flight.
-        const current = usePersonalizationDraftsStore.getState().instructions;
-        if (
-          current !== null &&
-          normaliseChatMemory(current) === normaliseChatMemory(submitted)
-        ) {
-          setDraft(null);
+  const save = async (patch: {
+    enabled?: boolean;
+    text?: string;
+    baseText?: string;
+  }) => {
+    const saved = await setting.save(() =>
+      updateChatMemory(patch, t("settings.chat.memory.saveError")),
+    );
+    if (!saved) return;
+    const submitted = patch.text;
+    if (submitted !== undefined) {
+      // Keep anything typed while the save was in flight.
+      const current = usePersonalizationDraftsStore.getState().instructions;
+      if (saved.refused) {
+        setDraft(current && { ...current, base: null });
+      } else {
+        if (current !== null) {
+          const typedSince =
+            normaliseChatMemory(current.text) !==
+            normaliseChatMemory(submitted);
+          setDraft(typedSince ? { ...current, base: submitted } : null);
         }
         toast.success(t("settings.chat.memory.saved"));
       }
-      forgetAgentsMd();
-      void refreshContextUsage({ invalidate: true });
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.chat.memory.saveError"),
-      );
-    } finally {
-      setSaving(false);
     }
+    forgetAgentsMd();
+    void refreshContextUsage({ invalidate: true });
   };
 
   const bytes = chatMemoryBytes(draft);
@@ -93,6 +70,7 @@ export function ChatMemorySection() {
   const dirty =
     settings !== null &&
     normaliseChatMemory(draft) !== normaliseChatMemory(settings.text);
+  const refused = dirty && unsaved?.base === null;
 
   return (
     <>
@@ -134,7 +112,14 @@ export function ChatMemorySection() {
           onChange={(event) => {
             const { value } = event.target;
             // Mid-save, settings.text is about to change.
-            setDraft(!saving && value === settings?.text ? null : value);
+            setDraft(
+              !saving && value === settings?.text
+                ? null
+                : {
+                    text: value,
+                    base: dirty && unsaved ? unsaved.base : (settings?.text ?? ""),
+                  },
+            );
           }}
         />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -169,7 +154,12 @@ export function ChatMemorySection() {
             <Button
               variant="outline"
               disabled={!dirty || tooLarge || saving}
-              onClick={() => void save({ text: draft })}
+              onClick={() =>
+                void save({
+                  text: draft,
+                  baseText: unsaved?.base ?? settings?.text,
+                })
+              }
             >
               {t("settings.chat.memory.save")}
             </Button>
@@ -179,6 +169,21 @@ export function ChatMemorySection() {
           <span role="alert" className="text-right text-xs text-destructive">
             {error}
           </span>
+        ) : null}
+        {refused ? (
+          <>
+            <span role="alert" className="text-xs text-destructive">
+              {t("settings.chat.memory.changedElsewhere")}
+            </span>
+            <Textarea
+              readOnly
+              fieldSizing="fixed"
+              rows={6}
+              className="max-h-[calc(320px*var(--ui-space-scale,1))] resize-y font-mono text-xs text-muted-foreground md:text-xs"
+              aria-label={t("settings.chat.memory.savedText")}
+              value={settings.text}
+            />
+          </>
         ) : null}
       </div>
     </SettingsSection>

@@ -67,8 +67,8 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
   useEffect(() => subscribeSort(setSort), []);
   const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
   const gridCols = assistants
-    ? "grid-cols-[repeat(auto-fill,minmax(190px,1fr))]"
-    : "grid-cols-[repeat(auto-fill,minmax(168px,1fr))]";
+    ? "grid-cols-[repeat(auto-fill,minmax(190px,1fr))] 4xl:grid-cols-[repeat(auto-fill,minmax(240px,1fr))]"
+    : "grid-cols-[repeat(auto-fill,minmax(168px,1fr))] 4xl:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]";
   const tagStrip = useDragScroll<HTMLDivElement>();
   const [selectMode, setSelectMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);

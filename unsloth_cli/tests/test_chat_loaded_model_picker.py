@@ -553,3 +553,81 @@ def test_native_attach_refuses_an_image_generator_before_chat(studio, monkeypatc
     assert "path" in result.output
     assert not studio["loads"]
     assert "chat" not in studio
+
+
+def _resolved(monkeypatch):
+    asked = []
+    real = chatmod.resolve_model_config
+    monkeypatch.setattr(
+        chatmod, "resolve_model_config", lambda model, **k: asked.append(model) or real(model, **k)
+    )
+    return asked
+
+
+@pytest.mark.parametrize("typed", [LOADED, f"{LOADED}:Q4_K_M", LOADED.lower()])
+def test_a_typed_model_the_server_has_loaded_is_not_looked_up_first(studio, monkeypatch, typed):
+    asked = _resolved(monkeypatch)
+    result = _chat("hi\n/exit\n", typed)
+
+    assert result.exit_code == 0, result.output
+    assert asked == []
+    assert f"Chatting with {LOADED.rsplit('/', 1)[-1]} (Q4_K_M)" in result.output
+    assert "hello" in result.output
+    assert [load["model_path"] for load in studio["loads"]] == [typed]
+    assert "expected_resident" not in studio["loads"][0]
+
+
+@pytest.mark.parametrize(
+    "typed, status",
+    [
+        (f"{LOADED}:Q8_0", {}),
+        ("org/Other-GGUF", {}),
+        (LOADED, {"is_gguf": False, "gguf_variant": None}),
+        (LOADED, {"yours": False}),
+        (LOADED, {"loading": [LOADED]}),
+        (LOADED, {"model_identifier": None}),
+        (LOADED, IDLE | {"model_identifier": None}),
+    ],
+    ids = "quant model not-gguf not-yours loading native idle".split(),
+)
+def test_any_other_typed_model_is_looked_up_as_before(studio, monkeypatch, typed, status):
+    studio["status"].update(status)
+    asked = _resolved(monkeypatch)
+    result = _chat("/exit\n", typed)
+
+    assert result.exit_code == 0, result.output
+    assert asked == [typed]
+
+
+def test_compare_is_still_refused_for_a_loaded_gguf(studio):
+    result = _chat("/exit\n", LOADED, "--compare")
+
+    assert result.exit_code == 1
+    assert "GGUF models can't toggle adapters" in result.output
+    assert studio["loads"] == []
+
+
+def test_a_server_that_left_after_the_check_means_a_local_load(studio, monkeypatch):
+    asked, loaded = _resolved(monkeypatch), []
+    monkeypatch.setattr(chatmod, "connect_studio_server", lambda *a, **k: None)
+    monkeypatch.setattr(
+        chatmod,
+        "load_chat_backend",
+        lambda model, **k: loaded.append(model) or SimpleNamespace(close = lambda: None),
+    )
+    result = _chat("/exit\n", LOADED)
+
+    assert result.exit_code == 0, result.output
+    assert asked == loaded == [LOADED]
+
+
+def test_a_typed_model_looks_for_the_server_once(studio, monkeypatch):
+    looked = []
+    monkeypatch.setattr(inference, "find_studio_server", lambda *a, **k: looked.append(1))
+    monkeypatch.setattr(
+        chatmod, "load_chat_backend", lambda *a, **k: SimpleNamespace(close = lambda: None)
+    )
+    result = _chat("/exit\n", LOADED)
+
+    assert result.exit_code == 0, result.output
+    assert looked == [1]

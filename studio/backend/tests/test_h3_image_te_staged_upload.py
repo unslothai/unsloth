@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image encoder uploads on a ROCm host too short to cache the encoder: every layer goes through one reused
-pinned buffer, because a direct copy from file pages that leave the cache never completes there. CPU only."""
+"""On a short ROCm host, direct copies from file pages that leave the cache never complete."""
 
 from __future__ import annotations
 
@@ -80,7 +79,7 @@ def test_large_tensors_go_through_one_buffer_and_keep_their_values(monkeypatch):
         256 * 256 * 4
     ]  # grown at most once, then reused
     assert set(direct) == {256}  # the small bias alone is copied directly
-    assert [m.weight.data_ptr() for m in layers] == host  # back on the host views
+    assert [m.weight.data_ptr() for m in layers] == host
 
 
 def test_a_refused_pinned_buffer_falls_back_to_direct_copies(monkeypatch):
@@ -120,7 +119,7 @@ def _place(
     te_mapped,
     room_gb = 0.0,
 ):
-    """Place a two-layer encoder as the loader does: ``te_mapped`` is the plan of a host too short to keep it."""
+    """te_mapped is the plan of a host too short to keep the encoder."""
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
     monkeypatch.delenv(h3i.TE_STAGED_UPLOAD_ENV, raising = False)
     encoder = torch.nn.Module()
@@ -163,7 +162,6 @@ def test_a_host_that_keeps_the_encoder_in_ram_copies_as_before(monkeypatch):
 
 
 def _mapped_pipe(monkeypatch, tmp_path):
-    """A pipeline whose encoder is placed per prompt by the real loader path, its layers mapped from a file."""
     path = tmp_path / "te.bin"
     n, rows, cols = 3, 256, 512
     path.write_bytes(bytes(range(256)) * (n * rows * cols // 256))

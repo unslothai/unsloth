@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon 8-bit momentum under FSDP2 CPUOffloadPolicy, two NCCL ranks on two GPUs.
-
-Offloaded weights and gradients keep their local shards on the host while the mesh is CUDA. The 8-bit codes and
-absmax must stay on the host beside them (DTensor.from_local would move them to the GPU, and the step then mixed
-devices). gloo cannot show this (its mesh is the host), hence two GPUs."""
+"""gloo cannot show CPU-offload device mixing (its mesh is the host), hence NCCL and two GPUs."""
 
 import importlib.util
 import multiprocessing
@@ -60,7 +56,7 @@ class Net(torch.nn.Module):
             self.register_parameter(k, torch.nn.Parameter(torch.randn(s, generator = g) * 0.1))
 
     def forward(self, targets):
-        # Gradient of each weight = its target (FSDP2 averages identical ranks).
+        # Each weight's gradient equals its target.
         return sum((getattr(self, k) * t).sum() for k, t in targets.items())
 
 
@@ -94,7 +90,6 @@ def _run(M, offload):
     from torch.distributed.tensor import DTensor
 
     weights = {
-        # Gathered over NCCL from a device copy (an offloaded shard is a host tensor).
         k: DTensor.from_local(
             M._local_of(p).detach().cuda(),
             p.device_mesh,
@@ -151,13 +146,13 @@ def test_offloaded_8bit_momentum_stays_on_the_host():
     for r in results:
         off, dev = r["offload"], r["device"]
         assert off["grads"] == {k: "cpu" for k in SHAPES}, off["grads"]
-        # (48, 256) and (8, 512) take 8-bit momentum per row shard; (40, 100) keeps float32.
+        # (40, 100) is not 256-aligned: float32 momentum.
         assert off["eight"] == dev["eight"] == {"a": True, "b": True, "c": False}
         assert off["devices"] == {k: ["cpu"] for k in SHAPES}, off["devices"]
         assert dev["devices"] == {k: ["cuda"] for k in SHAPES}, dev["devices"]
         initial = Net()
         for k in SHAPES:
-            # Host (PyTorch) and device (Triton) 8-bit momentum may round a code differently: close, not equal.
+            # Host and Triton 8-bit momentum may round differently: close, not equal.
             moved = (dev["weights"][k] - getattr(initial, k).detach()).abs().max()
             assert moved > 1e-3, k
             torch.testing.assert_close(off["weights"][k], dev["weights"][k], rtol = 0, atol = 2e-3)

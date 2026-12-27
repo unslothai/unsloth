@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The dictation model search input is found by test id, since its placeholder text was reworded."""
+"""The search input is found by test id because its placeholder was reworded."""
 
 import ast
 import re
@@ -32,7 +32,6 @@ def test_the_element_carries_the_test_id(test_id):
 
 @pytest.mark.parametrize("test_id,key", sorted(TEST_IDS.items()))
 def test_the_test_id_sits_on_the_right_element(test_id, key):
-    """A test id on the wrong element still passes above, so require it beside its key."""
     source = VOICE_TAB.read_text(encoding = "utf-8")
     index = source.index(f'data-testid="{test_id}"')
     block = source[max(0, index - 400) : index + 400]
@@ -46,7 +45,6 @@ def test_the_driver_uses_it(test_id):
 
 
 def test_the_voice_settings_tab_is_reachable_by_test_id():
-    """The step's first click is the Voice tab, whose label is translated too."""
     source = SETTINGS_DIALOG.read_text(encoding = "utf-8")
     assert TAB_TEST_ID in source, SETTINGS_DIALOG
     assert 'id: "voice"' in source, SETTINGS_DIALOG
@@ -64,7 +62,6 @@ PER_LINE = r"get_by_(placeholder|label)\(|get_by_role\([^)]*name\s*="
 
 
 def copy_locator_calls(source, first_line, last_line):
-    """Walks the AST, so a call split over lines counts once; parses the whole file, not the slice."""
     offenders = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
@@ -82,12 +79,10 @@ def copy_locator_calls(source, first_line, last_line):
 
 
 def line_range(source, start, end):
-    """1-based line numbers of two character offsets."""
     return source.count("\n", 0, start) + 1, source.count("\n", 0, end) + 1
 
 
 def test_the_dictation_step_binds_to_no_translated_copy_at_all():
-    """The whole step, not just the input: a reword anywhere in it repeats the outage."""
     source = EXTRA_UI.read_text(encoding = "utf-8")
     start = source.index("Voice model picker: real mouse-wheel scrolling")
     end = source.index("results.hover()", start)
@@ -104,7 +99,6 @@ page.get_by_test_id("stt-model-search").fill("whisper")
 
 
 def test_the_guard_catches_a_multi_line_copy_locator():
-    """A split call hides `name =` from any per-line match."""
     assert [l for l in MULTI_LINE_SAMPLE.splitlines() if re.search(PER_LINE, l)] == []
     offenders = copy_locator_calls(MULTI_LINE_SAMPLE, 1, 5)
     assert len(offenders) == 1, offenders
@@ -112,7 +106,6 @@ def test_the_guard_catches_a_multi_line_copy_locator():
 
 
 def test_the_guard_passes_test_id_only_code():
-    """It must not fire on the locators the step is supposed to use."""
     clean = 'page.get_by_test_id("stt-model-search").fill("whisper")\npage.get_by_role("dialog")\n'
     assert copy_locator_calls(clean, 1, 2) == []
 
@@ -122,7 +115,6 @@ def test_the_guard_ignores_calls_outside_the_range():
 
 
 def test_no_playwright_step_locates_this_input_by_its_copy():
-    """The regression itself: one copy edit away from taking the job down again."""
     source = EXTRA_UI.read_text(encoding = "utf-8")
     offenders = [
         line.strip()
@@ -136,7 +128,7 @@ def test_ci_actually_runs_this_file():
     """Repo-root pytest discovery skips this file, so a workflow must name it."""
     workflow = (REPO / ".github/workflows/studio-ui-smoke.yml").read_text(encoding = "utf-8")
     assert f"pytest tests/studio/{Path(__file__).name}" in workflow, workflow
-    # Triggers skip part of tests/studio, so name this file; this job has no yaml to parse.
+    # Trigger filters skip part of tests/studio, so they must name this file.
     entry = re.compile(rf"^\s*-\s*'tests/studio/{re.escape(Path(__file__).name)}'\s*$", re.M)
     assert (
         len(entry.findall(workflow)) >= 2
@@ -144,6 +136,5 @@ def test_ci_actually_runs_this_file():
 
 
 def test_the_english_copy_is_still_free_to_change():
-    """Assert the key, not the string, so the wording stays free to change."""
     source = EN_LOCALE.read_text(encoding = "utf-8")
     assert "sttModelSearchPlaceholder:" in source, EN_LOCALE

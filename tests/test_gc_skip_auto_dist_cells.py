@@ -25,6 +25,7 @@ def _load(
     distributed = None,
     tensor_parallel = False,
     pipeline_parallel = False,
+    context_parallel = 1,
 ):
     sys.path.insert(0, HERE)
     import test_gc_skip_auto as T
@@ -44,7 +45,7 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    # pipeline_parallel == "tp": one stage over both ranks, which are its tp peers.
+    # "tp": one stage over both ranks, which are its tp peers.
     import torch.distributed as dist
 
     def stage_of(model):
@@ -71,8 +72,14 @@ def _load(
         )
 
     pp.pipeline_stage_of = stage_of
-    for module in (package, models, loader, tp, pp):
+    env = types.ModuleType("unsloth_s9stub.parallel_env")
+    env.layout_signature = lambda: {"cp": context_parallel}
+    for module in (package, models, loader, tp, pp, env):
         sys.modules[module.__name__] = module
+    if context_parallel > 1:
+        cp = types.ModuleType("unsloth.context_parallel")
+        cp.get_cp_manager = lambda: types.SimpleNamespace(size = context_parallel)
+        sys.modules[cp.__name__] = cp
     return T, ns
 
 
@@ -105,6 +112,7 @@ def _fake_scenario(rank, scenario, usable):
     T, ns = _load(
         tensor_parallel = kind == "tp",
         pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
+        context_parallel = 2 if kind.startswith("cp") else 1,
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
@@ -114,6 +122,11 @@ def _fake_scenario(rank, scenario, usable):
         os.environ.pop("UNSLOTH_GC_KEEP_LAYERS", None)
     ns["skip_checkpointing"](model, 0 if default else "auto")
     planner = model._unsloth_auto_skip
+    if kind == "cp_long":
+        model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
+    elif kind == "cp_packed":
+        planner.target_batch = 4  # 4 rows of 8 tokens, 4 on each rank: the 16 measured
+        model.max_seq_length = 8
     if scenario == "rank0_pretrain_forward" and rank == 0:
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
@@ -364,14 +377,26 @@ def test_rank_local_forwards_do_not_desync_the_collective(scenario):
 
 
 def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
-    # Both tp ranks keep the MIN: the 2 GiB card fits 2 layers (0.125 GiB), the 4 GiB card 8 (1.625 GiB).
     results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
+@pytest.mark.parametrize("scenario", ["cp", "cp_default"])
+def test_context_parallel_ranks_keep_the_smallest_count_with_one_agreement(scenario):
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+@pytest.mark.parametrize("scenario, kept", [("cp_long", 4), ("cp_packed", 8)])
+def test_context_parallel_counts_the_share_of_a_rank(scenario, kept):
+    """32 tokens double the step and layer cost, so 3 GiB keep 4; packed full-batch rows keep 8."""
+    results = _launch("fake", scenario, [3 * GIB, 3 * GIB])
+    assert len(results[0]["kept"]) == len(results[1]["kept"]) == kept
+
+
 def test_pipeline_stages_plan_their_own_layers_without_a_collective():
-    """Stages size alone (a collective in a forward would deadlock); stage 0 holds 2 in flight, the last 1."""
     results = _launch("fake", "pp", [2 * GIB, 2 * GIB])
     assert results[0]["waited"] is None and results[1]["waited"] is None
     assert results[0]["kept"] == [7]
@@ -386,13 +411,13 @@ def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
         assert results[0]["kept"] == results[1]["kept"] == [3, 7]
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
     else:
-        # stage 0 (2 in flight): 1.625 GiB fits all 8; stage 1 (1 in flight): 0.125 GiB fits 2.
+        # Stage 0 (2 in flight) has 1.625 GiB for all 8; stage 1 has 0.125 GiB for 2.
         assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
 
 
 def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
-    """Tp peers of a stage keep the same layers: a recompute re-runs tp collectives, so they must match."""
+    """A recompute re-runs tp collectives, so a stage's tp peers must keep the same layers."""
     results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
@@ -455,7 +480,7 @@ def _assert_same_training(auto, reference):
 
 @pytest.mark.parametrize(
     "static_graph, find_unused, accumulation",
-    # static_graph + no_sync and find_unused_parameters fail with reentrant checkpointing regardless (DDP limits).
+    # static_graph + no_sync and find_unused_parameters fail with reentrant checkpointing (DDP limits).
     [(False, False, 1), (False, False, 2), (True, False, 1)],
 )
 def test_ddp_training_unchanged_and_ranks_agree(static_graph, find_unused, accumulation):
@@ -471,7 +496,7 @@ def test_ddp_training_unchanged_and_ranks_agree(static_graph, find_unused, accum
 
 
 def _fsdp2_runs_on_cpu():
-    # torch 2.6's FSDP2 all-gather records events on a CPU stream that has no record_event.
+    # torch 2.6's FSDP2 all-gather needs record_event, which its CPU stream lacks.
     return hasattr(torch.cpu.current_stream(), "record_event")
 
 

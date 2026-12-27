@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LTX-2.5 encoder worker shares its tensors through a socket in the temporary folder. A folder path that leaves
-no room for the socket's name lost the reply without an error, and Studio waited for the first prompt for ever."""
-
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -24,7 +21,6 @@ ROWS = [(torch.arange(24.0).reshape(1, 4, 6) + i, torch.tensor([[0, 1, 1, i]])) 
 
 
 def _worker(cmd_queue, resp_queue, fail):
-    """The real worker loop with four rows instead of Gemma's."""
     worker._activate_sidecar = worker._bind_device = lambda *_a: None
     worker._load = lambda _config: (None, SimpleNamespace(config = SimpleNamespace()))
 

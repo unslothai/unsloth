@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-level merged and LoRA exports under exports/<name> are discovered safely."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ def studio(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def delete(monkeypatch):
-    """The Chat picker's delete: DELETE /api/models/delete-finetuned for an exported row."""
     monkeypatch.setattr(
         models_module, "exports_root", lambda: run_as(OWNER, storage_roots.exports_root)
     )

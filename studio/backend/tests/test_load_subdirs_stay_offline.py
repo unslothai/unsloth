@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cache-usability checks must not hit the hub: subdir layout is a fact of the on-disk snapshot."""
-
 import pytest
 
 from hub.utils.hf_cache_state import with_load_subdirs
@@ -14,7 +12,6 @@ _PLAIN = "unsloth/Llama-3.2-1B-Instruct"
 
 @pytest.fixture
 def detector_spy(monkeypatch):
-    """Record how detect_audio_type is called, without touching the network."""
     import utils.models.model_config as model_config
 
     calls = []
@@ -39,7 +36,7 @@ def detector_spy(monkeypatch):
 
 
 def test_cache_resolution_asks_for_the_offline_answer(detector_spy):
-    """The regression: a cache probe must not be able to block on the hub."""
+    """A cache probe must never block on the hub."""
     with_load_subdirs(_BICODEC, ("config.json",))
 
     assert detector_spy, "detect_audio_type was not consulted at all"
@@ -50,7 +47,6 @@ def test_cache_resolution_asks_for_the_offline_answer(detector_spy):
 
 
 def test_the_offline_answer_is_still_the_right_answer(detector_spy):
-    """Going offline must not cost the fix its whole point."""
     assert with_load_subdirs(_BICODEC, ("config.json",)) == (
         "config.json",
         "LLM/config.json",
@@ -59,15 +55,13 @@ def test_the_offline_answer_is_still_the_right_answer(detector_spy):
 
 
 def test_the_security_scanner_keeps_its_network_capable_default(detector_spy):
-    """Only the cache path is pinned offline; the scanner wants the remote answer."""
     from utils.security import security_load_subdirs
-
     assert security_load_subdirs(_BICODEC) == ("LLM",)
     assert detector_spy[-1]["local_files_only"] is False
 
 
 def test_a_detector_failure_still_degrades_to_root_only(monkeypatch):
-    """A raising detector degrades to root-only and skips the YAML fallback, pinned as current behaviour."""
+    """Degrading to root-only without the YAML fallback is pinned current behaviour."""
     import utils.models.model_config as model_config
 
     def boom(*args, **kwargs):
@@ -79,7 +73,6 @@ def test_a_detector_failure_still_degrades_to_root_only(monkeypatch):
 
 
 def test_going_offline_makes_the_yaml_fallback_more_reachable(monkeypatch):
-    """Offline detection reports nothing for an uncached repo, letting the YAML registry default answer."""
     import utils.models.model_config as model_config
 
     monkeypatch.setattr(

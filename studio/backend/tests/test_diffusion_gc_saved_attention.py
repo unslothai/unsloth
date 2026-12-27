@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the budgeted checkpoint keeps long attention outputs of the blocks it checkpoints, so the backward
-recompute does not rerun those kernels; gradients are unchanged, short (text cross-attention) calls are recomputed,
-the env switch turns it off and an out-of-memory fall back drops the kept outputs."""
-
 from __future__ import annotations
 
 import functools
@@ -60,7 +56,6 @@ class _Block(torch.nn.Module):
         q, k, v = self.qkv(x).view(b, n, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
         h = F.scaled_dot_product_attention(q, k, v)
         x = x + self.out(h.transpose(1, 2).reshape(b, n, d))
-        # Cross-attention over a short context: cheap, recomputed.
         c = context.view(b, -1, self.heads, d // self.heads).transpose(1, 2)
         h = F.scaled_dot_product_attention(q, c, c)
         return x + h.transpose(1, 2).reshape(b, n, d)
@@ -92,7 +87,7 @@ def test_budget_checkpoint_reuses_long_attention_outputs(monkeypatch):
     if not _supported():
         pytest.skip("this torch has no compile-safe selective checkpointing")
     budget = gb.BudgetedCheckpoint()
-    budget.probing = False  # planned, nothing kept: every block checkpointed
+    budget.probing = False
     budget.planned = True
     reruns, grads = _run(budget)
     plain_reruns, plain_grads = _run(
@@ -101,7 +96,6 @@ def test_budget_checkpoint_reuses_long_attention_outputs(monkeypatch):
         )
     )
     assert plain_reruns == 2
-    # Only the 8-key cross-attention reruns in the backward; the 1024-key self-attention comes from the first pass.
     assert reruns == 1
     assert all(torch.equal(a, b) for a, b in zip(grads, plain_grads))
     assert budget.base.saved_attention == 1
@@ -134,7 +128,6 @@ def test_out_of_memory_fall_back_drops_kept_attention(monkeypatch):
     budget = gb.BudgetedCheckpoint()
     budget.probing, budget.planned = False, True
     _run(budget)
-    # Nothing kept, but attention outputs are: a rerun without them uses less memory.
     assert budget.can_retry
     assert budget.step_down() is False
     assert budget.disabled and budget.base.context_fn is None and not budget.can_retry
@@ -150,7 +143,7 @@ def test_torch_without_compile_safe_modes_is_left_alone(monkeypatch):
     if mode is None:
         assert gb.save_attention_context_fn() is None
         return
-    # Older torch: the selective checkpoint mode would make dynamo skip the compiled blocks.
+    # On older torch, selective checkpointing makes dynamo skip the compiled blocks.
     monkeypatch.setattr(
         mode, "ignore_compile_internals", classmethod(lambda cls: False), raising = False
     )
@@ -171,7 +164,7 @@ def test_plan_credits_the_attention_a_kept_block_gives_back(monkeypatch):
     out.sum().backward()
     per_elem = budget.class_attention["_Block"]
     assert per_elem * x.numel() == budget.base.saved_attention_bytes > 0
-    # Step 1's peak holds the attention outputs of every checkpointed block: keeping a block costs the rest.
+    # Step 1's peak includes the saved attention outputs, so keeping a block costs the rest.
     budget.class_cost["_Block"] = 10.0 * per_elem
     assert budget.estimate(1) == int(9.0 * per_elem * x.numel())
     budget.class_attention.clear()
@@ -179,24 +172,20 @@ def test_plan_credits_the_attention_a_kept_block_gives_back(monkeypatch):
 
 
 def test_retry_is_armed_before_the_first_kept_attention(monkeypatch):
-    # With attention saving on, a step's inputs are recorded from the first step: a step whose first long attention is
-    # saved mid-forward makes can_retry true, and its rerun must replay inputs that were recorded.
+    # Inputs are recorded from step 1, so a rerun can replay a step that saved attention.
     monkeypatch.delenv(gb.SAVE_ATTENTION_ENV, raising = False)
     if not _supported():
         pytest.skip("this torch has no compile-safe selective checkpointing")
     budget = gb.BudgetedCheckpoint()
     budget.probing, budget.planned = False, True
-    _run(
-        budget, tokens = 64
-    )  # short attention only: nothing kept yet, so nothing for a rerun to drop
+    _run(budget, tokens = 64)
     assert budget.base.saved_attention == 0
     assert not budget.can_retry and budget.records_inputs
-    _run(budget)  # a longer batch keeps outputs: its inputs were already being recorded
+    _run(budget)
     assert budget.base.saved_attention > 0 and budget.can_retry
 
 
 def test_a_rerun_after_the_first_kept_attention_replays_the_recorded_step(monkeypatch):
-    # BudgetedSteps records under attention saving, so an out-of-memory rerun replays the step.
     monkeypatch.delenv(gb.SAVE_ATTENTION_ENV, raising = False)
     if not _supported():
         pytest.skip("this torch has no compile-safe selective checkpointing")
@@ -214,13 +203,11 @@ def test_a_rerun_after_the_first_kept_attention_replays_the_recorded_step(monkey
     def fn(x):
         seen.append(x)
         if len(seen) == 1:
-            budget.base._on_save(
-                1
-            )  # this step's first long attention was kept, then the card ran out
+            budget.base._on_save(1)
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")
         return x
 
     x = torch.full((2,), 3.0)
     assert steps.forward_backward(fn, (x,)) is gb.OUT_OF_MEMORY
-    out = steps.rerun(fn)  # replayed from the recorded host copy, not an empty list
+    out = steps.rerun(fn)
     assert len(out) == 1 and torch.equal(out[0], x)

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! NVIDIA's OpenGL driver keeps the video memory a process frees in a pool of its own. No
-//! environment variable turns that off, only an application profile read from `~/.nv`, so this
-//! writes one for the web view. It matches by process name: every WebKitGTK app of the user.
+//! Writes an NVIDIA profile against pooled video memory; it matches every WebKitGTK app of the user by name.
 
 use log::{info, warn};
 use serde::Serialize;

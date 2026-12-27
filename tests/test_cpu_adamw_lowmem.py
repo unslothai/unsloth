@@ -83,7 +83,7 @@ def test_variance_decays_like_float32(monkeypatch, fmt):
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_q8_first_moment_reaches_both_endpoints(sign):
-    """Both signs must reach the block absmax: without a -1 code, a negative one shrank to -0.934."""
+    """Without a -1 code, a negative value at the block absmax shrinks."""
     L = _load()
     n = L.BLOCK
     w = torch.zeros(n, dtype = torch.bfloat16)
@@ -96,7 +96,7 @@ def test_q8_first_moment_reaches_both_endpoints(sign):
 
 
 def test_q8_small_variance_is_never_zeroed():
-    """A tiny variance must not code as 0: then a zero-gradient step moved the weight by 7.4 (float32: 6.7e-4)."""
+    """A tiny variance must not code as 0, or a zero-gradient step moves the weight far."""
     L = _load()
     n = L.BLOCK
     g = torch.full((n,), 1e-4)
@@ -114,7 +114,7 @@ def test_q8_small_variance_is_never_zeroed():
 
 
 def test_quiet_q8_elements_decay_beside_an_active_one():
-    """Quiet elements beside a block's absmax must decay: nearest codes froze them at 0.497 after 300 steps."""
+    """Quiet elements beside a block's absmax must decay; nearest codes froze them."""
     L = _load()
     n, steps = 4 * L.BLOCK, 300
     w = torch.zeros(n, dtype = torch.bfloat16)
@@ -148,7 +148,6 @@ def test_tracks_float32_adamw(fmt):
         ref.step()
     moved = (q.detach() - w0.float()).abs().mean().item()
     drift = (w.float() - q.detach()).abs().mean().item()
-    # bfloat16 weights alone (float32 moments, round to nearest) drift about 0.14 * moved here.
     assert drift < 0.15 * moved, (drift, moved)
     v_ref = ref.state[q]["exp_avg_sq"]
     assert torch.allclose(_values(L, v, False).mean(), v_ref.mean(), rtol = 0.05)

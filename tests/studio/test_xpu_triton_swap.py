@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Generic triton must not shadow torch's XPU Triton; the swap runs fetch, uninstall, then install."""
 
 import os
 import subprocess
@@ -15,7 +14,6 @@ STACK = REPO / "studio/install_python_stack.py"
 
 
 def _load_real_index_env_scrub():
-    """Pulls in the module's real _install_env_for_cmd, so the scrub is executed, not re-implemented."""
     import ast as _ast
     import atexit as _atexit
     import functools as _functools
@@ -41,10 +39,8 @@ def _load_real_index_env_scrub():
     }
     for anchor, end, keep in (
         ("_UV_INDEX_ENV_VARS = (", "\n)\n", 2),
-        # Resolved at call time, so an omission is a NameError later.
         ("_PM_HASH_ENV_VARS = (", "\n)\n", 2),
         ("_PM_FORCE_SOURCE_ENV_VARS = (", "\n)\n", 2),
-        # One line, so it ends at the first newline; "\n)\n" would swallow the file.
         ("_PINNED_PIP_CONFIG_KEEP_KEYS = (", "\n)\n", 2),
         ("_PINNED_PIP_CONFIG_GLOBAL_SECTION = ", "\n", 1),
         ("_PINNED_PIP_CONFIG_DEFAULT_SECTION = ", "\n", 1),
@@ -90,7 +86,6 @@ def _load(
     pinned = True,
     torch_label = "2.9.1+xpu",
 ):
-    """Import the module with the world stubbed, and return (module, action log)."""
     log: list[str] = []
     counted: list[int] = []
 
@@ -204,11 +199,9 @@ def _load(
         "pip_install": fake_pip_install,
         "_count_install_action": lambda: counted.append(1),
         "_red": lambda s: s,
-        # The slice calls _handover_torch_flavor_tag by name; same semantics as the real one.
         "_handover_torch_flavor_tag": (
             lambda: os.environ.get("UNSLOTH_EXPECTED_TORCH_TAG", "").strip().lower()
         ),
-        # The slice calls _safe_print by name, so stubbing print would leave it undefined.
         "_safe_print": (
             lambda *a, **k: log.append("WARN") if a and "left in place" in str(a[0]) else None
         ),
@@ -233,15 +226,12 @@ class TestXpuTritonSwap:
         assert log == ["DOWNLOAD", "UNINSTALL", "INSTALL"]
 
     def test_the_uninstall_counts_as_an_environment_change(self, monkeypatch, tmp_path):
-        """It removes a distribution outside pip_install, and the pass's final pip check only
-        runs when something said the environment moved. Uncounted, dropping generic triton on
-        an XPU host would leave torch's dependency unmet with nothing left to report it."""
         mod, _log = _load(monkeypatch, tmp_path, spec = "pytorch-triton-xpu==3.5.0", generic = "3.7.1")
         mod.__dict__["_ensure_xpu_triton"]()
         assert mod.__dict__["_test_counted"], "the uninstall did not count as a change"
 
     def test_handles_the_triton_xpu_rename(self, monkeypatch, tmp_path):
-        # torch 2.10 renamed the distribution; the spec is read from torch, never hardcoded.
+        # The spec is read from torch, never hardcoded.
         log = _run(monkeypatch, tmp_path, spec = "triton-xpu==3.6.0", generic = "3.7.1")
         assert log == ["DOWNLOAD", "UNINSTALL", "INSTALL"]
 
@@ -253,7 +243,7 @@ class TestXpuTritonSwap:
         assert log[-3:] == ["DOWNLOAD", "UNINSTALL", "INSTALL"]
 
     def test_falls_back_to_installing_pip(self, monkeypatch, tmp_path):
-        # uv venv has no --seed, so a fresh venv cannot run pip download at all.
+        # uv venv has no --seed, so a fresh venv cannot run pip download.
         log = _run(
             monkeypatch,
             tmp_path,
@@ -268,9 +258,9 @@ class TestXpuTritonSwap:
     @pytest.mark.parametrize(
         "spec, generic",
         [
-            ("pytorch-triton-xpu==3.5.0", ""),  # nothing shadowing it
-            ("triton==3.7.1", "3.7.1"),  # torch is not the +xpu wheel
-            ("", "3.7.1"),  # torch declares no triton at all
+            ("pytorch-triton-xpu==3.5.0", ""),
+            ("triton==3.7.1", "3.7.1"),
+            ("", "3.7.1"),
         ],
     )
     def test_leaves_a_healthy_venv_alone(self, monkeypatch, tmp_path, spec, generic):
@@ -299,7 +289,7 @@ class TestXpuTritonSwap:
 
 class TestFailedSwapIsNotSurvivable:
     def test_a_failed_uninstall_changes_nothing(self, monkeypatch, tmp_path):
-        # A locked venv keeps generic triton; installing over it makes a later upgrade repeat the swap.
+        # Installing over a locked generic triton makes a later upgrade repeat the swap.
         log = _run(
             monkeypatch,
             tmp_path,
@@ -323,8 +313,6 @@ class TestFailedSwapIsNotSurvivable:
 
 
 class TestTheInstalledWheelIsThePin:
-    """The installed +xpu wheel is the durable signal; the UNSLOTH_TORCH_INDEX_FAMILY pin is one-shot."""
-
     def test_swaps_with_no_pin_when_torch_is_the_xpu_wheel(self, monkeypatch, tmp_path):
         log = _run(
             monkeypatch,
@@ -371,8 +359,6 @@ class TestTheInstalledWheelIsThePin:
 
 
 class TestTheFetchIgnoresTheUsersIndexEnvironment:
-    """pip download honours PIP_* like pip install, so the fetch must scrub them or the pin breaks."""
-
     @pytest.mark.parametrize(
         "var, value",
         [
@@ -392,8 +378,7 @@ class TestTheFetchIgnoresTheUsersIndexEnvironment:
         assert var not in env
 
     def test_the_fetch_neutralises_the_pip_config_file(self, monkeypatch, tmp_path):
-        # A config no-index outranks the CLI pin, and devnull is the only spelling that reaches
-        # a SITE or GLOBAL file.
+        # A config no-index outranks the CLI pin; only devnull reaches a SITE or GLOBAL file.
         mod, _ = _load(monkeypatch, tmp_path, spec = "pytorch-triton-xpu==3.5.0", generic = "3.7.1")
         mod.__dict__["_ensure_xpu_triton"]()
         env = mod.__dict__["_test_download_envs"][0]
@@ -421,16 +406,14 @@ class TestTheFetchIgnoresTheUsersIndexEnvironment:
 
 
 class TestADeadDriverIsNotAFlavourMismatch:
-    """A hung import torch on a supported +xpu wheel is a driver fault: warn, don't force-reinstall it."""
-
     @pytest.mark.parametrize(
         "label, supported",
         [
             ("2.6.0+xpu", True),
             ("2.9.1+xpu", True),
             ("2.10.0+xpu", True),
-            ("2.5.1+xpu", False),  # below the floor unsloth raises at
-            ("2.11.0+xpu", False),  # past the tested ceiling
+            ("2.5.1+xpu", False),
+            ("2.11.0+xpu", False),
             ("3.0.0+xpu", False),
             ("2.9.1+cu128", False),
             ("2.9.1+rocm6.4", False),
@@ -449,7 +432,6 @@ class TestADeadDriverIsNotAFlavourMismatch:
         assert src.count("(2, 6) <= nums < (2, 11)") == 1, "the disk check's range moved"
 
     def test_a_timeout_on_a_supported_wheel_reinstalls_nothing(self):
-        # _ensure_xpu_torch sits above the slice: the early return must precede the repair reason.
         src = STACK.read_text(encoding = "utf-8")
         start = src.index("def _ensure_xpu_torch(")
         body = src[start : src.index("def _installed_torch_version_label", start)]
@@ -470,7 +452,6 @@ class TestPlatformGuards:
         assert log == []
 
     def test_windows_defers_to_setup_ps1_when_setup_ps1_ran(self, monkeypatch, tmp_path):
-        # setup.ps1 does the same swap after this file exits, signalled by the handover variable.
         monkeypatch.setenv("UNSLOTH_EXPECTED_TORCH_TAG", "xpu")
         mod, log = _load(monkeypatch, tmp_path, spec = "pytorch-triton-xpu==3.5.0", generic = "3.7.1")
         mod.__dict__["_ensure_xpu_triton"].__globals__["IS_WINDOWS"] = True
@@ -478,7 +459,6 @@ class TestPlatformGuards:
         assert log == []
 
     def test_a_direct_windows_run_does_the_swap_itself(self, monkeypatch, tmp_path):
-        # Without the handover variable no setup.ps1 postlude will fix triton-windows, so do it here.
         monkeypatch.delenv("UNSLOTH_EXPECTED_TORCH_TAG", raising = False)
         mod, log = _load(monkeypatch, tmp_path, spec = "pytorch-triton-xpu==3.5.0", generic = "3.7.1")
         mod.__dict__["_ensure_xpu_triton"].__globals__["IS_WINDOWS"] = True
@@ -492,7 +472,6 @@ def test_the_swap_is_wired_in_at_every_repair_point():
 
 
 def test_the_swap_runs_after_every_torch_migration():
-    """Must run after every torch migration: a CPU pin over an XPU venv otherwise strands XPU triton."""
     import ast as _ast
 
     def _migration_call(statement):
@@ -507,7 +486,7 @@ def test_the_swap_runs_after_every_torch_migration():
     for node in _ast.walk(_ast.parse(STACK.read_text(encoding = "utf-8"))):
         body = getattr(node, "body", None)
         if not isinstance(body, list):
-            continue  # Lambda / IfExp carry a single expression here, not a statement list
+            continue
         calls = [
             name
             for statement in body
@@ -529,7 +508,6 @@ def test_the_swap_runs_after_every_torch_migration():
             "_ensure_cpu_torch",
         ):
             assert calls.index(migration) < calls.index("_ensure_xpu_triton"), (migration, calls)
-    # The final repair pass would otherwise silently undo the first.
     src = STACK.read_text(encoding = "utf-8")
     windows = src[src.index("# 13w.") : src.index("# 14.")]
     assert windows.index("_ensure_expected_torch_flavor") < windows.index(
@@ -538,13 +516,10 @@ def test_the_swap_runs_after_every_torch_migration():
 
 
 def test_install_sh_does_not_carry_a_second_copy():
-    # install.sh runs setup.sh which runs this module, so a copy there could only drift.
     assert "replace generic Triton" not in (REPO / "install.sh").read_text(encoding = "utf-8")
 
 
 class TestCpuRepairSeesAnXpuWheel:
-    """Before this, an XPU wheel sets neither cuda nor hip, so it read as CPU and the pin was ignored."""
-
     @staticmethod
     def _classify(
         ver,
@@ -578,7 +553,6 @@ class TestCpuRepairSeesAnXpuWheel:
                     "_hip": hip,
                     "_cuda": cuda,
                     "_ver": ver.lower(),
-                    # torch.version has no word for XPU, so this marker is the only signal.
                     "_TORCH_RUNTIME_XPU": runtime_xpu,
                 },
             )
@@ -589,7 +563,7 @@ class TestCpuRepairSeesAnXpuWheel:
         assert self._classify("2.9.1+xpu") == "gpu"
 
     def test_an_untagged_xpu_wheel_is_a_gpu_build_through_the_runtime_marker(self):
-        # A private index can serve XPU torch with no +xpu tag; only the runtime marker knows.
+        # A private index can serve XPU torch with no +xpu tag.
         assert self._classify("2.9.1", runtime_xpu = "20250101") == "gpu"
 
     @pytest.mark.parametrize(
@@ -602,13 +576,10 @@ class TestCpuRepairSeesAnXpuWheel:
         ],
     )
     def test_other_families_are_unchanged(self, ver, cuda, hip, want):
-        # The XPU arm is additive: a CPU build must still read as CPU, or CPU pins always reinstall.
         assert self._classify(ver, cuda, hip) == want
 
 
 class TestCpuPinSurvivesAWedgedImport:
-    """A wedged import torch must not turn an explicit CPU pin into a no-op; that is when repair matters."""
-
     @staticmethod
     def _fn(name):
         src = STACK.read_text(encoding = "utf-8")
@@ -649,7 +620,6 @@ class TestCpuPinSurvivesAWedgedImport:
         assert repair > guard
 
     def test_the_disk_read_launches_no_interpreter(self):
-        # An interpreter here would reintroduce the hang the disk read exists to avoid.
         src = STACK.read_text(encoding = "utf-8")
         start = src.index("def _installed_torch_label_on_disk() -> str:")
         body = src[start : src.index("\n\ndef ", start)]

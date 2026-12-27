@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_HOME is the tree root; native runtimes sit beside studio/, not under studio_root()."""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +59,6 @@ def _resolve(env_overrides: dict[str, str], home: Path) -> dict[str, str]:
             env.setdefault(name, value)
     env.update(env_overrides)
     out = subprocess.run([sys.executable, "-c", PROBE], env = env, capture_output = True, text = True)
-    # Not check = True: the child's stderr is the only thing that says why.
     assert out.returncode == 0, f"probe failed ({out.returncode}): {out.stderr.strip()}"
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -110,7 +107,7 @@ def test_a_flat_root_keeps_the_tools_at_that_root(tmp_path):
     assert r["node"] == str(root / "node")
     assert r["whisper"] == str(root / "whisper.cpp")
     assert r["audio"] == r["audio_installer"] == str(root / "audio.cpp")
-    # Path.parents excludes the path itself, so the equality check is what keeps this warning off.
+    # Path.parents excludes the path itself; the equality check keeps this warning off.
     assert r["warnings"] == []
 
 
@@ -128,7 +125,6 @@ def test_a_studio_home_outside_the_master_root_still_warns(tmp_path):
 
 
 def test_the_builder_and_the_resolver_agree_on_the_same_directory(tmp_path):
-    # build_whisper_cpp.sh installs under UNSLOTH_HOME.
     home = tmp_path / "home"
     home.mkdir()
     root = tmp_path / "portable"
@@ -139,14 +135,11 @@ def test_the_builder_and_the_resolver_agree_on_the_same_directory(tmp_path):
 
 
 def _record_note(studio: Path, master: Path) -> None:
-    """What setup.sh writes at the end of a master-root install."""
     (studio / "share").mkdir(parents = True, exist_ok = True)
     (studio / "share" / ".unsloth-master-root").write_text(f"{master}\n", encoding = "utf-8")
 
 
 def test_a_recorded_master_root_outlives_the_command_that_set_it(tmp_path):
-    # UNSLOTH_HOME is set for one command and not persisted; later launches must still find
-    # node and whisper.cpp beside studio/.
     home = tmp_path / "home"
     home.mkdir()
     root = tmp_path / "portable"
@@ -159,7 +152,6 @@ def test_a_recorded_master_root_outlives_the_command_that_set_it(tmp_path):
     assert r["studio"] == str(studio)
     assert r["node"] == str(root / "node")
     assert r["whisper"] == str(root / "whisper.cpp")
-    # setup.sh / setup.ps1 pass --install-dir "$UNSLOTH_HOME/audio.cpp".
     assert r["audio"] == str(root / "audio.cpp")
     assert r["warnings"] == []
 
@@ -175,7 +167,6 @@ def test_setup_installs_audio_cpp_where_the_backend_looks():
 
 
 def test_a_note_whose_root_has_since_moved_is_ignored(tmp_path):
-    # A note naming a tree that no longer exists must not win over the layout in front of it.
     home = tmp_path / "home"
     home.mkdir()
     studio = tmp_path / "custom"
@@ -187,7 +178,6 @@ def test_a_note_whose_root_has_since_moved_is_ignored(tmp_path):
 
 
 def test_a_note_copied_into_an_unrelated_install_is_ignored(tmp_path):
-    # The recorded root is not THIS install's studio dir; is_dir() alone would redirect runtimes.
     home = tmp_path / "home"
     home.mkdir()
     other = tmp_path / "other"
@@ -201,7 +191,6 @@ def test_a_note_copied_into_an_unrelated_install_is_ignored(tmp_path):
 
 
 def test_an_empty_note_is_not_a_root(tmp_path):
-    # A truncated or zero-length note must read as "no record", not as the current directory.
     home = tmp_path / "home"
     home.mkdir()
     studio = tmp_path / "custom"
@@ -213,8 +202,6 @@ def test_an_empty_note_is_not_a_root(tmp_path):
 
 
 def test_an_explicit_studio_home_without_a_note_does_not_borrow_anothers(tmp_path):
-    # Two installs, only the legacy one with a note: reading past it would send runtimes and
-    # caches to the OTHER install.
     home = tmp_path / "home"
     legacy_master = home / ".unsloth"
     (legacy_master / "studio").mkdir(parents = True)
@@ -229,7 +216,7 @@ def test_an_explicit_studio_home_without_a_note_does_not_borrow_anothers(tmp_pat
 
 
 def test_a_flat_recorded_root_is_still_honoured(tmp_path):
-    # Flat layout: the note sits in the root it names, so containment, not <root>/studio, matches.
+    # Flat layout: the note sits in the root it names.
     home = tmp_path / "home"
     home.mkdir()
     flat = tmp_path / "flat"
@@ -242,7 +229,6 @@ def test_a_flat_recorded_root_is_still_honoured(tmp_path):
 
 
 def test_a_default_install_reads_no_note(tmp_path):
-    # Default installs write no note, so the legacy tree must not gain a master root by accident.
     home = tmp_path / "home"
     (home / ".unsloth" / "studio" / "share").mkdir(parents = True)
     r = _resolve({}, home)
@@ -276,7 +262,6 @@ print(json.dumps({
 
 
 def _install_llama_server(directory: Path) -> Path:
-    # _find_llama_server_binary appends .exe on Windows.
     name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
     binary = directory / "build" / "bin" / name
     binary.parent.mkdir(parents = True, exist_ok = True)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serves the smoke pages from one Vite dev server until terminated, for drivers given a base URL."""
-
 import argparse
 import sys
 

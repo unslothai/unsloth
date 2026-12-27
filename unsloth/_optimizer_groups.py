@@ -43,8 +43,7 @@ def _token_rows(module):
 
 
 def _trainable_token_row_ids(model):
-    # The wrapper's .weight is a merged tensor rebuilt on each read, so the getters' weight identity never matches
-    # the rows the optimizer steps. Tied embeddings share one parameter.
+    # The wrapper's .weight is rebuilt on each read, so its identity never matches the rows the optimizer steps.
     ids = set()
     owners = (
         model,
@@ -68,9 +67,7 @@ def _trainable_token_row_ids(model):
 
 
 def _lr_group_presence(model):
-    """(any trainable LoRA B outside the embeddings, any trainable embedding parameter) on the whole model, by the
-    rules UnslothTrainer.create_optimizer groups with. Pipeline parallel checks this once before the split, on
-    every rank alike, so each stage can then group only what it holds."""
+    """Pipeline parallel calls this before the split, on every rank alike."""
     getter_ids = set()
     owners = (
         model,
@@ -170,8 +167,6 @@ _EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):
-    """The layout after native TP / FSDP2 split each mixed DTensor / plain group in two (split_param_groups), or
-    None when no group is mixed."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:

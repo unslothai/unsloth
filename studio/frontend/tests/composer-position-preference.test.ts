@@ -71,14 +71,14 @@ test("only the top of the range docks the composer", () => {
     thread,
     /s\.newChatComposerPosition >= COMPOSER_POSITION_BOTTOM/,
   );
-  // A short window keeps it centred: docking lifts the corner rail over the composer.
+  // Short windows stay centred: docking lifts the corner rail over the composer.
   assert.doesNotMatch(thread, /max-height: 34rem/);
   assert.equal(thread.match(/= useNewChatComposerDocked\(\);/g)?.length, 2);
 });
 
 test("the composer box alone is centred, the greeting 22px above it", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  // Spacers split the free height by the setting, so 50 centres the composer itself.
+  // Spacers split free height so 50 centres the composer.
   assert.ok(
     thread.includes("calc(var(--welcome-spacer-grow,1)*${composerPosition})"),
   );
@@ -87,7 +87,6 @@ test("the composer box alone is centred, the greeting 22px above it", () => {
       "calc(var(--welcome-spacer-grow,1)*${COMPOSER_POSITION_BOTTOM - composerPosition})",
     ),
   );
-  // The greeting rides the top spacer's foot, so it never shifts the composer.
   assert.match(
     thread,
     /aui-thread-welcome-spacer flex w-full basis-0 flex-col justify-end"/,

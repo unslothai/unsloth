@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE helpers on an empty shard or an all-masked micro-batch: the router aux loss is 0 (not NaN) and the remote
-MoE training dispatch returns an empty output instead of raising. CPU only."""
-
 import pytest
 import torch
 from torch import nn
@@ -17,7 +14,7 @@ from unsloth.models.remote_moe_shims import _moe_train_dispatch
 def test_load_balancing_from_statistics_with_no_rows_is_zero():
     num_experts, top_k = 4, 2
     logits = (torch.randn(6, num_experts, requires_grad = True),)
-    mask = torch.zeros(1, 6, dtype = torch.bool)  # every token masked (an all-padding micro-batch)
+    mask = torch.zeros(1, 6, dtype = torch.bool)
     stats = _router_statistics(logits, num_experts, top_k, mask)
     assert float(stats[-1]) == 0.0
     loss = _load_balancing_from_statistics(stats, num_experts)
@@ -33,12 +30,15 @@ def test_load_balancing_from_statistics_with_rows_is_unchanged():
     stats = _router_statistics(logits, num_experts, top_k, mask)
     counts, probs, rows = stats[:num_experts], stats[num_experts:-1], stats[-1]
     expected = torch.sum((counts / rows) * (probs / rows)) * num_experts
-    assert torch.equal(_load_balancing_from_statistics(stats, num_experts), expected)
+    # Mean-share removal may change the last bit.
+    torch.testing.assert_close(
+        _load_balancing_from_statistics(stats, num_experts), expected, rtol = 1e-6, atol = 0
+    )
 
 
 @pytest.mark.parametrize("cp", [False, True], ids = ["no_cp", "cp_shard"])
 def test_remote_moe_train_dispatch_with_no_tokens_returns_empty(monkeypatch, cp):
-    """A shard that routes no tokens (cp: every expert still runs on zero rows for its zero gradient)."""
+    """With cp, every expert still runs on zero rows for its zero gradient."""
     block = nn.Module()
     block.experts = nn.ModuleList(nn.Linear(4, 4) for _ in range(3))
     if cp:

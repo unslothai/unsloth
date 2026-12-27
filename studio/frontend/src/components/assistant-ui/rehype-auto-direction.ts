@@ -17,7 +17,7 @@ const TEXT_BLOCKS = new Set([
   "dt",
   "dd",
 ]);
-// dir="auto" skips descendants that set their own dir, so it would resolve these from no text at all.
+// dir=auto skips children with their own dir, leaving no text.
 const CONTAINERS = new Set(["ul", "ol", "blockquote"]);
 const BLOCKS = new Set([
   ...TEXT_BLOCKS,
@@ -28,8 +28,8 @@ const BLOCKS = new Set([
   "table",
   "hr",
 ]);
-const LETTER = /\p{L}/u;
-const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+export const LETTER = /\p{L}/u;
+export const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 
 function firstLetter(node: Element | RootContent): string | null {
   if (node.type === "text") {
@@ -52,7 +52,6 @@ function firstLetter(node: Element | RootContent): string | null {
   return null;
 }
 
-// A tight item has no paragraph to carry dir; the item itself keeps the list's side for its marker.
 function wrapTightItemText(item: Element): void {
   let end = 0;
   while (end < item.children.length) {
@@ -82,7 +81,7 @@ export const rehypeAutoDirection: Plugin<[], Root> =
           if (TEXT_BLOCKS.has(node.tagName)) {
             node.properties.dir = "auto";
           } else if (CONTAINERS.has(node.tagName)) {
-            // Explicit ltr too, or an English list nested in an RTL one inherits rtl.
+            // Set ltr too, or English lists in RTL ones inherit rtl.
             const letter = firstLetter(node);
             if (letter) {
               node.properties.dir = RTL_LETTER.test(letter) ? "rtl" : "ltr";

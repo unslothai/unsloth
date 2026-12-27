@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A frozen vision tower runs no backward, and trainable grads are unchanged."""
-
 import inspect
 
 import pytest
@@ -99,7 +97,7 @@ def _step(
             x.register_hook(lambda g: state.__setitem__("backward", state["backward"] + 1))
 
     def force(module, args, output):
-        output.requires_grad_(True)  # what every sub-model embedding hook did before
+        output.requires_grad_(True)
 
     def out(module, args, output):
         tensor = output if isinstance(output, torch.Tensor) else output.pooler_output
@@ -169,8 +167,7 @@ def test_text_embedding_hook_is_unchanged():
 
 
 def test_compiled_hook_skips_a_frozen_tower_and_retraces_on_unfreeze():
-    # Unsloth compiles some towers (Gemma 3's SigLIP), so the hook is traced: a frozen tower must still skip, and
-    # an unfrozen one must get its grad back once the outer model runs again (its eager pre-hook keeps the flag).
+    # Unsloth compiles some towers (Gemma 3's SigLIP), so the hook is traced.
     torch._dynamo.reset()
     model, trainable = _model()
     _, _, state = _step(model, trainable)
@@ -179,11 +176,11 @@ def test_compiled_hook_skips_a_frozen_tower_and_retraces_on_unfreeze():
     x = _inputs()["pixel_values"]
     tower_weight = model.model.visual.blocks[0].mlp.up_proj.weight
     with torch.enable_grad():
-        assert not compiled(x).requires_grad  # traced while frozen: no tower backward
+        assert not compiled(x).requires_grad
         tower_weight.requires_grad_(True)
         with torch.no_grad():
-            model(**_inputs())  # the outer forward records that the tower trains now
-        assert compiled(x).requires_grad  # retraced with the flag set
+            model(**_inputs())
+        assert compiled(x).requires_grad
         tower_weight.requires_grad_(False)
         with torch.no_grad():
             model(**_inputs())
@@ -192,7 +189,6 @@ def test_compiled_hook_skips_a_frozen_tower_and_retraces_on_unfreeze():
 
 
 def test_compiled_hook_without_an_outer_forward_keeps_the_flag():
-    # Traced before the outer model ever ran (no recorded flag): keep the grad, as before.
     torch._dynamo.reset()
     model, _ = _model()
     model.enable_input_require_grads()
@@ -203,13 +199,12 @@ def test_compiled_hook_without_an_outer_forward_keeps_the_flag():
 
 
 def test_unfrozen_tower_trains_under_a_compiled_patch_embedding():
-    # The real order: trace with a frozen tower, unfreeze, train. The tower must receive gradients again.
     torch._dynamo.reset()
     model, trainable = _model()
     _step(model, trainable)
     visual = model.model.visual
     patch_embed = visual.patch_embed
-    # Compiling the module (not its forward) traces its forward hooks, as a compiled tower region does.
+    # Compiling the module, not its forward, traces its forward hooks.
     visual.patch_embed = torch.compile(patch_embed, backend = "eager", fullgraph = True)
     try:
         _, _, state = _step(model, trainable)
@@ -225,8 +220,7 @@ def test_unfrozen_tower_trains_under_a_compiled_patch_embedding():
 
 
 def test_compiled_outer_call_keeps_the_grad_and_trains_after_unfreeze():
-    # The outer call traced as well: its pre-hook cannot read trainability safely, so the tower keeps its input grad
-    # (as before), and a tower unfrozen later trains.
+    # A traced outer pre-hook cannot read trainability safely, so the tower keeps its input grad.
     torch._dynamo.reset()
     model, trainable = _model()
     _step(model, trainable)
@@ -254,11 +248,10 @@ def test_compiled_outer_call_keeps_the_grad_and_trains_after_unfreeze():
 
 
 def test_traced_outer_pre_hook_never_specialises_on_a_frozen_tower():
-    # The outer model's pre-hook and the tower run in one traced region: the pre-hook must not record a value read
-    # from requires_grad there (torch 2.10 does not guard it), so a tower unfrozen later still gets its input grad.
+    # torch 2.10 doesn't guard requires_grad reads in traced pre-hooks, so record none.
     torch._dynamo.reset()
     model, trainable = _model()
-    _step(model, trainable)  # eager: records the frozen tower
+    _step(model, trainable)
     pre_hooks = [
         h
         for k, h in model._forward_pre_hooks.items()
@@ -289,3 +282,20 @@ def test_keep_frozen_towers_env_is_read_per_call(monkeypatch):
         for h in model.model.visual.patch_embed._forward_hooks.values()
     ]
     assert tower and all("_sub_model_hook" not in n for n in tower)
+
+
+def test_rollout_reenable_leaves_one_tower_refresh(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", raising = False)
+    monkeypatch.delenv("UNSLOTH_FROZEN_TOWER_INPUT_GRAD", raising = False)
+    model, _ = _model()
+    for _ in range(3):
+        model.enable_input_require_grads()
+    tower = model.model.visual.patch_embed
+    assert len(tower._forward_hooks) == 1
+    refresh = [
+        h for h in model._forward_pre_hooks.values() if "_refresh_tower_trains" in h.__qualname__
+    ]
+    assert len(refresh) == 1
+    model.disable_input_require_grads()
+    assert not tower._forward_hooks
+    assert not any(h in model._forward_pre_hooks.values() for h in refresh)

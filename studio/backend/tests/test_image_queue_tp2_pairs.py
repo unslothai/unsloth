@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 on two cards: queued pictures, several pictures of one request and two users' pictures all pair by one
-rule, never two renders at once, and a Stop keeps the other picture. Real queue, routes and engine; tiny model."""
-
 from __future__ import annotations
 
 import sys
@@ -32,7 +29,7 @@ A, B, C = "a lighthouse", "a red fox", "a secret cat at night"
 
 @pytest.fixture
 def cards(monkeypatch):
-    """The Z-Image helpers' ``_backend``, on a tensor-parallel Qwen-Image-2.1 load. ``most``: renders on the cards at once."""
+    """`most`: peak renders on the cards at once."""
     seen = types.SimpleNamespace(most = 0, engine = None)
 
     def backend(monkeypatch, *, two_cards):

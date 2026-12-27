@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrcAsync, registerStoreStubResolver } from "./helpers/kit.ts";
 
-// The helper reuses core's offloadHardwareSupported from the training mappers, whose imports need the resolver.
+// The helper imports training mappers, which need the resolver.
 registerStoreStubResolver();
 const { diffusionBlockSwapApplies, diffusionBlockSwapPayload, diffusionBlockSwapSummary } = await import(
   "../src/features/images/train/diffusion-block-swap.ts"
@@ -36,7 +36,7 @@ test("block swap is offered only for a flagged family on bf16 with checkpointing
   assert.equal(diffusionBlockSwapApplies({ ...on, gradientCheckpointing: false }), false);
   assert.equal(diffusionBlockSwapApplies({ ...on, system: apu }), false);
   assert.equal(diffusionBlockSwapApplies({ ...on, system: mac }), false);
-  // Before /api/system answers, as core's offload rule: shown, the backend still refuses.
+  // Shown before /api/system answers; the backend still refuses.
   assert.equal(diffusionBlockSwapApplies({ ...on, system: null }), true);
 });
 

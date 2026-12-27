@@ -1,21 +1,7 @@
-# Unsloth - 2x faster, 60% less memory LLM finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A checkpoint whose moments the CPU optimizer step (UNSLOTH_CPU_OPTIMIZER_STEP=1) saved as 8-bit codes plus
-per-block absmax resumes into AdamW4bit as the decoded moments, not as the raw codes read as floats."""
+"""CPU-step 8-bit codes and absmax must resume into AdamW4bit as decoded moments."""
 
 import pytest
 import torch

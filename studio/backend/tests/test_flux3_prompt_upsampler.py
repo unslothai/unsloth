@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 prompt upsampling: request building, reference preparation, family defaults, fallbacks, the gallery
-record and the routes. The llama-server is mocked; no GPU and no network."""
-
 from __future__ import annotations
 
 import base64
@@ -20,9 +17,7 @@ from core.inference import flux3_prompt_upsampler as pup
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    # The sidecar only starts while the image model holds the GPU, or nobody does yet. The arbiter is
-    # process-wide, so pin that fresh-start owner here rather than inherit one an earlier test left behind.
-    # Tests about a different owner set it themselves.
+    # The arbiter is process-wide: pin a fresh-start owner, not one an earlier test left.
     from core.inference import gpu_arbiter
 
     monkeypatch.setattr(gpu_arbiter, "_owner", None)
@@ -33,9 +28,6 @@ def _clean(monkeypatch):
     pup.clear_cache()
 
 
-# ── prompts and sampling ────────────────────────────────────────────────────────────────────────────────────────────
-# sha256 of BFL's system_prompts.json entries (black-forest-labs/flux-3-image-klein-pup @ 8b069751), equal to
-# diffusers SYSTEM_PROMPTS at d42ebf9c6e.
 _T2I_SHA = "8b235a421bce2213d11ada01f5a1244443dd72303ffbb4cc9e5a0d8b0de5ab6f"
 _I2I_SHA = "95cec384d5b6d341caa9fb3f2c7ca45ee80c2364b3a95d4044aebf976f6dd3bf"
 _T2I_BBOX_SHA = "5f513d8ce5838732919f9e645507aa20ff373e88bf93132c768e063c9db3151f"
@@ -105,7 +97,6 @@ def test_clean_caption():
     assert pup.clean_caption(None) == ""
 
 
-# ── reference preparation ───────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "size, count, expected",
     [
@@ -138,7 +129,7 @@ def test_prepare_reference_rgba_over_white_and_jpeg():
     assert out.format == "JPEG" and out.mode == "RGB"
     assert out.size == (288, 192)
     r, g, b = out.getpixel((10, 10))
-    assert min(r, g, b) > 245  # transparent became white, not black
+    assert min(r, g, b) > 245
 
 
 def test_prepare_references_caps_at_ten_and_decodes_data_urls():
@@ -152,7 +143,6 @@ def test_prepare_references_caps_at_ten_and_decodes_data_urls():
     assert Image.open(io.BytesIO(refs[0])).size == pup.get_reference_size(800, 600, 10)
 
 
-# ── family defaults ─────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "family, flag, expected",
     [
@@ -195,7 +185,6 @@ def test_status_annotation_carries_the_capabilities(monkeypatch):
     assert out["supports_prompt_upsampler"] is False
 
 
-# ── memory planning ─────────────────────────────────────────────────────────────────────────────────────────────────
 GIB = 1024**3
 
 
@@ -218,7 +207,6 @@ def test_vram_is_tight():
 
 
 def test_accelerator_memory_counts_what_the_hip_figure_misses(monkeypatch):
-    """Linux ROCm: the kernel's free figure wins when it is lower than HIP's, which misses Vulkan users."""
     import contextlib
     import types
 
@@ -248,7 +236,6 @@ def test_accelerator_memory_counts_what_the_hip_figure_misses(monkeypatch):
     assert pup._accelerator_memory_mib()[0] == 11_802
 
 
-# ── paths and fallbacks ─────────────────────────────────────────────────────────────────────────────────────────────
 def test_env_override_paths(monkeypatch, tmp_path):
     model = tmp_path / "pup.gguf"
     model.write_bytes(b"x" * 10)
@@ -308,10 +295,8 @@ def test_one_upsample_per_distinct_prompt_and_cache(runnable):
     assert len(runnable.calls) == 2
     assert out.encoded("a cat") == "Caption for a cat"
     assert out.status_for("a dog") == "applied"
-    # Same prompt + variant + refs: the cache answers, so a re-run encodes the same caption.
     again = pup.enhance_for_generation(["a cat"], family_name = "flux.3-klein", enhance_prompt = True)
     assert len(runnable.calls) == 2 and again.encoded("a cat") == "Caption for a cat"
-    # A different variant is a different caption request.
     pup.enhance_for_generation(["a cat"], family_name = "flux.3-klein-base", enhance_prompt = True)
     assert len(runnable.calls) == 3
     assert runnable.calls[-1]["payload"]["repeat_penalty"] == 1.0
@@ -373,7 +358,6 @@ def test_cancel_propagates(runnable):
 
 
 def test_a_stopped_ticket_cancels_its_own_enhancement(runnable):
-    """A queued job's Stop reaches its captioning, not only the denoise after it."""
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
 
     ticket = GenerationTicket()
@@ -425,7 +409,6 @@ def test_upsample_raises_when_not_downloaded(monkeypatch):
         pup.upsample("a")
 
 
-# ── the server request (mocked HTTP) ────────────────────────────────────────────────────────────────────────────────
 def test_post_chat_parses_the_reply(monkeypatch):
     import json
 
@@ -548,7 +531,6 @@ def test_generated_only_penalties_follow_the_server(monkeypatch, supported):
     assert sent["presence_penalty"] == 1.5 and "penalize_prompt" not in payload
 
 
-# ── the download state reuses the dictation worker ──────────────────────────────────────────────────────────────────
 def test_download_state_targets_the_unsloth_repo(monkeypatch):
     state = pup._get_download_state()
     assert state._spec(pup.UPSAMPLER_ID).repo == "unsloth/flux-3-image-klein-pup-GGUF"
@@ -574,7 +556,6 @@ def test_status_shape(monkeypatch):
     assert isinstance(out["download"], dict)
 
 
-# ── gallery record ──────────────────────────────────────────────────────────────────────────────────────────────────
 def test_gallery_record_round_trip(monkeypatch, tmp_path):
     from PIL import Image
 
@@ -599,13 +580,11 @@ def test_gallery_record_round_trip(monkeypatch, tmp_path):
     assert image.prompt == "a gymnast doing a backflip"
     assert image.enhanced_prompt == meta["enhanced_prompt"]
     assert image.prompt_enhancement == "applied"
-    # Records written before this read as unset.
     old = {k: v for k, v in listed.items() if k not in ("enhanced_prompt", "prompt_enhancement")}
     image = GalleryImage(**old)
     assert image.enhanced_prompt is None and image.prompt_enhancement is None
 
 
-# ── routes ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 class _FluxBackend:
     def __init__(self, family = "flux.3-klein"):
         self.family = family
@@ -850,7 +829,6 @@ def test_progress_reports_the_enhance_phase(routes, monkeypatch):
         backend, "cancel_generate", lambda **_: stopped.append(True) or False, raising = False
     )
     assert client.post("/api/inference/images/generate/cancel").json() == {"cancelled": True}
-    # Another tab's denoise is stopped too, not only the enhancement.
     assert stopped == [True]
 
 
@@ -873,7 +851,6 @@ def test_generate_retry_recomputes_the_caption_for_the_new_model(routes, runnabl
     monkeypatch.setattr(backend, "generate", replaced_once)
     r = client.post("/api/inference/images/generate", json = {"prompt": "a cat", "steps": 4})
     assert r.status_code == 200, r.text
-    # FLUX.2 has no upsampler: the retry encodes the typed prompt, not the FLUX.3 caption.
     assert backend.calls[-1]["prompt"] == "a cat"
     assert r.json()["images"][0]["prompt_enhancement"] is None
 
@@ -885,7 +862,6 @@ def test_single_user_generate_binds_the_caption_to_its_model(routes, runnable):
     status = backend.status()
     r = client.post("/api/inference/images/generate", json = {"prompt": "a cat", "steps": 4})
     assert r.status_code == 200, r.text
-    # Bound on single-user installs too: a model swapped in after the caption raises and retries.
     assert backend.calls[-1]["expected_load"] == load_identity(
         status.get("repo_id"), status.get("base_repo"), "flux.3-klein"
     )
@@ -914,7 +890,7 @@ def test_an_idle_callback_waiting_on_the_lock_sees_the_request(monkeypatch):
     monkeypatch.setattr(sidecar, "_release_locked", lambda: reaped.append(True))
 
     def launch(binary, model, mmproj):
-        # The keep-alive timer fired just before this request: its callback runs while the server starts.
+        # Simulates the keep-alive timer firing just before this request.
         sidecar._idle_unload(sidecar._generation)
 
     monkeypatch.setattr(sidecar, "_launch", launch)
@@ -952,12 +928,11 @@ def test_a_request_queued_before_a_blocking_unload_never_starts(monkeypatch):
     worker = threading.Thread(target = queued)
     worker.start()
     time.sleep(0.2)
-    # Training starts while that request waits on the lock: the drain finds nothing active and returns.
+    # Training starts while the request waits on the lock.
     sidecar.unload(wait = True)
     sidecar._request_lock.release()
     worker.join(5)
     assert errors and launched == []
-    # A request after the handover is a new one.
     assert sidecar.generate({}, binary = "b", model = "m", mmproj = None) == "caption"
 
 
@@ -991,7 +966,7 @@ def test_rocm_pins_inside_hip_mask_when_cuda_mask_is_also_set(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(torch.version, "hip", "6.2", raising = False)
-    # HIP wins on ROCm: torch's cuda:1 is physical 3, which CUDA_VISIBLE_DEVICES=1 would not name.
+    # HIP wins on ROCm: torch's cuda:1 is physical 3 here.
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1,2,3")
     assert pup._child_device_mask(1) == {"HIP_VISIBLE_DEVICES": "3"}
@@ -1010,7 +985,6 @@ _VULKAN_ROWS = [
 
 @pytest.fixture
 def spawn_argv(monkeypatch):
-    """Run _spawn_server up to Popen on a ROCm torch with two cards; returns (argv, env) per call."""
     import torch
 
     from core.inference import llama_cpp, sd_cpp_backend, stt_mtmd_sidecar, stt_sidecar
@@ -1037,9 +1011,7 @@ def spawn_argv(monkeypatch):
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda b = None: state["rows"])
     )
-    monkeypatch.setattr(
-        pup, "_VULKAN_ROWS_TTL_S", 0.0
-    )  # rows change mid-test; the memo has its own test
+    monkeypatch.setattr(pup, "_VULKAN_ROWS_TTL_S", 0.0)  # rows change mid-test
     monkeypatch.setattr(
         sd_cpp_backend,
         "_physical_position_of",
@@ -1081,7 +1053,7 @@ def spawn_argv(monkeypatch):
 def test_vulkan_build_pins_the_image_models_card_by_name(spawn_argv, warmable):
     state, run = spawn_argv
     sidecar, launched, _memory, model, _mmproj = warmable
-    # The iGPU enumerates first on Vulkan, so torch's cuda:1 (the RX 7600) is Vulkan1, cuda:0 is Vulkan2.
+    # The iGPU enumerates first on Vulkan, so torch's cuda:1 is Vulkan1 and cuda:0 is Vulkan2.
     argv, env = run()
     assert argv[-2:] == ["--device", "Vulkan1"] and env == {"HIP_VISIBLE_DEVICES": "1"}
     state["ordinal"] = 0
@@ -1093,7 +1065,7 @@ def test_vulkan_build_pins_the_image_models_card_by_name(spawn_argv, warmable):
 def test_vulkan_build_leaves_an_unmatched_card_unpinned(spawn_argv, warmable, monkeypatch):
     state, run = spawn_argv
     sidecar, launched, _memory, model, _mmproj = warmable
-    # Two cards of one model and no way to place the selection among them: no guess.
+    # Two cards of one model with no way to place the selection: no guess.
     state["names"] = ["AMD Radeon RX 7600", "AMD Radeon RX 7600"]
     state["rows"] = [_VULKAN_ROWS[1], {"index": 2, "name": "AMD Radeon RX 7600 (RADV NAVI33)"}]
     from core.inference import sd_cpp_backend
@@ -1116,13 +1088,11 @@ def test_non_vulkan_and_single_card_launches_keep_their_argv(spawn_argv, monkeyp
     state["vulkan"] = False
     assert "--device" not in run()[0]
     state["vulkan"] = True
-    monkeypatch.setenv("LLAMA_ARG_DEVICE", "Vulkan0")  # the user's own pin wins
+    monkeypatch.setenv("LLAMA_ARG_DEVICE", "Vulkan0")
     assert "--device" not in run()[0]
     monkeypatch.delenv("LLAMA_ARG_DEVICE")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
-    state["rows"] = [
-        _VULKAN_ROWS[2]
-    ]  # one Vulkan device, the image model's card: nothing to choose
+    state["rows"] = [_VULKAN_ROWS[2]]  # one Vulkan device, the image model's card
     argv, env = run()
     assert "--device" not in argv and env == {}
 
@@ -1132,7 +1102,6 @@ def test_vulkan_sole_device_must_be_the_image_models_card(spawn_argv, warmable, 
 
     state, run = spawn_argv
     sidecar, launched, _memory, model, _mmproj = warmable
-    # torch holds the image model on the 7900 XTX, but Vulkan lists only the iGPU and an RX 7600.
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     state["names"] = ["AMD Radeon RX 7900 XTX"]
     state["ordinal"] = 0
@@ -1146,7 +1115,7 @@ def test_vulkan_sole_device_must_be_the_image_models_card(spawn_argv, warmable, 
     [
         (2, "AMD Radeon RX 7600 XT (RADV NAVI33)", False),  # containment only: another model
         (2, "AMD Radeon RX 7600 (RADV NAVI33)", True),
-        (1, "AMD Radeon RX 7600 XT (RADV NAVI33)", True),  # one torch card: as before
+        (1, "AMD Radeon RX 7600 XT (RADV NAVI33)", True),
     ],
 )
 def test_sole_vulkan_device_needs_the_exact_model_beside_other_cards(
@@ -1164,7 +1133,7 @@ def test_sole_vulkan_device_needs_the_exact_model_beside_other_cards(
 
 def test_users_vulkan_mask_wins(spawn_argv, monkeypatch):
     state, run = spawn_argv
-    # GGML_VK_VISIBLE_DEVICES renumbers the probe's devices, so a position-based pick could name another card.
+    # GGML_VK_VISIBLE_DEVICES renumbers devices, so a position-based pick could name another card.
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1,2")
     assert "--device" not in run()[0]
 
@@ -1173,7 +1142,6 @@ def test_vulkan_pins_one_torch_card_beside_an_igpu(spawn_argv, monkeypatch):
     import torch
 
     state, run = spawn_argv
-    # torch sees only the 7900 XTX, but Vulkan also lists the iGPU and a masked-off RX 7600.
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     state["names"] = ["AMD Radeon RX 7900 XTX"]
     state["ordinal"] = 0
@@ -1198,7 +1166,7 @@ def test_users_llama_arg_device_keeps_every_card_visible(monkeypatch, hip):
 
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-    # ROCm is also read from a "+rocm" __version__: pin it to the build this case names.
+    # ROCm is also read from a "+rocm" __version__, so pin it too.
     monkeypatch.setattr(torch, "__version__", "2.11.0+rocm6.2" if hip else "2.11.0+cu130")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
@@ -1255,7 +1223,6 @@ def test_generate_skips_the_upsampler_while_another_account_runs(routes, runnabl
     client, backend, saved = routes
 
     def busy(path = None):
-        # The combined guard: another account's image or video job, not only chat.
         raise account_access.GpuBusyForAnotherAccountError("other", 1)
 
     monkeypatch.setattr(account_access, "require_idle_other_accounts", busy)
@@ -1383,7 +1350,6 @@ def test_arbiter_diffusion_eviction_stops_the_upsampler(monkeypatch):
     event = threading.Event()
     with pup._tracking(1, event):
         gpu_arbiter._evict_diffusion()
-        # The run answering is stopped first, so the handover does not wait out its caption.
         assert event.is_set()
     assert sidecar.unloaded == [True]
 
@@ -1403,7 +1369,7 @@ def test_every_drop_of_the_diffusion_claim_stops_the_upsampler(monkeypatch):
     assert gpu_arbiter.release_if(gpu_arbiter.DIFFUSION, lambda: True)
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     gpu_arbiter.release(gpu_arbiter.CHAT)
-    # Stopped while DIFFUSION still held the claim, so no other owner can start beside it.
+    # The upsampler must stop while DIFFUSION still holds the claim.
     assert stops == [gpu_arbiter.DIFFUSION, gpu_arbiter.DIFFUSION]
 
 
@@ -1425,11 +1391,9 @@ def test_a_queued_enhancement_keeps_the_active_one_tracked_and_stop_reaches_both
     first, second = threading.Event(), threading.Event()
     with pup._tracking(1, first) as active:
         with pup._tracking(2, second):
-            # The run holding llama-server is reported, not the one queued behind it.
             assert pup.progress()["total"] == 1
             pup._advance(active)
             assert pup.progress()["done"] == 1
-        # The queued run leaving does not clear the active one.
         assert pup.progress()["total"] == 1
         with pup._tracking(2, second):
             assert pup.cancel_active() is True
@@ -1449,7 +1413,7 @@ def test_model_and_projector_come_from_one_revision(monkeypatch):
     monkeypatch.setattr(
         pup, "_cached_file", lambda name, hub_cache = None, revision = None: files.get((revision, name))
     )
-    # rev_new has no projector, so the pair is rev_old's, never rev_new's model with rev_old's projector.
+    # rev_new has no projector, so both files must come from rev_old.
     assert (pup.model_path(), pup.mmproj_path()) == ("/c/old/model", "/c/old/mmproj")
     del files[("rev_old", pup.UPSAMPLER_MMPROJ_FILE)]
     files[("rev_new", pup.UPSAMPLER_MMPROJ_FILE)] = None
@@ -1463,7 +1427,7 @@ _NEW_REV = "2" * 40
 
 @pytest.fixture
 def offline_upsampler_cache(monkeypatch, tmp_path):
-    """An offline HF cache holding what an install made before the UD-Q4_K_XL default has: Q4_K_M + projector."""
+    """An offline cache from an install predating the UD-Q4_K_XL default: Q4_K_M + projector."""
     from core.inference import stt_sidecar
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -1493,7 +1457,6 @@ def test_an_install_holding_only_the_earlier_q4_k_m_keeps_enhancing_offline(
     assert pup.mmproj_path().endswith(pup.UPSAMPLER_MMPROJ_FILE)
     status = pup.status()
     assert status["downloaded"] and status["filename"] == pup.UPSAMPLER_MODEL_FILES["Q4_K_M"]
-    # The download still fetches the current default: the earlier file does not complete it.
     assert status["current_downloaded"] is False
     assert pup._cached_download_paths(pup.UPSAMPLER_ID, revision = _OLD_REV) is None
 
@@ -1518,8 +1481,7 @@ def test_the_default_quant_wins_once_it_is_downloaded(offline_upsampler_cache):
 
 
 def test_a_complete_earlier_pair_beats_a_default_model_with_no_projector(offline_upsampler_cache):
-    """An interrupted default download (model, no projector) must not hide a complete earlier quant + projector:
-    edits would otherwise drop their reference images."""
+    """An interrupted default download must not hide a complete earlier pair."""
     put, old = offline_upsampler_cache
     put(_NEW_REV, pup.UPSAMPLER_MODEL_FILE)
     put(_OLD_REV, pup.UPSAMPLER_MODEL_FILES["Q4_K_M"])  # refs/main back on the complete revision
@@ -1529,12 +1491,11 @@ def test_a_complete_earlier_pair_beats_a_default_model_with_no_projector(offline
     )
     status = pup.status()
     assert status["downloaded"] and status["mmproj_downloaded"]
-    # The default is still not complete at one revision, so the control stays offered; both blobs are on disk.
+    # current_missing_bytes is 0 because both default blobs are on disk.
     assert status["current_downloaded"] is False and status["current_missing_bytes"] == 0
 
 
 def test_a_default_model_alone_still_runs_text_only(offline_upsampler_cache):
-    """No complete pair anywhere: the default model (no projector) still wins over an earlier model alone."""
     put, old = offline_upsampler_cache
     Path(old.replace(pup.UPSAMPLER_MODEL_FILES["Q4_K_M"], pup.UPSAMPLER_MMPROJ_FILE)).unlink()
     new = put(_NEW_REV, pup.UPSAMPLER_MODEL_FILE)
@@ -1542,8 +1503,6 @@ def test_a_default_model_alone_still_runs_text_only(offline_upsampler_cache):
 
 
 def test_an_earlier_quant_serving_still_offers_the_default_download(offline_upsampler_cache):
-    """Run availability (downloaded / mmproj_downloaded) is not download completion: the current default stays
-    offered while an earlier quant serves."""
     status = pup.status()
     assert status["downloaded"] and status["mmproj_downloaded"]
     assert status["current_downloaded"] is False
@@ -1557,7 +1516,6 @@ def test_an_earlier_quant_serving_still_offers_the_default_download(offline_upsa
 
 
 def test_a_q8_0_pair_is_not_offered_the_smaller_default(offline_upsampler_cache):
-    """Q8_0 is closer to BF16 than the default: serving it, the panel offers no download "for better captions"."""
     put, _old = offline_upsampler_cache
     put(_NEW_REV, pup.UPSAMPLER_MMPROJ_FILE)
     put(_NEW_REV, pup.UPSAMPLER_MODEL_FILES["Q8_0"])
@@ -1567,8 +1525,6 @@ def test_a_q8_0_pair_is_not_offered_the_smaller_default(offline_upsampler_cache)
 
 
 def test_an_earlier_model_alone_reports_the_whole_default_download(offline_upsampler_cache):
-    """An earlier quant with no projector serves text-only prompts, but the Download fetches the default model AND the
-    projector: the status names the earlier file and prices both, which the panel reads instead of the projector size."""
     _put, old = offline_upsampler_cache
     Path(old.replace(pup.UPSAMPLER_MODEL_FILES["Q4_K_M"], pup.UPSAMPLER_MMPROJ_FILE)).unlink()
     status = pup.status()
@@ -1593,15 +1549,13 @@ def test_nothing_downloaded_is_still_unavailable(monkeypatch, tmp_path):
     assert out.status == pup.STATUS_UNAVAILABLE
 
 
-# ── an earlier default quant already in the cache ───────────────────────────────────────────────────────────────────
 _REV_A = "a" * 40
 _REV_B = "b" * 40
 
 
 @pytest.fixture
 def fake_hub(monkeypatch, tmp_path):
-    """A real Hugging Face cache layout under tmp_path, with no revision record, so lookups go through
-    hf_hub_download(local_files_only=True) the way the app does."""
+    """No revision record, so lookups go through hf_hub_download(local_files_only=True)."""
     from core.inference import stt_sidecar
 
     hub = tmp_path / "hub"
@@ -1637,7 +1591,6 @@ def test_a_cached_earlier_quant_is_used_when_the_default_is_missing(fake_hub):
         str(snapshot / pup.UPSAMPLER_MMPROJ_FILE),
     )
     out = pup.status()
-    # Ready to enhance; the current default is still offered beside it (current_downloaded).
     assert (
         out["supported"] is True and out["downloaded"] is True and out["mmproj_downloaded"] is True
     )
@@ -1679,7 +1632,7 @@ def test_q8_0_is_preferred_over_q4_k_m_among_fallbacks(fake_hub):
 
 def test_a_fallback_quant_pairs_with_the_projector_at_its_own_revision(fake_hub):
     q4 = pup.UPSAMPLER_MODEL_FILES["Q4_K_M"]
-    # The newest revision holds only the projector; the old quant and its projector sit at an older one.
+    # The newest revision holds only the projector.
     fake_hub(_REV_B, pup.UPSAMPLER_MMPROJ_FILE, main = True)
     old = fake_hub(_REV_A, q4, pup.UPSAMPLER_MMPROJ_FILE)
     assert (pup.model_path(), pup.mmproj_path()) == (
@@ -1689,7 +1642,6 @@ def test_a_fallback_quant_pairs_with_the_projector_at_its_own_revision(fake_hub)
 
 
 def test_the_completion_check_of_a_pinned_download_still_wants_the_default(fake_hub):
-    # A download pins the revision it fetched; an older quant there does not complete the default's download.
     fake_hub(_REV_A, pup.UPSAMPLER_MODEL_FILES["Q4_K_M"], pup.UPSAMPLER_MMPROJ_FILE, main = True)
     assert pup._cached_download_paths(pup.UPSAMPLER_ID, revision = _REV_A) is None
 
@@ -1714,7 +1666,6 @@ def test_an_override_still_beats_a_cached_quant(fake_hub, monkeypatch, tmp_path)
     monkeypatch.setenv(pup.ENV_MODEL_OVERRIDE, str(local))
     assert pup.model_path() == str(local)
     assert pup.status()["filename"] == "local.gguf" and pup.status()["override"] is True
-    # A missing override is a typo: not ready, never the cached quant instead.
     monkeypatch.setenv(pup.ENV_MODEL_OVERRIDE, str(tmp_path / "missing.gguf"))
     assert pup.model_path() is None
 
@@ -1734,7 +1685,6 @@ def test_a_systemic_failure_runs_the_rest_of_the_batch_as_typed(runnable):
     out = pup.enhance_for_generation(
         ["a", "b", "c"], family_name = "flux.3-klein", enhance_prompt = None
     )
-    # One start attempt, not one per prompt; every prompt falls back.
     assert len(runnable.calls) == 1
     assert out.statuses == {"a": "failed", "b": "failed", "c": "failed"} and out.captions == {}
 
@@ -1778,10 +1728,8 @@ def test_a_managed_account_is_authorized_before_the_upsampler_runs(routes, runna
     assert r.status_code == 404 and runnable.calls == []
 
 
-# ── warm start ──────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.fixture
 def warmable(monkeypatch, tmp_path):
-    """A sidecar that can start: the image model holds the GPU, no training, 160 of 180 GiB free."""
     from core.inference import gpu_arbiter
     from core.inference import stt_sidecar
 
@@ -1798,7 +1746,7 @@ def warmable(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pup, "_take_render_slot", _take_slot)
     monkeypatch.setattr(pup, "_active_engine_loading", lambda: False)
-    # One card: on a multi-GPU host an unpinned warm declines with "placement" (tests that need several patch it).
+    # One card: on a multi-GPU host an unpinned warm declines with "placement".
     monkeypatch.setattr(pup, "_cuda_device_count", lambda: 1)
     memory = {"free": 160 * 1024, "total": 180 * 1024, "device": "cuda"}
     monkeypatch.setattr(
@@ -1823,7 +1771,6 @@ def test_warm_starts_the_server_and_arms_the_keep_alive(warmable):
     assert sidecar.warm(binary = "b", model = model, mmproj = mmproj) == "started"
     assert launched == [("b", model, mmproj)] and sidecar.loaded
     assert sidecar._active_requests == 0 and sidecar._idle_timer is not None
-    # Already up for these files (or a text-only ask of a vision server): no second start, keep-alive refreshed.
     timer = sidecar._idle_timer
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "loaded"
     assert len(launched) == 1 and sidecar._idle_timer is not timer
@@ -1835,7 +1782,6 @@ def test_warm_relaunches_for_other_files(warmable, monkeypatch):
     released = []
     monkeypatch.setattr(sidecar, "_release_locked", lambda: released.append(True))
     sidecar.warm(binary = "b", model = model, mmproj = None)
-    # An edit needs the vision projector the text-only server lacks.
     assert sidecar.warm(binary = "b", model = model, mmproj = mmproj) == "started"
     assert released == [True] and launched[-1] == ("b", model, mmproj)
     sidecar._cancel_idle_locked()
@@ -1849,7 +1795,7 @@ def test_warm_relaunches_for_other_files(warmable, monkeypatch):
             24 * 1024,
             "cuda",
             "tight",
-        ),  # 12 GiB free leaves ~3 GiB once it is up: under the 6 GiB floor
+        ),  # 12 GiB free leaves ~3 GiB once up, under the 6 GiB floor
         (160 * 1024, 180 * 1024, "cuda", "started"),
         (None, None, "cuda", "memory"),
         (None, None, "cpu", "memory"),
@@ -1860,7 +1806,7 @@ def test_warm_declines_where_a_call_would_not_keep_it(
 ):
     sidecar, launched, memory, model, _mmproj = warmable
     memory.update(free = free_mib, total = total_mib, device = device)
-    # A 6.5 GB model: the size the shipped UD-Q4_K_XL file has.
+    # The size of the shipped UD-Q4_K_XL file.
     real = pup.os.path.getsize
     monkeypatch.setattr(
         pup.os.path, "getsize", lambda path: 6_500_000_000 if path == model else real(path)
@@ -1915,8 +1861,6 @@ def test_warm_reports_a_cancelled_or_failed_start(warmable, monkeypatch):
 
 
 def test_warm_is_visible_to_training_before_its_probe(warmable, monkeypatch):
-    """A training start between the eligibility probe and the spawn sees a load and cancels it (and its unload bumps
-    the epoch), so exactly one of training and the warm start proceeds."""
     from core.inference import stt_sidecar
 
     sidecar, launched, _memory, model, _mmproj = warmable
@@ -1924,7 +1868,7 @@ def test_warm_is_visible_to_training_before_its_probe(warmable, monkeypatch):
 
     def _training_probe():
         seen.append(sidecar.is_loading())
-        # Training admission runs now: free_prompt_upsampler_for_training finds the load and cancels it.
+        # Stands in for training admission, which finds the load and cancels it.
         sidecar.cancel_pending_load()
         return False
 
@@ -1995,7 +1939,6 @@ def test_warm_for_family_runs_in_the_background(monkeypatch):
             "expected_epoch": None,
         }
     ]
-    # The model swapped before the worker ran: it never warms for the old one.
     resident["value"] = ("unsloth/other", "z-image")
     assert (
         pup.warm_for_family("flux.3-klein-base", resident = ("unsloth/flux", "flux.3-klein-base"))
@@ -2043,7 +1986,6 @@ def test_warm_route_skips_installations_with_managed_accounts(routes, monkeypatc
 
 
 def test_a_replacement_warm_credits_the_server_it_replaces(warmable, monkeypatch):
-    """Free memory already excludes the text-only server a vision warm replaces, so its footprint counts back."""
     sidecar, launched, memory, model, mmproj = warmable
     real = pup.os.path.getsize
     monkeypatch.setattr(
@@ -2056,11 +1998,10 @@ def test_a_replacement_warm_credits_the_server_it_replaces(warmable, monkeypatch
     monkeypatch.setattr(sidecar, "_release_locked", _release)
     sidecar.warm(binary = "b", model = model, mmproj = None)
     sidecar._gpu_layers = 99
-    # 24 GiB card, 9 GiB free with the text-only server resident: ~17 GiB free once it goes, ~8.5 once replaced.
+    # 9 GiB free of 24 becomes ~17 once the resident server goes, ~8.5 once replaced.
     memory.update(free = 9 * 1024, total = 24 * 1024)
     assert sidecar.warm(binary = "b", model = model, mmproj = mmproj) == "started"
     assert launched[-1] == ("b", model, mmproj)
-    # Without a resident to reclaim, the same free memory is too tight.
     sidecar._release_locked()
     assert sidecar.warm(binary = "b", model = model, mmproj = mmproj) == "tight"
     sidecar._cancel_idle_locked()
@@ -2071,7 +2012,6 @@ def test_warm_declines_beside_a_render_and_holds_the_slot_while_it_starts(warmab
     monkeypatch.setattr(pup, "_take_render_slot", lambda: (None, "generating"))
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "generating"
     assert launched == [] and not sidecar.is_loading()
-    # While the server starts, the engine's generation slot is held: a render queues behind it.
     slot = threading.Lock()
     held = []
     monkeypatch.setattr(
@@ -2088,8 +2028,7 @@ def test_warm_declines_beside_a_render_and_holds_the_slot_while_it_starts(warmab
 
 @pytest.fixture
 def cold_render(monkeypatch):
-    """A GPU host with the image model resident; returns (engine, sidecar, spawned) where spawned records whether
-    the engine's generation slot was held at each spawn."""
+    """spawned records whether the engine's generation slot was held at each spawn."""
     import core.inference.diffusion_engine_router as engine_router
     from core.inference import gpu_arbiter, stt_sidecar
 
@@ -2131,8 +2070,6 @@ def _generate_in_thread(sidecar, **kwargs):
 
 
 def test_a_cold_start_waits_for_a_render_in_flight(cold_render):
-    """Another request denoising holds the slot: the cold start (which sizes its offload to free memory) waits for
-    it, holds the slot while the server comes up, and leaves it free for this request's own render."""
     engine, sidecar, spawned = cold_render
     engine._generate_lock.acquire()
     worker, out = _generate_in_thread(sidecar)
@@ -2142,7 +2079,6 @@ def test_a_cold_start_waits_for_a_render_in_flight(cold_render):
     worker.join(5)
     assert out == {"text": "caption"} and spawned == [True]
     assert not engine._generate_lock.locked()
-    # Warm: no start, so no wait beside a render.
     engine._generate_lock.acquire()
     try:
         assert sidecar.generate({}, binary = "b", model = "m", mmproj = None) == "caption"
@@ -2210,10 +2146,9 @@ def test_render_slot_is_never_taken_beside_a_render_or_a_load(monkeypatch):
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
     slot, why = pup._take_render_slot()
     assert slot is engine._generate_lock and why == "" and slot.locked()
-    # Held (a render, or a model transition): declined without waiting.
     assert pup._take_render_slot() == (None, "generating")
     slot.release()
-    # A replacement load in flight: the old model still reads as loaded, so the load itself is what counts.
+    # During a replacement load the old model still reads as loaded.
     engine._loading = type("L", (), {"error": None})()
     assert pup._take_render_slot() == (None, "loading") and not engine._generate_lock.locked()
     engine._loading = type("L", (), {"error": "boom"})()
@@ -2225,7 +2160,6 @@ def test_render_slot_is_never_taken_beside_a_render_or_a_load(monkeypatch):
 
 
 def test_a_replacement_warm_runs_on_the_background_thread(monkeypatch):
-    """A server up for other files is replaced off the route: only a compatible one is refreshed inline."""
     calls, threads = [], []
 
     class _Sidecar:
@@ -2271,7 +2205,6 @@ def test_warm_declines_where_it_cannot_be_pinned(warmable, monkeypatch):
     monkeypatch.setattr(pup, "_resident_cuda_ordinal", lambda: None)
     monkeypatch.setattr(pup, "_cuda_device_count", lambda: 2)
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "placement"
-    # One visible card needs no pin.
     monkeypatch.setattr(pup, "_cuda_device_count", lambda: 1)
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "started"
     assert len(launched) == 1
@@ -2309,7 +2242,7 @@ def test_a_stop_on_a_request_queued_behind_a_warm_start_cancels_it(warmable, mon
     queued = threading.Thread(target = _queued)
     queued.start()
     time.sleep(0.3)
-    cancel.set()  # Stop pressed while the request waits on the warm start
+    cancel.set()
     queued.join(5)
     warm.join(5)
     release.set()
@@ -2322,7 +2255,6 @@ def test_cancel_warm_start_only_touches_a_warm_start(monkeypatch):
     sidecar = pup.PromptUpsamplerSidecar()
     monkeypatch.setattr(pup, "_sidecar", sidecar)
     assert pup.cancel_warm_start() is False
-    # A request's own start is not a warm start: a teardown stops it through stop_for_handover as before.
     sidecar._loading = True
     assert pup.cancel_warm_start() is False and not sidecar._load_cancel.is_set()
     sidecar._warming = True
@@ -2364,14 +2296,13 @@ def test_an_unenhanced_run_does_not_wait_out_a_warm_start(routes, runnable, monk
     )
     assert r.status_code == 200, r.text
     assert cancels == [True]
-    # An enhanced run used the server the warm start brought up: nothing to cancel.
     r = client.post("/api/inference/images/generate", json = {"prompt": "a dog", "steps": 4})
     assert r.status_code == 200, r.text
     assert cancels == [True]
 
 
 def test_a_load_published_while_the_server_came_up_drops_it(warmable, monkeypatch):
-    """The window between a load's stop_for_handover and begin_load publishing it: the started server is released."""
+    """Covers the window between a load's stop_for_handover and begin_load publishing it."""
     sidecar, launched, _memory, model, _mmproj = warmable
     released = []
     real_release = sidecar._release_locked
@@ -2395,18 +2326,14 @@ def test_release_route_cancels_a_warm_start_and_stops_an_idle_server(routes, mon
     monkeypatch.setattr(pup, "unload_sidecar", lambda wait = False: calls.append(("unload", wait)))
     r = client.post("/api/inference/images/prompt-upsampler/release")
     assert r.status_code == 200 and r.json() == {"released": True, "cancelled_warm": True}
-    # Non-blocking: a request still using the server keeps it.
     assert calls == ["cancel", ("unload", False)]
 
 
-# ── layout captions (bounding boxes) ────────────────────────────────────────────────────────────────────────────────
-# A finished caption: every box id is cited as <id> (BFL's generate.py sends it to the DiT as it is).
 _FINISHED = (
     "A white canvas with a red circle <circle_1> upper left and a blue square <square_1> lower right. "
     '[{"id": "circle_1", "bbox": [100, 100, 400, 400], "desc": "solid red circle"}, '
     '{"id": "square_1", "bbox": [600, 600, 900, 900], "desc": "solid blue square"}]'
 )
-# A request with boxes (BFL examples/inputs/balloons_boxes.json on the 0-1000 canvas): no id is cited yet.
 _REQUEST = (
     "hot-air balloons over a green valley at sunrise "
     '[{"id": "obj_1", "bbox": [80, 60, 480, 380], "desc": "a red and yellow striped hot-air balloon"}]'
@@ -2433,7 +2360,6 @@ def test_a_finished_layout_caption_skips_the_upsampler(runnable):
     assert pup.upsample(_FINISHED) == _FINISHED
     out = pup.enhance_for_generation([_FINISHED], family_name = "flux.3-klein", enhance_prompt = None)
     assert runnable.calls == []
-    # Used as it is, which is what enhancement off records, not a failed rewrite.
     assert (
         out.status == "off"
         and out.encoded(_FINISHED) == _FINISHED
@@ -2443,7 +2369,6 @@ def test_a_finished_layout_caption_skips_the_upsampler(runnable):
 
 def test_a_box_request_uses_the_layout_prompt_and_keeps_the_boxes(runnable):
     def reply(payload):
-        # The upsampler re-plans obj_1 under its own id and adds a row; reconcile restores the locked box and id.
         return (
             "Full-color photograph with a balloon <balloon_1> and the sun <sun_1>. "
             '[{"id": "balloon_1", "bbox": [82, 58, 478, 381], "desc": "A striped balloon."}, '
@@ -2478,7 +2403,7 @@ def test_a_box_edit_uses_the_layout_edit_prompt(runnable):
 
 
 def test_a_renamed_row_matches_the_first_valid_locked_box():
-    # detect_box_table accepts a row with any valid box, so a malformed bbox beside a valid tgt_bbox is locked.
+    # A row with any valid box is locked, even with a malformed bbox beside a valid tgt_bbox.
     locked = pup.detect_box_table(
         'Two balloons [{"id": "obj_1", "bbox": [100, 200], "from": "target", '
         '"tgt_bbox": [100, 100, 500, 400], "desc": "red balloon"}]'
@@ -2490,7 +2415,6 @@ def test_a_renamed_row_matches_the_first_valid_locked_box():
 
 
 def test_the_launch_reprobes_a_cached_empty_vulkan_answer(monkeypatch):
-    # A transient empty probe in warm() must not leave the real launch unpinned for the TTL.
     from core.inference import llama_cpp
 
     answers = [[], list(_VULKAN_ROWS)]
@@ -2540,7 +2464,6 @@ def test_an_external_backend_path_is_unknown_placement_beside_other_cards(
 
 
 def test_the_vulkan_probe_runs_before_the_render_slot(warmable, monkeypatch):
-    # A slow probe under the slot would hold renders and handovers until its timeout.
     from core.inference import llama_cpp
 
     import torch
@@ -2557,7 +2480,6 @@ def test_the_vulkan_probe_runs_before_the_render_slot(warmable, monkeypatch):
         pup, "_vulkan_rows", lambda b, retry_empty = False, **_kw: order.append("probe") or []
     )
     sidecar.warm(binary = "b", model = model, mmproj = None)
-    # An empty answer is retried once, still before the slot.
     assert order[: order.index("slot")] == ["probe", "probe"]
     sidecar._cancel_idle_locked()
 
@@ -2581,7 +2503,7 @@ def test_repeated_hip_entries_do_not_shift_the_pin(monkeypatch):
 def test_a_vulkan_mask_declines_the_warm_start_only_for_a_vulkan_build(
     warmable, monkeypatch, vulkan, expected
 ):
-    # CUDA and HIP builds ignore GGML_VK_VISIBLE_DEVICES; their launch is pinned by the visibility mask.
+    # CUDA and HIP builds ignore GGML_VK_VISIBLE_DEVICES.
     from core.inference import llama_cpp
 
     sidecar, _launched, _memory, model, _mmproj = warmable
@@ -2600,7 +2522,7 @@ def test_a_vulkan_mask_declines_the_warm_start_only_for_a_vulkan_build(
 def test_a_hip_mask_on_a_cuda_torch_never_steers_the_vulkan_pin(
     spawn_argv, monkeypatch, hip, probed
 ):
-    # Only ROCm applies HIP_VISIBLE_DEVICES; on a CUDA torch the card lookup would name another card of the pair.
+    # Only ROCm applies HIP_VISIBLE_DEVICES.
     import torch
 
     state, _run = spawn_argv
@@ -2608,7 +2530,7 @@ def test_a_hip_mask_on_a_cuda_torch_never_steers_the_vulkan_pin(
     monkeypatch.setattr(pup, "_vulkan_rows", lambda b, retry_empty = False: calls.append(b) or [])
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-    # ROCm is also read from a "+rocm" __version__: pin it to the build this case names.
+    # ROCm is also read from a "+rocm" __version__, so pin it too.
     monkeypatch.setattr(torch, "__version__", "2.11.0+rocm6.2" if hip else "2.11.0+cu130")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2,3")
     assert pup._vulkan_device_args("b", 0) is None
@@ -2627,7 +2549,6 @@ def test_a_negative_ordinal_is_never_pinned():
 def test_a_loose_name_match_beside_other_vulkan_devices_is_unknown(
     spawn_argv, monkeypatch, row, pinned
 ):
-    # An iGPU beside the XT must not make the XT stand in for the RX 7600 the memory probe read.
     import torch
 
     state, _run = spawn_argv
@@ -2640,7 +2561,7 @@ def test_a_loose_name_match_beside_other_vulkan_devices_is_unknown(
 
 @pytest.mark.parametrize("vulkan", [True, False])
 def test_an_external_backend_path_is_unknown_even_for_a_vulkan_bundle(monkeypatch, vulkan):
-    # The probe would list the bundled Vulkan library, not the backends GGML_BACKEND_PATH loads.
+    # The Vulkan probe cannot list the backends GGML_BACKEND_PATH loads.
     import torch
     from core.inference import llama_cpp
 
@@ -2671,7 +2592,7 @@ _REAL_PHYSICAL_POSITION_OF = _sd_cpp_backend._physical_position_of
 
 
 def _real_card_lookup(monkeypatch, amd_rows, hip_by_row):
-    """Undo the fixture's position stub: the real lookup over a mocked amd-smi inventory and HIP id map."""
+    """Undo the fixture's position stub: use the real lookup over mocked amd-smi and HIP maps."""
     from core.inference import sd_cpp_backend
     from utils.hardware import amd
 
@@ -2693,7 +2614,7 @@ _MIXED_ROWS = [
 
 @pytest.mark.parametrize("ordinal, device", [(0, "Vulkan2"), (1, "Vulkan3")])
 def test_a_cuda_torch_never_takes_an_amd_cards_position(spawn_argv, monkeypatch, ordinal, device):
-    # Two RTX 4090s on a CUDA torch beside AMD cards amd-smi reads: HIP device 1 (the RX 7600) is no torch cuda:1.
+    # On a CUDA torch, HIP device 1 (the RX 7600) is not torch's cuda:1.
     import torch
 
     state, run = spawn_argv
@@ -2711,7 +2632,7 @@ def test_a_cuda_torch_never_takes_an_amd_cards_position(spawn_argv, monkeypatch,
 def test_identical_cuda_cards_are_not_told_apart_outside_pci_order(
     spawn_argv, warmable, monkeypatch, order
 ):
-    # CUDA's default FASTEST_FIRST may not match Vulkan's (PCI) order, so torch's position among twins is no pin.
+    # CUDA's default FASTEST_FIRST order may not match Vulkan's PCI order.
     import torch
 
     state, run = spawn_argv
@@ -2729,7 +2650,6 @@ def test_identical_cuda_cards_are_not_told_apart_outside_pci_order(
     assert pup._vulkan_device_args("b", 1) is None
     assert "--device" not in run()[0]
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "placement"
-    # A card with no twin needs no order to be found.
     state["names"] = ["NVIDIA GeForce RTX 4090", "AMD Radeon RX 7600"]
     assert pup._vulkan_device_args("b", 0) == ["--device", "Vulkan2"]
 
@@ -2740,7 +2660,7 @@ def test_identical_cuda_cards_are_not_told_apart_outside_pci_order(
 def test_a_cuda_torch_mask_never_steers_the_vulkan_pin_onto_a_guess(
     spawn_argv, warmable, monkeypatch, var, value
 ):
-    # CVD reorders the identical pair (the order Vulkan cannot see); ROCR is not read by a CUDA torch at all.
+    # CUDA_VISIBLE_DEVICES reorders the twins; a CUDA torch does not read ROCR_VISIBLE_DEVICES.
     import torch
 
     state, run = spawn_argv
@@ -2763,8 +2683,6 @@ def test_a_cuda_torch_mask_never_steers_the_vulkan_pin_onto_a_guess(
 def test_one_torch_card_and_one_vulkan_device_launch_as_before(
     spawn_argv, warmable, monkeypatch, vulkan
 ):
-    # The pre-pinning launch: no --device, no mask, a start. A non-Vulkan build never probes; one Vulkan row (even a
-    # renamed `Radeon(TM)` card) is nothing to choose between, so no name match can decline it.
     import torch
 
     from core.inference import llama_cpp
@@ -2794,7 +2712,6 @@ def test_one_torch_card_and_one_vulkan_device_launch_as_before(
 
 @pytest.mark.parametrize("cards", [1, 2])
 def test_a_warm_start_retries_an_empty_vulkan_answer_once(spawn_argv, warmable, monkeypatch, cards):
-    # The warm start retries an empty answer once, as the launch it stands in for did; its real spawn adds none.
     import torch
 
     from core.inference import llama_cpp
@@ -2815,15 +2732,13 @@ def test_a_warm_start_retries_an_empty_vulkan_answer_once(spawn_argv, warmable, 
     monkeypatch.setattr(
         sidecar, "_spawn_server", pup.PromptUpsamplerSidecar._spawn_server.__get__(sidecar)
     )
-    # Several cards: declined, not started unpinned; the first enhanced run re-probes (and pins, or launches as
-    # before). One card goes on to the spawn unpinned, as before pinning.
+    # Several cards decline rather than start unpinned; one card spawns unpinned.
     out = sidecar.warm(binary = "/x/llama-server", model = model, mmproj = None)
     assert (out == "placement") is (cards > 1)
     assert len(calls) == 2
 
 
 def test_maintenance_waits_for_every_abandoned_vulkan_probe(monkeypatch):
-    # Two warm starts cancelled within one probe's timeout leave two probes holding the llama.cpp libraries.
     import torch
 
     from core.inference import llama_cpp
@@ -2893,7 +2808,7 @@ def test_trademark_marks_do_not_hide_the_card(spawn_argv, warmable, monkeypatch,
 
 
 def test_a_cancelled_warm_start_does_not_wait_out_the_vulkan_probe(warmable, monkeypatch):
-    # A blocking unload (handover, training start) must not sit behind a probe that can take its 15 s timeout.
+    # The probe can take its 15 s timeout.
     from core.inference import llama_cpp
 
     sidecar, launched, _memory, model, _mmproj = warmable
@@ -2941,7 +2856,6 @@ def test_a_cancelled_warm_start_does_not_wait_out_the_vulkan_probe(warmable, mon
 
 
 def test_maintenance_waits_for_a_probe_a_cancelled_warm_start_left_running(warmable, monkeypatch):
-    # The probe loads the llama.cpp tree's libraries; replacing that tree under it fails on Windows.
     import torch
 
     from core.inference import llama_cpp
@@ -3025,12 +2939,10 @@ def _prefetch_host(monkeypatch, cards, rows):
 
 
 def test_a_warm_start_prefetch_retries_a_cached_empty_probe(monkeypatch):
-    # The launch a warm start stands in for re-probed a (maybe transient) empty answer; the prefetch does too.
     calls, looked_up = _prefetch_host(monkeypatch, 1, _VULKAN_ROWS)
     monkeypatch.setattr(pup, "_vulkan_rows_memo", {("b", None): ([], time.monotonic())})
     pup._prefetch_vulkan_rows("b")
     assert calls == ["b"] and looked_up == [0]
-    # A cached non-empty answer is reused.
     pup._prefetch_vulkan_rows("b")
     assert calls == ["b"]
 
@@ -3056,7 +2968,7 @@ def test_a_start_cancelled_before_its_probe_never_starts_one(monkeypatch):
 def test_a_lone_vulkan_device_of_another_vendor_declines_the_warm_start(
     spawn_argv, warmable, monkeypatch
 ):
-    # A CUDA torch's image model on an RTX 4090 while Vulkan reaches only an AMD iGPU: not the same card.
+    # CUDA torch on an RTX 4090 while Vulkan reaches only an AMD iGPU: not the same card.
     import torch
 
     state, run = spawn_argv
@@ -3067,10 +2979,8 @@ def test_a_lone_vulkan_device_of_another_vendor_declines_the_warm_start(
     state["ordinal"] = 0
     state["rows"] = [{"index": 0, "name": "AMD Radeon Graphics (RADV RAPHAEL)"}]
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "placement"
-    # The explicit launch is unchanged: unpinned, as before Vulkan pinning.
     argv, env = run()
     assert "--device" not in argv
-    # Its own NVIDIA row warm-starts as before.
     state["rows"] = [{"index": 0, "name": "NVIDIA GeForce RTX 4090"}]
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "started"
     sidecar._cancel_idle_locked()
@@ -3082,7 +2992,7 @@ def test_a_lone_vulkan_device_of_another_vendor_declines_the_warm_start(
 def test_an_nvidia_vulkan_row_without_the_vendor_name_warm_starts(
     spawn_argv, warmable, monkeypatch, name
 ):
-    # Older NVIDIA drivers name the Vulkan device "Tesla T4": that is the image model's card, not another vendor's.
+    # Older NVIDIA drivers name the Vulkan device "Tesla T4", with no vendor word.
     import torch
 
     state, _run = spawn_argv
@@ -3105,7 +3015,7 @@ def test_an_nvidia_vulkan_row_without_the_vendor_name_warm_starts(
         (True, "AMD Radeon RX 7900 XTX", "NVIDIA GeForce RTX 3060", True),
         (True, "AMD Radeon RX 7900 XTX", "AMD Radeon RX 7900 XTX (RADV NAVI31)", False),
         (False, "Tesla T4", "Tesla T4", False),
-        # A generic card name never outweighs a row that names another vendor.
+        # A generic card name never outweighs a row naming another vendor.
         (False, "NVIDIA Graphics Device", "Intel(R) Graphics", True),
         (False, "GeForce GTX 1080 Ti", "NVIDIA GeForce GTX 1080 Ti", False),
         (False, "NVIDIA A100-SXM4-40GB", "Virtual GPU 0", False),
@@ -3113,7 +3023,6 @@ def test_an_nvidia_vulkan_row_without_the_vendor_name_warm_starts(
     ],
 )
 def test_another_vendor_needs_positive_evidence(monkeypatch, rocm, card, row, other):
-    # Only a row naming a different vendor is another card; an unknown name is not evidence either way.
     from core.inference import llama_cpp
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda t = None: rocm)
@@ -3122,20 +3031,19 @@ def test_another_vendor_needs_positive_evidence(monkeypatch, rocm, card, row, ot
 
 
 def test_repeated_prefetches_retry_an_empty_probe_once_per_window(monkeypatch):
-    # The retry stands for the window: two prefetches cost one probe and one retry, not two each.
+    # One retry per window: two prefetches cost one probe and one retry.
     calls, _looked_up = _prefetch_host(monkeypatch, 2, [])
     monkeypatch.setattr(pup, "_vulkan_rows_memo", {})
     pup._prefetch_vulkan_rows("b")
     pup._prefetch_vulkan_rows("b")
     assert calls == ["b", "b"]
-    # A new window probes (and may retry) again.
     monkeypatch.setattr(pup, "_VULKAN_ROWS_TTL_S", 0.0)
     pup._prefetch_vulkan_rows("b")
     assert len(calls) == 4
 
 
 def test_a_real_launch_reprobes_after_throttled_prefetches(monkeypatch):
-    # Prefetches stop retrying for the window, a launch does not: a device that came up since is found.
+    # Launches still retry after prefetches stop, to find a device that came up since.
     calls, _looked_up = _prefetch_host(monkeypatch, 2, [])
     monkeypatch.setattr(pup, "_vulkan_rows_memo", {})
     pup._prefetch_vulkan_rows("b")
@@ -3157,7 +3065,7 @@ def test_concurrent_prefetches_share_one_probe(monkeypatch):
 
 
 def test_maintenance_never_joins_an_unstarted_probe(monkeypatch):
-    # A worker is registered only once started, so a maintenance pass cannot hit "cannot join thread".
+    # A worker is registered only once started; joining an unstarted thread raises.
     import inspect
     source = inspect.getsource(pup._prefetch_vulkan_rows)
     assert source.index("worker.start()") < source.index("_vulkan_probe_workers[:]")
