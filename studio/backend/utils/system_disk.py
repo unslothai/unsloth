@@ -24,17 +24,16 @@ def system_disk_path() -> str:
         st = os.statvfs(root)
     except OSError:
         return root
-    st_rdonly = getattr(os, "ST_RDONLY", 1)
-    if not (st.f_flag & st_rdonly):
+    if not (st.f_flag & os.ST_RDONLY):
         return root
     for candidate in (os.path.expanduser("~"), "/var/home", "/var"):
-        if not candidate or not os.path.isdir(candidate):
+        if not os.path.isdir(candidate):
             continue
         try:
             cand_st = os.statvfs(candidate)
         except OSError:
             continue
-        if not (cand_st.f_flag & st_rdonly) and cand_st.f_blocks > 0:
+        if not (cand_st.f_flag & os.ST_RDONLY) and cand_st.f_blocks > 0:
             return candidate
     return root
 

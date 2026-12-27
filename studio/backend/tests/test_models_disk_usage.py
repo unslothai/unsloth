@@ -7,6 +7,7 @@ import threading
 import time
 from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -220,59 +221,60 @@ def test_clear_and_recheck_expire_the_models_disk(fresh_cache, monkeypatch, act)
 _Statvfs = namedtuple("_Statvfs", "f_flag f_blocks")
 
 
-def test_system_disk_path_uses_root_when_writable(monkeypatch):
-    monkeypatch.setattr(system_disk.sys, "platform", "linux")
-    monkeypatch.setattr(system_disk.os, "statvfs", lambda p: _Statvfs(0, 1000))
-    assert system_disk.system_disk_path() == os.path.abspath(os.sep)
+@pytest.fixture
+def linux_mounts(monkeypatch, second_drive):
+    mounts = {
+        os.path.abspath(os.sep): _Statvfs(1, 10),
+        str(second_drive): _Statvfs(0, 1000),
+    }
 
+    def statvfs(path):
+        if path not in mounts:
+            raise FileNotFoundError(path)
+        return mounts[path]
 
-def test_system_disk_path_falls_back_on_readonly_root_linux(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    rdonly = getattr(os, "ST_RDONLY", 1)
-    root = os.path.abspath(os.sep)
-
-    def fake_statvfs(path):
-        if str(path) == root:
-            return _Statvfs(rdonly, 10)
-        if str(path) == str(home):
-            return _Statvfs(0, 100000)
-        return _Statvfs(rdonly, 10)
-
-    monkeypatch.setattr(system_disk.sys, "platform", "linux")
-    monkeypatch.setattr(system_disk.os, "statvfs", fake_statvfs)
-    monkeypatch.setenv("HOME", str(home))
-    assert system_disk.system_disk_path() == str(home)
-
-
-def test_system_disk_path_skips_readonly_home_and_uses_var_home(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    rdonly = getattr(os, "ST_RDONLY", 1)
-
-    def fake_statvfs(path):
-        if str(path) == "/var/home":
-            return _Statvfs(0, 100000)
-        return _Statvfs(rdonly, 10)
-
-    monkeypatch.setattr(system_disk.sys, "platform", "linux")
-    monkeypatch.setattr(system_disk.os, "statvfs", fake_statvfs)
-    monkeypatch.setattr(
-        system_disk.os.path,
-        "isdir",
-        lambda p: str(p) in (str(home), "/var/home"),
+    monkeypatch.setattr(system_disk, "sys", SimpleNamespace(platform = "linux"), raising = False)
+    path = SimpleNamespace(
+        abspath = os.path.abspath,
+        realpath = os.path.realpath,
+        expanduser = lambda _: str(second_drive),
+        isdir = lambda _: True,
     )
-    monkeypatch.setenv("HOME", str(home))
-    assert system_disk.system_disk_path() == "/var/home"
+    monkeypatch.setattr(
+        system_disk, "os", SimpleNamespace(path = path, sep = os.sep, statvfs = statvfs, ST_RDONLY = 1)
+    )
+    return mounts
 
 
-def test_system_disk_path_keeps_root_off_linux(monkeypatch):
-    rdonly = getattr(os, "ST_RDONLY", 1)
-    monkeypatch.setattr(system_disk.sys, "platform", "darwin")
-    monkeypatch.setattr(system_disk.os, "statvfs", lambda p: _Statvfs(rdonly, 10))
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_system_disk_keeps_root_off_linux(platform, linux_mounts, monkeypatch):
+    monkeypatch.setattr(system_disk.sys, "platform", platform)
     assert system_disk.system_disk_path() == os.path.abspath(os.sep)
 
 
-def test_models_disk_dedupes_against_fallback_system_disk(second_drive, monkeypatch):
-    monkeypatch.setattr(system_disk, "system_disk_path", lambda: str(second_drive))
-    assert system_disk.models_disk_usage(second_drive / "hf" / "hub") is None
+def test_writable_root_keeps_separate_models_disk(linux_mounts, second_drive):
+    linux_mounts[os.path.abspath(os.sep)] = _Statvfs(0, 1000)
+    assert system_disk.system_disk_path() == os.path.abspath(os.sep)
+    assert system_disk.models_disk_usage(second_drive / "hf" / "hub")["total_gb"] == 2000
+
+
+def test_readonly_root_counts_home_cache_once(linux_mounts, second_drive, tmp_path):
+    from utils import cache_inventory
+
+    hub = second_drive / "hf" / "hub"
+    assert system_disk.models_disk_usage(hub) is None
+    assert system_disk.models_disk_usage(tmp_path)["total_gb"] == 100
+    ledger = cache_inventory._OccupancyLedger()
+    ledger.add(SimpleNamespace(st_dev = 2, st_ino = 1, st_size = 123), hub / "model")
+    ledger.add(SimpleNamespace(st_dev = 1, st_ino = 2, st_size = 321), tmp_path / "other")
+    assert cache_inventory._system_disk_occupancy(ledger) == 123
+
+
+def test_readonly_root_skips_unusable_mounts(linux_mounts, second_drive):
+    linux_mounts[str(second_drive)] = _Statvfs(1, 10)
+    linux_mounts["/var/home"] = linux_mounts["/var"] = _Statvfs(0, 1000)
+    assert system_disk.system_disk_path() == "/var/home"
+    linux_mounts["/var/home"] = _Statvfs(0, 0)
+    assert system_disk.system_disk_path() == "/var"
+    del linux_mounts["/var"]
+    assert system_disk.system_disk_path() == os.path.abspath(os.sep)
