@@ -284,11 +284,14 @@ def test_deleting_the_last_gguf_quant_keeps_files_the_export_did_not_write(delet
     export = run_as(OWNER, storage_roots.exports_root) / "run"
     (q4,) = _make_vision_gguf(export, "Q4_K_M")
     (export / "notes.txt").write_text("mine", encoding = "utf-8")
+    (export / "mmproj-Other.F16.gguf").write_bytes(b"GGUF")
+    (export / "mmproj-model.F16.gguf").write_bytes(b"GGUF")
 
     assert delete(q4, "gguf", "Q4_K_M").status_code == 200
     assert sorted(p.name for p in export.iterdir()) == [
         "Modelfile",
         "export_metadata.json",
+        "mmproj-Other.F16.gguf",
         "notes.txt",
     ]
 

@@ -7,31 +7,28 @@ import { pinKey, usePinnedModelsStore } from "./pinned-models";
 /** An exported GGUF is pinned by one file. */
 export async function repinExportedGgufAfterDelete(
   oldId: string,
-  quant?: string,
+  quant: string,
 ): Promise<void> {
   const state = usePinnedModelsStore.getState();
   const base = pinKey(oldId);
   const mine = state.pinned.filter(
     (key) => key === base || key.startsWith(`${base}::`),
   );
-  const gone = quant ? pinKey(oldId, quant).toLowerCase() : null;
+  const gone = pinKey(oldId, quant).toLowerCase();
   const dead = mine.find((key) => key.toLowerCase() === gone);
-  // Toggling a pinned key removes it.
   if (dead) state.togglePinned(dead);
   const rest = mine.filter((key) => key !== dead);
   if (rest.length === 0) return;
   try {
-    const folder = oldId.slice(
-      0,
-      Math.max(oldId.lastIndexOf("/"), oldId.lastIndexOf("\\")),
-    );
+    const parent = (path: string) =>
+      path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
+    const folder = parent(oldId);
     const { loras } = await listLoras();
     const next = loras.find(
       (lora) =>
         lora.source === "exported" &&
         lora.export_type === "gguf" &&
-        (lora.adapter_path.startsWith(`${folder}/`) ||
-          lora.adapter_path.startsWith(`${folder}\\`)),
+        parent(lora.adapter_path) === folder,
     );
     if (!next) {
       state.unpinRepo(oldId);

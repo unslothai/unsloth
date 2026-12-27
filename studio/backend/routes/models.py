@@ -2764,7 +2764,12 @@ def _variant_names_same_checkpoint(a: Optional[str], b: Optional[str]) -> bool:
     return False
 
 
-def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
+def _delete_gguf_variant_files(
+    root: Path,
+    variant: str,
+    *,
+    exported: bool = False,
+) -> tuple[int, int]:
     deleted_count = 0
     deleted_bytes = 0
     from hub.utils.gguf import remove_appledouble_sidecar
@@ -2793,32 +2798,43 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
         path.unlink()
         deleted_bytes += remove_appledouble_sidecar(path)
         deleted_count += 1
-    if deleted_count and deleted_count == len(weights):
-        deleted_bytes += _delete_orphaned_export_companions(root)
+    if exported and deleted_count and deleted_count == len(weights):
+        deleted_bytes += _delete_orphaned_export_companions(root, weights[0][0])
     return deleted_count, deleted_bytes
 
 
-def _delete_orphaned_export_companions(root: Path) -> int:
-    """Once an export's last GGUF weight is gone, remove its mmproj, then the files the exporter wrote
-    beside it if nothing else is left. Best effort: the weight is already deleted."""
-    from hub.utils.gguf import remove_appledouble_sidecar
+def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
+    from hub.utils.gguf import gguf_checkpoint_family, remove_appledouble_sidecar
 
+    if weight.parent != root:
+        return 0
+    family = gguf_checkpoint_family(weight.name)
     deleted_bytes = 0
     try:
-        for path in list(root.iterdir()):
-            if (
-                path.is_file()
-                and _is_gguf_filename(path.name)
-                and _is_mmproj_filename(path.name)
-                and not is_appledouble_metadata(path)
-            ):
+        files = list(root.iterdir())
+        if any(_is_main_gguf_filename(p.name) and not is_appledouble_metadata(p) for p in files):
+            return 0
+        for path in files:
+            if not _is_gguf_filename(path.name) or not _is_mmproj_filename(path.name):
+                continue
+            # Studio writes mmproj-X.F16.gguf or X.F16-mmproj.gguf.
+            name = _re.sub(r"^mmproj-|-mmproj(?=[.-])", "", path.name, flags = _re.I)
+            if name == path.name or not family or gguf_checkpoint_family(name) != family:
+                continue
+            if path.is_symlink() or not path.is_file() or is_appledouble_metadata(path):
+                continue
+            size = path.stat().st_size
+            path.unlink()
+            deleted_bytes += size + remove_appledouble_sidecar(path)
+        rest = list(root.iterdir())
+        if all(
+            p.name in ("export_metadata.json", "Modelfile") and not p.is_symlink() and p.is_file()
+            for p in rest
+        ):
+            for path in rest:
                 size = path.stat().st_size
                 path.unlink()
-                deleted_bytes += size + remove_appledouble_sidecar(path)
-        rest = list(root.iterdir())
-        if all(p.is_file() and p.name in ("export_metadata.json", "Modelfile") for p in rest):
-            for path in rest:
-                path.unlink()
+                deleted_bytes += size
     except OSError as e:
         logger.warning("Could not remove the files left beside a deleted GGUF in %s: %s", root, e)
     return deleted_bytes
@@ -3042,6 +3058,7 @@ async def delete_finetuned_model(
             deleted_count, deleted_bytes = _delete_gguf_variant_files(
                 target_path,
                 gguf_variant,
+                exported = source == "exported",
             )
             if deleted_count == 0:
                 raise HTTPException(

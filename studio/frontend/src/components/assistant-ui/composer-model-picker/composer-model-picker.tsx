@@ -4826,11 +4826,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const deleteQuantFor = (row: Row, variant: GgufVariantDetail) => {
     const loadedQuant =
       row.loadedQuant ?? (row.id === chosen?.id ? activeVariant : null);
-    // A loaded row with an unknown quant may hold this one, so keep it.
     const inMemory =
       Boolean(row.loaded) &&
       (!loadedQuant ||
-        variant.quant.toLowerCase() === loadedQuant.toLowerCase());
+        variant.quant.toLowerCase() === loadedQuant.toLowerCase() ||
+        row.loadedCopies?.some(
+          (copy) => copy.quant.toLowerCase() === variant.quant.toLowerCase(),
+        ));
     if (isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteExportedGgufTitle"),

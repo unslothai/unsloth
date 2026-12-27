@@ -3,9 +3,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
-
-import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 installLocalStorageFake();
 
@@ -16,7 +15,6 @@ const { pinKey, usePinnedModelsStore } = await import(
 const Q4 = "/exports/run/model.Q4_K_M.gguf";
 const Q8 = "/exports/run/model.Q8_0.gguf";
 
-// The helper imports the chat API through the app alias, so run its body against a fake listing.
 let onDisk: string[] = [];
 let listingFails = false;
 const listLoras = async () => {
@@ -29,23 +27,15 @@ const listLoras = async () => {
     })),
   };
 };
-const source = readSrc(
-  "features/model-picker/components/model-selector/repin-exported-gguf.ts",
+const { repinExportedGgufAfterDelete } = loadWithStubs<
+  typeof import("../src/features/model-picker/components/model-selector/repin-exported-gguf.ts")
+>(
+  new URL("../src/features/model-picker/components/model-selector/repin-exported-gguf.ts", import.meta.url),
+  {
+    "@/features/chat/api/chat-api": { listLoras },
+    "./pinned-models": { pinKey, usePinnedModelsStore },
+  },
 );
-const body = source.slice(source.indexOf("export async function"));
-const repinExportedGgufAfterDelete: (
-  oldId: string,
-  quant?: string,
-) => Promise<void> = new Function(
-  "listLoras",
-  "pinKey",
-  "usePinnedModelsStore",
-  `${
-    ts.transpileModule(body.replace("export ", ""), {
-      compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText
-  }; return repinExportedGgufAfterDelete;`,
-)(listLoras, pinKey, usePinnedModelsStore);
 
 const pinned = () => usePinnedModelsStore.getState().pinned;
 
@@ -67,9 +57,18 @@ test("the remaining favorites follow the export to its surviving file", async ()
 
 test("deleting the last quant drops every favorite of the export", async () => {
   usePinnedModelsStore.setState({ pinned: [Q4, `${Q4}::Q8_0`, "other/repo"] });
-  onDisk = [];
+  onDisk = ["/exports/run/checkpoint-2/other.Q8_0.gguf"];
   await repinExportedGgufAfterDelete(Q4, "Q4_K_M");
   assert.deepEqual(pinned(), ["other/repo"]);
+});
+
+test("a Windows export keeps its surviving favorite", async () => {
+  const old = String.raw`C:\exports\run\model.Q8_0.gguf`;
+  const next = String.raw`C:\exports\run\model.Q4_K_M.gguf`;
+  usePinnedModelsStore.setState({ pinned: [pinKey(old, "Q4_K_M")] });
+  onDisk = [next];
+  await repinExportedGgufAfterDelete(old, "Q8_0");
+  assert.deepEqual(pinned(), [pinKey(next, "Q4_K_M")]);
 });
 
 test("a failed listing drops the export's favorites instead of stranding them", async (t) => {
