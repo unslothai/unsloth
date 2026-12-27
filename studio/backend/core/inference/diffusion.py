@@ -22832,6 +22832,8 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # Its frames hold the cut step's tensors, and the finally below pins weights back onto the card.
+                            _clear_exception_frames(exc)
                             # state.pipe owns the hooks: a workflow pipe's own cleanup moves nothing
                             if pipe is not state.pipe or not isinstance(exc, StopRequested):
                                 offload_after_failed_render(
@@ -22930,7 +22932,8 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
-                            q21_host_prefix.end_render(state.pipe)
+                            # A stopped or failed edit never reached the last step, which releases these.
+                            _release_prefix_kv(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 cuda_graph.set_bypass(
                                     state.cuda_graphs, cache_breaks_graph(state.transformer_cache)
