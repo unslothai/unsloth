@@ -977,6 +977,27 @@ def test_a_nudge_is_never_carried_forward():
     assert carried_forward_items(messages, max_tokens = 4096) == [INSTRUCTION]
 
 
+def test_the_tool_loops_own_notices_are_never_carried_forward_as_the_users_words():
+    from core.inference import tool_call_parser as parser
+    from core.inference.tool_loop_controller import tool_call_limit_nudge
+
+    call = {"function": {"name": "terminal", "arguments": "{}"}}
+    notices = [
+        parser.reprompt_to_act_message("terminal or python"),
+        parser.BUDGET_EXHAUSTED_NUDGE,
+        parser.continue_after_length_message(),
+        tool_call_limit_nudge([call], 8)["content"],
+    ]
+    asked = "You have access to enabled tools. Call the terminal now and list the files."
+    messages = [
+        {"role": "user", "content": text}
+        for request in (INSTRUCTION, asked)
+        for text in (request, *notices)
+    ]
+
+    assert carried_forward_items(messages, max_tokens = 4096) == [INSTRUCTION, asked]
+
+
 def test_the_blocks_own_delimiters_are_defanged_in_quoted_user_text():
     """A pasted closing tag would turn the user's following text into system instruction."""
     attack = {

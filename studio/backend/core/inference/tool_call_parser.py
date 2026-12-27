@@ -355,13 +355,20 @@ def is_reprompt_restatement(text: str, previous: str) -> bool:
     return bool(a) and a == b
 
 
+_ACT_OPENS = (
+    "You have access to enabled tools. If a tool is needed to satisfy "
+    "the user's request or complete the action you described, call "
+)
+_ACT_CLOSES = (
+    " now. If no tool is needed, provide the final answer and follow the user's requested format."
+)
+
+
+_OVER_LIMIT = re.compile(r"\d+ more tool call\(s\) in this batch were not executed because ")
+
+
 def reprompt_to_act_message(tool_hint: str) -> str:
-    return (
-        "You have access to enabled tools. If a tool is needed to satisfy "
-        "the user's request or complete the action you described, call "
-        f"{tool_hint} now. If no tool is needed, provide the final answer "
-        "and follow the user's requested format."
-    )
+    return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
 
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
@@ -437,6 +444,16 @@ def continue_after_length_message() -> str:
     return (
         "The previous turn reached the context limit during reasoning. Continue the user's "
         "task from the progress above. Check existing results before repeating any work."
+    )
+
+
+def is_loop_notice(text: str) -> bool:
+    """Text the tool loop sent as a user message of its own."""
+    return (
+        text in (BUDGET_EXHAUSTED_NUDGE, continue_after_length_message())
+        or text.startswith(_ACT_OPENS)
+        and text.endswith(_ACT_CLOSES)
+        or _OVER_LIMIT.match(text) is not None
     )
 
 
