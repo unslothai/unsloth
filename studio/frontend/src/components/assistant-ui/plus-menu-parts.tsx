@@ -536,7 +536,16 @@ export function usePlusMenuSearch(
     if (!open) return;
     const onPick = (event: Event) => {
       const menu = contentRef.current;
-      if (menu && event.composedPath().includes(menu)) restoreDraft();
+      if (!menu || !(event.target instanceof Element)) return;
+      let item: Element | null = event.target;
+      // Radix portals each submenu next to the root, linked by its trigger.
+      while (item && !menu.contains(item)) {
+        const trigger: string | null | undefined = item
+          .closest('[data-slot="dropdown-menu-sub-content"]')
+          ?.getAttribute("aria-labelledby");
+        item = trigger ? document.getElementById(trigger) : null;
+      }
+      if (item) restoreDraft();
     };
     document.addEventListener(ITEM_SELECT, onPick, true);
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);

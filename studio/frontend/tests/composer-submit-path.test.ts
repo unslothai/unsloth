@@ -224,6 +224,39 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
   });
 }
 
+test("a background file follow-up waits for idle before using its own settings", () => {
+  const calls: string[] = [];
+  let running = true;
+  const deps = {
+    ...parkedSendDeps("queue"),
+    inactivePane: true,
+    hasAttachments: true,
+    attachmentsAreQueueableText: true,
+    canQueueTextAttachmentsPrompt: true,
+    canQueueCurrentPrompt: false,
+    parkedRun: { has: () => true, bind: () => calls.push("bind") },
+    aui: {
+      thread: () => ({ getState: () => ({ isRunning: running, messages: [] }) }),
+      composer: () => ({ getState: () => ({ text: "read this", attachments: [{}] }) }),
+    },
+    hasPreStreamRunReservation: () => false,
+    hasPendingQueueStart: () => false,
+    isPromptQueueSending: () => false,
+    steerParkedSend: () => {},
+    dismissWaitToast: () => {},
+    clearStoredDraft: () => {},
+    queueTextAttachmentsPrompt: () => assert.fail("inactive pane cannot capture queue defaults"),
+    sendReservedComposer: () => calls.push("send"),
+  };
+  const release = createCallback(releaseCallback, deps);
+  release();
+  assert.equal(deps.pendingSendRef.current, true);
+  running = false;
+  release();
+  release();
+  assert.deepEqual(calls, ["bind", "send"]);
+});
+
 for (const [active, behavior] of [
   "runtime",
   "pre-stream",

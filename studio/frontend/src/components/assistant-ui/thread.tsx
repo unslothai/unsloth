@@ -5828,8 +5828,7 @@ const Composer: FC<{
     const livePreStreamRunActive =
       hasPreStreamRunReservation(preStreamThreadIds);
     const parkedBehindResponse =
-      hasAttachments &&
-      !attachmentsAreQueueableText &&
+      (inactivePane || (hasAttachments && !attachmentsAreQueueableText)) &&
       (liveThreadIsRunning || livePromptQueueActive || livePreStreamRunActive);
     // pendingSendRef is authoritative: pendingSend still reflects the pre-cancel render.
     if (

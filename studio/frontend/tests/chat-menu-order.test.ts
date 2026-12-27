@@ -245,7 +245,7 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
-  assert.match(parts, /event\.composedPath\(\)\.includes\(menu\)\) restoreDraft\(\);/);
+  assert.match(parts, /!menu\.contains\(item\)[\s\S]+getAttribute\("aria-labelledby"\)[\s\S]+if \(item\) restoreDraft\(\);/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
   assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
