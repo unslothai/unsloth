@@ -81,6 +81,39 @@ def test_float8_wrapper_weights_hash_by_inner_tensors():
     assert _digest(fn, w2) != _digest(fn, w)
 
 
+def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
+    from unsloth.models import rl
+
+    model = torch.nn.Module()
+    table = torch.randn(4097, 1031, dtype = torch.bfloat16)
+    tensors = dict(
+        table = table,
+        turned = table[:300].T,
+        steps = torch.arange(24).reshape(4, 6)[:, ::2],
+        fp8 = torch.randn(9, 5).to(torch.float8_e4m3fn),
+        packed = torch.arange(200, dtype = torch.uint8),
+        f16 = torch.randn(7, 3).half(),
+        empty = torch.empty(0, 4),
+        scalar = torch.tensor(1.0),
+        flag = torch.tensor(True),
+    )
+    for name, tensor in tensors.items():
+        model.register_buffer(name, tensor)
+    expected, real, sizes = _trl_hash_module(model), hashlib.sha256(), []
+
+    class Digest:
+        def update(self, data):
+            sizes.append(memoryview(data).nbytes)
+            real.update(data)
+
+        def hexdigest(self):
+            return real.hexdigest()
+
+    monkeypatch.setattr(hashlib, "sha256", Digest)
+    assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
+    assert max(sizes) == 16 << 20 < 4 * table.numel()
+
+
 def _worker(rank, world, port, queue):
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
     dist.init_process_group("gloo", rank = rank, world_size = world)
