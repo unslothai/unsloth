@@ -665,7 +665,7 @@ def test_every_effort_with_the_template_of_qwen4():
         for effort in (*llama_cpp._REASONING_EFFORT_SCALE, None):
             sent = backend._sent_template_kwargs(thinking, effort, None, None)
             record = llama_cpp._earlier_record(backend, CHAT, [], sent, TOOLS)
-            assert record._extends(thinking, record._settings), (thinking, effort)
+            assert record._extends(thinking, record.sent_as), (thinking, effort)
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -679,8 +679,58 @@ def test_tools_switched_after_the_run(chat, monkeypatch, same):
     assert report["checkpoint_started"] is not same
 
 
-def test_a_template_that_prints_the_day():
-    probe = "{{ strftime_now('%d %B %Y') }}" + KEEPS
+@pytest.mark.parametrize("switched", ["tools", "thinking"])
+def test_a_chat_that_left_the_run_does_not_return_to_it(chat, monkeypatch, switched):
+    top = "{% if tools %}{{ tools | tojson }}{% endif %}{% if enable_thinking %}[on]{% endif %}"
+    chat = chat(template = top + KEEPS, saved = False)
+    chat.backend._supports_reasoning = True
+    (*_, run), _ = chat.say("Read all files.", calls = CALLS, enable_thinking = True)
+    with monkeypatch.context() as other:
+        if switched == "tools":
+            other.setitem(globals(), "TOOLS", TOOLS[:1])
+        chat.say("Make a commit.", enable_thinking = switched == "tools")
+    sent, _ = chat.say("Thanks.", enable_thinking = True)
+    assert sent[0][: len(run)] != run
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_tool_offered_once_leaves_the_prompt_of_the_run(chat, monkeypatch, asked):
+    once = [{"type": "function", "function": {"name": "render_html", "parameters": {}}}]
+    monkeypatch.setitem(globals(), "TOOLS", TOOLS + once)
+    chat = chat(template = "{% if tools %}{{ tools | tojson }}{% endif %}" + KEEPS)
+    if asked:
+        monkeypatch.setattr(
+            "core.inference.tool_loop_controller.ToolLoopController.finished_tools", {"render_html"}
+        )
+    chat.say("Read all files.", calls = CALLS)
+    _, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"] is asked
+
+
+def test_a_message_that_forbids_tools_is_sent_without_them(chat):
+    chat = chat(template = "{% if tools %}{{ tools | tojson }}{% endif %}" + KEEPS)
+    (*_, run), _ = chat.say("Read all files.", calls = CALLS)
+    sent, _ = chat.say("Thanks.", tool_choice = "none")
+    assert "tools" not in chat.payloads[-1] and sent[0][: len(run)] != run
+
+
+def test_a_template_file_given_to_the_server_is_the_one_asked(tmp_path):
+    backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+    backend._chat_template, own = KEEPS, tmp_path / "own.jinja"
+    own.write_text(STRIPS, encoding = "utf-8")
+    for args, extends in (
+        (None, True),
+        (["--chat-template-file", str(own)], False),
+        (["--chat-template", "chatml"], False),
+    ):
+        backend._extra_args = args
+        record = llama_cpp._earlier_record(backend, CHAT, [], None, None)
+        assert record._extends(True, record.sent_as) is extends
+
+
+@pytest.mark.parametrize("day", ["strftime_now('%d %B %Y')", "date_string", "datetime"])
+def test_a_template_that_prints_the_day(day):
+    probe = "{{ %s }}" % day + KEEPS
     days = [json.dumps([day, {}]) for day in ("2026-12-27", "2026-12-28")]
     assert llama_cpp._next_message_extends(probe, True, days[0], days[0])
     assert not llama_cpp._next_message_extends(probe, True, *days)

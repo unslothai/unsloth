@@ -1208,7 +1208,9 @@ class TurnRecord:
         self._branch = branch
         self._chat = chat
         self._extends = extends
-        self._settings = settings
+        # A tool offered once per run leaves these while it runs.
+        self.sent_as = settings
+        self._left: Optional[_Sent] = None
         # Only its opening identifies an unsaved chat, so its calls must match too.
         self._unsaved = chat is not None and chat[1] == ""
         self._sent: Optional[_Sent] = None
@@ -1267,7 +1269,7 @@ class TurnRecord:
                 sent[start + 1 : end],
                 boundary or {},
                 over,
-                self._settings,
+                self.sent_as,
             )
         self._store()
 
@@ -1288,6 +1290,7 @@ class TurnRecord:
     ) -> tuple[Optional[dict], list[dict]]:
         """The last call the cut took, and what the running turn is sent with after it."""
         if self._sent is None:
+            self.leave_run()
             at = next((i for i, m in enumerate(prompt) if source_of(m) is request), len(prompt))
             return None, prompt[at + 1 :]
         if self._request is not None and not any(m is self._request for m in prompt):
@@ -1305,11 +1308,22 @@ class TurnRecord:
                 before = prompt[:asked],
                 request = prompt[asked],
                 between = prompt[asked + 1 : place + 1],
+                settings = self.sent_as,
             )
             self._store()
-        if not self._stays(prompt[place + 1 :], self._settings):
+        if not self._stays(prompt[place + 1 :], self.sent_as):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
+
+    def leave_run(self) -> None:
+        """This message did not go on from the run, so no later one returns to its prompt."""
+        if self._left is not None:
+            self._drop(self._left)
+
+    def _drop(self, sent: _Sent) -> None:
+        with _SENT_LOCK:
+            if _SENT.get(self._chat) is sent:
+                del _SENT[self._chat]
 
     def _stays(self, run: list[dict], then: Optional[str]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
@@ -1332,9 +1346,7 @@ class TurnRecord:
             return None
         if asked + 1 == len(messages):
             # Made again: the calls of the new run can have the same ids.
-            with _SENT_LOCK:
-                if _SENT.get(self._chat) is sent:
-                    del _SENT[self._chat]
+            self._drop(sent)
             return None
         rows = messages[asked + 1 :]
         run = rows_after_cut(rows, sent.cut)
@@ -1343,7 +1355,10 @@ class TurnRecord:
             call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))
             if (_named(call), _printed_by(call, gone)) != (_named(sent.cut), sent.printed):
                 return None
-        return (sent, asked, run) if run and self._stays(run, sent.settings) else None
+        if run and not self._stays(run, sent.settings):
+            self._left = sent
+            return None
+        return (sent, asked, run) if run else None
 
     def request_of_run(self, messages: list[dict]) -> Optional[int]:
         found = self._run(messages)

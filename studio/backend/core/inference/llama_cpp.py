@@ -3283,6 +3283,20 @@ def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tupl
     return *_sticky_key(""), _message_digest({"content": opening}), server
 
 
+def _probe_settings(template_kwargs: Optional[dict], tools: Optional[list]) -> str:
+    asked = {**({"tools": tools} if tools else {}), **(template_kwargs or {})}
+    # Some templates print the day.
+    return json.dumps([time.strftime("%Y-%m-%d"), asked], default = str)
+
+
+def _server_chat_template(backend) -> Optional[str]:
+    own = _user_chat_template(getattr(backend, "extra_args", None), {})
+    if own is None:
+        return _rendered_chat_template(backend)
+    # Unreadable, or the name of one built into llama-server.
+    return own if "{" in own else None
+
+
 def _earlier_record(
     backend,
     thread_id,
@@ -3294,14 +3308,12 @@ def _earlier_record(
     """``template_kwargs`` as sent. Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
 
-    asked = {**({"tools": tools} if tools else {}), **(template_kwargs or {})}
-    # Some templates print the day.
-    settings = json.dumps([time.strftime("%Y-%m-%d"), asked], sort_keys = True, default = str)
+    settings = _probe_settings(template_kwargs, tools)
     return TurnRecord(
         branch,
         _record_key(backend, thread_id, messages),
         lambda thought, then: _next_message_extends(
-            _rendered_chat_template(backend), thought, then, settings
+            _server_chat_template(backend), thought, then, settings
         ),
         settings,
     )
@@ -3329,9 +3341,12 @@ def _next_message_extends(template: Optional[str], thought: bool, then: str, now
     def render(messages: list[dict], settings: str) -> str:
         day, asked = json.loads(settings)
         day = time.strptime(day, "%Y-%m-%d")
-        fixed = {"bos_token": "", "eos_token": "", "strftime_now": lambda f: time.strftime(f, day)}
-        asked |= {**fixed, "messages": messages, "add_generation_prompt": False}
-        return render_template_probe(template, **asked)
+        printed = lambda form: time.strftime(form, day)
+        # llama-server gives these two to every template; a request may set them.
+        dates = {"date_string": printed("%d %b %Y"), "datetime": printed("%b %d %Y")}
+        fixed = {"bos_token": "", "eos_token": "", "strftime_now": printed}
+        fixed |= {"messages": messages, "add_generation_prompt": False}
+        return render_template_probe(template, **{**dates, **asked, **fixed})
 
     try:
         return render([*run, *after], now).startswith(render(run, then))
@@ -23171,7 +23186,7 @@ class LlamaCppBackend:
         preserve_thinking: Optional[bool],
         extras: Optional[dict],
     ) -> Optional[dict]:
-        """What a chat request sends as ``chat_template_kwargs``: everything that renders or counts it asks here."""
+        """What a chat request sends as ``chat_template_kwargs``."""
         return _with_template_extras(
             self._request_reasoning_kwargs(enable_thinking, reasoning_effort, preserve_thinking),
             extras,
@@ -69181,6 +69196,7 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                _record.leave_run()
                 if truncation and truncation.pop("thoughts_off", False):
                     preserve_thinking = False
                     _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
@@ -70120,11 +70136,12 @@ class LlamaCppBackend:
         _asks = self._sent_template_kwargs(
             enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
         )
+        _offered = [] if tool_choice == "none" else tools
         _earlier = EarlierRecalls(
             thread_id,
             conversation,
             _model_key,
-            _earlier_record(self, thread_id, conversation, _asks, tools).request_of_run(
+            _earlier_record(self, thread_id, conversation, _asks, _offered).request_of_run(
                 conversation
             ),
         )
@@ -70197,7 +70214,7 @@ class LlamaCppBackend:
             thread_id,
             conversation,
             _asks,
-            tools,
+            _offered,
             lambda: [*_live_branch, *_new_to_branch(conversation)],
         )
 
@@ -70734,8 +70751,16 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import sweep_cache as _sweep_cache
 
         _markup_cache = _sweep_cache()
+        _finished = frozenset()
 
         def _sendable(messages, markup_cache):
+            nonlocal _finished
+            if tool_controller.finished_tools != _finished:
+                _finished = tool_controller.finished_tools
+                _turn_record.sent_as = _probe_settings(
+                    _asks,
+                    [t for t in _offered if _finished.isdisjoint(_gguf_active_tool_names([t]))],
+                )
             cut, after = _turn_record.sending(messages, _asked)
             if _live_turn is not None:
                 _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
