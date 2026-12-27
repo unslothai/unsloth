@@ -252,7 +252,8 @@ class Picture:
 
 
 class PictureBatch:
-    def __init__(self) -> None:
+    def __init__(self, pictures: int = 1) -> None:
+        self._left = pictures
         self._trip: Optional[RoundTrip] = None
         self._future: Optional[concurrent.futures.Future] = None
 
@@ -261,11 +262,18 @@ class PictureBatch:
 
     def started(self, trip: RoundTrip, future: concurrent.futures.Future) -> None:
         self._trip, self._future = trip, future
+        self._release_after_last()
+
+    def _release_after_last(self) -> None:
+        if self._left <= 0:
+            self._trip.no_more.set()
 
     def take(self, name: str, picture: Picture) -> bool:
+        self._left -= 1
         if self._trip is None:
             return False
         if self._trip.image_model == name and self._trip.accept(picture):
+            self._release_after_last()
             return True
         self.close(None)
         self.check_chat()
