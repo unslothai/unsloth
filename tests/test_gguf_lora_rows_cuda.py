@@ -62,7 +62,7 @@ def test_block_sizes():
         (89, 32, 12288, 3072, 8, True, False),
         (120, 4, 512, 2560, 8, True, True),
         (86, 4, 12288, 3072, 8, True, True),
-        # Types that cost work to decode pay for almost every size, but not for 32 rows.
+        # Types that cost work to decode pay at almost every size, not at 32 rows.
         (120, 1, 9216, 3072, 12, True, True),
         (120, 8, 12288, 3072, 13, False, True),
         (120, 32, 9216, 3072, 12, False, False),
@@ -277,7 +277,7 @@ def test_peft_layers_take_it_plain_and_compiled(monkeypatch, compiled, ggml_type
             out = run(x)
             want = x[:, 0].double().cpu() @ (exact + 2 * (B.double() @ A.double()).cpu()).t()
             assert (out[:, 0].double().cpu() - want).norm() < 5e-3 * want.norm()
-            B.mul_(1.5)  # a training step between two generates: no old adapter value is used
+            B.mul_(1.5)  # a training step between two generates: no old adapter is used
     assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before["lora"] == 2
     G._most_rows.cache_clear()
 
@@ -358,7 +358,7 @@ def _reordered(ggml_type, N, K, device, dtype):
 @pytest.mark.parametrize("compiled", (False, True))
 @pytest.mark.parametrize("ggml_type", (8, 14, 23))
 def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type, compiled):
-    """Generation reorders the inputs and unpacks nothing; the error is that of the unpacked weight's product."""
+    """Generation reorders the inputs and unpacks nothing; the error stays the unpacked product's."""
     from unsloth.models import gguf_packed as P
 
     device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
@@ -419,7 +419,7 @@ def _python_calls(run):
 
 @pytest.mark.parametrize("fails", (False, True))
 def test_every_other_step_calls_what_it_always_called(fails):
-    """The hooks exist only while a recorded step runs, also after one that raised."""
+    """The hooks exist only during a recorded step, also after one that raised."""
     from peft.tuners.lora.layer import Linear
 
     from unsloth.models import gguf_packed as P
@@ -445,7 +445,7 @@ def test_every_other_step_calls_what_it_always_called(fails):
 
 @pytest.mark.parametrize("lora", (False, True))
 def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
-    """Dynamo does not see that a class got another forward."""
+    """Dynamo misses that a class got another forward."""
     layer = _lora_layer(8, 96, 256, "cpu")
     if not lora:
         layer = layer.base_layer
@@ -467,17 +467,15 @@ def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
 @pytest.mark.parametrize("gap", (False, True))
 @pytest.mark.parametrize("dynamic", (None, True))
 def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic, gap):
-    """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces. Row counts
-    between two ranges that pay keep PEFT's forward in the graph, all others take the kernel in every layer."""
+    """A block split at the hook lost its check for a recorded step, so plain steps ran the pieces. Row counts
+    between two paying ranges keep PEFT's forward."""
     monkeypatch.setattr(G, "_ENV", "1")
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
     monkeypatch.setattr(G.C, "arch", lambda index: 89)
     ranges = D._lora_rows(0, 23, 8192, 2560 if gap else 1280, 16)
     assert ranges == (((1, 8), (17, 32)) if gap else ((1, 32),))
     source = inspect.getsource(D._with_lora)
-    assert (
-        source.count("or not x.is_cuda") == 1
-    )  # the only thing the CPU cannot answer as a card does
+    assert source.count("or not x.is_cuda") == 1  # all the CPU cannot answer as a card does
     monkeypatch.setattr(D, "_with_lora", D._with_lora)
     exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
 
@@ -530,7 +528,7 @@ def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
 
 
 def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
-    """Without the scope every layer silently takes the slower route."""
+    """Without the scope every layer silently takes a slower route."""
     from unsloth.models import vision
 
     class Model(torch.nn.Module):
@@ -555,7 +553,7 @@ def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
 
 
 def test_a_deleted_model_frees_its_launches(monkeypatch):
-    """A launch with a LoRA holds card memory. Every layer of a chain still takes the kernel, with launches of its own."""
+    """A LoRA launch holds card memory. Every layer of a chain takes the kernel, with its own launches."""
     taken = []
 
     def kernel(rows, packed, ggml_type, N, A, B, scale, bias, out, kept):
@@ -593,7 +591,7 @@ def test_fast_language_models_call_the_kernel():
 
 
 def test_training_keeps_one_route_for_reordered_inputs():
-    """A checkpoint's first forward has no gradients: it must be the forward its recompute repeats."""
+    """A checkpoint's first forward has no gradients but must match its recompute."""
     device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
     layer, _ = _reordered(8, 256, 512, device, dtype)
     layer.train()
