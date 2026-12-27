@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FSDP2 sharding of a model without packed GGUF layers must not import gguf_packed: that pulls in unsloth.kernels and
-unsloth_zoo's device probe, which raises on the CPU-only ranks the distributed tests (and CPU users) run."""
+"""Must not import gguf_packed: unsloth_zoo's device probe raises on CPU-only ranks."""
 
 import os
 import subprocess
@@ -33,6 +32,11 @@ _SCRIPT = textwrap.dedent(
     model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     restored = native._restore_offloaded_replicated(model, list(model.parameters()), torch.device("cpu"))
     print("RESTORED", len(restored))
+    # A non-GGUF packed weight (MXFP4 / NVFP4 / INT4) sharded on a CPU-only rank: no gguf_packed import either.
+    packed = torch.nn.Module()
+    packed.weight_packed = torch.nn.Parameter(torch.zeros(8, dtype = torch.uint8), requires_grad = False)
+    native._drop_packed_state_caches(packed, {packed.weight_packed})
+    print("DROPPED")
     print("GGUF_IMPORTED", "unsloth.models.gguf_packed" in sys.modules)
     print("KERNELS_IMPORTED", "unsloth.kernels" in sys.modules)
     """
@@ -46,5 +50,6 @@ def test_restore_without_packed_gguf_imports_nothing():
     )
     assert proc.returncode == 0, proc.stderr[-3000:]
     assert "RESTORED 0" in proc.stdout, proc.stdout
+    assert "DROPPED" in proc.stdout, proc.stdout
     assert "GGUF_IMPORTED False" in proc.stdout, proc.stdout
     assert "KERNELS_IMPORTED False" in proc.stdout, proc.stdout

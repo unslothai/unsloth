@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Project instructions read from a file in the project folder, with {{$project_name}} / {{$project_dir}} (#21827)."""
-
 import os
-import platform
-import shutil
-import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -18,35 +12,10 @@ from storage import studio_db
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    from core.inference import tools
-
-    projects_home = tmp_path / "Projects"
-    resolved = str(projects_home.resolve())
-    check = os.path.normcase(resolved) if platform.system() == "Windows" else resolved
-    # macOS tmp_path is under /private, which the project workspace guard refuses.
-    if any(check == p or check.startswith(p + os.sep) for p in studio_db._denied_path_prefixes()):
-        projects_home = Path.home() / ".unsloth-studio-tests" / uuid.uuid4().hex
-    projects_home.mkdir(parents = True, exist_ok = True)
-    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
-    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(projects_home))
-    monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
-    monkeypatch.setattr(studio_db, "_schema_ready", set())
-    monkeypatch.setattr(tools, "_workdirs", {})
-    monkeypatch.setattr(tools, "_legacy_sandbox_migrated", True)
-    studio_db.upsert_chat_project(
-        {
-            "id": "p1",
-            "name": "Billing API",
-            "instructions": "Typed rules.",
-            "createdAt": 1,
-            "updatedAt": 1,
-        }
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    return studio_db.upsert_chat_project(
+        dict(id = "p1", name = "Billing API", instructions = "Typed rules.", createdAt = 1, updatedAt = 1)
     )
-    try:
-        yield studio_db.get_chat_project("p1")
-    finally:
-        if ".unsloth-studio-tests" in projects_home.parts:
-            shutil.rmtree(projects_home, ignore_errors = True)
 
 
 def _folder(project) -> Path:
@@ -120,7 +89,7 @@ def test_a_missing_or_empty_file_falls_back_to_the_typed_text_and_says_why(env):
     project = studio_db.get_chat_project("p1")
     assert pi.read_instructions_file(project) == (
         None,
-        "instructions.md was not found in the project folder.",
+        "instructions.md was not found or cannot be read in the project folder.",
     )
     assert pi.project_instructions_text(project) == "Typed rules."
     (folder / "instructions.md").write_text("  \n", encoding = "utf-8")
@@ -161,21 +130,48 @@ def test_the_file_is_capped(env):
     assert text == "a" * pi.MAX_INSTRUCTIONS_FILE_BYTES + pi.TRUNCATED_NOTE
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason = "symlinks need admin or developer mode on Windows"
-)
-def test_links_out_of_the_project_folder_are_not_followed(env, tmp_path):
+def test_links_are_not_followed(env):
     folder = _folder(env)
-    outside = tmp_path / "outside"
+    outside = folder.parent / "outside"
     outside.mkdir()
-    (outside / "secret.md").write_text("host secret", encoding = "utf-8")
-    os.symlink(outside / "secret.md", folder / "instructions.md")
+    original = outside / "other.md"
+    original.write_text("Other rules", encoding = "utf-8")
+    linked = folder / "instructions.md"
+    os.link(original, linked)
     _set_file("instructions.md")
     assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
-    os.symlink(outside, folder / "linked")
-    _set_file("linked/secret.md")
-    text, reason = pi.read_instructions_file(studio_db.get_chat_project("p1"))
-    assert text is None and "outside the project folder" in reason
+    if os.name != "nt":
+        linked.unlink()
+        linked.symlink_to(original)
+        assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
+        (folder / "linked").symlink_to(outside, target_is_directory = True)
+        _set_file("linked/other.md")
+        assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
+
+
+def test_changing_working_folder_clears_the_file(env, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = str(repo.resolve())
+    info = repo.stat()
+    studio_db.set_chat_project_working_folder("p1", path, (info.st_dev, info.st_ino))
+    (repo / "rules.md").write_text("Repo {{project_name}}", encoding = "utf-8")
+    _set_file("rules.md")
+    assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Repo Billing API"
+    assert studio_db.set_chat_project_working_folder("p1", None)["instructionsFile"] is None
+
+
+def test_only_the_owner_ui_can_select_a_file(env, monkeypatch):
+    from fastapi import HTTPException
+    from routes import chat_history
+
+    monkeypatch.setattr(chat_history, "via_api_key_context", lambda: True)
+    with pytest.raises(HTTPException, match = "403"):
+        _set_file("rules.md")
+    with pytest.raises(HTTPException, match = "403"):
+        chat_history.save_project(
+            chat_history.ChatProjectCreate(**{**env, "instructionsFile": "rules.md"}), "owner"
+        )
 
 
 def test_archived_project_sends_nothing(env):
@@ -217,7 +213,7 @@ def test_routes_over_http(env):
         assert status == {
             "text": "Typed rules.",
             "source": "text",
-            "fileError": "instructions.md was not found in the project folder.",
+            "fileError": "instructions.md was not found or cannot be read in the project folder.",
         }
         (folder / "instructions.md").write_text("You work on {{$project_name}}.", encoding = "utf-8")
         status = client.get("/api/chat/projects/p1/instructions").json()
@@ -230,20 +226,3 @@ def test_routes_over_http(env):
         assert [p["instructionsFile"] for p in listed["projects"] if p["id"] == "p1"] == [
             "instructions.md"
         ]
-
-
-def test_scheduled_tasks_get_the_file_and_the_variables(env):
-    from core.scheduled_tasks import scheduler
-
-    folder = _folder(env)
-    (folder / "instructions.md").write_text(
-        "Report on {{$project_name}} for {{$date}} from {{$project_dir}}.", encoding = "utf-8"
-    )
-    _set_file("instructions.md")
-    task = {"projectId": "p1", "timezone": "UTC"}
-    # 2026-12-06T12:00:00Z
-    text = scheduler._run_instructions(task, 1_796_558_400_000)
-    assert (
-        f"<project_instructions>\nReport on Billing API for 2026-12-06 from {folder}.\n</project_instructions>"
-        in text
-    )

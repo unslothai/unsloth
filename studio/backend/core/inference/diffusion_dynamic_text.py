@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt-length inputs dynamic so new lengths never recompile; blanket dynamic=True hits torchao."""
-
 from __future__ import annotations
 
 import os
@@ -15,11 +13,10 @@ _SLICE_STATE: dict[str, Any] = {}
 
 
 def _hooked_args(tail: str) -> tuple[str, ...]:
-    """Positional block input under group offload hooks (``L['args']``, or ``___stack0[0]`` after the graph break)."""
     return tuple(root + tail + "$" for root in (r".*\['args'\]", r".*\['___stack\d+'\]\[0\]"))
 
 
-# segments[0][0] (always 0) stays static: a symbol there trips torchao CantSplit (rows become ``s0 - s_start``).
+# segments[0][0] stays static: a symbol there trips torchao CantSplit.
 _QWEN_IMAGE_21_SOURCES: tuple[str, ...] = (
     "L['hidden_states']",
     "L['rotary_emb']",
@@ -30,7 +27,6 @@ _QWEN_IMAGE_21_SOURCES: tuple[str, ...] = (
     "L['layer_cache'].v",
     "L['cache_write_slice'].stop",
     "L['segments'][0][1]",
-    # Group offload hook paths: ``L['kwargs'][...]``, and ``___stack0[1][...]`` after the eager hook's graph break.
     r".*\['(hidden_states|rotary_emb|target_token_mask|key_valid|attention_mask)'\]$",
     r".*\['layer_cache'\]\.[kv]$",
     r".*\['cache_write_slice'\]\.stop$",
@@ -38,7 +34,7 @@ _QWEN_IMAGE_21_SOURCES: tuple[str, ...] = (
     r".*\['segments'\]\[[1-9]\d*\]\[0\]$",
 )
 
-# Suffix regexes cover FBCache hook paths: ``L['kwargs'][...]`` and, after a graph break, ``___stack0[1][...]``.
+# Suffix regexes cover FBCache hook paths, also after a graph break.
 _QWEN_IMAGE_SOURCES: tuple[str, ...] = (
     "L['encoder_hidden_states']",
     "L['encoder_hidden_states_mask']",
@@ -48,7 +44,6 @@ _QWEN_IMAGE_SOURCES: tuple[str, ...] = (
     r".*\['image_rotary_emb'\]\[1\]$",
 )
 
-# MiniMax-H3: packed length S (transformer block), caption length (refiner block), timestep count (temb; i2v adds one).
 _MINIMAX_H3_SOURCES: tuple[str, ...] = (
     "L['hidden_states']",
     "L['adaln_indices']",
@@ -60,8 +55,6 @@ _MINIMAX_H3_SOURCES: tuple[str, ...] = (
     *_hooked_args(r"\[1\]"),
 )
 
-# FLUX.3 Klein pads prompts to multiples of 80 tokens, so each bucket was a new shape and recompiled
-# both blocks; arming these inputs makes one compile cover all lengths with unchanged output.
 _FLUX3_SOURCES: tuple[str, ...] = (
     "L['hidden_states']",
     "L['temb_mod']",
@@ -75,9 +68,6 @@ _FLUX3_SOURCES: tuple[str, ...] = (
     *_hooked_args(r"\[2\]\[[01]\]"),
 )
 
-# FLUX.1: Studio pads T5 to 256 tokens, or 512 for a longer prompt (diffusion_text_length.flux_t5_sequence_length),
-# so the first prompt past 256 tokens was a new shape. Double blocks see the text stream beside the image tokens,
-# single blocks take both, and the rotary tables span text + image.
 _FLUX1_SOURCES: tuple[str, ...] = (
     "L['hidden_states']",
     "L['encoder_hidden_states']",
@@ -88,10 +78,7 @@ _FLUX1_SOURCES: tuple[str, ...] = (
     r".*\['image_rotary_emb'\]\[[01]\]$",
 )
 
-# Z-Image: the pipeline drops the padded caption tokens (pipeline_z_image.py, ``prompt_embeds[i][prompt_masks[i]]``)
-# and the transformer pads the caption to a multiple of 32, so every new 32-token bucket was a new shape. The
-# context refiner sees the caption alone, the main layers the unified caption + image sequence, both positionally
-# as (x, attn_mask, freqs_cis, ...).
+# The caption is padded to a multiple of 32, so length follows the prompt.
 _ZIMAGE_SOURCES: tuple[str, ...] = (
     "L['x']",
     "L['attn_mask']",
@@ -99,14 +86,12 @@ _ZIMAGE_SOURCES: tuple[str, ...] = (
     *_hooked_args(r"\[[0-2]\]"),
 )
 
-# Cosmos3 tokenizes the prompt unpadded (pipeline_cosmos3_omni.py ``_tokenize``): every prompt length is a new shape.
 _COSMOS3_SOURCES: tuple[str, ...] = (
     "L['und_seq']",
     "L['rotary_emb'][0]",
     "L['rotary_emb'][1]",
 )
 
-# MOSS-Image: unpadded text (cond and uncond differ), so every prompt is a new length.
 _MOSS_IMAGE_SOURCES: tuple[str, ...] = (
     "L['x']",
     "L['rope'][0]",
@@ -114,45 +99,49 @@ _MOSS_IMAGE_SOURCES: tuple[str, ...] = (
     *_hooked_args(r"\[0\]"),
     *_hooked_args(r"\[1\]\[[01]\]"),
 )
-# Policy per denoiser class (test_diffusion_prompt_length_policy checks coverage): a tuple lists
-# prompt-length dynamo sources; FIXED_LENGTH pads to max_sequence_length (no new shapes).
+_IDEOGRAM46_SOURCES: tuple[str, ...] = (
+    "L['hidden_states']",
+    "L['attention_mask']",
+    "L['image_rotary_emb'][0]",
+    "L['image_rotary_emb'][1]",
+    r".*\['(hidden_states|attention_mask)'\]$",
+    r".*\['image_rotary_emb'\]\[[01]\]$",
+    *_hooked_args(r"\[[01]\]"),
+    *_hooked_args(r"\[2\]\[[01]\]"),
+)
+# Tuple: prompt-length dynamo sources; FIXED_LENGTH: padded, so no new shapes.
 FIXED_LENGTH = "fixed"
 PROMPT_LENGTH_POLICY: dict[str, Any] = {
     "FluxTransformer2DModel": _FLUX1_SOURCES,
-    "Flux2Transformer2DModel": FIXED_LENGTH,  # Mistral / Qwen3 padded to max_sequence_length 512
+    "Flux2Transformer2DModel": FIXED_LENGTH,
     "Flux3Transformer2DModel": _FLUX3_SOURCES,
     "QwenImageTransformer2DModel": _QWEN_IMAGE_SOURCES,
     "QwenImage21Transformer2DModel": _QWEN_IMAGE_21_SOURCES,
     "ZImageTransformer2DModel": _ZIMAGE_SOURCES,
-    # padded to max_sequence_length 512; Studio keeps the valid rows in multiples of 128 (diffusion_krea2_text_trim)
     "Krea2Transformer2DModel": FIXED_LENGTH,
-    "ChromaTransformer2DModel": FIXED_LENGTH,  # T5 padded to max_sequence_length 512
-    "CosmosTransformer3DModel": FIXED_LENGTH,  # Anima: the text conditioner pads to min_sequence_length 512
-    "Lumina2Transformer2DModel": FIXED_LENGTH,  # Gemma padded to max_sequence_length 256
-    # Studio keeps the valid rows in multiples of 128 (diffusion_hunyuanimage_text_trim)
+    "ChromaTransformer2DModel": FIXED_LENGTH,
+    "CosmosTransformer3DModel": FIXED_LENGTH,
+    "Lumina2Transformer2DModel": FIXED_LENGTH,
     "HunyuanImageTransformer2DModel": FIXED_LENGTH,
-    "HiDreamImageTransformer2DModel": FIXED_LENGTH,  # T5 / Llama padded to max_sequence_length 128
-    "Ideogram4Transformer2DModel": FIXED_LENGTH,  # token ids left-padded into max_sequence_length 2048
-    "UNet2DConditionModel": FIXED_LENGTH,  # CLIP padded to 77
+    "HiDreamImageTransformer2DModel": FIXED_LENGTH,
+    "Ideogram4Transformer2DModel": FIXED_LENGTH,
+    "Ideogram46Transformer2DModel": _IDEOGRAM46_SOURCES,
+    "UNet2DConditionModel": FIXED_LENGTH,
     "MiniMaxH3Transformer3DModel": _MINIMAX_H3_SOURCES,
-    # The same block stack and packed sequence without the audio rows: the prompt sets the packed length.
     "MiniMaxH3ImageTransformer2DModel": _MINIMAX_H3_SOURCES,
     "MOSSImageTransformer": _MOSS_IMAGE_SOURCES,
-    "LTX2VideoTransformer3DModel": FIXED_LENGTH,  # Gemma left-padded to max_sequence_length 1024
-    "WanTransformer3DModel": FIXED_LENGTH,  # UMT5 padded to max_sequence_length 512
-    "HunyuanVideo15Transformer3DModel": FIXED_LENGTH,  # padded to the tokenizer max length
+    "LTX2VideoTransformer3DModel": FIXED_LENGTH,
+    "WanTransformer3DModel": FIXED_LENGTH,
+    "HunyuanVideo15Transformer3DModel": FIXED_LENGTH,
     "Cosmos3OmniTransformer": _COSMOS3_SOURCES,
 }
 
 
 def prompt_length_varies(transformer: Any) -> bool:
-    """Whether ``transformer``'s text length follows the prompt (a class or an instance), so every new prompt length is
-    a new input shape. An unclassified class answers False: it keeps what it does today."""
     cls = transformer if isinstance(transformer, type) else type(transformer)
     return isinstance(PROMPT_LENGTH_POLICY.get(cls.__name__), tuple)
 
 
-# Arms torchao int8/fp8 FLUX.1 and Z-Image, which recompiled per text length and resolution.
 _FAMILY_SOURCES: dict[str, tuple[str, ...]] = {
     "FluxTransformer2DModel": _FLUX1_SOURCES,
     "ZImageTransformer2DModel": _ZIMAGE_SOURCES,
@@ -170,7 +159,7 @@ def _armed_when_dynamic(transformer: Any) -> bool:
     return type(transformer).__name__ in _ARMED_WHEN_DYNAMIC
 
 
-# Unbacked: a backed symbol specialises size 1, and H3's temb has 1 row on step 1, 2 after (a second compile).
+# Unbacked: a backed symbol specialises size 1, and H3's temb has 1 row on step 1, 2 after.
 _FAMILY_UNBACKED: dict[str, tuple[str, ...]] = {
     "MiniMaxH3Transformer3DModel": ("L['temb']", *_hooked_args(r"\[1\]")),
 }
@@ -186,7 +175,7 @@ def _compiler_config() -> Any:
         getattr(cfg, "dynamic_sources")
     except Exception:  # noqa: BLE001 - knob absent on this build
         return None
-    # 2.8+ only (is_dynamic_source): 2.7 caches its first read per process, so per-forward scoping leaks.
+    # 2.7 caches its first read per process, so per-forward scoping leaks; needs 2.8+.
     if not callable(getattr(builder, "is_dynamic_source", None)):
         return None
     return cfg
@@ -209,7 +198,6 @@ def unbacked_supported() -> bool:
 
 
 def _torchao_float8_weights(transformer: Any) -> bool:
-    """Whether a torchao float8 tensor holds any of ``transformer``'s weights (wrapped in a plain Parameter or not)."""
     try:
         from .diffusion_speed import torchao_weight_tensors
         for t in torchao_weight_tensors(transformer):
@@ -229,14 +217,12 @@ def unbacked_sources_for(transformer: Any) -> tuple[str, ...]:
         return ()
     unbacked = _FAMILY_UNBACKED.get(type(transformer).__name__, ())
     if unbacked and _torchao_float8_weights(transformer):
-        # torchao float8 activation quant guards on the row count (``_get_reduction_params``): an unbacked
-        # ``temb`` is a data-dependent error and the compile falls back to eager. Backed costs one respecialise.
+        # torchao float8 activation quant guards on the row count, so unbacked temb runs eager.
         return ()
     return unbacked
 
 
 def sources_for(transformer: Any) -> tuple[str, ...]:
-    # A source is dynamic OR unbacked; without the unbacked knob it stays on the dynamic list.
     unbacked = set(unbacked_sources_for(transformer))
     return tuple(
         s for s in _FAMILY_SOURCES.get(type(transformer).__name__, ()) if s not in unbacked
@@ -245,7 +231,6 @@ def sources_for(transformer: Any) -> tuple[str, ...]:
 
 def fingerprint(transformer: Any, dynamic: Any) -> Optional[str]:
     if dynamic is True and not _armed_when_dynamic(transformer):
-        # dynamic=True already makes every dim dynamic; only the unbacked sources are armed (see install).
         unbacked = unbacked_sources_for(transformer)
         return "unbacked:" + ",".join(unbacked) if unbacked else None
     if dynamic is not None and dynamic is not True:
@@ -258,12 +243,12 @@ def fingerprint(transformer: Any, dynamic: Any) -> Optional[str]:
 
 
 def _slice_identity_specialises() -> bool:
-    """Whether this torch reads (and guards) a traced slice's bounds to answer ``is``: 2.13+ yes, 2.11/2.12 no."""
+    """torch 2.13+ guards a traced slice's bounds to answer `is`."""
     from torch._dynamo.variables import ConstantVariable, SliceVariable  # noqa: PLC0415
     from torch._dynamo.variables.base import NO_SUCH_SUBOBJ  # noqa: PLC0415
 
     if "get_real_python_backed_value" in vars(SliceVariable):
-        return False  # torch gives slices their own answer; trust it
+        return False
     if not callable(getattr(SliceVariable, "get_real_python_backed_value", None)):
         return False
     probe = SliceVariable([ConstantVariable.create(0), ConstantVariable.create(1)])
@@ -271,7 +256,6 @@ def _slice_identity_specialises() -> bool:
 
 
 def install_slice_identity_fix(logger: Any = None) -> bool:
-    """Idempotently keep symbolic slice bounds symbolic under ``is`` / ``is not``. True when the patch is active."""
     if (os.environ.get(SLICE_IDENTITY_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     with _SLICE_LOCK:
@@ -290,7 +274,7 @@ def install_slice_identity_fix(logger: Any = None) -> bool:
         original = SliceVariable.get_real_python_backed_value
 
         def get_real_python_backed_value(self: Any) -> object:
-            # Stock builds a fresh slice (identical to nothing): "no backing object" keeps every answer, minus the guard.
+            # Stock builds a fresh slice, so "no backing object" keeps every answer without the guard.
             if any(isinstance(item, SymNodeVariable) for item in getattr(self, "items", ())):
                 return NO_SUCH_SUBOBJ
             return original(self)
@@ -335,13 +319,12 @@ def install(
     *,
     dynamic: Any = None,
 ) -> bool:
-    """Arm sources for a ``dynamic`` compile: None arms dynamic + unbacked, True only unbacked (dynamic + unbacked
-    for :data:`_ARMED_WHEN_DYNAMIC`), False nothing."""
+    """None arms dynamic + unbacked; True only unbacked (both for _ARMED_WHEN_DYNAMIC); False nothing."""
     if dynamic is False:
         return False
     if getattr(transformer, "_unsloth_dynamic_text", None) is not None:
         return True
-    # dynamic=True makes the slice bound symbolic too, so the fix keys on the family, not on what gets armed.
+    # dynamic=True makes the slice bound symbolic too.
     if _arms_slice_bound(sources_for(transformer)):
         try:
             install_slice_identity_fix(logger)

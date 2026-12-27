@@ -23,6 +23,8 @@ import {
 import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { grpoConfigFrom } from "../lib/grpo-config";
+import { preferenceConfigFrom } from "../lib/preference-config";
 import {
   createDatasetCacheUsabilityIdentity,
   datasetCacheUsabilityIdentitiesEqual,
@@ -39,6 +41,7 @@ import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
+  replacedModelDefaultEdits,
   trainingConfigPatchTouchesModelDefaults,
 } from "../lib/model-defaults-edit-policy";
 import {
@@ -129,8 +132,7 @@ function modelDefaultsRequestKeysEqual(
 }
 
 let _trainOnCompletionsManuallySet = false;
-// Model whose completions value the user set (toggle or import); CPT entry captures it even while
-// defaults are pending.
+// Model whose completions value the user set; CPT entry captures it while defaults are pending.
 let _trainOnCompletionsExplicitModel: string | null = null;
 
 let _trainingMethodEditGeneration = 0;
@@ -143,6 +145,16 @@ const _loraParamEditGenerations: Record<LoraParamKey, number> = {
   loraAlpha: 0,
   loraVariant: 0,
 };
+// Defaults the last model pick applied, so the next pick can tell which values the user changed.
+let _lastAppliedModelDefaults: Partial<TrainingConfigState> | null = null;
+const MODEL_DEFAULT_NOTICE_LABELS = {
+  maxSteps: "studio.params.maxSteps",
+  epochs: "studio.params.epochs",
+  batchSize: "studio.params.batchSize",
+  gradientAccumulation: "studio.params.gradAccum",
+  contextLength: "studio.params.contextLength",
+  learningRate: "studio.params.learningRate",
+} as const;
 let _modelDefaultsEditBaseline: {
   modelName: string;
   editGeneration: number;
@@ -214,8 +226,6 @@ function resolveDecisionSubfolder(
   return preferred.subfolder;
 }
 
-// streamingCompatiblePatch can silently flip streaming-coupled fields, so toast when it does,
-// matching setDatasetStreaming's "tell the user what changed" behavior.
 function notifyStreamingCompat(patch: Partial<TrainingConfigState>): void {
   if (patch.datasetStreaming === false) {
     toast.info(
@@ -267,6 +277,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           applyTrainingDefaults?: boolean;
           keepModelSubfolder?: boolean;
           fillMethodProvenance?: boolean;
+          // The model picked before this one: its defaults tell edited values from untouched ones.
+          previousDefaults?: Partial<TrainingConfigState> | null;
         },
       ) => {
         const applyTrainingDefaults = options?.applyTrainingDefaults ?? true;
@@ -406,13 +418,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
 
             if (modelDetails.is_lora) {
-              // LoRA / CPT can continue from a saved adapter; full finetune and decision
-              // adapters cannot (#13140).
               const canContinue =
                 isAdapterMethod(get().trainingMethod) &&
                 !modelDetails.is_decision;
-              // Keep the modality the backend reported even when refusing, so switching the
-              // method afterwards still validates the adapter as what it is.
+              // Keep the reported modality even when refusing, so a method switch still validates the adapter.
               set({
                 ...(!canContinue && shouldApplyTrainingDefaults
                   ? {
@@ -615,8 +624,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // Fill a copied CPT run's missing history, but preserve values captured by
-            // any method transition the user made while this request was pending.
+            // A switch from Full/CPT to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
+            const { trainingMethodProvenance: liveProvenance } = get();
+            const lateAdapterLearningRate =
+              options?.fillMethodProvenance &&
+              modelAdapterLearningRate !== null &&
+              liveProvenance.modelAdapterLearningRate === null &&
+              !liveProvenance.learningRateManuallySet &&
+              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
+              get().learningRate === LR_DEFAULT_LORA
+                ? { learningRate: modelAdapterLearningRate }
+                : {};
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
                   modelAdapterLearningRate,
@@ -640,11 +659,35 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
 
+            const appliedDefaults = { ...patch, ...cptOverrides };
+            const replacedEdits = shouldApplyTrainingDefaults
+              ? replacedModelDefaultEdits(
+                  options?.previousDefaults ?? null,
+                  get(),
+                  appliedDefaults,
+                )
+              : [];
+            if (shouldApplyTrainingDefaults) {
+              _lastAppliedModelDefaults = appliedDefaults;
+            }
+            if (replacedEdits.length > 0) {
+              toast.info(
+                translate("studio.params.modelDefaultsReplacedEdits", {
+                  // A repo id or a local folder: the last segment, not a long host path.
+                  model: modelName.split(/[\\/]/).filter(Boolean).pop() ?? modelName,
+                  fields: replacedEdits
+                    .map((key) => translate(MODEL_DEFAULT_NOTICE_LABELS[key]))
+                    .join(", "),
+                }),
+              );
+            }
+
             set({
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
+              ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
               ...(restoreStreaming
                 ? {
@@ -711,6 +754,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     quant: modelDetails.training_gguf_quant ?? null,
                   }
                 : null,
+              modelLoadRepos: {
+                model: modelName,
+                in4Bit: modelDetails.load_repo_4bit ?? null,
+                in16Bit: modelDetails.load_repo_16bit ?? null,
+              },
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -742,7 +790,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                           method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
                       }
                     : {};
+                const transition =
+                  method !== get().trainingMethod
+                    ? buildTrainingMethodPatch(get(), method)
+                    : {};
                 set({
+                  ...transition,
                   trainingMethod: method,
                   ...lrPatch,
                   isLoadingModelDefaults: false,
@@ -1212,7 +1265,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         const shouldLoadDefaults =
           selectionChanged || get().modelDefaultsAppliedFor !== selectedModel;
         if (shouldLoadDefaults) {
-          void loadAndApplyModelDefaults(selectedModel);
+          void loadAndApplyModelDefaults(selectedModel, {
+            previousDefaults:
+              selectionChanged && previousModel ? _lastAppliedModelDefaults : null,
+          });
         }
       };
 
@@ -1655,6 +1711,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _loraParamEditGenerations.loraVariant += 1;
           setUserEdit({ loraVariant });
         },
+        setLoraPlusRatio: (loraPlusRatio) => setUserEdit({ loraPlusRatio }),
         setBatchSize: (batchSize) => setUserEdit({ batchSize }),
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
@@ -1700,6 +1757,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterLearningRate }),
         setDrafterDraftSteps: (drafterDraftSteps) =>
           setUserEdit({ drafterDraftSteps }),
+        setGrpo: (patch) =>
+          setUserEdit((state) => ({ grpo: { ...state.grpo, ...patch } })),
+        setPreference: (patch) =>
+          setUserEdit((state) => ({
+            preference: { ...state.preference, ...patch },
+          })),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
         setPacking: (packing) => setUserEdit((state) => ({
@@ -1735,6 +1798,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   fullFinetuningPrecision: "default",
                 },
           ),
+        setQatDistill: (qatDistill) =>
+          setUserEdit({
+            qatDistill: Number.isFinite(qatDistill)
+              ? Math.min(1, Math.max(0, qatDistill))
+              : 0,
+          }),
         setFullFinetuningPrecision: (fullFinetuningPrecision) =>
           setUserEdit(
             fullFinetuningPrecision === "default"
@@ -1753,6 +1822,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               [String(gpuIndex)]: value,
             },
           })),
+        setOffloadExpertLoraLowerRank: (offloadExpertLoraLowerRank) =>
+          setUserEdit({ offloadExpertLoraLowerRank }),
         setPrefetchDepth: (prefetchDepth) => setUserEdit({ prefetchDepth }),
         setRandomSeed: (randomSeed) => setUserEdit({ randomSeed }),
         setEnableWandb: (enableWandb) => setUserEdit({ enableWandb }),
@@ -1853,6 +1924,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             "early_stopping_patience",
           );
           const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
+          const importsPreference = Object.hasOwn(
+            config.training ?? {},
+            "preference",
+          );
           setUserEdit((state) => {
             const importsCompletionsInCpt =
               state.trainingMethod === "cpt" &&
@@ -1877,6 +1953,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               ...(importsDrafter
                 ? drafterStateFrom(config.training?.drafter)
+                : {}),
+              ...(importsGrpo
+                ? { grpo: grpoConfigFrom(config.training?.grpo) }
+                : {}),
+              ...(importsPreference
+                ? {
+                    preference: preferenceConfigFrom(
+                      config.training?.preference,
+                      config.training?.preference_method,
+                    ),
+                  }
                 : {}),
               ...(patch.trainOnCompletions !== undefined
                 ? { trainOnCompletionsDefaultPendingFor: null }

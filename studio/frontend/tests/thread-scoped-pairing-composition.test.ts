@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Walks the AST: a text check cannot tell Promise.all from Promise.race, and race reopens
-// the row-write race. Kept separate so only tests needing the TS compiler load it.
+// A text check cannot tell Promise.all from Promise.race, so this walks the AST.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -79,7 +78,6 @@ function prerequisites(): ts.CallExpression {
 }
 
 test("the read waits for ALL of its prerequisites, not whichever answers first", () => {
-  // Promise.race here would let the GET start while the row POST is still in flight.
   const gate = prerequisites();
   assert.equal(gate.arguments.length, 1, "Promise.all takes one array");
   const [waits] = gate.arguments;

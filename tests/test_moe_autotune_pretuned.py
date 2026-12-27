@@ -199,3 +199,24 @@ def test_other_shapes_still_tune(ac, monkeypatch):
         dtype = torch.bfloat16, num_experts = 96, hidden_dim = 2048, intermediate_dim = 768, top_k = 8
     )
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("version", ["3.8.0", "3.9.0+rocm7.14"])
+def test_pretuned_tiles_fit_lds_on_newer_triton(ac, monkeypatch, version):
+    ac, at = ac
+    _device(monkeypatch, ac)
+    monkeypatch.setattr(at.triton, "__version__", version)
+    for shape in at._ROCM_PRETUNED_CONFIGS["gfx1151"]:
+        configs = ac._pretuned_moe_configs(*shape, torch.bfloat16, torch.bfloat16, device = 0)
+        assert configs is not None, shape
+        for kind, config in zip(("fwd", "dX", "dW"), configs):
+            assert ac._estimate_lds_rocm(kind, config, 2, 2) <= 65536, (shape, kind)
+            assert config.num_stages <= 3, (shape, kind)
+
+
+def test_pretuned_tiles_kept_on_measured_triton(ac, monkeypatch):
+    ac, at = ac
+    _device(monkeypatch, ac)
+    monkeypatch.setattr(at.triton, "__version__", "3.6.0")
+    configs = ac._pretuned_moe_configs(128, 768, 1024, torch.bfloat16, torch.bfloat16, device = 0)
+    assert _tiles(configs) == at._ROCM_PRETUNED_CONFIGS["gfx1151"][(128, 768, 1024)]

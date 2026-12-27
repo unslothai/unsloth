@@ -8,6 +8,8 @@ import * as displayName from "../src/features/npu/display-name.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
+import { enText } from "./helpers/en-text.ts";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { npuDisplayName, npuDisplayNameOf, npuRepoLabel } = displayName;
@@ -76,6 +78,7 @@ test("NPU search finds a model by its old id, its tag and its repo", () => {
       "@/lib/format-fastapi-error": formatFastApiError,
       "@/lib/search-match": searchMatch,
       "@/lib/sse-json-events": sseJsonEvents,
+      "@/i18n": { translate: enText },
       "./display-name": displayName,
     },
     { relativePassthrough: true },
@@ -103,4 +106,16 @@ test("NPU search finds a model by its old id, its tag and its repo", () => {
     assert.deepEqual(found(query), [qwen.id], query);
   }
   assert.deepEqual(found("gemma"), []);
+});
+
+test("no heading, label or toast shows the internal id of an NPU model", () => {
+  for (const [file, shown] of [
+    ["features/hub/catalog/npu-model-detail.tsx", /<h2[^>]*>\s*\{name\}/],
+    ["features/hub/catalog/npu-catalog-list.tsx", /aria-label=\{`Show \$\{name\}`\}/],
+    ["features/npu/use-npu-catalog.ts", /`\$\{npuDisplayName\(model\)\} may not load on the NPU`/],
+  ] as const) {
+    const source = readSrc(file);
+    assert.match(source, shown, file);
+    assert.doesNotMatch(source, />\s*\{model\.id\}\s*<|`[^`]*\$\{model\.id\}[^`]*`/, file);
+  }
 });

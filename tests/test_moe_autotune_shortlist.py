@@ -236,3 +236,41 @@ def test_row_tile_pruning_without_top_k(at, kind):
         "dW": at._prune_kernel_configs_backward_dW,
     }
     assert {c.kwargs["BLOCK_SIZE_M"] for c in fn[kind](_grid(at, kind), None, **kw)} == {64}
+
+
+def _dims_kwargs(
+    kind,
+    n,
+    k,
+    dtype = torch.bfloat16,
+):
+    kw = _kwargs(kind, num_tokens = 4096, num_experts = 128)
+    kw.update({"TOPK": 1, "N": n, "K": k})
+    if kind == "dX":
+        kw["dY_ptr"] = torch.empty(1, dtype = dtype)
+    return kw
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_shortlist_keeps_only_tiles_dividing_dims(at, monkeypatch, kind):
+    _device(monkeypatch, "gfx1151")
+    kw = _dims_kwargs(kind, 2880, 2880)
+    fn = {
+        "fwd": at.prune_kernel_configs_fwd,
+        "dX": at.prune_dX_configs,
+        "dW": at.prune_kernel_configs_backward_dW,
+    }[kind]
+    got = _tuples(fn(_grid(at, kind), None, **kw))
+    if kind == "dW":
+        # dW masks N and K, so its 128-wide K tile still compiles at 2880.
+        assert set(got) == set(at.autotune_shortlist("dW"))
+    else:
+        assert any(2880 % k == 0 and (kind == "fwd" or 2880 % n == 0) for _, n, k, _, _ in got)
+
+
+def test_dx_shortlist_skipped_for_float32_grad(at, monkeypatch):
+    _device(monkeypatch, "gfx1151")
+    kw = _dims_kwargs("dX", 2048, 768, dtype = torch.float32)
+    got = at.prune_dX_configs(_grid(at, "dX"), None, **kw)
+    full = at._prune_dX_configs(_grid(at, "dX"), None, **kw)
+    assert _tuples(got) == _tuples(full)

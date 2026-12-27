@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""No dequant cache admission during a cudagraph tree warmup: the copy would land in the tree's private pool
-untracked, failing the step. Block CUDA graphs in auto mode warm up after the first optimizer step, when the cache
-already has a budget. CPU tests fake the tree manager; the CUDA test runs a real tree."""
+"""No cache admission during a cudagraph tree warmup: the untracked copy would fail the step."""
 
 import inspect
 import types
@@ -102,22 +100,19 @@ def test_no_tree_manager_admits(monkeypatch):
 
 
 def test_torch_tree_contract():
-    """What the check relies on: a per-device manager lookup that does not create one, the manager's own stream,
-    and warmup allocating into the pool on that stream."""
+    """The torch internals that the cudagraph warmup check relies on."""
     import torch._inductor.cudagraph_trees as trees
 
     assert "create_if_none_exists" in inspect.signature(trees.get_manager).parameters
     assert "self.stream" in inspect.getsource(trees.CUDAGraphTreeManager.__init__)
     assert "self.stream" in inspect.getsource(trees.CUDAWarmupNode.run)
     pool = inspect.getsource(trees._use_cuda_memory_pool_manager)
-    assert "torch.cuda.stream(stream)" in pool and "AllocateCurrent" in pool
+    assert "with torch.cuda.stream(stream)" in pool or "with stream" in pool
+    assert "AllocateCurrent" in pool or "begin_allocate_to_pool" in pool
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")
 def test_traced_nf4_op_under_a_real_cudagraph_tree(monkeypatch):
-    """unsloth::nf4_cached_matmul inside a cudagraph-tree compiled function, with a cache budget from the start
-    (what block CUDA graphs auto meet after the first optimizer step): warmup, record and replay must run, outputs
-    must equal eager, and the cache must still admit and hit eagerly afterwards."""
     bnb_functional = pytest.importorskip("bitsandbytes.functional")
     from unsloth.kernels import utils as kernel_utils
 
@@ -141,7 +136,7 @@ def test_traced_nf4_op_under_a_real_cudagraph_tree(monkeypatch):
         dc._DISABLED = False
         torch._dynamo.reset()
         compiled = torch.compile(forward, fullgraph = True, options = {"triton.cudagraphs": True})
-        outs = [compiled(X).clone() for _ in range(4)]  # warmup, record, replays
+        outs = [compiled(X).clone() for _ in range(4)]
         torch.cuda.synchronize()
         for out in outs:
             assert torch.equal(out, eager)

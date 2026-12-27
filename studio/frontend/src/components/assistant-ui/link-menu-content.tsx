@@ -41,7 +41,7 @@ import { FolderOpenIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { sandboxRoutePrefix } from "./sandbox-files";
+import { sandboxRoutePrefix, splitSideSession } from "./sandbox-files";
 
 import type { ContextFile } from "./link-context-menu";
 
@@ -140,7 +140,7 @@ async function postSandbox(sessionId: string, action: "open" | "reveal", file: s
 
 async function sandboxAbsolutePath(sessionId: string, file: string): Promise<string> {
   const { prefix, query } = sandboxRoutePrefix(sessionId);
-  const response = await authFetch(`${prefix}${query}`);
+  const response = await authFetch(`${prefix}?file=${encodeURIComponent(file)}${query.replace("?", "&")}`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { path } = (await response.json()) as { path?: unknown };
   if (typeof path !== "string" || !path) throw new Error("No folder");
@@ -168,16 +168,17 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
           name: file.name,
           contentType: contentType || blob.type,
           key: file.sandbox ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.file}` : undefined,
+          sandbox: file.sandbox,
         }),
       )
       .catch(failed("linkMenu.openFailed"));
   const open = () => (file.open ? file.open() : openInBrowser());
+  const asFile =
+    file.asFile ??
+    (() => file.load().then((blob) => new File([blob], file.name, { type: contentType || blob.type })));
   const openInNewChat = () =>
-    void file
-      .load()
-      .then((blob) =>
-        startLibraryChat(navigate, { files: [new File([blob], file.name, { type: contentType || blob.type })] }),
-      )
+    void asFile()
+      .then((sent) => startLibraryChat(navigate, { files: [sent] }))
       .catch(failed("linkMenu.openFailed"));
   // A tab in the user's own browser; text is retyped so it shows as text rather than runs.
   const tabType = browserTabType(file.name, contentType);
@@ -199,9 +200,8 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
       });
   };
   const saveAs = () =>
-    void file
-      .load()
-      .then((blob) => downloadFile(blob, file.name, contentType || blob.type || undefined))
+    void asFile()
+      .then((saved) => downloadFile(saved, saved.name, saved.type || undefined))
       .catch((error) => {
         if (!isDownloadCancelled(error)) failed("linkMenu.saveFailed")();
       });
@@ -213,7 +213,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
         <ItemIcon icon={File01Icon} />
         {t("linkMenu.openFile")}
       </ContextMenuItem>
-      {local && sandbox ? (
+      {local && sandbox && !splitSideSession(sandbox.sessionId).chat ? (
         <ContextMenuItem
           onSelect={() => void postSandbox(sandbox.sessionId, "open", sandbox.file).catch(failed("linkMenu.openFailed"))}
         >
@@ -228,7 +228,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className={SUB_CLASS}>
           {browserPanelAvailable() ? (
-            <ContextMenuItem onSelect={openInBrowser}>
+            <ContextMenuItem onSelect={file.openInBrowser ?? openInBrowser}>
               <ItemIcon icon={InternetIcon} />
               {t("linkMenu.unslothBrowser")}
             </ContextMenuItem>

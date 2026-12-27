@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Shows the upstream provider's logo for Unsloth re-uploads. First prefix match wins, so
- * most-specific providers must come first; prefixes are case-sensitive.
- */
+/** First prefix match wins, case-sensitive: order most specific first. */
 
-/** "mono-theme" masks in the current text color; "mono-black" masks in pure black. */
 export type LogoTreatment = "original" | "mono-theme" | "mono-black";
 
 export type LogoBackground = "white" | "transparent";
 
-/** Only for "original" (mono always pads). "contain" pads at ~75%; "cover" is full-bleed. */
 export type LogoFit = "contain" | "cover";
 
 export interface ProviderLogo {
@@ -20,18 +15,16 @@ export interface ProviderLogo {
 	logoPath: string;
 	treatment: LogoTreatment;
 	background: LogoBackground;
-	/** Only consulted when treatment is "original". Defaults to "contain". */
 	fit?: LogoFit;
-	/** Repo-name prefixes (after `owner/`); match the family stem so variants ride along. */
 	prefixes: readonly string[];
-	/** Case-insensitive word-boundary fallback after all prefixes miss. Use provider-unique stems. */
+	/** Case-insensitive fallback when all prefixes miss; use provider-unique stems. */
 	stems?: readonly string[];
-	/** The provider's own Hub orgs, matched in full and case-insensitively, never as a prefix. */
+	/** Matched in full, case-insensitively, never as a prefix. */
 	owners?: readonly string[];
 }
 
 export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
-	// First so Llama-3.x-Nemotron/Minitron and Mistral-NeMo beat meta-llama / mistralai.
+	// First so Llama-Nemotron and Mistral-NeMo beat meta-llama and mistralai.
 	{
 		id: "nvidia",
 		name: "NVIDIA",
@@ -52,6 +45,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"OpenCodeReasoning",
 			"Cosmos-"
 		],
+		owners: ["nvidia"],
 	},
 
 	// `DeepSeek-R1-Distill-*` must beat Qwen/meta-llama.
@@ -68,6 +62,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"deepseek-llm-",
 			"deepseek-coder-",
 		],
+		owners: ["deepseek-ai"],
 	},
 
 	{
@@ -86,6 +81,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"phi-2",
 			"phi-",
 		],
+		owners: ["microsoft"],
 	},
 
 	{
@@ -95,6 +91,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["Qwen", "QwQ-", "QVQ-"],
+		owners: ["Qwen"],
 	},
 
 	{
@@ -105,6 +102,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["Kimi-", "Moonlight-"],
+		owners: ["moonshotai"],
 	},
 
 	{
@@ -115,6 +113,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["GLM-", "glm-", "chatglm", "codegeex"],
+		owners: ["zai-org"],
 	},
 
 	{
@@ -124,6 +123,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "mono-black",
 		background: "white",
 		prefixes: ["grok-"],
+		owners: ["xai-org"],
 	},
 
 	{
@@ -133,6 +133,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["MiniMax-"],
+		owners: ["MiniMaxAI"],
 	},
 
 	{
@@ -216,6 +217,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["SmolLM"],
+		owners: ["HuggingFaceTB"],
 	},
 
 	{
@@ -226,6 +228,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		background: "transparent",
 		fit: "cover",
 		prefixes: ["granite-", "granitelib-"],
+		owners: ["ibm-granite"],
 	},
 
 	{
@@ -235,6 +238,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["c4ai-command", "aya-"],
+		owners: ["CohereLabs"],
 	},
 
 	{
@@ -244,6 +248,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "mono-theme",
 		background: "transparent",
 		prefixes: ["gpt-oss-"],
+		owners: ["openai"],
 	},
 
 	{
@@ -271,19 +276,19 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"bert-",
 		],
 		stems: ["gemma"],
+		owners: ["google"],
 	},
 
-	// After NVIDIA so `Mistral-NeMo-` wins.
 	{
 		id: "mistralai",
 		name: "Mistral AI",
 		logoPath: "/hub/profile/logo/mistral.svg",
 		treatment: "original",
 		background: "white",
-		prefixes: ["Mistral-", "Mixtral-", "Codestral-", "Pixtral-", "Devstral-", "Ministral-", "Voxtral-", "Magistral-"],
+		prefixes: ["Mistral-", "Mixtral-", "Codestral-", "Pixtral-", "Devstral-", "Ministral-", "Voxtral-", "Magistral-", "NemoChonk-"],
+		owners: ["mistralai"],
 	},
 
-	// Last among Llama-prefix providers so NVIDIA's Nemotron/Minitron match first.
 	{
 		id: "meta-llama",
 		name: "Meta",
@@ -298,10 +303,9 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"Llama-",
 			"llama-",
 			"meta-",
-			// Muse (Glimmer, Spark) carries no Llama token, so the re-uploads need their own stem.
 			"Muse-"
 		],
-		// Not facebookresearch, which is an unrelated account.
+		// facebookresearch is an unrelated account.
 		owners: ["meta-models", "meta-llama", "facebook"],
 	},
 ];
@@ -314,7 +318,6 @@ function stemMatchesAtBoundary(haystack: string, stem: string): boolean {
 	return false;
 }
 
-/** Resolve a repo name to its provider: prefixes in declaration order, then `stems`. */
 export function matchProviderLogo(repoName: string): ProviderLogo | null {
 	if (!repoName) return null;
 	for (const provider of PROVIDER_LOGOS) {

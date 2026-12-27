@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed denoiser: each block runs both guidance branches while its weights are on the card, so a step uploads
-them once instead of once per branch. Every block call keeps its plain inputs and shapes, so outputs are
-bit-identical. UNSLOTH_DIFFUSION_CFG_PAIR=0 streams each branch on its own; UNSLOTH_DIFFUSION_CFG_PAIR_Q21=0 only
-Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan's (a single streamed Wan then takes the doubled batch)."""
+"""Runs both guidance branches per streamed block, one upload per step; outputs stay bit-identical."""
 
 from __future__ import annotations
 
@@ -15,6 +12,7 @@ from typing import Any, Optional
 CFG_PAIR_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR"
 CFG_PAIR_Q21_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_Q21"
 CFG_PAIR_WAN_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_WAN"
+CFG_PAIR_HV15_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_HV15"
 
 # class -> (block list attr, where each block's output goes next: a kwarg name or a positional index)
 PAIRED_CLASSES = {
@@ -23,30 +21,40 @@ PAIRED_CLASSES = {
         ("encoder_hidden_states", "hidden_states"),
     ),
     "QwenImage21Transformer2DModel": ("transformer_blocks", ("hidden_states",)),
-    # positional block args: index 0 is hidden_states (diffusers 0.36-0.42)
+    # index 0 is hidden_states (diffusers 0.36-0.42)
     "WanTransformer3DModel": ("blocks", (0,)),
+    # (hidden_states, encoder_hidden_states, temb, attention_mask, freqs_cis), diffusers 0.36+
+    "HunyuanVideo15Transformer3DModel": ("transformer_blocks", (0, 1)),
 }
 
-# Own kill switch per class. A single streamed Wan (2.1, 2.2 TI2V-5B) pairs too: its doubled batch picks other GEMM
-# tiles, so a render's latents depended on whether that batch had room (free VRAM, CUDA graphs armed), not the seed.
-CLASS_SWITCH = {"WanTransformer3DModel": CFG_PAIR_WAN_ENV}
+# Per-class switches. Wan pairs as a doubled batch made latents depend on free VRAM; HV15 to keep each trim.
+CLASS_SWITCH = {
+    "WanTransformer3DModel": CFG_PAIR_WAN_ENV,
+    "HunyuanVideo15Transformer3DModel": CFG_PAIR_HV15_ENV,
+}
 
-# (cache kwarg, block entry kwarg, mode kwarg, pairing mode): decode steps only read their branch's prefix K/V; the
-# prefill writes it and walks every block's processor, so it stays plain.
+# (attention submodule, flag attribute, reader): the second branch skips the pre-hook that sets the flag.
+BRANCH_FLAGS = {
+    "HunyuanVideo15Transformer3DModel": (
+        "attn",
+        "_unsloth_null_attn_mask",
+        "hunyuan_branch_null_mask",
+    ),
+}
+
+# (cache kwarg, block entry kwarg, mode kwarg, pairing mode); the prefill writes the cache, so it stays plain.
 BRANCH_CACHES = {
     "QwenImage21Transformer2DModel": ("kv_cache", "layer_cache", "kv_cache_mode", "cached"),
 }
 
-# Prologue modules replayed from the first branch when both pass the same input objects: block-level offload hooks each
-# child of a Sequential, so calling it again would upload it and step its prefetch chain. Modulation reads only those.
+# Replayed when both branches pass the same inputs: calling again would re-upload and step the prefetch chain.
 SHARED_PROLOGUE = {
     "QwenImage21Transformer2DModel": (("modulation",), ("timestep", "hidden_states")),
 }
 
 _OFF = ("0", "off", "false", "no", "disable", "disabled")
 
-# Held while a denoiser's block list is swapped for the second branch's prologue / epilogue. A thread that walks the
-# module tree by name meanwhile (the cast cache writes beside the render) takes it, or it sees a one-block list.
+# Held while a block list is swapped; threads walking the module tree must take it or see a one-block list.
 SWAP_LOCK = threading.RLock()
 
 
@@ -76,7 +84,7 @@ def _hook_refs(module: Any) -> list:
 
 
 def below_hook_ref(block: Any) -> Any:
-    """The offload hook reference whose ``forward`` is the block's own compute (compiled below the hook or not)."""
+    """The offload hook reference whose forward is the block's own compute."""
     bg = _bg()
     if bg._group_offload_hook(block) is None:
         return None
@@ -91,7 +99,6 @@ def below_hook_ref(block: Any) -> Any:
 
 
 def root_forward(module: Any, fallback: Any = None) -> Any:
-    """The forward below the denoiser's top-level offload hook, else ``fallback`` if that is the plain forward."""
     bg = _bg()
     for r in _hook_refs(module):
         fn = getattr(r, "forward", None)
@@ -133,7 +140,9 @@ def pair_decline(
     module: Any,
     fallback_forward: Any = None,
     expert: bool = False,
+    placed: bool = True,
 ) -> Optional[str]:
+    """placed=False (before the offload hooks exist) skips the checks that depend on placement."""
     if not cfg_pair_enabled():
         return f"{CFG_PAIR_ENV}=0"
     name = type(module).__name__
@@ -147,6 +156,8 @@ def pair_decline(
     blocks = getattr(module, "_modules", {}).get(spec[0])
     if not isinstance(blocks, torch.nn.ModuleList) or not len(blocks):
         return "no block list"
+    if not placed:
+        return None
     if any(below_hook_ref(b) is None for b in blocks):
         return "a block runs without an offload hook to pair below"
     inside = {id(m) for b in blocks for m in b.modules()}
@@ -167,6 +178,22 @@ def pair_decline(
     if not _streams_a_block(module):
         return "every block stays resident"
     return None
+
+
+class _BlockFlag:
+    def __init__(self, block: Any, flag: tuple) -> None:
+        self.attn = getattr(block, flag[0], None)
+        self.attr, self.value = flag[1], flag[2]
+        self.held = False
+
+    def __enter__(self) -> None:
+        if self.attn is not None:
+            self.held = getattr(self.attn, self.attr, False)
+            setattr(self.attn, self.attr, self.value)
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self.attn is not None:
+            setattr(self.attn, self.attr, self.held)
 
 
 def _modules() -> tuple:
@@ -196,7 +223,7 @@ def _replay(out: Any) -> Any:
 
 
 class PairedForward:
-    """Second branch rides the first's block calls; its prologue/epilogue run the stock forward on a one-block list."""
+    """The second branch's prologue/epilogue run the stock forward on a one-block list."""
 
     def __init__(
         self,
@@ -223,8 +250,17 @@ class PairedForward:
             return second
         return args2, {**kwargs2, mode_kw: first[1][mode_kw]}
 
+    @staticmethod
+    def _branch_flag(module: Any, kwargs2: dict) -> Optional[tuple]:
+        spec = BRANCH_FLAGS.get(type(module).__name__)
+        if spec is None or getattr(module, "_unsloth_trim_hook", None) is None:
+            return None
+        from . import diffusion_attention
+
+        attn_attr, flag_attr, reader = spec
+        return attn_attr, flag_attr, bool(getattr(diffusion_attention, reader)(kwargs2))
+
     def run(self, module: Any, outer: Any, root_fn: Any, first: tuple, second: tuple) -> tuple:
-        """(first output, second output). ``outer`` is the hooked forward a plain first-branch call goes through."""
         import torch
 
         (args1, kwargs1), (args2, kwargs2) = first, second
@@ -247,6 +283,7 @@ class PairedForward:
             second_cache = kwargs2.get(cache_kw)
             if second_cache is None or second_cache is kwargs1.get(cache_kw):
                 raise NotPairable("the branches do not own separate caches")
+        flag = self._branch_flag(module, kwargs2)
         mods = module._modules
         blocks = mods[self.blocks_attr]
         refs = [below_hook_ref(b) for b in blocks]
@@ -292,8 +329,13 @@ class PairedForward:
                     if second_cache is not None and self.branch_cache[1] not in p_kwargs:
                         raise NotPairable("a block call carries no cache entry")
                 if second_cache is not None:
-                    state["kwargs"][self.branch_cache[1]] = second_cache.get_layer(index)
-                second_out = compute(*state["args"], **state["kwargs"])
+                    from .diffusion_q21_host_prefix import onload
+                    state["kwargs"][self.branch_cache[1]] = onload(second_cache.get_layer(index))
+                if flag is None:
+                    second_out = compute(*state["args"], **state["kwargs"])
+                else:
+                    with _BlockFlag(blocks[index], flag):
+                        second_out = compute(*state["args"], **state["kwargs"])
                 carried = (second_out,) if isinstance(second_out, torch.Tensor) else second_out
                 for key, value in zip(self.carry, carried):
                     if isinstance(key, int):

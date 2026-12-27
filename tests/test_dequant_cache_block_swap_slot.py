@@ -35,6 +35,17 @@ def _fresh(monkeypatch):
     dc._BUDGET[None] = GiB
     yield
     dc.clear_dequant_cache()
+    # A device left in _SEEN arms the step hook.
+    for name in (
+        "_TRANSIENT",
+        "_SEEN",
+        "_CALLS",
+        "_ROWS_SEEN",
+        "_ROWS_NEW",
+        "_FOREIGN",
+        "_CHECKED",
+    ):
+        getattr(dc, name).clear()
 
 
 def _decode(W):

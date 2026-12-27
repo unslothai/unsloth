@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses packed flash attention keeps each flash-attn 2 varlen backward under the int32 dq_accum
-limit: a row past it runs whole-document groups with rebased cu_seqlens, exactly; one document past
-it alone raises a clear error instead of an illegal memory access. CPU, a one-rank gloo group, a
-stub flash attention function that computes per-document causal attention."""
-
 import os
 import tempfile
 
@@ -43,7 +38,6 @@ class _Attn(torch.nn.Module):
 
 
 def _flash_reference(q, k, v, cu):
-    """[B, H, T, D] in, [B, T, H, D] out: causal attention inside each cu_seqlens segment."""
     k = k.repeat_interleave(q.shape[1] // k.shape[1], dim = 1)
     v = v.repeat_interleave(q.shape[1] // v.shape[1], dim = 1)
     bounds = cu.tolist()

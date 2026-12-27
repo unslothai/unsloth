@@ -13,8 +13,7 @@ import { readSrcAsync } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = await readSrcAsync("components/app-sidebar.tsx");
 
-// The open-state gutter rule is more specific than hover, so both must reserve the same. The row's
-// parts look at the actions after them (`:has(~ ...)`), not the row at its descendants (group-has-*).
+// The open-state gutter rule outranks hover, so both must reserve the same.
 test("an open row menu reserves the same gutter hover does", () => {
   const pattern =
     /group-hover\/([a-z-]+):pr-(\d+)[^"]*\[&:has\(~\.sidebar-row-action\[data-state=open\]\)\]:pr-(\d+)/g;
@@ -56,7 +55,7 @@ test("a folder row's icon follows its disclosure", () => {
 test("an empty open folder says it is empty", () => {
   assert.match(
     APP_SIDEBAR,
-    /\{expanded && projectChats\.length === 0 && \(\n\s*<SidebarMenuItem\n\s*\{\.\.\.dnd\.dropZoneProps\(\{ section: order\.section, folderId: project\.id, blockEnd \}\)\}\n\s*>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{t\("shell\.navigation\.noChats"\)\}/,
+    /\{expanded && projectChats\.length === 0 && \(\n\s*<SidebarMenuItem\n\s*\{\.\.\.dnd\.dropZoneProps\(\{ section: order\.section, folderId: project\.id, blockEnd \}\)\}\n\s*>\n\s*<p className="[^"]*text-nav-fg-muted">\n\s*\{renderChatListStatus\(folderPages\(project\.id\), t\("shell\.navigation\.noChats"\)\)\}/,
   );
 });
 
@@ -89,7 +88,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   assert.match(items, /icon=\{PlusSignIcon\}[^\n]*\n\s*<span>\{t\("shell\.sections\.newSection"\)\}<\/span>/);
   const newSection = items.indexOf('t("shell.sections.newSection")');
   const list = items.indexOf("{destinations.map((section) => (");
-  assert.match(items, /const destinations = recentSections\n\s*\.filter\(\(section\) => section\.id !== config\.current\)\n\s*\.slice\(0, MOVE_TO_MAX\);/);
+  assert.match(items, /const destinations = recentSections\.filter\(\(section\) => section\.id !== config\.current\);/);
   assert.doesNotMatch(APP_SIDEBAR, /disabled=\{config\.current === section\.id\}|disabled=\{item\.projectId === project\.id\}/);
   const remove = items.indexOf("{config.anyFiled && (");
   assert.ok(newSection < list && list < remove, "the Sections group is out of order");
@@ -102,7 +101,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   );
   assert.match(
     APP_SIDEBAR,
-    /<P\.Item onSelect=\{\(\) => setEditingProject\(project\)\}>\n\s*<HugeiconsIcon icon=\{Settings01Icon\}/,
+    /<P\.Item onSelect=\{\(\) => openProjectSettings\(project\.id\)\}>\s*<HugeiconsIcon icon=\{Settings01Icon\}/,
   );
   assert.ok(!APP_SIDEBAR.includes("newSectionEllipsis"));
 });
@@ -123,26 +122,8 @@ test("the folder menu leads with where to go, then what to change", async () => 
     "New chat is still in the folder menu",
   );
   assert.ok(!APP_SIDEBAR.includes("<span>Rename project</span>"));
-  assert.match(APP_SIDEBAR, /onSelect=\{\(\) => setEditingProject\(project\)\}/);
-  assert.match(
-    APP_SIDEBAR,
-    /<EditProjectDialog\n\s*project=\{editingProject\}/,
-  );
-  assert.match(
-    APP_SIDEBAR,
-    /onDelete=\{\(project\) => openDeleteDialog\(\{ kind: "project", project \}\)\}/,
-  );
+  assert.match(APP_SIDEBAR, /<ProjectSettingsDialog onDelete=\{\(project\) => openDeleteDialog\(\{ kind: "project", project \}\)\} \/>/);
   assert.ok(!APP_SIDEBAR.includes('renamingTarget?.kind === "project"'));
-
-  const dialog = await readSrcAsync(
-    "features/chat/components/edit-project-dialog.tsx",
-  );
-  assert.match(dialog, /renameChatProject\(target\.id, trimmedName\)/);
-  assert.match(
-    dialog,
-    /updateChatProjectInstructions\(target\.id, trimmedInstructions\)/,
-  );
-  assert.match(dialog, /scope=\{\{ type: "project", id: project\.id \}\}/);
 });
 
 test("a pinned folder is a row of Pinned, not of Projects", () => {
@@ -216,9 +197,6 @@ test("the walk reads the rows in the order Pinned draws them", () => {
     visibleChatItems(useChatNavigationStore.getState()).map((i) => i.id),
     ["folder-1", "folder-2", "pin-1", "proj-1", "recent-1"],
   );
-  // The sidebar publishes Pinned in its drawn order, folders and chats interleaved with each open
-  // folder's chats under its row (pinned pages have none), and leaves the section's own chats to
-  // projectItems.
   assert.match(
     APP_SIDEBAR,
     /const pinnedSectionChatItems = useMemo\(\n\s*\(\) =>\n\s*chatListsOnScreen && pinnedOpen\n\s*\? pinnedRows\.flatMap\(\(row\) =>\n\s*row\.kind === "project"\n\s*\? folderChatItems\(true, \[row\.project\]\)\n\s*: row\.kind === "chat"\n\s*\? \[row\.item\]\n\s*: \[\],/,
@@ -273,23 +251,12 @@ test("the sort options are names, with nothing written under them", () => {
   }
 });
 
-test("the project page edits through the same dialog the sidebar opens", async () => {
+test("the project page edits in a popup, and asks before deleting", async () => {
   const page = await readSrcAsync("features/chat/chat-page.tsx");
   assert.ok(!page.includes("Rename project"), "the rename-only dialog is still there");
   assert.ok(!page.includes("commitProjectRename"), "the rename call is still there");
-  assert.match(page, /onEdit=\{\(\) => setEditingProject\(true\)\}/);
-  assert.match(
-    page,
-    /projects\.find\(\(project\) => project\.id === projectId\)/,
-  );
-  assert.match(
-    page,
-    /project=\{active && editingProject \? \(currentProject \?\? null\) : null\}/,
-  );
-  assert.match(
-    page,
-    /onDelete=\{\(\) => \{\n\s*setEditingProject\(false\);\n\s*openProjectDelete\(\);/,
-  );
+  assert.match(page, /onEdit=\{\(\) => openProjectSettings\(projectId\)\}/);
+  assert.match(page, /onDelete=\{openProjectDelete\}/);
   assert.match(
     page,
     /function openProjectDelete\(\): void \{\n\s*setDeleteFilesOnDelete\(false\);\n\s*setDeletingProject\(true\);/,
@@ -301,14 +268,20 @@ test("the project page edits through the same dialog the sidebar opens", async (
   assert.match(page, /await deleteChatProject\(projectId, \{ deleteFiles \}\);/);
   assert.match(
     page,
-    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*"The project workspace folder will be removed from disk\."/,
+    /id="chat-landing-delete-project-files"[\s\S]{0,220}?currentProject\?\.rootPath \?\?\n\s*t\("projectsPage\.deleteProjectFiles"\)/,
   );
-  assert.match(page, /\{deleteFilesOnDelete \? "Delete all" : "Delete"\}/);
+  assert.match(page, /\{deleteFilesOnDelete \? t\("projectsPage\.deleteAll"\) : t\("common\.delete"\)\}/);
   assert.equal(
     (page.match(/setDeletingProject\((?!false\))/g) ?? []).length,
     1,
     "setDeletingProject is called outside its opener",
   );
+});
+
+test("a folder without chats opens project home, a closed one once its chats have loaded", () => {
+  assert.match(APP_SIDEBAR, /return Boolean\(pages\?\.loaded && !pages\.error\) && !sortedChatsByProjectId\.get\(projectId\)\?\.length;/);
+  assert.match(APP_SIDEBAR, /if \(!expanded && !atHome\) setHomeIfEmptyId\(project\.id\);/);
+  assert.match(APP_SIDEBAR, /if \(isFolderEmpty\(homeIfEmptyId\)\) openProject\(homeIfEmptyId\);/);
 });
 
 // In one-list mode its chats are already Recents rows, so expanding would draw them twice.
@@ -324,7 +297,7 @@ test("a pinned folder in one list is a way in, not a second copy of its chats", 
   );
   assert.match(
     APP_SIDEBAR,
-    /if \(listsChats\) toggleProjectCollapsed\(project\.id\);\n\s*else openProject\(project\.id\);/,
+    /if \(!listsChats \|\| \(expanded && !atHome && isFolderEmpty\(project\.id\)\)\) \{\n\s*openProject\(project\.id\);/,
   );
   for (const gated of [
     /\{expanded && \(\n\s*<ProgressiveRows\n\s*items=\{visibleChats\}/,
@@ -366,8 +339,9 @@ test("a sidebar menu heading has more room above it than below", async () => {
 });
 
 // updatedAt and section order are not recency, so both rank by their chats' activity.
-test("Move to lists at most the 12 most recently active projects and sections", () => {
-  assert.match(APP_SIDEBAR, /const MOVE_TO_MAX = 12;/);
+test("Move to lists all eligible sections and up to 12 projects in activity order", () => {
+  assert.match(APP_SIDEBAR, /const MOVE_TO_PROJECT_MAX = 12;/);
+  assert.match(APP_SIDEBAR, /sections: recentSections\s*\.filter\(\(entry\) => entry\.id !== sectionId\)\s*\.map\(/);
   const activity = APP_SIDEBAR.slice(
     APP_SIDEBAR.indexOf("const projectActivityAt = useMemo("),
     APP_SIDEBAR.indexOf("const recentProjects = useMemo("),
@@ -387,6 +361,6 @@ test("Move to lists at most the 12 most recently active projects and sections", 
   assert.match(sections, /touch\(sectionId, projectActivityAt\.get\(projectId\) \?\? 0\)/);
   assert.match(
     APP_SIDEBAR,
-    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_MAX\);/,
+    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_PROJECT_MAX\);/,
   );
 });

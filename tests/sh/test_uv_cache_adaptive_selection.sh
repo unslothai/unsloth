@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Guards that _configure_uv_cache's adaptive selection is reachable: the defect lived in the
-# ORDER of the early UV_CACHE_DIR block and _configure_uv_cache, so both run in that order.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +13,7 @@ _BOOT=$(mktemp)
 _FN=$(mktemp)
 trap 'rm -rf "$_TMP" "$_EARLY" "$_FN" "$_BOOT"' EXIT
 
-# Anchored on text that predates the fix, so old code fails on an assertion, not extraction.
+# Anchor on text predating the fix, so old code fails an assertion, not extraction.
 awk '/^# Keep uv.s cache on the same filesystem as the venv it fills\.$/,/^fi$/' \
     "$INSTALL_SH" > "$_EARLY"
 awk '/^_configure_uv_cache\(\) \{$/,/^\}$/' "$INSTALL_SH" > "$_FN"
@@ -34,8 +32,7 @@ if ! grep -q '_UV_CACHE_MODE=shared' "$_FN"; then
     echo "FAIL: could not extract _configure_uv_cache from install.sh"
     exit 1
 fi
-# A helper not yet defined exits 127 and `if !` reads that as unwritable, so the suite would
-# test nothing. Built once and shared by runner and check so the order lives in one place.
+# An undefined helper exits 127 and reads as unwritable, so _FN must precede _EARLY.
 cat "$_FN" "$_EARLY" > "$_BOOT"
 _selfcheck=$(
     STUDIO_HOME=$(mktemp -d "$_TMP/selfcheck.XXXXXX")
@@ -44,7 +41,7 @@ _selfcheck=$(
     . "$_BOOT" 2>/dev/null
     printf '%s' "${UV_CACHE_DIR:-<unset>}"
 )
-# Do not assert the installer-default flag: this suite must also run against older code.
+# No installer-default flag assert: this suite must also run against older code.
 case "$_selfcheck" in
     */cache/uv) ;;
     *)
@@ -57,10 +54,7 @@ unset _selfcheck
 
 _SH="${BASH:-/bin/bash}"
 
-# _FN then _EARLY is install.sh's own order; reversed, the early block calls an undefined helper.
-
-# $1 STUDIO_HOME, $2 preset UV_CACHE_DIR ("" unset), $3 uv default, $4 isolate, $5 UV_WORKING_DIR,
-# $6 pipefail, $7 set -f, $8 set -e. Prints "<mode> <UV_CACHE_DIR> <after-launch-repoint>".
+# $1 STUDIO_HOME, $2 UV_CACHE_DIR, $3 uv default, $4 isolate, $5 UV_WORKING_DIR, $6-8 pipefail/-f/-e
 _run() {
     _stub_bin=$(mktemp -d)
     printf '#!/bin/sh\ncase "$1 $2" in "cache dir") printf "%%s\\n" "%s" ;; esac\n' \
@@ -97,7 +91,7 @@ _run() {
     rm -rf "$_stub_bin"
 }
 
-# Warm means package bytes, not buckets: the probe skips .msgpack/.http metadata.
+# Warm means package bytes: the probe skips .msgpack/.http metadata.
 _populated="$_TMP/uvdefault"
 mkdir -p "$_populated/archive-v0/torch"
 : > "$_populated/archive-v0/torch/libtorch.so"
@@ -112,7 +106,7 @@ _readonly="$_TMP/uvro"
 mkdir -p "$_readonly/archive-v0/torch"
 : > "$_readonly/archive-v0/torch/libtorch.so"
 chmod a-w "$_readonly"
-# The root is ours but a bucket is not, as a `sudo -E` run leaves behind.
+# A `sudo -E` run leaves a bucket we do not own inside our root.
 _readonly_bucket="$_TMP/uvrobucket"
 mkdir -p "$_readonly_bucket/archive-v0/torch" "$_readonly_bucket/wheels-v6"
 : > "$_readonly_bucket/wheels-v6/index.msgpack"
@@ -137,7 +131,6 @@ mkdir -p "$_alien_bucket/archive-v0/torch" "$_alien_bucket/unused-v999"
 : > "$_alien_bucket/archive-v0/torch/libtorch.so"
 : > "$_alien_bucket/CACHEDIR.TAG"
 chmod 000 "$_alien_bucket/unused-v999"
-# python-v0 is uv's since 0.8.16.
 _managed_python="$_TMP/uvpython"
 mkdir -p "$_managed_python/archive-v0/torch" "$_managed_python/python-v0"
 : > "$_managed_python/archive-v0/torch/libtorch.so"
@@ -174,7 +167,7 @@ _lookalike_kind="$_TMP/uvlookalikekind"
 mkdir -p "$_lookalike_kind/archive-backup-v0/pkg"
 : > "$_lookalike_kind/archive-backup-v0/pkg/payload.so"
 : > "$_lookalike_kind/CACHEDIR.TAG"
-# `##*-v` strips through the last `-v`, so a name ending in one leaves an empty version.
+# `##*-v` leaves an empty version for a name ending in -v.
 _empty_version="$_TMP/uvemptyver"
 mkdir -p "$_empty_version/archive-v0/torch" "$_empty_version/archive-v1-v"
 : > "$_empty_version/archive-v0/torch/libtorch.so"
@@ -184,7 +177,7 @@ _denied_meta="$_TMP/uvmeta2"
 mkdir -p "$_denied_meta/archive-v0/torch" "$_denied_meta/interpreter-v4"
 : > "$_denied_meta/archive-v0/torch/libtorch.so"
 chmod a-w "$_denied_meta/interpreter-v4"
-# A dangling bucket link makes mkdir(2) answer EEXIST, so uv fails on it.
+# mkdir(2) answers EEXIST on a dangling bucket link, so uv fails on it.
 _dangling="$_TMP/uvdangling"
 mkdir -p "$_dangling/builds-v0/pkg"
 : > "$_dangling/builds-v0/pkg/wheel.whl"
@@ -321,8 +314,7 @@ _out=$(_run "$_TMP/blocked" '' "$_populated")
 assert_eq "unwritable home -> shared"    "shared" "$(echo "$_out" | cut -d' ' -f1)"
 
 echo "=== an install that predates the marker keeps the cache it already has ==="
-# Pre-marker installs have an unmarked warm Studio cache; it wins over a cold default but
-# loses to a warm one, since `shared` was reachable on those installs.
+# An unmarked pre-marker cache beats a cold default but loses to a warm one.
 _cold_home="$_TMP/colddefault2"
 mkdir -p "$_cold_home"
 mkdir -p "$_TMP/pre/cache/uv/archive-v0/torch"
@@ -337,7 +329,7 @@ assert_eq "an unmarked cold Studio cache does not" "shared" \
     "$(_run "$_TMP/pre2" '' "$_populated" | cut -d' ' -f1)"
 
 echo "=== a marker written by the Windows installer is readable here ==="
-# install.ps1 writes the marker with a BOM and CRLF, and WSL shares $STUDIO_HOME with Windows.
+# install.ps1 writes the marker with BOM and CRLF, and WSL shares $STUDIO_HOME.
 mkdir -p "$_TMP/crlf/cache/uv/archive-v0/torch"
 : > "$_TMP/crlf/cache/uv/archive-v0/torch/libtorch.so"
 printf '\357\273\277%s\r\n' "$_TMP/crlf/cache/uv" > "$_TMP/crlf/cache/uv-cache-dir"
@@ -361,7 +353,6 @@ assert_eq "a trailing slash still reads as ours" "studio" \
     "$(_run "$_TMP/slash" '' "$_populated" | cut -d' ' -f1)"
 
 echo "=== the launch repoint refuses a Studio cache the backend could not fill ==="
-# shared with an unwritable STUDIO_HOME: repointing would hand the backend a cache uv aborts on.
 if [ "$(id -u)" = "0" ]; then
     echo "  SKIP: unwritable-root launch case (root writes through the mode bits)"
 else
@@ -396,8 +387,6 @@ else
 fi
 
 echo "=== the same answers under a real /bin/sh, and under the errexit install.sh runs with ==="
-# install.sh runs under /bin/sh (dash, busybox ash) with set -e, so re-run the core verdicts
-# across every available /bin/sh with errexit both ways.
 _SH_SAVED="$_SH"
 for _alt in /bin/sh /bin/bash; do
     [ -x "$_alt" ] || continue
@@ -426,7 +415,6 @@ done
 _SH="$_SH_SAVED"
 
 echo "=== a Studio cache with a bucket uv cannot use is not a fallback either ==="
-# A root-owned bucket or dangling link leaves the root writable while uv still aborts on it.
 _brokenstudio="$_TMP/brokenstudio"
 mkdir -p "$_brokenstudio/cache/uv"
 ln -s "$_TMP/no-such-target" "$_brokenstudio/cache/uv/archive-v0"
@@ -443,7 +431,6 @@ _out=$(_run "$_TMP/okstudio" '' "$_cold_default")
 assert_eq "an intact Studio cache still wins"   "studio"     "$(echo "$_out" | cut -d' ' -f1)"
 
 echo "=== a marker naming a directory that is gone is stale, not a decision ==="
-# A marker naming a deleted cache must not abandon a warm Studio cache.
 _stale=$_TMP/stalemarker
 mkdir -p "$_stale/studio/cache/uv/archive-v0/torch"
 : > "$_stale/studio/cache/uv/archive-v0/torch/libtorch.so"
@@ -456,14 +443,13 @@ assert_eq "a warm default still outranks a stale marker" "shared" \
     "$(_run "$_stale/studio" '' "$_populated" | cut -d' ' -f1)"
 
 echo "=== a root we can create in but not unlink from is not writable ==="
-# Create succeeding does not mean uv can rename into it (NTFS DELETE ACE, append-only dirs).
-# Simulated with a failing rm, since mode bits cannot express it.
+# A failing rm simulates create-but-no-unlink roots; mode bits cannot express it.
 _probe_unlink_case() {
     # shellcheck disable=SC2317
     rm() { return 1; }
     if _uv_cache_root_is_writable "$1"; then echo writable; else echo unwritable; fi
 }
-# A failed delete that leaves nothing behind counts as a delete (indexer holding the handle).
+# A failed delete that leaves nothing behind counts as a delete.
 _probe_gone_case() {
     # shellcheck disable=SC2317
     rm() { command rm -f "$@" 2>/dev/null; return 1; }

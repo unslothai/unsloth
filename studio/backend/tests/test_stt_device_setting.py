@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Voice Settings "Load into" persisted for cold STT API loads (#15280)."""
-
 from pathlib import Path
 import sys
 
@@ -61,7 +59,7 @@ def test_env_locks_settings(monkeypatch):
 
 
 def test_an_explicit_auto_is_saved_so_another_browser_adopts_it():
-    """Unset and a chosen Auto both read as auto, but only a choice stops a browser migrating its own."""
+    """Unset and chosen Auto read alike, but only a choice stops a browser migrating its own."""
     assert _put("auto").saved is True
     assert settings_routes.get_stt_device_setting(current_subject = "owner").device == "auto"
     assert _put("cpu").saved is True

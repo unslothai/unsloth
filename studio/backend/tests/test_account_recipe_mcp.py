@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's recipe MCP providers obey the chat MCP network boundary: no loopback, no LAN."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,7 @@ _PRIVATE_ENDPOINTS = (
 
 @pytest.fixture(autouse = True)
 def data_designer_stub(monkeypatch, tmp_path):
-    """Stand in for the recipe engine's provider classes, which are an Unsloth-only plugin absent on CI."""
+    """data_designer is an Unsloth-only plugin absent on CI, so stub its provider classes."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
 
@@ -91,7 +89,6 @@ def test_single_account_installs_keep_recipe_mcp(monkeypatch):
 
 
 def test_managed_recipe_stdio_provider_is_still_dropped(monkeypatch):
-    """The network refusal must not turn the host gate's silent drop of a local command into an error."""
     from core.data_recipe.service import build_mcp_providers
 
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
@@ -116,7 +113,6 @@ def _provider_recipe(endpoint: str) -> dict:
     ),
 )
 def test_managed_recipe_model_provider_must_be_public(endpoint):
-    """The engine dials providers itself, so a managed recipe cannot point one at loopback or the LAN."""
     from core.data_recipe.service import build_model_providers
 
     with pytest.raises(HTTPException) as refused:
@@ -132,7 +128,7 @@ def test_managed_recipe_model_provider_on_a_public_https_address_is_kept():
 
 
 def test_managed_recipe_model_provider_over_plain_http_is_refused():
-    """The engine re-resolves the name when it connects, so only TLS pins the peer; plain HTTP is refused."""
+    """The engine re-resolves the name when it connects, so only TLS pins the peer."""
     from core.data_recipe.service import build_model_providers
 
     with pytest.raises(HTTPException) as refused:

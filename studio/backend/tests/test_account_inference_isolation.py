@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import collections
 import asyncio
 import dataclasses
 import threading
@@ -49,6 +50,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(gpu_arbiter, "_owner_account", None)
     monkeypatch.setattr(inference, "_CANCEL_REGISTRY", {})
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
+    monkeypatch.setattr(inference, "_RECENT_EXITS", collections.OrderedDict())
     active_generations.reset_for_tests()
     yield
     active_generations.reset_for_tests()
@@ -198,7 +200,12 @@ def test_active_generation_and_cancel_id_routes_are_scoped(monkeypatch):
             assert client.post("/api/inference/cancel", json = {"cancel_id": "same-id"}).json() == {
                 "cancelled": 1
             }
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "cancelling"
+        with client_for(BOB) as client:
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "running"
         assert mine.is_set() and not theirs.is_set()
+    with client_for(BOB) as client:
+        assert client.get("/api/inference/cancel/same-id").json()["state"] == "stopped"
 
 
 def test_pending_cancel_and_recreated_username_do_not_cross_accounts():
@@ -608,6 +615,30 @@ def test_custom_stt_models_are_filtered_before_openai_listing(monkeypatch):
     assert run_as(ALICE, inference._stt_model_objects, 1, 1)[0]["loaded"]
 
 
+def test_a_whisper_cpp_copy_is_offered_only_to_the_accounts_that_may_use_it(monkeypatch):
+    from core.inference import stt_ggml_sidecar, stt_mtmd_sidecar, stt_sidecar
+
+    monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: True)
+    monkeypatch.setattr(
+        stt_ggml_sidecar, "_cached_model_path", lambda size: "/x" if size == "small" else None
+    )
+    monkeypatch.setattr(stt_sidecar, "is_available", lambda model = None: True)
+    monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda model: False)
+    monkeypatch.setattr(stt_mtmd_sidecar, "is_available", lambda: False)
+    monkeypatch.setattr(inference, "_downloaded_custom_stt_ids", lambda at: ())
+    run_as(ALICE, access.record_model_grant, "unslothai/whisper-small-GGUF")
+    assert run_as(BOB, inference._default_stt_engine, None) == "transformers"
+    assert run_as(BOB, inference._stt_model_objects, 1, 1) == []
+    assert run_as(ALICE, inference._default_stt_engine, None) == "gguf"
+    rows = run_as(ALICE, inference._stt_model_objects, 1, 1)
+    assert [row["id"] for row in rows] == ["unsloth/whisper-small"]
+    # A Transformers copy only another account may use does not take the call.
+    monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda model: True)
+    assert run_as(ALICE, inference._default_stt_engine, None) == "gguf"
+    assert run_as(ALICE, inference._stt_model_objects, 1, 1) == rows
+    assert run_as(BOB, inference._stt_model_objects, 1, 1) == []
+
+
 @pytest.mark.parametrize("kind", ["images", "video"])
 def test_private_cpu_media_residents_hide_progress_and_refuse_generation_and_unload(
     monkeypatch, kind
@@ -733,7 +764,7 @@ def test_every_model_load_worker_is_pinned_to_its_account():
 
     def _is_run_load(value):
         # A target may be wrapped (carry_load_budget(self._run_load)); the worker is still _run_load.
-        if isinstance(value, ast.Call) and value.args:
+        while isinstance(value, ast.Call) and value.args:
             value = value.args[0]
         return isinstance(value, ast.Attribute) and value.attr == "_run_load"
 

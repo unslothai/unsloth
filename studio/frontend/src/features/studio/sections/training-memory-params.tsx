@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -11,11 +12,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TabsContent } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
   isRawTextDatasetFormat,
@@ -32,17 +28,21 @@ import {
   type LoraBasePrecision,
   type QatScheme,
 } from "@/types/training";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useId } from "react";
+import { type ReactElement, useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow } from "./params-section-controls";
+import {
+  HYPERPARAMETERS_GUIDE_URL,
+  ParamsRow,
+  ParamsSliderRow,
+} from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
 import {
   int8FullFinetuningSupported,
   lowPrecisionSupported,
+  loraPrecisionRefusal,
   offloadHardwareSupported,
   offloadSupported,
+  qatDistillAllowed,
 } from "@/features/training/api/mappers";
 import { useSystemInfo } from "@/hooks/use-system";
 
@@ -75,19 +75,10 @@ function PackingOption({
         {t("studio.params.enablePacking")}
       </label>
       {isMac && (
-        <Tooltip>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              className="text-foreground/70 hover:text-foreground"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} className="size-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>
-            Packing is not supported on Apple Silicon (MLX).
-          </TooltipContent>
-        </Tooltip>
+        <FieldHint
+          text="Packing is not supported on Apple Silicon (MLX)."
+          label={t("studio.params.enablePacking")}
+        />
       )}
     </div>
   );
@@ -133,6 +124,7 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
   fp8_lora: "FP8 LoRA",
   fp8: "FP8",
   fp8_block: "FP8 block",
+  fp8_block_experts: "FP8 block + MoE",
   nvfp4: "NVFP4",
   mxfp4: "MXFP4",
   int4: "INT4",
@@ -147,7 +139,15 @@ const LOW_PRECISION_LABELS: Record<string, string> = {
 export function TrainingMemoryParams(): ReactElement {
   const t = useT();
   const isMac = usePlatformStore((state) => state.deviceType === "mac");
-  const system = useSystemInfo();
+  // Core's LoRA precision verdict arrives some seconds after the Train page first asks for it: poll until it does.
+  const [precisionPending, setPrecisionPending] = useState(false);
+  const system = useSystemInfo({
+    pollMs: precisionPending ? 5000 : undefined,
+    probeLoraPrecision: true,
+  });
+  const precisionUnknown =
+    system.status === "ready" && system.lora_precision_support === null;
+  useEffect(() => setPrecisionPending(precisionUnknown), [precisionUnknown]);
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       selectedModel: state.selectedModel,
@@ -160,6 +160,7 @@ export function TrainingMemoryParams(): ReactElement {
       ggufInt8Base: state.ggufInt8Base,
       loraBasePrecision: state.loraBasePrecision,
       qatScheme: state.qatScheme,
+      qatDistill: state.qatDistill,
       fullFinetuningPrecision: state.fullFinetuningPrecision,
       offloadOptimizerState: state.offloadOptimizerState,
       trainingGguf: state.trainingGguf,
@@ -177,6 +178,7 @@ export function TrainingMemoryParams(): ReactElement {
       setGgufInt8Base: state.setGgufInt8Base,
       setLoraBasePrecision: state.setLoraBasePrecision,
       setQatScheme: state.setQatScheme,
+      setQatDistill: state.setQatDistill,
       setFullFinetuningPrecision: state.setFullFinetuningPrecision,
       setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
@@ -194,11 +196,14 @@ export function TrainingMemoryParams(): ReactElement {
     store.isEmbeddingModel ||
     store.isDecision
   );
-  // Packed GGUF LoRA is NVIDIA only.
+  // Packed GGUF LoRA is NVIDIA / ROCm only.
   const showGgufInt8Base =
     !isMac &&
     store.trainingGguf != null &&
     store.trainingGguf.model === store.selectedModel;
+  // Core's reason when its int8 / fp8 frozen-base kernels cannot run on this GPU: the pick is disabled, not hidden.
+  const ggufInt8Refusal = loraPrecisionRefusal(system, "gguf_int8_base");
+  const fp8LoraRefusal = loraPrecisionRefusal(system, "fp8_lora");
   const trainsOnCpu = usePlatformStore((state) => state.isCpuTrainingHost());
   const showLowPrecision = !isMac && lowPrecisionSupported(store, system, trainsOnCpu);
   const showLoraBasePrecision = showLowPrecision && store.trainingMethod !== "full";
@@ -220,21 +225,8 @@ export function TrainingMemoryParams(): ReactElement {
       {showVisionImageSize && (
         <ParamsRow
           label="Image Size"
-          tooltip={
-            <>
-              Resize images by maximum side length. Default uses the model image
-              size. Larger images use up more context. Does not upscale or
-              change aspect ratio.{" "}
-              <a
-                href="https://unsloth.ai/docs/basics/vision-fine-tuning"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-primary underline"
-              >
-                Read more
-              </a>
-            </>
-          }
+          tooltip="Resize images by maximum side length. Default uses the model image size. Larger images use up more context. Does not upscale or change aspect ratio."
+          docsHref="https://unsloth.ai/docs/basics/vision-fine-tuning"
         >
           <Select
             value={
@@ -270,19 +262,8 @@ export function TrainingMemoryParams(): ReactElement {
       )}
       <ParamsRow
         label={t("studio.params.gradCheckpoint")}
-        tooltip={
-          <>
-            {t("studio.params.gradCheckpointTooltip")}{" "}
-            <a
-              href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary underline"
-            >
-              {t("studio.params.readMore")}
-            </a>
-          </>
-        }
+        tooltip={t("studio.params.gradCheckpointTooltip")}
+        docsHref={HYPERPARAMETERS_GUIDE_URL}
       >
         <Select
           value={store.gradientCheckpointing}
@@ -305,52 +286,91 @@ export function TrainingMemoryParams(): ReactElement {
         </Select>
       </ParamsRow>
       {showGgufInt8Base && (
-        <ParamsRow
-          label={t("studio.params.ggufInt8Base")}
-          tooltip={t("studio.params.ggufInt8BaseTooltip")}
-        >
-          <Select
-            value={store.ggufInt8Base}
-            onValueChange={(value) =>
-              store.setGgufInt8Base(value as GgufInt8Base)
-            }
+        <>
+          <ParamsRow
+            label={t("studio.params.ggufInt8Base")}
+            tooltip={t("studio.params.ggufInt8BaseTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="gguf-int8-base">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="auto">{t("studio.params.offloadAuto")}</SelectItem>
-              <SelectItem value="on">{t("studio.params.ggufInt8On")}</SelectItem>
-              <SelectItem value="off">{t("studio.params.offloadOff")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.ggufInt8Base}
+              onValueChange={(value) =>
+                store.setGgufInt8Base(value as GgufInt8Base)
+              }
+            >
+              <SelectTrigger className="w-32" data-testid="gguf-int8-base">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">
+                  {t("studio.params.offloadAuto")}
+                </SelectItem>
+                <SelectItem
+                  value="on"
+                  disabled={ggufInt8Refusal != null}
+                  title={ggufInt8Refusal ?? undefined}
+                >
+                  {t("studio.params.ggufInt8On")}
+                </SelectItem>
+                <SelectItem value="off">
+                  {t("studio.params.offloadOff")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          {ggufInt8Refusal != null && (
+            <p
+              className="-mt-2 text-xs text-muted-foreground"
+              data-testid="gguf-int8-base-refusal"
+            >
+              {ggufInt8Refusal}
+            </p>
+          )}
+        </>
       )}
       {showLoraBasePrecision && (
-        <ParamsRow
-          label={t("studio.params.loraBasePrecision")}
-          tooltip={t("studio.params.loraBasePrecisionTooltip")}
-        >
-          <Select
-            value={store.loraBasePrecision}
-            onValueChange={(value) =>
-              store.setLoraBasePrecision(value as LoraBasePrecision)
-            }
+        <>
+          <ParamsRow
+            label={t("studio.params.loraBasePrecision")}
+            tooltip={t("studio.params.loraBasePrecisionTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="lora-base-precision">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {LORA_BASE_PRECISIONS.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value === "default"
-                    ? t("studio.params.precisionDefault")
-                    : LOW_PRECISION_LABELS[value]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.loraBasePrecision}
+              onValueChange={(value) =>
+                store.setLoraBasePrecision(value as LoraBasePrecision)
+              }
+            >
+              <SelectTrigger className="w-40" data-testid="lora-base-precision">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {LORA_BASE_PRECISIONS.map((value) => (
+                  <SelectItem
+                    key={value}
+                    value={value}
+                    disabled={value === "fp8_lora" && fp8LoraRefusal != null}
+                    title={
+                      value === "fp8_lora"
+                        ? (fp8LoraRefusal ?? undefined)
+                        : undefined
+                    }
+                  >
+                    {value === "default"
+                      ? t("studio.params.precisionDefault")
+                      : LOW_PRECISION_LABELS[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          {fp8LoraRefusal != null && store.loraBasePrecision === "fp8_lora" && (
+            <p
+              className="-mt-2 text-xs text-muted-foreground"
+              data-testid="fp8-lora-refusal"
+            >
+              {fp8LoraRefusal}
+            </p>
+          )}
+        </>
       )}
       {showFullFinetuningPrecision && (
         <ParamsRow
@@ -382,32 +402,45 @@ export function TrainingMemoryParams(): ReactElement {
         </ParamsRow>
       )}
       {showLowPrecision && (
-        <ParamsRow
-          label={t("studio.params.qatScheme")}
-          tooltip={t("studio.params.qatSchemeTooltip")}
-        >
-          <Select
-            value={store.qatScheme}
-            onValueChange={(value) => store.setQatScheme(value as QatScheme)}
+        <>
+          <ParamsRow
+            label={t("studio.params.qatScheme")}
+            tooltip={t("studio.params.qatSchemeTooltip")}
           >
-            <SelectTrigger className="w-32" data-testid="qat-scheme">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {QAT_SCHEMES.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value === "none"
-                    ? t("studio.params.offloadOff")
-                    : LOW_PRECISION_LABELS[value]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </ParamsRow>
+            <Select
+              value={store.qatScheme}
+              onValueChange={(value) => store.setQatScheme(value as QatScheme)}
+            >
+              <SelectTrigger className="w-32" data-testid="qat-scheme">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {QAT_SCHEMES.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {value === "none"
+                      ? t("studio.params.offloadOff")
+                      : LOW_PRECISION_LABELS[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          <ParamsSliderRow
+            label={t("studio.params.qatDistill")}
+            tooltip={t("studio.params.qatDistillTooltip")}
+            value={qatDistillAllowed(store) ? store.qatDistill : 0}
+            onChange={store.setQatDistill}
+            min={0}
+            max={1}
+            step={0.05}
+            disabled={!qatDistillAllowed(store)}
+            testId="qat-distill"
+          />
+        </>
       )}
-      {!isMac && offloadHardwareSupported(system) && offloadSupported(store) && (
-        <OffloadLayersParams />
-      )}
+      {!isMac &&
+        offloadHardwareSupported(system) &&
+        offloadSupported(store) && <OffloadLayersParams />}
       {showOffloadOptimizerState && (
         <ParamsRow
           label={t("studio.params.offloadOptimizerState")}

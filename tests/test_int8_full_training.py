@@ -23,7 +23,7 @@ def test_registry_entry():
     assert r.gate("rocm").status == "refused" and r.gate("rocm").reason
     for gpu in ("sm80", "sm120"):
         assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
-    # Opt-in only: no GPU runs it by default or under float8_training = True.
+    # Opt-in only: not on by default or under float8_training = True.
     assert all(g.status != "named" for g in r.gates.values())
 
 
@@ -125,7 +125,6 @@ def test_gemms_match_bf16_and_engage(compiled):
 
     assert rel(y, y_ref) < 2e-2
     assert rel(x1.grad, x2.grad) < 2e-2
-    # The weight gradient is the same 16-bit GEMM on the same activations.
     torch.testing.assert_close(layer.weight.grad, ref.weight.grad, rtol = 1e-2, atol = 1e-3)
     torch.testing.assert_close(layer.bias.grad, ref.bias.grad, rtol = 1e-2, atol = 1e-3)
 
@@ -167,7 +166,7 @@ def test_outlier_rows_keep_a_16bit_gemm(monkeypatch):
 
 
 def test_conversion_follows_accelerate_hooks(monkeypatch):
-    # A device_map dispatch hook keeps the bound forward as _old_forward; it must run the int8 class.
+    # Accelerate dispatch hooks keep forward as _old_forward, which must run int8.
     from accelerate.hooks import ModelHook, add_hook_to_module
     from unsloth.kernels.int8_training import Int8TrainingLinear
 
@@ -182,7 +181,7 @@ def test_conversion_follows_accelerate_hooks(monkeypatch):
 
 
 def test_float32_master_weights(monkeypatch):
-    # float16 full finetuning keeps float32 master weights: the GEMMs run in the activation dtype, the grad stays float32.
+    # float16 full finetuning keeps float32 masters and grads; GEMMs run in activation dtype.
     from unsloth.kernels import int8_training as IT
 
     seen = []
@@ -204,3 +203,117 @@ def test_float32_master_weights(monkeypatch):
     )
     layer = torch.nn.Linear(128, 256)
     assert IT.eligible_linear(layer) is None
+
+
+def _no_bfloat16(monkeypatch):
+    from unsloth.models import loader
+    monkeypatch.setattr(loader, "is_bfloat16_supported", lambda *a, **k: False)
+    return loader
+
+
+def test_float32_load_without_bfloat16_is_refused_before_any_load(monkeypatch):
+    # Without bfloat16, float32 trains without autocast, so int8 layers would take F.linear.
+    loader = _no_bfloat16(monkeypatch)
+    with pytest.raises(ValueError, match = "float32 without autocast"):
+        loader.FastModel.from_pretrained(
+            model_name = "unsloth/does-not-exist",
+            full_finetuning = True,
+            float8_training = "int8",
+            dtype = torch.float32,
+        )
+
+
+def test_forced_float32_family_without_bfloat16_is_refused_before_weights_load(
+    monkeypatch, tmp_path
+):
+    import json
+
+    loader = _no_bfloat16(monkeypatch)
+    config = {
+        "architectures": ["Gemma3ForCausalLM"],
+        "model_type": "gemma3_text",
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "num_hidden_layers": 1,
+        "head_dim": 128,
+        "vocab_size": 512,
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match = "cannot run in float16"):
+        loader.FastModel.from_pretrained(
+            model_name = str(tmp_path), full_finetuning = True, float8_training = "int8"
+        )
+
+
+_FAMILY_ENV = (
+    "UNSLOTH_MODEL_NAME",
+    "UNSLOTH_DISABLE_STATIC_GENERATION",
+    "UNSLOTH_FORCE_CUSTOM_DTYPE",
+    "UNSLOTH_FORCE_FLOAT32",
+)
+
+
+def test_forced_float32_refusal_leaves_no_family_env_behind(monkeypatch, tmp_path):
+    # A refused load must not leak UNSLOTH_FORCE_FLOAT32 or the family name to the next load.
+    import json
+    import os
+
+    loader = _no_bfloat16(monkeypatch)
+    for name in _FAMILY_ENV:
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_MODEL_NAME", "previous")
+    config = {
+        "architectures": ["Gemma3ForCausalLM"],
+        "model_type": "gemma3_text",
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "num_hidden_layers": 1,
+        "head_dim": 128,
+        "vocab_size": 512,
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    before = {name: os.environ.get(name) for name in _FAMILY_ENV}
+    with pytest.raises(ValueError, match = "cannot run in float16"):
+        loader.FastModel.from_pretrained(
+            model_name = str(tmp_path), full_finetuning = True, float8_training = "int8"
+        )
+    assert {name: os.environ.get(name) for name in _FAMILY_ENV} == before
+
+
+def test_language_model_4bit_config_compute_dtype_is_not_a_float32_request(monkeypatch):
+    # BitsAndBytesConfig defaults compute dtype to float32; that is not a dtype request.
+    from transformers import BitsAndBytesConfig
+
+    loader = _no_bfloat16(monkeypatch)
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(float8_training, **kwargs):
+        seen.append(kwargs.get("user_float32", False))
+        raise _Stop
+
+    monkeypatch.setattr(loader, "refuse_int8_training_in_float32", _capture)
+    for entry in (loader.FastModel, loader.FastLanguageModel):
+        with pytest.raises(_Stop):
+            entry.from_pretrained(
+                model_name = "unsloth/does-not-exist",
+                full_finetuning = True,
+                float8_training = "int8",
+                quantization_config = BitsAndBytesConfig(load_in_4bit = True),
+            )
+    assert seen == [False, False]
+
+
+def test_float32_refusal_only_without_bfloat16():
+    refuse = f8t.refuse_int8_training_in_float32
+    refuse("int8_rotated_full", supports_bfloat16 = True, user_float32 = True, forced_float32 = True)
+    refuse("int8_rotated_full", supports_bfloat16 = False)
+    refuse("tensorwise", supports_bfloat16 = False, user_float32 = True, forced_float32 = True)
+    with pytest.raises(ValueError):
+        refuse("int8_rotated_full", supports_bfloat16 = False, user_float32 = True)

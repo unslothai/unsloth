@@ -41,7 +41,7 @@ run_escapes() {
             UNSLOTH_TORCH_INDEX_URL UNSLOTH_TORCH_INDEX_FAMILY
         SUBSTEPS=""
         substep() { SUBSTEPS="$SUBSTEPS|$1"; }
-        # awk lifts _fast_path_escapes alone, so its dependencies are stubbed.
+        # Only _fast_path_escapes is extracted, so stub its dependencies.
         _uv_offline_requested() { [ "$_UV_OFFLINE" = true ]; }
         # shellcheck disable=SC1090
         . "$WORK/escapes.sh"
@@ -56,7 +56,7 @@ assert_eq "exit 0 forces the dependency pass, and says why" \
 assert_eq "exit 1 keeps the fast path silently" "true" "$(run_escapes 1)"
 
 echo "=== a probe that cannot answer keeps the fast path ==="
-# 2 is an unknown flag: an older install_python_stack.py beside a newer setup.sh.
+# 2 means unknown flag: old install_python_stack.py, new setup.sh.
 for rc in 2 126 127 137; do
     assert_eq "exit $rc keeps the fast path" "true" "$(run_escapes "$rc")"
 done

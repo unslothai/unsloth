@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# Build the unsloth-blackwell image on any Linux host with Docker. The build host's
-# GPU is NOT used: nvcc cross-compiles.
-#
-# Usage:
-#   ./build.sh                 # builds unsloth-blackwell:latest pinned to unsloth main
-#   ./build.sh --rocm          # builds unsloth-rocm:latest for AMD GPUs
-#   TAG=2026.05.1 ./build.sh   # custom tag
-#   UNSLOTH_REF=v2026.5.6 UNSLOTH_ZOO_REF=v2026.5.4 ./build.sh   # pin git refs
-#
-# ROCm: the default is the ROCm 7.2.4 base with the pytorch.org rocm7.2 wheels
-# (RDNA2, RDNA3, RDNA4, CDNA). Strix APUs and RDNA4 cards get AMD's per-arch
-# wheels with --gfx (or ROCM_GFX=...), which switches the index to
-# repo.amd.com/rocm/whl/<family>/ and the torch 2.11 line, as install.sh does:
-#   ./build.sh --rocm --gfx gfx1151        # Strix Halo
-#   ROCM_GFX=gfx1201 ./build.sh --rocm     # RX 9070 XT
-# gfx906 (Radeon VII / MI50) needs the last base that carries it, and --gfx gfx906
-# leaves out bitsandbytes (no prebuilt gfx906 kernels):
-#   ROCM_VERSION=6.3.4 ./build.sh --rocm --gfx gfx906
+# The build host's GPU is not used; --gfx gfx906 also needs ROCM_VERSION=6.3.4, the last base carrying it.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -59,7 +42,6 @@ resolve_git_ref() {
     local repo="$1" ref="$2" ls_out sha
     printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' && { printf '%s' "$ref"; return 0; }
     command -v git >/dev/null 2>&1 || { printf '%s' "$ref"; return 0; }
-    # ls-remote fails only when the remote is unreachable; warn and pass the name through.
     # Also ask for ${ref}^{}: an annotated tag's own sha is not a commit, so uv refuses it.
     if ! ls_out="$(git ls-remote "$repo" "$ref" "${ref}^{}" 2>/dev/null)"; then
         echo "warning: ${repo} unreachable; passing mutable ref '${ref}' (docker may reuse a cached layer)" >&2
@@ -67,13 +49,12 @@ resolve_git_ref() {
         return 0
     fi
     sha="$(printf '%s\n' "$ls_out" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
-    [ -n "$sha" ] || sha="$ref"     # not a branch/tag: a short sha or already-gone ref
+    [ -n "$sha" ] || sha="$ref"
     printf '%s' "$sha"
 }
 UNSLOTH_REF="$(resolve_git_ref https://github.com/unslothai/unsloth "$UNSLOTH_REF")"
 UNSLOTH_ZOO_REF="$(resolve_git_ref https://github.com/unslothai/unsloth-zoo "$UNSLOTH_ZOO_REF")"
-# Freeze the notebooks ref for the same layer-cache reason. Dockerfile.rocm carries neither
-# the notebooks nor the llama.cpp prebuilt.
+# Dockerfile.rocm carries neither the notebooks nor the llama.cpp prebuilt.
 if [[ $ROCM -eq 0 ]]; then
 UNSLOTH_NOTEBOOKS_REF="$(resolve_git_ref https://github.com/unslothai/notebooks "$UNSLOTH_NOTEBOOKS_REF")"
 
@@ -134,7 +115,6 @@ echo "  unsloth        @${UNSLOTH_REF}"
 echo "  unsloth-zoo    @${UNSLOTH_ZOO_REF}"
 echo "  llama.cpp      ${LLAMA_PREBUILT_TAG}"
 echo "  notebooks      @${UNSLOTH_NOTEBOOKS_REF}"
-# Read the arch list from the Dockerfile rather than repeating it.
 ARCH_LIST="$(sed -n 's/^[[:space:]]*TORCH_CUDA_ARCH_LIST="\([^"]*\)".*/\1/p' \
              Dockerfile | head -n1)"
 echo "  arch list      ${ARCH_LIST:-unknown}"

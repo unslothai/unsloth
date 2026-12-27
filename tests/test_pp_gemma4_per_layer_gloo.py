@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 E2B / E4B per-layer inputs and KV-shared layers under pipeline parallel: gloo vs one process, fp32."""
-
 import multiprocessing
 import os
 
@@ -37,7 +35,6 @@ def _shift_received(
     inputs_embeds,
     per_layer_inputs = None,
 ):
-    """Fault: a later stage reads the projection columns of the next layer instead of its own."""
     out = ppn.__dict__["_true_ple_project"](ctx, decoder, original, inputs_embeds, None)
     if ctx.active and not ctx.is_first:
         out = out.roll(1, dims = 2)
@@ -55,7 +52,6 @@ def _zero_received(
     inputs_embeds,
     per_layer_inputs = None,
 ):
-    """Fault: a later stage gets no projection (only its token table columns)."""
     out = ppn.__dict__["_true_ple_project"](ctx, decoder, original, inputs_embeds, None)
     if ctx.active and not ctx.is_first:
         out = out * 0

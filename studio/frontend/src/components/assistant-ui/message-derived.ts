@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Computed once per revision (#12552): assistant-ui rebuilds `parts` / `content` / `messages` on
-// any change and keeps the same array otherwise, so the array identity is the revision key.
+// assistant-ui keeps arrays until changed, so array identity is the revision key (#12552).
 
 import { isRenderableRenderHtmlToolPart } from "../../features/chat/artifacts/html-fences.ts";
-import { searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
+import { placedImageTokens, searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
 import {
   type CompactionMarker,
   type ContextTruncation,
@@ -49,11 +48,14 @@ export const partsHaveRenderableRenderHtmlTool = memoOnArray(
   (parts: readonly unknown[]) => parts.some(isRenderableRenderHtmlToolPart),
 );
 
-export const partsTextKey = memoOnArray((parts: readonly PartLike[]) =>
-  JSON.stringify(
-    parts.filter((part) => part.type === "text").map((part) => part.text),
-  ),
-);
+export const partsImageTokens = memoOnArray((parts: readonly PartLike[]) => {
+  let tokens = "";
+  for (const part of parts) {
+    if (part.type === "text" && typeof part.text === "string")
+      tokens += placedImageTokens(part.text);
+  }
+  return tokens;
+});
 
 export const partsHaveNonEmptyText = memoOnArray((parts: readonly PartLike[]) =>
   parts.some(
@@ -70,7 +72,7 @@ export const partsSearchImagesSignature = memoOnArray(
   ) => searchImagesSignature(parts),
 );
 
-// Slices of one joined string (as answerTextFromParts joins); a string per part was quadratic.
+// Slices of one joined string; a string per part was quadratic.
 const precedingTextLayout = memoOnArray(
   (parts: ReadonlyArray<{ type: string; text?: unknown }>) => {
     const texts: string[] = [];
@@ -129,15 +131,19 @@ export const compactionNoticeMessageIds = memoOnArray(
   },
 );
 
+type ToolDividers = ReadonlyMap<string, readonly ContextTruncation[]>;
+
 type CompactionDividers = {
   rows: ReadonlyMap<string, ContextTruncation>;
   /** Keyed by reply: tool call ids are only unique within one. */
-  afterToolCalls: ReadonlyMap<string, CompactionMarker>;
+  afterToolCalls: ReadonlyMap<string, ToolDividers>;
+  toolDividerCount: number;
 };
 
 const NO_COMPACTION_DIVIDERS: CompactionDividers = {
   rows: new Map(),
   afterToolCalls: new Map(),
+  toolDividerCount: 0,
 };
 
 function compactionMarkersOf(
@@ -151,27 +157,49 @@ function compactionMarkersOf(
     : null;
 }
 
-function hasToolCall(message: MessageLike, toolCallId: string): boolean {
+function toolCallIds(message: MessageLike): Set<string> {
   const { parts, content } = message as { parts?: unknown; content?: unknown };
   const list = Array.isArray(parts) ? parts : content;
-  return (
-    Array.isArray(list) &&
-    list.some(
-      (part) =>
-        (part as { type?: string }).type === "tool-call" &&
-        (part as { toolCallId?: string }).toolCallId === toolCallId,
-    )
-  );
+  const ids = new Set<string>();
+  if (Array.isArray(list)) {
+    for (const part of list) {
+      if (part.type === "tool-call") ids.add(part.toolCallId);
+    }
+  }
+  return ids;
 }
 
-/** Request-start fits go above their prompt, a reply's last in-loop fit after the tool call it followed. */
+function replyDividers(
+  markers: readonly CompactionMarker[],
+  previousBoundary: number,
+  calls: Set<string>,
+) {
+  const byCall = new Map<string, ContextTruncation[]>();
+  let row: ContextTruncation | undefined;
+  let count = 0;
+  for (const { afterToolCallId: id, truncation } of markers) {
+    if (!shouldShowCompactionNotice(truncation, previousBoundary)) continue;
+    previousBoundary = Math.max(previousBoundary, compactionBoundary(truncation));
+    if (id === null || !calls.has(id)) {
+      row ??= truncation;
+      continue;
+    }
+    const fits = byCall.get(id);
+    if (fits) fits.push(truncation);
+    else byCall.set(id, [truncation]);
+    count += 1;
+  }
+  return { byCall, row, count, boundary: previousBoundary };
+}
+
 const compactionDividers = memoOnArray(
   (messages: readonly MessageLike[]): CompactionDividers => {
     const notices = compactionNoticeMessageIds(messages);
-    // streamed tokens create new arrays, so reuse this result until a thread compacts.
+    // Reuse the empty result: streamed tokens create new arrays.
     if (notices.size === 0) return NO_COMPACTION_DIVIDERS;
     const rows = new Map<string, ContextTruncation>();
-    const afterToolCalls = new Map<string, CompactionMarker>();
+    const afterToolCalls = new Map<string, ToolDividers>();
+    let toolDividerCount = 0;
     let previous: MessageLike | undefined;
     let previousBoundary = 0;
     for (const message of messages) {
@@ -179,28 +207,18 @@ const compactionDividers = memoOnArray(
       const markers =
         message.role === "assistant" ? compactionMarkersOf(message) : null;
       if (markers) {
-        // Only the last reset matters: everything above it was out of the model's view.
-        let lastInLoop: CompactionMarker | null = null;
-        for (const marker of markers) {
-          if (!shouldShowCompactionNotice(marker.truncation, previousBoundary)) {
-            continue;
-          }
-          previousBoundary = Math.max(
-            previousBoundary,
-            compactionBoundary(marker.truncation),
-          );
-          if (
-            marker.afterToolCallId !== null &&
-            hasToolCall(message, marker.afterToolCallId)
-          ) {
-            lastInLoop = marker;
-          } else if (!rows.has(row)) {
-            rows.set(row, marker.truncation);
-          }
-        }
-        if (lastInLoop?.afterToolCallId) {
-          afterToolCalls.set(message.id, lastInLoop);
-        }
+        const calls = toolCallIds(message);
+        const derive = () => replyDividers(markers, previousBoundary, calls);
+        // A missing anchor can return on the next token. Cache only complete replies.
+        const reply = markers.every(
+          ({ afterToolCallId: id }) => id === null || calls.has(id),
+        )
+          ? memoOnArrayByKey(markers, previousBoundary, derive)
+          : derive();
+        if (reply.row) rows.set(row, reply.row);
+        if (reply.byCall.size > 0) afterToolCalls.set(message.id, reply.byCall);
+        toolDividerCount += reply.count;
+        previousBoundary = reply.boundary;
       } else if (notices.has(message.id)) {
         const truncation = (
           message.metadata as {
@@ -217,7 +235,7 @@ const compactionDividers = memoOnArray(
     }
     return rows.size === 0 && afterToolCalls.size === 0
       ? NO_COMPACTION_DIVIDERS
-      : { rows, afterToolCalls };
+      : { rows, afterToolCalls, toolDividerCount };
   },
 );
 
@@ -227,12 +245,12 @@ export const compactionDividerRows = (
 
 export const compactionToolCallDividers = (
   messages: readonly MessageLike[],
-): ReadonlyMap<string, CompactionMarker> =>
+): ReadonlyMap<string, ToolDividers> =>
   compactionDividers(messages).afterToolCalls;
 
 export const compactionDividerCount = (
   messages: readonly MessageLike[],
 ): number => {
   const dividers = compactionDividers(messages);
-  return dividers.rows.size + dividers.afterToolCalls.size;
+  return dividers.rows.size + dividers.toolDividerCount;
 };

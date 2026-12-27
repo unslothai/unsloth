@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Layer-major gradient accumulation windows for sharded FSDP2 units: each unit is gathered once per window forward and
-backward and reduce-scattered once per step. Ranks issue the same collectives in order (a rank that stops early drains
-the others' gathers). With UNSLOTH_FSDP2_GA_SYNC=skip gradients are bitwise those of standard accumulation; with "each"
-they differ only by floating-point summation order."""
+"""Every rank must issue the same collectives in the same order."""
 
 import contextlib
 
@@ -270,6 +267,7 @@ class FSDP2LayerMajorProvider:
             ],
         }
         self.issued, self.resharded, self.reduced = set(), set(), 0
+        self.window_reduced = []  # groups backward_end already reduced this step
         self.root_was_sharded = all(g.is_sharded for g in _groups(self.root_state))
         stats = _half_gather_stats()
         self.saved["half"] = (
@@ -370,6 +368,7 @@ class FSDP2LayerMajorProvider:
             for g in groups:
                 g.reduce_grads = False
                 g.all_reduce_grads = False
+        self.window_reduced.extend(groups)
         unit.reshard()
         self.reduced += 1
         FSDP2_STATS["unit_reduces"] += 1
@@ -394,6 +393,10 @@ class FSDP2LayerMajorProvider:
         saved = self.saved
         self._pin_root(False)
         self._restore_flags(saved, reduce = True)
+        # Reduced units must not reduce again: post_backward would zero-fill their grads and reduce-scatter twice.
+        for g in self.window_reduced:
+            g.reduce_grads = False
+            g.all_reduce_grads = False
         self.root_state._state_ctx.is_last_backward = True
         try:
             if self.manual:

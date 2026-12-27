@@ -27,9 +27,7 @@ _TRL_DIGESTS = {
 }
 
 _logger = logging.getLogger(__name__)
-# torch 2.12-2.14 Dynamo fails tracing a checkpointed chunk loop of more than one chunk ("lift_tracked_freevar_to_input
-# should not be called on root SubgraphTracer"; fixed in 2.15). There a compiled call longer than one chunk stays a
-# graph break running eagerly; every other compiled call traces the chunk loop as one graph.
+# torch 2.12-2.14 Dynamo fails tracing a checkpointed loop of more than one chunk; fixed in 2.15.
 _TORCH_VERSION = tuple(
     int(v) for v in torch.__version__.split("+")[0].split(".")[:2] if v.isdigit()
 )
@@ -88,6 +86,29 @@ def _kernel():
     except (TypeError, ValueError):
         return None
     return fused_linear_logprobs
+
+
+def _takes_kwarg(kernel, name):
+    try:
+        return name in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _takes_tail(kernel):
+    return _takes_kwarg(kernel, "return_score_tail")
+
+
+def _stable_tail(log_probs, mask):
+    # log(1 - sum p) without logsumexp's rounding; keeps TRL's 1 - 1e-7 clamp (a lower floor changes the objective).
+    lp = torch.where(mask, log_probs, torch.full_like(log_probs, -math.inf))
+    m, i = lp.max(dim = -1, keepdim = True)
+    none = ~torch.isfinite(m)
+    m = torch.where(none, torch.zeros_like(m), m)
+    rest = torch.exp(lp - m).scatter(-1, i, 0.0).sum(dim = -1, keepdim = True)
+    log_sum = torch.clamp(m + torch.log1p(rest), max = -1e-7)
+    tail = torch.log(-torch.expm1(log_sum))
+    return torch.where(none, torch.zeros_like(tail), tail)
 
 
 def _fp32_logits(kernel, weight):
@@ -177,17 +198,39 @@ def _fused_jsd_loss(
     )
     candidate_mask = valid_candidate_mask.to(torch.bool)
     ids = torch.where(candidate_mask, target_ids, torch.full_like(target_ids, -1))
+    exact_tail = add_tail_bucket and _takes_tail(kernel)
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
-        _, student_scores = kernel(hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs)
-        with torch.no_grad():
-            _, per_token_entropy = kernel(
-                hidden_valid.detach(),
-                lm_head_weight.detach(),
-                torch.zeros_like(ids[:, 0]),
-                return_entropy = True,
-                entropy_requires_grad = False,
-                **{**kwargs, "bias": lm_head_bias.detach() if lm_head_bias is not None else None},
-            )
+        # The entropy metric reuses the score pass, which rows with no valid candidate skip; then it needs its own pass.
+        joined = (
+            os.environ.get("UNSLOTH_ASYNC_DISTILL_JOIN_ENTROPY", "1") != "0"
+            and _takes_kwarg(kernel, "return_score_entropy")
+            and bool(candidate_mask.any(-1).all())
+        )
+        score_kwargs = dict(kwargs, score_ids = ids)
+        if exact_tail:
+            # Through 1 - sum p a confident student's tail gradient cancels in fp32 (or is clamped to 0).
+            score_kwargs["return_score_tail"] = True
+        if joined:
+            score_kwargs["return_score_entropy"] = True
+        stats = kernel(hidden_valid, lm_head_weight, ids[:, 0], **score_kwargs)
+        student_scores = stats[1]
+        if exact_tail:
+            student_tail = stats[2]
+        if joined:
+            per_token_entropy = stats[-1].detach()
+        else:
+            with torch.no_grad():
+                _, per_token_entropy = kernel(
+                    hidden_valid.detach(),
+                    lm_head_weight.detach(),
+                    torch.zeros_like(ids[:, 0]),
+                    return_entropy = True,
+                    entropy_requires_grad = False,
+                    **{
+                        **kwargs,
+                        "bias": lm_head_bias.detach() if lm_head_bias is not None else None,
+                    },
+                )
 
     student_scores = student_scores.float()
     neg_inf = torch.full(
@@ -196,7 +239,26 @@ def _fused_jsd_loss(
     student_support_logps = torch.where(candidate_mask, student_scores, neg_inf)
     teacher_support_logps = torch.where(candidate_mask, teacher_target_logps, neg_inf)
 
-    if add_tail_bucket:
+    if exact_tail:
+        stock_log_probs, support_mask = module._add_tail_bucket(
+            student_support_logps, candidate_mask
+        )
+        # The kernel's tail counts each id once; TRL subtracts a repeated candidate per copy, so keep its tail there.
+        sorted_ids = torch.sort(ids, dim = -1).values
+        repeated = ((sorted_ids[..., 1:] == sorted_ids[..., :-1]) & (sorted_ids[..., 1:] >= 0)).any(
+            dim = -1, keepdim = True
+        )
+        student_tail = torch.where(
+            repeated,
+            stock_log_probs[..., -1:],
+            student_tail.to(stock_log_probs.dtype).unsqueeze(-1),
+        )
+        student_log_probs = torch.cat([student_support_logps, student_tail], dim = -1)
+        teacher_tail = _stable_tail(teacher_support_logps.float(), candidate_mask)
+        teacher_log_probs = torch.cat(
+            [teacher_support_logps, teacher_tail.to(teacher_support_logps.dtype)], dim = -1
+        )
+    elif add_tail_bucket:
         student_log_probs, support_mask = module._add_tail_bucket(
             student_support_logps, candidate_mask
         )
@@ -252,9 +314,7 @@ def _fused_jsd_loss(
 
 
 def _traced_chunk_loss(module, args, chunk_size):
-    # TRL's _chunked_jsd_loss (digest pinned) under compile: the same checkpointed chunks and sums, but iterating a
-    # ceil-div chunk count. TRL's range(0, n, chunk_size) makes Dynamo specialize n (a recompile per token count);
-    # the chunk count only guards n's chunk range.
+    # TRL's range(0, n, chunk_size) makes Dynamo recompile per token count.
     hidden_valid, lm_head_weight, lm_head_bias, logit_scale, final_logit_softcapping = args[:5]
     target_ids, teacher_target_logps, valid_candidate_mask, beta, temperature = args[5:10]
     add_tail_bucket, teacher_id_idx, num_teachers = args[10:13]

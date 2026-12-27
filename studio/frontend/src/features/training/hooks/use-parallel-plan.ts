@@ -7,14 +7,18 @@ import {
   fetchParallelCapabilities,
   fetchParallelPlan,
 } from "../api/parallel-plan-api";
-import { parallelRequestFields, showsGpuSection } from "../lib/parallel-plan";
+import {
+  offloadForLayout,
+  parallelRequestFields,
+  showsGpuSection,
+} from "../lib/parallel-plan";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 import type { ParallelOverride } from "../types/parallel";
 
 const PLAN_DEBOUNCE_MS = 400;
 
-/** The /start fields the planner reads (contract section 3); the rest of the form cannot move the plan. */
+/** Only the /start fields the planner reads. */
 const PLAN_FIELDS = [
   "model_name",
   // A GGUF selection: the backend sizes the GGUF /start would train.
@@ -46,11 +50,15 @@ export function buildParallelPlanRequest(
   const { capabilities } = useTrainingParallelStore.getState();
   const request: Record<string, unknown> = {};
   for (const field of PLAN_FIELDS) request[field] = payload[field];
-  return { ...request, ...parallelRequestFields(override, capabilities) };
+  const fields = parallelRequestFields(override, capabilities);
+  request.offload_layers = offloadForLayout(
+    request.offload_layers as number | "auto",
+    fields,
+    capabilities,
+  );
+  return { ...request, ...fields };
 }
 
-/** Reads the host's GPUs, then asks the backend how this run would use them. Only on a host where
- * /api/system already shows two or more training GPUs, so a single-GPU host makes no new request. */
 export function useParallelPlan(systemGpuCount: number): void {
   const multiGpu = showsGpuSection(systemGpuCount);
   const planKey = useTrainingConfigStore((s) =>
@@ -111,7 +119,7 @@ export function useParallelPlan(systemGpuCount: number): void {
       store.clearPlan();
       return;
     }
-    // Marked at once, not after the debounce: until the answer for this key lands, the shown plan is stale.
+    // Set before the debounce: the shown plan is stale until this key is answered.
     const requestKey = JSON.stringify(request);
     store.setWantedPlanKey(requestKey);
     const controller = new AbortController();
