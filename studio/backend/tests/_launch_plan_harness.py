@@ -2433,6 +2433,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
             d, g, name, *a, **k
         )
+        _names_has = L._lib_has_bytes
+        L._lib_has_bytes = lambda d, g, mark, *a, **k: (
+            mark.decode(errors = "replace") in prof["lib_names"] or _names_has(d, g, mark, *a, **k)
+        )
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
