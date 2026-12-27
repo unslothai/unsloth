@@ -36,15 +36,24 @@ async function json<T>(res: Response, fallback: string): Promise<T> {
 }
 
 export async function loadClientPreferences(): Promise<ClientPreferences> {
-  return json(
+  const prefs = await json<ClientPreferences>(
     await authFetch("/api/settings/client-preferences"),
     "Failed to load preferences",
   );
+  // A migration PUT could overwrite a newer choice from another browser.
+  if (prefs.chat?.thinkingVisibility === "auto" && prefs.chat.thinkingDefault == null) {
+    prefs.chat.thinkingVisibility = "collapsed";
+  }
+  return prefs;
 }
 
 export async function saveClientPreferences(
   data: ClientPreferencesChanges,
 ): Promise<ClientPreferences> {
+  const { chat } = data;
+  if (chat?.thinkingVisibility != null) {
+    data = { ...data, chat: { ...chat, thinkingDefault: 1 } };
+  }
   return json(
     await authFetch("/api/settings/client-preferences", {
       method: "PUT",

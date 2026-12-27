@@ -13,10 +13,7 @@ import {
   useCharacterPreferences,
 } from "@/features/characters/preferences-store";
 // eslint-disable-next-line no-restricted-imports
-import {
-  upgradeSyncedThinking,
-  useChatPreferencesStore,
-} from "@/features/chat/stores/chat-preferences-store";
+import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
 import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
 // eslint-disable-next-line no-restricted-imports
@@ -144,12 +141,7 @@ function sections(): Record<keyof Pending, Section> {
       subscribe: useInterfaceScaleStore.subscribe,
     },
     browser: storeSection("browser", useBrowserPrefsStore, LOCAL_BROWSER_PREFS),
-    chat: storeSection(
-      "chat",
-      useChatPreferencesStore,
-      LOCAL_CHAT_PREFS,
-      upgradeSyncedThinking,
-    ),
+    chat: storeSection("chat", useChatPreferencesStore, LOCAL_CHAT_PREFS),
     plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore, undefined, (remote) =>
       usePlusMenuPrefsStore.getState().upgradeSyncedLayout(remote),
     ),
@@ -213,9 +205,6 @@ export function startClientPreferencesSync(): () => void {
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
     // A menu record without its layout stamp is reset on the next load.
     if (section === "plusMenu") fields = addPending(fields, ["layout"]);
-    // Without its stamp a picked "auto" is read as the old default on the next load.
-    if (section === "chat" && fields !== true && fields.includes("thinkingVisibility"))
-      fields = addPending(fields, ["thinkingDefault"]);
     touched[section] = addPending(touched[section], fields);
     edits++;
     markPending([section], fields);

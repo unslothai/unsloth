@@ -523,10 +523,14 @@ const thinkingAfterSync = async (chat: Record<string, unknown>) => {
   return useChatPreferencesStore.getState().thinkingVisibility;
 };
 
-test("an account copy of the old thinking default moves to collapsed and syncs back", async () => {
+test("loading the old thinking default never opens it or writes over newer device edits", async () => {
   freshBrowser();
+  const seen: string[] = [];
+  const unsubscribe = useChatPreferencesStore.subscribe((s) => seen.push(s.thinkingVisibility));
   assert.equal(await thinkingAfterSync({ thinkingVisibility: "auto" }), "collapsed");
-  assert.deepEqual(puts, [{ chat: { thinkingVisibility: "collapsed", thinkingDefault: 1 } }]);
+  unsubscribe();
+  assert.ok(!seen.includes("auto"));
+  assert.deepEqual(puts, []);
   freshBrowser();
   assert.equal(await thinkingAfterSync({ thinkingVisibility: "expanded" }), "expanded");
   assert.deepEqual(puts, []);
@@ -550,7 +554,7 @@ test("picking Expand while running after the default changed is kept on every de
 test("Expand while running picked but not yet sent wins over the account's old default", async () => {
   freshBrowser();
   useChatPreferencesStore.getState().setThinkingVisibility("auto");
-  markPending(["chat"], ["thinkingVisibility", "thinkingDefault"]);
+  markPending(["chat"], ["thinkingVisibility"]);
   assert.equal(await thinkingAfterSync({ thinkingVisibility: "auto" }), "auto");
   assert.deepEqual(puts, [{ chat: { thinkingVisibility: "auto", thinkingDefault: 1 } }]);
 });
