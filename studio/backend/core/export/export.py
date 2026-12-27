@@ -707,7 +707,6 @@ def _own_core_staging():
 
 
 def _temporary_merge(folder):
-    """The compressor may delete the 16-bit files of `folder` once read, if the disk is too full to keep them."""
     try:
         from unsloth.save import merge_folder_is_temporary
     except Exception:

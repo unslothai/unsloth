@@ -4409,7 +4409,6 @@ _TEMPORARY_MERGE = contextvars.ContextVar("_TEMPORARY_MERGE", default = None)
 
 @contextmanager
 def merge_folder_is_temporary(directory):
-    """An FP8/FP4 export inside may delete the 16-bit files of `directory` once read, if the disk is too full for both."""
     token = _TEMPORARY_MERGE.set(os.path.realpath(directory))
     try:
         yield
@@ -4423,7 +4422,6 @@ def _prewarm_leaves_room_for_sibling(
     weight_bits,
     ignore_patterns = (),
 ):
-    """The base in the Hub cache, the 16-bit merge and its quantized sibling can lie on one disk."""
     try:
         cache = _hub_cache_directory()
         merge = model_16bit_bytes(model)

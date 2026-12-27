@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An FP8 / FP4 export may delete only a 16-bit merge that Unsloth made for it, and keeps room for its own output."""
-
 import json
 import os
 import types
@@ -19,7 +17,6 @@ FLAG = "--model-is-temporary"
 
 @pytest.fixture
 def export(tmp_path, monkeypatch):
-    """Runs an export with a stand-in for the merge, the quantizer and the Hub; returns what they saw."""
     seen = types.SimpleNamespace(flags = [], prewarm = [], uploaded = [])
 
     def merge(**kwargs):
@@ -105,7 +102,6 @@ def test_a_push_marks_its_own_folder_and_can_be_repeated(tmp_path, export, monke
 def test_the_hub_cache_leaves_room_for_the_quantized_model(
     tmp_path, export, monkeypatch, free, same_disk, prewarm
 ):
-    """60 GB in the cache and 60 GB merged fit on 130 GB, but the FP8 model of 30 GB comes on top."""
     monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
     monkeypatch.setattr(save, "_hub_cache_directory", lambda: str(tmp_path))
     monkeypatch.setattr(save, "_shares_filesystem", lambda a, b: same_disk)

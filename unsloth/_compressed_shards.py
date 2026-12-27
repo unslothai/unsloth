@@ -804,7 +804,6 @@ def _write_config(model, files, folder, out, todo, more_ignore):
 
 
 def _bytes_left(files, taken):
-    """Most bytes the output still needs per file, from that file on: 8 bits per weight of a quantized layer."""
     size, left = 0, {}
     for key in reversed(list(files.where)):
         size += math.prod(files.shapes[key]) * (1 if key in taken else 2)
@@ -813,7 +812,6 @@ def _bytes_left(files, taken):
 
 
 def _free_read_file(files, path, out, needed):
-    """Delete a file of the temporary merge that was read to its end, only if the output would not fit without that."""
     if files.open is not None and files.open[0] == path:
         files.close()
     try:
@@ -902,7 +900,6 @@ def export(
     try:
         with torch.no_grad():
             for key, path in files.where.items():
-                # The keys are in file order, and a group is read at its first key.
                 if left and reading not in (None, path):
                     freed += _free_read_file(files, reading, out, left[path])
                 reading = path
