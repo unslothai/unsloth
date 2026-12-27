@@ -17,7 +17,7 @@ const observers = new WeakMap<Element, IntersectionObserver>();
 
 const parkedAt = new WeakMap<Element, { width: number; wide: boolean }>();
 
-// Parked, a body shows no scrollbar, but lines that no longer fit (or fit again) still tell that it needs one.
+// Parked, no scrollbar shows, but overflow still says whether one is needed.
 const isWide = (body: HTMLElement) => body.scrollWidth > body.clientWidth;
 
 function park(bodies: HTMLElement[]): void {
