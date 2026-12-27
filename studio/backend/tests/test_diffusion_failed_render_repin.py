@@ -25,6 +25,7 @@ if str(_TESTS) not in sys.path:
 from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_families as families  # noqa: E402
 from core.inference import diffusion_memory as dm  # noqa: E402
+from core.inference import diffusion_multigpu as multigpu  # noqa: E402
 from core.inference import diffusion_prefix_kv as kv  # noqa: E402
 from test_diffusion_tp2_row_pairs import SIDE, _clean, _Vae  # noqa: E402,F401  (fixture)
 
@@ -275,3 +276,70 @@ def test_a_layer_the_compiler_still_refers_to_keeps_no_pictures(loaded, monkeypa
     handle.remove()
     assert layers and layers[0].k is None and layers[0].v is None
     assert all(card.blocks())
+
+
+@pytest.mark.parametrize("end", ["finished", "stopped", "stopped, blocks fail"])
+def test_only_a_stop_leaves_the_encoder_to_the_background(loaded, monkeypatch, end):
+    engine, card = loaded
+    _measure(engine, card, monkeypatch)
+    order = []
+
+    def encoder():
+        order.append(("inline", all(card.blocks())))
+
+    encoder.parts, encoder.encoders_only, encoder.released_mib = [], True, 0
+
+    def background(_pipe, restore, **_kw):
+        if restore is not encoder:
+            return False
+        order.append(("background", all(card.blocks())))
+        return True
+
+    monkeypatch.setattr(D, "take_background_restore", lambda _pipe: encoder)
+    monkeypatch.setattr(D, "restore_in_background", background)
+    if end == "finished":
+        _picture(engine, edit = True)
+    else:
+        _stop_at(engine, monkeypatch, 2)
+        if end != "stopped":
+            release = D.release_resident_groups
+
+            def broken():
+                raise RuntimeError("the blocks could not return")
+
+            def releasing(*args, **kwargs):
+                restore = release(*args, **kwargs)
+                if restore is not None:
+                    broken.released_mib = restore.released_mib
+                return None if restore is None else broken
+
+            monkeypatch.setattr(D, "release_resident_groups", releasing)
+        with pytest.raises(RuntimeError, match = "(?i)cancel"):
+            _picture(engine, edit = True)
+    where = "inline" if end == "finished" else "background"
+    assert order == [(where, end != "stopped, blocks fail")]
+
+
+def test_a_retry_after_running_out_of_memory_keeps_no_second_card_copies(loaded, monkeypatch):
+    engine, card = loaded
+    pipe = engine._state.pipe
+    router = types.SimpleNamespace(kv_mirrors = {}, kv_declined = {}, end_render = lambda: None)
+    monkeypatch.setitem(multigpu._CFG_ROUTERS, pipe, router)
+    held = []
+
+    def mirror(_module, _args, kwargs):
+        cache = kwargs.get("kv_cache")
+        if kwargs.get("kv_cache_mode") == "cached":
+            router.kv_mirrors[id(cache)] = (cache, [cache.layer_caches[0].k], None)
+
+    def give_up(_pipe):
+        held.append(len(router.kv_mirrors))
+        return False
+
+    monkeypatch.setattr(D.q21_host_prefix, "give_up_room", give_up)
+    handle = card.model.register_forward_pre_hook(mirror, with_kwargs = True)
+    _oom_at(engine, monkeypatch, 3)
+    with pytest.raises(torch.OutOfMemoryError):
+        _picture(engine, edit = True)
+    handle.remove()
+    assert held == [0]
