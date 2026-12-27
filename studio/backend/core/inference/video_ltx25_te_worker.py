@@ -948,7 +948,7 @@ def _onload_host_tensors(model: Any) -> list:
 
 
 def _shared_memory_bounce_wanted(device: Any) -> bool:
-    """DGX Spark: a direct copy from file-backed pages runs at about 0.13 GB/s, cached or not."""
+    """Integrated CUDA (DGX Spark): direct copies from file-backed pages run at about 0.13 GB/s, cached or not."""
     if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     if not sys.platform.startswith("linux"):

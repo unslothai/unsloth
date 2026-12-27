@@ -564,7 +564,7 @@ def test_pages_that_this_process_holds_skip_the_ring(tmp_path, monkeypatch):
         view = handle.get_tensor("w")
         assert fast._all_in_page_table([view, torch.empty(0)]) == [False, True]
         fast.mapped_tensors_to_device([view], "cpu")
-        total = float(view.sum())  # touches every page
+        total = float(view.sum())
         assert fast._all_in_page_table([view]) == [True]
         copy = fast.mapped_tensors_to_device([view], "cpu")[0]
     assert ring == [1, 0]
