@@ -118,6 +118,11 @@ export const ko = {
     manyOrdered: "중지했습니다. 클립 {count}개는 이미 주문되어 완성되면 저장됩니다.",
     coming: "이미 주문되었습니다. 완성되면 저장됩니다.",
   },
+  paidPicture: {
+    ask: "{model}(으)로 이미지를 만들까요? {provider}에서 이미지마다 요금을 청구합니다. 선택은 이번 답변 전체에 적용됩니다(최대 {count}개).",
+    setting: "유료 이미지 전에 묻기",
+    settingDescription: "요금을 받는 제공업체에 이미지를 주문하기 전에 채팅에서 묻습니다.",
+  },
   imageStop: {
     oneOrdered: "중지했습니다. 이미지 1개는 이미 주문되어 도착하면 저장됩니다.",
     manyOrdered: "중지했습니다. 이미지 {count}개는 이미 주문되어 도착하면 저장됩니다.",

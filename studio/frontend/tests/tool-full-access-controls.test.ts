@@ -20,8 +20,8 @@ function label(node: Node): unknown {
   return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string");
 }
 
-function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
-  const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
+function harness({ owner = true, disclosure = false, paid = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
+  const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [], askBeforePaid: boolean[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
   let effects: Array<() => void> = [];
@@ -30,6 +30,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     approvalId: "approval-a", sessionId: "project-shared", threadId: "chat-a",
     runId: "run-a", autoAllowKey: "project-shared:chat-a", toolName: approvalFor as string | undefined,
     ...(disclosure ? { imageDisclosure: { size_bytes: 1, server: "remote", tool: "view", destination: "outside" } } : {}),
+    ...(paid ? { paidPicture: { model: "GPT Image", provider: "OpenAI", limit: 10 } } : {}),
   };
   const state = {
     toolConfirmations: { call: confirmation } as Record<string, typeof confirmation>,
@@ -41,7 +42,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     chatPermissionChoiceVersion: 0,
     chatFullAccessGrants: grantedThread ? { other: { runId: "other", threadId: grantedThread, sessionId: "project-shared" } } : {},
     alwaysAllowToolsBySession: new Map([["project-shared:chat-a", new Map(alwaysAllowed.map((tool): [string, string] => [tool, ""]))]]),
-    allowToolAlways: (..._args: unknown[]) => {},
+    allowToolAlways: (..._args: unknown[]) => { assert.ok(!paid, "a paid card remembers the setting, not the tool"); },
     grantChatFullAccess: (grant: ChatFullAccessGrant) => { grants.push(grant); },
     clearToolConfirmation: (id: string) => { delete state.toolConfirmations[id]; },
   };
@@ -78,6 +79,9 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
         ToolApprovalGoneError: class Gone extends Error {},
       },
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "@/features/chat/stores/create-image-store": {
+        useCreateImageStore: { getState: () => ({ setAskBeforePaid: (ask: boolean) => askBeforePaid.push(ask) }) },
+      },
       "@/features/computer-use/summary": { COMPUTER_USE_TOOL: "computer", alwaysAllowableApp },
       "@/features/computer-use/store": {
         alwaysAllowComputerUseApp: async (app: string) => { alwaysApps.push(app); },
@@ -110,7 +114,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     return element;
   };
   return {
-    render, get, requests, grants, state, alwaysApps,
+    render, get, requests, grants, state, alwaysApps, askBeforePaid,
     setAnswer: (next: () => Promise<boolean>) => { answer = next; },
     changeAccount: () => { epoch += 1; },
     runEffects: () => { for (const effect of effects) effect(); },
@@ -320,4 +324,24 @@ test("the card leaves an automatic decision in flight alone and offers retry aft
   click(h.get(nodes, "Button", "Allow"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});
+
+test("a card for paid pictures names the bill, always waits for a click and Always allow turns the question off", async () => {
+  // Neither Full access for the chat nor an earlier Always allow of the tool answers it.
+  const h = harness({ paid: true, scopedFull: true, grantedThread: "chat-a", approvalFor: "generate_image", alwaysAllowed: ["generate_image"] });
+  const nodes = h.render("generate_image");
+  h.runEffects();
+  await settle();
+  assert.deepEqual(h.requests, []);
+  assert.equal(controls(nodes), "Allow|Always allow|Deny");
+  assert.ok(nodes.some((node) => node.props["data-slot"] === "paid-picture-ask" && node.props.children === "paidPicture.ask GPT Image,OpenAI,10"));
+  click(h.get(nodes, "Button", "Always allow"));
+  await settle();
+  assert.deepEqual(h.requests.map((request) => request[2]), ["allow"]);
+  assert.deepEqual(h.askBeforePaid, [false]);
+
+  const once = harness({ paid: true, approvalFor: "generate_image" });
+  click(once.get(once.render("generate_image"), "Button", "Allow"));
+  await settle();
+  assert.deepEqual(once.askBeforePaid, []);
 });

@@ -115,6 +115,11 @@ export const sv = {
     manyOrdered: "Stoppat. {count} klipp var redan beställda och sparas ändå.",
     coming: "Redan beställt. Det sparas när det är klart.",
   },
+  paidPicture: {
+    ask: "Skapa bilder med {model}? {provider} tar betalt för varje bild. Ditt val gäller hela det här svaret (högst {count} bilder).",
+    setting: "Fråga före betalbilder",
+    settingDescription: "En chatt frågar innan den beställer bilder från en leverantör som tar betalt.",
+  },
   imageStop: {
     oneOrdered: "Stoppat. En bild var redan beställd och sparas ändå.",
     manyOrdered: "Stoppat. {count} bilder var redan beställda och sparas ändå.",

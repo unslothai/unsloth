@@ -3498,6 +3498,11 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    confirm_paid_images: Optional[bool] = Field(
+        None,
+        description = "[x-unsloth] False: image_generator may order pictures that a provider charges for without "
+        "asking the user. By default the first one of a reply asks, whatever the permission mode.",
+    )
     create_image_server: Optional[str] = Field(
         None,
         min_length = 1,

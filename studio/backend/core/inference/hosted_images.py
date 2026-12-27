@@ -358,3 +358,62 @@ def parse_generator(name: Optional[str]) -> Optional[tuple[str, str]]:
     provider_id, separator, model = name[len(GENERATOR_PREFIX) :].partition("::")
     model = unquote(model)
     return (provider_id, model) if separator and provider_id and model else None
+
+
+def _on_own_network(base_url: str) -> bool:
+    """By name or literal address only: a server the user runs, where nothing is charged and Stop ends the work."""
+    from utils.hf_endpoint import is_loopback_host, is_private_host
+
+    host = (urlsplit(base_url).hostname or "").rstrip(".").lower()
+    return (
+        is_loopback_host(host)
+        or is_private_host(host)
+        or (":" not in host and "." not in host)
+        or host.endswith((".local", ".lan", ".internal", ".home.arpa"))
+    )
+
+
+def is_charged(provider_type: Optional[str], base_url: str, model: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    # The user's own second computer, also when it is reached over the internet.
+    if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
+        return False
+    return find(provider_type, base_url, model) is not None or not _on_own_network(base_url)
+
+
+class PaidQuestion:
+    """Asked once per reply: one Allow covers every picture of it, up to the tool's own limit."""
+
+    def __init__(self, generator: str):
+        self._generator = generator
+        self._slots: list[dict] = []
+
+    def is_open(self) -> bool:
+        if any(slot.get("decision") == "allow" for slot in self._slots):
+            return False
+        return self.card() is not None
+
+    def card(self) -> Optional[dict[str, Any]]:
+        from core.inference.generate_image_tool import _MAX_CONNECTED_PER_REPLY
+        from core.inference.providers import get_base_url
+        from storage import providers_db
+
+        named = parse_generator(self._generator)
+        config = providers_db.get_provider(named[0]) if named else None
+        if config is None:
+            return None
+        kind, model = config["provider_type"], named[1]
+        base_url = config["base_url"] or get_base_url(kind) or ""
+        if not is_charged(kind, base_url, model):
+            return None
+        spec = find(kind, base_url, model)
+        return {
+            "model": spec.label if spec else model,
+            "provider": config["display_name"],
+            "limit": _MAX_CONNECTED_PER_REPLY,
+        }
+
+    def asked(self, slot: Any) -> None:
+        if isinstance(slot, dict):
+            self._slots.append(slot)

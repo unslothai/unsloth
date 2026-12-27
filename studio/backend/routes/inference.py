@@ -93,7 +93,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 import re as _re
 from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
-from urllib.parse import quote as _urlquote, unquote as _urlunquote, urlsplit as _urlsplit
+from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
@@ -38089,6 +38089,7 @@ async def produce_openai_chat_completions(
         connected_orders,
         last_made_picture,
         made_in_this_reply,
+        paid_question,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -38117,6 +38118,15 @@ async def produce_openai_chat_completions(
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
+    # Only a chat that can show the question asks it.
+    paid_question.set(
+        hosted_images.PaidQuestion(payload.image_generator)
+        if connected_generator
+        and payload.confirm_paid_images is not False
+        and payload.stream
+        and _ui_events
+        else None
+    )
     _drop_keepalive = _DroppedFrameKeepalive()
 
     # Normalize "developer" to "system" before routing; some providers reject it.
@@ -58818,19 +58828,6 @@ def _stop_external_image_runs(sequence: Optional[str] = None) -> dict:
     }
 
 
-def _on_own_network(base_url: str) -> bool:
-    """By name or literal address only: a server the user runs, where nothing is charged and Stop ends the work."""
-    from utils.hf_endpoint import is_loopback_host, is_private_host
-
-    host = (_urlsplit(base_url).hostname or "").rstrip(".").lower()
-    return (
-        is_loopback_host(host)
-        or is_private_host(host)
-        or (":" not in host and "." not in host)
-        or host.endswith((".local", ".lan", ".internal", ".home.arpa"))
-    )
-
-
 def _decode_external_images(encoded: list) -> list:
     from PIL import Image
 
@@ -59054,7 +59051,7 @@ async def _external_image_generation(
             request.headers.get("x-unsloth-run-sequence") if request is not None else None,
         )
 
-    charged = hosted is not None or not _on_own_network(base_url)
+    charged = hosted_images.is_charged(config["provider_type"], base_url, external_model)
 
     async def _order() -> list[str]:
         if editing:

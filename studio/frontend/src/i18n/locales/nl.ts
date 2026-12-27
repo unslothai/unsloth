@@ -117,6 +117,11 @@ export const nl = {
     manyOrdered: "Gestopt. {count} clips waren al besteld en worden toch opgeslagen.",
     coming: "Al besteld. De clip wordt opgeslagen zodra die klaar is.",
   },
+  paidPicture: {
+    ask: "Afbeeldingen maken met {model}? {provider} brengt je elke afbeelding in rekening. Je keuze geldt voor dit hele antwoord (hoogstens {count} afbeeldingen).",
+    setting: "Vragen vóór betaalde afbeeldingen",
+    settingDescription: "Een chat vraagt het voordat die afbeeldingen bestelt bij een aanbieder die ervoor geld vraagt.",
+  },
   imageStop: {
     oneOrdered: "Gestopt. Eén afbeelding was al besteld en wordt toch opgeslagen.",
     manyOrdered: "Gestopt. {count} afbeeldingen waren al besteld en worden toch opgeslagen.",

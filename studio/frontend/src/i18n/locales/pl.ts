@@ -117,6 +117,11 @@ export const pl = {
     manyOrdered: "Zatrzymano. Już zamówione klipy, które mimo to zostaną zapisane: {count}.",
     coming: "Już zamówiony. Zostanie zapisany, gdy będzie gotowy.",
   },
+  paidPicture: {
+    ask: "Utworzyć obrazy za pomocą {model}? {provider} pobiera opłatę za każdy obraz. Twój wybór dotyczy całej tej odpowiedzi (maksymalna liczba obrazów: {count}).",
+    setting: "Pytaj przed płatnymi obrazami",
+    settingDescription: "Czat pyta, zanim zamówi obrazy u dostawcy, który pobiera za nie opłatę.",
+  },
   imageStop: {
     oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
     manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",

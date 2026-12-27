@@ -256,6 +256,28 @@ def test_a_size_written_as_zero_is_left_out(chat):
     assert "width" not in calls[1][0].model_fields_set
 
 
+def test_changed_and_new_pictures_share_the_order_limit(chat):
+    from core.inference import chat_media_swap, generate_image_tool
+
+    run, calls, workdir = chat
+    photo = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+    orders = chat_media_swap.connected_orders.set([])
+    try:
+        for turn in range(12):
+            if turn % 2:
+                said = run({"prompt": "x"})
+            else:
+                said = generate_image_tool.run_edit_picture(
+                    {"picture": "attached-1", "prompt": "x"}, workdir = str(workdir)
+                )
+    finally:
+        chat_media_swap.connected_orders.reset(orders)
+        chat_media_swap.attached_pictures.reset(photo)
+    assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY
+    assert [body.workflow for body, _ in calls] == ["edit", None] * 5
+    assert "10 arrived" in said
+
+
 def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
     from core.inference import chat_media_swap
 

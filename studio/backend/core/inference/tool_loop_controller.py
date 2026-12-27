@@ -24,7 +24,7 @@ from core.inference.mcp_images import (
     mark_as_taken,
     split_images as split_mcp_images,
 )
-from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.media_chat_tools import CANNOT_EDIT, MEDIA_CHAT_TOOLS, PICTURE_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -1012,6 +1012,8 @@ def awaiting_approval_status(tool_name: str) -> str:
         return "Waiting for approval: command"
     if tool_name == "edit_file":
         return "Waiting for approval: file edit"
+    if tool_name in PICTURE_CHAT_TOOLS:
+        return "Waiting for approval: image"
     if tool_name == COMPUTER_TOOL_NAME:
         return "Waiting for approval: computer use"
     mcp = mcp_display_parts(tool_name)
@@ -1533,6 +1535,8 @@ class ToolLoopController:
         self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
+        # Not offered again in this reply; a call already made beside the refused one still runs.
+        self._withdrawn_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
         self._unsent: set[str] = set()
@@ -1729,7 +1733,8 @@ class ToolLoopController:
 
     def has_active_tools(self) -> bool:
         return not self._force_final_answer and any(
-            _tool_name_from_schema(tool) not in self._completed_one_shot_tools
+            _tool_name_from_schema(tool)
+            not in self._completed_one_shot_tools | self._withdrawn_tools
             for tool in self._tools
         )
 
@@ -1745,7 +1750,7 @@ class ToolLoopController:
             tools = tools + [specs[name] for name in deferred if name in specs]
         for tool in tools:
             name = _tool_name_from_schema(tool)
-            if name in self._completed_one_shot_tools:
+            if name in self._completed_one_shot_tools or name in self._withdrawn_tools:
                 continue
             active.append(_copy_schema(tool))
         return active
@@ -1908,6 +1913,8 @@ class ToolLoopController:
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        if decision.tool_name in MEDIA_CHAT_TOOLS and result_text == CANNOT_EDIT:
+            self._withdrawn_tools |= {"generate_image", "edit_picture"}
         self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
@@ -2117,7 +2124,8 @@ class ToolLoopController:
         names = [
             name
             for tool in self._tools
-            if (name := _tool_name_from_schema(tool)) and name not in self._completed_one_shot_tools
+            if (name := _tool_name_from_schema(tool))
+            and name not in self._completed_one_shot_tools | self._withdrawn_tools
         ]
         if not names or self._wrong_name_replies >= _MAX_WRONG_NAME_REPLIES:
             self._force_final_answer = True

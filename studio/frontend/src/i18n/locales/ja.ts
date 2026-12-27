@@ -119,6 +119,11 @@ export const ja = {
     manyOrdered: "停止しました。クリップ {count} 本はすでに注文済みのため、届きしだい保存されます。",
     coming: "注文済みです。完成したら保存されます。",
   },
+  paidPicture: {
+    ask: "{model} で画像を作成しますか？{provider} は画像ごとに料金を請求します。この選択は今回の返信全体に適用されます (最大 {count} 枚)。",
+    setting: "有料の画像の前に確認する",
+    settingDescription: "料金がかかるプロバイダーに画像を注文する前に、チャットで確認します。",
+  },
   imageStop: {
     oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
     manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",
