@@ -3,6 +3,8 @@
 
 """Packed GGUF under PEFT's LoRA forward (FastModel) rounds base + LoRA once."""
 
+import types
+
 import numpy as np
 import pytest
 import torch
@@ -106,8 +108,22 @@ def test_declines_what_it_cannot_do():
     layer = _gguf("Q4_K")
     assert layer._unsloth_lora_add(torch.zeros(4, K // 2, dtype = BF16)) is None
     assert layer._unsloth_lora_add(torch.zeros(4, K, dtype = BF16, device = "meta")) is None
-    # Eval keeps the packed few-row kernels, which take no delta.
-    assert layer.eval()._unsloth_lora_add(torch.zeros(4, K, dtype = BF16)) is None
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_eval_declines_on_radeon_and_with_an_older_zoo(training, monkeypatch):
+    layer = _gguf("Q4_K").train(training)
+    x = types.SimpleNamespace(shape = (4, K), dtype = BF16, device = torch.device("cpu"), is_cuda = True)
+    ops = types.SimpleNamespace(**vars(gp.gguf_ops()))
+    ops.fused_bias_per_value = True
+    monkeypatch.setattr(gp, "gguf_ops", lambda: ops)
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    assert layer._unsloth_lora_add(x) is not None
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    assert (layer._unsloth_lora_add(x) is not None) == training
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    ops.fused_bias_per_value = False
+    assert (layer._unsloth_lora_add(x) is not None) == training
 
 
 def test_peft_forward_uses_it(tmp_path, monkeypatch):
