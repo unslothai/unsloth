@@ -109,9 +109,8 @@ import {
   findConnectedVideo,
   parseConnectedSettings,
 } from "./connected-video";
-import { OrderClipsDialog, type OrderAsk, StopClipsDialog, type StopAsk } from "./clip-dialogs";
+import { OrderClipsDialog, type OrderAsk } from "./clip-dialogs";
 import {
-  chargesAfterStop,
   isSecondClick,
   isUnanswered,
   newRequestId,
@@ -120,7 +119,6 @@ import {
   partlyTaken,
   requestToSend,
   sendClip,
-  type StoppableClip,
 } from "./clip-order";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { NativeVideoNotice } from "./native-video-notice";
@@ -1423,8 +1421,8 @@ function RecipeRow({
 }
 
 type Busy = "loading" | "unloading" | null;
-type FollowedClip = Pick<StoppableClip, "provider" | "canCancel">;
-const CLIP_HERE: FollowedClip = { provider: null, canCancel: true };
+/** `provider` null: made on this computer. */
+type FollowedClip = { provider: string | null };
 const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
 type H3Task = NonNullable<VideoLoadRequest["h3_task"]>;
@@ -1489,6 +1487,13 @@ function VideoGate({ children }: { children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+function tellLateClips(count: number): void {
+  toast.info(count === 1 ? translate("clipStop.oneOrdered") : translate("clipStop.manyOrdered", { count }), {
+    id: "clips-still-ordered",
+    duration: 10_000,
+  });
 }
 
 /** The root guard never bounces /video: Apple Silicon may be chat-only yet run video, so the
@@ -1776,7 +1781,6 @@ function VideoGenerator({
   useEffect(() => {
     if (!generating) setStopping(false);
   }, [generating]);
-  const [stopAsk, setStopAsk] = useState<StopAsk | null>(null);
   const [orderAsk, setOrderAsk] = useState<OrderAsk | null>(null);
   const submittedAt = useRef<number | null>(null);
   const unanswered = useRef<VideoGenerateRequest | null>(null);
@@ -3476,10 +3480,12 @@ function VideoGenerator({
     },
     [ensureSrc, ensureThumbnail],
   );
-  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
+  const { clips: moreClips, add: addMoreClip, keepLate: keepLateClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
     onCompleted: showNewClip,
     onFailed: showVideoFailureToast,
+    onLate: tellLateClips,
   });
+  const anyToFollow = moreClips.some((clip) => !clip.late);
   const startQueuePollRef = useRef<(job: QueuedVideo) => void>(() => undefined);
   const endFollowed = useCallback(() => {
     setGenStep(null);
@@ -3488,7 +3494,7 @@ function VideoGenerator({
       setFollowed(null);
       return;
     }
-    setFollowed({ provider: next.provider, canCancel: next.canCancel });
+    setFollowed({ provider: next.provider });
     setStopping(next.stopping === true);
     storeVideoJob(next.videoId);
     startQueuePollRef.current({
@@ -3512,6 +3518,15 @@ function VideoGenerator({
         if (genPollTimer.current !== timer) return;
         // The prior job's record can linger until ours takes the engine.
         if (!progressIsForVideo(p, videoId)) return;
+        if (p.active && p.stopped_late && videoId) {
+          // The page is free again; the clip is listed until it is saved.
+          stopGenPoll();
+          storeVideoJob(null, videoId);
+          if (!isMounted.current) return;
+          void keepLateClip(videoId, p.provider ?? null);
+          endFollowed();
+          return;
+        }
         if (p.phase === "completed" || p.phase === "failed") {
           stopGenPoll();
           if (videoId) storeVideoJob(null, videoId);
@@ -3530,10 +3545,8 @@ function VideoGenerator({
           return p;
         });
         if (p.active) {
-          const seen = { provider: p.provider ?? null, canCancel: p.can_cancel ?? true };
-          setFollowed((prev) =>
-            prev && (prev.provider !== seen.provider || prev.canCancel !== seen.canCancel) ? seen : prev,
-          );
+          const maker = p.provider ?? null;
+          setFollowed((prev) => (prev && prev.provider !== maker ? { provider: maker } : prev));
         }
       } catch {
         // transient; keep polling
@@ -3548,7 +3561,7 @@ function VideoGenerator({
     const timer = setInterval(() => void pollGenerateOnce(), provider === null ? 300 : 1500);
     genPollTimer.current = timer;
     if (provider !== null) void pollGenerateOnce();
-  }, [setGenStep, endFollowed, showNewClip, stopGenPoll, storeVideoJob, tryClipAgain]);
+  }, [setGenStep, endFollowed, keepLateClip, showNewClip, stopGenPoll, storeVideoJob, tryClipAgain]);
 
   const stopQueuePoll = useCallback(() => {
     if (queuePollTimer.current) clearInterval(queuePollTimer.current);
@@ -3604,9 +3617,9 @@ function VideoGenerator({
     startQueuePollRef.current = startQueuePoll;
   }, [startQueuePoll]);
   useEffect(() => {
-    if (generating || recoveringVideo || moreClips.length === 0) return;
+    if (generating || recoveringVideo || !anyToFollow) return;
     endFollowed();
-  }, [endFollowed, generating, moreClips.length, recoveringVideo]);
+  }, [anyToFollow, endFollowed, generating, recoveringVideo]);
 
   useEffect(() => {
     if (generating) return;
@@ -3662,7 +3675,8 @@ function VideoGenerator({
           // A failed one is read once, which shows why it failed.
           for (const clip of [...running, ...failedUnseen]) {
             if (clip.video_id !== onStage) {
-              addMoreClip(clip.video_id, clip.prompt, { status: "rendering", provider: clip.provider });
+              const late = clip.stopped_late === true;
+              addMoreClip(clip.video_id, clip.prompt, { status: "rendering", provider: clip.provider, late });
             }
           }
           const local = await getProgress();
@@ -3686,7 +3700,7 @@ function VideoGenerator({
         if (signal.aborted) return;
         if (recovery.kind !== "progress") {
           if (recovery.kind === "queued") {
-            setFollowed({ ...CLIP_HERE, provider: recovery.job.provider ?? null });
+            setFollowed({ provider: recovery.job.provider ?? null });
             startQueuePoll(recovery.job);
           } else {
             if (savedJob) storeVideoJob(null, savedJob);
@@ -3696,9 +3710,12 @@ function VideoGenerator({
           return;
         }
         const g = recovery.progress;
-        if (g.active) {
+        if (g.active && g.stopped_late) {
+          // Listed below with the others, no longer followed.
+          if (savedJob) storeVideoJob(null, savedJob);
+        } else if (g.active) {
           resumedRender = true;
-          setFollowed({ provider: g.provider ?? null, canCancel: g.can_cancel ?? true });
+          setFollowed({ provider: g.provider ?? null });
           setGenStep(g.phase === "queued" ? null : g);
           startGenPoll(g.video_id ?? g.video?.id ?? null, g.provider ?? null);
         } else if (g.phase === "completed" && g.video) {
@@ -3723,7 +3740,7 @@ function VideoGenerator({
         try {
           const queued = oldestQueuedVideo(await getQueue());
           if (queued && !signal.aborted) {
-            setFollowed({ ...CLIP_HERE, provider: queued.provider ?? null });
+            setFollowed({ provider: queued.provider ?? null });
             setGenStep(null);
             startQueuePoll(queued);
           }
@@ -4729,30 +4746,19 @@ function VideoGenerator({
       setStopping(false);
     }
   }, []);
-  const askBeforeStop = (clips: StoppableClip[], stop: () => void) => {
-    const provider = chargesAfterStop(clips);
-    if (provider === null) stop();
-    else setStopAsk({ provider, clips: clips.length, stop });
-  };
   const handleCancelGenerate = () => {
     if (!followed || isSecondClick(submittedAt.current, performance.now())) return;
-    const videoId = queuedVideoId ?? genVideoId.current ?? undefined;
-    askBeforeStop([{ ...followed, waiting: queuedVideoId !== null }], () => void stopFollowed(videoId));
+    void stopFollowed(queuedVideoId ?? genVideoId.current ?? undefined);
   };
   const handleCancelMore = (clips: MoreClip[], all = false) => {
-    askBeforeStop(
-      clips.map((clip) => ({ ...clip, waiting: clip.status === "waiting" })),
-      () => {
-        // Also the ones still on their way to the queue.
-        if (all) {
-          allStopped.current += 1;
-          // One that arrives after a place was freed would start there, and be charged.
-          void runsQueued.current.then(cancelAllMoreClips);
-          return;
-        }
-        for (const clip of clips) void cancelMoreClip(clip.videoId);
-      },
-    );
+    // Also the ones still on their way to the queue.
+    if (all) {
+      allStopped.current += 1;
+      // One that arrives after a place was freed would start there, and be charged.
+      void runsQueued.current.then(cancelAllMoreClips);
+      return;
+    }
+    for (const clip of clips) void cancelMoreClip(clip.videoId);
   };
 
   const dimOptions = useMemo(() => videoDimOptions(sizeLimits), [sizeLimits]);
@@ -4977,7 +4983,7 @@ function VideoGenerator({
     setFavoritesOnly(false);
     showStage();
     const provider = hosted?.provider_name ?? null;
-    setFollowed({ provider, canCancel: hosted?.can_cancel ?? true });
+    setFollowed({ provider });
     setGenStep(null);
     genVideoId.current = null;
     admitting.current = true;
@@ -5254,7 +5260,6 @@ function VideoGenerator({
       <MediaRailResizeHandle kind="video" placement="page" className="hidden @[50rem]:block" />
       {/* GuidedTour portals to body; this page stays mounted off-route. */}
       {active && <GuidedTour {...tour.tourProps} />}
-      <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
       <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
       <Dialog
         open={pendingH3Load !== null}

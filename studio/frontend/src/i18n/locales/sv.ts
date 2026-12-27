@@ -110,6 +110,17 @@ export const sv = {
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
+  clipStop: {
+    oneOrdered: "Stoppat. Ett klipp var redan beställt och sparas ändå.",
+    manyOrdered: "Stoppat. {count} klipp var redan beställda och sparas ändå.",
+    coming: "Redan beställt. Det sparas när det är klart.",
+  },
+  imageStop: {
+    oneOrdered: "Stoppat. En bild var redan beställd och sparas ändå.",
+    manyOrdered: "Stoppat. {count} bilder var redan beställda och sparas ändå.",
+    temporaryOrdered: "Stoppat. En bild var redan beställd. Den behålls bara om du sparar chatten.",
+    failed: "Bilden du stoppade kunde inte skapas: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description:

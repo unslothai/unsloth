@@ -376,6 +376,28 @@ def test_a_picture_damaged_there_costs_only_itself(studios):
     assert _wait(lambda: len(_files(studios, True)) == 1)
 
 
+def test_a_batch_is_copied_a_picture_at_a_time(studios, monkeypatch):
+    import weakref
+
+    read, held, most = remote_unsloth_images._read_picture, set(), []
+
+    def counted(data):
+        image, recipe = read(data)
+        held.add(id(image))
+        weakref.finalize(image, held.discard, id(image))
+        most.append(len(held))
+        return image, recipe
+
+    monkeypatch.setattr(remote_unsloth_images, "_read_picture", counted)
+    response = _generate(studios, batch_size = 9)
+    images = response.json()["images"]
+    # One on its way to the disk, the one before it, and the next one.
+    assert len(images) == 9 and max(most) <= 3
+    assert len({image["created_at"] for image in images}) == 1
+    listed = [image["id"] for image in image_gallery.list_images(limit = 9)]
+    assert listed == [image["id"] for image in reversed(images)]
+
+
 def test_a_disk_that_fills_up_leaves_only_the_unsaved_pictures_there(studios, monkeypatch):
     real, saved = image_gallery.save, []
 
@@ -586,7 +608,7 @@ def test_stop_ends_only_this_job_there(studios):
     queue = "/api/inference/images/queue"
     studios.client.post(queue, json = {"prompt": "theirs", "seed": 1}, headers = OWN)
     stopped = studios.client.post(f"{GENERATE}/cancel?target=connection").json()
-    assert stopped == {"cancelled": True}
+    assert stopped == {"cancelled": True, "ordered": 0}
     thread.join(5)
     assert box[0].status_code == 409 and box[0].json()["detail"] == DIFFUSION_CANCELLED_MSG
     studios.engine.gate.set()
@@ -621,7 +643,7 @@ def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
     # Checked last: a failure with an order still open never ends.
     studios.engine.gate.set()
     tabs[0].join(5)
-    assert replies == [{"cancelled": False}, {"cancelled": True}]
+    assert [reply["cancelled"] for reply in replies] == [False, True]
     assert stopped == {"b": 409}
     assert done == {"a": 200, "b": 409}
 

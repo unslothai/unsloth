@@ -112,6 +112,17 @@ export const nl = {
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
+  clipStop: {
+    oneOrdered: "Gestopt. Eén clip was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} clips waren al besteld en worden toch opgeslagen.",
+    coming: "Al besteld. De clip wordt opgeslagen zodra die klaar is.",
+  },
+  imageStop: {
+    oneOrdered: "Gestopt. Eén afbeelding was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} afbeeldingen waren al besteld en worden toch opgeslagen.",
+    temporaryOrdered: "Gestopt. Er was al een afbeelding besteld. Die blijft alleen bewaard als je deze chat opslaat.",
+    failed: "De gestopte afbeelding kon niet worden gemaakt: {reason}",
+  },
   imageViewer: {
     title: "Afbeelding",
     description:

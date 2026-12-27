@@ -113,6 +113,17 @@ export const zhCN = {
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },
+  clipStop: {
+    oneOrdered: "已停止。有 1 个片段已经下单，完成后仍会保存。",
+    manyOrdered: "已停止。有 {count} 个片段已经下单，完成后仍会保存。",
+    coming: "已下单，完成后会保存。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 张图片已经下单，完成后仍会保存。",
+    manyOrdered: "已停止。有 {count} 张图片已经下单，完成后仍会保存。",
+    temporaryOrdered: "已停止。有一张图片已经下单。只有保存此聊天才会保留它。",
+    failed: "无法生成你停止的图片：{reason}",
+  },
   imageViewer: {
     title: "图片",
     description: "使用方向键切换图片，使用加号或减号缩放。",

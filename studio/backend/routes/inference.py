@@ -93,7 +93,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 import re as _re
 from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
-from urllib.parse import quote as _urlquote, unquote as _urlunquote
+from urllib.parse import quote as _urlquote, unquote as _urlunquote, urlsplit as _urlsplit
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
@@ -58716,26 +58716,37 @@ _stopped_external_image_runs: set = set()
 _remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
 # X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
 _external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# Pictures a provider was already asked for, and charges for whether or not anyone waits.
+_ordered_external_images: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 # The loop holds only weak refs to tasks.
 _external_image_saves: set = set()
 
 
-def _external_image_run_active() -> bool:
-    return bool(_external_image_runs.get(current_account_id()))
-
-
-def _remote_image_progress(preview: bool) -> dict:
+def _external_image_progress(sequence: Optional[str] = None) -> dict:
+    """The run ``sequence`` names, else any. A stopped run only counts its pictures still on their way."""
     runs = _external_image_runs.get(current_account_id()) or ()
-    remote = [run for task, run in list(_remote_image_runs.items()) if task in runs]
-    if not remote:
-        return {}
-    if preview:
-        remote[-1].watch_preview()
-    return dict(remote[-1].progress)
+    stopped = _stopped_external_image_runs.intersection(runs)
+    arriving = {"arriving": sum(_ordered_external_images.get(task, 0) for task in stopped)}
+    going = [_external_image_run_sequences.get(task) for task in runs if task not in stopped]
+    if not going:
+        return arriving
+    run = sequence if sequence in going else going[-1]
+    return {**arriving, "active": True, "target": "connection", "run": run}
 
 
-def _stop_external_image_runs(sequence: Optional[str] = None) -> bool:
-    """Without ``sequence`` (API users, a page that reloaded) every run of the account stops."""
+def _remote_image_progress(preview: bool, sequence: Optional[str]) -> dict:
+    runs = _external_image_runs.get(current_account_id()) or ()
+    for task, run in list(_remote_image_runs.items()):
+        if task in runs and _external_image_run_sequences.get(task) == sequence:
+            if preview:
+                run.watch_preview()
+            return dict(run.progress)
+    return {}
+
+
+def _stop_external_image_runs(sequence: Optional[str] = None) -> dict:
+    """Without ``sequence`` (API users) every run of the account stops. ``ordered`` counts the pictures
+    that still come: the provider has the order and charges for it, so they are saved all the same."""
     runs = [
         task
         for task in _external_image_runs.get(current_account_id()) or ()
@@ -58746,8 +58757,25 @@ def _stop_external_image_runs(sequence: Optional[str] = None) -> bool:
             _remote_image_runs[task].stop()
             continue
         _stopped_external_image_runs.add(task)
-        task.cancel()
-    return bool(runs)
+        if task not in _ordered_external_images:
+            task.cancel()
+    return {
+        "cancelled": bool(runs),
+        "ordered": sum(_ordered_external_images.get(task, 0) for task in runs),
+    }
+
+
+def _on_own_network(base_url: str) -> bool:
+    """By name or literal address only: a server the user runs, where nothing is charged and Stop ends the work."""
+    from utils.hf_endpoint import is_loopback_host, is_private_host
+
+    host = (_urlsplit(base_url).hostname or "").rstrip(".").lower()
+    return (
+        is_loopback_host(host)
+        or is_private_host(host)
+        or (":" not in host and "." not in host)
+        or host.endswith((".local", ".lan", ".internal", ".home.arpa"))
+    )
 
 
 def _decode_external_images(encoded: list) -> list:
@@ -58816,9 +58844,12 @@ def _external_edit_uploads(sources: list[str], *, keep_jpeg: bool = False) -> li
 
 
 async def _external_image_generation(
-    body: DiffusionGenerateRequest, request: Optional[Request]
+    body: DiffusionGenerateRequest,
+    request: Optional[Request],
+    on_ordered: Optional[Callable[[], None]] = None,
 ) -> DiffusionGenerateResponse:
-    """``request`` is None from chat's generate_image tool, whose turn already passed the owner check."""
+    """``request`` is None from chat's generate_image tool, whose turn already passed the owner check.
+    ``on_ordered`` hears that a provider was asked and charges for it: the images are now saved whatever happens."""
     from core.inference import image_gallery, image_sources
     from core.inference.llama_keepwarm import (
         untrack_current_media_request,
@@ -58955,7 +58986,10 @@ async def _external_image_generation(
     if on_computer:
         return await _remote_unsloth_image_generation(
             body,
-            remote_unsloth_images.RemoteImageRun(
+            external_model,
+            config["display_name"],
+            functools.partial(
+                remote_unsloth_images.RemoteImageRun,
                 _external_http_client(),
                 client.base_url,
                 client._auth_headers(),
@@ -58964,9 +58998,31 @@ async def _external_image_generation(
                 body = remote_unsloth_images.peer_body(body),
                 fit_size = request is None,
             ),
-            external_model,
             request.headers.get("x-unsloth-run-sequence") if request is not None else None,
         )
+
+    charged = hosted is not None or not _on_own_network(base_url)
+
+    async def _order() -> list[str]:
+        if editing:
+            return await _edit()
+        _sent()
+        if hosted is not None:
+            return await client.create_hosted_images(
+                hosted, body.prompt, body.batch_size, (body.width, body.height), hosted_choices, []
+            )
+        return await client.create_images(
+            prompt = body.prompt,
+            model = external_model,
+            n = body.batch_size,
+            size = f"{body.width}x{body.height}",
+        )
+
+    def _sent() -> None:
+        if charged:
+            _ordered_external_images[asyncio.current_task()] = body.batch_size
+            if on_ordered is not None:
+                on_ordered()
 
     async def _edit() -> list[str]:
         try:
@@ -58977,6 +59033,7 @@ async def _external_image_generation(
             )
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
+        _sent()
         if hosted is not None:
             return await client.create_hosted_images(
                 hosted,
@@ -58993,37 +59050,22 @@ async def _external_image_generation(
     owner = current_account_id()
     generation_started = time.perf_counter()
     # Source normalization runs inside the tracked task, so a Stop during it cancels the edit.
-    task = asyncio.create_task(
-        _edit()
-        if editing
-        else client.create_hosted_images(
-            hosted, body.prompt, body.batch_size, (body.width, body.height), hosted_choices, []
-        )
-        if hosted is not None
-        else client.create_images(
-            prompt = body.prompt,
-            model = external_model,
-            n = body.batch_size,
-            size = f"{body.width}x{body.height}",
-        )
-    )
+    task = asyncio.create_task(_order())
     if request is not None:
         # The page's Stop and progress; chat stops its own picture, never another tab's.
         _external_image_runs.setdefault(owner, set()).add(task)
-        _external_image_run_sequences[task] = request.headers.get("x-unsloth-run-sequence")
-    try:
+        _external_image_run_sequences[task] = (
+            request.headers.get("x-unsloth-run-sequence") or uuid.uuid4().hex
+        )
+
+    async def _finish() -> DiffusionGenerateResponse:
         try:
-            try:
-                encoded = await task
-            except asyncio.CancelledError:
-                if task.done() and not task.cancelled() and task.exception() is None:
-                    encoded = task.result()
-                elif task not in _stopped_external_image_runs:
-                    task.cancel()
-                    raise
-                else:
-                    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-                    raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
+            encoded = await task
+        except asyncio.CancelledError:
+            if task not in _stopped_external_image_runs:
+                raise
+            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+            raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
         except HTTPException:
             raise
         except hosted_images.HostedImageError as exc:
@@ -59106,26 +59148,21 @@ async def _external_image_generation(
                 )
             )
 
-        async def _keep() -> list[dict]:
-            try:
-                images = await asyncio.to_thread(_decode_external_images, encoded)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code = 502, detail = "The image endpoint did not return a usable image."
-                ) from exc
-            try:
-                return await asyncio.to_thread(_persist, images)
-            except Exception as exc:
-                logger.error("diffusion.persist_failed: %s", exc)
-                raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
-
-        # The pictures are paid for from here on: a Stop or a closed chat must not lose them.
-        keeping = asyncio.create_task(_keep())
-        _external_image_saves.add(keeping)
-        keeping.add_done_callback(_external_image_saves.discard)
-        records = await asyncio.shield(keeping)
+        try:
+            images = await asyncio.to_thread(_decode_external_images, encoded)
+        except Exception as exc:
+            raise HTTPException(
+                status_code = 502, detail = "The image endpoint did not return a usable image."
+            ) from exc
+        try:
+            records = await asyncio.to_thread(_persist, images)
+        except Exception as exc:
+            logger.error("diffusion.persist_failed: %s", exc)
+            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
-    finally:
+
+    def _settled(finishing: asyncio.Task) -> None:
+        _external_image_saves.discard(finishing)
         runs = _external_image_runs.get(owner)
         if runs is not None:
             runs.discard(task)
@@ -59133,11 +59170,27 @@ async def _external_image_generation(
                 _external_image_runs.pop(owner, None)
         _stopped_external_image_runs.discard(task)
 
+    # A task of its own: a chat that was stopped or a client that left must not lose what is paid for.
+    finishing = asyncio.create_task(_finish())
+    _external_image_saves.add(finishing)
+    finishing.add_done_callback(_settled)
+    try:
+        return await asyncio.shield(finishing)
+    except asyncio.CancelledError:
+        if task not in _ordered_external_images:
+            task.cancel()
+        elif not finishing.done():
+            # A stopped chat's picture counts as on its way too.
+            _external_image_runs.setdefault(owner, set()).add(task)
+            _stopped_external_image_runs.add(task)
+        raise
+
 
 async def _remote_unsloth_image_generation(
     body: DiffusionGenerateRequest,
-    run: remote_unsloth_images.RemoteImageRun,
     model: str,
+    name: str,
+    connect: Callable[..., remote_unsloth_images.RemoteImageRun],
     sequence: Optional[str],
 ) -> DiffusionGenerateResponse:
     from core.inference import image_gallery, image_sources
@@ -59145,47 +59198,38 @@ async def _remote_unsloth_image_generation(
     records: list[dict] = []
 
     @image_sources.saving()
-    def _persist(pictures: list) -> None:
+    def _keep(picture: remote_unsloth_images.Picture) -> None:
         kept_sources = _record_image_sources(body)
-        created_at = time.time()
-        items = []
-        for picture in pictures:
-            recipe = remote_unsloth_images.kept_recipe(picture.recipe)
-            image = picture.image
-            image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
-            drawn = str(picture.recipe.get("prompt") or body.prompt)
-            items.append(
-                (
-                    image,
-                    {
-                        "steps": body.steps,
-                        "guidance": body.guidance,
-                        "seed": 0,
-                        **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
-                        **recipe,
-                        "prompt": body.saved_prompt or drawn,
-                        "width": image.width,
-                        "height": image.height,
-                        "model": model,
-                        "model_kind": "connection",
-                        "provider_id": body.provider_id.strip(),
-                        "provider_name": run.name,
-                        "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
-                        "created_at": created_at,
-                        **_unfinished_mark(body),
-                        **snapped,
-                        **({"sources": kept_sources} if kept_sources else {}),
-                    },
-                )
-            )
-        for record in image_gallery.save_many(items):
-            records.append(record)
+        recipe = remote_unsloth_images.kept_recipe(picture.recipe)
+        image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, picture.image)
+        drawn = str(picture.recipe.get("prompt") or body.prompt)
+        meta = {
+            "steps": body.steps,
+            "guidance": body.guidance,
+            "seed": 0,
+            **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
+            **recipe,
+            "prompt": body.saved_prompt or drawn,
+            "width": image.width,
+            "height": image.height,
+            "model": model,
+            "model_kind": "connection",
+            "provider_id": body.provider_id.strip(),
+            "provider_name": name,
+            "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
+            "created_at": records[0]["created_at"] if records else time.time(),
+            **_unfinished_mark(body),
+            **snapped,
+            **({"sources": kept_sources} if kept_sources else {}),
+        }
+        records.append(image_gallery.save(image, meta))
 
+    run = connect(keep = functools.partial(contextvars.copy_context().run, _keep))
     owner = current_account_id()
     task = asyncio.create_task(run.run())
     _remote_image_runs[task] = run
     _external_image_runs.setdefault(owner, set()).add(task)
-    _external_image_run_sequences[task] = sequence
+    _external_image_run_sequences[task] = sequence or uuid.uuid4().hex
     try:
         try:
             outcome = await task
@@ -59194,22 +59238,19 @@ async def _remote_unsloth_image_generation(
             raise
         except remote_unsloth_images.RemoteImageError as exc:
             raise HTTPException(status_code = exc.status_code, detail = str(exc)) from None
-        if outcome.pictures:
-            try:
-                await asyncio.to_thread(_persist, outcome.pictures)
-            except Exception as exc:
-                logger.error("diffusion.persist_failed: %s", exc)
-                run.discard(outcome.pictures[: len(records)])
-                made, left = len(outcome.pictures), len(outcome.pictures) - len(records)
-                what = "The image" if made == 1 else f"{left} of {made} images"
-                still = "It is" if left == 1 else "They are"
-                raise HTTPException(
-                    status_code = 500,
-                    detail = f"{what} could not be saved here. {still} still in the gallery on {run.name}.",
-                ) from exc
+        except remote_unsloth_images.NotSaved as exc:
+            logger.error("diffusion.persist_failed: %s", exc.__cause__)
+            run.discard(exc.kept)
+            left = exc.made - len(exc.kept)
+            what = "The image" if exc.made == 1 else f"{left} of {exc.made} images"
+            still = "It is" if left == 1 else "They are"
+            raise HTTPException(
+                status_code = 500,
+                detail = f"{what} could not be saved here. {still} still in the gallery on {name}.",
+            ) from exc
         saved = [GalleryImage(**r) for r in records]
         # Last: whatever fails above leaves the pictures there.
-        run.discard(outcome.pictures)
+        run.discard(outcome.kept)
         if outcome.error is not None:
             raise HTTPException(status_code = outcome.error.status_code, detail = str(outcome.error))
         return DiffusionGenerateResponse(images = saved)
@@ -61422,18 +61463,24 @@ def _diffusion_load_progress_answer():
 
 @studio_router.get("/images/generate-progress", response_model = DiffusionGenerateProgressResponse)
 async def diffusion_generate_progress(
-    current_subject: str = Depends(get_current_subject), preview: bool = Query(False)
+    current_subject: str = Depends(get_current_subject),
+    preview: bool = Query(False),
+    run: Optional[str] = Query(None, max_length = 200),
 ):
-    """``preview``: a visible page shows the running render's live preview, so the denoise loop keeps producing it."""
-    external = _external_image_run_active()
-    connection = {"active": True, "target": "connection"}
+    """``preview``: a visible page shows the running render's live preview, so the denoise loop keeps producing it.
+    ``run``: the X-Unsloth-Run-Sequence a page ordered with; that run is reported before any other."""
+    run = run if isinstance(run, str) else None  # a direct call gets the Query default object
+    connection = _external_image_progress(run)
+    external = connection.get("active", False)
     if external:
-        connection = {**_remote_image_progress(preview is True), **connection}
+        connection = {**_remote_image_progress(preview is True, connection["run"]), **connection}
 
     def _hidden():
         if external:
             return DiffusionGenerateProgressResponse(**connection)
-        return account_access.hidden_generate_progress_response(DiffusionGenerateProgressResponse)
+        return account_access.hidden_generate_progress_response(
+            functools.partial(DiffusionGenerateProgressResponse, **connection)
+        )
 
     if account_access.managed_account() and account_access.generation_is_foreign("diffusion"):
         return _hidden()
@@ -61468,8 +61515,12 @@ async def diffusion_generate_progress(
                 "phase": "enhance",
                 "message": enhancing.get("message"),
             }
-    if external and not progress["active"]:
+    if external and run and connection["run"] == run:
+        progress = connection
+    elif external and not progress["active"]:
         progress = {**progress, **connection}
+    else:
+        progress = {**progress, "arriving": connection["arriving"]}
     # A finished generation still persisting its gallery record counts as active.
     if _diffusion_persist_active > 0 and not progress["active"]:
         progress = {**progress, "active": True}
@@ -61504,10 +61555,11 @@ async def cancel_diffusion_generation(
     sentinel, which this module already maps to a 409. ``cancelled`` is False when nothing was
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
-    saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it."""
+    saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it;
+    ``ordered`` pictures were already asked for at the provider and are still saved."""
     if target == "connection":
         headers = request.headers if request is not None else {}
-        return {"cancelled": _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))}
+        return _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids

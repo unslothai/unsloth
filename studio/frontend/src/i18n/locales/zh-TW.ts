@@ -112,6 +112,17 @@ export const zhTW = {
     openFailed: "無法開啟 {name}。",
     revealFailed: "無法在資料夾中顯示 {name}。",
   },
+  clipStop: {
+    oneOrdered: "已停止。有 1 個片段已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 個片段已經下單，完成後仍會儲存。",
+    coming: "已下單，完成後會儲存。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 張圖片已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 張圖片已經下單，完成後仍會儲存。",
+    temporaryOrdered: "已停止。有一張圖片已經下單。只有儲存此聊天才會保留它。",
+    failed: "無法產生你停止的圖片：{reason}",
+  },
   imageViewer: {
     title: "圖片",
     description: "使用方向鍵在圖片之間切換，按加號或減號縮放。",

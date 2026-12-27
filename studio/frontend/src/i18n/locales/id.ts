@@ -112,6 +112,17 @@ export const id = {
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
+  clipStop: {
+    oneOrdered: "Dihentikan. Satu klip sudah dipesan dan tetap akan disimpan.",
+    manyOrdered: "Dihentikan. {count} klip sudah dipesan dan tetap akan disimpan.",
+    coming: "Sudah dipesan. Klip disimpan setelah selesai.",
+  },
+  imageStop: {
+    oneOrdered: "Dihentikan. Satu gambar sudah dipesan dan tetap akan disimpan.",
+    manyOrdered: "Dihentikan. {count} gambar sudah dipesan dan tetap akan disimpan.",
+    temporaryOrdered: "Dihentikan. Sebuah gambar sudah dipesan. Gambar itu hanya disimpan jika Anda menyimpan chat ini.",
+    failed: "Gambar yang Anda hentikan tidak dapat dibuat: {reason}",
+  },
   imageViewer: {
     title: "Gambar",
     description:

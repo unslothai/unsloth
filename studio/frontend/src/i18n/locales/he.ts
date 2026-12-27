@@ -113,6 +113,17 @@ export const he = {
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },
+  clipStop: {
+    oneOrdered: "הופסק. קליפ אחד כבר הוזמן ויישמר בכל זאת.",
+    manyOrdered: "הופסק. קליפים שכבר הוזמנו ויישמרו בכל זאת: {count}.",
+    coming: "כבר הוזמן. הוא יישמר כשיהיה מוכן.",
+  },
+  imageStop: {
+    oneOrdered: "הופסק. תמונה אחת כבר הוזמנה ותישמר בכל זאת.",
+    manyOrdered: "הופסק. תמונות שכבר הוזמנו ויישמרו בכל זאת: {count}.",
+    temporaryOrdered: "הופסק. תמונה כבר הוזמנה. היא תישמר רק אם תשמרו את הצ'אט הזה.",
+    failed: "לא ניתן היה ליצור את התמונה שעצרת: {reason}",
+  },
   imageViewer: {
     title: "תמונה",
     description:

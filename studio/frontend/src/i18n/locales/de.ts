@@ -113,6 +113,17 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  clipStop: {
+    oneOrdered: "Gestoppt. Ein Clip war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Clips waren schon bestellt und werden trotzdem gespeichert.",
+    coming: "Schon bestellt. Er wird gespeichert, sobald er fertig ist.",
+  },
+  imageStop: {
+    oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",
+    temporaryOrdered: "Gestoppt. Ein Bild war schon bestellt. Es bleibt nur erhalten, wenn du diesen Chat speicherst.",
+    failed: "Das gestoppte Bild konnte nicht erstellt werden: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description: "Mit den Pfeiltasten zwischen Bildern wechseln, mit Plus oder Minus zoomen.",

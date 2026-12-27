@@ -113,6 +113,17 @@ export const fr = {
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
+  clipStop: {
+    oneOrdered: "Arrêté. Un clip était déjà commandé et sera tout de même enregistré.",
+    manyOrdered: "Arrêté. {count} clips étaient déjà commandés et seront tout de même enregistrés.",
+    coming: "Déjà commandé. Il sera enregistré une fois terminé.",
+  },
+  imageStop: {
+    oneOrdered: "Arrêté. Une image était déjà commandée et sera tout de même enregistrée.",
+    manyOrdered: "Arrêté. {count} images étaient déjà commandées et seront tout de même enregistrées.",
+    temporaryOrdered: "Arrêté. Une image était déjà commandée. Elle n'est conservée que si vous enregistrez ce chat.",
+    failed: "L'image arrêtée n'a pas pu être créée : {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Utilisez les flèches pour passer d'une image à l'autre et plus ou moins pour zoomer.",

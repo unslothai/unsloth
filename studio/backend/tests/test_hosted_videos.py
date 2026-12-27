@@ -513,8 +513,12 @@ def test_a_dropped_poll_or_download_is_tried_again_until_too_long(studio, monkey
     assert "lost track" in done["error"] and "may still finish it and charge" in done["error"]
 
 
-@pytest.mark.parametrize("provider_type,says", [("gemini", None), ("openrouter", "charge you")])
-def test_stop_cancels_at_the_provider_or_says_it_cannot(studio, provider_type, says):
+def stop(studio, video_id):
+    return studio.client.post(f"{API}/generate/cancel", json = {"video_id": video_id})
+
+
+@pytest.mark.parametrize("provider_type,can_stop", [("gemini", True), ("openrouter", False)])
+def test_stop_cancels_at_the_provider_or_still_saves_the_clip(studio, provider_type, can_stop):
     studio.cloud.finish = False
     connect(provider_type)
     video_id = generate(studio, provider_type).json()["video_id"]
@@ -522,19 +526,56 @@ def test_stop_cancels_at_the_provider_or_says_it_cannot(studio, provider_type, s
     [offered] = {
         m["can_cancel"] for m in studio.client.get(f"{API}/connected-models").json()["models"]
     }
-    assert offered is progress(studio, video_id)["can_cancel"] is (says is None)
-    answer = studio.client.post(f"{API}/generate/cancel", json = {"video_id": video_id})
-    assert answer.json() == {"cancelled": True}
-    done = ended(studio, video_id)
-    assert done["phase"] == "failed"
-    if says is None:
-        assert done["error"] == VIDEO_CANCELLED_MSG
+    assert offered is progress(studio, video_id)["can_cancel"] is can_stop
+    assert stop(studio, video_id).json() == {"cancelled": True}
+    if can_stop:
+        done = ended(studio, video_id)
+        assert (done["phase"], done["error"]) == ("failed", VIDEO_CANCELLED_MSG)
         assert "POST /v1beta/interactions/job-1/cancel" in studio.cloud.paths()
-    else:
-        assert says in done["error"] and "My openrouter" in done["error"]
+        assert stop(studio, video_id).status_code == 409
+        return
+    # Ordered and charged for: a page is free again, and the clip is saved when it comes.
+    late = progress(studio, video_id)
+    assert (late["active"], late["stopped_late"], late["can_cancel"]) == (True, True, False)
+    assert progress(studio)["active"] is False
+    [listed] = studio.client.get(f"{API}/queue").json()["running"]
+    assert (listed["video_id"], listed["stopped_late"]) == (video_id, True)
+    studio.cloud.finish = True
+    assert ended(studio, video_id)["video"]["id"] == video_id
+    assert orders(studio) == 1
+
+
+def test_a_provider_that_does_not_answer_a_stop_still_delivers_the_clip(studio, monkeypatch):
+    studio.cloud.finish = False
+    connect("gemini")
+    video_id = generate(studio, "gemini").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    tried = []
+
+    async def refused(*_args):
+        tried.append(1)
+        return False
+
+    monkeypatch.setattr(hosted_video_jobs.hosted_videos, "cancel", refused)
+    stop(studio, video_id)
+    until(lambda: progress(studio, video_id)["stopped_late"])
+    assert len(tried) == hosted_video_jobs._STOP_TRIES
+    studio.cloud.finish = True
+    assert ended(studio, video_id)["phase"] == "completed"
+
+
+def test_a_clip_stopped_too_late_is_still_known_as_that_after_a_restart(studio, monkeypatch):
+    studio.cloud.finish = False
+    connect("openrouter")
+    video_id = generate(studio, "openrouter").json()["video_id"]
+    until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    stop(studio, video_id)
+    restart(studio, monkeypatch)
     assert (
-        studio.client.post(f"{API}/generate/cancel", json = {"video_id": video_id}).status_code == 409
+        progress(studio)["active"] is False and progress(studio, video_id)["stopped_late"] is True
     )
+    studio.cloud.finish = True
+    assert ended(studio, video_id)["phase"] == "completed" and orders(studio) == 1
 
 
 def orders(studio) -> int:
@@ -562,7 +603,8 @@ def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, 
     until(lambda: orders(studio) == 4)
     studio.cloud.finish = True
     phases = [ended(studio, video_id)["phase"] for video_id in ids]
-    assert phases == ["completed", "failed", "completed", "completed", "failed"]
+    # The second was stopped too late, the fifth before its order.
+    assert phases == ["completed"] * 4 + ["failed"]
     assert orders(studio) == 4
 
 
@@ -820,8 +862,8 @@ def test_another_account_cannot_see_or_stop_a_cloud_clip(studio):
     assert stop.status_code == 409
     studio.account = OWNER
     assert progress(studio, video_id)["active"] is True
-    studio.client.post(f"{API}/generate/cancel")
-    assert "stopped following" in ended(studio, video_id)["error"]
+    assert studio.client.post(f"{API}/generate/cancel").json() == {"cancelled": True}
+    assert progress(studio, video_id)["stopped_late"] is True
 
 
 def test_a_connection_removed_while_a_clip_waits_is_not_used(studio, monkeypatch):

@@ -251,6 +251,15 @@ import { ModelLoadCompactStatus, ModelLoadDescription } from "@/features/chat/co
 import { useImageConnections } from "./connected-models-api";
 import { cancelConnectionImageGeneration } from "./connection-cancel";
 import {
+  ORDERED_NOTICE,
+  followOrder,
+  forgetConnectionRun,
+  stillOrderedNotice,
+  storeConnectionRun,
+  storedConnectionRun,
+  watchArrivingImages,
+} from "./connection-run";
+import {
   choiceOptionLabel,
   connectedConditioning,
   connectedModelId,
@@ -2068,6 +2077,7 @@ export function ImagesPage({
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   // A connected run; a run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
+  const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
     () =>
       externalModels.some((m) => m.id === externalModelId)
@@ -4285,6 +4295,15 @@ export function ImagesPage({
     void pollLoadProgress();
   }, [pollLoadProgress, loadToast]);
 
+  const arrivingWatch = useRef(0);
+  const watchArriving = useCallback(() => {
+    const turn = (arrivingWatch.current += 1);
+    void watchArrivingImages(
+      () => refreshLoadedGallery(),
+      () => isMounted.current && arrivingWatch.current === turn,
+    );
+  }, [refreshLoadedGallery]);
+
   // generate-progress has no terminal record, so refresh the gallery on completion.
   const resumeGeneratePoll = useCallback(() => {
     if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -4296,10 +4315,14 @@ export function ImagesPage({
       if (pollInFlight) return;
       pollInFlight = true;
       try {
-        const p = await getGenerateProgress();
+        const followed = connectionRun.current?.sequence;
+        const p = await getGenerateProgress(followed);
         if (isMounted.current) watchFinished(p.finished);
-        if (p.active) connectionRun.current = p.target ? {} : null;
-        if (!p.active) {
+        // Another run took its place in the answer: this page's own is over.
+        const over = !p.active || (followed !== undefined && p.run !== followed);
+        if (!over) connectionRun.current = p.target ? { sequence: p.run ?? undefined } : null;
+        if (over) {
+          if (followed) forgetConnectionRun(followed);
           if (genPollTimer.current) clearInterval(genPollTimer.current);
           genPollTimer.current = null;
           if (genVisibilityListener.current) {
@@ -4419,9 +4442,10 @@ export function ImagesPage({
       if (!inFlight) clearPendingImageLoad();
       setInitialLoadProbe(inFlight ? "loading" : "idle");
       try {
-        const g = await readAfterUnload(pendingUnload, getGenerateProgress);
+        const g = await readAfterUnload(pendingUnload, () => getGenerateProgress(storedConnectionRun()));
+        if (g.arriving) watchArriving();
         if (g.active) {
-          connectionRun.current = g.target ? {} : null;
+          connectionRun.current = g.target ? { sequence: g.run ?? undefined } : null;
           setBusy("generating");
           setGenStep(g);
           resumeGeneratePoll();
@@ -4440,7 +4464,7 @@ export function ImagesPage({
       }
       dismissLoadToast();
     };
-  }, [setGenStep, refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
+  }, [setGenStep, refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, watchArriving, loadToast, rememberFinishedLoad]);
 
   // Without the resident model's recipe, flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
@@ -6686,7 +6710,7 @@ export function ImagesPage({
       pollInFlight = true;
       try {
         const pending = pendingGallery.current;
-        const p = await getGenerateProgress();
+        const p = await getGenerateProgress(connectionRun.current?.sequence);
         // A slow poll can outlive its POST or land during the next run.
         if (!isMounted.current || pending !== pendingGallery.current) return;
         pending?.poll(p.active);
@@ -6714,6 +6738,7 @@ export function ImagesPage({
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     connectionRun.current = external ? { sequence: sequenceId } : null;
+    if (external) storeConnectionRun(sequenceId);
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
     try {
@@ -6739,7 +6764,15 @@ export function ImagesPage({
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
         pendingGallery.current = pending;
         try {
-          res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+          const order = external
+            ? followOrder(sent, (reason) =>
+                // Same id: it replaces the notice that promised the image.
+                modelErrorToast(translate("imageStop.failed", { reason }), { id: ORDERED_NOTICE.id }),
+              )
+            : null;
+          leaveOrder.current = order?.leave ?? null;
+          res = await (order?.result ?? sent);
         } catch (err) {
           // The tunnel caps responses near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
@@ -6759,6 +6792,7 @@ export function ImagesPage({
           continue;
         } finally {
           pendingGallery.current = null;
+          leaveOrder.current = null;
         }
         runsLeft -= 1;
         if (!isMounted.current) break;
@@ -6840,6 +6874,7 @@ export function ImagesPage({
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
       endSequence?.(runsLeft === 0);
+      forgetConnectionRun(sequenceId);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
       if (genVisibilityListener.current) {
@@ -6869,14 +6904,19 @@ export function ImagesPage({
     cancelAbort.current = abort;
     try {
       const followed = followingJob.current;
-      const { cancelled } = followed
-        ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done" }
+      const { cancelled, ordered = 0 } = followed
+        ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done", ordered: 0 }
         : connectionRun.current
           ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
-          : await cancelDiffusionGeneration(abort.signal);
+          : { ...(await cancelDiffusionGeneration(abort.signal)), ordered: 0 };
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);
+      if (ordered > 0) {
+        leaveOrder.current?.();
+        toast.info(stillOrderedNotice(ordered), ORDERED_NOTICE);
+        watchArriving();
+      }
     } catch {
       if (!abort.signal.aborted && runToken.current === token) {
         cancelAcked.current = false;
@@ -6887,7 +6927,7 @@ export function ImagesPage({
       if (cancelInFlight.current === token) cancelInFlight.current = null;
       if (cancelAbort.current === abort) cancelAbort.current = null;
     }
-  }, []);
+  }, [watchArriving]);
 
   const handleQueue = useCallback(async () => {
     if (isSecondClick(startedAt.current, performance.now())) return;

@@ -6,7 +6,6 @@ import test from "node:test";
 
 import type { ConnectedVideoModel, VideoGenerateRequest } from "../src/features/video/api.ts";
 import {
-  chargesAfterStop,
   isSecondClick,
   isUnanswered,
   newRequestId,
@@ -98,12 +97,6 @@ test("when only some clips were taken, the page says how many are left", () => {
   assert.equal(partlyTaken(5, 0), null);
   assert.equal(partlyTaken(5, 2), "2 of 5 clips were taken. The number of clips is now set to the 3 that are left.");
   assert.equal(partlyTaken(3, 2), "2 of 3 clips were taken. The number of clips is now set to the 1 that is left.");
-});
-
-test("stopping asks first only when a started clip would still be charged for", () => {
-  const paid = { provider: "OpenRouter", canCancel: false, waiting: false };
-  assert.equal(chargesAfterStop([{ provider: null, canCancel: true, waiting: false }, paid]), "OpenRouter");
-  assert.equal(chargesAfterStop([{ ...paid, waiting: true }, { ...paid, canCancel: true }]), null);
 });
 
 test("settings kept from the last visit survive a reload, and anything broken is dropped", () => {

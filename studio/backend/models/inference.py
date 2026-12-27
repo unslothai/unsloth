@@ -6813,6 +6813,13 @@ class DiffusionGenerateProgressResponse(BaseModel):
         description = "'connection' when the run is on a saved image connection, so a page that "
         "resumed it sends Stop to POST /images/generate/cancel?target=connection",
     )
+    run: Optional[str] = Field(
+        None, description = "X-Unsloth-Run-Sequence of that connection run, so Stop can name it"
+    )
+    arriving: int = Field(
+        0,
+        description = "Images of stopped connection runs that were already ordered and are saved when they come",
+    )
 
 
 class DiffusionLoadProgressResponse(BaseModel):
@@ -9056,6 +9063,10 @@ class HostedVideoRunning(BaseModel):
     created_at: int
     provider: str
     generator: str
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the provider could no longer stop it: it is still charged, so it is saved when it comes",
+    )
 
 
 class VideoQueueResponse(BaseModel):
@@ -9124,6 +9135,10 @@ class VideoGenerateProgressResponse(BaseModel):
         False,
         description = "The connection's provider made this clip, but it could not be fetched: "
         "POST /video/generate/fetch-again asks for it again without a new order",
+    )
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the connection's provider could no longer stop this clip: it is still saved when it comes",
     )
 
 
