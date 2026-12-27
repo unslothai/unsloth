@@ -97,9 +97,7 @@ def maybe_kick(
         job = plan(pipe)
         if job is None:
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
-
-        from .diffusion_memory import cuda_mem_get_info
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
         free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
@@ -191,9 +189,7 @@ def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
         marker = _marker_path(job)
         if marker is None or os.path.exists(marker):
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
-
-        from .diffusion_memory import cuda_mem_get_info
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
         free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
@@ -326,15 +322,13 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
         with _LIVE_LOCK:
             live = [(p, d) for p, (o, d) in _LIVE.items() if o == owner]
         for proc, device in live:
             if not proc.is_alive():
                 continue
-            from .diffusion_memory import cuda_mem_get_info
-
             free, total = cuda_mem_get_info(device)
             if free - user_budget_reserve_bytes(device, total) >= _MIN_FREE_BYTES + _CHILD_BYTES:
                 continue

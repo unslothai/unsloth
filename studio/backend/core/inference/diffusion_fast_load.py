@@ -776,9 +776,7 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
 def _mapped_only_ring(device: Any) -> bool:
     """RTX Spark, DGX Spark: the ring takes only mapped-file weights; the stock ``.to()`` faults those in one by one
     (0.13 GB/s on a DGX Spark, even with the file in memory)."""
-    if not (sys.platform == "win32" or sys.platform.startswith("linux")) or not _switch_on(
-        FAST_UPLOAD_SPARK_ENV
-    ):
+    if sys.platform not in ("win32", "linux") or not _switch_on(FAST_UPLOAD_SPARK_ENV):
         return False
     from .host_pinning import cuda_is_integrated
 
