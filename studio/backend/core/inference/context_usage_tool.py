@@ -99,7 +99,6 @@ def context_usage_report(
         report["earlier_turns_archived"] = archived
     result = json.dumps(report, separators = (",", ":"))
     if limited and report["tokens_remaining"] < len(result):
-        # The usual result budget reserves a quarter-window, even when a short answer fits.
         brief = {k: report[k] for k in ("status", "tokens_remaining", "estimated") if k in report}
         return json.dumps(brief, separators = (",", ":"))
     return result
