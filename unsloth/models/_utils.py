@@ -1492,16 +1492,21 @@ def _rocm_short_rows_to_sdpa():
     return _flex_large_head_dim_override() is not True
 
 
-@torch.compiler.assume_constant_result
 @functools.lru_cache(maxsize = None)
-def _rocm_card_takes_short_rows(index):
-    """Asked per card: one that refuses SDPA may stand beside the graphics built into the processor."""
+def _rocm_card_allows_sdpa(index):
     try:
         from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
         arch = torch.cuda.get_device_properties(index).gcnArchName
         return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
     except Exception:
         return False
+
+
+# Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
+@torch.compiler.assume_constant_result
+def _rocm_card_takes_short_rows(index):
+    """Asked per card: one that refuses SDPA may stand beside the graphics built into the processor."""
+    return _rocm_card_allows_sdpa(index)
 
 
 def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
