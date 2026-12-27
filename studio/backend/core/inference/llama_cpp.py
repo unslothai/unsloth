@@ -6600,7 +6600,7 @@ class _AsAutoTry(NamedTuple):
     only_args: bool = False
     own_settings: bool = False
     all_auto: bool = False
-    # The load mode is the only thing set by hand.
+    # Only the load mode is left to Auto; every other setting is unset or, with own_settings, kept.
     only_load: bool = False
 
 
@@ -6658,11 +6658,11 @@ class _AsAutoPlan(Exception):
 
     def _only_repeats(self, auto: _LaunchFacts) -> bool:
         """The user set nothing but what llama-server or Auto does anyway, so nothing can be lost."""
-        if self.now.only_args:
-            return args_are_server_defaults(
-                self.now.extra_args, _server_thread_count(), auto.load_mode
-            )
-        return self.now.only_load and self._set_values_kept(auto)
+        if self.now.extra_args and not args_are_server_defaults(
+            self.now.extra_args, _server_thread_count(), auto.load_mode
+        ):
+            return False
+        return self.now.only_args or self.now.only_load and self._set_values_kept(auto)
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
@@ -6712,6 +6712,12 @@ class _AsAutoPlan(Exception):
                 own = auto
                 rest = (*(t for t in rest if t.extra_args), self.now)
             raise self.again(own = own, tries = rest)
+        if self.now.only_load and self.now.own_settings:
+            if same and same_kv and self._only_repeats(auto):
+                if not rest:
+                    return
+                own, rest = auto, (*(t for t in rest if not t.own_settings), self.now)
+            raise self.again(own = own, tries = rest)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
@@ -6734,13 +6740,17 @@ class _AsAutoPlan(Exception):
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
             # The other tries keep the drafter as it was set.
-            raise self.again(tries = rest if self.now.auto_draft or self.now.extra_args else ())
+            raise self.again(
+                tries = rest
+                if self.now.auto_draft or self.now.extra_args
+                else tuple(t for t in rest if t.own_settings)
+            )
         slots = own.slots if own.slots > auto.slots else 0
         keep = (False,) if not kv_type else (True,) if same else (False, True)
         args = self.now.extra_args
         raise self.again(
             tries = tuple(_AsAutoTry(ctx, k, slots, extra_args = args) for k in keep)
-            + (tuple(t for t in rest if t.own_settings or not t.extra_args) if args else ()),
+            + tuple(t for t in rest if t.own_settings or args and not t.extra_args),
             max_ctx = max(self.max_ctx, auto.ctx),
         )
 
@@ -6846,6 +6856,9 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
         )
         if int(asked.n_ctx or 0) or _requested_kv_type(asked.cache_type_kv):
             by_hand += (_AsAutoTry(all_auto = not any(set_now), **both),)
+        if set_now[3] and len(by_hand) > 1:
+            left_out = _AsAutoTry(auto_load = True, only_load = True, own_settings = True, **both)
+            by_hand = (left_out, *by_hand)
         return by_hand
 
     tries = _tries(intent) if _settings_as_auto(intent) else ()

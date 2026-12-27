@@ -120,6 +120,29 @@ def test_mapping_by_hand_keeps_the_launch_that_auto_maps(plans):
     assert _launch(on[IQ3_LOW + "map_t8"]) == _launch(on[IQ3_LOW + "auto"])
 
 
+def test_mapping_by_hand_costs_nothing_beside_other_settings(tmp_path):
+    H.needs_fork()
+    own = {
+        "ctx": {"ctx": 32768},
+        "kv": {"kv": "q8_0"},
+        "ctx_t8": {"ctx": 32768, "extra_args": ["-t", "8"]},
+    }
+    profiles = {
+        low + kind + name: {**H.PROFILES["auto"], **more, **value, **mapped}
+        for low, more in (("", {}), ("low_", {"avail_mib": 9216}))
+        for kind, mapped in (("", {}), ("map_", {"load_mode": "mmap"}))
+        for name, value in own.items()
+    }
+    # llama-server's own thread count is not known on Windows.
+    pairs = [(IQ3_LOW, n) for n in own] + [(WINDOWS, n) for n in ("ctx", "kv")]
+    cells = [card + kind + n for card, n in pairs for kind in ("", "map_")]
+    rows = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)[0]
+    for card, name in pairs:
+        argv = rows[card + "map_" + name][2]
+        assert H.flag(argv, "--load-mode") == "mmap" and H.flag(argv, "--moe-cache-mib"), argv
+        assert _launch(rows[card + "map_" + name]) == _launch(rows[card + name]), (card, name)
+
+
 def test_a_load_mode_that_auto_does_not_use_stays_the_users_plan(plans):
     on, off = plans
     # Auto copies the file into RAM on the first card and maps it on the second.
@@ -147,5 +170,10 @@ def test_the_load_mode_is_one_more_try():
     [only] = L._as_auto_tries(intent)
     assert only.auto_load and only.only_load and only.all_auto
     both = L._as_auto_tries(L.replace(intent, n_ctx = 4096))
-    assert [t.auto_load for t in both] == [True, False] and not any(t.only_load for t in both)
+    assert [(t.auto_load, t.only_load) for t in both] == [
+        (True, True),
+        (True, False),
+        (False, False),
+    ]
+    assert both[0].own_settings
     assert not L._as_auto_tries(L.replace(intent, load_mode = "auto"))
