@@ -67,10 +67,10 @@ function mount(composer: Composer, sendShortcut = "enter") {
   };
   const handler = HANDLERS[composer === "edit" ? "chat" : composer];
   const onKeyDown = new Function(...Object.keys(deps), handler)(...Object.values(deps));
-  const submitEdit = new Function("aui", "isComposingRef", "resendAfterCancelRef", SUBMIT_EDIT)(
+  const submitEdit = new Function("aui", "isComposingRef", "ready", SUBMIT_EDIT)(
     { thread: () => ({ getState: () => ({ isRunning: false }) }), composer: () => ({ send }) },
     composingRef,
-    { current: false },
+    true,
   );
   // The edit box leaves Enter to assistant-ui's ComposerPrimitive.Input, which submits the form.
   const editInput = (event: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {

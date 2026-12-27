@@ -288,6 +288,7 @@ import {
   branchContextUsage,
   contextUsageMarkers,
   estimateBranch,
+  revisionOf,
   revisionTotal,
   sameContextUsage,
   threadBranchRecords,
@@ -4628,10 +4629,16 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         const selected = local.getState().messages.at(-1)?.id;
         const keepBranch = lastSourceHead && selected && selected !== lastSourceHead;
         if (keepBranch || branched) {
-          const ids = new Set(snapshot.messages.map(({ message }) => message.id));
+          const positions = new Map(snapshot.messages.map(({ message }, i) => [message.id, i]));
           for (const entry of local.export().messages) {
-            if (ids.has(entry.message.id)) continue;
-            snapshot.messages.push(entry);
+            const index = positions.get(entry.message.id);
+            if (index === undefined) {
+              snapshot.messages.push(entry);
+            } else {
+              const original = snapshot.messages[index].message;
+              if (revisionOf(entry.message.metadata?.custom) <= revisionOf(original.metadata?.custom)) continue;
+              snapshot.messages[index] = entry;
+            }
             branched = true;
           }
         }

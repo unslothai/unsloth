@@ -10366,32 +10366,49 @@ const EditComposer: FC = () => {
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const editMultiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const { inputProps, isComposingRef } = useImeComposerInputHandlers();
-  const resendAfterCancelRef = useRef<string | null>(null);
+  const [resend, setResend] = useState<string | null>(null);
   const running = useAuiState(({ thread }) => thread.isRunning);
   const itemId = useAuiState(({ threadListItem }) => threadListItem.id);
+  const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const replySettings = useContext(ReplySettingsContext);
+  const compare = useInComparePane();
+  const detached = useInDetachedChat();
+  const split = useChatSplitStore((s) => !compare && !detached && s.split !== null);
+  const paired = useChatRuntimeStore((s) =>
+    !s.threadScopedSettingsPending && s.activeThreadId === remoteId,
+  );
+  const ready = !split || paired;
   const researchActive = useThreadResearchActive();
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
   const inCharacterChat = useInCharacterChat();
 
   // A mirrored run updates the snapshot but emits no local runEnd.
   useEffect(() => {
-    if (running || !resendAfterCancelRef.current) return;
-    const target = resendAfterCancelRef.current;
-    resendAfterCancelRef.current = null;
-    if (target === itemId) aui.composer().send({ startRun: true });
-  }, [aui, itemId, running]);
+    if (!resend || running) return;
+    if (resend !== itemId) {
+      setResend(null);
+      return;
+    }
+    if (!ready) {
+      if (!replySettings?.has(remoteId)) return;
+      replySettings.bind();
+    }
+    setResend(null);
+    aui.composer().send({ startRun: true });
+  }, [aui, itemId, remoteId, running, ready, replySettings, resend]);
 
   // ComposerPrimitive.Root's Enter sends without startRun, dropping an unchanged edit.
   const submitEdit = useCallback(() => {
     if (isComposingRef.current) return;
-    if (aui.thread().getState().isRunning) {
-      const { id, remoteId } = aui.threadListItem().getState();
-      resendAfterCancelRef.current = id;
-      if (!stopRecoveredRun(remoteId)) aui.thread().cancelRun();
+    const active = aui.thread().getState().isRunning;
+    if (active || !ready) {
+      if (split) replySettings?.capture(false);
+      setResend(itemId);
+      if (active && !stopRecoveredRun(remoteId)) aui.thread().cancelRun();
       return;
     }
     aui.composer().send({ startRun: true });
-  }, [aui, isComposingRef]);
+  }, [aui, isComposingRef, itemId, ready, remoteId, replySettings, split]);
 
   return (
     <MessagePrimitive.Root

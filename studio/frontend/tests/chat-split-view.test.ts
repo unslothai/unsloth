@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { MessageRepository } from "@assistant-ui/core/internal";
+import { revisionOf } from "../src/features/chat/utils/saved-context-usage.ts";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
@@ -231,7 +232,7 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   const code = provider.slice(selected < 0 ? start : selected, provider.indexOf("const unsubscribe = source.subscribe", start));
   const source = new MessageRepository();
   const local = new MessageRepository();
-  const mirror = new Function("source", "local", "releaseIfIdle", stripTypeScriptTypes(code) + ";return mirror;")(
+  const mirror = new Function("source", "local", "releaseIfIdle", "revisionOf", stripTypeScriptTypes(code) + ";return mirror;")(
     source, {
       export: () => local.export(),
       import: (data: ReturnType<MessageRepository["export"]>) => {
@@ -239,7 +240,7 @@ test("mirroring follows live updates without undoing a branch selection", () => 
         local.import(data);
       },
       getState: () => ({ messages: local.getMessages() }),
-    }, () => {},
+    }, () => {}, revisionOf,
   );
   const add = (id: string, parentId: string | null) => {
     source.addOrUpdateMessage(parentId, {
@@ -253,8 +254,13 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   add("live", null);
   assert.equal(local.headId, "live");
   local.switchToBranch("old");
+  local.addOrUpdateMessage(null, {
+    id: "old", role: "user", createdAt: new Date(0), content: [{ type: "text", text: "edited" }],
+    metadata: { custom: { revision: 1 } }, attachments: [],
+  });
   mirror();
   assert.equal(local.headId, "old");
+  assert.deepEqual(local.getMessages()[0].content, [{ type: "text", text: "edited" }]);
   local.switchToBranch("live");
   add("next", "live");
   assert.equal(local.headId, "next");
