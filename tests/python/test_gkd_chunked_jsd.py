@@ -315,7 +315,7 @@ def _generated(layout_source):
 def _accumulating_trainer(source, student, teacher, **args):
     trainer = _generated(source).__new__(_generated(source))
     trainer.__dict__.update(_trainer(0.5, student, teacher).__dict__)
-    trainer.model_accepts_loss_kwargs = True
+    trainer.model_accepts_loss_kwargs, trainer.get_tp_size = True, lambda: 1
     trainer.args = types.SimpleNamespace(n_gpu = 1, **args)
     return trainer
 
@@ -349,6 +349,32 @@ def test_every_answer_token_of_an_update_weighs_the_same(source, chunked, monkey
     )
 
 
+@pytest.mark.parametrize("chunked", ["1", "0"])
+def test_two_ranks_give_the_loss_and_gradient_of_one_process(chunked, monkeypatch):
+    if "num_items_in_batch" not in inspect.signature(GKDTrainer.generalized_jsd_loss).parameters:
+        pytest.skip("this TRL has no counted loss")
+    monkeypatch.setenv("UNSLOTH_GKD_CHUNKED", chunked)
+    student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
+    trainer = _accumulating_trainer(
+        SHIFT_LAYOUT, student, teacher, average_tokens_across_devices = True
+    )
+    inputs = _inputs(97)
+    count = (inputs["labels"][:, 1:] != -100).sum()
+    loss = lambda batch, processes: (
+        setattr(trainer.accelerator, "num_processes", processes)
+        or trainer.compute_loss(student, batch, num_items_in_batch = count)
+    )
+    want = loss(inputs, 1)
+    # DDP averages what the ranks return; the count is that of both.
+    ranks = [{k: v[rows] for k, v in inputs.items()} for rows in (slice(1), slice(1, 3))]
+    got = sum(loss(batch, 2) for batch in ranks) / 2
+    torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-7)
+    grads = [torch.autograd.grad(x, student.mix)[0] for x in (got, want)]
+    torch.testing.assert_close(*grads, rtol = 1e-4, atol = 1e-7)
+    trainer.args.average_tokens_across_devices = False
+    assert torch.equal(loss(inputs, 2), want)
+
+
 def test_token_share_only_where_the_trainer_does_not_divide():
     student, teacher = _TinyLM(97, 16, 0.0, 1), _TinyLM(97, 24, 0.0, 2)
     layout = {"shift": "prompt", "num_items_in_batch": False}
@@ -362,6 +388,7 @@ def test_token_share_only_where_the_trainer_does_not_divide():
     assert share(batch = dict(inputs, labels = inputs["input_ids"])) is None
     trainer.args.average_tokens_across_devices, trainer.accelerator.num_processes = True, 2
     assert share().item() == pytest.approx(2 * n / 100)
+    assert share(layout = dict(layout, num_items_in_batch = True)).item() == 2
     trainer.model_accepts_loss_kwargs = False
     assert share() is None
 

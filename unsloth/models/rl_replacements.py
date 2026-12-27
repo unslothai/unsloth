@@ -11335,28 +11335,36 @@ def _unsloth_gkd_right_align(
 
 
 def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
-    """TRL < 1.7 returns per-batch means the Trainer sums undivided once it counts tokens; share rescales them."""
+    """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
     labels = inputs["labels"] if "labels" in inputs else None
     if (
         labels is None
         or num_items_in_batch is None
-        or layout["num_items_in_batch"]
-        or not getattr(self, "model_accepts_loss_kwargs", False)
         or getattr(self.args, "n_gpu", 1) > 1
         or not _unsloth_gkd_jsd_supported(type(self))
+    ):
+        return inputs, None
+    processes = 1
+    if getattr(self.args, "average_tokens_across_devices", False):
+        # The count covers all the processes, and DDP averages their gradients.
+        tp_size = self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
+        processes = getattr(self.accelerator, "num_processes", 1) // max(int(tp_size or 1), 1)
+    if layout["num_items_in_batch"]:
+        # TRL >= 1.7 already divides by the count.
+        return inputs, None if processes == 1 else torch.tensor(float(processes))
+    if (
+        not getattr(self, "model_accepts_loss_kwargs", False)
         or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
     ):
         return inputs, None
+    # TRL < 1.7 returns per-batch means, which the Trainer sums undivided.
     if layout["shift"] == "prompt" and labels.shape[0] > 1:
         # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
         inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
     share = (labels[:, 1:] != -100).sum() / torch.as_tensor(
         num_items_in_batch, device = labels.device
     ).clamp_min(1)
-    if getattr(self.args, "average_tokens_across_devices", False):
-        # The count covers all the processes, and DDP averages their gradients.
-        share = share * getattr(self.accelerator, "num_processes", 1)
-    return inputs, share
+    return inputs, share * processes
 
 
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
