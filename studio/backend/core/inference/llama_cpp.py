@@ -16576,11 +16576,10 @@ class _PromptFreeFloor(NamedTuple):
     fit_target: Optional[int] = None
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
-    hip_archs: frozenset = frozenset()  # set: a ROCm row
+    hip_archs: frozenset = frozenset()
 
 
-# Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up. The same
-# limits kept only 13 MiB (Q4) and 15 MiB (IQ3) of 16 GB on b13683-mix-5be9c23, which lacks it.
+# Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
 _HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 
 
@@ -17624,8 +17623,6 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 864,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Two chats, the context depends on the RAM. The driver uses up to 242 MiB of what llama.cpp counts as free, so
-    # 384 left 198 MiB. A group that 544 refuses gives back the drafter's idle buffer: 353 MiB.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
@@ -17636,7 +17633,6 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 1184,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
     ),
-    # At the end of a full context this launch left 45 MiB. The floor alone keeps 417, so the expert cache stays.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],

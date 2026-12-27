@@ -541,7 +541,6 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
     assert H.normalize(on["argv"], None) == H.normalize(want, None)
     today = {k: v for k, v in off["env_added"].items() if k != switch}
-    # With this room the launch gets the prompt switches of llama.cpp b13683 as well.
     prompts = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_EXPERTS_AT": "1"}
     assert on["env_added"] == {**today, **prompts, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
@@ -606,7 +605,6 @@ def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
     switch = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
     r9700 = {"card": "AMD Radeon AI PRO R9700"}
     small = {**r9700, "free_mib": 11704, "total_mib": 12272}
-    # card, RAM: --fit-target today and new, floor of the prompt groups, room for graphs
     want = {
         "v12|g4|r64|small": (small, "512", "864", "416", "416"),
         "v16|g4|r64|r9700": (r9700, "1120", "1184", "544", "384"),
