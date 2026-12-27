@@ -20,6 +20,9 @@ from .diffusion_load_stop import raise_if_load_stopped
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
 TABLE_MB_ENV = "UNSLOTH_DIFFUSION_ADALN_TABLE_MB"
+LORA_ENV = (
+    "UNSLOTH_DIFFUSION_ADALN_LORA"  # "0": a quantized load with LoRAs keeps its modulation layers
+)
 _DEFAULT_TABLE_MB = 1024
 STATE_ATTR = "_unsloth_adaln"
 
@@ -695,7 +698,9 @@ def decline_reason(
     offloaded: bool,
     requested: Optional[str] = None,
     split: bool = False,
+    loras: bool = True,
 ) -> Optional[str]:
+    """loras: attached adapters are a reason to decline; False when ``_fixed_loras`` holds for this load."""
     m = requested or mode()
     if m == MODE_OFF:
         return f"{ENV}=0"
@@ -708,9 +713,35 @@ def decline_reason(
         return f"{type(model).__name__} has no per-block modulation adapter"
     if m == MODE_AUTO and not offloaded:
         return "auto: the denoiser is resident (set UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE=1 to force)"
-    if getattr(model, "peft_config", None):
+    if loras and getattr(model, "peft_config", None):
         return "LoRA adapters are attached"
     return None
+
+
+def _fixed_loras(model: Any, pipe: Any) -> bool:
+    """A quantized load keeps its adapter layers until it is reloaded: only their weights change, and those stay live."""
+    if pipe is None or not getattr(pipe, "_unsloth_loras_baked", False):
+        return False
+    from .diffusion_lora_quant_merge import merged
+    from .diffusion_transformer_quant import transformer_is_quantised
+
+    if merged(pipe) or not transformer_is_quantised(model):
+        return False
+    # an adapter on the time embedder changes every row
+    return not any(
+        "base_layer" in m._modules for m in getattr(model, "time_text_embed", model).modules()
+    )
+
+
+def _below_adapters(site: tuple) -> tuple:
+    """The layer under a LoRA / LoKr wrapper: the row is that layer's output, the wrapper adds the adapter to it."""
+    name, parent, attr, kind = site
+    mod = parent._modules.get(attr)
+    while mod is not None and mod._modules.get("base_layer") is not None:
+        if any((getattr(mod, "use_dora", None) or {}).values()):
+            break  # DoRA reads the base weight
+        name, parent, attr, mod = f"{name}.base_layer", mod, "base_layer", mod.base_layer
+    return name, parent, attr, kind
 
 
 def _pipe_loras(pipe: Any) -> bool:
@@ -746,8 +777,11 @@ def install(
     requested: Optional[str] = None,
     split: bool = False,
 ) -> bool:
-    reason = decline_reason(model, offloaded = offloaded, requested = requested, split = split)
-    if reason is None and pipe is not None and _pipe_loras(pipe):
+    fixed = os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
+    reason = decline_reason(
+        model, offloaded = offloaded, requested = requested, split = split, loras = not fixed
+    )
+    if reason is None and pipe is not None and not fixed and _pipe_loras(pipe):
         reason = "LoRA adapters are baked into this load"
     if reason is None and pipe is not None and _small_host(pipe):
         reason = "the small-host route keeps the denoiser memory-mapped or int8 off pinned memory"
@@ -766,11 +800,15 @@ def install(
             )
         return False
 
+    if fixed:
+        sites = [_below_adapters(site) for site in sites]
+
     # NVFP4 per-step protected layers and hook-bound layers stay live (a row would ignore the step's mode).
     def _stays_live(mod: Any) -> bool:
         return (
             _hook_bound(mod)
             or _bnb_int8(mod)
+            or mod._modules.get("base_layer") is not None
             or any(getattr(m, "protect", None) is not None for m in mod.modules())
         )
 

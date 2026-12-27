@@ -10,6 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 
+from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_adaln_precompute as ap  # noqa: E402
 
 DTYPES = [torch.float32, torch.bfloat16]
@@ -501,6 +502,101 @@ def test_baked_lora_load_declines():
     pipe = _keep(_Pipe(torch.linspace(1000.0, 30.0, 4)))
     pipe._unsloth_loras = (("a", "x.safetensors", 1.0),)
     assert ap.install(model, pipe, requested = ap.MODE_ON) is False
+
+
+def _int8_with_loras(
+    build,
+    targets,
+    dora = False,
+    quantize = True,
+):
+    """As the loader does it: adapters onto the dense model, then INT8 for the attention layers, modulation dense."""
+    peft = pytest.importorskip("peft")
+    quant = pytest.importorskip("torchao.quantization")
+    model = build().to(torch.bfloat16)
+    for seed, name in enumerate(("a", "b")):
+        cfg = peft.LoraConfig(r = 2, lora_alpha = 4, target_modules = targets, use_dora = dora)
+        model.add_adapter(cfg, adapter_name = name)
+        torch.manual_seed(seed)
+        for m in model.modules():
+            if name in getattr(m, "lora_B", {}):
+                torch.nn.init.normal_(m.lora_B[name].weight, std = 0.2)
+    model.set_adapters(["a", "b"], [1.0, 0.5])
+    if quantize:
+        quant.quantize_(
+            model,
+            quant.Int8DynamicActivationInt8WeightConfig(),
+            filter_fn = lambda m, n: type(m) is torch.nn.Linear
+            and ".attn.to_" in n
+            and "lora" not in n,
+        )
+    pipe = _pipe(4)
+    pipe.transformer = model.eval()
+    pipe.components = {"transformer": model}
+    pipe._unsloth_loras = (("a", "a.safetensors", 1.0), ("b", "b.safetensors", 0.5))
+    pipe._unsloth_loras_baked = True
+    return model, pipe
+
+
+_LORA_FLUX = r".*\.(to_q|to_k|norm1\.linear|norm\.linear|proj_mlp)"
+_LORA_QWEN = r".*\.(to_q|to_k|img_mod\.1|txt_mod\.1)"
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_quantized_load_with_loras_frees_the_modulation_layers(family):
+    """The FLUX.1 dev INT8 load with a LoRA kept 6 GiB of modulation weights on the card that a load without one frees."""
+    build, targets, calls = (
+        (_flux, _LORA_FLUX, _flux_calls(torch.bfloat16))
+        if family == "flux"
+        else (_qwen, _LORA_QWEN, _qwen_calls(torch.bfloat16))
+    )
+    stock, stock_pipe = _int8_with_loras(build, targets)
+    model, pipe = _int8_with_loras(build, targets)
+    full = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert ap.install(model, pipe, offloaded = True)
+    left = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert left < 0.8 * full
+    lora = [n for n, _p in model.named_parameters() if "lora_B" in n]
+    assert lora == [n for n, _p in stock.named_parameters() if "lora_B" in n]
+    before = ap.COUNTS["rows_computed"]
+    # the paths of a changed LoRA weight: scales held as tensors, one adapter off, all off
+    for m, p in ((stock, stock_pipe), (model, pipe)):
+        assert D._pin_baked_lora_scales(p, "cpu") == len(lora)
+    seen = []
+    for weights in ({"a": 1.0, "b": 0.5}, {"a": 0.3, "b": 0.0}, {}, {"a": 0.8, "b": 1.2}):
+        for p in (stock_pipe, pipe):
+            assert D._set_pinned_lora_scales(p, weights)
+            D._bypass_zero_baked_loras(p, weights)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+    assert ap.COUNTS["rows_computed"] - before == 4  # one per step: the rows hold no adapter
+    assert ap.uninstall(model)
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_loras_that_keep_the_modulation_layers(monkeypatch):
+    # not quantized: the next picture may load other adapters
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX, quantize = False)
+    assert ap.install(model, pipe, offloaded = True) is False
+    # an adapter on the time embedder changes the rows
+    model, pipe = _int8_with_loras(_flux, r".*(to_q|timestep_embedder\.linear_1)")
+    assert ap.install(model, pipe, offloaded = True) is False
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    monkeypatch.setenv(ap.LORA_ENV, "0")
+    assert ap.install(model, pipe, offloaded = True) is False
+
+
+def test_dora_modulation_layers_stay_live():
+    stock, _p = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    assert not isinstance(model.transformer_blocks[0].norm1.linear.base_layer, ap.AdaLNTable)
+    assert isinstance(model.transformer_blocks[0].norm1_context.linear, ap.AdaLNTable)
+    assert all(torch.equal(a, b) for a, b in zip(_run(stock, calls), _run(model, calls)))
 
 
 def test_sequential_cpu_offload_restore_keeps_weights_and_renders():
