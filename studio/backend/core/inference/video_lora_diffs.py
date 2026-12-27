@@ -249,6 +249,7 @@ def every_place(module: Any) -> Any:
     def put(param: Any, value: Any) -> None:
         value, held = value.to(param.dtype), places(param)
         if value.shape == param.shape:
+            # A host copy rebuilt during a render is an inference tensor, read-only outside inference mode.
             with torch.inference_mode():
                 _write([where[key] for where, key in held], param, value)
             return

@@ -9802,6 +9802,7 @@ class VideoBackend:
             )
 
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
+        # The page names two defaults that a load over the API leaves out: the H3 task and automatic INT8 attention.
         lora_kind = resolve_video_model_kind(gguf_filename, model_kind)
         lora_task = _lora_task(fam, lora_kind, gguf_filename, h3_task) or h3_task
         lora_request = (

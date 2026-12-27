@@ -103,6 +103,7 @@ def prepare(
     residency: Any = None,
     fits: Optional[Callable[[int], bool]] = None,
 ) -> Callable[[], int]:
+    """Checks all, returns the function that writes; LoRA layers stay off until that one has returned."""
     import torch
 
     from .diffusion_offload_prefetch import module_prefetcher

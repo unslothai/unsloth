@@ -1462,6 +1462,7 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
+    # One read of each: the status asks while a load puts another LoRA in place.
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
     if source is None or not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []
