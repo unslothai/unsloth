@@ -1804,7 +1804,7 @@ export const vi = {
       modelAccessLimited: "Quyền truy cập mô hình bị giới hạn",
       permissions: "Quyền",
       permissionsTitle: "Quyền của {username}",
-      permissionsDescription: "Chọn những gì tài khoản này được làm. Unsloth Studio từ chối mọi thứ đã tắt, trong ứng dụng và qua khóa API của tài khoản.",
+      permissionsDescription: "Các quyền này áp dụng trong ứng dụng và cho các khóa API của tài khoản này.",
       permissionsLimited: "Quyền bị giới hạn",
       permissionMcp: "Máy chủ và công cụ MCP",
       permissionMcpHint: "Thêm hoặc thay đổi máy chủ MCP và dùng công cụ của chúng trong cuộc trò chuyện.",

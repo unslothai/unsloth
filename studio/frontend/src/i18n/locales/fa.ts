@@ -1797,7 +1797,7 @@ export const fa = {
       modelAccessLimited: "دسترسی محدود به مدل",
       permissions: "مجوزها",
       permissionsTitle: "مجوزهای {username}",
-      permissionsDescription: "انتخاب کنید این حساب چه کارهایی می‌تواند انجام دهد. Unsloth Studio هر چیزی را که خاموش باشد، در برنامه و از طریق کلیدهای API آن، رد می‌کند.",
+      permissionsDescription: "این مجوزها در برنامه و برای کلیدهای API این حساب اعمال می‌شوند.",
       permissionsLimited: "مجوزهای محدود",
       permissionMcp: "سرورها و ابزارهای MCP",
       permissionMcpHint: "افزودن یا تغییر سرورهای MCP و استفاده از ابزارهای آن‌ها در گفتگوها.",

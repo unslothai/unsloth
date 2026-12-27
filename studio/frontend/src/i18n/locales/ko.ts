@@ -1694,7 +1694,7 @@ export const ko = {
       modelAccessLimited: "모델 접근 제한됨",
       permissions: "권한",
       permissionsTitle: "{username}의 권한",
-      permissionsDescription: "이 계정이 할 수 있는 작업을 선택하세요. 꺼진 작업은 앱과 API 키 모두에서 Unsloth Studio가 거부합니다.",
+      permissionsDescription: "이 권한은 앱과 이 계정의 API 키에 적용됩니다.",
       permissionsLimited: "권한 제한됨",
       permissionMcp: "MCP 서버 및 도구",
       permissionMcpHint: "MCP 서버를 추가하거나 변경하고 채팅에서 해당 도구를 사용합니다.",

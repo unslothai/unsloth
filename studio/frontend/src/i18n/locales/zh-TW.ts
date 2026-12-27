@@ -1745,7 +1745,7 @@ export const zhTW = {
       modelAccessLimited: "模型存取權受限",
       permissions: "權限",
       permissionsTitle: "{username} 的權限",
-      permissionsDescription: "選擇此帳戶可以執行的操作。關閉的操作無論在應用程式中或透過其 API 金鑰，Unsloth Studio 都會拒絕。",
+      permissionsDescription: "這些權限適用於應用程式內的操作和此帳戶的 API 金鑰。",
       permissionsLimited: "權限受限",
       permissionMcp: "MCP 伺服器和工具",
       permissionMcpHint: "新增或變更 MCP 伺服器，並在聊天中使用其工具。",

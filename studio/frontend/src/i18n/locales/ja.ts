@@ -1696,7 +1696,7 @@ export const ja = {
       modelAccessLimited: "モデルへのアクセスを制限中",
       permissions: "権限",
       permissionsTitle: "{username} の権限",
-      permissionsDescription: "このアカウントに許可する操作を選びます。オフにした操作は、アプリでも API キー経由でも Unsloth Studio が拒否します。",
+      permissionsDescription: "これらの権限は、アプリ内の操作とこのアカウントの API キーに適用されます。",
       permissionsLimited: "権限を制限中",
       permissionMcp: "MCP サーバーとツール",
       permissionMcpHint: "MCP サーバーを追加・変更し、チャットでそのツールを使います。",

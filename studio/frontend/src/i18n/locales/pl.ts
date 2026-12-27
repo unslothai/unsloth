@@ -1815,7 +1815,7 @@ export const pl = {
       modelAccessLimited: "Ograniczony dostęp do modeli",
       permissions: "Uprawnienia",
       permissionsTitle: "Uprawnienia konta {username}",
-      permissionsDescription: "Wybierz, co może robić to konto. Unsloth Studio odrzuca wszystko, co jest wyłączone, w aplikacji i przez klucze API konta.",
+      permissionsDescription: "Te uprawnienia obowiązują w aplikacji i dotyczą kluczy API tego konta.",
       permissionsLimited: "Ograniczone uprawnienia",
       permissionMcp: "Serwery i narzędzia MCP",
       permissionMcpHint: "Dodawanie lub zmiana serwerów MCP i korzystanie z ich narzędzi w czatach.",

@@ -1699,7 +1699,7 @@ export const ru = {
       modelAccessLimited: "Ограниченный доступ к моделям",
       permissions: "Разрешения",
       permissionsTitle: "Разрешения для {username}",
-      permissionsDescription: "Выберите, что может делать эта учётная запись. Unsloth Studio отклоняет всё выключенное, в приложении и через её ключи API.",
+      permissionsDescription: "Эти разрешения действуют в приложении и для ключей API этой учётной записи.",
       permissionsLimited: "Ограниченные разрешения",
       permissionMcp: "Серверы и инструменты MCP",
       permissionMcpHint: "Добавлять или менять серверы MCP и использовать их инструменты в чатах.",

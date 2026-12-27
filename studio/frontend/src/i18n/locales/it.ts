@@ -1459,7 +1459,7 @@ export const it = {
       modelAccessLimited: "Accesso ai modelli limitato",
       permissions: "Permessi",
       permissionsTitle: "Permessi di {username}",
-      permissionsDescription: "Scegli cosa può fare questo account. Unsloth Studio rifiuta tutto ciò che è disattivato, nell'app e tramite le sue chiavi API.",
+      permissionsDescription: "Queste autorizzazioni si applicano nell'app e alle chiavi API di questo account.",
       permissionsLimited: "Permessi limitati",
       permissionMcp: "Server e strumenti MCP",
       permissionMcpHint: "Aggiungere o modificare server MCP e usarne gli strumenti nelle chat.",

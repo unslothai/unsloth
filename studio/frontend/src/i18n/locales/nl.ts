@@ -1819,7 +1819,7 @@ export const nl = {
       modelAccessLimited: "Beperkte toegang tot modellen",
       permissions: "Machtigingen",
       permissionsTitle: "Machtigingen voor {username}",
-      permissionsDescription: "Kies wat dit account mag doen. Unsloth Studio weigert alles wat uit staat, in de app en via de API-sleutels van het account.",
+      permissionsDescription: "Deze rechten gelden in de app en voor de API-sleutels van dit account.",
       permissionsLimited: "Beperkte machtigingen",
       permissionMcp: "MCP-servers en -tools",
       permissionMcpHint: "MCP-servers toevoegen of wijzigen en hun tools in chats gebruiken.",

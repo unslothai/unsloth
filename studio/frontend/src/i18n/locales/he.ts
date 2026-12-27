@@ -1732,7 +1732,7 @@ export const he = {
       modelAccessLimited: "גישה מוגבלת למודלים",
       permissions: "הרשאות",
       permissionsTitle: "הרשאות עבור {username}",
-      permissionsDescription: "בחרו מה החשבון הזה רשאי לעשות. Unsloth Studio דוחה כל דבר כבוי, באפליקציה ודרך מפתחות ה-API שלו.",
+      permissionsDescription: "ההרשאות האלה חלות באפליקציה ועל מפתחות ה-API של החשבון הזה.",
       permissionsLimited: "הרשאות מוגבלות",
       permissionMcp: "שרתים וכלים של MCP",
       permissionMcpHint: "להוסיף או לשנות שרתי MCP ולהשתמש בכלים שלהם בצ'אטים.",

@@ -1750,7 +1750,7 @@ export const th = {
       modelAccessLimited: "สิทธิ์เข้าถึงโมเดลแบบจำกัด",
       permissions: "สิทธิ์",
       permissionsTitle: "สิทธิ์ของ {username}",
-      permissionsDescription: "เลือกสิ่งที่บัญชีนี้ทำได้ Unsloth Studio จะปฏิเสธทุกอย่างที่ปิดไว้ ทั้งในแอปและผ่านคีย์ API ของบัญชี",
+      permissionsDescription: "สิทธิ์เหล่านี้มีผลในแอปและกับคีย์ API ของบัญชีนี้",
       permissionsLimited: "สิทธิ์แบบจำกัด",
       permissionMcp: "เซิร์ฟเวอร์และเครื่องมือ MCP",
       permissionMcpHint: "เพิ่มหรือเปลี่ยนเซิร์ฟเวอร์ MCP และใช้เครื่องมือของเซิร์ฟเวอร์ในแชต",

@@ -1801,7 +1801,7 @@ export const tr = {
       modelAccessLimited: "Sınırlı model erişimi",
       permissions: "İzinler",
       permissionsTitle: "{username} için izinler",
-      permissionsDescription: "Bu hesabın neler yapabileceğini seçin. Unsloth Studio kapalı olan her şeyi uygulamada ve hesabın API anahtarlarıyla reddeder.",
+      permissionsDescription: "Bu izinler uygulamada ve bu hesabın API anahtarları için geçerlidir.",
       permissionsLimited: "Sınırlı izinler",
       permissionMcp: "MCP sunucuları ve araçları",
       permissionMcpHint: "MCP sunucuları ekleme veya değiştirme ve araçlarını sohbetlerde kullanma.",

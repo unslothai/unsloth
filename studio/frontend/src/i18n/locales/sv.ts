@@ -1754,7 +1754,7 @@ export const sv = {
       modelAccessLimited: "Begränsad modellåtkomst",
       permissions: "Behörigheter",
       permissionsTitle: "Behörigheter för {username}",
-      permissionsDescription: "Välj vad det här kontot får göra. Unsloth Studio nekar allt som är avstängt, i appen och via kontots API-nycklar.",
+      permissionsDescription: "Behörigheterna gäller i appen och för kontots API-nycklar.",
       permissionsLimited: "Begränsade behörigheter",
       permissionMcp: "MCP-servrar och verktyg",
       permissionMcpHint: "Lägga till eller ändra MCP-servrar och använda deras verktyg i chattar.",

@@ -1699,7 +1699,7 @@ export const hi = {
       modelAccessLimited: "सीमित मॉडल एक्सेस",
       permissions: "अनुमतियाँ",
       permissionsTitle: "{username} के लिए अनुमतियाँ",
-      permissionsDescription: "चुनें कि यह खाता क्या कर सकता है। Unsloth Studio बंद की गई हर चीज़ को ऐप में और इसकी API कुंजियों से अस्वीकार करता है।",
+      permissionsDescription: "ये अनुमतियाँ ऐप में और इस खाते की API कुंजियों पर लागू होती हैं।",
       permissionsLimited: "सीमित अनुमतियाँ",
       permissionMcp: "MCP सर्वर और टूल",
       permissionMcpHint: "MCP सर्वर जोड़ें या बदलें और चैट में उनके टूल इस्तेमाल करें।",

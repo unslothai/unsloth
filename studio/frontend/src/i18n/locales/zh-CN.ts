@@ -1692,7 +1692,7 @@ export const zhCN = {
       modelAccessLimited: "模型访问受限",
       permissions: "权限",
       permissionsTitle: "{username} 的权限",
-      permissionsDescription: "选择此账户可以执行的操作。关闭的操作无论在应用中还是通过其 API 密钥，Unsloth Studio 都会拒绝。",
+      permissionsDescription: "这些权限适用于应用内的操作和此账户的 API 密钥。",
       permissionsLimited: "权限受限",
       permissionMcp: "MCP 服务器和工具",
       permissionMcpHint: "添加或更改 MCP 服务器，并在聊天中使用其工具。",

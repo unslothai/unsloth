@@ -1806,7 +1806,7 @@ export const id = {
       modelAccessLimited: "Akses model terbatas",
       permissions: "Izin",
       permissionsTitle: "Izin untuk {username}",
-      permissionsDescription: "Pilih apa yang boleh dilakukan akun ini. Unsloth Studio menolak semua yang dimatikan, di aplikasi maupun melalui kunci API-nya.",
+      permissionsDescription: "Izin ini berlaku di aplikasi dan untuk kunci API akun ini.",
       permissionsLimited: "Izin terbatas",
       permissionMcp: "Server dan alat MCP",
       permissionMcpHint: "Menambah atau mengubah server MCP dan memakai alatnya di obrolan.",

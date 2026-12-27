@@ -1699,7 +1699,7 @@ export const ptBR = {
       modelAccessLimited: "Acesso a modelos limitado",
       permissions: "Permissões",
       permissionsTitle: "Permissões de {username}",
-      permissionsDescription: "Escolha o que esta conta pode fazer. O Unsloth Studio recusa tudo o que estiver desativado, no app e pelas chaves de API dela.",
+      permissionsDescription: "Essas permissões se aplicam no app e às chaves de API desta conta.",
       permissionsLimited: "Permissões limitadas",
       permissionMcp: "Servidores e ferramentas MCP",
       permissionMcpHint: "Adicionar ou alterar servidores MCP e usar as ferramentas deles nos chats.",

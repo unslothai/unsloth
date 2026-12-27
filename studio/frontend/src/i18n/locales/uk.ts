@@ -1813,7 +1813,7 @@ export const uk = {
       modelAccessLimited: "Обмежений доступ до моделей",
       permissions: "Дозволи",
       permissionsTitle: "Дозволи для {username}",
-      permissionsDescription: "Виберіть, що може робити цей обліковий запис. Unsloth Studio відхиляє все вимкнене, у застосунку та через його ключі API.",
+      permissionsDescription: "Ці дозволи діють у застосунку та для ключів API цього облікового запису.",
       permissionsLimited: "Обмежені дозволи",
       permissionMcp: "Сервери та інструменти MCP",
       permissionMcpHint: "Додавати або змінювати сервери MCP і використовувати їхні інструменти в чатах.",

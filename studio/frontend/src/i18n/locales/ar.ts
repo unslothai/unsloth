@@ -1695,7 +1695,7 @@ export const ar = {
       modelAccessLimited: "وصول محدود إلى النماذج",
       permissions: "الأذونات",
       permissionsTitle: "أذونات {username}",
-      permissionsDescription: "اختر ما يمكن لهذا الحساب فعله. يرفض Unsloth Studio أي شيء معطّل، في التطبيق وعبر مفاتيح API الخاصة به.",
+      permissionsDescription: "تسري هذه الأذونات في التطبيق وعلى مفاتيح API لهذا الحساب.",
       permissionsLimited: "أذونات محدودة",
       permissionMcp: "خوادم وأدوات MCP",
       permissionMcpHint: "إضافة خوادم MCP أو تغييرها واستخدام أدواتها في المحادثات.",

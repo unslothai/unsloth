@@ -1807,7 +1807,7 @@ export const cs = {
       modelAccessLimited: "Omezený přístup k modelům",
       permissions: "Oprávnění",
       permissionsTitle: "Oprávnění pro {username}",
-      permissionsDescription: "Vyberte, co tento účet smí dělat. Unsloth Studio odmítne vše vypnuté, v aplikaci i přes jeho klíče API.",
+      permissionsDescription: "Tato oprávnění platí v aplikaci i pro klíče API tohoto účtu.",
       permissionsLimited: "Omezená oprávnění",
       permissionMcp: "Servery a nástroje MCP",
       permissionMcpHint: "Přidávat nebo měnit servery MCP a používat jejich nástroje v chatech.",
