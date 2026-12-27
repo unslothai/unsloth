@@ -234,6 +234,7 @@ from .diffusion_flux3 import (
     open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
+from .diffusion_flux3 import reference_matches as flux3_reference_matches
 from .diffusion_small_host import (
     INT8_DENOISER_NAMES,
     MAPPED_DENOISER_PREFIX,
@@ -4133,8 +4134,10 @@ def _guard_condition_pixels(
     extra_images: int,
     ref_resolution: Optional[int],
     extra_sizes: Optional[Sequence[tuple]] = None,
+    source_and_output: Optional[tuple] = None,
 ) -> int:
-    """extra_sizes: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows."""
+    """extra_sizes: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows.
+    source_and_output: the first picture's size and the output's; FLUX.3 reads one of the same shape at the output's."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
     extra = max(0, int(extra_images or 0))
     if (
@@ -4149,7 +4152,10 @@ def _guard_condition_pixels(
     if ref_resolution is not None:
         return int((1 + extra) * ref_resolution * ref_resolution * weight)
     if is_flux3_family(fam) and has_source:
-        return int((1 + extra) * FLUX3_REFERENCE_AREA * weight)
+        first = FLUX3_REFERENCE_AREA
+        if source_and_output is not None and flux3_reference_matches(*source_and_output):
+            first = source_and_output[1] * source_and_output[2]
+        return int((first + extra * FLUX3_REFERENCE_AREA) * weight)
     area = int(getattr(fam, "reference_area", 0) or 0)
     if area and has_source:
         return int((1 + extra) * area * weight)
@@ -21773,7 +21779,12 @@ class DiffusionBackend:
                             )
                     ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
-                        fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
+                        fam,
+                        init_pil is not None,
+                        len(ref_extra),
+                        ref_resolution,
+                        ref_sizes,
+                        (init_pil.size, width, height) if init_pil is not None else None,
                     )
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
@@ -21927,6 +21938,7 @@ class DiffusionBackend:
                             fewer,
                             detail or ref_resolution,
                             ref_sizes[:fewer],
+                            (init_pil.size, w, h) if init_pil is not None else None,
                         )
                         if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
                             pixels = fewer * EDIT_EXTRA_IMAGE_AREA

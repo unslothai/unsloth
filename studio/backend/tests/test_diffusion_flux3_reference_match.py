@@ -12,7 +12,9 @@ import pytest
 torch = pytest.importorskip("torch")
 Image = pytest.importorskip("PIL.Image")
 
+from core.inference import diffusion  # noqa: E402
 from core.inference import diffusion_flux3 as f3  # noqa: E402
+from core.inference import sd_cpp_backend as bk  # noqa: E402
 from core.inference.diffusion_conditioning import match_source_size  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
@@ -128,8 +130,41 @@ def test_several_photos_reach_the_vae_with_the_first_on_the_output_grid(source):
     )
 
 
-@pytest.mark.parametrize("size", [(592, 448), (1776, 1328), (1024, 1024), (880, 1184)])
-def test_another_scale_or_shape_keeps_the_one_megapixel_reference(size):
+@pytest.mark.parametrize("resolution", [512, 768, 1536, 2048])
+@pytest.mark.parametrize("source", OFF_GRID + ON_GRID)
+def test_at_every_resolution_the_photo_is_read_at_the_size_of_the_output(source, resolution):
+    size = match_source_size(KLEIN, source, resolution)
+    images = [Image.new("RGB", source), Image.new("RGB", (1600, 1200))]
+    assert _edit(_Face(), images[0], size) == [size]
+    assert _edit(_Face(), images, size) == [size, (1168, 880)]
+
+
+@pytest.mark.parametrize(
+    "size, area",
+    [
+        ((1184, 880), 1184 * 880),
+        ((2016, 1520), 2016 * 1520),
+        ((592, 448), 592 * 448),
+        ((1024, 1024), 1 << 20),
+    ],
+)
+def test_the_memory_check_prices_the_photo_at_the_size_it_is_read(size, area):
+    weight = KLEIN.condition_pixel_weight
+    price = lambda extra: diffusion._guard_condition_pixels(  # noqa: E731
+        KLEIN, True, extra, None, None, ((4032, 3024), *size)
+    )
+    assert price(0) == int(area * weight) and price(2) == int((area + (2 << 20)) * weight)
+
+
+def test_the_native_engine_reads_a_single_photo_as_large_as_the_output():
+    state = SimpleNamespace(family = KLEIN)
+    assert bk._request_ref_image_args(state, 1, 2016, 1520) == "vae_input_max_pixels=3064320"
+    for pictures, *size in ((1, 1024, 1024), (0, 2016, 1520), (2, 2016, 1520)):
+        assert bk._request_ref_image_args(state, pictures, *size) is None
+
+
+@pytest.mark.parametrize("size", [(1024, 1024), (880, 1184)])
+def test_another_shape_keeps_the_one_megapixel_reference(size):
     assert _edit(_Face(), Image.new("RGB", (4032, 3024)), size) == [(1168, 880)]
 
 
