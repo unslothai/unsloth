@@ -176,7 +176,9 @@ def idle_clock_message(
         "keeps it idle. Try fewer GPUs (a higher VRAM budget or a shorter context lets Auto "
         f"use fewer, or pick them with --gpus). {fill}Locking clocks from an "
         f"administrator prompt works: nvidia-smi -i {ids} -lgc <min>,<max> and "
-        f"nvidia-smi -i {ids} -lmc <max>,<max> (undo with -rgc and -rmc). "
+        f"nvidia-smi -i {ids} -lmc <max>,<max>, for example 2000,3105 and 10501,10501 on an RTX 4090 "
+        "(nvidia-smi -q -d CLOCK lists your card's maximum). "
+        f"Undo it with nvidia-smi -i {ids} -rgc and nvidia-smi -i {ids} -rmc. "
         f"Set {IDLE_CLOCK_CHECK_ENV}=0 to turn this check off."
     )
 

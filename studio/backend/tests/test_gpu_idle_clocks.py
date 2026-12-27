@@ -125,6 +125,8 @@ def test_warns_once_while_decoding_at_p8():
     # Measured on Windows to leave the cards in P5/P8, so it must not be suggested.
     assert "Prefer maximum" not in msg
     assert gic.KEEPALIVE_FILL_ENV not in msg
+    for flag in ("-lgc", "-lmc", "-rgc", "-rmc"):
+        assert f"nvidia-smi -i 0,1,2,3 {flag}" in msg
 
 
 def test_idle_server_between_requests_never_warns():
@@ -246,6 +248,7 @@ def test_warning_offers_the_wait_fill_only_when_the_build_has_it(
     monitor._query_rows = lambda ids: _rows(*(_P8_IDLE.format(i = i) for i in range(2)))
     assert monitor.step() is True
     assert (f"{gic.KEEPALIVE_FILL_ENV}=1" in monitor.warned) is offered
+    assert ("experimental" in monitor.warned) is offered
 
 
 def test_auto_watches_only_the_cards_it_picked(tmp_path, monkeypatch):
