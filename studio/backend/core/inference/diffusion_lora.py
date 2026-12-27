@@ -1283,10 +1283,15 @@ def _check_flux2_size(header: dict, family: Optional[str], name: str, inner_dim:
     from .diffusion_lora_files import _strip
 
     for key, info in header.items():
-        down = _LORA_DOWN_KEY_RE.match(_strip(native_lora_key(key, family)))
-        if not down or not _FLUX2_HIDDEN_INPUT_RE.fullmatch(down[1]):
+        layer = _strip(native_lora_key(key, family))
+        down = _LORA_DOWN_KEY_RE.match(layer)
+        other = header.get(f"{key[:-1]}2") if layer.endswith(".lokr_w1") else None
+        if other:
+            layer, made_for = layer[: -len(".lokr_w1")], info["shape"][1] * other["shape"][1]
+        elif down:
+            layer, made_for = down[1], info["shape"][1]
+        if not (other or down) or not _FLUX2_HIDDEN_INPUT_RE.fullmatch(layer):
             continue
-        made_for = info["shape"][1]
         if made_for != inner_dim:
             made_for = _FLUX2_INNER_DIMS.get(made_for, "another model")
             loaded = _FLUX2_INNER_DIMS.get(inner_dim, family)

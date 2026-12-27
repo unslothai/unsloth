@@ -822,6 +822,14 @@ def test_a_flux2_lora_of_another_size_is_refused(key, width, made_for):
     dl._check_native_lora(header, "flux.2-klein", "a.safetensors", None)
 
 
+def test_a_flux2_lokr_of_another_size_is_refused_too():
+    q = "diffusion_model.single_blocks.0.linear1"
+    header = {f"{q}.lokr_w1": {"shape": [4, 4]}, f"{q}.lokr_w2": {"shape": [9216, 1024]}}
+    with pytest.raises(dl.LoraSelectionError, match = "made for FLUX.2-klein-9B"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 4096)
+
+
 def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):
     src = tmp_path / "a.safetensors"
     _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"))
