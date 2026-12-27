@@ -41,10 +41,9 @@ _MAX_CONNECTED_PER_REPLY = 10
 _CONNECTED_ORDER_LOCK = threading.Lock()
 # Not an "Error: ..." text: the loop would tell the model to try another way.
 ENOUGH_ORDERED = (
-    "Paused: this reply already ordered {ordered} pictures from {model}, and each one is billed to the user's own "
-    "account. {made} arrived; they are in this chat and in the Images gallery. Do not order another one in "
-    "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
-    "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
+    "Paused: this reply already ordered {ordered} pictures from {model}. {made} arrived so far. "
+    "Do not order another one in this reply. Tell the user how many arrived, that you stopped to limit "
+    "possible charges, and that they can ask for up to {ordered} more in their next message."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "

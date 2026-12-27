@@ -204,6 +204,8 @@ def chat(monkeypatch, tmp_path):
     chat_media_swap.request_image_model.reset(token)
     loop.call_soon_threadsafe(loop.stop)
     thread.join(5)
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.close()
 
 
 def test_chat_draws_and_then_edits_with_a_connected_model(chat):
@@ -289,7 +291,7 @@ def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
 
 
 def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
-    from core.inference import chat_media_swap, generate_image_tool
+    from core.inference import chat_media_swap, generate_image_tool, image_gallery, temporary_media
     from routes import inference as routes
 
     run, calls, _workdir = chat
@@ -302,12 +304,17 @@ def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
         return done
 
     monkeypatch.setattr(routes, "_external_image_generation", refuse_the_third)
+    monkeypatch.setattr(temporary_media, "_saved", lambda _: False)
+    temporary = temporary_media.temporary_chat.set("unsaved")
     token = chat_media_swap.connected_orders.set([])
     try:
         said = [run({"prompt": "a fox"}) for _ in range(12)]
     finally:
         chat_media_swap.connected_orders.reset(token)
+        temporary_media.temporary_chat.reset(temporary)
     assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
+    assert not image_gallery.list_images()
+    assert "in the Images gallery" not in said[-1]
     assert said[9].startswith("Generated") and not said[-1].startswith("Error")
     assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
     assert "in their next message" in said[-1]
