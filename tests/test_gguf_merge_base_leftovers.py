@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""The temporary 16-bit copy of a killed GGUF LoRA export goes with the next export, one in use stays."""
-
 import multiprocessing
 import os
 import platform
@@ -15,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 if multiprocessing.current_process().name != "MainProcess":
-    # The spawned exports import this file without conftest.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import _zoo_aggressive_cuda_spoof
     _zoo_aggressive_cuda_spoof.apply()
@@ -156,7 +153,6 @@ def test_a_partial_removal_is_finished_later(tmp_path, monkeypatch):
     (root / "model").mkdir(parents = True)
     (root / gp._IN_USE).write_bytes(gp._this_machine())
     with monkeypatch.context() as held:
-        # Windows deletes what it can, but not a weight file that another program has open.
         held.setattr(
             shutil,
             "rmtree",

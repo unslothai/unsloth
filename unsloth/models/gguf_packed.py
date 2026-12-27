@@ -8022,7 +8022,6 @@ _IN_USE = "in_use"
 
 
 def _lock_merge_base(handle):
-    """True when this process now holds the lock, which ends with the process, also when it is killed."""
     try:
         try:
             import fcntl
@@ -8038,7 +8037,6 @@ def _lock_merge_base(handle):
 
 
 def _this_machine():
-    """The host name, and on Linux the running kernel: containers and cloned machines can share a name."""
     import platform
 
     boot = ""
@@ -8058,22 +8056,19 @@ def _lock_excludes_others(path):
 
 
 def _hold_merge_base(root):
-    """Marks `root` as in use. Without file locks it gets no mark, and then nobody else removes it."""
     handle = open(os.path.join(root, _IN_USE), "w+b", buffering = 0)
     if _lock_merge_base(handle) and _lock_excludes_others(handle.name):
         handle.write(_this_machine())
         return handle
     handle.close()
-    # Windows: another export may be reading it. An empty mark removes nothing either.
+    # Without a mark no later export removes this copy. Windows may refuse to delete a mark another export reads.
     with contextlib.suppress(OSError):
         os.remove(handle.name)
     return None
 
 
 def _remove_killed_merge_bases(parent):
-    """Removes the 16-bit copies that killed exports left in `parent`: marked by this machine, lock free."""
     import shutil
-
     try:
         names = os.listdir(parent)
     except OSError:
@@ -8090,12 +8085,10 @@ def _remove_killed_merge_bases(parent):
                 if not _lock_merge_base(handle):
                     continue
                 handle.seek(0)
-                # Empty: its owner is just about to lock it.
                 if handle.read() != _this_machine():
                     continue
         except OSError:
             continue
-        # The mark goes last, so that a later export can finish a partial removal.
         model = os.path.join(root, "model")
         shutil.rmtree(model, ignore_errors = True)
         if os.path.lexists(model):
@@ -8124,7 +8117,6 @@ def gguf_dense_base_for_merge(
     os.makedirs(parent, exist_ok = True)
     _remove_killed_merge_bases(parent)
     root = tempfile.mkdtemp(prefix = _MERGE_BASE_PREFIX, dir = parent)
-    # The files are moved out of `directory`, so the mark stays beside it.
     directory = os.path.join(root, "model")
     in_use = None
     try:

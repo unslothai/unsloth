@@ -17,7 +17,6 @@ for _path in (str(_TESTS_DIR), str(_TESTS_DIR.parent)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-# Prefixes of the folders that unsloth.save fills with a whole temporary model.
 _CORE_FOLDERS = {
     "torchao": "unsloth-torchao-",
     "gguf_lora": ".unsloth_gguf_dense_base_",

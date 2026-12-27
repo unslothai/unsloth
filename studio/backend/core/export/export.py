@@ -691,7 +691,6 @@ _CORE_STAGING = (
 
 @contextlib.contextmanager
 def _own_core_staging():
-    """Core writes whole temporary models into folders of its own; own those folders too."""
     make = tempfile.mkdtemp
 
     def mkdtemp(*args, **kwargs):
