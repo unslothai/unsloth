@@ -216,13 +216,14 @@ def test_more_context_is_not_worth_slots(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    for cell in (MUSE + "kv_4slots", QWEN38 + "double", R9700 + "ub_1024", QWEN4_WIN + "ctx"):
+    for cell in (MUSE + "kv_4slots", QWEN38 + "double", QWEN4_WIN + "ctx"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
     assert _facts(on[MUSE + "kv_4slots"])[2] == 4
     assert _facts(on[QWEN38 + "ctx_4slots"])[1:3] == (32768, 4)
     assert _facts(on[QWEN38 + "double"])[1] == 65536
     assert H.flag(on[R9700 + "ub_1024"][2], "--ubatch-size") == "1024"
+    assert H.flag(on[R9700 + "ub_1024"][2], "-c") == H.flag(on[R9700 + "auto"][2], "-c")
 
 
 def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
@@ -394,7 +395,13 @@ def test_a_blank_batch_field_is_autos_to_fill(setting):
     for size in ("batch", "ubatch"):
         for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
             keeps = bool(setting) and size not in typed
-            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            asked = plan
+            if other.ubatch > own.ubatch > 512 and "ubatch" in typed:
+                with pytest.raises(L._AsAutoPlan) as capped:
+                    plan.settle(other, 0, None)
+                asked = capped.value
+                assert asked.now.ubatch_cap == own.ubatch
+            assert _verdict(asked, other, 0) == ("auto" if keeps else "own"), (size, other)
             assert plan.starts(other, 0, None) == keeps
 
 
@@ -1071,3 +1078,56 @@ def test_launch_facts_read_every_spelling():
     assert short.args == tuple(base) and short.fit_target_mib == 608
     odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
     assert odd.draft_depth == odd.prompt_group == 0
+
+
+def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
+    H.needs_fork()
+    profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}
+    rows = H.plan_variants(
+        tmp_path, [([QWEN4_12 + n for n in ("auto", "ub_args")], {}, RELEASE)], profiles
+    )[0]
+    auto, small = (rows[QWEN4_12 + n] for n in ("auto", "ub_args"))
+    assert (H.flag(auto[2], "--ubatch-size"), H.flag(small[2], "--ubatch-size")) == ("1536", "1024")
+    assert H.flag(small[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert small[0]["env_added"]["LLAMA_KV_LEND"] == auto[0]["env_added"]["LLAMA_KV_LEND"]
+
+
+@pytest.mark.parametrize(
+    "cap, raised, held, wants",
+    [
+        (0, (2048, 2048), (None, None), (2048, 2048)),
+        (2048, (2048, 2048), (None, None), (2048, 2048)),
+        (1300, (2048, 2048), (None, None), (2048, 1300)),
+        (1024, (4096, 4096), (None, 512), (4096, 1024)),
+        (1024, (2048, 2048), (2048, 1120), (2048, 1120)),
+        (1024, (None, None), (None, None), (None, None)),
+    ],
+)
+def test_a_raise_stops_at_the_users_micro_batch(cap, raised, held, wants):
+    assert L._raise_up_to(cap, raised, held) == wants
+
+
+SMALLER = {
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|": 1536,
+    "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|": 1300,
+    "cuda-win|inkling2_mini_q4kxl|v8|g4|r64|": 1024,
+    "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|": 1536,
+}
+
+
+@pytest.fixture(scope = "module")
+def smaller(tmp_path_factory):
+    H.needs_fork()
+    profiles = {"auto": AUTO, **{f"ub{n}": {**AUTO, "n_ubatch": n} for n in SMALLER.values()}}
+    cells = [cell + name for cell, n in SMALLER.items() for name in ("auto", f"ub{n}")]
+    return H.plan_variants(tmp_path_factory.mktemp("smaller"), [(cells, {}, RELEASE)], profiles)[0]
+
+
+@pytest.mark.parametrize("cell", SMALLER)
+def test_a_smaller_micro_batch_keeps_autos_context(smaller, cell):
+    auto, small = (smaller[cell + name][2] for name in ("auto", f"ub{SMALLER[cell]}"))
+    assert H.flag(small, "--ubatch-size") == str(SMALLER[cell])
+    assert int(H.flag(auto, "--ubatch-size")) > SMALLER[cell]
+    assert int(H.flag(small, "-c")) >= int(H.flag(auto, "-c"))
+    assert H.flag(small, "--parallel") == H.flag(auto, "--parallel")
+    assert H.flag(small, "--spec-type") == H.flag(auto, "--spec-type")

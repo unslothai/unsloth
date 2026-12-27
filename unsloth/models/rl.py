@@ -5342,7 +5342,10 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if trainer_ref:
+            self.model._unsloth_trainer_ref = True
         # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
