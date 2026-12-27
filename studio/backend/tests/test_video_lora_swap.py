@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a loaded MiniMax-H3 video model, against a load that starts with it."""
-
 from __future__ import annotations
 
 import os
@@ -36,7 +34,6 @@ from test_video_lora_strength_in_place import (  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def ram(monkeypatch):
-    """What the PC has free, in MiB."""
     from core.inference import diffusion_small_host
 
     held = [16_000]
@@ -66,7 +63,6 @@ def lora(tmp_path):
 
 @pytest.fixture
 def loaded(monkeypatch):
-    """``loaded(files)``: (backend, pipe, ask) as after a load with them; ``ask(files)`` is what the page sends."""
     monkeypatch.setattr(
         video_lora,
         "resolve",
@@ -95,7 +91,6 @@ def loaded(monkeypatch):
 
 
 def _same(net, files):
-    """The factors and the output are those of a load with ``files``."""
     want = _fresh(files)
     for got, new in zip(_layers(net), _layers(want)):
         for part in ("lora_A", "lora_B"):
@@ -132,7 +127,6 @@ def test_a_second_lora_beside_a_fast_one_and_out_again(lora, loaded):
         assert ask(new)
         assert _same(pipe.transformer, new)
         assert [s["id"] for s in video_lora.baked_lora_specs(pipe)] == [p for p, _w in new]
-    # The strength and "no LoRA" keep working on the new one.
     assert ask([(fast, 0.3)]) and _same(pipe.transformer, [(fast, 0.3)])
     assert ask([]) and all(_off(pipe.transformer))
     assert all(torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_net())))
@@ -176,7 +170,6 @@ def test_what_still_loads_the_model(lora, loaded, monkeypatch, ram):
     part, full = lora("part", 4, ("to_k", "to_v")), lora("full", 4)
     backend, pipe, ask = loaded([(part, 1.0)])
     before = [p.clone() for p in pipe.transformer.parameters()]
-    # to_q has no place for a LoRA.
     assert not ask([(full, 1.0)])
     other = lora("other", 2, ("to_k",))
     assert not ask([(other, 1.0)], request = ("MiniMaxAI/MiniMax-H3", "low_vram"))
@@ -184,7 +177,6 @@ def test_what_still_loads_the_model(lora, loaded, monkeypatch, ram):
         m.setenv("UNSLOTH_VIDEO_LORA_SWAP", "0")
         assert not ask([(other, 1.0)])
     with monkeypatch.context() as m:
-        # A LoRA on the modulation runs on the 16-bit model.
         m.setattr(video_lora, "h3_curve_replaced_target", lambda paths: "norm_out.linear")
         assert not ask([(other, 1.0)])
     with monkeypatch.context() as m:
@@ -194,7 +186,6 @@ def test_what_still_loads_the_model(lora, loaded, monkeypatch, ram):
         ram[0] = 1_000
         assert not ask([(other, 1.0)])
         ram[0] = 16_000
-        # A smaller one needs no more room on the card.
         assert ask([(other, 1.0)])
     assert backend._teardown_waiters == 0
 
@@ -216,7 +207,6 @@ def test_an_error_in_the_middle_leaves_no_half_lora(lora, loaded, monkeypatch, a
     new = [(lora("two", 9), 1.0)]
     assert not ask(new)
     assert backend._teardown_waiters == 0
-    # A clip before the load runs the plain model, and the page says so.
     assert all(_off(pipe.transformer))
     assert all(torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_net())))
     assert video_lora.baked_lora_names(pipe) == [] == video_lora.baked_lora_specs(pipe)
@@ -250,7 +240,6 @@ def test_the_status_during_a_change_names_no_old_lora(lora, loaded, monkeypatch)
     real, asking = video_lora.h3_curve_replaced_target, []
 
     def slow(paths):
-        # The LoRA changes while the status reads the files of the old one.
         if not asking:
             asking.append(1)
             assert ask(two)
@@ -279,7 +268,6 @@ def test_copies_in_ram_change_with_their_size(lora, loaded, monkeypatch):
         copies = [streamed.cpu_param_dict[q], streamed.cpu_param_dict[k], whole["b"]]
         assert all(torch.equal(a, b) for a, b in zip(copies, want))
         assert copies[1].data_ptr() == k.data_ptr()
-    # An inference tensor would compile every block again.
     assert not any(t.is_inference() for t in (q, k, v, *copies))
 
 
@@ -326,7 +314,6 @@ def test_a_compiled_layer_runs_the_new_lora(lora, loaded):
 
 
 def test_the_modulation_layers_of_the_int8_model(tmp_path, monkeypatch):
-    """There a LoRA is folded: its first factor has a bias, one number per row."""
     from core.inference import video_lora_swap
     from core.inference import video_minimax_h3_adaln as adaln
 

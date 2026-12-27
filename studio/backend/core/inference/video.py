@@ -9802,7 +9802,6 @@ class VideoBackend:
             )
 
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
-        # The page names two defaults that a load over the API leaves out: the H3 task and automatic INT8 attention.
         lora_kind = resolve_video_model_kind(gguf_filename, model_kind)
         lora_task = _lora_task(fam, lora_kind, gguf_filename, h3_task) or h3_task
         lora_request = (
@@ -17428,7 +17427,6 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes the LoRAs or their strengths to the resident build; False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None:
@@ -17465,7 +17463,7 @@ class VideoBackend:
                 if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
                     from .diffusion_cuda_graph import reset_all
                     reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
-            except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("video.lora_strength: loading the model instead: %s", exc)
                 return False
             video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
@@ -17479,7 +17477,6 @@ class VideoBackend:
 
     @contextlib.contextmanager
     def _between_clips(self, state: Any, token: Optional[int]) -> Any:
-        """Stops the running clip and holds back the next one; yields False if ``state`` is no longer the loaded model."""
         with self._lock:
             if token is not None and token != self._load_token:
                 raise RuntimeError("Video load was cancelled or superseded.")
@@ -17500,7 +17497,6 @@ class VideoBackend:
     def _swap_loras(
         self, fam: Any, state: Any, asked: dict, token: Optional[int], cancel_event: Any
     ) -> bool:
-        """MiniMax-H3: other LoRAs in the place of the held ones; False: load as usual, which also words any refusal."""
         request, loras = asked.get("_lora_request"), asked.get("loras")
         if (
             not video_lora_swap.offered(state)
@@ -17528,7 +17524,7 @@ class VideoBackend:
             if video_lora.h3_curve_replaced_target([*paths, *(m[1] for m in held)]) is not None:
                 return False
             source = video_lora.side_branch_source(request, specs, paths)
-        except Exception as exc:  # noqa: BLE001 -- nothing was changed
+        except Exception as exc:  # noqa: BLE001
             logger.info("video.lora_swap: loading the model instead: %s", exc)
             return False
         component = h3_denoiser_component(state.h3_task)
@@ -17548,7 +17544,7 @@ class VideoBackend:
                         residency = state.h3_residency,
                         fits = lambda more: _h3_lora_fits(state, component, more),
                     )
-            except Exception as exc:  # noqa: BLE001 -- nothing was changed
+            except Exception as exc:  # noqa: BLE001
                 self._raise_if_video_load_superseded(token)
                 logger.info("video.lora_swap: loading the model instead: %s", exc)
                 return False
@@ -17558,7 +17554,7 @@ class VideoBackend:
             video_lora.mark_baked(pipe, (), ())
             try:
                 layers = write()
-            except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("video.lora_swap: stopped in the middle, loading the model: %s", exc)
                 return False
             finally:

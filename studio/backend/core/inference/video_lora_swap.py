@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a loaded MiniMax-H3 video model: the tensors a load would make take the place of the held ones."""
-
 from __future__ import annotations
 
 import os
@@ -23,7 +21,6 @@ class NoFit(ValueError):
 
 
 def offered(state: Any) -> bool:
-    """Whether a load that only changes the LoRAs may keep this build."""
     pipe = getattr(state, "pipe", None)
     return (
         (os.environ.get(SWAP_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
@@ -33,7 +30,7 @@ def offered(state: Any) -> bool:
 
 
 def _held(module: Any) -> dict:
-    """``{layer name: LoRA layer}``; a PadToMinM hands out the attributes of the layer inside it."""
+    """A PadToMinM hands out the attributes of the layer inside it; only ``_modules`` tells them apart."""
     return {
         name: layer
         for name, layer in module.named_modules()
@@ -42,8 +39,6 @@ def _held(module: Any) -> dict:
 
 
 def _plan(module: Any, deltas: dict, label: str) -> tuple[dict, int, int]:
-    """``({name: layer}, bytes that the new factors need more than the held ones, bytes of new tensors)``. Only a tensor
-    of another size is a new one; the RAM of the old one may be part of a block's pinned memory and stay taken."""
     held = _held(module)
     outside = sorted(set(deltas) - set(held))
     if outside:
@@ -62,7 +57,6 @@ def _plan(module: Any, deltas: dict, label: str) -> tuple[dict, int, int]:
 
 
 def _refresh_sizes(module: Any, residency: Any) -> None:
-    """The streaming plan holds the size of every block."""
     from . import video_minimax_h3_residency as h3
     from .diffusion_offload_prefetch import _group_nbytes, module_prefetcher
 
@@ -78,7 +72,6 @@ def _refresh_sizes(module: Any, residency: Any) -> None:
 
 
 def _width(layer: Any) -> int:
-    """Columns of A as ``_layer_factors`` gives it."""
     a = layer.lora_A[video_lora.SIDE_BRANCH_ADAPTER]
     return int(a.weight.shape[1]) + (a.bias is not None)
 
@@ -92,7 +85,7 @@ def _put(put: Any, layer: Any, a: Any, b: Any, *, idle: bool) -> None:
     put(la.weight, a)
     put(lb.weight, b)
     la.out_features = lb.in_features = layer.r[adapter] = layer.lora_alpha[adapter] = rank
-    # torch before 2.12 skips a compiled block's size checks while these dicts look untouched; the parameters stay the same objects.
+    # torch before 2.12 skips a compiled block's size checks while these dicts look untouched, so rewrite them.
     for params in (la._parameters, lb._parameters):
         for name, param in list(params.items()):
             params[name] = None
@@ -110,8 +103,6 @@ def prepare(
     residency: Any = None,
     fits: Optional[Callable[[int], bool]] = None,
 ) -> Callable[[], int]:
-    """Checks everything and returns the function that writes; never during a render. Until that one has returned, the
-    LoRA layers must stay switched off: an error in the middle leaves both LoRAs in parts."""
     import torch
 
     from .diffusion_offload_prefetch import module_prefetcher
@@ -131,7 +122,6 @@ def prepare(
     if more > 0 and fits is not None and not fits(more):
         raise NoFit(f"it needs {more >> 20} MiB more on the card than the loaded one")
     if new:
-        # The text encoder keeps spare RAM filled and gives it back when asked.
         _compact_headroom_bytes(new, getattr(residency, "host_yield", None), logger)
         free = host_ram_mib()[1]
         if free is not None and free - (new >> 20) < H3_REBUILD_KEEP_MIB:
@@ -145,7 +135,6 @@ def prepare(
         for name, a, b in video_lora._layer_factors(module, deltas, family, component):
             _put(put, held.pop(name), a, b, idle = False)
         for layer in held.values():
-            # The new set leaves it out: one row of zeros, and the layer is skipped.
             a, b = torch.zeros(1, _width(layer)), torch.zeros(layer.out_features, 1)
             _put(put, layer, a, b, idle = True)
         if torch.cuda.is_available():

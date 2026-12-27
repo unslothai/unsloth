@@ -77,7 +77,6 @@ export function videoLoraStrengthOnly(
   return switchable.length > 0 && JSON.stringify(picked) === JSON.stringify(kept);
 }
 
-/** Studio tries it on the loaded model and loads again only for LoRAs that do not fit. */
 export function videoLoraMayStay(
   selection: readonly LoraSpecInput[],
   status: VideoStatus | null | undefined,

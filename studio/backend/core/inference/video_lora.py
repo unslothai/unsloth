@@ -1283,7 +1283,6 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
 
 
 def _layer_factors(module: Any, deltas: dict, family: Optional[str], component: str) -> Iterable:
-    """``(layer, A, B)`` one at a time, in fp32; a folded modulation layer's A has its bias as last column."""
     import torch
 
     from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
@@ -1463,7 +1462,6 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    # One read of each: the status asks while a load puts another LoRA in place.
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
     if source is None or not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []

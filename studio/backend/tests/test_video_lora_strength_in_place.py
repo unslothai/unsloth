@@ -486,7 +486,6 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
             assert all(torch.equal(a, b) for a, b in zip(got, _b(_fresh([(files[0], strength)]))))
         else:
             assert not any(b.any() for b in got)
-    # The page names what a load over the API leaves out.
     assert in_place([(files[0], 0.5)], h3_task = "fl2va", int8_attention = "auto")
     assert in_place([(files[0], 0.7)], int8_attention = "auto")
     assert not in_place([(files[0], 0.2)], h3_task = "ref2va")
@@ -509,7 +508,6 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     assert not in_place([])
     assert in_place([(files[0], 0.7)])
     assert not in_place([], memory_mode = "low_vram")
-    # Another LoRA, and one more beside it.
     from core.inference import diffusion_small_host
 
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (32_000, 16_000))

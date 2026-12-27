@@ -222,7 +222,6 @@ def ram_places(module: Any) -> Any:
 
 
 def ram_copies(module: Any) -> Any:
-    """``copies(parameter)``: what offloading holds of it in RAM. Not while a render runs."""
     places = ram_places(module)
     return lambda param: [where[key] for where, key in places(param)]
 
@@ -240,8 +239,7 @@ def every_copy(module: Any) -> Any:
 
 
 def every_place(module: Any) -> Any:
-    """``put(parameter, value)``: as ``every_copy``, but a value of another shape gets tensors of its own. The parameter
-    stays the same object, so offloading keeps finding it."""
+    """``put(parameter, value)``: a value of another shape gets new tensors; the parameter stays for offloading."""
     import torch
 
     from .video_minimax_h3_residency import _pin_host_tensor
@@ -251,7 +249,6 @@ def every_place(module: Any) -> Any:
     def put(param: Any, value: Any) -> None:
         value, held = value.to(param.dtype), places(param)
         if value.shape == param.shape:
-            # A host copy rebuilt during a render is an inference tensor, read-only outside inference mode.
             with torch.inference_mode():
                 _write([where[key] for where, key in held], param, value)
             return
