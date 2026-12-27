@@ -59059,29 +59059,57 @@ class LlamaCppBackend:
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
                 )
-                _long_ctx = (
-                    _qwen4_long_context(
-                        cmd,
-                        os.environ,
+                _long_ctx, _long_ctx_ubatch = None, False
+                if (
+                    self._is_qwen4_model(model_path)
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and (explicit_ctx or not args_that_plan(extra_args))
+                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
+                ):
+                    _plan_long_ctx = functools.partial(
+                        _qwen4_long_context,
+                        env = os.environ,
                         explicit_ctx = explicit_ctx,
                         total_mib = total_by_idx.get(_detected_gpus[0][0]),
                         free_mib = _detected_gpus[0][1],
                         available_mib = self._host_ram_budget_mib(),
                         lib_dir = _llama_lib_dir(binary),
                     )
-                    if self._is_qwen4_model(model_path)
-                    and len(_detected_gpus or ()) == 1
-                    and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and (explicit_ctx or not args_that_plan(extra_args))
-                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
-                    else None
-                )
+                    _long_ctx = _plan_long_ctx(cmd)
+                    # An empty card raises to 2048, but the longer context is measured at 1536 only.
+                    if (
+                        _long_ctx is None
+                        and not explicit_ctx
+                        and not _user_named_batch
+                        and n_ubatch == _MOE_SPILL_N_UBATCH
+                    ):
+                        _long_ctx = _plan_long_ctx(
+                            _with_flag_value(cmd, "--ubatch-size", str(_QWEN4_PROMPT_GROUP_UBATCH))
+                        )
+                        _long_ctx_ubatch = _long_ctx is not None
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
                 # Lean-RAM 64K was only measured at its full context.
                 if _lean_ram and 0 < _as_auto_cap < _long_ctx[0]:
                     _long_ctx = None
+                if _long_ctx and _long_ctx_ubatch:
+                    n_ubatch = _QWEN4_PROMPT_GROUP_UBATCH
+                    cmd[cmd.index("--ubatch-size") + 1] = str(n_ubatch)
+                    if self._moe_spill_batch_tokens is not None:
+                        _tok_raised = self._moe_spill_batch_tokens[0]
+                        _tok_raised[_tok_raised.index("--ubatch-size") + 1] = str(n_ubatch)
+                    if self._moe_cache_ubatch_swap is not None:
+                        self._moe_cache_ubatch_swap = (
+                            str(n_ubatch),
+                            self._moe_cache_ubatch_swap[1],
+                        )
+                    logger.info(
+                        "Qwen4: --ubatch-size %d instead of %d, for the longer context.",
+                        n_ubatch,
+                        _MOE_SPILL_N_UBATCH,
+                    )
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
