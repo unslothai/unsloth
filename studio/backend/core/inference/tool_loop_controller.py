@@ -33,6 +33,7 @@ from core.inference.media_chat_tools import (
 )
 from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
+    ASK_USER_SHOWN,
     ASK_USER_TOOL_NAME,
     MEDIA_ERROR_NUDGE,
     MEDIA_GIVES_UP_NOTE,
@@ -2075,23 +2076,27 @@ class ToolLoopController:
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
+        asks = decision.tool_name == ASK_USER_TOOL_NAME
+        # Another wording of a question that is not shown is no new work either.
+        not_shown = asks and not failed and not result_text.startswith(ASK_USER_SHOWN)
+        stale = stale_search or not_shown
         may_change = decision.tool_name == "edit_file" or (
             decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(decision.tool_name)
         )
         waited = decision.waited and not _looks_up(decision.tool_name)
         own_work = may_change or repeatable(decision.tool_name) or waited
-        if not (own_work or stale_search or failed):
+        if not (own_work or stale or failed):
             result_text = self._note_same_content(decision, result_text)
-        elif not stale_search and outcome not in self._outcomes:
+        elif not stale and outcome not in self._outcomes:
             self._contents.clear()
-        if not stale_search and outcome not in self._outcomes:
+        if not stale and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = self._nothing_new = 0
             if self._ended_by_refusal:
                 self._force_final_answer = self._ended_by_refusal = False
         else:
             self._nothing_new += 1
-            self._failed_again += stale_search or (failed and not decision.waited)
+            self._failed_again += stale or (failed and not decision.waited)
             self._force_final_answer = (
                 self._force_final_answer
                 or self._failed_again >= _SAME_FAILURES
@@ -2162,7 +2167,7 @@ class ToolLoopController:
         self._unsent.discard(decision.key)
         if self._rerun_grant.get(decision.key) == decision.tool_call_id:
             self._reran[decision.key] = self._progress()
-        if not failed:
+        if not failed and not not_shown:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
@@ -2180,7 +2185,7 @@ class ToolLoopController:
                 self._remember_mcp_tools([decision.tool_name])
             if decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
-            if decision.tool_name == ASK_USER_TOOL_NAME:
+            if asks:
                 self._asked_user = True
         return completion
 

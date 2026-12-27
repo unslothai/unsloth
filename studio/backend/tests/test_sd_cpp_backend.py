@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shutil
 import threading
@@ -2407,7 +2408,10 @@ def test_generate_server_stages_loras_as_real_files_inside_the_lora_dir(monkeypa
     cache = tmp_path / "cache"
     cache.mkdir()
     src = cache / "adapter.safetensors"
-    src.write_bytes(b"weights")
+    info = {"dtype": "F32", "shape": [1, 1], "data_offsets": [0, 4]}
+    header = json.dumps({"diffusion_model.layers.0.attention.qkv.lora_A.weight": info}).encode()
+    weights = len(header).to_bytes(8, "little") + header + b"\0" * 4
+    src.write_bytes(weights)
     server_dir = tmp_path / "server_loras"
     server_dir.mkdir()
     b = SdCppDiffusionBackend()
@@ -2437,8 +2441,8 @@ def test_generate_server_stages_loras_as_real_files_inside_the_lora_dir(monkeypa
     is_link, resolved_path, data = seen[0]
     assert not is_link
     assert Path(resolved_path).is_relative_to(Path(os.path.realpath(server_dir)))
-    assert data == b"weights"
-    assert src.read_bytes() == b"weights"
+    assert data == weights
+    assert src.read_bytes() == weights
     assert not list(server_dir.glob("gen_*"))
 
 
@@ -2475,6 +2479,7 @@ def _server_lora_run(monkeypatch, tmp_path, *, fail_first):
         sampling_method: object = None
         flow_shift: object = None
         sample_sigmas: object = None
+        flux2_inner_dim: object = None
 
     src = tmp_path / "cache" / "a.safetensors"
     src.parent.mkdir()
@@ -3948,6 +3953,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         real_files = False,
         family = None,
         kept = None,
+        flux2_inner_dim = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")

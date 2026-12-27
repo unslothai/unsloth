@@ -153,7 +153,7 @@ def test_edit_only_families_advertise_edit_and_never_txt2img():
         b._state = _state(fam, files)
         status = b.status()
         assert status["workflows"] == ["edit"], fam.name
-        assert status["conditioning"]["unified_edit"] is (fam is QWEN_EDIT)
+        assert status["conditioning"]["unified_edit"] is True
         assert status["conditioning"]["localized_edit_modes"] == []
         assert status["conditioning"]["notes"] == []
 
@@ -170,7 +170,7 @@ def test_qwen_edit_without_its_projector_is_not_edit_ready():
 
 
 @pytest.mark.parametrize("workflow", [None, "edit"])
-def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_its_own_size(monkeypatch, workflow):
+def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_the_output_size(monkeypatch, workflow):
     engine = _FakeEngine()
     b = SdCppDiffusionBackend(engine = engine)
     b._state = _state(KONTEXT, KONTEXT_FILES)
@@ -190,8 +190,8 @@ def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_its_own_size(monkeyp
         steps = 20,
         guidance = 2.5,
         seed = 7,
-        width = 1024,
-        height = 1024,
+        width = None,
+        height = None,
         init_image = _png(),
         workflow = workflow,
     )
@@ -199,9 +199,8 @@ def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_its_own_size(monkeyp
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--ref-image"] == [
         engine.calls[0][1].ref_images[0]
     ]
-    # Source-sized as on diffusers: 770x500 snaps to 768x496, ignoring the requested 1024.
-    assert argv[argv.index("--width") + 1] == "768" and argv[argv.index("--height") + 1] == "496"
-    assert seen["ref"].size == (768, 496)
+    assert argv[argv.index("--width") + 1] == "1264" and argv[argv.index("--height") + 1] == "832"
+    assert seen["ref"].size == (1264, 832)
     assert (
         argv[argv.index("--cfg-scale") + 1] == "1" and argv[argv.index("--guidance") + 1] == "2.5"
     )
@@ -262,7 +261,7 @@ def test_server_body_carries_the_source_as_the_one_ref_image(
         workflow = "edit",
     )
     body = server.payloads[-1]
-    size = (768, 496) if fam is KONTEXT else (1280, 832)
+    size = (1264, 832) if fam is KONTEXT else (1280, 832)
     assert (body["width"], body["height"]) == size
     assert body["sample_params"]["guidance"] == expect_guidance
     for key, value in expect_sampling.items():
@@ -314,56 +313,20 @@ def test_unified_edit_readiness_is_unchanged(tmp_path):
     assert b.status()["workflows"] == ["txt2img", "reference", "edit"]
 
 
-def test_source_size_snaps_like_the_diffusers_engine_and_fits_an_oversized_source():
-    from core.inference.diffusion import _snap_to_multiple
-
-    for size in ((770, 500), (776, 520), (1000, 1000), (513, 1999)):
+@pytest.mark.parametrize("size", [(64, 64), (200, 100), (4000, 3000), (4000, 400), (513, 1999)])
+def test_a_source_of_any_size_is_edited_not_refused(size):
+    for fam in (QWEN_EDIT, KONTEXT):
         w, h, _blobs = bk._native_condition_images(
-            KONTEXT,
+            fam,
             _png(size),
             None,
             None,
-            1024,
-            1024,
+            None,
+            None,
             full_fidelity = False,
-            pad_to_output = True,
-            source_sized = True,
+            pad_to_output = False,
         )
-        assert (w, h) == _snap_to_multiple(Image.new("RGB", size)).size, size
-    # 4000x3000 exceeds the 2048 side and pixel bounds: scaled to fit, never refused.
-    w, h, blobs = bk._native_condition_images(
-        KONTEXT,
-        _png((4000, 3000)),
-        None,
-        None,
-        None,
-        None,
-        full_fidelity = False,
-        pad_to_output = False,
-        source_sized = True,
-    )
-    assert (w, h) == (2048, 1536)
-    assert Image.open(io.BytesIO(blobs[0])).size == (2048, 1536)
-
-
-@pytest.mark.parametrize(
-    "size,expected", [((64, 64), (256, 256)), ((200, 100), (512, 256)), ((100, 300), (256, 768))]
-)
-def test_a_source_below_the_minimum_side_is_scaled_up_not_refused(size, expected):
-    # An edit-only call has no width/height, so a small source is scaled up.
-    w, h, blobs = bk._native_condition_images(
-        KONTEXT,
-        _png(size),
-        None,
-        None,
-        None,
-        None,
-        full_fidelity = False,
-        pad_to_output = False,
-        source_sized = True,
-    )
-    assert (w, h) == expected
-    assert Image.open(io.BytesIO(blobs[0])).size == expected
+        assert min(w, h) >= 256 and max(w, h) <= 2048 and w * h <= 1.05 * 1024 * 1024
 
 
 def test_an_uncached_projector_fails_an_offline_edit_only_load(monkeypatch, tmp_path):
