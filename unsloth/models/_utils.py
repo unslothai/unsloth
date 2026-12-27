@@ -11524,12 +11524,13 @@ def _qat_embedding_unsupported(module: torch.nn.Module):
     return None
 
 
-class _SkipExcludedEmbeddings:
+class _SkipExcludedModules:
     def __init__(self, filter_fn):
         self.filter_fn = filter_fn
 
     def __call__(self, module, fqn):
-        return not getattr(module, "_unsloth_qat_excluded", False) and self.filter_fn(module, fqn)
+        filter_fn = self.filter_fn or _default_qat_linear_filter
+        return not getattr(module, "_unsloth_qat_excluded", False) and filter_fn(module, fqn)
 
 
 def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) -> None:
@@ -11550,9 +11551,7 @@ def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) 
     torchao_config.base_config_and_filter_fns = [
         (
             c,
-            f
-            if f is None or isinstance(f, _SkipExcludedEmbeddings)
-            else _SkipExcludedEmbeddings(f),
+            f if f is None or isinstance(f, _SkipExcludedModules) else _SkipExcludedModules(f),
         )
         for c, f in configs
     ]
@@ -12754,6 +12753,27 @@ def _is_lora_adapter_name(fqn: str) -> bool:
     return any(part.startswith("lora_") for part in fqn.split("."))
 
 
+def _exclude_tied_head_from_qat(model, torchao_config) -> None:
+    """The merged export saves one 16-bit table for a head tied to its embedding, so train with that table too.
+    Cactus itself rounds that table to int8, so its head stays rounded."""
+    if os.environ.get("UNSLOTH_QAT_QUANTIZE_TIED_HEAD", "0") == "1":
+        return
+    if torchao_config.qat_scheme == "cactus":
+        return
+    if not hasattr(model, "peft_config") or not _model_ties_embeddings(model):
+        return
+    head, embedding = model.get_output_embeddings(), model.get_input_embeddings()
+    if type(head) is not torch.nn.Linear or not isinstance(embedding, torch.nn.Embedding):
+        return
+    if head.weight is not embedding.weight or head.weight.requires_grad:
+        return
+    head._unsloth_qat_excluded = True
+    torchao_config.base_config_and_filter_fns = [
+        (base_config, _SkipExcludedModules(filter_fn))
+        for base_config, filter_fn in torchao_config.base_config_and_filter_fns
+    ]
+
+
 def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
     """Adapters are merged before quantization, so only base weights are fake-quantized."""
     if os.environ.get("UNSLOTH_QAT_FAKE_QUANTIZE_LORA", "0") == "1":
@@ -12994,6 +13014,9 @@ def _prepare_model_for_qat(
         # Built here from the scheme name, so save-time export hints may assume its exact recipe.
         torchao_config._unsloth_builtin_recipe = True
         _exclude_lora_adapters_from_qat(model, torchao_config)
+        # int8-int4 unties the head and saves it quantized.
+        if torchao_config.prequantization_transform is None:
+            _exclude_tied_head_from_qat(model, torchao_config)
     else:
         torchao_config = qat_scheme
 

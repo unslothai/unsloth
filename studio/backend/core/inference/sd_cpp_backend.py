@@ -13,6 +13,7 @@ import functools
 import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
@@ -2861,6 +2862,7 @@ def _native_condition_images(
         fit_photo_to_output,
         match_source_size,
     )
+    from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
 
     images = decode_condition_images(fam, init_image, reference_images, localized_edit)
     if source_sized and _layer_count(fam):
@@ -2872,6 +2874,10 @@ def _native_condition_images(
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
+    if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
+        # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
+        if reference_matches(images[0].size, width, height):
+            images[0] = match_reference(images[0], width, height)
     if getattr(fam, "name", None) == "flux.1-kontext":
         images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
@@ -4272,16 +4278,27 @@ def _vae_tile(
 
 def _request_ref_image_args(
     state: Any,
-    has_refs: bool,
+    ref_pngs: Optional[list[bytes]],
     width: int = 0,
     height: int = 0,
 ) -> Optional[str]:
-    area = int(width) * int(height)
-    if has_refs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
+    from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
+
+    pngs, size = ref_pngs or [], (int(width), int(height))
+    area = size[0] * size[1]
+    if pngs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
         # sd.cpp reads the photo at 1 MP at most, which puts it small into the corner of a larger output.
         return f"vae_input_max_pixels={area}"
+    if (
+        len(pngs) == 1
+        and area > 1024 * 1024
+        and is_flux3_family(state.family)
+        and struct.unpack(">II", pngs[0][16:24]) == size
+        and reference_matches(size, *size)
+    ):
+        return f"vae_input_max_pixels={area}"
     return sd_cpp_args_mod.ref_image_args_for_family(
-        getattr(getattr(state, "family", None), "name", None), has_refs
+        getattr(getattr(state, "family", None), "name", None), bool(pngs)
     )
 
 
@@ -6616,7 +6633,7 @@ class SdCppDiffusionBackend:
                     qwen_image_layers = layers,
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
-                    ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height),
+                    ref_image_args = _request_ref_image_args(state, ref_pngs, width, height),
                     vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
@@ -7110,7 +7127,7 @@ class SdCppDiffusionBackend:
         extra_sample_args = _request_extra_sample_args(state)
         if extra_sample_args:
             extra_args += ["--extra-sample-args", extra_sample_args]
-        ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height)
+        ref_image_args = _request_ref_image_args(state, ref_pngs, width, height)
         if ref_image_args:
             extra_args += ["--ref-image-args", ref_image_args]
 

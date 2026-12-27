@@ -236,6 +236,7 @@ from .diffusion_flux3 import (
     open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
+from .diffusion_flux3 import reference_matches as flux3_reference_matches
 from .diffusion_small_host import (
     INT8_DENOISER_NAMES,
     MAPPED_DENOISER_PREFIX,
@@ -4168,14 +4169,20 @@ def _measured_target(target: Any) -> bool:
         return False
 
 
+def _flux3_photo_area(source_and_output: Optional[tuple]) -> int:
+    if source_and_output is None or not flux3_reference_matches(*source_and_output):
+        return FLUX3_REFERENCE_AREA
+    return max(FLUX3_REFERENCE_AREA, int(source_and_output[1]) * int(source_and_output[2]))
+
+
 def _guard_condition_pixels(
     fam: Any,
     has_source: bool,
     extra_images: int,
     ref_resolution: Optional[int],
     extra_sizes: Optional[Sequence[tuple]] = None,
+    source_and_output: Optional[tuple] = None,
 ) -> int:
-    """extra_sizes: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
     extra = max(0, int(extra_images or 0))
     if (
@@ -4190,7 +4197,8 @@ def _guard_condition_pixels(
     if ref_resolution is not None:
         return int((1 + extra) * ref_resolution * ref_resolution * weight)
     if is_flux3_family(fam) and has_source:
-        return int((1 + extra) * FLUX3_REFERENCE_AREA * weight)
+        first = _flux3_photo_area(source_and_output)
+        return int((first + extra * FLUX3_REFERENCE_AREA) * weight)
     area = int(getattr(fam, "reference_area", 0) or 0)
     if area and has_source:
         return int((1 + extra) * area * weight)
@@ -4256,6 +4264,16 @@ def _references_unpriced(fam: Any) -> bool:
     )
 
 
+def _denoiser_stream_window_mib(pipe: Any) -> int:
+    try:
+        from .diffusion_memory import _stream_window_mib, _streamed_group_count
+        if not _streamed_group_count(_offload_groups(pipe.transformer)):
+            return 0
+        return max(0, _stream_window_mib(pipe))
+    except Exception:  # noqa: BLE001 - unknown: the token price alone
+        return 0
+
+
 def _flux3_guard_denoise_mib(
     fam: Any,
     state: Any,
@@ -4266,6 +4284,7 @@ def _flux3_guard_denoise_mib(
     height: Any,
     batch: int,
     prompt_bytes: int = 0,
+    source_size: Optional[tuple] = None,
 ) -> Optional[int]:
     if not is_flux3_family(fam) or not has_source or getattr(state, "kind", None) == "gguf":
         return None
@@ -4287,7 +4306,8 @@ def _flux3_guard_denoise_mib(
         rocm = is_rocm_torch(torch)
     except Exception:  # noqa: BLE001 - unknown device keeps the flat estimate
         return None
-    return flux3_conditioned_denoise_mib(
+    photo_pixels = _flux3_photo_area(source_size and (source_size, width, height))
+    denoise = flux3_conditioned_denoise_mib(
         width = width,
         height = height,
         references = 1 + max(0, int(extra_images or 0)),
@@ -4296,7 +4316,12 @@ def _flux3_guard_denoise_mib(
         capability = capability,
         rocm = rocm,
         text_tokens = flux3_prompt_tokens(prompt_bytes),
+        photo_pixels = photo_pixels,
     )
+    if not denoise or photo_pixels <= FLUX3_REFERENCE_AREA:
+        return denoise
+    # The rate was measured with the transformer resident: streamed blocks come on top.
+    return denoise + _denoiser_stream_window_mib(getattr(state, "pipe", None))
 
 
 def _calibrated_activation(
@@ -5998,8 +6023,9 @@ def _single_file_refusal(
         filename,
         hf_token,
         allow_network,
-        widens_plain_fp8 = _single_file_widens_plain_fp8(fam)
-        and not _single_file_plain_fp8_native(fam),
+        widens_plain_fp8 = lambda: (
+            _single_file_widens_plain_fp8(fam) and not _single_file_plain_fp8_native(fam)
+        ),
     )
 
 
@@ -21988,7 +22014,12 @@ class DiffusionBackend:
                             )
                     ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
-                        fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
+                        fam,
+                        init_pil is not None,
+                        len(ref_extra),
+                        ref_resolution,
+                        ref_sizes,
+                        (init_pil.size, width, height) if init_pil is not None else None,
                     )
                     guard_condition_pixels += _kontext_photo_pixels(
                         fam, init_pil is not None, guard_width, guard_height
@@ -22111,6 +22142,7 @@ class DiffusionBackend:
                             prompt_bytes = max(
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
                             ),
+                            source_size = init_pil.size if init_pil is not None else None,
                         )
 
                     guard_flux3_denoise = _flux3_denoise_mib(guard_batch)
@@ -22145,6 +22177,7 @@ class DiffusionBackend:
                             fewer,
                             detail or ref_resolution,
                             ref_sizes[:fewer],
+                            (init_pil.size, w, h) if init_pil is not None else None,
                         )
                         if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
                             pixels = fewer * EDIT_EXTRA_IMAGE_AREA
@@ -22198,7 +22231,9 @@ class DiffusionBackend:
                             measured_activation = guard_measured,
                             controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
-                            conditioned_denoise_mib = guard_flux3_denoise,
+                            # priced again on each call: a release above may have made the transformer stream
+                            conditioned_denoise_mib = guard_flux3_denoise
+                            and _flux3_denoise_mib(guard_batch),
                             advice = RequestAdvice(
                                 pictures = 0 if init_pil is None else 1 + len(ref_extra),
                                 lower_details = sorted(
