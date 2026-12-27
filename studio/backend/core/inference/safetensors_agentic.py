@@ -59,7 +59,13 @@ from core.inference.mcp_images import (
     picture_not_shown_text,
     trim_image_turns,
 )
-from core.inference.context_window import _last_index_with_call, _reply_floor, source_of
+from core.inference.context_window import (
+    LoopNotice,
+    _last_index_with_call,
+    _reply_floor,
+    source_of,
+    with_content,
+)
 from core.inference.cut_replies import CutReplies
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
@@ -710,6 +716,7 @@ def run_safetensors_tool_loop(
     )
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -838,7 +845,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
-    told_unrun = False
+    told_unrun, unrun_card = False, None
     _calls_freely = not client_tool_names and tool_choice in (None, "auto")
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -1379,6 +1386,7 @@ def run_safetensors_tool_loop(
                     "content": result,
                 }
             )
+            unrun_card = conversation[-1]
             continue
 
         if detect_state == _state_buffering and _only_bare_calls(content_buffer):
@@ -1493,10 +1501,7 @@ def run_safetensors_tool_loop(
                     )
                     tool_hint = " or ".join(_active_tool_names(active_tools)) or "an available tool"
                     conversation.append(
-                        {
-                            "role": "user",
-                            "content": reprompt_to_act_message(tool_hint),
-                        }
+                        LoopNotice(role = "user", content = reprompt_to_act_message(tool_hint))
                     )
                     # Blank first: it clears the badge and resets the route's per-turn text cursor.
                     yield {"type": "status", "text": ""}
@@ -1862,6 +1867,17 @@ def run_safetensors_tool_loop(
                     decision = tool_controller.reprepare_call(
                         decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
+            # The card lists the model's own calls.
+            chat = [m for m in _extend_live_branch(conversation) if m is not unrun_card]
+            quoted = tool_controller.quotes_a_call(decision, tc, chat)
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = tool_controller.refused_as_quote(decision)
 
             if not decision.should_execute:
                 if content_text and not assistant_appended:
@@ -1922,6 +1938,7 @@ def run_safetensors_tool_loop(
             )
             # Sending the user's image always asks, whatever the permission mode.
             needs_confirm = needs_confirm or image_share is not None
+            needs_confirm = needs_confirm or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1934,7 +1951,9 @@ def run_safetensors_tool_loop(
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot, live_permissions, eligible = image_share is None and not quoted
+            )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
             connection = bind_mcp_approval(decision_slot, decision.tool_name)
@@ -1943,6 +1962,8 @@ def run_safetensors_tool_loop(
             start_event["awaiting_confirmation"] = needs_confirm
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirm:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirm:
@@ -2313,13 +2334,13 @@ def run_safetensors_tool_loop(
         ) and not final_attempt_done:
             final_attempt_done = _limit_reached = True
             if over_cap or conversation[-1].get("role") == "user":
-                conversation[-1] = {
-                    **conversation[-1],
-                    "content": with_appended_text(
+                conversation[-1] = with_content(
+                    conversation[-1],
+                    with_appended_text(
                         conversation[-1]["content"], f"\n\n{BUDGET_EXHAUSTED_NUDGE}"
                     ),
-                }
+                )
             else:
-                conversation.append({"role": "user", "content": BUDGET_EXHAUSTED_NUDGE})
+                conversation.append(LoopNotice(role = "user", content = BUDGET_EXHAUSTED_NUDGE))
 
     yield {"type": "status", "text": ""}

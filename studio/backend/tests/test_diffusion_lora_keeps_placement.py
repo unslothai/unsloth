@@ -36,6 +36,11 @@ LAYERS = {
         "single_transformer_blocks.3.proj_mlp",
     ),
     "z-image": ("cap_embedder.1", "layers.0.attention.to_q", "layers.4.attention.to_k"),
+    "flux.2-klein": (
+        "x_embedder",
+        "transformer_blocks.0.attn.to_q",
+        "single_transformer_blocks.3.attn.to_out",
+    ),
 }
 
 
@@ -75,6 +80,21 @@ def _pipe(family):
             tokenizer_2 = None,
             transformer = dit,
         )
+    if family == "flux.2-klein":
+        dit = diffusers.Flux2Transformer2DModel(
+            in_channels = 4,
+            num_layers = 2,
+            num_single_layers = 4,
+            attention_head_dim = 64,
+            num_attention_heads = 4,
+            joint_attention_dim = 256,
+            timestep_guidance_channels = 64,
+            axes_dims_rope = (16, 16, 16, 16),
+            guidance_embeds = False,
+        ).eval()
+        return diffusers.Flux2KleinPipeline(
+            **common, text_encoder = _encoder(), tokenizer = None, transformer = dit
+        )
     dit = diffusers.ZImageTransformer2DModel(
         in_channels = 16,
         dim = 240,
@@ -102,6 +122,14 @@ def _run(dit, family):
             timestep = torch.tensor([0.5]),
             img_ids = torch.zeros(16, 3),
             txt_ids = torch.zeros(6, 3),
+        )
+    elif family == "flux.2-klein":
+        inputs = dict(
+            hidden_states = r(1, 16, 4),
+            encoder_hidden_states = r(1, 6, 256),
+            timestep = torch.tensor([0.5]),
+            img_ids = torch.zeros(1, 16, 4),
+            txt_ids = torch.zeros(1, 6, 4),
         )
     else:
         inputs = dict(x = [r(16, 1, 8, 8)], t = torch.tensor([0.5]), cap_feats = [r(5, 256)])
@@ -161,7 +189,7 @@ def _stream_copies(module):
         g._pinned_memory_tensors = lambda _g = g: contextlib.nullcontext(_g.cpu_param_dict)
 
 
-@pytest.fixture(params = ["flux.1", "z-image"])
+@pytest.fixture(params = list(LAYERS))
 def rig(request, monkeypatch, tmp_path):
     family = request.param
     pipe = _pipe(family)
@@ -221,7 +249,13 @@ def rig(request, monkeypatch, tmp_path):
         return _run(plain.transformer, family)
 
     return types.SimpleNamespace(
-        family = family, pipe = pipe, dit = dit, encoder = encoder, apply = apply, expected = expected
+        family = family,
+        pipe = pipe,
+        dit = dit,
+        encoder = encoder,
+        apply = apply,
+        expected = expected,
+        path = tmp_path,
     )
 
 
@@ -503,3 +537,44 @@ def test_a_streamed_step_graph_is_dropped_once_and_strengths_need_no_reload(rig,
     monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
     rig.apply([("a", 0.2)], cuda_graphs = (handle,))
     assert loads == ["a"] and len(declined) == 1
+
+
+@pytest.mark.parametrize("rig", ["flux.2-klein"], indirect = True)
+@pytest.mark.parametrize("copy_in_ram", [True, False])
+def test_blocks_a_lora_changes_only_through_a_norm_carry_the_change(rig, monkeypatch, copy_in_ram):
+    if not copy_in_ram:
+        _drop_resident_copies(rig.dit)
+    state = {}
+    for name, part in (("lora_A", (4, 256)), ("lora_B", (256, 4))):
+        state[f"transformer.transformer_blocks.0.attn.to_q.{name}.weight"] = (
+            torch.randn(*part) * 0.1
+        )
+    norms = [f"single_transformer_blocks.{i}.attn.norm_q.weight" for i in range(4)]
+    for i in range(4):
+        state[f"diffusion_model.single_blocks.{i}.norm.query_norm.diff"] = torch.randn(64)
+    save_file(state, rig.path / "norms.safetensors")
+    _forward_takes(monkeypatch, 4)
+
+    bare, blocks = _run(rig.dit, rig.family), _resident(rig.dit)
+    params = dict(rig.dit.named_parameters())
+    before = {n: params[n].detach().clone() for n in norms}
+    copies = lambda n: [  # noqa: E731
+        params[n].detach(),
+        *(
+            g.cpu_param_dict[params[n]]
+            for g in dm._offload_groups(rig.dit)
+            if params[n] in g.cpu_param_dict
+        ),
+    ]
+    for loras in ([("norms", 1.0)], [("norms", 0.4)], [("norms", 1.0), ("b", 0.6)]):
+        want = rig.expected(loras)
+        assert torch.equal(rig.apply(loras), want), loras
+        assert all(not torch.equal(c, before[n]) for n in norms for c in copies(n))
+        kept = _resident(rig.dit)
+        assert 0 < len(kept) < len(blocks)
+        restore = dm.release_resident_groups(rig.pipe, 10_000, LOG)
+        assert torch.equal(_run(rig.dit, rig.family), want), loras
+        restore()
+        assert torch.equal(_run(rig.dit, rig.family), want) and _resident(rig.dit) == kept
+    assert torch.equal(rig.apply([]), bare) and _resident(rig.dit) == blocks
+    assert all(torch.equal(c, before[n]) for n in norms for c in copies(n))
