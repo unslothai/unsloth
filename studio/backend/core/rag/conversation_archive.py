@@ -1350,7 +1350,7 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, skip_null = True)
             conn.commit()
             written += 1
-            # Top up only if budget counts evicted occurrences, else a turn still in the prompt is copied.
+            # Top up only if budget counts evicted ones, else a turn still in the prompt is copied.
             while (
                 stale is not None
                 and live_positions is not None
