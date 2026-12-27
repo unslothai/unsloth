@@ -51,7 +51,7 @@ def _model():
     return model
 
 
-def _worker(rank, port, head_unit):
+def _worker(rank, port, head_unit, distill):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import fully_shard
@@ -69,6 +69,18 @@ def _worker(rank, port, head_unit):
             base = model.get_base_model()
             fully_shard([base.model.norm, base.lm_head], mesh = mesh)
         fully_shard(model, mesh = mesh)
+        if distill:
+            from test_tp_native_gloo import _import_checkout_unsloth
+
+            _import_checkout_unsloth()
+            from unsloth.models._on_policy_distillation import score_completion_logps
+
+            mask = torch.ones(2, 6, dtype = torch.long)
+            rows = (ids[:, :6], mask, ids[:, 6:], mask)
+            assert torch.equal(
+                score_completion_logps(model, *rows), score_completion_logps(plain, *rows)
+            )
+            return
         assert _head_hooked()(model) == _head_hooked()(plain)
         assert torch.equal(
             model.get_output_embeddings().weight, plain.get_output_embeddings().weight
@@ -78,8 +90,7 @@ def _worker(rank, port, head_unit):
         dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("head_unit", [False, True], ids = ["native", "accelerate"])
-def test_the_head_check_works_on_a_sharded_model(head_unit):
+def _spawn(*args):
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     import torch.distributed as dist
@@ -87,4 +98,18 @@ def test_the_head_check_works_on_a_sharded_model(head_unit):
 
     if not dist.is_available() or not dist.is_gloo_available():
         pytest.skip("gloo backend unavailable")
-    mp.spawn(_worker, args = (free_port(), head_unit), nprocs = 2, join = True)
+    mp.spawn(_worker, args = (free_port(), *args), nprocs = 2, join = True)
+
+
+LAYOUTS = pytest.mark.parametrize("head_unit", [False, True], ids = ["native", "accelerate"])
+
+
+@LAYOUTS
+def test_the_head_check_works_on_a_sharded_model(head_unit):
+    _spawn(head_unit, False)
+
+
+@LAYOUTS
+def test_on_policy_distillation_scores_a_sharded_model(head_unit):
+    pytest.importorskip("unsloth_zoo")
+    _spawn(head_unit, True)
