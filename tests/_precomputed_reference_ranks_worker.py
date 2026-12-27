@@ -135,10 +135,12 @@ results = {
     "disk": run("disk", "disk", "disk"),
     "disk_train_memory_eval": run("mixed", "disk", "memory"),
     "partly_memory": run("partly", "mixed", "mixed"),
-    "indices_mapping": run("shuffled", "shuffled", "shuffled"),
     "folder_per_rank": run("per_rank", "folder_per_rank", "folder_per_rank"),
     "disk_without_caching": run("nocache", "disk", "disk", caching = False),
 }
+# datasets flattens the indices of every rank into one file, which Windows cannot replace while it is mapped.
+if os.name != "nt":
+    results["indices_mapping"] = run("shuffled", "shuffled", "shuffled")
 (out / f"rank{rank}.json").write_text(
     json.dumps(dict(results = results, writes = writes)), encoding = "utf-8"
 )
