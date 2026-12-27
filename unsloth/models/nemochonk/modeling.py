@@ -640,6 +640,15 @@ def _lora_inside(lora, rows):
     return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
 
 
+def _checkpoint_frame():
+    """Not moe_utils._gc_moe_checkpoint_call: that needs a stored routing, which these experts never store."""
+    if torch.compiler.is_compiling():
+        return None
+    from unsloth_zoo.gradient_checkpointing import _current_routing_frame
+
+    return _current_routing_frame()
+
+
 def _expert_lora(module, name, rows, offsets, experts):
     from unsloth_zoo.temporary_patches import moe_utils
     from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm, take_moe_lora_stash
@@ -648,7 +657,7 @@ def _expert_lora(module, name, rows, offsets, experts):
     if lora is None:
         return None
     by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
-    if by_rows and by_rows(lora, len(rows), module, name, moe_utils._gc_moe_checkpoint_call()):
+    if by_rows and by_rows(lora, len(rows), module, name, _checkpoint_frame()):
         width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
         return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]

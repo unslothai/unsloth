@@ -207,3 +207,46 @@ def test_a_written_token_reads_the_lora_of_the_experts_in_use_only(kind, monkeyp
         wrapper.lora_B["default"].weight.zero_()
         assert (whole - wrapper(x, index, weights)).norm() > 0.05 * whole.norm()
     assert (by_rows - whole).norm() < 0.01 * whole.norm()
+
+
+@pytest.mark.skipif(not hasattr(MU, "_lora_by_routed_rows"), reason = "older unsloth_zoo")
+def test_every_layer_reads_by_rows_when_writing_and_never_in_a_checkpoint(monkeypatch):
+    from unsloth_zoo.gradient_checkpointing import Unsloth_Gradient_Checkpointer
+
+    many = SimpleNamespace(**{**vars(CONFIG), "n_routed_experts": 32})
+    monkeypatch.setattr(sys.modules[__name__], "CONFIG", many)
+    monkeypatch.setattr(sys.modules[__name__], "E", many.n_routed_experts)
+    chain = nn.Module()
+    chain.layers = nn.ModuleList(nn.Module() for _ in range(3))
+    for layer in chain.layers:
+        layer.experts = _experts("mxfp4")[0]
+    names = ["experts.gate_up_proj", "experts.down_proj"]
+    config = peft.LoraConfig(r = R, target_modules = [], target_parameters = names)
+    model = peft.get_peft_model(chain, config, autocast_adapter_dtype = False).to(BF16)
+    x = torch.randn(2, H, generator = torch.Generator().manual_seed(2)).to(BF16)
+    index = torch.tensor([[7, 30], [2, 7]])
+    weights = torch.full((2, TOP_K), 0.5, dtype = BF16)
+    answers, ask = [], MU._lora_by_routed_rows
+    monkeypatch.setattr(
+        MU, "_lora_by_routed_rows", lambda *args: answers.append(ask(*args)) or answers[-1]
+    )
+
+    def write():
+        answers.clear()
+        with torch.no_grad():
+            h = x
+            for layer in model.base_model.model.layers:
+                h = layer.experts(h, index, weights)
+        return list(answers)
+
+    write()  # PEFT's wrapper runs the first call twice
+    assert write() == [True] * 6
+    answers.clear()
+    h = x.clone().requires_grad_(True)
+    for layer in model.base_model.model.layers:
+        run = lambda h, experts = layer.experts: experts(h, index, weights)
+        h = Unsloth_Gradient_Checkpointer.apply(run, h)
+    assert answers == [False] * 6
+    h.sum().backward()
+    assert answers == [False] * 12
+    assert write() == [True] * 6
