@@ -108,7 +108,6 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, a saved "off" is ignored. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }
@@ -634,7 +633,10 @@ export function providerHostsCodeExecution(
   );
 }
 
+// https://developers.openai.com/api/docs/guides/tools-image-generation/
 const OPENAI_IMAGE_GENERATION_MODEL_PREFIXES = [
+  "chat-latest",
+  "gpt-6",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",

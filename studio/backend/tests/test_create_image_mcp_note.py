@@ -68,3 +68,14 @@ def test_is_idempotent_when_note_already_present():
     once = _with_create_image_note([_tool("mcp__abc__generate_image", "[Studio] Render.")], "abc")
     twice = _with_create_image_note(once, "abc")
     assert twice[0]["function"]["description"] == once[0]["function"]["description"]
+
+
+def test_lists_the_loaded_models_loras_after_the_note():
+    from core.inference.generate_image_tool import _ChatLora, mcp_loras_note
+
+    assert mcp_loras_note([]) == ""
+    note = mcp_loras_note([_ChatLora("pixel", "Pixel art", 0.8, "pxl style")])
+    (out,) = _with_create_image_note([_tool("mcp__abc__generate_image", "Render.")], "abc", note)
+    description = out["function"]["description"]
+    assert description == "Render." + _CREATE_IMAGE_NOTE + note
+    assert "pixel (Pixel art), default weight 0.8" in note and "pxl style" in note

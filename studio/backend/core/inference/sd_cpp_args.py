@@ -9,7 +9,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.family_name_match import model_identity
 from core.inference.diffusion_memory import (
@@ -130,7 +130,7 @@ class SdCppVideoGenParams:
     audio_flow_shift: Optional[float] = None
     sample_method: Optional[str] = None
     scheduler: Optional[str] = None
-    # Uncompressed AVI (BGR24 + float PCM) so Studio's x264 / AAC export is the only lossy step.
+    # Uncompressed AVI (BGR24 + float PCM) so Studio's export is the only lossy step.
     lossless_output: bool = False
 
 
@@ -411,6 +411,7 @@ def _conv_direct_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 # With per-module --flash-attn, --diffusion-fa makes an LLM encoder build the full score matrix.
 LEGACY_DIFFUSION_FA = "--diffusion-fa"
 FLASH_ATTN_MODULES = "off,diffusion=on,te=auto"
+FLASH_ATTN_MODULES_TIMED = "off,diffusion=auto,te=auto"
 
 
 def sd_cpp_supports_flash_attn_modules(binary: Optional[str]) -> bool:
@@ -437,6 +438,13 @@ def _flash_attn_modules_in_help(binary: str, size: int, mtime_ns: int) -> bool:
         and re.search(r"(?<![\w-])--flash-attn\b", text) is not None
         and re.search(r"\bte=(?:on|off)\b", text) is not None
     )
+
+
+def with_timed_flash_attn(flags: Sequence[str], binary: Optional[str]) -> tuple[str, ...]:
+    if LEGACY_DIFFUSION_FA not in flags or not sd_cpp_supports_flash_attn_modules(binary):
+        return tuple(flags)
+    kept = tuple(f for f in flags if f != LEGACY_DIFFUSION_FA)
+    return kept + ("--flash-attn", FLASH_ATTN_MODULES_TIMED)
 
 
 def with_module_flash_attn(flags: Sequence[str], binary: Optional[str]) -> list[str]:
@@ -527,6 +535,19 @@ def apple_silicon_machine() -> bool:
     return False
 
 
+def torch_spec() -> Any:
+    import importlib.util
+    try:
+        return importlib.util.find_spec("torch")
+    except (ImportError, ValueError):
+        return None
+
+
+def metal_without_torch() -> bool:
+    """No PyTorch to name the device, yet the engine draws on this Mac's graphics chip."""
+    return apple_silicon_machine() and torch_spec() is None and not metal_is_paravirtual()
+
+
 def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
@@ -538,7 +559,7 @@ _metal_te_cpu_latched = False
 
 
 def metal_te_on_gpu() -> bool:
-    """On Metal, mmapped weights stay file-backed, so peak memory is lower than with --clip-on-cpu."""
+    """Mmapped weights stay file-backed, so peak memory is lower than with --clip-on-cpu."""
     if sys.platform != "darwin" or not apple_silicon_machine() or metal_is_paravirtual():
         return False
     raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
@@ -561,7 +582,7 @@ def latch_metal_te_on_cpu() -> bool:
 
 
 def metal_te_cpu_rung(flags: Sequence[str], error_text: str) -> bool:
-    """For callers without the image backend's restart ladder; True means the retry's argv gets --clip-on-cpu."""
+    """For callers without the image backend's restart ladder; True: retry with --clip-on-cpu."""
     flags = list(flags or ())
     return (
         is_ggml_unsupported_op_abort(error_text)
@@ -612,7 +633,7 @@ METAL_MMAP_MIN_BUILD = 907
 _INSTALL_RECORD = ".unsloth-sd-cpp-install.json"
 
 
-# Builds without these --extra-sample-args keys ignore them and skip negative-branch block 22 at every step.
+# Builds without these --extra-sample-args keys skip negative-branch block 22 at every step.
 MOSS_REFERENCE_SKIP_ENV = "UNSLOTH_MOSS_REFERENCE_SKIP"
 MOSS_BASE_UNCOND_SKIP_END = 0.5
 
@@ -947,6 +968,13 @@ _ALLOCATION_FAILURE_MARKERS: tuple[str, ...] = (
 IMAGE_VRAM_RETRY_SCALE = 0.5
 
 
+# The Images page shows this text as is; it must match no failure marker.
+LOW_VRAM_BUDGET_HINT = (
+    "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
+    "or lower the resolution."
+)
+
+
 def is_vram_refusal_text(text: Optional[str]) -> bool:
     lines = str(text or "").lower().splitlines()
     if not any(marker in line for line in lines for marker in _SEGMENT_REFUSAL_MARKERS):
@@ -962,13 +990,21 @@ def is_vram_refusal_text(text: Optional[str]) -> bool:
 
 
 def image_vram_retry_budget(
-    planned_free_mib: Optional[Mapping[str, int]], render_devices: Iterable[str] = ()
+    planned_free_mib: Optional[Mapping[str, int]],
+    render_devices: Iterable[str] = (),
+    cap: Optional[str] = None,
 ) -> Optional[str]:
+    """``cap``: the load's own ``--max-vram``, which the retry never exceeds."""
+    limit = explicit_max_vram_gib(["--max-vram", cap]) if cap else None
     planned = dict(planned_free_mib or {})
     budgets: dict[str, float] = {}
     for name, mib in planned.items():
         gib = graph_cut_budget_gib(int(mib) << 20, reserve_bytes = 0, scale = IMAGE_VRAM_RETRY_SCALE)
         if gib is not None:
+            if isinstance(limit, dict):
+                gib = min(gib, limit.get(name, min(limit.values())))
+            elif limit is not None:
+                gib = min(gib, limit)
             budgets[name] = gib
     if not budgets:
         return None
@@ -1703,6 +1739,10 @@ def build_img_gen_request(
     hires: Optional[dict] = None,
     extra_sample_args: Optional[str] = None,
     ref_image_args: Optional[str] = None,
+    preview: Optional[str] = None,
+    init_image: Optional[str] = None,
+    mask_image: Optional[str] = None,
+    strength: Optional[float] = None,
     vae_tile: Optional[VaeTile] = None,
 ) -> dict:
     """FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
@@ -1746,6 +1786,13 @@ def build_img_gen_request(
     # The server resolves lora paths against --lora-model-dir; prompt tags unsupported there.
     if lora:
         req["lora"] = lora
+    if init_image:
+        req["init_image"] = init_image
+        if mask_image:
+            req["mask_image"] = mask_image
+        if strength is not None:
+            req["strength"] = float(strength)
+    # Base64 PNGs in model order. Reference conditioning, not img2img.
     if ref_images:
         req["ref_images"] = list(ref_images)
         if ref_image_args:
@@ -1754,6 +1801,8 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
+    if preview:
+        req["preview"] = str(preview)
     set_request_vae_tile(req, vae_tile)
     return req
 

@@ -21,6 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -44,11 +45,13 @@ import {
   updateKnowledgeBase,
 } from "../api/rag-api";
 import { useRagAvailabilityStore } from "../api/rag-availability";
-import { type KnowledgeBase, isLinkedFolderManaged } from "../types/rag";
-import { DocumentStatusChip } from "./document-status-chip";
+import type { KnowledgeBase } from "../types/rag";
+import { DocumentList } from "./document-list";
 import { LinkedFoldersManager } from "./linked-folders-manager";
+import { SearchLanguageNotice } from "./search-language-notice";
 import { RAG_LIBRARY_UPLOAD_ACCEPT } from "./source-drop-policy";
 import { embeddedSummary } from "./source-folder-copy";
+import { TrySearch } from "./try-search";
 import { type RagUploadItem, useRagDocuments } from "./use-rag-documents";
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
@@ -60,7 +63,7 @@ type View =
   | { kind: "documents"; kb: KnowledgeBase; uploads?: RagUploadItem[] };
 
 export interface KnowledgeBaseFocus {
-  kbId: string;
+  kbId: string | null;
   uploads?: RagUploadItem[];
 }
 
@@ -84,7 +87,7 @@ export function KnowledgeBaseDialog({
         open={open}
         focus={focus}
         frame={(content) => (
-          <DialogContent className="max-w-2xl" onCloseAutoFocus={onCloseAutoFocus}>
+          <DialogContent className="max-w-2xl sm:max-w-2xl" onCloseAutoFocus={onCloseAutoFocus}>
             {content}
           </DialogContent>
         )}
@@ -201,7 +204,9 @@ export function KnowledgeBaseManager({
       if (cancelled || !focus) return;
       const kb = rows?.find((row) => row.id === focus.kbId);
       if (!kb) {
-        if (uploads.length && rows) {
+        if (uploads.length && rows && !focus.kbId) {
+          toast.info("Open a knowledge base below and the files go there.");
+        } else if (uploads.length && rows) {
           toast.error("Knowledge base not found", {
             description: "Open or create one below and the files go there.",
           });
@@ -318,7 +323,7 @@ export function KnowledgeBaseManager({
           {renderHeader(
             view.kind === "documents" ? view.kb.name : "Knowledge bases",
             view.kind === "documents"
-              ? "Upload documents to index for retrieval in chat."
+              ? "Files that chat can search and cite."
               : "Group documents into a reusable knowledge base for chat retrieval.",
             view.kind === "documents",
           )}
@@ -409,6 +414,11 @@ export function KnowledgeBaseManager({
                             {kb.documentCount ?? 0} document
                             {(kb.documentCount ?? 0) === 1 ? "" : "s"}
                             {embeddedSummary(kb)}
+                            {kb.failedCount ? (
+                              <span className="text-destructive">
+                                {` · ${kb.failedCount} failed`}
+                              </span>
+                            ) : null}
                             {kb.description ? ` · ${kb.description}` : ""}
                           </span>
                         </span>
@@ -496,7 +506,10 @@ function KnowledgeBaseDocuments({
 }) {
   const lister = useCallback(() => listKnowledgeBaseDocuments(kb.id), [kb.id]);
   const { documents, loading, uploading, refresh, upload, remove, retry, canRetry } =
-    useRagDocuments({ type: "kb", kbId: kb.id }, lister);
+    useRagDocuments({ type: "kb", kbId: kb.id }, lister, { keepFailed: true });
+  const [tab, setTab] = useState<"files" | "search">("files");
+  const ready = documents.filter((doc) => doc.status === "completed").length;
+  const searching = tab === "search" && ready > 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handleLinkedSourcesChanged = useCallback(() => {
     void refresh({ quiet: true });
@@ -549,7 +562,23 @@ function KnowledgeBaseDocuments({
           }}
         />
       </div>
-      {loading && documents.length === 0 ? (
+      {ready > 0 ? (
+        <SegmentedControl
+          value={tab}
+          options={[
+            { value: "files", label: "Files" },
+            { value: "search", label: "Try a search" },
+          ]}
+          onValueChange={setTab}
+          ariaLabel="Knowledge base view"
+          size="compact"
+          className="max-w-xs"
+        />
+      ) : null}
+      <SearchLanguageNotice kbId={kb.id} indexed={ready} />
+      {searching ? (
+        <TrySearch kbId={kb.id} />
+      ) : loading && documents.length === 0 ? (
         <div className="flex justify-center py-6">
           <Spinner />
         </div>
@@ -565,39 +594,23 @@ function KnowledgeBaseDocuments({
           e-books, email, text, code, images or videos.
         </div>
       ) : (
-        <div
-          className={cn(
-            "flex max-h-[55dvh] flex-wrap gap-1.5 overflow-y-auto scroll-rounded rounded-xl pr-0.5 transition-colors",
-            dragging &&
-              "bg-wash-3 ring-1 ring-wash-30 dark:bg-wash-5 dark:ring-wash-60",
-          )}
-        >
-          {documents.map((doc) => (
-            <DocumentStatusChip
-              key={doc.id}
-              filename={doc.filename}
-              status={doc.status}
-              progress={doc.progress}
-              stage={doc.stage}
-              error={doc.error}
-              onRemove={
-                isLinkedFolderManaged(doc) ||
-                (doc.id.startsWith("pending_") && doc.status !== "failed")
-                  ? undefined
-                  : () => void remove(doc.id)
-              }
-              onRetry={canRetry(doc.id) ? () => void retry(doc.id) : undefined}
-            />
-          ))}
+        <DocumentList
+          documents={documents}
+          dragging={dragging}
+          canRetry={canRetry}
+          onRetry={(id) => void retry(id)}
+          onRemove={(id) => void remove(id)}
+        />
+      )}
+      {searching ? null : (
+        <div className="border-t pt-3">
+          <LinkedFoldersManager
+            scope={{ type: "knowledge_base", id: kb.id }}
+            compact={true}
+            onSourcesChanged={handleLinkedSourcesChanged}
+          />
         </div>
       )}
-      <div className="border-t pt-3">
-        <LinkedFoldersManager
-          scope={{ type: "knowledge_base", id: kb.id }}
-          compact={true}
-          onSourcesChanged={handleLinkedSourcesChanged}
-        />
-      </div>
     </div>
   );
 }

@@ -51,7 +51,7 @@ def cuda_route(mod, monkeypatch):
 def test_mm_out_dtype_only_where_cublas_accepts_it(
     mod, cuda_route, monkeypatch, w_dtype, fp16_accumulation
 ):
-    # monkeypatch's undo deletes this property on some pytest versions.
+    # monkeypatch undo deletes this property on some pytest versions.
     matmul = torch.backends.cuda.matmul
     previous = matmul.allow_fp16_accumulation
     matmul.allow_fp16_accumulation = fp16_accumulation

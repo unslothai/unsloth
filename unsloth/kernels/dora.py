@@ -517,6 +517,7 @@ def _peek_cached_norm(
     return entry[5]
 
 
+@torch.no_grad()  # PEFT returns a Conv1D's transposed weight as a new Parameter, which requires grad
 def _cached_base_norm(weight, base_weight, scales):
     # Cached for a frozen base only: a trainable base can change without a version bump.
     if base_weight.requires_grad:

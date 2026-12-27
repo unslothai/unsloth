@@ -746,8 +746,7 @@ def _quant_type(quant_state):
     return getattr(quant_state, "quant_type", "nf4")
 
 
-# Eager scratch buffers, default stream only: other streams, compiling and graph capture get fresh outputs.
-# Allocated outside inference mode so training can write them.
+# Eager default-stream scratch only (not compile/capture); made outside inference mode so training can write
 _SCRATCH = {}
 _DEFAULT_STREAMS = {}
 
@@ -853,6 +852,7 @@ elif torch.version.cuda is not None:
             nf4_lora_linear as _nf4_lora_linear,
             takes as _nf4_lora_takes,
         )
+        from .gguf_lora_rows_cuda import gguf_lora_linear as _gguf_lora_linear
     except Exception:
         pass
 # On a T4, LoRA runs first, then the base is added onto it (_nf4_onto_lora); counts those calls.
@@ -2496,15 +2496,25 @@ except Exception:
     pass
 
 
+_LORA_CAST_EPOCH = 0
+
+
+def invalidate_lora_casts():
+    # PEFT hotswap writes through .data without changing _version or storage.
+    global _LORA_CAST_EPOCH
+    _LORA_CAST_EPOCH += 1
+
+
 def _fast_lora_weights(lora_A, lora_B, dtype):
     if lora_A.dtype == dtype and lora_B.dtype == dtype:
         return lora_A, lora_B
     # Adapters keep training between decodes (GRPO); inference tensors have no version counter.
     if lora_A.is_inference() or lora_B.is_inference():
-        key = (None, None, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
+        key = (_LORA_CAST_EPOCH, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
     else:
         key = (
             _OPTIMIZER_STEPS,
+            _LORA_CAST_EPOCH,
             lora_A._version,
             lora_B._version,
             lora_A.data_ptr(),
@@ -2684,7 +2694,8 @@ def fast_linear_forward(
         and (
             getattr(type(W_quant), "_unsloth_gguf_blocks", False)
             or (
-                bsz <= 16  # FP8 with more rows is not measured
+                _fp8_lora_linear is not None
+                and bsz <= 16  # FP8 with more rows is not measured
                 and W.dtype is torch.float8_e4m3fn
                 and isinstance(W_quant, torch_Tensor)
             )
@@ -2699,7 +2710,7 @@ def fast_linear_forward(
             )
         )
     ):
-        # Radeon: one launch for a weight that stays packed as GGUF blocks or is FP8, with or without LoRA.
+        # One launch for a weight that stays packed as GGUF blocks or, on Radeon, is FP8, with or without LoRA.
         A = B = None
         if lora_A is not None:
             A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
@@ -2710,8 +2721,7 @@ def fast_linear_forward(
         if fused is not None:
             return fused
     if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and not _is_compiling():
-        # Trainable adapters under grad must not come here: the cached cast is detached.
-        # Nor a caller's temp_lora, which must get X @ A.T.
+        # Not for trainable adapters under grad (the cached cast is detached) nor a temp_lora caller (needs X @ A.T)
         A = B = None
         take = _rocm_skinny_supported(X.device)
         if take and lora_A is not None:
@@ -2884,8 +2894,7 @@ def _autocast_available(device_type):
 
 
 def _lora_16bit_autocast_swap(X, W, W_quant):
-    """bf16 X under an fp16 autocast with a bf16 base weight, whose base product can overflow fp16.
-    Not the reverse: fp16 X keeps the bf16 autocast for its range."""
+    """bf16 X and base weight under fp16 autocast (product can overflow); fp16 X keeps bf16 autocast for its range"""
     # Meta and other devices without autocast raise in is_autocast_enabled.
     if (
         X.dtype is not torch.bfloat16
@@ -3069,8 +3078,7 @@ def _lora_fused_ok(
     allow_fp16 = False,
     fp8 = False,
 ):
-    # In fp16 a rank-r term rounded on its own can overflow; allow_fp16 is for DoRA, where PEFT rounds it anyway.
-    # addmm_ is not autocast, so the weight must dequantize to `dtype`.
+    # fp16 can overflow a lone rank-r term; allow_fp16: DoRA (PEFT rounds it anyway). addmm_ needs W in dtype
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
         if allow_fp16

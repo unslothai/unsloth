@@ -26,9 +26,9 @@ export interface ProviderRegistryEntry {
   supports_vision: boolean;
   supports_tool_calling: boolean;
   supports_studio_tools?: boolean;
-  /** Surfaced through a custom preset, not the dropdown. */
+  /** Shown via a custom preset, not the dropdown. */
   hidden?: boolean;
-  /** curated means huge catalogs, so the UI uses defaults and manual IDs only. */
+  /** curated: huge catalog, so UI uses only defaults and manual IDs. */
   model_list_mode?: "remote" | "curated";
 
   auth_kind?: ProviderAuthKind;
@@ -314,7 +314,6 @@ export async function deleteProviderConfig(providerId: string): Promise<void> {
   const response = await authFetch(`/api/providers/${providerId}`, {
     method: "DELETE",
   });
-  // 404 means another tab deleted it.
   if (response.status === 404) {
     return;
   }
@@ -577,7 +576,7 @@ export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWin
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];
-  /** Every model the plan returned, offered or not; a model missing here is unreachable for this account. */
+  /** Every model the plan returned, offered or not; others are unreachable for this account. */
   known?: ProviderModelInfo[];
   /** reauthorization_required means reconnect; its curated list is not the plan's catalog. */
   source: "subscription" | "curated" | "reauthorization_required";

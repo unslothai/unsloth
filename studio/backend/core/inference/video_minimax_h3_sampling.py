@@ -11,6 +11,7 @@ from typing import Any, Optional
 H3_SAMPLER_ENV = "UNSLOTH_H3_SAMPLER"
 H3_SAMPLER_RES_MULTISTEP = "res_multistep"
 H3_SAMPLER_EULER = "euler"
+H3_SAMPLER_RENOISE = "renoise"
 H3_VISION_BUDGET_ENV = "UNSLOTH_H3_VISION_BUDGET"
 
 # Qwen3-VL input limits of the reference conditioner, per image or per two-frame block.
@@ -23,14 +24,24 @@ H3_VISION_SAMPLE_FPS = 2.0
 H3_VISION_MIN_FRAMES = 5
 
 H3_SIGMA_TABLE_SIZE = 1000
+# The makers' re-noising stream starts one above the clip's seed.
+H3_RENOISE_SEED_OFFSET = 1
 
 
-def h3_sampler(pdd: bool) -> str:
-    """The sampler for a render: Euler for PDD (turbo) banks, which are distilled for it, else res_multistep."""
+def h3_sampler(
+    pdd: bool,
+    turbo: bool = False,
+    renoise: bool = False,
+) -> str:
+    """Euler for PDD banks and few-step LoRAs, unless the LoRA was trained to re-noise; else res_multistep."""
     if pdd:
         return H3_SAMPLER_EULER
     raw = (os.environ.get(H3_SAMPLER_ENV) or "").strip().lower()
-    return H3_SAMPLER_EULER if raw == H3_SAMPLER_EULER else H3_SAMPLER_RES_MULTISTEP
+    if raw in (H3_SAMPLER_EULER, H3_SAMPLER_RES_MULTISTEP):
+        return raw
+    if renoise:
+        return H3_SAMPLER_RENOISE
+    return H3_SAMPLER_EULER if turbo else H3_SAMPLER_RES_MULTISTEP
 
 
 def h3_vision_per_block() -> bool:
@@ -62,6 +73,20 @@ def h3_simple_sigmas(shift: float, steps: int) -> Any:
     stride = len(table) / int(steps)
     values = [float(table[-(1 + int(x * stride))]) for x in range(int(steps))] + [0.0]
     return torch.tensor(values, dtype = torch.float32)
+
+
+def h3_knot_sigmas(knots: Any, steps: int, shift: float) -> Any:
+    """The LoRA's own grid, shifted; another step count reads between its knots."""
+    import torch
+
+    last = len(knots) - 1
+    base = []
+    for i in range(int(steps) + 1):
+        at, rest = divmod(i * last, int(steps))
+        low = knots[at]
+        base.append(low if not rest else low + (knots[at + 1] - low) * rest / int(steps))
+    grid = torch.tensor(base, dtype = torch.float64)
+    return time_snr_shift(float(shift), grid).to(torch.float32)
 
 
 def h3_model_sigma(sigmas: Any) -> Any:
@@ -119,7 +144,14 @@ def _scheduler_class(base: type) -> type:
             if sigmas is not None or num_inference_steps is None or int(num_inference_steps) < 2:
                 state.clear()
                 return super().set_timesteps(num_inference_steps, device = device, sigmas = sigmas)
-            if state.get("stream") == "audio":
+            if state.get("sampler") == H3_SAMPLER_RENOISE:
+                raw = h3_knot_sigmas(
+                    state["knots"], int(num_inference_steps) - 1, float(self._shift)
+                )
+                state.update(sigmas_cpu = raw, noise = None)
+                self.sigmas = raw.to(device = device)
+                self.timesteps = (1.0 - raw[:-1]).to(device = device)
+            elif state.get("stream") == "audio":
                 video = state["video"]
                 video_state = video.__dict__.get("_studio") or {}
                 if "sigmas_cpu" not in video_state or video.num_inference_steps + 1 != int(
@@ -148,6 +180,18 @@ def _scheduler_class(base: type) -> type:
             self._step_index = None
             self._begin_index = None
 
+        def _renoise(self, x0: Any, sigma_next: float) -> Any:
+            """Video and sound draw in turn from one CPU stream, so a seed gives the same clip on every device."""
+            import torch
+
+            state = self.__dict__["_studio"]
+            state = state["video"].__dict__["_studio"] if state.get("stream") == "audio" else state
+            if state.get("noise") is None:
+                seed = (int(state.get("seed") or 0) + H3_RENOISE_SEED_OFFSET) % 2**63
+                state["noise"] = torch.Generator("cpu").manual_seed(seed)
+            fresh = torch.randn(x0.shape, generator = state["noise"], dtype = torch.float32)
+            return (1.0 - sigma_next) * x0 + sigma_next * fresh.to(x0.device)
+
         def step(
             self,
             model_output: Any,
@@ -156,7 +200,10 @@ def _scheduler_class(base: type) -> type:
             return_dict: bool = True,
         ) -> Any:
             state = self.__dict__.get("_studio") or {}
-            if state.get("sampler") != H3_SAMPLER_RES_MULTISTEP or "sigmas_cpu" not in state:
+            renoise = state.get("sampler") == H3_SAMPLER_RENOISE
+            if (
+                not renoise and state.get("sampler") != H3_SAMPLER_RES_MULTISTEP
+            ) or "sigmas_cpu" not in state:
                 return super().step(model_output, timestep, sample, return_dict = return_dict)
             import torch
 
@@ -172,7 +219,11 @@ def _scheduler_class(base: type) -> type:
             x = sample.to(torch.float32)
             velocity = model_output.to(torch.float32)
             sigma = sigmas[i]
-            if state.get("stream") == "audio":
+            if renoise:
+                denoised = x + velocity * float(sigma)
+                sigma_next = float(sigmas[i + 1])
+                out = self._renoise(denoised, sigma_next) if sigma_next else denoised
+            elif state.get("stream") == "audio":
                 # Carried y = (sigma_v / sigma_a) * x_a flows on the video sigmas; its x0 is y - sigma_v * dy/dsigma_v.
                 scale = state["scale"]
                 sigma_a = state["audio_sigmas_cpu"][i]
@@ -206,7 +257,11 @@ def _scheduler_class(base: type) -> type:
     return StudioMiniMaxH3Scheduler
 
 
-def install_h3_schedulers(pipe: Any, sampler: str) -> bool:
+def install_h3_schedulers(
+    pipe: Any,
+    sampler: str,
+    knots: Any = None,
+) -> bool:
     try:
         from diffusers.schedulers.scheduling_minimax_h3 import MiniMaxH3Scheduler
     except Exception:  # noqa: BLE001 - diffusers wraps a failed lazy import in RuntimeError
@@ -221,7 +276,7 @@ def install_h3_schedulers(pipe: Any, sampler: str) -> bool:
             scheduler.__class__ = cls
         state = scheduler.__dict__.setdefault("_studio", {})
         state.clear()
-        state.update(stream = stream, sampler = sampler)
+        state.update(stream = stream, sampler = sampler, knots = knots)
     audio.__dict__["_studio"]["video"] = video
     return True
 
@@ -261,6 +316,11 @@ def _prepare_latents_class(base: type) -> type:
     class StudioMiniMaxH3PrepareLatentsStep(base):
         def __call__(self, components: Any, state: Any) -> Any:
             seed = _request_seed(state.get("generator"))
+            scheduler_state = getattr(getattr(components, "scheduler", None), "__dict__", {}).get(
+                "_studio"
+            )
+            if scheduler_state is not None:
+                scheduler_state["seed"] = seed
             if (
                 seed is None
                 or state.get("latents") is not None
@@ -650,8 +710,12 @@ def install_h3_reference_recipe(pipe: Any, *, pdd: bool = False) -> dict:
         ),
     }
     report: dict = dict(_swap_blocks(pipe, swaps))
-    sampler = h3_sampler(pdd)
-    report["sampler"] = sampler if install_h3_schedulers(pipe, sampler) else None
+    from .video_minimax_h3_turbo import h3_turbo_recipe
+
+    recipe = h3_turbo_recipe(pipe)
+    knots = getattr(recipe, "knots", None)
+    sampler = h3_sampler(pdd, turbo = recipe is not None, renoise = knots is not None)
+    report["sampler"] = sampler if install_h3_schedulers(pipe, sampler, knots) else None
     report["output_truncated"] = install_h3_output_truncation(pipe)
     from .video_minimax_h3_adaln import install_h3_reference_temb
 

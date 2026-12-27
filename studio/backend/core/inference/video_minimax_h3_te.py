@@ -349,7 +349,7 @@ def h3_te_unread_bytes(shape: Optional[dict] = None, *, bytes_per_param: int = 2
         2 * hidden * c["num_attention_heads"] * head_dim  # q, o
         + 2 * hidden * c["num_key_value_heads"] * head_dim  # k, v
         + 3 * hidden * c["intermediate_size"]  # gate, up, down
-        + 2 * hidden  # input / post-attention norms
+        + 2 * hidden
         + 2 * head_dim  # q / k norms
     )
     unread_layers = max(0, c["num_hidden_layers"] - H3_TE_READ_LAYER)
@@ -723,7 +723,7 @@ def h3_te_pin_allowed(
     device: Any = None,
     spare_bytes: int = 0,
 ) -> bool:
-    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch and Windows/WSL cap; never raises."""
+    """Whether to pin a payload whole, leaving spare_bytes free; honors group switch, Win/WSL cap; never raises."""
     try:
         import os
 
@@ -1291,8 +1291,11 @@ def keep_h3_te_resident(
     logger: Any = None,
     groups: Optional[list] = None,
     host_ram: Any = None,
+    denoiser: Any = None,
 ) -> int:
-    """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB."""
+    """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB.
+
+    ``denoiser``: its file-mapped blocks are read in every step, so the copy must not push them out."""
     try:
         target = getattr(text_encoder, "model", None)
         if target is None:
@@ -1302,9 +1305,10 @@ def keep_h3_te_resident(
             host_commit_mib,
             host_ram_mib,
         )
+        from .video_load_host_ram import mapped_host_mib
 
         if host_ram is None:
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(mapped_host_mib([denoiser]))
             commit = host_commit_mib()
         else:
             total, available, commit = host_ram
@@ -1382,11 +1386,16 @@ def _undo_list(target: Any) -> list:
     return undo
 
 
-def top_up_h3_te_resident(text_encoder: Any, *, logger: Any = None) -> int:
+def top_up_h3_te_resident(
+    text_encoder: Any,
+    *,
+    logger: Any = None,
+    denoiser: Any = None,
+) -> int:
     target = getattr(text_encoder, "model", None)
     if target is None or getattr(target, _TE_RESIDENT_UNDO_ATTR, None) is None:
         return 0
-    return keep_h3_te_resident(text_encoder, logger = logger)
+    return keep_h3_te_resident(text_encoder, logger = logger, denoiser = denoiser)
 
 
 def yield_h3_te_resident(
@@ -1477,8 +1486,8 @@ class _MappedLayerReadAhead:
             room = (available << 20) - int(TE_PAGE_KEEP_MARGIN_GB * 1e9)
             self._outgrows = sum(sizes) > max(0, room)
             if not self._outgrows:
-                return  # the page cache holds them all, or none is mapped
-        # No pin budget is asked: the ring takes the place of the 128 MiB pin each large weight gets without it.
+                return
+        # No pin budget is asked: the ring replaces the 128 MiB pin each large weight gets without it.
         self.reader = read_ahead(self, [(host, True) for row in hosts for host in row], device)
         for row in groups:
             for group in row:

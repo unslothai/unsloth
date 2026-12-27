@@ -12,7 +12,7 @@ import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/
 import * as workflows from "../src/features/images/workflows.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
-function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null) {
+function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
   const source = readSrc("features/images/images-page.tsx");
   const tree = ts.createSourceFile(
     "images-page.tsx",
@@ -59,6 +59,9 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     detailerNotApplied,
     fastCfgEndFromRecipe,
     fastCfgNotApplied,
+    externalModelId,
+    status: undefined,
+    offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
     isWorkflowEnabled,
@@ -153,6 +156,9 @@ test("restoring a recipe whose tab the loaded model lacks applies nothing and wa
   assert.match(String(lacking.state.toastWarning), /Inpaint, which the loaded model cannot run/);
   for (const key of ["setWorkflow", "setPromptFor", "setSeed", "setSteps", "toastSuccess"])
     assert.equal(key in lacking.state, false, key);
+  const onProvider = restoreSettingsWith(true, ["create", "edit"], "external::p1::gpt-image");
+  assert.equal(onProvider.restore(image), true);
+  assert.equal(onProvider.state.setExternalModelId, null);
   const capable = restoreSettingsWith(true, ["create", "inpaint"]);
   assert.equal(capable.restore(image), true);
   assert.equal(capable.state.setWorkflow, "inpaint");

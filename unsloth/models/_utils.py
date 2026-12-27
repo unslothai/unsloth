@@ -242,6 +242,10 @@ try:
 except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
     training_step_bytes = None
 try:
+    from unsloth_zoo.block_swap import decoded_layer_bytes
+except ImportError:
+    decoded_layer_bytes = None
+try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:
     host_offload_budget_bytes = None
@@ -696,7 +700,9 @@ def _unsloth_reset_stray_compile_cache(self):
         if _nxt is None:
             _nxt = getattr(_curr, "module", None)
         _curr = _nxt
-    if seen and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1":
+    from ._load_env import load_env
+
+    if seen and load_env(model, "UNSLOTH_COMPILE_DISABLE") != "1":
         try:
             import torch._dynamo as _dynamo
             _dynamo.reset()
@@ -3439,6 +3445,7 @@ def _checkpoint_weight_names(
     subfolder = None,
     variant = None,
     cache_dir = None,
+    use_safetensors = None,
 ):
     # Checkpoint tensor names, or None when unknown; never unpickles a .bin.
     import json, os
@@ -3452,76 +3459,109 @@ def _checkpoint_weight_names(
     index_name = _add_variant("model.safetensors.index.json")
     single_name = _add_variant("model.safetensors")
     bin_index_name = _add_variant("pytorch_model.bin.index.json")
-    if os.path.isdir(str(model_name)):
-        model_name = os.path.join(model_name, subfolder) if subfolder else model_name
-        index_path = os.path.join(model_name, index_name)
-        if os.path.isfile(index_path):
-            with open(index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {}))
-        single_path = os.path.join(model_name, single_name)
-        if os.path.isfile(single_path):
-            from safetensors import safe_open
-            with safe_open(single_path, framework = "pt") as f:
-                return set(f.keys())
-        bin_index_path = os.path.join(model_name, bin_index_name)
-        if os.path.isfile(bin_index_path):
-            with open(bin_index_path, "r", encoding = "utf-8") as f:
-                return set(json.load(f).get("weight_map", {})) or None
-        return None
-    try:
-        from huggingface_hub import hf_hub_download
-        index_path = hf_hub_download(
-            model_name,
-            index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(index_path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {}))
-    except Exception:
-        pass
-    try:
-        # An unsharded checkpoint already in the cache: read its header, never download it.
-        from safetensors import safe_open
-        single_path = hf_hub_download(
-            model_name,
-            single_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = True,
-            cache_dir = cache_dir,
-        )
-        with safe_open(single_path, framework = "pt") as f:
-            return set(f.keys())
-    except Exception:
-        pass
-    if not local_files_only and not subfolder and not variant:
-        # get_safetensors_metadata reads the repo root's unvarianted files only.
-        try:
-            from huggingface_hub import get_safetensors_metadata
+    bin_name = _add_variant("pytorch_model.bin")
+    local = os.path.isdir(str(model_name))
+    cache_fallback = False
 
-            meta = get_safetensors_metadata(model_name, token = token, revision = revision)
-            names = set(getattr(meta, "weight_map", {}) or {})
-            if names:
-                return names
+    def _find(
+        filename,
+        *,
+        weights = False,
+        **kwargs,
+    ):
+        nonlocal cache_fallback
+        if local:
+            path = os.path.join(model_name, subfolder or "", filename)
+            return path if os.path.isfile(path) else None
+        try:
+            return hf_hub_download(
+                model_name,
+                filename,
+                token = token,
+                revision = revision,
+                subfolder = subfolder or None,
+                local_files_only = weights or offline,
+                cache_dir = cache_dir,
+                **kwargs,
+            )
+        except LocalEntryNotFoundError:
+            if offline or weights:
+                return None
+            if pinned:
+                from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+                cached = try_to_load_from_cache(
+                    model_name, prefix + filename, cache_dir = cache_dir, revision = revision
+                )
+                if cached is _CACHED_NO_EXIST:
+                    cache_fallback = True
+                    return None
+            raise
+        except EntryNotFoundError:
+            return None
+
+    def _single_names(path):
+        from safetensors import safe_open
+        try:
+            with safe_open(path, framework = "pt") as f:
+                return set(f.keys()) or None
         except Exception:
-            pass
+            return None
+
+    def _index_names(path):
+        with open(path, "r", encoding = "utf-8") as f:
+            weight_map = json.load(f).get("weight_map", {})
+        if not local and (offline or cache_fallback):
+            root = os.path.dirname(path)
+            if not all(os.path.isfile(os.path.join(root, s)) for s in set(weight_map.values())):
+                return None
+        return set(weight_map) or None
+
     try:
-        bin_index_path = hf_hub_download(
-            model_name,
-            bin_index_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or None,
-            local_files_only = local_files_only,
-            cache_dir = cache_dir,
-        )
-        with open(bin_index_path, "r", encoding = "utf-8") as f:
-            return set(json.load(f).get("weight_map", {})) or None
+        if not local:
+            from huggingface_hub import constants, hf_hub_download
+            from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+        offline = local or local_files_only or constants.HF_HUB_OFFLINE
+        prefix = f"{str(subfolder).strip('/')}/" if subfolder else ""
+        pinned = isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+        if use_safetensors is not False:
+            if offline or pinned:
+                single = _find(single_name, weights = True)
+                if single:
+                    return _single_names(single)
+            if not offline:
+                from huggingface_hub import parse_safetensors_file_metadata
+                def _header_names():
+                    metadata = parse_safetensors_file_metadata(
+                        model_name, prefix + single_name, token = token, revision = revision
+                    )
+                    return set(metadata.tensors) or None
+
+                try:
+                    return _header_names()
+                except LocalEntryNotFoundError:
+                    return None
+                except EntryNotFoundError:
+                    pass
+                except Exception:
+                    # A failed range request doesn't establish that the single file is absent.
+                    single = _find(single_name, dry_run = True)
+                    if single:
+                        try:
+                            return _header_names()
+                        except Exception:
+                            path = getattr(single, "local_path", None)
+                            return _single_names(path) if path and os.path.isfile(path) else None
+            index = _find(index_name)
+            if index:
+                return _index_names(index)
+            if use_safetensors is True:
+                return None
+        single_bin = _find(bin_name, weights = True) if offline else _find(bin_name, dry_run = True)
+        if single_bin:
+            return None
+        bin_index = _find(bin_index_name)
+        return _index_names(bin_index) if bin_index else None
     except Exception:
         return None
 
@@ -3616,6 +3656,7 @@ def _get_remote_composite_text_only(
     variant = None,
     cache_dir = None,
     code_revision = None,
+    use_safetensors = None,
 ):
     # Returns (text_config, key_mapping, text_parameter_names), or None for the full-model load.
     if not trust_remote_code or not _is_remote_code_config(model_config):
@@ -3645,6 +3686,11 @@ def _get_remote_composite_text_only(
                 break
         if text_config is None:
             return None
+    if any(
+        getattr(config, "transformers_weights", None) is not None
+        for config in (model_config, text_config)
+    ):
+        return None
     text_config = copy.copy(text_config)
     qc = getattr(model_config, "quantization_config", None)
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
@@ -3686,6 +3732,7 @@ def _get_remote_composite_text_only(
         subfolder = subfolder,
         variant = variant,
         cache_dir = cache_dir,
+        use_safetensors = use_safetensors,
     )
     prefix = _infer_text_submodel_prefix(expected, names)
     if prefix is None:
@@ -7873,7 +7920,7 @@ def trainer_source_namespace(module_globals):
 
 
 def patch_gradient_accumulation_fix(Trainer):
-    import inspect
+    import inspect, sys
 
     # Before the early returns: a non-fla model loaded first would leave the fla patch uninstalled.
     patch_fla_autotuner_fast_path()
@@ -7991,6 +8038,17 @@ def patch_gradient_accumulation_fix(Trainer):
     if not getattr(Trainer, "_unsloth_retries_oom_step", False):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
+
+    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+        _training_step_before_return = Trainer.training_step
+
+        @functools.wraps(_training_step_before_return)
+        def _unsloth_training_step_returning_memory(self, *args, **kwargs):
+            return_cached_memory()
+            return _training_step_before_return(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_returning_memory
+        Trainer._unsloth_returns_cached_memory = True
 
     # The automatic int8 LoRA base decides at the first step: too small a micro-batch goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
@@ -8472,6 +8530,12 @@ def _kept_outputs_step(trainer, inputs):
             _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
         if swap is None:
             return False
+        if hasattr(kept, "MICRO_BATCHES"):
+            # The trial compares whole updates: each step spans gradient_accumulation_steps micro-batches.
+            args = None if _KEPT_OUTPUTS_KIND["windows"] else getattr(trainer, "args", None)
+            kept.MICRO_BATCHES[0] = max(
+                int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
+            )
         state = kept._STATE
         steps = state.steps
         kept.step_begin(_kept_outputs_tokens(trainer, inputs))
@@ -8807,6 +8871,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             cp_backend = env_cp_backend(),
             ep = ep,
         )
+    else:
+        from .ep_native import ep_env_size
+        if ep_env_size() > 1:  # read_layout knows pp and dp only
+            import copy
+            layout = copy.copy(layout)
+            layout.ep = ep_env_size()
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
     # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
     optimizer_cls = None
@@ -8872,7 +8942,16 @@ def _pipeline_parallel_env_refusals(
             "parameters the tensor parallel split replaces, so it would never update the model. Let the Trainer "
             "build the optimizer (TrainingArguments optim / learning_rate), or override create_optimizer."
         )
+    from .ep_native import ep_refuse_prebuilt_optimizer
     from .pp_env import pp_trainer_refusals
+    from .pp_native import pipeline_stage_of
+
+    if pipeline_stage_of(model) is None:
+        ep_refuse_prebuilt_optimizer(
+            model,
+            _prebuilt_optimizer(trainer, init, args, kwargs),
+            _optimizer_kwargs_hold_params(trainer, init, args, kwargs),
+        )
 
     pp_trainer_refusals(
         type(trainer),
@@ -13677,6 +13756,19 @@ def _outgrows_load_plan(model, rows, seq_len):
     return rows * (seq_len or planned) > _AUTO_OFFLOAD_BATCH_SIZE * planned
 
 
+def _kept_decoded_bytes(model):
+    if decoded_layer_bytes is None:
+        return 0
+    try:
+        return decoded_layer_bytes(
+            find_decoder_layers(model),
+            lambda m: getattr(m, "_unsloth_gguf_packed_linear", False)
+            and m.__dict__.get("_unsloth_gguf_int8_ok") is not True,
+        )
+    except Exception:
+        return 0
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
@@ -13708,13 +13800,22 @@ def _training_reserve_bytes(
         estimate = training_step_bytes
     elif _outgrows_load_plan(model, batch_size, seq_len):
         known = {"known_batch": True}
-    reserve = estimate(
-        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
-    )
+    decoded = _kept_decoded_bytes(model)
+    if decoded:
+        known["decoded_bytes"] = decoded
+    known.update(batch_size = batch_size or 1, extra_bytes = extra)
+    reserve = estimate(model.config, seq_len, **known)
+    margin = 0 if step_only or training_step_bytes is None else plan_margin()
+    if margin:
+        # On top of the step alone: many reserves already hold more than that.
+        step = estimate(model.config, seq_len, **{**known, "known_batch": True})
+        reserve = max(reserve, step + margin)
     return reserve, seq_len
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_card_limit import plan_margin
+from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -14474,7 +14575,7 @@ class _AutoCheckpointSkip:
         optimizer += sum(_local_numel(p) * 4 for p in trainable if p.device == device)
         self.optimizers = []
         self.fsdp_params.clear()
-        usable = usable_cuda_bytes(device)
+        usable = spare_gpu_bytes(usable_cuda_bytes(device), device, cached = True)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
@@ -14810,6 +14911,7 @@ class _AutoCheckpointSkip:
             self.peak_seen = peak
         try:
             free, total = torch.cuda.mem_get_info(device)
+            free = spare_gpu_bytes(free, device)
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return
@@ -15958,6 +16060,21 @@ def _auto_offload_host_bytes(layers, indices):
     return total
 
 
+def _within_host_ram(plan, layers, reserve, budget):
+    best = plan(reserve)
+    if budget is None or _auto_offload_host_bytes(layers, best[0]) <= budget:
+        return best
+    low, high, best = 0, reserve, ([], plan(0)[1])
+    while high - low > 4 * 1024**2:
+        middle = (low + high) // 2
+        tried = plan(middle)
+        if _auto_offload_host_bytes(layers, tried[0]) <= budget:
+            low, best = middle, tried
+        else:
+            high = middle
+    return best
+
+
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
 
@@ -15990,8 +16107,8 @@ def _auto_block_swap_indices(
     args = None,
     options = None,
     step = None,
+    keep = (),
 ):
-    """With `step` set, a batch that cannot fit raises instead of warning."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -16009,12 +16126,15 @@ def _auto_block_swap_indices(
             return {}
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
-    with _gguf_planner_view(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+    def plan(wanted):
+        with _gguf_planner_view(model):
+            picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
+        return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
+
+    indices, left = plan(reserve)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+        indices, left = plan(reserve)
     if (
         indices
         and host_offload_budget_bytes is not None
@@ -16027,15 +16147,18 @@ def _auto_block_swap_indices(
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
                 f"{budget / 2**30:.2f} GiB is free after the system reserve"
             )
+            indices, left = _within_host_ram(plan, layers, reserve, budget)
             free = _offload_free_bytes(model, _layer_devices(layers)) if step is not None else {}
-            if free and _step_cannot_fit(min(free.values()), step):
+            if free and _step_cannot_fit(max(reserve - left, min(free.values())), step):
                 raise AutoOffloadDoesNotFit(
                     message
                     + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
                     "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
                 )
-            print(message + ", so nothing is swapped.")
-            return []
+            if not indices:
+                print(message + ", so nothing is swapped.")
+                return []
+            print(message + f", so {len(indices)} of {len(layers)} decoder layers move there.")
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -16044,7 +16167,7 @@ def _auto_block_swap_indices(
     else:
         print(
             f"Unsloth: offload_layers = 'auto' keeps {len(indices)} of {len(layers)} decoder layers "
-            f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
+            f"in host RAM so {(reserve - max(0, left)) / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
         if _step_cannot_fit(reserve - left, step):
@@ -16300,12 +16423,16 @@ def make_room_for_expert_lora(model, lora_config):
             dense = lora_param_count(layers, lora_config.r, expert_stacks = False)
     seq_len = getattr(model, "max_seq_length", None) or 2048
 
+    decoded = _kept_decoded_bytes(model)
+    known = {"decoded_bytes": decoded} if decoded else {}
+
     def bytes_for(estimate, expert_params):
-        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per)
+        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per, **known)
 
     reserve, step = (
         bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
     )
+    reserve = max(reserve, step + plan_margin())
 
     def planned():
         call = LORA_CALL.get()
@@ -16323,12 +16450,12 @@ def make_room_for_expert_lora(model, lora_config):
     grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     picks, room, before = [], dict(free), len(getattr(swapper, "indices", None) or ())
     if grows:
-        with _gguf_planner_view(model):
-            picks, room = swapper.more_layers(layers, reserve, free)
-            host = _auto_offload_host_bytes(layers, picks)
         budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
-        if budget is not None and host > budget:
-            picks, room = [], dict(free)
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        room = room if picks else dict(free)
     left = min(room.values())
     # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
     lean = dense + experts
@@ -17629,6 +17756,7 @@ def _grow_auto_swap(
         free = _offload_free_bytes(model, _layer_devices(layers))
     if min(free.values()) >= reserve:
         return
+
     with _gguf_planner_view(model):
         picks, room = swapper.more_layers(layers, reserve, free)
         host = _auto_offload_host_bytes(layers, picks)
@@ -17645,13 +17773,20 @@ def _grow_auto_swap(
             f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
             f"only {budget / 2**30:.2f} GiB is free after the system reserve"
         )
-        if _step_cannot_fit(min(free.values()), step):
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        left = min(room.values()) if picks else min(free.values())
+        if _step_cannot_fit(left, step):
             raise AutoOffloadDoesNotFit(
                 message + ". Lower per_device_train_batch_size or max_seq_length, or set "
                 "UNSLOTH_OFFLOAD_HOST_LIMIT."
             )
-        print(message + ", so the plan stays as it is.")
-        return
+        if not picks:
+            print(message + ", so the plan stays as it is.")
+            return
+        print(message + f", so {len(picks)} more layers move there.")
     if picks:
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
@@ -17833,9 +17968,9 @@ def replan_auto_offload_for_trainer(trainer):
                 args = args,
                 options = options,
                 step = step,
+                keep = old,
             )
-            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
-            indices = sorted(set(old) | set(indices))
+            indices = indices or old
         if not indices:
             return None
         # Picks in host RAM take the swapper's card as home: the card they left.
