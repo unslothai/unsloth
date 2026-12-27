@@ -13868,6 +13868,30 @@ RL_PRE_ITEMS["kto_trainer"].append(
 )
 
 
+class _unsloth_no_grad_pass(torch.no_grad):
+    """The weights autocast cast in this pass have no gradient: older torch reuses them in the pass that trains."""
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self.prev:
+            torch.clear_autocast_cache()
+
+
+def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
+        return function
+    return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
+
+
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.
 def _unsloth_preference_chunked_off():
     return os.environ.get("UNSLOTH_PREFERENCE_CHUNKED", "1").lower() in ("0", "false", "no", "off")

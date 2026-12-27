@@ -238,6 +238,7 @@ from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import media_load_ids
 from . import video_lora
+from . import video_lora_swap
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
     ask_again,
@@ -344,7 +345,7 @@ from .diffusion_batched import (
     raise_if_host_memory_error,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
-from .diffusion_load_stop import raise_if_load_stopped, stops_between_layers
+from .diffusion_load_stop import load_stop_scope, raise_if_load_stopped, stops_between_layers
 from .diffusion_offload_prefetch import (
     cross_forward_render,
     cross_forward_step,
@@ -5225,6 +5226,37 @@ def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Option
     return int(free_bytes) >= int(denoiser_bytes) + int(others_bytes)
 
 
+def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
+    """Whether a denoiser that stays on the card has room for ``more`` bytes; a streamed one is spread anew per clip."""
+    if state.denoiser_streamed:
+        return True
+    free = _h3_free_device_bytes(state.device)
+    if free is None:
+        return False
+    if state.offload_policy == "none":
+        width, height = state.family.resolution_presets[0]
+        frames = state.family.default_num_frames
+        beside = estimate_video_runtime_mib(width = width, height = height, num_frames = frames) << 20
+    elif state.denoiser_pinned:
+        sizes = _h3_dense_denoiser_resident_bytes(
+            state.family,
+            denoiser = getattr(state.pipe, component),
+            te_scheme = state.text_encoder_quant,
+            dtype = state.dtype,
+            rotating = True,
+            te_streamed = state.te_streamed,
+            pipe = state.pipe,
+        )
+        if sizes is None:
+            return False
+        beside = sizes[1]
+    else:
+        return False
+    from .diffusion_memory import cuda_reusable_cache_bytes
+
+    return free + cuda_reusable_cache_bytes(state.device) >= more + beside
+
+
 # "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
 H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
@@ -9770,11 +9802,15 @@ class VideoBackend:
             )
 
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
+        # The page names two defaults that a load over the API leaves out: the H3 task and automatic INT8 attention.
+        lora_kind = resolve_video_model_kind(gguf_filename, model_kind)
+        lora_task = _lora_task(fam, lora_kind, gguf_filename, h3_task) or h3_task
         lora_request = (
-            (repo_id, resolve_video_model_kind(gguf_filename, model_kind), family_override),
+            (repo_id, lora_kind, family_override),
             (gguf_filename, base_repo, _local_file_mark(repo_id, gguf_filename)),
-            (h3_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
-            (transformer_quant, text_encoder_quant, attention_backend, int8_policy),
+            (lora_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
+            (transformer_quant, text_encoder_quant, attention_backend),
+            (int8_policy.mode, int8_policy.env_force),
             (transformer_cache, transformer_cache_threshold),
         )
         account_thread(
@@ -17392,11 +17428,12 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths or drops LoRAs to the resident build; False: load as usual."""
         state = self._state
         loras = asked.get("loras")
-        if state is None or not video_lora.names_side_branch(state.pipe, loras):
+        if state is None:
             return False
+        if not video_lora.names_side_branch(state.pipe, loras):
+            return self._swap_loras(fam, state, asked, token, cancel_event)
         specs = video_lora.active_specs(loras)
         baked = specs and video_lora.resolve(
             specs,
@@ -17411,6 +17448,36 @@ class VideoBackend:
         )
         if not files:
             return False
+        with self._between_clips(state, token) as current:
+            if not current:
+                return False
+            start = time.monotonic()
+            try:
+                denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
+                layers = video_lora.rescale_side_branch_(denoiser, files, family = state.family.name)
+                switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                    denoiser, off = not any(w for _path, w in files)
+                )
+                from . import video_lora_diffs
+
+                # A recorded step can hold a cached copy of a bias.
+                if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
+                    from .diffusion_cuda_graph import reset_all
+                    reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("video.lora_strength: loading the model instead: %s", exc)
+                return False
+            video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+        logger.info(
+            "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
+            len(files),
+            layers,
+            time.monotonic() - start,
+        )
+        return True
+
+    @contextlib.contextmanager
+    def _between_clips(self, state: Any, token: Optional[int]) -> Any:
         with self._lock:
             if token is not None and token != self._load_token:
                 raise RuntimeError("Video load was cancelled or superseded.")
@@ -17422,37 +17489,87 @@ class VideoBackend:
                 with self._lock:
                     if token is not None and token != self._load_token:
                         raise RuntimeError("Video load was cancelled or superseded.")
-                    if self._state is not state:
-                        return False
-                start = time.monotonic()
-                try:
-                    denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
-                    layers = video_lora.rescale_side_branch_(
-                        denoiser, files, family = state.family.name
-                    )
-                    switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
-                        denoiser, off = not any(w for _path, w in files)
-                    )
-                    from . import video_lora_diffs
-
-                    # A recorded step can hold a cached copy of a bias.
-                    if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
-                        from .diffusion_cuda_graph import reset_all
-                        reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
-                except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
-                    logger.warning("video.lora_strength: loading the model instead: %s", exc)
-                    return False
-                video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
-            logger.info(
-                "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
-                len(files),
-                layers,
-                time.monotonic() - start,
-            )
-            return True
+                    current = self._state is state
+                yield current
         finally:
             with self._lock:
                 self._teardown_waiters -= 1
+
+    def _swap_loras(
+        self, fam: Any, state: Any, asked: dict, token: Optional[int], cancel_event: Any
+    ) -> bool:
+        request, loras = asked.get("_lora_request"), asked.get("loras")
+        if (
+            not video_lora_swap.offered(state)
+            or not video_lora.has_active(loras)
+            or getattr(state.pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR)[0] != request
+        ):
+            return False
+        specs = video_lora.active_specs(loras)
+        local, hf_token = bool(asked.get("local_files_only")), asked.get("hf_token")
+        task = _lora_task(fam, "pipeline", None, state.h3_task)
+        try:
+            if not local:
+                video_lora.refuse_unusable_loras(fam, loras, hf_token, task)
+            baked = video_lora.resolve(
+                specs,
+                family = state.family.name,
+                hf_token = hf_token,
+                cancel_event = cancel_event,
+                local_files_only = local,
+                task = task,
+            )
+            held = getattr(state.pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR)[1]
+            # A LoRA on the modulation runs on the 16-bit denoiser, every other one on the hosted INT8 one.
+            paths = [e[1] for e in baked]
+            if video_lora.h3_curve_replaced_target([*paths, *(m[1] for m in held)]) is not None:
+                return False
+            source = video_lora.side_branch_source(request, specs, paths)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("video.lora_swap: loading the model instead: %s", exc)
+            return False
+        component = h3_denoiser_component(state.h3_task)
+        pipe = state.pipe
+        denoiser = getattr(pipe, component)
+        with self._between_clips(state, token) as current:
+            if not current:
+                return False
+            start = time.monotonic()
+            try:
+                with load_stop_scope(lambda: self._raise_if_video_load_superseded(token)):
+                    write = video_lora_swap.prepare(
+                        denoiser,
+                        [(e[1], e[2]) for e in baked],
+                        family = state.family.name,
+                        component = component,
+                        residency = state.h3_residency,
+                        fits = lambda more: _h3_lora_fits(state, component, more),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                self._raise_if_video_load_superseded(token)
+                logger.info("video.lora_swap: loading the model instead: %s", exc)
+                return False
+            # Off until every tensor is written: after an error in the middle no clip can run half a LoRA.
+            video_lora.skip_side_branch_(denoiser, off = True)
+            setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
+            video_lora.mark_baked(pipe, (), ())
+            try:
+                layers = write()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("video.lora_swap: stopped in the middle, loading the model: %s", exc)
+                return False
+            finally:
+                from .diffusion_cuda_graph import reset_all
+                reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
+            setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
+            video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+        logger.info(
+            "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
+            len(baked),
+            layers,
+            time.monotonic() - start,
+        )
+        return True
 
     def _load_h3_modular_pipeline(
         self,
@@ -23514,6 +23631,7 @@ class VideoBackend:
             "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
+            "lora_change_in_place": video_lora_swap.offered(state),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
