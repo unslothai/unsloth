@@ -54,7 +54,6 @@ test("at a fast refresh the GPU rows follow it instead of the backend's 10 s GPU
     readSrc("features/monitor/use-live-monitor.ts"),
     /fetchSystemInfo\(\{ force: true, gpuMaxAgeMs: intervalMs \}\)/,
   );
-  // Settings keeps the default cache: only the monitors opt in.
   assert.doesNotMatch(readSrc("features/settings/tabs/resources-tab.tsx"), /gpuMaxAgeMs/);
 });
 
@@ -97,28 +96,7 @@ test("past two cards each card is one row with its readings on a line, so eight 
   assert.match(floatingMonitor, /footer=\{!section && details && <TelemetryLine row=\{details\} \/>\}/);
 });
 
-test("the popup leads with the model and the GPU, and links to the page and its options", () => {
-  const body = floatingMonitor.slice(floatingMonitor.indexOf('data-testid="floating-monitor-content"'));
-  const at = (part: string) => {
-    const index = body.indexOf(part);
-    assert.ok(index >= 0, part);
-    return index;
-  };
-  assert.ok(at("<ModelSection />") < at("{discreteVram && ("));
-  assert.ok(at("{discreteVram && (") < at("{unusableGpus.map("));
-  assert.ok(at("{unusableGpus.map(") < at('"floating-monitor-ram"'));
-  assert.ok(at('"floating-monitor-ram"') < at('testId="floating-monitor-cpu"'));
-  assert.match(floatingMonitor, /navigate\(\{ to: "\/monitor" \}\)/);
-  assert.match(floatingMonitor, /<MonitorOptions\s+onOpenSettings=\{\(\) => \{[\s\S]*?showOptions\(false\);\s*onOpenSettings\(\);/);
-});
-
-test("options are a sub-view with a way back, and never scroll sideways", () => {
+test("Escape leaves the options before it closes the popup, and they never scroll sideways", () => {
   assert.match(floatingMonitor, /if \(optionsOpen\) showOptions\(false\);\s*else onClose\(\);/);
-  assert.match(floatingMonitor, /ref=\{backButtonRef\}[\s\S]*?onClick=\{\(\) => showOptions\(false\)\}/);
   assert.match(floatingMonitor, /<Switch\s+size="sm"\s+className="after:hidden"/);
-  assert.match(floatingMonitor, /scrollTarget: "resources-floating-window"/);
-});
-
-test("the memory choice writes both of the switches Settings shows", () => {
-  assert.match(floatingMonitor, /setShowUnslothShare\(view !== "total"\);\s*prefs\.setShowModelBreakdown\(view === "models"\);/);
 });

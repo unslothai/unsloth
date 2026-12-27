@@ -141,7 +141,6 @@ async function poll(intervalMs: number): Promise<void> {
   });
 }
 
-// One loop for every open monitor, at the fastest rate any of them asked for.
 const pollers = new Map<symbol, number>();
 let timer: number | null = null;
 let inFlight = false;

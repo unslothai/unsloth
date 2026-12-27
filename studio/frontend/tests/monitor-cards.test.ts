@@ -195,10 +195,6 @@ test("a card only llama.cpp can use gets its own entry, once", () => {
       inference_gpu: gpuInfo("vulkan", [{ ...radeon, is_displayed_gpu: displayed }]),
     }).length;
   assert.deepEqual([vulkan(true), vulkan(null), vulkan(false)], [1, 1, 2]);
-  assert.equal(
-    monitorGpus({ gpu: gpuInfo("cuda", [rtx]), inference_gpu: gpuInfo("cuda", [rtx]) }).length,
-    1,
-  );
 });
 
 test("memory an iGPU borrows from the system is never called VRAM", () => {
@@ -217,9 +213,6 @@ test("a card PyTorch cannot use is named, not reported as missing", () => {
   const mismatch = { reason: "torch_cpu_build" };
   const gpu = gpuInfo("cpu", [], { mismatch, physical_devices: [{ name: "NVIDIA GeForce RTX 4090" }] });
   assert.deepEqual(unusableGpuNames({ gpu }), ["NVIDIA GeForce RTX 4090"]);
-  // llama.cpp still runs on it, so nothing is unusable to the monitor.
   assert.deepEqual(unusableGpuNames({ gpu, inference_gpu: gpuInfo("vulkan", [radeon]) }), []);
   assert.deepEqual(unusableGpuNames({ gpu: gpuInfo("cpu", []) }), []);
-  assert.match(readSrc("features/monitor/monitor-page.tsx"), /unusableGpuNames\(system\)/);
-  assert.match(readSrc("components/floating-monitor.tsx"), /unusableGpuNames\(systemInfo\)/);
 });

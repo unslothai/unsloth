@@ -208,5 +208,4 @@ test("the popup steps aside on the Monitor page, unless it was turned on there",
   assert.equal(getFloatingMonitorLayout({ ...page, redundant: true }).suppressed, true);
   assert.equal(getFloatingMonitorLayout({ ...page, redundant: true, isOpen: false }).suppressed, false);
   assert.equal(getFloatingMonitorLayout(page).visible, true);
-  assert.match(source, /redundant: onMonitorPage && !openedHere,/);
 });

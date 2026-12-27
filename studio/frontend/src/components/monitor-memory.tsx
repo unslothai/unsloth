@@ -45,7 +45,6 @@ export function MeterRow({
   readout: string;
   percent?: number | null;
   level?: UsageLevel;
-  /** Under a card's name, which is then the only bold line. */
   quiet?: boolean;
   children?: ReactNode;
   footer?: ReactNode;

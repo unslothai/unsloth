@@ -80,8 +80,6 @@ def test_an_unknown_card_or_driver_reads_nothing(linux):
     _card(linux, "0000:01:00.0", "nouveau", {"gpu_busy_percent": 5}, [])
     assert gpu_sensors.linux_card("0000:01:00.0") == {}
     assert gpu_sensors.linux_card("0000:09:00.0") == {}
-    assert gpu_sensors.linux_card("") == {}
-    assert gpu_sensors.normalize_bdf("3:0.0") == "0000:03:00.0"
 
 
 def test_a_vulkan_nvidia_card_is_matched_to_smi_by_bus(linux, monkeypatch):

@@ -1472,7 +1472,6 @@ export function IconButton({
   pressed?: boolean;
   sizePx?: number;
 }): ReactElement {
-  // The shared play icon is a Lucide component; the rest are Hugeicons data.
   const LucideGlyph = icon as LucideIcon;
   const glyph = {
     strokeWidth: 1.75,
@@ -1510,7 +1509,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
   );
 }
 
-/** Another open monitor keeps the store moving, so a paused view holds its last reading. */
+/** Another open monitor keeps the store moving while this view is paused. */
 function useLiveReadings(paused: boolean) {
   const live = useLiveMonitorStore();
   const [wasPaused, setWasPaused] = useState(false);

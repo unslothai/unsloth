@@ -60,7 +60,6 @@ export interface GpuSample {
 
 export interface MonitorSample {
   t: number;
-  /** Nothing was polling before this one, so a line to it would invent readings. */
   gap?: boolean;
   cpu: number | null;
   cpuTempC: number | null;
@@ -98,7 +97,7 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
-/** Judged on the idle wait alone, so a slow answer or a changed refresh rate is not a pause. */
+/** Idle wait only: a slow answer or a new refresh rate is not a gap. */
 export function isPollingGap(
   waitedMs: number,
   intervalMs: number,
@@ -311,12 +310,11 @@ export interface ModelNow {
   lastRate: number | null;
 }
 
-// Requests log "org/Model-GGUF"; the loaded model may add its quant, ":Q4_K_M".
+// The loaded model may add its quant (":Q4_K_M"); requests do not.
 function withoutQuant(model: string): string {
   return model.replace(/:[^/\\:]*$/, "");
 }
 
-/** The model at work, or the loaded one. */
 export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
   const phase = modelPhase(response);
   const requests = recentRequests(response, Number.POSITIVE_INFINITY);

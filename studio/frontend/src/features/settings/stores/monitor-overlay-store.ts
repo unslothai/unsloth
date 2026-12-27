@@ -60,7 +60,7 @@ export const useMonitorOverlayStore = create<MonitorOverlayState>()(
     {
       name: "unsloth_monitor_overlay",
       version: 1,
-      // Version 0 saved the old "off" default for everyone who had opened the monitor.
+      // Version 0 saved the old "off" default for everyone.
       migrate: (stored) => ({ ...(stored as MonitorOverlayState), showDetails: true }),
     }
   )

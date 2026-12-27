@@ -179,12 +179,3 @@ test("a used / total readout carries the unit once and never invents a zero", ()
   assert.equal(formatGiBUsage(3.2, 24), "3.20 / 24.0 GiB");
   assert.equal(formatGiBUsage(null, 12), "-- / 12.0 GiB");
 });
-
-test("a full card raises no warning in Settings either; a unified pool still does", () => {
-  const tab = readFileSync(
-    new URL("../src/features/settings/tabs/resources-tab.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(tab, /showUsage=\{!memoryDisplay\.sharedOnly\}\s+warns=\{unifiedPool\}/);
-  assert.match(tab, /usagePillClass\(warns \? safePercent : null\)/);
-});

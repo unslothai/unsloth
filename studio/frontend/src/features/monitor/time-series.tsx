@@ -82,7 +82,6 @@ export function TimeSeriesChart({
   ariaLabel,
 }: {
   times: readonly number[];
-  /** True where the line must not reach back to the previous point. */
   gaps?: readonly (boolean | undefined)[];
   series: readonly ChartSeries[];
   windowMs: number;

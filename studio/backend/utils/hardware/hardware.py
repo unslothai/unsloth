@@ -5950,7 +5950,7 @@ def _rocm_linux_sysfs_vram_by_index(
 
 
 def _lone_intel_xpu_pci_id(root: str = "/sys/class/drm") -> Optional[str]:
-    """None unless exactly one card can be torch's XPU: its rows carry no PCI address."""
+    """None unless exactly one card can be torch's XPU: rows carry no PCI address."""
     try:
         cards = [entry for entry in os.listdir(root) if re.fullmatch(r"card\d+", entry)]
     except OSError:
@@ -5987,7 +5987,7 @@ def _add_torch_card_sensors(devices: list[Dict[str, Any]], names: list[str]) -> 
 
 
 def _mig_parent_temperatures(rows: list[Dict[str, Any]]) -> Dict[str, float]:
-    """The card's heat applies to every slice; its load and power do not split."""
+    """Only heat applies to every slice; load and power do not split."""
     if not gpu_sensors.wanted():
         return {}
     from . import nvidia

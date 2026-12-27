@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load, temperature and power for cards the vendor CLIs do not describe; display only, never raises."""
+"""Display-only sensors for cards the vendor CLIs miss; never raises."""
 
 import contextlib
 import contextvars
@@ -30,7 +30,7 @@ _energy: dict[str, tuple[float, int, Optional[float]]] = {}
 
 @contextlib.contextmanager
 def card_sensors() -> Iterator[None]:
-    """Asks probes for sensors too; placement and fit reads skip that cost."""
+    """Placement and fit reads skip the cost of sensors."""
     token = _wanted.set(True)
     try:
         yield
@@ -95,7 +95,6 @@ def _energy_watts(path: str) -> Optional[float]:
 
 
 def linux_card(pci_id: Any) -> dict[str, float]:
-    """Only the readings the driver publishes: Intel has no load file."""
     bdf = normalize_bdf(pci_id)
     if bdf is None or not sys.platform.startswith("linux"):
         return {}
@@ -126,7 +125,7 @@ def linux_card(pci_id: Any) -> dict[str, float]:
 
 
 def _windows_cards(names: list[str]) -> list[dict[str, float]]:
-    """By name, so two cards sharing one get nothing."""
+    """Cards sharing a name get nothing."""
     from . import hardware as hw
 
     luids: dict[str, list[int]] = {}
@@ -189,7 +188,6 @@ def fill_by_name(devices: list[dict[str, Any]], names: list[str]) -> None:
 
 
 def fill_vulkan_devices(info: Optional[dict[str, Any]]) -> None:
-    """ggml's Vulkan backend reports memory only."""
     try:
         rows = [d for d in (info or {}).get("devices") or [] if d.get("index_kind") == "vulkan"]
         smi = [d for d in rows if "nvidia" in str(d.get("name") or "").lower() and d.get("pci_id")]

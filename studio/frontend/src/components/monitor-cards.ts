@@ -93,7 +93,6 @@ export function displayedGpu(
     : (system.inference_gpu ?? system.gpu ?? null);
 }
 
-/** Cards only llama.cpp can use; one it may share with the training view is left out. */
 export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDevice[] {
   const { gpu, inference_gpu: inference } = system ?? {};
   if (!(gpu?.available && inference?.available) || inference.backend === gpu.backend) {
@@ -115,10 +114,9 @@ export interface MonitorGpu {
   key: string;
   device: GpuDevice;
   name: string;
-  /** "GPU 1" when there are several; a GGUF-only card's own number would clash. */
   label: string | null;
   ggufOnly: boolean;
-  /** Null where the card has no memory of its own to fill. */
+  /** Null: no memory of its own. */
   vramTotalGb: number | null;
 }
 

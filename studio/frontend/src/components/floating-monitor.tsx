@@ -188,7 +188,6 @@ function TelemetryLine({
   );
 }
 
-// A busy or full card is the normal case: only heat warns.
 function GpuSection({
   name,
   title,
@@ -322,7 +321,7 @@ function OptionRow({
   return (
     <label className="flex cursor-pointer items-center justify-between gap-3 text-ui-12 leading-4 text-foreground">
       <span className="min-w-0">{label}</span>
-      {/* The whole row is the tap target; the switch's own one would scroll the card sideways. */}
+      {/* The switch's own tap area would make the card scroll sideways. */}
       <Switch
         size="sm"
         className="after:hidden"
@@ -370,7 +369,6 @@ interface OptionChoiceItem<T extends string> {
 function MonitorOptions({ onOpenSettings }: { onOpenSettings: () => void }) {
   const t = useT();
   const prefs = useMonitorOverlayStore();
-  // Settings keeps these as two switches; the model split already includes Unsloth's share.
   const memoryView: MemoryView = prefs.showModelBreakdown
     ? "models"
     : prefs.showUnslothShare
@@ -436,7 +434,6 @@ function MonitorOptions({ onOpenSettings }: { onOpenSettings: () => void }) {
 }
 
 const MAX_CARD_SECTIONS = 2;
-// A little swap is normal; it slows models down only when RAM truly ran out.
 const SWAP_WORTH_SHOWING_GB = 1;
 
 const MonitorLoadedModels = lazy(() => import("./monitor-loaded-models"));
@@ -554,7 +551,7 @@ function FloatingMonitorPanel({
   const optionsButtonRef = useRef<HTMLButtonElement>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
   const showOptions = (open: boolean) => {
-    // Each button unmounts the other, so the focus has to be handed over.
+    // Flushed so the button taking focus is mounted.
     flushSync(() => setOptionsOpen(open));
     (open ? backButtonRef : optionsButtonRef).current?.focus({ preventScroll: true });
   };
@@ -757,7 +754,6 @@ function FloatingMonitorPanel({
   );
   const otherTelemetry = [...telemetry].filter(([device]) => !sectionCards.has(device));
   const ggufCards = monitorGpus(systemInfo).filter((gpu) => gpu.ggufOnly);
-  // The build line stays only where no card can be shown for it.
   const ggufBuildLine =
     separateInferenceGpu &&
     ggufCards.length === 0 &&
@@ -1054,7 +1050,6 @@ function FloatingMonitorPanel({
             {optionsOpen ? (
               <MonitorOptions
                 onOpenSettings={() => {
-                  // Settings has the same controls, so the card goes back to previewing them.
                   showOptions(false);
                   onOpenSettings();
                 }}
@@ -1298,7 +1293,6 @@ export function FloatingMonitor() {
   const isChatRoute = pathname === "/chat";
   const onMonitorPage = pathname === "/monitor";
   const navigate = useNavigate();
-  // Turned on from the Monitor page itself, it shows there until the page is left.
   const [openedHere, setOpenedHere] = useState(false);
 
   // Dragging commits only on pointer up, so follow the painted width.
