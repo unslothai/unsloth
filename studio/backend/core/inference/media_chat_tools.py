@@ -60,7 +60,6 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         connected_edit_workflow,
         connected_image_schema,
         edit_picture_schema,
-        edit_workflow,
         generate_image_schema,
         offers_txt2img,
     )
@@ -76,7 +75,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name == "generate_image" and connected is not None:
             edits = connected_edit_workflow(*connected) is not None
             tools.append(connected_image_schema(connected[1], edits))
-            if editing and edits:
+            if editing:
                 tools.append(editing)
             continue
         status = media_chat_status(task)
@@ -91,7 +90,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name == "generate_image":
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
-            if editing and edit_workflow(status.get("workflows")):
+            if editing:
                 tools.append(editing)
         elif status.get("h3_task") != "ref2va":
             # The Ref2VA partition needs a reference, which this text-only tool never sends.
