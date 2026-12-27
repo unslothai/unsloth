@@ -617,7 +617,12 @@ def note_branch(
         key = (account.account_id, thread_id)
         if early and key in _noted_branches and not _noted_branches[key][4]:
             return
-        _noted_branches.pop(key, None)
+        previous = _noted_branches.pop(key, None)
+        if previous and previous[5]:
+            # Shared messages: a later step of the same reply, whose prompt has lost these turns.
+            same = {id(message) for message in previous[2]}
+            if any(id(message) in same for message in messages):
+                evicted = ([*previous[5][0], *evicted[0]], *evicted[1:]) if evicted else previous[5]
         while len(_noted_branches) >= _NOTED_MAX:
             _noted_branches.pop(next(iter(_noted_branches), None), None)
         _noted_branches[key] = (
@@ -827,7 +832,9 @@ def _prewarm_turns(
     conn = rag_db.get_connection()
     try:
         budget, todo, done, slow, ready = _PREWARM_MAX_CHUNKS, [], 0, 0, 0
-        size = _PREWARM_BATCH if config.is_connection_model(model) else 1
+        size = 1
+        if config.is_connection_model(model):
+            size = _ARCHIVE_EMBED_BATCH if evicted else _PREWARM_BATCH
 
         def embed(least: int) -> None:
             nonlocal todo, done, slow
@@ -840,13 +847,15 @@ def _prewarm_turns(
                     raise _GapClosed
 
         def keep() -> None:
-            if evicted and wanted():
+            if evicted and wanted() and _embedder_free():
                 gone, live, branch = evicted
                 _archive_turns(
                     thread_id, gone, live, branch, lambda: not wanted(), vectors_only = True
                 )
 
-        for group in group_turns(messages):
+        # First, in the form and order `keep` looks for: a recall block or a dropped tool step changes a turn.
+        left = _evicted_groups(evicted[0], evicted[2]) if evicted else ()
+        for group in [*left, *group_turns(messages)]:
             if _gap_closed() or stopped() or budget <= 0:
                 break
             archivable = _archivable(group)
@@ -1089,6 +1098,8 @@ def _archive_groups(
         if cancel_check is not None and cancel_check():
             return 0
         count = embeddings.token_counter(model)
+        if vectors_only:
+            count = _yielding(count)
         chunk_limit = None
         conn = rag_db.get_connection()
         expected_identity = embeddings.embedding_identity(model)
@@ -1262,6 +1273,10 @@ def _archive_groups(
             except Exception:
                 logger.debug("conversation_archive.no_write_lock", exc_info = True)
             copies = store.documents_by_hash(conn, scope, digest)
+            if vectors_only and not copies:
+                # Deleted since it was looked up.
+                conn.rollback()
+                continue
             stale = _stale_document(conn, scope, digest, identity, occurrences = budget)
             if (
                 stale is not None
@@ -1363,6 +1378,8 @@ def _archive_groups(
         _log_embedder_pending(model, exc)
     except _LeftToTheGap:
         capped = True
+    except _GapClosed:
+        pass
     except _EmbedderResting:
         globals()["_INGEST_FAILED"] = True
         dense_failed = True

@@ -4538,7 +4538,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
     assert any(batch for batch in archived[1:])
 
 
-def test_the_respawn_retry_keeps_the_thread(monkeypatch):
+def test_the_respawn_retry_keeps_the_thread(monkeypatch, stub_embeddings):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,

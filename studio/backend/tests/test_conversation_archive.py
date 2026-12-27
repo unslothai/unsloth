@@ -5979,3 +5979,59 @@ def test_the_gap_stores_no_turn_anew_and_ends_with_the_next_question(conn, monke
     assert stored == 40 and 3 <= ready <= 6
     conversation_archive._noted_branches.clear()
     holds[-1]()
+
+
+def test_a_later_step_of_the_same_reply_keeps_what_the_gap_has_to_store(conn, monkeypatch):
+    turns = _gap_thread("steps", 90, tag = "steps")
+    fitted, last = turns[176:], turns[178:]
+    for evicted, live in (
+        ((turns[:176], fitted, turns), turns),
+        ((turns[176:178], last, turns), fitted),
+    ):
+        conversation_archive.note_branch("steps", live, evicted = evicted)
+        conversation_archive.archive_turns("steps", *evicted, rest_later = True)
+    conversation_archive.note_branch("steps", last)
+    assert _vectors(conn, "steps") == (89, 1)
+    _run_gap()
+    assert _vectors(conn, "steps") == (89, 89)
+
+
+def test_a_turn_that_left_in_another_form_does_not_end_the_work_of_the_gap(conn, monkeypatch):
+    turns = _gap_thread("form", 90, tag = "form")
+    sent = [{**turns[0], "content": f"[recalled passage] {turns[0]['content']}"}, *turns[1:]]
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("form", sent, evicted = evicted)
+    conversation_archive.archive_turns("form", *evicted, rest_later = True)
+    _run_gap()
+    assert _vectors(conn, "form") == (90, 90)
+
+
+def test_the_gap_brings_back_no_turn_deleted_while_it_writes(conn, monkeypatch):
+    turns = _gap_thread("gone", 90, tag = "gone")
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("gone", turns, evicted = evicted)
+    conversation_archive.archive_turns("gone", *evicted, rest_later = True)
+    real = conversation_archive._embed_pending_chunks
+
+    def deleted(*args, **kwargs):
+        done = real(*args, **kwargs)
+        conversation_archive.delete_for_thread("gone")
+        return done
+
+    monkeypatch.setattr(conversation_archive, "_embed_pending_chunks", deleted)
+    _run_gap()
+    assert _vectors(conn, "gone") == (0, 0)
+
+
+def test_a_remote_embedder_gets_as_few_requests_from_the_gap_as_from_a_question(conn, monkeypatch):
+    from core.rag import config
+
+    turns = _gap_thread("remote", 128, tag = "remote")
+    calls = _counting_encoder(monkeypatch)
+    monkeypatch.setattr(config, "is_connection_model", lambda *_args: True)
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("remote", turns, evicted = evicted)
+    conversation_archive.archive_turns("remote", *evicted, rest_later = True)
+    _run_gap()
+    assert [len(call) for call in calls] == [64, 64]
+    assert _vectors(conn, "remote") == (128, 128)
