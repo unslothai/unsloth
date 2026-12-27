@@ -61,7 +61,7 @@ def host(monkeypatch):
 @pytest.mark.parametrize(
     "system, machine, accelerator, expected",
     [
-        ("Linux", "aarch64", "cuda", False),
+        ("Linux", "aarch64", "cuda", True),
         ("Linux", "aarch64", "vulkan", False),
         ("Linux", "aarch64", "rocm", False),
         ("Linux", "aarch64", "auto", True),
@@ -89,7 +89,7 @@ def test_a_release_of_the_users_own_is_never_judged(monkeypatch):
 
 
 @pytest.mark.parametrize("repo", [H3_IMAGE, MOSS])
-@pytest.mark.parametrize("pc", [SPARK, WINDOWS_ARM])
+@pytest.mark.parametrize("pc", [WINDOWS_ARM])
 def test_a_gguf_only_sd_cpp_runs_is_refused_and_names_what_works(host, repo, pc):
     host(*pc)
     fam = detect_family(repo)
@@ -105,14 +105,15 @@ def test_a_gguf_only_sd_cpp_runs_is_refused_and_names_what_works(host, repo, pc)
 @pytest.mark.parametrize("repo", [H3_IMAGE, MOSS])
 def test_a_pc_with_a_package_still_takes_it(host, repo):
     fam = detect_family(repo)
-    host(*LINUX)
-    assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
+    for pc in (LINUX, SPARK):
+        host(*pc)
+        assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
     host(*WINDOWS_ARM, vulkan_card = True)
     assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
 
 
 def test_an_installed_build_of_the_users_own_is_used(host, monkeypatch):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     _set_binary(monkeypatch, "/opt/sd-cli")
     monkeypatch.setattr(r, "sd_cpp_binary_runs_family", lambda *_: True)
     monkeypatch.setattr(r, "usable_or_recorded_failure", lambda binary, *_: binary)
@@ -122,7 +123,7 @@ def test_an_installed_build_of_the_users_own_is_used(host, monkeypatch):
 
 
 def test_a_gguf_that_diffusers_reads_is_not_touched(host):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     klein = detect_family("unsloth/FLUX.2-klein-4B-GGUF")
     assert r.predict_engine(klein, model_kind = "gguf") == ENGINE_DIFFUSERS
     with pytest.raises(r.NativePackageMissing, match = "Set the engine to Auto"):
@@ -130,7 +131,7 @@ def test_a_gguf_that_diffusers_reads_is_not_touched(host):
 
 
 def test_no_other_way_is_said_plainly(host, monkeypatch):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     monkeypatch.setattr(r, "family_pipeline_available", lambda fam: False)
     assert r.native_package_refusal(detect_family(H3_IMAGE)).endswith(
         "has no other way to run here."
@@ -139,13 +140,13 @@ def test_no_other_way_is_said_plainly(host, monkeypatch):
 
 @pytest.mark.parametrize("repo", [H3_IMAGE, "unsloth/FLUX.2-klein-4B-GGUF"])
 def test_an_install_without_pytorch_is_not_sent_to_diffusers(host, monkeypatch, repo):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     monkeypatch.setattr("core.inference.torch_free.torch_absent", lambda: True)
     fam = detect_family(repo)
     with pytest.raises(r.NativePackageMissing) as refusal:
         r.refuse_diffusers_without_torch(fam, "gguf", r.predict_engine(fam, model_kind = "gguf"))
     text = str(refusal.value)
-    assert "no package for Linux aarch64" in text and "upgrade to the full install" in text
+    assert "no package for Windows ARM64" in text and "upgrade to the full install" in text
     assert "Diffusers" not in text
 
 
@@ -182,9 +183,9 @@ def _download(
 
 
 def test_the_download_api_refuses_before_it_starts(host, monkeypatch):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     refused = _download(H3_IMAGE, monkeypatch, gguf_variant = "UD-Q4_K_XL")
-    assert refused.status_code == 409 and "no package for Linux aarch64" in refused.detail
+    assert refused.status_code == 409 and "no package for Windows ARM64" in refused.detail
     scoped = dict(scope_id = "diffusion", files = [H3_IMAGE_GGUF])
     assert _download(H3_IMAGE, monkeypatch, **scoped).status_code == 409
     assert _download("unsloth/FLUX.2-klein-4B-GGUF", monkeypatch, gguf_variant = "Q4_K_M") is None
@@ -212,14 +213,14 @@ def _plan(monkeypatch):
 
 
 def test_the_images_page_and_the_hub_get_the_reason_in_the_plan(host, monkeypatch):
-    host(*SPARK)
+    host(*WINDOWS_ARM)
     plan = _plan(monkeypatch)
     assert plan.entries == [] and plan.total_bytes == 0
     assert plan.incompatible_code == r.NO_ENGINE_PACKAGE_CODE
     assert "Pick MiniMaxAI/MiniMax-H3-Image instead" in plan.incompatible_reason
 
 
-@pytest.mark.parametrize("pc, said", [(SPARK, True), (WINDOWS_ARM, True), (LINUX, False)])
+@pytest.mark.parametrize("pc, said", [(SPARK, False), (WINDOWS_ARM, True), (LINUX, False)])
 def test_the_h3_video_gguf_says_that_it_renders_on_the_processor(host, monkeypatch, pc, said):
     from core.inference import sd_cpp_engine
     from core.inference import video as v

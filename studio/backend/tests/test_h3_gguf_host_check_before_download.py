@@ -134,8 +134,7 @@ def test_auto_switch_and_training_plans_are_not_judged(host):
         # Installed but finds no GPU, or cannot say: the loader renders on the CPU.
         (dict(binary = "/m/sd-cli", managed = True, listing = "CPU\tRyzen\n"), None),
         (dict(binary = "/m/sd-cli", managed = True), None),
-        # No CUDA build exists for arm64.
-        (dict(platform = ("Linux", "aarch64")), None),
+        # No CUDA build exists for Windows arm64.
         (dict(platform = ("Windows", "ARM64")), None),
         (dict(backend = "cpu"), None),
         (dict(backend = "xpu"), None),
@@ -160,6 +159,7 @@ def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
         (dict(), None),
         (dict(binary = "/m/sd-cli", managed = True, listing = "CUDA0\tRTX 4070\n"), None),
         (dict(platform = ("Windows", "AMD64")), None),
+        (dict(platform = ("Linux", "aarch64")), None),
         (dict(cards = (48,)), "low_vram"),  # an explicit offload mode never goes resident
         (dict(swap = 4.0), None),
         (dict(loaded = True), None),
