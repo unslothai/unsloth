@@ -85,10 +85,27 @@ def test_nemochonk_on_16_gb_stays_as_it_was(plans):
 
 
 def test_the_planner_asks_only_for_arguments_that_plan():
-    # A bare "not extra_args" switches an improvement off for --metrics too.
+    # A bare "extra_args" in a condition switches an improvement off for --metrics too.
+    import ast
     from pathlib import Path
 
     from core.inference import llama_cpp
 
-    source = Path(llama_cpp.__file__).read_text(encoding = "utf-8")
-    assert "and not extra_args\n" not in source, "use args_that_plan(extra_args)"
+    tree = ast.parse(Path(llama_cpp.__file__).read_text(encoding = "utf-8"))
+    load = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "load_model")
+    bare = []
+    for node in ast.walk(load):
+        if isinstance(node, ast.BoolOp):
+            # "extra_args or []" only fills in a missing list.
+            tail = node.values[-1]
+            fills = isinstance(node.op, ast.Or) and isinstance(tail, (ast.List, ast.Tuple))
+            asked = [] if fills else node.values
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            asked = [node.operand]
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "bool":
+            asked = node.args
+        else:
+            continue
+        bare += [n.lineno for n in asked if isinstance(n, ast.Name) and n.id == "extra_args"]
+    # The paravirtual placement check and the NemoChonk exception mean any argument.
+    assert len(bare) == 2, f"use args_that_plan(extra_args): lines {bare}"
