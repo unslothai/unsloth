@@ -4343,6 +4343,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
         const installPause = () => {
           let paused = false;
           const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
+          // String timers need global scope, never the shell's closure. Strict previews leave them to CSP.
+          const evaluate = new URLSearchParams(location.search).get("allow_network") === "1" ? window.eval : null;
           // This name lets canvasStack() cut it from an error's stack.
           const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
           // WebKit keeps drawing in a hidden frame.
@@ -4350,7 +4352,12 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             const start = window[name], clear = window[stop];
             if (!start) continue;
             window[name] = (run, ...rest) => {
-              const id = start(typeof run !== "function" ? run : (...args) => {
+              if (typeof run !== "function") {
+                if (kind !== "timer" || !evaluate) return start(run, ...rest);
+                const source = String(run);
+                run = () => evaluate(source);
+              }
+              const id = start((...args) => {
                 if (!paused) unslothRenderArtifactTimer(run, args);
                 else if (name !== "setInterval") due.set(kind + id, [run, args]);
               }, ...rest);

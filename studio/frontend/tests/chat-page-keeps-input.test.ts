@@ -304,7 +304,7 @@ for (const [kind, open] of [
   });
 }
 
-function shell(now: () => number) {
+function shell(now: () => number, network = false) {
   const backend = readFileSync(new URL("../../backend/routes/inference.py", import.meta.url), "utf8");
   const html = backend.match(/_ARTIFACT_PREVIEW_FRAME_HTML = """([\s\S]*?)"""/)![1]!.replace(/\\(["\\])/g, "$1");
   const listeners = new Map<string, Array<(event: unknown) => void>>();
@@ -314,8 +314,9 @@ function shell(now: () => number) {
   let ids = 0;
   const frames = new Map<number, (at: number) => void>();
   let frameIds = 0;
-  const timer = (repeat: boolean) => (run: (...args: unknown[]) => void, delay = 0, ...args: unknown[]) => {
-    timers.set(++ids, { at: now() + delay, ...(repeat ? { every: delay } : {}), run: () => run(...args) });
+  const timer = (repeat: boolean) => (run: string | ((...args: unknown[]) => void), delay = 0, ...args: unknown[]) => {
+    timers.set(++ids, { at: now() + delay, ...(repeat ? { every: delay } : {}),
+      run: () => typeof run === "string" ? vm.runInContext(run, context) : run(...args) });
     return ids;
   };
   class HTMLMediaElement extends EventTarget {
@@ -364,7 +365,7 @@ function shell(now: () => number) {
   const context = vm.createContext({
     parent,
     URLSearchParams,
-    location: { search: "?v=load-1" },
+    location: { search: network ? "?v=load-1&allow_network=1" : "?v=load-1" },
     performance: { now },
     console: { error() {}, warn() {}, info() {}, log() {}, debug() {} },
     HTMLFormElement: class {},
@@ -462,6 +463,27 @@ test("a page waits while its chat is not on screen, and goes on where it was", (
   assert.deepEqual(log, ["beat", "idle", "first", "fourth"], "each once, and not the ones taken back");
   pass(100);
   assert.deepEqual(log.slice(4), ["beat"], "intervals skip what they missed");
+});
+
+test("network previews pause string timers and resume only the remaining callbacks", () => {
+  let now = 0;
+  const page = shell(() => now, true);
+  vm.runInContext(`window.log = "";
+    setInterval("log += 'i'", 10);
+    setTimeout("log += 't'", 15);
+    const cancel = setTimeout("log += 'x'", 15);`, page.context);
+  now = 10;
+  page.tick();
+  page.pause(true);
+  now = 20;
+  page.tick();
+  assert.equal(page.context.log, "i");
+  vm.runInContext("clearTimeout(cancel)", page.context);
+  page.pause(false);
+  page.tick();
+  now = 30;
+  page.tick();
+  assert.equal(page.context.log, "iti");
 });
 
 test("drawing waits too, where a hidden frame would draw on", () => {
