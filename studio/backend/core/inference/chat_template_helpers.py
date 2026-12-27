@@ -1920,7 +1920,6 @@ def calls_are_plain_json(
     tools,
     mapped = None,
 ) -> bool:
-    """Read the template the render uses: the native one only if that shows no tools."""
     from core.inference.template_capabilities import calls_in_plain_json, template_supports_tools
 
     info = model_info.get("chat_template_info") or {}

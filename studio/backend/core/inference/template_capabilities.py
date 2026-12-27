@@ -244,7 +244,6 @@ _PROBE_TOOL = {
 
 
 def calls_in_plain_json(template) -> bool:
-    """The template writes a call as a JSON object, with no marker of its own."""
     return isinstance(template, str) and _calls_in_plain_json(str.__str__(template))
 
 

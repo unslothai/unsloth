@@ -656,7 +656,6 @@ def run_safetensors_tool_loop(
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
     # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
-    # The model's own call is a JSON object without a marker.
     calls_in_plain_json: bool = False,
 ) -> Generator[dict, None, None]:
     """Content is cumulative per turn; a call to one of client_tool_names ends the loop with client_tool_calls."""
@@ -1319,7 +1318,6 @@ def run_safetensors_tool_loop(
             return
 
         turn_stats = (generation_stats_holder or {}).get("stats") or {}
-        # Never from a cut reply, or one of which something is on the page.
         own_calls = (
             plain_json_calls(
                 content_accum, id_offset = next_call_id, enabled_tool_names = _enabled_names_gate

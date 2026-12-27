@@ -3798,8 +3798,6 @@ def plain_json_calls(
     id_offset: int = 0,
     enabled_tool_names: Optional[set] = None,
 ) -> list[dict]:
-    """The calls of a reply that is nothing but whole {"name", "parameters"} objects, also those that run code.
-    Only for a model whose own call has this form (template_capabilities.calls_in_plain_json)."""
     from core.inference.quoted_calls import QUOTABLE_TOOLS
 
     rest, calls = strip_llama3_leading_sentinels(text).strip(" \t\n\r;"), []
@@ -3821,7 +3819,6 @@ def plain_json_calls(
             or name not in (enabled_tool_names or ())
         ):
             return []
-        # A copy is asked about only for these; the other tools that need a marker keep needing it.
         asks = name in QUOTABLE_TOOLS or name.startswith(_tool_healing._MCP_TOOL_PREFIX)
         if not asks and not _markerless_promotable(name, enabled_tool_names):
             return []
