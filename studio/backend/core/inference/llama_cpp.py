@@ -18611,7 +18611,7 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    # Below this share of cached experts, prompts copy whole layers. K/V growth moved it from 25% to 22.5%.
+    # With a smaller share of cached experts, prompts copy whole layers. K/V growth takes the share from 25% to 23%.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
         "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
