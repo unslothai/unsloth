@@ -1096,6 +1096,95 @@ def force_eager(on: bool = True):
         _FORCE_EAGER.reset(token)
 
 
+NEW_SIZES_ENV = "UNSLOTH_DIFFUSION_UNET_COMPILE_NEW_SIZES"
+
+
+def size_key(args: tuple, kwargs: dict) -> tuple:
+    """What a U-Net's blocks compile for: the latent, its batch and the text. ControlNet residuals join between blocks."""
+    named = dict(zip(("sample", "timestep", "encoder_hidden_states"), args))
+    named.update(kwargs)
+    return tuple(
+        tuple(getattr(named.get(name), "shape", ())) for name in ("sample", "encoder_hidden_states")
+    )
+
+
+class FirstSizeOnly:
+    """A U-Net compiles 12 to 60 s per picture size and gains little per picture: Auto speed compiles the first only."""
+
+    def __init__(
+        self,
+        module: Any,
+        bg: Any = None,
+        logger: Any = None,
+    ) -> None:
+        self.module = module
+        self.bg = bg
+        self.logger = logger
+        self._sizes: Optional[set] = None
+        self._told = False
+
+    def compiles(
+        self,
+        key: tuple,
+        learns: bool = False,
+    ) -> bool:
+        if self._sizes is None:
+            done = self.bg is not None and self.bg.state == "done"
+            self._sizes = set(self.bg.sizes) if done else set()
+        if learns or not self._sizes:
+            # An idle render, for which nobody waits, or no background compile succeeded: compile inside this render.
+            self._sizes.add(key)
+        return key in self._sizes
+
+    def render(self, learns: bool = False) -> "_SizeRender":
+        return _SizeRender(self, learns)
+
+
+class _SizeRender:
+    """Decides per denoiser call for one render, on its thread; ``close`` puts everything back."""
+
+    def __init__(self, rule: FirstSizeOnly, learns: bool) -> None:
+        self.rule = rule
+        self.learns = learns
+        self.eager = False
+        self._token = _FORCE_EAGER.set(_FORCE_EAGER.get())
+        self._handle = rule.module.register_forward_pre_hook(self._before, with_kwargs = True)
+
+    def _before(self, _module: Any, args: tuple, kwargs: dict) -> None:
+        rule = self.rule
+        eager = not rule.compiles(size_key(args, kwargs), self.learns)
+        _FORCE_EAGER.set(eager)
+        if not eager:
+            return
+        self.eager = True
+        if not rule._told and rule.logger is not None:
+            rule._told = True
+            rule.logger.info(
+                "diffusion.speed: this picture size is not the one compiled for this load, so it runs uncompiled "
+                "instead of waiting for a compile (%s=1 compiles every size)",
+                NEW_SIZES_ENV,
+            )
+
+    def close(self) -> None:
+        self._handle.remove()
+        _FORCE_EAGER.reset(self._token)
+
+
+def first_size_only(
+    module: Any,
+    bg: Any,
+    backend: Any,
+    logger: Any = None,
+) -> Any:
+    """NVIDIA and per-block U-Nets only: a DiT's blocks serve every size, and Radeon is not measured."""
+    raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
+    if raw in ("1", "true", "yes", "on") or backend != "cuda":
+        return None
+    if not getattr(module, "_unsloth_bg_yield", False):
+        return None
+    return FirstSizeOnly(module, bg, logger)
+
+
 def recording(module: Any) -> bool:
     """Callers that reshape compiled calls must reshape a recording one too, or its graph is never run."""
     if not eager_forced() or _NO_RECORD.get():
@@ -1285,6 +1374,7 @@ class BackgroundCompile:
         self.error: Optional[str] = None
         self.compile_s: Optional[float] = None
         self.eager_generations = 0
+        self.sizes: frozenset = frozenset()
         self._cv = threading.Condition(threading.Lock())
         self._pause_depth = 0
         self._parked = False
@@ -1758,6 +1848,7 @@ class BackgroundCompile:
                 return False
             # Before the thread starts: the compiled trace must not contain the hook.
             self._remove_hook()
+            self.sizes = frozenset(size_key(*_rebuild_sample(s[0], s[1])) for s in self.samples)
             self.state = "compiling"
             if self.idle:
                 self._release_at = time.perf_counter() + self._idle_grace_s
