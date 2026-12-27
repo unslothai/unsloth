@@ -4650,6 +4650,7 @@ const Composer: FC<{
     (s) => s.threadScopedSettingsPending,
   );
 
+  const settingsBlocked = inactivePane || (splitOpen && threadScopedSettingsPending);
   const handleIndexingChange = useCallback((active: boolean) => {
     indexingActiveRef.current = active;
     setIndexingActive(active);
@@ -4682,6 +4683,7 @@ const Composer: FC<{
       return null;
     }
     const chatStateAtQueueStart = useChatRuntimeStore.getState();
+    if (splitOpen && (inactivePane || chatStateAtQueueStart.threadScopedSettingsPending)) return null;
     const incognitoAtQueueStart = chatStateAtQueueStart.incognito;
     const memoryOffAtQueueStart = chatStateAtQueueStart.draftMemoryOff.includes("");
     const projectIdAtQueueStart = incognitoAtQueueStart ? null : projectScope;
@@ -5008,7 +5010,7 @@ const Composer: FC<{
       },
     };
     return target;
-  }, [aui, detached, projectScope, referenceThreadId]);
+  }, [aui, detached, projectScope, referenceThreadId, splitOpen, inactivePane]);
   useEffect(() => {
     promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
     return () => {
@@ -6449,6 +6451,7 @@ const Composer: FC<{
       !threadListItemRemoteId ||
       incognito ||
       disableQueue ||
+      inactivePane ||
       threadScopedSettingsPending
     ) {
       return;
@@ -6490,6 +6493,7 @@ const Composer: FC<{
     captureUnsent,
     createPromptQueueTarget,
     disableQueue,
+    inactivePane,
     incognito,
     threadListItemRemoteId,
     threadScopedSettingsPending,
@@ -6517,7 +6521,6 @@ const Composer: FC<{
   );
 
   // Memoized so React skips these subtrees on keystrokes; nothing in them reads the draft.
-  const settingsBlocked = inactivePane || (splitOpen && threadScopedSettingsPending);
   const toolsMenu = useMemo(
     () => (
       <ComposerToolsMenu
@@ -6605,7 +6608,7 @@ const Composer: FC<{
         // ComposerPrimitive.Send skips form submit, so run the full queue and capacity path.
         onSendClick={onRightControlsSend}
         onStopClick={stopQueue}
-        onResumeClick={resumeQueue}
+        onResumeClick={settingsBlocked ? undefined : resumeQueue}
         onDictateClick={onRightControlsDictate}
         audioUploadBusy={audioUploadBusy}
         audioUploadProgress={audioUpload.progress}
@@ -6623,6 +6626,7 @@ const Composer: FC<{
       onRightControlsSend,
       stopQueue,
       resumeQueue,
+      settingsBlocked,
       onRightControlsDictate,
       audioUploadBusy,
       audioUpload.progress,
@@ -6804,7 +6808,7 @@ const Composer: FC<{
       onSubmit={handleSubmit}
     >
       {!isDictating ? toolStatus : null}
-      <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
+      <PromptQueueStack queueThreadIds={promptQueueThreadIds} blocked={settingsBlocked} />
       {/* Chat with files card stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
         {documentsBar}
@@ -8086,8 +8090,9 @@ const ComposerToolsMenu: FC<{
   );
 };
 
-const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
+const PromptQueueStack: FC<{ queueThreadIds: string[]; blocked: boolean }> = ({
   queueThreadIds,
+  blocked,
 }) => {
   const queueEntry = usePromptQueueUI((s) =>
     findPromptQueueEntry(s, queueThreadIds),
@@ -8103,6 +8108,7 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
   return (
     <PromptQueueList
       key={queueEntry.runId}
+      blocked={blocked}
       entry={queueEntry}
       items={visibleItems}
       sendsNow={!replyRunning && (queueEntry.held || queueEntry.editing)}
@@ -8353,6 +8359,7 @@ const ComposerRightControls: FC<{
               type="button"
               variant="primary"
               size="icon"
+              disabled={!onResumeClick}
               onClick={onResumeClick}
               className="aui-composer-send ml-1.5 size-9 rounded-full"
               aria-label={t("chatComposer.resumeQueue")}

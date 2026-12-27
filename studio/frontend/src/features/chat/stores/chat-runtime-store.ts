@@ -1133,7 +1133,7 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
     (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
 }
 
-let parkedPaneDraft: Pick<ChatRuntimeStore,
+let parkedPaneDraft: { owner: string | null } & Pick<ChatRuntimeStore,
   "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds"
 > | undefined;
 
@@ -6575,11 +6575,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   },
   setActiveThreadId: (activeThreadId, options) => {
     const current = get();
-    const restore = options?.paneFocus && activeThreadId === null && parkedPaneDraft?.draftEpoch === current.draftEpoch
+    const restore = options?.paneFocus &&
+      parkedPaneDraft?.owner === activeThreadId &&
+      parkedPaneDraft.draftEpoch === current.draftEpoch
       ? parkedPaneDraft
       : undefined;
-    parkedPaneDraft = options?.paneFocus && current.activeThreadId === null
+    parkedPaneDraft = options?.paneFocus && threadScopedSettingsThreadId === null && pendingPairingThreadId === null
       ? {
+          owner: current.activeThreadId,
           draftEpoch: current.draftEpoch,
           codexFastMode: current.codexFastMode,
           chatAutoCompactPercent: current.chatAutoCompactPercent,
@@ -6610,7 +6613,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
-        ...(restore && { ...restore, chatAutoCompactThreadId: null }),
+        ...(restore && {
+          codexFastMode: restore.codexFastMode,
+          mcpChatServerIds: restore.mcpChatServerIds,
+          chatAutoCompactPercent: restore.chatAutoCompactPercent,
+          chatAutoCompactThreadId: activeThreadId,
+        }),
         chatFullAccessPendingRunId: null,
         ...(!options?.paneFocus && (activeThreadId || state.activeThreadId)
           ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }

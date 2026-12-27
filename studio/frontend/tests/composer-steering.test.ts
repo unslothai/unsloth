@@ -587,7 +587,7 @@ type Sender = {
 };
 
 function targetFactory<T = Sender>(deps: object): () => Promise<T> {
-  return createCallback(targetFactoryJs, { projectScope: null, ...deps });
+  return createCallback(targetFactoryJs, { splitOpen: false, inactivePane: false, projectScope: null, ...deps });
 }
 
 function queueTargetDeps(settings: object, append: (message: { attachments: object[] }) => void = () => {}) {
@@ -622,6 +622,14 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getAuthSessionEpoch: () => 0,
   };
 }
+
+test("a split queue cannot recapture another pane's settings or pending defaults", async () => {
+  for (const inactivePane of [true, false]) {
+    const deps = queueTargetDeps({ threadScopedSettingsPending: !inactivePane });
+    const create = targetFactory({ ...deps, splitOpen: true, inactivePane });
+    assert.equal(await create(), null);
+  }
+});
 
 test("a queue uses the project of its own pane, except in temporary chats", async () => {
   for (const incognito of [false, true]) {
@@ -1883,6 +1891,7 @@ test("photos whose read a reload cut short come back to the composer in order, n
     threadListItemRemoteId: "chat",
     incognito: false,
     disableQueue: false,
+    inactivePane: false,
     threadScopedSettingsPending: false,
     findPromptQueueRunByThreadIds: () => null,
     claimPromptQueue: async () => () => saved,

@@ -49,6 +49,7 @@ type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
   sendsNow: boolean;
+  blocked?: boolean;
   onEdit: (id: string, prompt: string) => boolean;
   onEditDraft: (id: string, draft: string | null) => boolean;
   onRemove: (id: string) => boolean;
@@ -86,8 +87,9 @@ function PromptQueueHeader({
   entry,
   items,
   onResume,
+  blocked,
   onClear,
-}: Pick<PromptQueueListProps, "entry" | "items" | "onResume" | "onClear">) {
+}: Pick<PromptQueueListProps, "entry" | "items" | "onResume" | "onClear" | "blocked">) {
   const t = useT();
   const itemsKey = items.map((item) => item.id).join();
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
@@ -117,6 +119,7 @@ function PromptQueueHeader({
       {!confirming && entry.paused && (
         <HeaderButton
           key="resume"
+          disabled={blocked}
           onClick={(event) => {
             onResume();
             focusComposerAfterKey(event);
@@ -157,6 +160,7 @@ export function PromptQueueList({
   entry,
   items,
   sendsNow,
+  blocked,
   onEdit,
   onEditDraft,
   onRemove,
@@ -276,6 +280,7 @@ export function PromptQueueList({
           entry={entry}
           items={items}
           onResume={onResume}
+          blocked={blocked}
           onClear={onClear}
         />
       )}
@@ -464,7 +469,7 @@ export function PromptQueueList({
                         sendsNow ? "promptQueue.sendNowLabel" : "promptQueue.steerLabel",
                         { position },
                       )}
-                      disabled={!item.canEdit || !item.canRemove}
+                      disabled={blocked || !item.canEdit || !item.canRemove}
                       className="h-7 w-auto shrink-0 gap-1.5 px-2 font-normal text-muted-foreground hover:text-foreground pointer-coarse:h-11"
                       onClick={() => {
                         setAnnouncement(

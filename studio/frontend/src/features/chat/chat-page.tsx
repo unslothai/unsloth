@@ -6170,10 +6170,10 @@ export function ChatPage({
         ) : null}
       </div>
 
-      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
+      <ChatProjectScopeContext.Provider value={(splitFocused ? chatSplit?.projectId : view.projectId) ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
-        chatKey={nativeAttachmentTargetKey}
+        chatKey={splitFocused ? shownChatKey : nativeAttachmentTargetKey}
         actionsBefore={actionsInSettings ? headerActions : null}
         actionsAfter={
           actionsInSettings ? (

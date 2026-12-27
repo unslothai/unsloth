@@ -198,6 +198,8 @@ test("only the owning pane watches the project panel's pending attachment", () =
 
 test("a pane waiting for focus cannot send with the outgoing settings", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /onResumeClick=\{settingsBlocked \? undefined : resumeQueue\}/);
+  assert.match(thread, /<PromptQueueStack [^>]*blocked=\{settingsBlocked\}/);
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
   assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
