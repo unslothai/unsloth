@@ -3368,6 +3368,7 @@ class InferenceOrchestrator:
                 estimate_message_tokens,
                 messages_without_unpriced_media,
                 prompt_budget,
+                reply_lends,
                 retrieval_budget,
                 truncate_oldest_messages,
             )
@@ -3565,11 +3566,17 @@ class InferenceOrchestrator:
                     prompt_budget(context_length, fit_max_tokens), compaction_headroom_ratio
                 )
                 - int(truncation.get("prompt_tokens_after") or 0),
+                lent = reply_lends(
+                    context_length,
+                    fit_max_tokens,
+                    int(truncation.get("prompt_tokens_after") or 0),
+                ),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
+                background = True,
             )
             fitted = recall["conversation"]
             truncation = {**truncation, **recall["counts"]}
@@ -4028,7 +4035,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
+                max_new_tokens = notes_tokens or cut_replies.cap(reply_cap),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4112,6 +4119,7 @@ class InferenceOrchestrator:
 
         # Same profile as the renderer, so no tool is dropped over a marker this model ignores.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -4139,6 +4147,10 @@ class InferenceOrchestrator:
             else None,
             max_new_tokens,
             reasoning_prefilled,
+        )
+        # Without a cap transformers sizes the reply to the free room; MLX reads the window as no cap itself.
+        reply_cap = (
+            max_new_tokens if _model_info.get("is_mlx") or cut_replies.left is not None else None
         )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
@@ -4410,6 +4422,8 @@ class InferenceOrchestrator:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,

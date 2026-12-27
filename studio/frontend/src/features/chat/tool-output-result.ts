@@ -5,7 +5,7 @@ import { stringifyToolResult, stripAnsi } from "../../lib/strip-ansi";
 
 const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 
-// Marks what backend _truncate cut from the middle.
+// Backend _truncate's middle cut.
 const OMITTED_GAP = "\n... [output omitted] ...\n";
 
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
@@ -46,7 +46,7 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
   const exitMatch = core.match(
-    /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
+    /^((?:Exit code -?\d+|The [a-z ]+ \(exit code 1\)):\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
   );
   const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
   if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
@@ -64,7 +64,7 @@ export function preferSanitizedFullToolOutput(
   full: string,
   result: string,
 ): string {
-  // Strip parts separately, or an open escape swallows the rest.
+  // Strip separately, or an open escape eats the rest.
   const status = result.match(TIMEOUT_STATUS_TAIL)?.[0] ?? "";
   const body = status ? result.slice(0, result.length - status.length) : result;
   const footer = body.lastIndexOf(TRUNCATION_FOOTER_MARKER);

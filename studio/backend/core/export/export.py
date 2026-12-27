@@ -27,6 +27,14 @@ except Exception as _unsloth_exc:
     _IS_MLX = False
     _UNSLOTH_IMPORT_ERROR = _unsloth_exc
 
+try:
+    from unsloth.disk_utils import gguf_folder_name
+except Exception:
+
+    def gguf_folder_name(name):
+        return "model"
+
+
 from huggingface_hub import HfApi, ModelCard
 from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymous, normalize_token
 from utils.hardware import clear_gpu_cache
@@ -671,14 +679,23 @@ def _own_staging(path):
         logger.warning(f"Could not register an export's temporary folder: {exc}")
 
 
+_CORE_STAGING = (
+    "unsloth-torchao-",
+    ".unsloth-torchao-",
+    ".unsloth-compressed-",
+    ".unsloth-merged-",
+    ".unsloth_gguf_dense_base_",
+    "unsloth_gguf_",
+)
+
+
 @contextlib.contextmanager
 def _own_core_staging():
-    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
     make = tempfile.mkdtemp
 
     def mkdtemp(*args, **kwargs):
         path = make(*args, **kwargs)
-        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+        if os.path.basename(path).startswith(_CORE_STAGING):
             _own_staging(path)
         return path
 
@@ -1641,6 +1658,13 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if self._merge_refusal:
+                        # Windows pages other programs off the card, so they alone never refuse an export.
+                        from core.inference.diffusion_memory import other_programs_mib
+                        free_vram, free_ram = budget
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
+                            weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
+                        )
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -2769,6 +2793,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_gguf(
         self,
         save_directory: str,
@@ -2851,7 +2876,9 @@ class ExportBackend:
                 model_tmp_root = tempfile.mkdtemp(prefix = "_tmp_model_", dir = abs_save_dir)
                 _own_staging(model_tmp_root)
                 model_tmp_path = Path(model_tmp_root)
-                _model_tmp = os.path.join(model_tmp_root, "model")
+                # llama.cpp's converter takes general.name from this folder.
+                named_after = repo_id if push_to_hub and repo_id else os.path.basename(abs_save_dir)
+                _model_tmp = os.path.join(model_tmp_root, gguf_folder_name(named_after))
                 # Resolve before anything can raise; the cleanup needs it too.
                 imatrix_path = _materialized_imatrix_path(_model_tmp, imatrix_file)
                 try:
@@ -3311,7 +3338,7 @@ class ExportBackend:
         parent = Path(destination).parent
         ensure_dir(parent)
         with tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent) as tmp_dir:
-            staged = os.path.join(tmp_dir, "adapter")
+            staged = os.path.join(tmp_dir, gguf_folder_name(Path(destination).name))
             saver(staged, adapter_format = "peft")
             self.current_tokenizer.save_pretrained(staged)
             if gguf_outtype:

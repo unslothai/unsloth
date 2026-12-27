@@ -14,8 +14,10 @@ export interface GenerateGateInput {
   external: boolean;
   switching: boolean;
   loraReload: string | null;
+  loraNote?: string | null;
   queueWaiting: boolean;
   canQueue: boolean;
+  computerProblem?: string | null;
 }
 
 export interface GenerateGate {
@@ -26,6 +28,8 @@ export interface GenerateGate {
 }
 
 export function generateGate(input: GenerateGateInput): GenerateGate {
+  if (input.computerProblem)
+    return { disabled: true, action: "generate", label: "Generate", notice: input.computerProblem };
   const switching = input.switching && !input.external;
   const reload = !input.external && input.loaded ? input.loraReload : null;
   const action: GenerateGate["action"] = reload
@@ -42,7 +46,7 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     disabled,
     action,
     label: action === "reload" ? RELOAD_AND_GENERATE_LABEL : action === "queue" ? "Queue" : "Generate",
-    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload,
+    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : (reload ?? input.loraNote ?? null),
   };
 }
 

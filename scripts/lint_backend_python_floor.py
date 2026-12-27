@@ -58,7 +58,6 @@ def targets() -> list[str]:
 def main() -> int:
     floor = declared_floor()
     target = f"{floor[0]}.{floor[1]}"
-    # Use the console script: vermin has no __main__, so `python -m vermin` always fails.
     vermin = shutil.which("vermin")
     if vermin is None:
         raise SystemExit(

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Callable, Iterable, Optional
@@ -13,6 +15,32 @@ from typing import Any, Callable, Iterable, Optional
 
 class StopRequested(RuntimeError):
     """Raised on Stop: broad ``except Exception`` handlers must re-raise it."""
+
+
+_MODULAR_LOGGER = "diffusers.modular_pipelines.modular_pipeline"
+
+
+class _QuietStopFilter(logging.Filter):
+    """A modular pipeline logs a traceback per nested block for any exception, a Stop included."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stops: tuple = (StopRequested,)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (
+            isinstance(sys.exc_info()[1], self.stops) and "Error in block" in record.getMessage()
+        )
+
+
+_quiet_stop_filter = _QuietStopFilter()
+
+
+def quiet_modular_stop(*extra: type) -> None:
+    """``extra``: stop exceptions of a pipeline's own beside ``StopRequested``."""
+    stops = _quiet_stop_filter.stops
+    _quiet_stop_filter.stops = stops + tuple(t for t in extra if t not in stops)
+    logging.getLogger(_MODULAR_LOGGER).addFilter(_quiet_stop_filter)
 
 
 def record_device_event() -> Any:
@@ -29,7 +57,7 @@ def record_device_event() -> Any:
             return None
         event.record()
         return event
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -43,7 +71,7 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """Run before each call: waits for call n-2 (older if quick), for all earlier once a wait took long_call_s."""
+    """Before each call: waits for call n-2 (older if quick), for all once a wait took long_call_s."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
@@ -65,7 +93,7 @@ def paced_check(
                 try:
                     if event.query():
                         break
-                except Exception:  # noqa: BLE001
+                except Exception:
                     break
                 busy = True
                 time.sleep(0.002)
@@ -98,7 +126,7 @@ def stop_before_calls(
         try:
             # first, so a stopped call has not onloaded its weights yet
             handles.append(register(before_call, prepend = True))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     try:
         yield
@@ -106,7 +134,7 @@ def stop_before_calls(
         for handle in handles:
             try:
                 handle.remove()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
 
@@ -137,7 +165,7 @@ def _settle_cut_step(denoiser: Any) -> None:
             stream.synchronize()
         for group in groups:
             group.offload_()
-    except Exception:  # noqa: BLE001 -- the next step is correct without this, it only frees memory
+    except Exception:  # only frees memory: the next step is correct without it
         pass
 
 

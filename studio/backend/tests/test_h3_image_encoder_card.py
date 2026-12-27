@@ -208,7 +208,10 @@ def test_out_of_memory_on_the_second_card_gives_layers_back_then_leaves_it(relea
         return real(*a, **k)
 
     monkeypatch.setattr(h3i, "qwen3vl_hidden_state", flaky)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     _latents(pipe, "a red bicycle")
+    assert set(forgotten) == {"diffusion"}
     plan = pipe._unsloth_h3_plan
     assert len(built) == 3 and plan.te_card is None and plan.dit_resident_blocks == 0
     assert pipe.text_encoder is None

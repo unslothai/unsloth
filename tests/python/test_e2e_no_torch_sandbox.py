@@ -24,7 +24,6 @@ INSTALL_PY = STUDIO_DIR / "install_python_stack.py"
 
 DATA_COLLATORS = DATASETS_DIR / "data_collators.py"
 CHAT_TEMPLATES = DATASETS_DIR / "chat_templates.py"
-HARDWARE_PY = HARDWARE_DIR / "hardware.py"
 
 STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
@@ -38,6 +37,14 @@ sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
 for _name in ("format_detection", "model_mappings", "iterable"):
     if _name in sys.modules:
         sys.modules["shipped." + _name] = sys.modules[_name]
+"""
+
+# Bare package for hardware.py's relative imports; the folder's __init__ never runs.
+_LOAD_HARDWARE = f"""
+import importlib, types
+sys.modules["shipped_hardware"] = types.ModuleType("shipped_hardware")
+sys.modules["shipped_hardware"].__path__ = [{str(HARDWARE_DIR)!r}]
+ns = vars(importlib.import_module("shipped_hardware.hardware"))
 """
 
 
@@ -73,11 +80,12 @@ def _run_in_sandbox(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
+    # Studio's real modules answer whatever a test does not stub.
     return subprocess.run(
         [str(py), "-c", code],
         capture_output = True,
         timeout = timeout,
-        env = env,
+        env = env or {**os.environ, "PYTHONPATH": str(BACKEND_DIR)},
     )
 
 
@@ -132,7 +140,9 @@ def _write_structlog_stub(sandbox: Path) -> None:
 def _write_hardware_stub(sandbox: Path) -> None:
     hw_dir = sandbox / "utils" / "hardware"
     hw_dir.mkdir(parents = True, exist_ok = True)
-    (sandbox / "utils" / "__init__.py").write_text("", encoding = "utf-8")
+    (sandbox / "utils" / "__init__.py").write_text(
+        f"__path__.append({str(BACKEND_DIR / 'utils')!r})\n", encoding = "utf-8"
+    )
     (hw_dir / "__init__.py").write_text(
         "def dataset_map_num_proc(n=None): return n\n",
         encoding = "utf-8",
@@ -424,9 +434,7 @@ class TestEdgeCasesBrokenTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             result = ns['detect_hardware']()
             assert result == ns['DeviceType'].CPU, f"Expected CPU, got {{result}}"
             print("OK: detect_hardware returned CPU")
@@ -458,9 +466,7 @@ class TestEdgeCasesBrokenTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             result = ns['detect_hardware']()
             assert result == ns['DeviceType'].CPU, f"Expected CPU, got {{result}}"
             print("OK: detect_hardware returned CPU with fake torch (no CUDA)")
@@ -524,9 +530,7 @@ class TestHardwareDetectionNoTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             device = ns['detect_hardware']()
             assert device == ns['DeviceType'].CPU
             assert ns['CHAT_ONLY'] is True
@@ -543,9 +547,7 @@ class TestHardwareDetectionNoTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             versions = ns['get_package_versions']()
             assert versions['torch'] is None, f"Expected torch=None, got {{versions['torch']}}"
             assert versions['cuda'] is None, f"Expected cuda=None, got {{versions['cuda']}}"
@@ -560,17 +562,10 @@ class TestHardwareDetectionNoTorch:
         _write_structlog_stub(sandbox_dir)
         _write_hardware_stub(sandbox_dir)
 
-        hw_sandbox = sandbox_dir / "hw_pkg"
-        hw_sandbox.mkdir()
-        (hw_sandbox / "__init__.py").write_text("", encoding = "utf-8")
-        shutil.copy2(HARDWARE_PY, hw_sandbox / "hardware.py")
-
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(hw_sandbox / 'hardware.py')!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             assert callable(ns['detect_hardware'])
             assert callable(ns['get_package_versions'])
             assert callable(ns['is_apple_silicon'])

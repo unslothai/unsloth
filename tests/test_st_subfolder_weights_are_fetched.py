@@ -282,7 +282,7 @@ def test_an_explicit_format_request_keeps_both_for_such_a_repo(modules_json, mon
 
 
 def test_a_module_path_is_not_read_as_a_glob(modules_json, monkeypatch):
-    """ignore_patterns are globs, so "[" in a filename is a character class."""
+    """ignore_patterns are globs: "[" in a filename is a character class."""
     modules_json(EMBEDDINGGEMMA)
     files = ["modules.json", "model.safetensors", "weird[1].bin", "2_Dense/pytorch_model.bin"]
     patterns = _ignores("org/st-bin-dense", monkeypatch, siblings = files)

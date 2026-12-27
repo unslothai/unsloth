@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL="ep=N,pp=2" (gloo, 4 and 8 CPU ranks): the ranks of a pipeline stage split the routed experts of its
-layers. Losses, the router auxiliary loss, gradients and the saved adapter match one process, with gradient
-checkpointing and in 4-bit too; the checkpoint resumes on the same layout, without expert parallel and on one process.
-dp=2,pp=2 is the same run with every rank holding all experts of its stage."""
+"""ep=N,pp=2 (gloo, CPU): a stage's ranks split its layers' routed experts; results match one
+process. With dp=2,pp=2 every rank holds all experts of its stage.
+"""
 
 from __future__ import annotations
 
@@ -144,13 +143,12 @@ def _needs_fused_experts():
 
 
 def _router_loss():
-    """Whether TRL can switch the router loss on; an older one trains without it."""
+    """An older TRL trains without it."""
     import trl
     return hasattr(trl.SFTConfig, "router_aux_loss_coef")
 
 
 def _wrapper_fixture(out, family):
-    """A small random checkpoint of a published multimodal MoE class, trained on text."""
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
@@ -242,7 +240,7 @@ def _run(
     mode = "plain",
     family = "qwen3_moe",
 ):
-    """Every rank's record, rank 0 first; a run of this name is reused."""
+    """A run of this name is reused."""
     if not (out / f"{name}.0.json").exists():
         args = [name, str(accumulate), str(resume), mode, family]
         codes, text = _launch(out, name, world, layout, args)
@@ -253,7 +251,7 @@ def _run(
 
 
 def _launch(out, name, world, layout, args):
-    """(exit codes, end of the logs) of one process per rank; the first failure ends the others."""
+    """(exit codes, end of the logs); the first failure ends the others."""
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
@@ -342,11 +340,11 @@ def test_matches_one_process(work, mode, layout, world):
     if "ep=" in layout and mode == "attention":
         assert all(any(".experts." in n for n in r["frozen"]) for r in ranks)
     elif "ep=" in layout:
-        # Pipeline stages are the outer axis: ranks 0 .. dp - 1 hold the first two layers, two of four experts each.
+        # Stages are the outer axis: ranks 0 .. dp - 1 hold the first two layers.
         assert [r["layers"] for r in ranks] == [["0", "1"]] * dp + [["2", "3"]] * dp
     else:
         assert not any(r["experts"] for r in ranks)
-    # The 4-bit experts of one process and of a rank's half dequantize the same codes in another order.
+    # A rank's half of the 4-bit experts dequantizes in another order.
     tolerance = 2e-3 if mode == "qlora" else 2e-4
     for r in ranks:
         assert r["loss"] == pytest.approx(one["loss"], abs = tolerance)
@@ -368,7 +366,7 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
     _wrapper_fixture(work, family)
     kwargs = dict(mode = mode, family = family)
     if "qlora" in mode:
-        # One CPU process keeps stacked experts in 16-bit: compare with expert parallel alone, which quantizes them.
+        # One CPU process keeps stacked experts in 16-bit: compare with ep alone.
         reference = f"{family}-ep-{mode}"
         one = _run(work, reference, 2, "ep=2", **kwargs)[0]
     else:
@@ -408,7 +406,7 @@ def test_rows_kept_for_the_recompute_change_nothing(work):
 
 
 def kept_rows_change_nothing(work, layout, family):
-    """UNSLOTH_EP_KEEP_ROWS with checkpointing: every kept row is used, losses and adapter as without it."""
+    """Every kept row is used; losses and adapter as without it."""
     _needs_fused_experts()
     sent = _run(work, f"{layout}-gc", 4, layout, mode = "gc", family = family)
     kept = _run(work, f"{layout}-gc-keep", 4, layout, mode = "gc-keep", family = family)

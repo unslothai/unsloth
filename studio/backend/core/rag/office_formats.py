@@ -754,6 +754,10 @@ def _drawing_lines(root: ET.Element) -> list[str]:
                 if line:
                     lines.append(line)
             in_table.update(node.iter(_q("a", "p")))
+        elif node.tag == _q("c", "title"):
+            text = node.findtext("c:tx/c:strRef/c:strCache/c:pt/c:v", "", _NS)
+            if text.strip():
+                lines.append(text)
         elif node.tag == _q("a", "p") and node not in in_table:
             text = _numbered_paragraph(node, lists)
             if text.strip():

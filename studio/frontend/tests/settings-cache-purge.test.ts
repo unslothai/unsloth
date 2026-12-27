@@ -125,16 +125,12 @@ const apiEntry = (
 ): Record<string, unknown> => ({
   key,
   group: "packages",
-  // biome-ignore lint/style/useNamingConvention: API schema
   opt_in: false,
   paths: [`/cache/${key}`],
-  // biome-ignore lint/style/useNamingConvention: API schema
   size_bytes: 1000,
-  // biome-ignore lint/style/useNamingConvention: API schema
   entry_count: 2,
   present: true,
   purgeable: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   blocked_reason: null,
   ...overrides,
 });
@@ -143,13 +139,9 @@ const apiInventory = (
   caches: Record<string, unknown>[],
 ): Record<string, unknown> => ({
   caches,
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_bytes: 1000,
-  // biome-ignore lint/style/useNamingConvention: API schema
   reclaimable_bytes: 1000,
-  // biome-ignore lint/style/useNamingConvention: API schema
   free_bytes: 42,
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_disk_bytes: 100,
 });
 
@@ -159,14 +151,11 @@ test("a purge posts cache keys and nothing that could be a path", async () => {
       results: [
         {
           key: "uv",
-          // biome-ignore lint/style/useNamingConvention: API schema
           freed_bytes: 5,
-          // biome-ignore lint/style/useNamingConvention: API schema
           removed_entries: 1,
           errors: [],
         },
       ],
-      // biome-ignore lint/style/useNamingConvention: API schema
       freed_bytes: 5,
       inventory: apiInventory([]),
     }),
@@ -201,7 +190,6 @@ test("the inventory maps the API's snake_case into the app's shape", async () =>
     json(
       apiInventory([
         apiEntry("uv"),
-        // biome-ignore lint/style/useNamingConvention: API schema
         apiEntry("hf_hub", { opt_in: true, group: "models" }),
       ]),
     ),
@@ -220,18 +208,13 @@ test("a bulk clear leaves out the model cache, the blocked and the empty", () =>
   const inventory = api.inventoryFromApi(
     apiInventory([
       apiEntry("uv"),
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiEntry("hf_hub", { opt_in: true }),
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiEntry("hf_datasets", { opt_in: true }),
       apiEntry("triton", {
         purgeable: false,
-        // biome-ignore lint/style/useNamingConvention: API schema
         blocked_reason: "sits inside the protected folder /outputs",
       }),
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiEntry("numba", { present: false, size_bytes: 0, entry_count: 0 }),
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiEntry("vllm", { size_bytes: 0, entry_count: 0 }),
     ]),
   );
@@ -241,7 +224,6 @@ test("a bulk clear leaves out the model cache, the blocked and the empty", () =>
 test("a cache that measures zero bytes but holds entries is still cleared", () => {
   const { api } = loadApi(() => json({}));
   const inventory = api.inventoryFromApi(
-    // biome-ignore lint/style/useNamingConvention: API schema
     apiInventory([apiEntry("triton", { size_bytes: 0, entry_count: 40000 })]),
   );
   assert.deepEqual(api.bulkPurgeKeys(inventory), ["triton"]);

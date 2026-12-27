@@ -38,6 +38,16 @@ export function isSavedHistoryReconciliationSuperseded(
   return refreshGenerations.get(threadId) !== generation;
 }
 
+// Written together when a reply ends; checkpoints of a running one have no timing.
+const REPLY_STATISTICS = ["timing", "serverTimings", "contextUsage", "responseDetails", "stopReason"];
+
+function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!metadata?.timing || readIncompleteInfo({ custom: metadata })?.reason === "cancelled") return {};
+  return Object.fromEntries(
+    REPLY_STATISTICS.flatMap((key) => (metadata[key] === undefined ? [] : [[key, metadata[key]]])),
+  );
+}
+
 function contentProjectionKey(content: unknown): string {
   const { raw, carried } = generationRawContent(content);
   return `${raw}\0${JSON.stringify(carried)}`;
@@ -146,14 +156,20 @@ export function reconcileOrdinarySavedMessagesInExport(
 
     changed = true;
     const savedReplay = stored.metadata?.geminiContinuationReplay;
+    const statistics = savedReplyStatistics(stored.metadata);
     const nextCustom = {
       ...custom,
+      ...statistics,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
       ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
-    const metadata = { ...item.message.metadata, custom: nextCustom };
+    const metadata = {
+      ...item.message.metadata,
+      custom: nextCustom,
+      ...(statistics.timing ? { timing: statistics.timing } : {}),
+    };
     return {
       ...item,
       message: {

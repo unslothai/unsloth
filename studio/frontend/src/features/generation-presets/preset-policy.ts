@@ -69,6 +69,10 @@ export function shouldApplyModelDefaults(
   return !supersededByUser && (alreadySeeded || !storedRecipe);
 }
 
+export function reloadedValue<Value>(current: Value, formerDefault: Value, nextDefault: Value): Value {
+  return current === formerDefault ? nextDefault : current;
+}
+
 /** Without restore, a Default-only store is a fresh page. */
 export function hydratedParams<Params>(
   currentParams: Params,

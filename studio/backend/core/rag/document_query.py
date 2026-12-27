@@ -30,6 +30,15 @@ _KNOWLEDGE_BASE_TARGET = re.compile(
 )
 
 
+_MAX_PICKED_KBS = 50
+
+
+def picked_kb_ids(rag_scope: dict) -> list[str]:
+    more = rag_scope.get("kb_ids")
+    ids = [rag_scope.get("kb_id"), *(more if isinstance(more, list) else [])]
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:_MAX_PICKED_KBS]
+
+
 def requested_document_set_size(query: str, *, project: bool = False) -> int | None:
     """Number of files requested, 0 for an unspecified group, or None for ordinary search."""
     request = _DOCUMENT_OVERVIEW.match(query)

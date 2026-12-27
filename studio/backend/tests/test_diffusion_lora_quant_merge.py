@@ -20,7 +20,9 @@ GROUP = 16
 def _roomy_host(monkeypatch):
     # The host's own free RAM can sit below the backup reserve (7 GB CI runners).
     from core.inference import diffusion_memory
+
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     # Resident merges need no group offload refresh, which imports diffusers, absent on CPU CI.
     monkeypatch.setattr(lf, "_refresh_group_offload", lambda roots: None)
 
