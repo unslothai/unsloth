@@ -4456,7 +4456,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         display_name: loadResp.display_name ?? candidate.id,
         is_gguf: loadResp.is_gguf ?? candidate.kind === "gguf",
       });
-      // llama-server settings a managed engine or DiffusionGemma does not take.
       const noServerTuning =
         engine !== "auto" || (loadResp.is_diffusion ?? false);
       const committedSlots = noServerTuning ? null : (config.nParallel ?? null);
