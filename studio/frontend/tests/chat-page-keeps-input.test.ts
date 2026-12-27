@@ -157,6 +157,10 @@ test("marks on a waiting page stay with its chat", async () => {
   show("single:a", "single:b");
   followTabs(store().tabs, before);
   assert.equal(useAnnotateMarks.getState().documents.key!.chat, "single:a");
+  store().adoptChat("single:a", "single:saved");
+  assert.equal(useAnnotateMarks.getState().documents.key!.chat, "single:saved");
+  store().forgetChat("single:saved");
+  assert.equal(useAnnotateMarks.getState().documents.key, undefined);
 });
 
 test("the panel draws its pages in a fixed order, as a frame that is moved starts anew", () => {

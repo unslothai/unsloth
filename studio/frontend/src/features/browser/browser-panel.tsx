@@ -2851,7 +2851,6 @@ export const BrowserPanel = memo(function BrowserPanel({
   useEffect(() => {
     for (const tab of keepable) {
       const on = tab.chat !== shownChat;
-      // Back in its chat, it waits until it is in front.
       if (currentEntry(tab).kind === "file" && (on || tab.id === activeTabId)) sendFrameCommand(tab.id, { command: "pause", on });
     }
   }, [keepable, shownChat, activeTabId]);

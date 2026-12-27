@@ -137,7 +137,6 @@ function TextFile({
     (frame: HTMLIFrameElement) => tabId ? registerArtifactFrame(tabId, frame) : undefined,
     [tabId],
   );
-  // Whole seconds, so a page that keeps reporting does not update its tab each time.
   const onUsedChange = useCallback(
     (used: boolean) => tabId && useBrowserStore.getState().updateTab(tabId, { typedAt: used ? Math.floor(Date.now() / 1000) * 1000 : undefined }),
     [tabId],

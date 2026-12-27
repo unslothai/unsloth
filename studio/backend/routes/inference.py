@@ -4340,7 +4340,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
-        // While its chat is not on screen, a kept page waits: timers, drawing, sound and video.
         const installPause = () => {
           let paused = false;
           const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
@@ -4366,7 +4365,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             item.pause ? item.pause() : item.suspend();
             wait(item);
           };
-          // What the page starts or stops itself while it waits counts once it goes on.
           for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
             const proto = window[kind]?.prototype, start = proto?.[go];
             if (!start) continue;
@@ -4377,7 +4375,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
               }
               forget();
               playing.add(this);
-              // The wait itself is no error for the page.
               return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
             };
             for (const name of stops) {
@@ -4388,7 +4385,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
               };
             }
           }
-          // Autoplay starts without play(), and a new context starts late: only they themselves tell.
           const started = ({ target }) => {
             playing.add(target);
             forget();
@@ -4429,7 +4425,6 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
               return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
             }
             for (const [item, [src, shown]] of stopped) {
-              // With another src, or taken out of the page, it had stopped.
               if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
             }
             stopped.clear();
