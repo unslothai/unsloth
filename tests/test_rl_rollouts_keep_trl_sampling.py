@@ -139,3 +139,20 @@ def test_end_token_still_comes_from_the_model():
     out = _rollout(model, temperature = 1.0)
     rows = out.sequences[:, 4:].tolist()
     assert all(set(row[row.index(3) + 1 :]) <= {0} for row in rows if 3 in row)
+
+
+@pytest.mark.parametrize("trainer_bans", [None, [7]], ids = ["tokenizer", "processor"])
+def test_rows_without_a_token_are_never_sampled(trainer_bans):
+    """With a processor TRL passes `suppress_tokens = [image_token_id]`."""
+    tokenizer_utils = pytest.importorskip("unsloth_zoo.tokenizer_utils")
+    model = _model()
+    tokenizer_utils._suppress_padded_rows(model, 100, 128)
+    with torch.no_grad():
+        model.lm_head.weight[100:] *= 5
+    own = model.generation_config.to_dict()
+    out = _rollout(model, suppress_tokens = trainer_bans)
+    for scores in out.scores:
+        assert torch.isinf(scores[:, 100:]).all()
+        assert bool(torch.isinf(scores[:, 7]).all()) == (trainer_bans is not None)
+    assert int(out.sequences[:, 4:].max()) < 100
+    assert trainer_bans in (None, [7]) and model.generation_config.to_dict() == own

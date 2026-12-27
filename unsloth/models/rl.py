@@ -261,6 +261,17 @@ def _caller_sampling_only(model, kwargs):
     generation_config = kwargs.get("generation_config", None)
     if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
+    # With a processor TRL bans the image token, and that list replaces the model's own.
+    banned = getattr(generation_config, "suppress_tokens", None)
+    if banned is not None:
+        config = getattr(model, "config", None)
+        config = getattr(config, "get_text_config", lambda: config)()
+        # Rows of add_new_tokens(pad_to_multiple_of = ...) that have no token: they decode to nothing.
+        padded = getattr(config, "unsloth_vocab_pad_ids", None)
+        if padded:
+            generation_config = copy.copy(generation_config)
+            generation_config.suppress_tokens = list(dict.fromkeys([*banned, *padded]))
+            kwargs = {**kwargs, "generation_config": generation_config}
     model_config = getattr(model, "generation_config", None)
     if not _generate_accepts_use_model_defaults():
         # The value at which each field does nothing.
