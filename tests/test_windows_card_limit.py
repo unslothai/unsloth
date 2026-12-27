@@ -10,7 +10,8 @@ import torch
 
 import unsloth  # noqa: F401
 from unsloth import _windows_card_limit as wcl
-from unsloth.models import _utils
+from unsloth.models import _utils, gguf_packed
+from unsloth.models import loader_utils as lu
 
 GIB = 1 << 30
 
@@ -34,6 +35,41 @@ def test_the_packed_layer_that_trains_on_int8_keeps_nothing(monkeypatch):
     layer[1]._unsloth_gguf_int8_ok = True
     monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: [layer])
     assert _utils._kept_decoded_bytes(None) == 2 * 8 * 4
+
+
+@pytest.mark.parametrize("zoo_takes_margin", [True, False])
+def test_the_load_hands_the_margin_to_the_planner(monkeypatch, zoo_takes_margin):
+    import unsloth_zoo.device_map_planner as planner
+
+    got = []
+    plan = types.SimpleNamespace(
+        layers = 0, offload_embedding = True, device_plan = None, notes = [], describe = lambda: "x"
+    )
+
+    def newer(
+        name,
+        *,
+        max_memory,
+        seq_len,
+        margin_bytes = 0,
+    ):
+        got.append(margin_bytes)
+        return plan
+
+    def older(name, *, max_memory, seq_len):
+        got.append(None)
+        return plan
+
+    monkeypatch.setattr(planner, "plan_block_swap", newer if zoo_takes_margin else older)
+    monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cuda", raising = False)
+    monkeypatch.setattr(lu, "is_distributed", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: 15 * GIB)
+    monkeypatch.setattr(wcl, "_watched", lambda device: True)
+    assert lu.resolve_auto_block_swap("sequential", "some/model", max_seq_length = 2048)[2]
+    assert got == [wcl._PLAN_MARGIN if zoo_takes_margin else None]
+    assert gguf_packed.GgufPackedPlannerSizes.keeps_decoded_layer
 
 
 def test_a_plan_leaves_room_on_windows_only(monkeypatch):
