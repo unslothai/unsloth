@@ -3327,34 +3327,34 @@ def _guard_vae_card(
             **guard_kwargs,
             "device_memory": reclaimable_snapshot_device_memory(guard_target),
         }
-    verdict = raise_on_image_activation_shortfall(**vae_kwargs)
-    if verdict.action != ACTIVATION_TILE or restore_vae is not None:
-        return None, False
-    restore, tiled = engage_vae_tiling(pipe, logger = logger)
-    try:
-        if not tiled and not verdict.overridden:
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
-        elif (
-            int(vae_kwargs.get("batch_size") or 1) > 1
-            and vae_kwargs.get("vae_sliced")
-            and not verdict.overridden
-            and not vae_is_sliced(getattr(pipe, "vae", None))
-        ):
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
-    except ValueError:
-        # The refusal: the caller never receives the handle, so undo the tiling here.
-        if restore is not None:
-            restore()
-        raise
-    except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
-        (logger or get_logger(__name__)).warning(
-            "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
-        )
-    except BaseException:
-        if restore is not None:
-            restore()
-        raise
-    return restore, tiled
+        verdict = raise_on_image_activation_shortfall(**vae_kwargs)
+        if verdict.action != ACTIVATION_TILE or restore_vae is not None:
+            return None, False
+        restore, tiled = engage_vae_tiling(pipe, logger = logger)
+        try:
+            if not tiled and not verdict.overridden:
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
+            elif (
+                int(vae_kwargs.get("batch_size") or 1) > 1
+                and vae_kwargs.get("vae_sliced")
+                and not verdict.overridden
+                and not vae_is_sliced(getattr(pipe, "vae", None))
+            ):
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
+        except ValueError:
+            # The refusal: the caller never receives the handle, so undo the tiling here.
+            if restore is not None:
+                restore()
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
+            (logger or get_logger(__name__)).warning(
+                "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
+            )
+        except BaseException:
+            if restore is not None:
+                restore()
+            raise
+        return restore, tiled
 
 
 def _guard_layer_cards(
