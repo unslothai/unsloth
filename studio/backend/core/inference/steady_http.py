@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The HTTP client for chat providers: survives a dropped idle connection and always sends valid UTF-8."""
-
 from __future__ import annotations
 
 import time
@@ -30,7 +28,6 @@ class SteadyAsyncClient(httpx.AsyncClient):
             return super().build_request(*args, **{**kwargs, "json": valid_unicode(kwargs["json"])})
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        """Sends again when a server closed the kept connection between two requests, as after a slow tool."""
         while True:
             fresh = sent = answered = False
 
@@ -48,7 +45,7 @@ class SteadyAsyncClient(httpx.AsyncClient):
             try:
                 return await super().send(request, **kwargs)
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
-                # Ends: each failure drops one pooled connection, and a fresh one is never retried.
+                # Terminates: each retry uses up a pooled connection, and a fresh one is never retried.
                 reused = sent and not fresh and not self.is_closed
                 if not reused or answered or time.monotonic() - started > _STALE_CONNECTION_S:
                     raise

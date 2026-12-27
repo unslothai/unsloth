@@ -43,8 +43,6 @@ def _history_fault(messages):
 
 
 class _Server:
-    """Answers one request per connection, then closes it only once the next request arrives."""
-
     def __init__(
         self,
         keep = False,
@@ -301,7 +299,6 @@ def test_results_folded_for_templates_without_a_tool_role_count_as_answers(conte
     whole = [*_OPEN[:3], {"role": "tool", "tool_call_id": "b", "content": content}, _OPEN[3]]
     folded = _coalesce_consecutive_user_turns(fold_tool_results_into_user(whole))
     assert _strip_provider_synthetic_tool_history(folded) == folded
-    # Open calls are closed before folding, and only once.
     first = fold_tool_results_into_user(_strip_provider_synthetic_tool_history(list(_OPEN)))
     assert _strip_provider_synthetic_tool_history(first) == first
     assert json.dumps(first).count("interrupted") == 1
@@ -348,7 +345,6 @@ def test_windows_console_output_reaches_the_server(oem, page, shell, tmp_path, m
         # The doubled slash keeps Git Bash from reading /c as a drive.
         out = tools._bash_exec("cmd //c run.bat", session_id = "s", disable_sandbox = True)
     if page in (oem, 65001):
-        # Another code page than the console's shows wrong letters, but is still sent.
         assert expected in out.split("\x01")[0]
     assert "\x01\x02\x03" in out
 
