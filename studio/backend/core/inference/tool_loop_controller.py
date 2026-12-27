@@ -1613,6 +1613,9 @@ class ToolLoopController:
         self._nothing_new = 0
         self._errors: set[tuple[str, int]] = set()
         self._same_errors = 0
+        # What the last picture, clip or sound failed with, now and before this batch.
+        self._media_error: int | None = None
+        self._media_error_before: int | None = None
         self._contents: deque[tuple[str, int]] = deque(maxlen = 4)
         self._same_contents = self._same_content = 1
         self._awaiting_user = False
@@ -1637,6 +1640,7 @@ class ToolLoopController:
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
+        self._media_error_before = self._media_error
         self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
             in self._allowed_tool_names
@@ -2029,6 +2033,11 @@ class ToolLoopController:
             self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
         elif not self._nothing_new:
             self._same_errors = 0
+        if makes_media(decision.tool_name) or not failed:
+            # Every run is new work, so a refusal the model cannot change would be asked for again and again.
+            self._media_error = output if failed else None
+            if failed and output == self._media_error_before:
+                self._force_final_answer = True
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,

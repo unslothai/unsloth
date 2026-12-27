@@ -1744,3 +1744,41 @@ def test_the_same_command_twice_in_one_batch_runs_once():
         assert again.action == "duplicate"
         controller.record_noop(again)
     assert not controller.force_final_answer
+
+
+_REFUSED = "Error: no downloaded image model matches 'org/model'."
+
+
+@pytest.mark.parametrize(
+    ("steps", "ends"),
+    [
+        # Another prompt each time, the same refusal: the user hears it after the second.
+        ([("generate_image", _REFUSED)], False),
+        ([("generate_image", _REFUSED), ("generate_image", _REFUSED)], True),
+        ([("generate_image", _REFUSED), ("generate_image", "Error: busy.")], False),
+        ([("generate_image", _REFUSED), ("python", "42"), ("generate_image", _REFUSED)], False),
+        (
+            [("generate_image", _REFUSED), ("python", "Error: x"), ("generate_image", _REFUSED)],
+            True,
+        ),
+        ([("python", "Error: x"), ("python", "Error: x")], False),
+    ],
+)
+def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, (name, result) in enumerate(steps):
+        controller.begin_batch()
+        controller.record_result(
+            controller.prepare_call(_call(name, {"prompt": f"try {i}", "code": str(i)})), result
+        )
+    assert controller.force_final_answer is ends
+
+
+def test_two_pictures_refused_in_one_batch_leave_the_model_a_second_try():
+    controller = ToolLoopController(tools = [_tool("generate_image")])
+    controller.begin_batch()
+    for i in range(2):
+        controller.record_result(
+            controller.prepare_call(_call("generate_image", {"prompt": f"p{i}"})), _REFUSED
+        )
+    assert not controller.force_final_answer
