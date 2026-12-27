@@ -319,7 +319,14 @@ _HINT = (
         (repeated_result_message("python", 3, "a\nb"), "finished, last line: b"),
         (f"a\nb\n\n{_same_content_note('python', 3)}", "finished, last line: b"),
         (f"b{_HINT}", "finished, last line: b"),
-        ("Hint: turn left", "finished, last line: Hint: turn left"),
+        ("a\nHint: turn left", "finished, last line: Hint: turn left"),
+        (_HINT.strip(), f"finished, last line: {_HINT.strip()}"[:141]),
+        (
+            "a\n[it returned exactly this again]",
+            "finished, last line: [it returned exactly this again]",
+        ),
+        (f"{_TRACE}\r\n{_HINT}", f"failed, exit code 1: {_ERROR}"),
+        (f"Exit code 1:\nchat:{TOOL_ERROR_NUDGE}\n{_ERROR}", f"failed, exit code 1: {_ERROR}"),
         (f"see:{TOOL_ERROR_NUDGE}", f"finished, last line: {TOOL_ERROR_NUDGE.strip()}"[:142]),
     ],
 )
@@ -331,6 +338,32 @@ def test_the_list_quotes_the_command_and_not_the_notes_under_its_result(body, ex
     for text in (sent, f"{sent}\n\n{BUDGET_EXHAUSTED_NUDGE}" if failed else sent):
         (exchange,) = turn_record._exchanges(call(1, "python", text, code = "x"))
         assert turn_record._call_line(exchange).text == f"python x: {expected}"
+
+
+def test_every_hint_studio_writes_is_known_as_its_own(monkeypatch):
+    import sys
+
+    from core.inference import science_packages, tools
+    from core.inference.tool_loop_controller import own_output
+
+    monkeypatch.setattr(science_packages, "_problem", "ERROR: no network\n[notice] update pip\nbye")
+    monkeypatch.setattr(science_packages, "_add", lambda *_: None)
+    installed = iter([False, True])
+    monkeypatch.setattr(science_packages, "_installed", lambda name: next(installed))
+    missing = "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/data/a.csv'"
+    monkeypatch.setattr(sys, "platform", "linux")
+    hints = [
+        tools._missing_path_hint(missing, "/work"),
+        tools._missing_path_hint(missing, "/work", full_access = True),
+        science_packages.add_what_a_run_lacked("No module named 'scipy'"),
+        f"\nHint: {science_packages._why_missing({'scipy'})}",
+    ]
+    monkeypatch.setattr(sys, "platform", "win32")
+    mangled = "ls: cannot access 'C:Usersme': No such file or directory"
+    hints.append(tools._missing_path_hint(mangled, "/work", full_access = True))
+    for hint in hints:
+        assert hint.startswith("\nHint: ")
+        assert own_output(f"b{hint}") == "b"
 
 
 def test_each_call_of_a_batch_is_listed():
