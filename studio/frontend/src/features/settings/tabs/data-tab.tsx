@@ -224,6 +224,12 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     };
   }, [ragAvailabilityUnknown]);
 
+  const confirmDeleteMessages = useChatPreferencesStore(
+    (state) => state.confirmDeleteMessages,
+  );
+  const setConfirmDeleteMessages = useChatPreferencesStore(
+    (state) => state.setConfirmDeleteMessages,
+  );
   const confirmDeleteChats = useChatPreferencesStore(
     (state) => state.confirmDeleteChats,
   );
@@ -592,6 +598,16 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             aria-label={t("settings.data.confirmBeforeDeleting")}
             checked={confirmDeleteChats}
             onCheckedChange={setConfirmDeleteChats}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.data.confirmDeletingMessages")}
+          description={t("settings.data.confirmDeletingMessagesDescription")}
+        >
+          <Switch
+            aria-label={t("settings.data.confirmDeletingMessages")}
+            checked={confirmDeleteMessages}
+            onCheckedChange={setConfirmDeleteMessages}
           />
         </SettingsRow>
         <SettingsRow

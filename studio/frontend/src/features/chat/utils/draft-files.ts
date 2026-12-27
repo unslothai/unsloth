@@ -13,7 +13,6 @@ type SavedFile = { origin?: string; pasted?: string; file?: File; bytes?: ArrayB
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
-/** Keys of queued prompts, which the draft limit neither counts nor removes. */
 export const QUEUED_FILES_PREFIX = "queued:";
 const UNSAVED_KEY = /^chat-draft:(query|temporary)-/;
 
@@ -31,7 +30,7 @@ function drafts(): Database["drafts"] {
 const kept = new Map<string, readonly File[]>();
 // IndexedDB returns copies. A name, size and timestamp can also match a different file.
 const origins = new WeakMap<File, string>();
-let writes: Promise<unknown> = Promise.resolve();
+let writes = Promise.resolve();
 const revisions = new Map<string, string | number | undefined>();
 const revisionOf = (row?: SavedFiles) => row?.revision ?? row?.savedAt;
 const moves = new Map<string, Promise<unknown>>();
@@ -94,15 +93,19 @@ export function unsentFiles(key: string, shown: readonly File[], refused: readon
   return [...shown, ...refused.filter((file) => saved.includes(file) && !shown.some((other) => sameFile(other, file)))];
 }
 
+function queueWrite(write: () => Promise<void>): Promise<void> {
+  writes = writes.then(write).catch(() => undefined);
+  return writes;
+}
+
 export function keepDraftFiles(key: string, files: readonly File[]): Promise<void> {
   const before = kept.get(key);
-  if (before?.length === files.length && files.every((file, index) => sameFile(file, before[index]!))) return writes as Promise<void>;
+  if (before?.length === files.length && files.every((file, index) => sameFile(file, before[index]!))) return writes;
   kept.set(key, files);
-  if (UNSAVED_KEY.test(key)) return writes as Promise<void>;
-  writes = writes.then(async () => {
+  if (UNSAVED_KEY.test(key)) return writes;
+  return queueWrite(async () => {
     if (kept.get(key) === files) await persistFiles(key, files);
-  }).catch(() => undefined);
-  return writes as Promise<void>;
+  });
 }
 
 async function persistFiles(key: string, files: readonly File[], expected?: { revision: string | number | undefined }) {
@@ -163,47 +166,37 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
     kept.set(from, none);
   });
   moves.set(to, taken);
-  moves.set(
-    from,
-    taken.then(() => {
-      writes = writes
-        .then(async () => {
-          const table = drafts();
-          await table.db.transaction("rw", table, async () => {
-            const there = await table.get(from);
-            if (kept.get(from) !== none) return;
-            if (revisionOf(there) === revisions.get(from)) await table.delete(from);
-            else kept.delete(from);
-          });
-        })
-        .catch(() => undefined);
-      return writes;
-    }),
-  );
+  const clearSource = async () => {
+    const table = drafts();
+    await table.db.transaction("rw", table, async () => {
+      const there = await table.get(from);
+      if (kept.get(from) !== none) return;
+      if (revisionOf(there) === revisions.get(from)) await table.delete(from);
+      else kept.delete(from);
+    });
+  };
+  moves.set(from, taken.then(() => queueWrite(clearSource)));
   return files;
 }
 
 export function returnDraftFiles(key: string, files: Promise<readonly File[]>): void {
-  const restore = Promise.all([moves.get(key), files]).then(([, mine]) => {
-    writes = writes.then(async () => {
-      let current = kept.get(key);
-      while (kept.get(key) === current) {
-        const row = await readDraftRecord(key);
-        if (kept.get(key) !== current) return;
-        const theirs = row.revision === revisions.get(key) ? [] : row.files;
-        if (!mine.length) {
-          kept.set(key, theirs);
-          revisions.set(key, row.revision);
-          return;
-        }
-        const restored = new Set(theirs.map((file) => origins.get(file)));
-        current = [...theirs, ...mine.filter((file) => !restored.has(origins.get(file)))];
-        kept.set(key, current);
-        if (row.failed || UNSAVED_KEY.test(key) || await persistFiles(key, current, row)) return;
+  const restore = Promise.all([moves.get(key), files]).then(([, mine]) => queueWrite(async () => {
+    let current = kept.get(key);
+    while (kept.get(key) === current) {
+      const row = await readDraftRecord(key);
+      if (kept.get(key) !== current) return;
+      const theirs = row.revision === revisions.get(key) ? [] : row.files;
+      if (!mine.length) {
+        kept.set(key, theirs);
+        revisions.set(key, row.revision);
+        return;
       }
-    }).catch(() => undefined);
-    return writes;
-  });
+      const restored = new Set(theirs.map((file) => origins.get(file)));
+      current = [...theirs, ...mine.filter((file) => !restored.has(origins.get(file)))];
+      kept.set(key, current);
+      if (row.failed || UNSAVED_KEY.test(key) || await persistFiles(key, current, row)) return;
+    }
+  }));
   moves.set(key, restore);
 }
 
