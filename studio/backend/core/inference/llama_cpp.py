@@ -699,6 +699,7 @@ from core.inference.tool_call_parser import (
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
+    reads_as_answer,
     no_answer_message,
     continue_after_length_message as _continue_after_length_message,
     repeated_result_message as _repeated_result_message,
@@ -72507,6 +72508,32 @@ class LlamaCppBackend:
                 # Only a finished turn: a stream cut inside the name could heal to a shorter tool.
                 if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
                     tool_controller.fill_empty_arguments(tool_calls)
+
+                tool_calls, _in_words = tool_controller.take_answer_sign(tool_calls)
+                if _in_words:
+                    _forced_tool_call_pending = False
+                    # A final pass declares the tools of the round before it, and with them the model draws again.
+                    _last_sent_tools = None
+                    _unsent_text = _strip_tool_markup(cumulative_display, final = True, force = True)[
+                        len(_last_emitted) :
+                    ]
+                    # Blank resets the route's per-turn text cursor.
+                    yield {"type": "status", "text": ""}
+                    if _unsent_text.strip():
+                        yield {"type": "content", "text": _unsent_text}
+                        yield {"type": "status", "text": ""}
+                    if reads_as_answer(content_text or ""):
+                        _meta = _build_metadata_event(_iter_usage, _iter_timings, "stop")
+                        if _meta is not None:
+                            yield _meta
+                        return
+                    if (content_text or "").strip():
+                        yield {"type": "content", "text": "\n\n"}
+                        yield {"type": "status", "text": ""}
+                    _spent_on_sign = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                    _accumulated_completion_tokens += _spent_on_sign.get("completion_tokens", 0)
+                    _prior_passes.append(_iter_timings or {})
+                    continue
 
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:

@@ -24,7 +24,12 @@ from core.inference.mcp_images import (
     mark_as_taken,
     split_images as split_mcp_images,
 )
-from core.inference.media_chat_tools import CANNOT_EDIT, MEDIA_CHAT_TOOLS, PICTURE_CHAT_TOOLS
+from core.inference.media_chat_tools import (
+    ANSWER_QUESTION,
+    CANNOT_EDIT,
+    MEDIA_CHAT_TOOLS,
+    PICTURE_CHAT_TOOLS,
+)
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -1600,6 +1605,25 @@ class ToolLoopController:
             for call in tool_calls or ()
         )
 
+    def is_answer_sign(self, name: Any) -> bool:
+        return (
+            ANSWER_QUESTION in self._allowed_tool_names - self._client_tool_names
+            and self.resolved_tool_name(name) == ANSWER_QUESTION
+        )
+
+    def take_answer_sign(self, tool_calls: list | None) -> tuple[list, bool]:
+        """The calls without answer_question, and whether it was the only one: then the same messages are sent again."""
+        kept = [
+            call
+            for call in tool_calls or ()
+            if not self.is_answer_sign((call.get("function") or {}).get("name"))
+        ]
+        if len(kept) == len(tool_calls or ()):
+            return tool_calls or [], False
+        # Beside another call the user wants both, so that call runs and its tools stay.
+        self._withdrawn_tools |= {ANSWER_QUESTION} | (set() if kept else PICTURE_CHAT_TOOLS)
+        return kept, not kept
+
     def _may_have_changed(self, tool_name: str, key: str) -> bool:
         return (
             tool_name in _SANDBOX_TOOLS
@@ -1914,7 +1938,7 @@ class ToolLoopController:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
         if decision.tool_name in MEDIA_CHAT_TOOLS and result_text == CANNOT_EDIT:
-            self._withdrawn_tools |= {"generate_image", "edit_picture"}
+            self._withdrawn_tools |= PICTURE_CHAT_TOOLS | {ANSWER_QUESTION}
         self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
