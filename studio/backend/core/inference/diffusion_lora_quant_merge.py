@@ -365,7 +365,7 @@ def merge(
                 "diffusion.lora_merge: merge failed, keeping the adapter layers: %s", exc
             )
         return False
-    lora_files.unload_adapters(pipe)
+    lora_files.unload_adapters(pipe, keep_changes = True)
     setattr(pipe, _MERGED_ATTR, {"layers": layers, "weights": dict(weights), "device": device})
     if logger is not None:
         logger.info(
@@ -451,6 +451,8 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return False
+    from . import diffusion_lora_changes as lora_changes
+
     layers = state["layers"]
     device = state["device"]
     for entry in layers:
@@ -466,9 +468,11 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     _restore(layers, only)
     try:
         _apply(layers, weights, device, only)
+        lora_changes.set_weights(pipe, weights)
     except Exception:
         _restore(layers)
         state["weights"] = {}
+        lora_changes.set_weights(pipe, {})
         raise
     state["weights"] = dict(weights)
     return True

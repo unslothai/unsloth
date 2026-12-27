@@ -775,6 +775,7 @@ export const tr = {
     sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
+    quoted: "Bu çağrı, bu sohbetteki bir dosyada, sayfada veya mesajda kelimesi kelimesine geçiyor.",
   },
   askUser: {
     label: "Soru",
@@ -954,7 +955,7 @@ export const tr = {
     title: "Yazma alanı",
     draftPreview: "Yazarken biçimli önizleme",
     draftPreviewDescription:
-      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez.",
+      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez. Gönderilen mesajlar da biçimlendirilmiş olarak gösterilir.",
     richPaste: "Biçimli metin yapıştırma",
     richPasteDescription: "Bağlantıları, tabloları ve biçimlendirmeyi Markdown olarak yapıştırır. {shortcut} düz metin yapıştırır. Tam zengin metin düzenleyicisi yakında.",
     showContext: "Bağlam penceresi kullanımı",
@@ -1683,6 +1684,8 @@ export const tr = {
       askChanges: "Değişikliklerden önce sor",
       askAlways: "Her zaman sor",
       allowAlways: "Her zaman izin ver",
+      shareAgents: "Ajanlarla paylaş",
+      shareAgentsHint: "Claude Code gibi MCP ile bağlanan ajanlar, oturum bilgilerini görmeden bu uygulamayı kullanabilir. “Sor” olarak ayarlanmış araçları çalıştıramazlar.",
       allSettings: "Tüm ayarlar",
       saveAnyway: "Yine de kaydet",
       slackAccess: "Slack izinleri",
@@ -5195,6 +5198,8 @@ export const tr = {
         exportModel: "Modeli dışa aktar",
         listMedia: "Kaydedilen medya",
         voices: "Sesler",
+        findAppTools: "Uygulama araçlarını bul",
+        useAppTool: "Paylaşılan uygulamaları kullan",
         cancel: "İşi iptal et",
       },
       toolDescriptions: {
@@ -5220,6 +5225,8 @@ export const tr = {
         exportModel: "Eğitilmiş bir modeli dışa aktar, örneğin GGUF olarak.",
         listMedia: "Kayıtlı görselleri, sesleri ve videoları gez.",
         voices: "Sesleri listele, kaydet, yeniden adlandır veya sil.",
+        findAppTools: "Ajanlarla paylaşılan uygulamaların neler yapabildiğine bak.",
+        useAppTool: "Ajanlarla paylaşılan bir uygulamanın aracını çalıştır.",
         cancel: "Bir eğitim veya dışa aktarma gibi süren bir işi durdur.",
       },
     },

@@ -365,17 +365,21 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
         "uname",
         "is_wsl",
     )
-    # Only sizes the memory of an RTX Spark, which no row here has.
-    known = "_integrated_dedicated_gb"
-    source = (HARDWARE_PACKAGE / "hardware.py").read_text(encoding = "utf-8")
-    (spark,) = (
-        ast.get_source_segment(source, node)
-        for node in ast.parse(source).body
-        if getattr(node, "name", None) == known
-    )
-    assert "is_wsl" in spark
+    # Only size memory: an RTX Spark, which no row here has, and what other programs hold on a card.
+    known = {"hardware.py": "_integrated_dedicated_gb", "nvidia.py": "wddm_free_bytes"}
+    sizes = {}
+    for name, function in known.items():
+        source = (HARDWARE_PACKAGE / name).read_text(encoding = "utf-8")
+        (sizes[name],) = (
+            ast.get_source_segment(source, node)
+            for node in ast.parse(source).body
+            if getattr(node, "name", None) == function
+        )
+        assert "is_wsl" in sizes[name]
     for path in sorted(HARDWARE_PACKAGE.rglob("*.py")):
-        code = _code_without_comments(path).replace(_without_comments(spark), "")
+        code = _code_without_comments(path)
+        if path.name in sizes:
+            code = code.replace(_without_comments(sizes[path.name]), "")
         for marker in markers:
             assert marker not in code, (
                 f"{path.relative_to(REPO_ROOT)} names {marker!r}: WSL is no longer "
