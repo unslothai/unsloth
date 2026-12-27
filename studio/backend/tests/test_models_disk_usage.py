@@ -278,3 +278,31 @@ def test_readonly_root_skips_unusable_mounts(linux_mounts, second_drive):
     assert system_disk.system_disk_path() == "/var"
     del linux_mounts["/var"]
     assert system_disk.system_disk_path() == os.path.abspath(os.sep)
+
+
+def test_hung_home_keeps_last_disk_reading(fresh_cache, linux_mounts, second_drive, monkeypatch):
+    import psutil
+
+    release = threading.Event()
+    calls = []
+
+    def isdir(path):
+        calls.append(threading.current_thread())
+        if len(calls) > 1:
+            release.wait(5)
+        return True
+
+    monkeypatch.setattr(system_disk.os.path, "isdir", isdir)
+    monkeypatch.setattr(psutil, "disk_usage", lambda path: (path, threading.current_thread()))
+    reading = system_disk.system_disk_usage()
+    assert reading == (str(second_drive), calls[0])
+    assert calls[0] is not threading.current_thread()
+    system_disk.expire_models_disk_reading()
+    try:
+        for _ in range(3):
+            assert system_disk.system_disk_usage() == reading
+        assert len(calls) == 2
+    finally:
+        release.set()
+        for probe in list(system_disk._probes.values()):
+            probe.join(2)

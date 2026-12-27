@@ -3547,10 +3547,10 @@ def get_system_info(
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
-    from utils.system_disk import cached_models_disk_usage, system_disk_path
+    from utils.system_disk import cached_models_disk_usage, system_disk_usage
 
     try:
-        disk = psutil.disk_usage(system_disk_path())
+        disk = system_disk_usage()
     except Exception as e:
         logger.debug(f"Failed to get disk usage: {e}")
         disk = None
