@@ -13576,7 +13576,7 @@ _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
-# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts. Timed with two chats: a little more free memory starts four.
+# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts.
 _QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
 _QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
@@ -54510,7 +54510,13 @@ class LlamaCppBackend:
                             # MTP is worth more decode than the raise, so never take it below its floor.
                             if after is None:
                                 return False
-                            if _spill_edge_asked and ub <= _spill_edge_plan.ubatch:
+                            # Only timed with two chats, so a four-chat plan may not inherit it from the two-chat one.
+                            _q8_untimed = _q8_like_auto and n_parallel > _CARD24_ONE_KEY_MAX_SLOTS
+                            if (
+                                _spill_edge_asked
+                                and ub <= _spill_edge_plan.ubatch
+                                and not (_q8_untimed and ub == _MOE_SPILL_N_UBATCH)
+                            ):
                                 return True
                             kept = (
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
@@ -54519,7 +54525,7 @@ class LlamaCppBackend:
                                 if ub == _MOE_SPILL_N_UBATCH
                                 and _block_draft_path
                                 and _q8_like_auto
-                                and n_parallel <= _CARD24_ONE_KEY_MAX_SLOTS
+                                and not _q8_untimed
                                 else _QWEN4_4090_UBATCH_MIN_KEPT
                                 if ub == _MOE_SPILL_N_UBATCH
                                 and _block_draft_path
