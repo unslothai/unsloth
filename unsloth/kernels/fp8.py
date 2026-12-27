@@ -3273,8 +3273,7 @@ def fp8_linear_onto(
     s = 1,
     product = torch.float32,
 ):
-    """s * delta + the output of a layer with one scale per row, summed in float32, then rounded. A bf16 `product` is
-    faster and loses no small delta either: the scales come after its rounding."""
+    """s * delta + X @ W.t() with per-row scales; a bf16 `product` keeps small deltas, added after its rounding."""
     traced = torch.compiler.is_compiling()
     if not weight.is_contiguous():
         weight, weight_scale = weight.contiguous(), weight_scale.contiguous()

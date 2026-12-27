@@ -4147,7 +4147,6 @@ class _Float8TensorLinearAdd(torch.autograd.Function):
 
 
 def _float8_tensor_lora_add(self, x):
-    """Returns fn(delta) = delta + this layer's output without its bias, rounded once; None if it cannot."""
     from ..kernels.fp8 import fp8_linear_onto
     from ..kernels.utils import _fp8_add_operands
 

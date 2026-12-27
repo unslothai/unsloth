@@ -84,7 +84,7 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
     from torchao.quantization import quantize_
     from unsloth.models import float8_training, loader_utils
 
-    for check in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
+    for check in ("is_sm_at_least_89", "is_MI300"):
         monkeypatch.setattr(hardware, check, lambda: True)
     _, x, delta, _, dy = tensors
     layers = {}
@@ -103,12 +103,9 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
     )
     start = delta[:, pick].clone().requires_grad_(True)
     y = row._unsloth_lora_add(x)(start * 1)
-    with (
-        monkeypatch.context() as m
-    ):  # an input without a gradient, as in a first layer: no product for it
+    with monkeypatch.context() as m:
         m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
         assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
-    # 128 x 128 scales keep Unsloth's kernel and its order.
     assert layers["block"]._unsloth_lora_add(x) is None
     float8_training._fp8_linear_to_16bit(row, BF16)
     assert not hasattr(row, "_unsloth_lora_add")
