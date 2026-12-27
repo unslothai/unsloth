@@ -197,6 +197,8 @@ def ada(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    # an NVIDIA card also where the installed wheel is a ROCm one
+    monkeypatch.setattr(torch, "__version__", torch.__version__.split("+")[0])
 
 
 def test_call_site_prices_flux3_only(ada):
