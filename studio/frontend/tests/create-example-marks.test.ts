@@ -66,6 +66,25 @@ test("Undo brings back only the example it is for, with its star", async () => {
   assert.deepEqual(server.stored, expected);
 });
 
+test("many go at once, and one Undo brings them all back as they were", async () => {
+  const { loadExampleMarks, removeExamples, toasts, now, server } = page({
+    fox: "starred",
+  });
+  await loadExampleMarks();
+  await removeExamples([]);
+  assert.equal(toasts.length, 0);
+  await removeExamples(["fox", "cat", "cake"]);
+  assert.deepEqual(now(), { fox: "removed", cat: "removed", cake: "removed" });
+  assert.deepEqual(
+    toasts.map(({ message }) => message),
+    ["3 examples removed"],
+  );
+  toasts[0].action?.onClick();
+  await settled();
+  assert.deepEqual(now(), { fox: "starred" });
+  assert.deepEqual(server.stored, { fox: "starred" });
+});
+
 test("a change the server refuses is taken back, and nothing else is", async () => {
   const { loadExampleMarks, markExamples, server, now, toasts } = page({
     fox: "starred",

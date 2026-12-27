@@ -313,12 +313,13 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setEverything,
     setPicked,
     favorites,
+    examplesShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const tab = favorites && kind === "images";
   const origin = originOn(everything && !tab ? null : WALL[kind], asked);
   const shelf = SHELF[kind];
-  const any = useWallStacks(true, WALL[kind]).length > 0;
+  const any = useWallStacks(true, WALL[kind]).length > 0 || examplesShown;
   const page = MEDIA.find(({ value }) => value === kind);
   return (
     <StripMenu

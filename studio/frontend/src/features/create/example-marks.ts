@@ -108,16 +108,22 @@ export async function markExamples(
   }
 }
 
-export async function removeExample(id: string) {
-  const before = useExampleMarks.getState().marks[id] ?? null;
-  if (!(await markExamples({ [id]: "removed" }))) return;
-  toast("Example removed", {
-    action: {
-      label: "Undo",
-      onClick: () => void markExamples({ [id]: before }),
+/** One change for all of them, with one Undo that gives each its star back. */
+export async function removeExamples(ids: readonly string[]) {
+  if (ids.length === 0) return;
+  const { marks } = useExampleMarks.getState();
+  const before = Object.fromEntries(ids.map((id) => [id, marks[id] ?? null]));
+  const gone = Object.fromEntries(ids.map((id) => [id, "removed" as const]));
+  if (!(await markExamples(gone))) return;
+  toast(
+    ids.length === 1 ? "Example removed" : `${ids.length} examples removed`,
+    {
+      action: { label: "Undo", onClick: () => void markExamples(before) },
     },
-  });
+  );
 }
+
+export const removeExample = (id: string) => removeExamples([id]);
 
 if (typeof window !== "undefined")
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {

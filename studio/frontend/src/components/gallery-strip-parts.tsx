@@ -201,7 +201,8 @@ export function StripSelectionBar({
   onSelectNone: () => void;
   onFavorite: () => void;
   onDownload: () => void;
-  onArchive: () => void;
+  /** Null when nothing selected can be archived. */
+  onArchive: (() => void) | null;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -229,7 +230,7 @@ export function StripSelectionBar({
         onClick={onFavorite}
       />
       <BarButton icon={Download01Icon} label="Download" disabled={off} onClick={onDownload} />
-      <BarButton icon={ArchiveIcon} label="Archive" disabled={off} onClick={onArchive} />
+      <BarButton icon={ArchiveIcon} label="Archive" disabled={off || !onArchive} onClick={() => onArchive?.()} />
       <BarButton icon={TrashIcon} label="Delete" disabled={off} onClick={onDelete} destructive={true} />
       <Button
         size="icon-sm"

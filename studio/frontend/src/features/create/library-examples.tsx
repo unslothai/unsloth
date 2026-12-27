@@ -7,7 +7,12 @@ import { create } from "zustand";
 
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import type { LibraryItem } from "@/features/library/api";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useCardSelection } from "@/features/library/components/card-selection";
 import { Masonry } from "@/features/library/components/library-cards";
+import { GLASS_CONTROL, OVERLAY_CONTROL } from "@/features/library/surface";
+import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { useLibraryStore } from "@/features/library/store";
 import { blobToDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
@@ -63,6 +68,57 @@ export function useLibraryExamples(
   return wanted && loaded ? examplesFor(tab, items, marks, matches) : [];
 }
 
+/** What an example is called in the Library's selection. */
+export const exampleSelectKey = (id: string) => `example:${id}`;
+
+function LibraryExampleTile({
+  example,
+  onUse,
+}: {
+  example: WallExample;
+  onUse: (example: WallExample, how: ExampleUse) => void;
+}) {
+  const t = useT();
+  const select = useCardSelection(exampleSelectKey(example.id));
+  return (
+    <ExampleTile
+      example={example}
+      active={true}
+      onUse={onUse}
+      pick={
+        select
+          ? {
+              on: select.selecting,
+              ticked: select.selected,
+              press: (event) => {
+                const { shiftKey, metaKey, ctrlKey } = event;
+                if (!(select.selecting || shiftKey || metaKey || ctrlKey))
+                  return false;
+                select.toggle(shiftKey);
+                return true;
+              },
+              start: (
+                <Checkbox
+                  checked={false}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    select.toggle(event.shiftKey);
+                  }}
+                  aria-label={t("library.selectItem", { name: example.name })}
+                  className={cn(
+                    OVERLAY_CONTROL,
+                    GLASS_CONTROL,
+                    "absolute top-2.5 left-2.5 z-10 size-5.5 rounded-full border-0 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+                  )}
+                />
+              ),
+            }
+          : undefined
+      }
+    />
+  );
+}
+
 export function LibraryExamples({
   examples,
   pictures,
@@ -103,7 +159,7 @@ export function LibraryExamples({
             className="relative"
             style={{ aspectRatio: `${example.size[0]} / ${example.size[1]}` }}
           >
-            <ExampleTile example={example} active={true} onUse={onUse} />
+            <LibraryExampleTile example={example} onUse={onUse} />
           </div>
         )}
       />

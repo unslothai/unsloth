@@ -64,7 +64,9 @@ import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
-import { LibraryExamples, useLibraryExamples } from "@/features/create/library-examples";
+import { removeExamples } from "@/features/create/example-marks";
+import { downloadExample } from "@/features/create/example-viewer";
+import { LibraryExamples, exampleSelectKey, useLibraryExamples } from "@/features/create/library-examples";
 import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
@@ -403,12 +405,20 @@ function LibraryView({
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
   }, [folders, folderId, tab, terms, filters, sort]);
 
+  const examples = useLibraryExamples(
+    tab,
+    status === "ready" && !folderId && !filtersActive(filters),
+    (example) => nameMatches(example, terms),
+  );
+  // The list is made anew on every draw; its names are not.
+  const exampleKeys = examples.map(({ id }) => exampleSelectKey(id)).join();
   const orderedKeys = useMemo(
     () => [
       ...visibleFolders.map((folder) => `folder:${folder.id}`),
       ...visibleItems.map((item) => `item:${item.id}`),
+      ...exampleKeys.split(",").filter(Boolean),
     ],
-    [visibleFolders, visibleItems],
+    [visibleFolders, visibleItems, exampleKeys],
   );
   // Hidden entries are deselected so bulk actions only act on what is on screen.
   const visibleKeys = useMemo(() => new Set(orderedKeys), [orderedKeys]);
@@ -643,13 +653,20 @@ function LibraryView({
     }
   }
 
-  const requestDelete = (targets: LibraryTarget[]) =>
-    settings.confirmDelete ? setPendingDelete(targets) : void confirmDelete(targets);
+  // Examples go with the files they were selected with, once those are confirmed.
+  const examplesToDelete = useRef<readonly string[]>([]);
+  const requestDelete = (targets: LibraryTarget[], withExamples: readonly string[] = []) => {
+    examplesToDelete.current = withExamples;
+    if (targets.length > 0 && settings.confirmDelete) setPendingDelete(targets);
+    else void confirmDelete(targets);
+  };
 
   async function confirmDelete(targets: LibraryTarget[]) {
     setPendingDelete(null);
     setSelection(new Set());
     if (targets.some((t) => t.kind === "item" && t.item.id === search.item)) closePreview();
+    void removeExamples(examplesToDelete.current);
+    examplesToDelete.current = [];
     const results = await Promise.allSettled(
       targets.map((target) =>
         target.kind === "item"
@@ -665,9 +682,10 @@ function LibraryView({
   }
 
   const deleteCopy = (targets: LibraryTarget[]) => {
-    if (targets.length > 1) {
+    const count = targets.length + examplesToDelete.current.length;
+    if (count > 1) {
       return {
-        title: t("library.dialog.deleteManyTitle", { count: targets.length }),
+        title: t("library.dialog.deleteManyTitle", { count }),
         description: t("library.dialog.deleteManyDescription"),
       };
     }
@@ -925,11 +943,6 @@ function LibraryView({
     );
   }
 
-  const examples = useLibraryExamples(
-    tab,
-    status === "ready" && !folderId && !filtersActive(filters),
-    (example) => nameMatches(example, terms),
-  );
   const onlyExamples =
     examples.length > 0 &&
     visibleItems.length === 0 &&
@@ -1048,10 +1061,12 @@ function LibraryView({
     else void chatAboutItems(navigate, selectedFiles());
     setSelection(new Set());
   };
+  const selectedExamples = examples.filter(({ id }) => selection.has(exampleSelectKey(id)));
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    void downloadLibraryItems(files);
+    if (files.length > 0) void downloadLibraryItems(files);
+    selectedExamples.forEach(downloadExample);
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);
@@ -1110,7 +1125,11 @@ function LibraryView({
         />
         <div className="pl-3 max-md:pl-0">
           {!onlyExamples && renderBody()}
-          {examples.length > 0 && <LibraryExamples examples={examples} pictures={tab === "images"} />}
+          {examples.length > 0 && (
+            <CardSelectionProvider value={cardSelection}>
+              <LibraryExamples examples={examples} pictures={tab === "images"} />
+            </CardSelectionProvider>
+          )}
         </div>
 
         {dragging && (
@@ -1169,7 +1188,7 @@ function LibraryView({
             </button>
             <button
               type="button"
-              disabled={selectedFiles().length === 0}
+              disabled={selectedFiles().length === 0 && selectedExamples.length === 0}
               onClick={bulkDownload}
               className={cn(
                 BAR_PILL,
@@ -1181,8 +1200,13 @@ function LibraryView({
             </button>
             <button
               type="button"
-              disabled={deletableSelection().length === 0}
-              onClick={() => requestDelete(deletableSelection())}
+              disabled={deletableSelection().length === 0 && selectedExamples.length === 0}
+              onClick={() =>
+                requestDelete(
+                  deletableSelection(),
+                  selectedExamples.map(({ id }) => id),
+                )
+              }
               className={cn(
                 BAR_PILL,
                 "bg-destructive/10 text-destructive transition-colors hover:bg-destructive/15",
@@ -1203,7 +1227,7 @@ function LibraryView({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="center" side="top" className="library-menu w-48">
                 <DropdownMenuSub>
-                  <DropdownMenuSubTrigger className="gap-2.5">
+                  <DropdownMenuSubTrigger className="gap-2.5" disabled={selectedTargets().length === 0}>
                     <HugeiconsIcon icon={FolderExportIcon} strokeWidth={1.75} className="size-icon" />
                     {t("library.selection.move")}
                   </DropdownMenuSubTrigger>

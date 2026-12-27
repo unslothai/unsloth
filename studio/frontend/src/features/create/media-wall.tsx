@@ -84,6 +84,7 @@ import {
 import {
   markExamples,
   removeExample,
+  removeExamples,
   useLoadedExampleMarks,
 } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
@@ -619,16 +620,27 @@ export interface WallAction {
   run: (item: LibraryItem) => void;
 }
 
+export interface ExamplePick {
+  on: boolean;
+  ticked: boolean;
+  /** Whether the press was a selection, rather than an opening. */
+  press: (event: MouseEvent<HTMLElement>) => boolean;
+  /** Starts a selection, where no menu does. */
+  start?: ReactNode;
+}
+
 export function ExampleTile({
   example,
   active,
   stop = true,
   onUse,
   toolStart,
+  pick,
 }: {
   example: WallExample;
   active: boolean;
   stop?: boolean;
+  pick?: ExamplePick;
   onUse: (example: WallExample, use: ExampleUse) => void;
   toolStart?: ToolStart;
 }) {
@@ -641,13 +653,14 @@ export function ExampleTile({
     toolStart ? toolStart.onPick(example) : onUse(example, "edit");
   const [keyboard, setKeyboard] = useState(false);
   const tabIndex = stop ? undefined : -1;
+  const picking = pick?.on === true;
   return (
     <div
       className="group group/tile @container/tile absolute inset-0"
       data-keyboard={keyboard || undefined}
       onFocus={(event) => setKeyboard(event.target.matches(":focus-visible"))}
       onBlur={() => setKeyboard(false)}
-      onContextMenu={(event) => openOnRightClick(event, setMenuOpen)}
+      onContextMenu={(event) => picking || openOnRightClick(event, setMenuOpen)}
     >
       <img
         src={example.src}
@@ -661,13 +674,35 @@ export function ExampleTile({
         tabIndex={tabIndex}
         data-open=""
         aria-label={
-          toolStart ? `${toolStart.label}: ${example.name}` : example.name
+          picking
+            ? `Select: ${example.name}`
+            : toolStart
+              ? `${toolStart.label}: ${example.name}`
+              : example.name
         }
-        onClick={toolStart ? act : () => setViewing(exampleKey(example))}
-        className="absolute inset-0 cursor-pointer rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        aria-pressed={picking ? pick.ticked : undefined}
+        onClick={(event) => {
+          if (pick?.press(event)) return;
+          if (toolStart) act();
+          else setViewing(exampleKey(example));
+        }}
+        className={cn(
+          "absolute inset-0 cursor-pointer rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          picking && "z-20",
+          picking && pick.ticked && "ring-3 ring-foreground",
+        )}
       />
-      <span className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)} />
-      <div className="absolute top-2 right-2 flex items-center gap-1">
+      {picking && <TileTick ticked={pick.ticked} />}
+      {!picking && pick?.start}
+      {!picking && (
+        <span className={cn(TILE_SHADE, menuOpen ? "opacity-100" : ON_HOVER)} />
+      )}
+      <div
+        className={cn(
+          "absolute top-2 right-2 flex items-center gap-1",
+          picking && "hidden",
+        )}
+      >
         <span
           className={cn(
             ON_HOVER,
@@ -705,7 +740,12 @@ export function ExampleTile({
         />
       </div>
       {versions > 1 && !toolStart && <VersionCount count={versions} />}
-      <div className="pointer-events-none absolute right-2 bottom-2 flex">
+      <div
+        className={cn(
+          "pointer-events-none absolute right-2 bottom-2 flex",
+          picking && "hidden",
+        )}
+      >
         <TileButton
           tabIndex={tabIndex}
           label={action.label}
@@ -887,12 +927,56 @@ export function MediaWall({
     setSeen(new Set([...seen, ...unseen.map(({ id }) => id)]));
   }
   const order = useMemo(() => items.map(({ id }) => id), [items]);
+  const groups = useMemo(
+    () => starredGroups(all, favorites),
+    [all, favorites],
+  );
+  const query = useCreateView((s) => s.query);
+  const narrowed = starred || origin !== "all" || query.trim() !== "";
+  const { marks, loaded: marked } = useLoadedExampleMarks(Boolean(examples));
+  const removed = Object.keys(marks).filter((id) => marks[id] === "removed");
+  const none = items.length === 0;
+  const forTool = Boolean(toolStart);
+  const offered = useMemo(() => {
+    if (!examples || !marked || status !== "ready") return;
+    const kept = examples.filter(({ id }) => marks[id] !== "removed");
+    const plain = origin === "all" && query.trim() === "";
+    let some: readonly WallExample[] = [];
+    if (forTool) some = none ? kept : [];
+    else if (starred && plain)
+      some = kept.filter(({ id }) => marks[id] === "starred");
+    else if (none && !narrowed) some = kept;
+    return some.length > 0 ? some : undefined;
+  }, [
+    examples,
+    status,
+    marked,
+    marks,
+    origin,
+    query,
+    forTool,
+    starred,
+    none,
+    narrowed,
+  ]);
+  const places = useMemo(
+    () => [...order, ...(offered ?? []).map((example) => exampleKey(example))],
+    [order, offered],
+  );
+  const offersExamples = active && offered !== undefined;
+  useEffect(() => {
+    if (!offersExamples) return;
+    useCreateView.setState({ examplesShown: true });
+    return () => {
+      useCreateView.setState({ examplesShown: false });
+    };
+  }, [offersExamples]);
   useEffect(() => {
     if (!active) return;
     const now =
-      picked.on && order.length === 0 ? NO_SELECTION : kept(picked, order);
+      picked.on && places.length === 0 ? NO_SELECTION : kept(picked, places);
     if (now !== picked) setPicked(now);
-  }, [active, picked, order, setPicked]);
+  }, [active, picked, places, setPicked]);
   useEffect(
     () => (active ? () => setPicked(NO_SELECTION) : undefined),
     [active, setPicked],
@@ -920,24 +1004,42 @@ export function MediaWall({
     },
     [navigate],
   );
-  const press = useCallback(
-    (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
+  /** Whether the press was a selection, rather than an opening. */
+  const pick = useCallback(
+    (id: string, event: MouseEvent<HTMLElement>) => {
       const { picked: now } = useCreateView.getState();
       // Safari does not focus a clicked button.
       event.currentTarget.focus();
-      if (event.shiftKey) setPicked(extended(now, item.id, order, null));
+      if (event.shiftKey) setPicked(extended(now, id, places, null));
       else if (now.on || event.metaKey || event.ctrlKey)
-        setPicked(toggled(now, item.id));
-      else setViewing(item.id);
+        setPicked(toggled(now, id));
+      else return false;
+      return true;
     },
-    [order, setPicked, setViewing],
+    [places, setPicked],
+  );
+  const press = useCallback(
+    (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
+      if (!pick(item.id, event)) setViewing(item.id);
+    },
+    [pick, setViewing],
   );
   const pickedItems = stacks
     .filter((stack) => picked.ids.has(stack.item.id))
     .flatMap((stack) =>
       stack.versions.flatMap((version) => tileMembers(version, all)),
     );
-  const allFavorite = pickedItems.every(({ id }) => favorites.has(id));
+  const pickedExamples = (offered ?? []).filter((example) =>
+    picked.ids.has(exampleKey(example)),
+  );
+  const allFavorite =
+    pickedItems.every(({ id }) => favorites.has(id)) &&
+    pickedExamples.every(({ id }) => marks[id] === "starred");
+  const deletePicked = () =>
+    Promise.all([
+      pickedItems.length > 0 && deleteFromWall(pickedItems),
+      removeExamples(pickedExamples.map(({ id }) => id)),
+    ]);
   const focusedId = () =>
     document.activeElement?.closest<HTMLElement>("[data-wall-id]")?.dataset
       .wallId ?? null;
@@ -977,15 +1079,18 @@ export function MediaWall({
         const next = neighbour(places, at, 1) ?? neighbour(places, at, -1);
         return void removeExample(example.id).then(() => focusTile(next));
       }
-      const doomed = picked.on
-        ? pickedItems
-        : items
-            .filter(({ id }) => id === at)
-            .flatMap((item) => tileMembers(item, all));
-      if (doomed.length === 0) return;
-      const next = order.find(
-        (id, i) => i > order.indexOf(at ?? "") && !picked.ids.has(id),
+      const next = places.find(
+        (id, i) => i > places.indexOf(at ?? "") && !picked.ids.has(id),
       );
+      if (picked.on) {
+        if (picked.ids.size > 0)
+          void deletePicked().then(() => focusTile(next ?? null));
+        return;
+      }
+      const doomed = items
+        .filter(({ id }) => id === at)
+        .flatMap((item) => tileMembers(item, all));
+      if (doomed.length === 0) return;
       void deleteFromWall(doomed).then(() => focusTile(next ?? null));
     },
     escape: () => {
@@ -1042,44 +1147,8 @@ export function MediaWall({
     },
   });
 
-  const groups = useMemo(
-    () => starredGroups(all, favorites),
-    [all, favorites],
-  );
-  const query = useCreateView((s) => s.query);
-  const narrowed = starred || origin !== "all" || query.trim() !== "";
   const shown = narrowed ? [] : pending;
   const pendingRatios = shown.map((tile) => tile.ratio).join();
-  const { marks, loaded: marked } = useLoadedExampleMarks(Boolean(examples));
-  const removed = Object.keys(marks).filter((id) => marks[id] === "removed");
-  const none = items.length === 0;
-  const forTool = Boolean(toolStart);
-  const offered = useMemo(() => {
-    if (!examples || !marked || status !== "ready") return;
-    const kept = examples.filter(({ id }) => marks[id] !== "removed");
-    const plain = origin === "all" && query.trim() === "";
-    let some: readonly WallExample[] = [];
-    if (forTool) some = none ? kept : [];
-    else if (starred && plain)
-      some = kept.filter(({ id }) => marks[id] === "starred");
-    else if (none && !narrowed) some = kept;
-    return some.length > 0 ? some : undefined;
-  }, [
-    examples,
-    status,
-    marked,
-    marks,
-    origin,
-    query,
-    forTool,
-    starred,
-    none,
-    narrowed,
-  ]);
-  const places = useMemo(
-    () => [...order, ...(offered ?? []).map((example) => exampleKey(example))],
-    [order, offered],
-  );
   const spots = useMemo(() => {
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
     if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind)) {
@@ -1217,6 +1286,11 @@ export function MediaWall({
                         stop={index === stopAt}
                         onUse={onExample as NonNullable<typeof onExample>}
                         toolStart={toolStart}
+                        pick={{
+                          on: picked.on,
+                          ticked: picked.ids.has(exampleKey(example)),
+                          press: (event) => pick(exampleKey(example), event),
+                        }}
                       />
                     </li>
                   );
@@ -1283,31 +1357,47 @@ export function MediaWall({
       {picked.on && (
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
           <StripSelectionBar
-            count={pickedItems.length}
-            allSelected={items.length > 0 && picked.ids.size === items.length}
+            count={pickedItems.length + pickedExamples.length}
+            allSelected={places.length > 0 && picked.ids.size === places.length}
             allFavorite={allFavorite}
             busy={false}
             selecting={false}
             onSelectAll={() =>
-              setPicked({ on: true, ids: new Set(order), anchor: null })
+              setPicked({ on: true, ids: new Set(places), anchor: null })
             }
             onSelectNone={() =>
               setPicked({ on: true, ids: new Set(), anchor: null })
             }
-            onFavorite={() =>
-              void setFavorites(
-                pickedItems.map(({ id }) => id),
-                !allFavorite,
-              )
+            onFavorite={() => {
+              if (pickedItems.length > 0)
+                void setFavorites(
+                  pickedItems.map(({ id }) => id),
+                  !allFavorite,
+                );
+              if (pickedExamples.length > 0)
+                void markExamples(
+                  Object.fromEntries(
+                    pickedExamples.map(({ id }) => [
+                      id,
+                      allFavorite ? null : "starred",
+                    ]),
+                  ),
+                );
+            }}
+            onDownload={() => {
+              if (pickedItems.length > 0) void downloadLibraryItems(pickedItems);
+              pickedExamples.forEach(downloadExample);
+            }}
+            onArchive={
+              pickedItems.length > 0
+                ? () =>
+                    void archiveFromWall(
+                      pickedItems,
+                      useSettingsDialogStore.getState().openArchivedMedia,
+                    )
+                : null
             }
-            onDownload={() => void downloadLibraryItems(pickedItems)}
-            onArchive={() =>
-              void archiveFromWall(
-                pickedItems,
-                useSettingsDialogStore.getState().openArchivedMedia,
-              )
-            }
-            onDelete={() => void deleteFromWall(pickedItems)}
+            onDelete={() => void deletePicked()}
             onClose={() => setPicked(NO_SELECTION)}
           />
         </div>
