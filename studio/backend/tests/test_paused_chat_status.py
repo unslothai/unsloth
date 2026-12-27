@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server pauses a chat without a word when the shared context is full; the page is told why nothing comes."""
-
 import asyncio
 import json
 from types import SimpleNamespace
@@ -37,7 +35,6 @@ def _run(
     live = True,
     later = None,
 ):
-    """The frames while one step stays silent; `later` is a sample that arrives before the step ends."""
     monkeypatch.setattr(route, "_LIVE_PROGRESS_POLL_S", 0.005)
     monkeypatch.setattr(route, "_PAUSE_POLL_S", 0.01)
     asked = []
@@ -106,15 +103,12 @@ def test_the_notice_goes_when_the_prompt_is_read_again(monkeypatch):
     ("slots", "options"),
     [
         ([*OTHERS, _slot(120, 324)], {}),
-        # Another chat is the paused one; this one is only slow.
         ([*OTHERS, _slot(900, 0)], {}),
         ([*OTHERS, _slot(12, 0)], {}),
-        # Another chat is paused while this one still reads a long prompt, or is slow at the same length.
         ([_slot(0, 1024), _slot(308, 0)], {"heard": 0}),
         ([_slot(308, 604), _slot(310, 0)], {}),
         (None, {}),
         ([{"next_token": None, "is_processing": True}, "x"], {}),
-        # A tool runs: its own label must stay.
         ([*OTHERS, _slot(308, 0)], {"tool_running": True}),
     ],
 )
@@ -132,7 +126,6 @@ def test_no_question_where_nothing_can_pause_or_nobody_reads_it(monkeypatch, opt
 def test_a_server_without_the_slots_endpoint_is_asked_once(monkeypatch):
     frames, asked, _ = _run(monkeypatch, False)
     assert frames == [] and asked == 1
-    # A read that only failed is tried again.
     frames, asked, _ = _run(monkeypatch, None)
     assert frames == [] and asked > 1
 
@@ -157,7 +150,6 @@ def test_only_a_switched_off_endpoint_reads_as_off(monkeypatch, status, slots, b
 
 
 def test_a_call_still_being_written_is_not_a_running_tool(monkeypatch):
-    """A long call draws its card early and starts it again to run: two starts, one end."""
     from test_llama_cpp_tool_loop import (
         _backend_and_payloads,
         _done,

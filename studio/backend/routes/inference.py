@@ -2138,7 +2138,6 @@ _TEARDOWN_TASK_RECANCEL_S = 0.01
 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S = 15.0
 _LIVE_PROGRESS_POLL_S = 0.25
 _ABANDONED_POLL_S = 0.5
-# A chat this long without output asks llama-server whether it is paused.
 _PAUSE_POLL_S = 2.0
 _LIVE_DECODE_FRAME_INTERVAL_S = 0.25
 _APPROVAL_CACHE_RECLAIM_POLL_S = 0.25
@@ -8929,7 +8928,6 @@ class _PrefillProgressSignal:
         self._decode: Optional[dict] = None
         self._decode_sent_at = 0.0
         self._decode_started = False
-        # What _PauseWatch reads: every sample, the tokens of this reply, whether a tool runs now.
         self.samples = 0
         self.decoded = 0
         self.tool_running = False
@@ -9058,11 +9056,8 @@ class _PrefillProgressSignal:
 
 
 class _PauseWatch:
-    """Tells the page when llama-server holds this chat back because the running chats fill the shared context.
+    """Tells the page when llama-server silently holds this chat back: it pauses the newest chat and starts no other chat."""
 
-    The server pauses the newest chat and starts no other until that one goes on, and says nothing to either."""
-
-    # A draft or a held-back character can put the server this many tokens ahead of the last sample.
     _AHEAD = 32
 
     def __init__(self, llama_backend, signal: _PrefillProgressSignal):
@@ -9083,11 +9078,10 @@ class _PauseWatch:
             step = (slot.get("next_token") or [{}])[0]
             decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
             near = 0 <= (decoded or 0) - mine <= self._AHEAD
-            # A pause drops the slot's tokens from the cache, parking keeps a copy in RAM.
+            # A pause drops the tokens (n_prompt_tokens 0); parking keeps a copy in RAM (is_preempted).
             if decoded and (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
                 waits = waits or near or not mine
             elif near:
-                # This slot runs and may be this chat: it is slow, for example with a long prompt.
                 return False
         return waits
 
@@ -26146,7 +26140,6 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
 
 
 async def _llama_slots(llama_backend) -> Union[list, bool, None]:
-    """False when the server runs with --no-slots, None when this read failed."""
     port = getattr(llama_backend, "_port", None)
     if not getattr(llama_backend, "is_loaded", False) or not port:
         return None
