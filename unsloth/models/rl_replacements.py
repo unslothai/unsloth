@@ -991,8 +991,12 @@ def dpo_trainer_data_collator_vision_keys(call_args, extra_args):
     )
 
 
-def _unsloth_dpo_is_vision_model(model, processing_class):
-    # TRL before 0.29 asks the model type alone, but a vision model can come with a plain tokenizer: then every row is text.
+def _unsloth_dpo_is_vision_model(
+    model,
+    processing_class,
+    train_dataset = None,
+):
+    # TRL before 0.29 asks the model type alone, but a vision model can come with a plain tokenizer for text rows.
     from transformers.models.auto import modeling_auto
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
@@ -1004,10 +1008,20 @@ def _unsloth_dpo_is_vision_model(model, processing_class):
         )
     ):
         return False
-    return (
+    if (
         getattr(processing_class, "image_processor", None) is not None
         and getattr(processing_class, "tokenizer", None) is not None
-    )
+    ):
+        return True
+    if train_dataset is not None:
+        columns = getattr(train_dataset, "column_names", None) or next(iter(train_dataset), {})
+        if "image" in columns or "images" in columns:
+            raise ValueError(
+                "Unsloth: the dataset has an `image` or `images` column, but the trainer got a plain tokenizer, so the "
+                "model would not see the pictures. Pass the model's processor as `processing_class`, or remove the "
+                "column to train on text only."
+            )
+    return False
 
 
 def dpo_trainer_vision_model_detection(function_name, function):
@@ -1015,7 +1029,7 @@ def dpo_trainer_vision_model_detection(function_name, function):
         return function
     return re.sub(
         r"self\.is_vision_model = model\.config\.model_type in MODEL_FOR_(?:VISION_2_SEQ|IMAGE_TEXT_TO_TEXT)_MAPPING_NAMES\.keys\(\)",
-        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class)",
+        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class, train_dataset)",
         function,
     )
 
