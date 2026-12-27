@@ -16635,6 +16635,7 @@ def execute_tool(
     host_access_approved: bool = False,
     mcp_image = None,
     mcp_approval: bytes | None = None,
+    mcp_still_allowed = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
@@ -16932,6 +16933,7 @@ def execute_tool(
                 and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
+                and (mcp_still_allowed is None or mcp_still_allowed(row))
             )
 
         if tool_name == MCP_RESOURCE_TOOL and _mcp_listed_resources(server):

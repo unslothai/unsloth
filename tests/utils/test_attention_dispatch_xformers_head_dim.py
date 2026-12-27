@@ -10,7 +10,7 @@ import unsloth
 from unsloth.utils import attention_dispatch as ad
 
 KERNELS = {ad.XFORMERS: "xformers", ad.FLASH_DENSE: "flash"}
-# The kwargs each family passes.
+# Kwargs of each family.
 CONFIGS = {
     "llama": dict(flash_dense_kwargs = {"causal": True}),
     "mistral": dict(flash_dense_kwargs = {"causal": True, "window_size": (-1, -1)}),

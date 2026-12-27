@@ -79,15 +79,17 @@ def _shown(names: Iterable[str]) -> str:
 
 def refusal(lora_id: str, extra: Iterable[str]) -> Optional[str]:
     unknown = [k for k in extra if parameter_name(k) is None]
-    if not unknown:
-        return None
+    return unknown_parts(lora_id, unknown, "clip") if unknown else None
+
+
+def unknown_parts(lora_id: str, unknown: list, result: str) -> str:
     if all(k.endswith(".diff") for k in unknown):
         return (
             f"'{lora_id}' changes whole weights of the model ({_shown(unknown)}). Studio can load LoRA layers and "
             "small bias and norm changes only. Pick a plain LoRA version of this file."
         )
     return (
-        f"'{lora_id}' holds parts that Studio cannot use ({_shown(unknown)}), so the clip would come out wrong. "
+        f"'{lora_id}' holds parts that Studio cannot use ({_shown(unknown)}), so the {result} would come out wrong. "
         "Pick a plain LoRA file."
     )
 

@@ -40,7 +40,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 9,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 12,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -74,6 +74,9 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -3073,6 +3076,98 @@ def test_a_kept_expert_cache_is_read_in_place_only_if_llama_cpp_places_it(
     args = _from_ram("1536", IQ3_GGUF)
     got = _prompt_switches(tmp_path, args, free = (11916,), env = env, reads = reads)
     assert got == ({CHAIN: "1", EXPERTS_AT: "1"} if second else {CHAIN: "1"})
+
+
+LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
+HC_FUSE = "GGML_CUDA_HC_PROMPT_FUSE"
+BOTH_16 = {LAYER: "1", UPMIX: "3"}
+
+
+def _switches_16(
+    tmp_path,
+    args = _from_ram("1024"),
+    *,
+    llama = (LAYER,),
+    cuda = (UPMIX,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *llama), "libggml-cuda.so.1.2.0": cuda}
+    kw = {"arch": "qwen4exp", "cuda_sm": 89, "gpu_free_mib": (15754,), **kw}
+    kw["env"] = dict(kw.get("env") or {**ROOM_16, HC_FUSE: "1"})
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: env[k] for k in BOTH_16 if k in env}
+
+
+@pytest.mark.parametrize("free", [15000, 15300, 15754, 16100, 17 * 1024])
+def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, linux, free):
+    args = _from_ram("1024", "/models/" + Q4_GGUF)
+    assert _switches_16(tmp_path, args, gpu_free_mib = (free,)) == BOTH_16
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": _from_ram("1024", IQ3_GGUF), "env": {**ROOM_16_IQ3, HC_FUSE: "1"}},
+        {"args": _from_ram("1024", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
+        {"args": _from_ram("1536"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("1536"), "gpu_free_mib": (15754,), "env": {**ROOM, HC_FUSE: "1"}},
+        {
+            "args": _from_ram("1536", IQ3_GGUF),
+            "gpu_free_mib": (11916,),
+            "env": {**ROOM, HC_FUSE: "1"},
+        },
+        {"args": _from_ram("1024"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("2048"), "gpu_free_mib": (24100,)},
+        {"gpu_free_mib": (14800,)},
+        {"gpu_free_mib": None},
+        {"cuda_sm": 86},
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"arch": "gemma4"},
+        {"env": {HC_FUSE: "1"}},
+        {
+            "env": {**ROOM_16, HC_FUSE: "1", "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "2"},
+            "llama": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
+        },
+        {"llama": (), "cuda": ()},
+    ],
+)
+def test_the_layer_and_tile_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
+    assert _switches_16(tmp_path, **case) == {}
+
+
+def test_qwen4_q4_k_xl_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, linux):
+    kw = {"gpu_free_mib": (11916,), "env": {**ROOM, HC_FUSE: "1", "LLAMA_KV_LEND": "20480"}}
+    assert _switches_16(tmp_path, _from_ram("1536"), **kw) == {LAYER: "1"}
+    for args in (_from_ram("1024"), _from_ram("2048")):
+        assert _switches_16(tmp_path, args, **kw) == {}
+
+
+def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
+    env = {**ROOM_16, HC_FUSE: "1"}
+    layer, upmix = {LAYER: "1"}, {UPMIX: "3"}
+    assert _switches_16(tmp_path, llama = ()) == upmix
+    assert _switches_16(tmp_path, cuda = ()) == layer
+    assert _switches_16(tmp_path, env = dict(ROOM_16)) == layer
+    assert _switches_16(tmp_path, env = {**env, EXPERTS_AT: "0"}) == upmix
+    assert _switches_16(tmp_path, env = {**env, UPMIX: "1"}) == {**layer, UPMIX: "1"}
+    assert _switches_16(tmp_path, env = {**env, LAYER: "0"}) == {**upmix, LAYER: "0"}
+    for off, left in (
+        ("UNSLOTH_MOE_PROMPT_CHAIN", upmix),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", upmix),
+        ("UNSLOTH_CUDA_HC_UPMIX", layer),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert _switches_16(tmp_path) == left, off
+
+
+def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _switches_16(tmp_path) == {}
 
 
 def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
