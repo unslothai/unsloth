@@ -14,7 +14,7 @@ import {
 } from "../src/components/assistant-ui/composer-model-picker/context.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-test("a primary picker or Run settings handoff does not open Side Chat's picker", () => {
+test("Side Chat ignores primary picker and Run requests and refreshes only on active open", () => {
   const noop = () => {};
   const source: ComposerModelPickerSource = {
     models: [{ id: "local/model", name: "Model" }],
@@ -30,9 +30,12 @@ test("a primary picker or Run settings handoff does not open Side Chat's picker"
     assert.equal(picker, source);
     return null;
   }
-  function Side() {
-    const picker = useSideChatModelPickerSource(true, noop);
+  let refreshes: number;
+  let changeOpen: ComposerModelPickerSource["onOpenChange"];
+  function Side({ active }: { active: boolean }) {
+    const picker = useSideChatModelPickerSource(active, () => refreshes++);
     assert.ok(picker);
+    changeOpen = picker.onOpenChange;
     assert.equal(picker.open, false);
     assert.equal(picker.configRequest, null);
     assert.equal(picker.models, source.models);
@@ -40,7 +43,16 @@ test("a primary picker or Run settings handoff does not open Side Chat's picker"
     assert.equal(picker.eject, source.eject);
     return null;
   }
-  renderToStaticMarkup(createElement(ComposerModelPickerContext.Provider, { value: source }, createElement(Primary), createElement(Side)));
+  for (const active of [false, true]) {
+    refreshes = 0;
+    changeOpen = () => assert.fail("Side Chat did not render");
+    renderToStaticMarkup(createElement(ComposerModelPickerContext.Provider, { value: source },
+      createElement(Primary), createElement(Side, { active })));
+    changeOpen(false);
+    assert.equal(refreshes, 0);
+    changeOpen(true);
+    assert.equal(refreshes, Number(active));
+  }
 });
 
 test("Side Chat's Thread uses its own picker scope", () => {

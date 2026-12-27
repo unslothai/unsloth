@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import partial
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -1271,6 +1272,7 @@ async def delete_threads(
     await run_in_threadpool(drop_attachment_copies, files)
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
+    await run_in_threadpool(_forget_prompts, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
@@ -1294,7 +1296,16 @@ def end_temporary_chats(
             continue
         if thread_id in busy or not remove_tool_outputs(thread_id):
             kept.append(thread_id)
+        _forget_prompts([thread_id])
     return {"kept": kept}
+
+
+def _forget_prompts(thread_ids) -> None:
+    """A reply that still runs would put them back, so its chat is forgotten when it ends."""
+    from core.inference.llama_cpp import forget_chats
+    from state.active_generations import when_idle
+
+    when_idle(thread_ids, partial(forget_chats, current_account_id()))
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:
@@ -2206,6 +2217,7 @@ async def delete_project(
         logger.warning("failed to delete RAG sources for project %s", project_id, exc_info = True)
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
+    await run_in_threadpool(_forget_prompts, member_ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
@@ -2857,6 +2869,7 @@ async def clear_history(
     await run_in_threadpool(
         _forget_claude_agent_sessions, list(dict.fromkeys(thread_ids + cleared))
     )
+    await run_in_threadpool(_forget_prompts, thread_ids + cleared)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
