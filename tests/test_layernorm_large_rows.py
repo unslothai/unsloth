@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# fast_layernorm on large finite rows (#27066): the sum of squares used to
-# overflow to inf, so every output came back 0.
-
 import pytest
 from real_accelerator import (
     has_real_cuda,
@@ -67,8 +64,7 @@ def test_large_rows_match_float64(scale, cols, dtype):
 
 
 def test_large_row_beside_normal_and_constant_rows():
-    # Only the overflowing row takes the scaled path; a constant large row
-    # still normalizes to the bias, not NaN.
+    # A constant large row still normalizes to the bias, not NaN.
     from unsloth.kernels.layernorm import fast_layernorm
 
     torch.manual_seed(0)

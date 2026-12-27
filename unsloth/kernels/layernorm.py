@@ -61,11 +61,9 @@ def layernorm_forward(
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
     saved_inv_var = inv_var
-    # not <= also catches NaN: near the float32 max the row sum itself can hit +inf and -inf.
+    # "not <=" also catches NaN: near the float32 max the row sum can hit +inf and -inf.
     if not (row_var <= 3.4028234663852886e38):
-        # Large finite rows overflow the sum of squares to inf, which zeroed
-        # every output (#27066). Redo the row scaled so its max is 16; the
-        # factor stays a normal float even for rows near the float32 max.
+        # Squares overflowed: redo the row scaled to a max of 16, a factor that is never subnormal.
         inv_scale = 16.0 / tl.max(tl.abs(X_row), axis = 0)
         X_row = X_row * inv_scale
         mean_scaled = tl.sum(X_row, axis = 0) / n_cols
