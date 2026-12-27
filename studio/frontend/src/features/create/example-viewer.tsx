@@ -173,7 +173,7 @@ export function ExampleViewer({
           setViewing(null);
           void removeExample(example.id);
         },
-        deleteLabel: "Remove example",
+        deleteLabel: "Delete image",
       }}
       moreItems={
         <ExampleEntries

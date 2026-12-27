@@ -77,7 +77,7 @@ test("many go at once, and one Undo brings them all back as they were", async ()
   assert.deepEqual(now(), { fox: "removed", cat: "removed", cake: "removed" });
   assert.deepEqual(
     toasts.map(({ message }) => message),
-    ["3 examples removed"],
+    ["3 images deleted"],
   );
   toasts[0].action?.onClick();
   await settled();

@@ -101,7 +101,7 @@ export async function markExamples(
     useExampleMarks.setState({
       marks: merged(now, Object.fromEntries(undone)),
     });
-    toast.error("Could not save the change to the examples");
+    toast.error("Could not save the change");
     return false;
   } finally {
     if (asked === session) waiting -= 1;
@@ -116,7 +116,7 @@ export async function removeExamples(ids: readonly string[]) {
   const gone = Object.fromEntries(ids.map((id) => [id, "removed" as const]));
   if (!(await markExamples(gone))) return;
   toast(
-    ids.length === 1 ? "Example removed" : `${ids.length} examples removed`,
+    ids.length === 1 ? "Image deleted" : `${ids.length} images deleted`,
     {
       action: { label: "Undo", onClick: () => void markExamples(before) },
     },

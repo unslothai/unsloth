@@ -329,7 +329,6 @@ function TileButton({
   label,
   icon,
   pressed,
-  side = "bottom",
   tabIndex,
   onClick,
   className,
@@ -337,7 +336,6 @@ function TileButton({
   label: string;
   icon: IconSvgElement;
   pressed?: boolean;
-  side?: "top" | "bottom";
   tabIndex?: number;
   onClick: () => void;
   className?: string;
@@ -360,7 +358,7 @@ function TileButton({
           />
         </button>
       </TooltipTrigger>
-      <TooltipContent side={side} className="tooltip-compact">
+      <TooltipContent side="bottom" className="tooltip-compact">
         {label}
       </TooltipContent>
     </Tooltip>
@@ -462,6 +460,26 @@ const WallTile = memo(function WallTile({
       )}
     />
   );
+  const star = (
+    <TileButton
+      tabIndex={tabIndex}
+      label={favorite ? "Remove from favorites" : "Add to favorites"}
+      icon={StarPointedIcon}
+      pressed={favorite}
+      onClick={() =>
+        void setFavorites(
+          tileMembers(item, useLibraryStore.getState().items).map(
+            ({ id }) => id,
+          ),
+          !favorite,
+        )
+      }
+      className={cn(
+        !visual && ON_CARD,
+        !favorite && [ON_HOVER, "pointer-coarse:hidden"],
+      )}
+    />
+  );
   return (
     <div
       className={cn(
@@ -511,7 +529,10 @@ const WallTile = memo(function WallTile({
       {open}
       {picking ? (
         <>
-          <TileTick ticked={ticked} />
+          <TileTick
+            ticked={ticked}
+            className={visual ? undefined : "left-4 top-4"}
+          />
           {versions > 1 && <VersionCount count={versions} />}
         </>
       ) : (
@@ -532,8 +553,17 @@ const WallTile = memo(function WallTile({
           <span
             className={cn(
               "pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden",
+              // They make room for the star, and for the button beside it.
+              visual && "transition-transform motion-reduce:transition-none",
+              visual && favorite && "translate-x-8 translate-y-1",
               visual &&
-                "transition-transform group-hover/tile:translate-x-8 group-hover/tile:translate-y-1 group-data-[keyboard]/tile:translate-x-8 group-data-[keyboard]/tile:translate-y-1 pointer-coarse:translate-x-8 pointer-coarse:translate-y-1 motion-reduce:transition-none",
+                !favorite &&
+                "group-hover/tile:translate-y-1 group-data-[keyboard]/tile:translate-y-1 pointer-coarse:translate-none",
+              visual &&
+                (action
+                  ? "group-hover/tile:translate-x-17 group-data-[keyboard]/tile:translate-x-17"
+                  : "group-hover/tile:translate-x-8 group-data-[keyboard]/tile:translate-x-8"),
+              visual && favorite && "pointer-coarse:translate-x-8",
             )}
           >
             {visual && media === "video" && seconds ? (
@@ -574,39 +604,21 @@ const WallTile = memo(function WallTile({
                 }
               />
             </span>
-            <TileButton
-              tabIndex={tabIndex}
-              label={favorite ? "Remove from favorites" : "Add to favorites"}
-              icon={StarPointedIcon}
-              pressed={favorite}
-              onClick={() =>
-                void setFavorites(
-                  tileMembers(item, useLibraryStore.getState().items).map(
-                    ({ id }) => id,
-                  ),
-                  !favorite,
-                )
-              }
-              className={cn(
-                !visual && ON_CARD,
-                !favorite && [ON_HOVER, "pointer-coarse:hidden"],
-              )}
-            />
+            {!visual && star}
           </div>
           {versions > 1 && (
             <VersionCount count={versions} className={ON_HOVER} />
           )}
-          <div className="pointer-events-none absolute right-2 bottom-2 flex">
+          <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 *:pointer-events-auto">
+            {visual && star}
             {visual && action && (
               <TileButton
                 tabIndex={tabIndex}
                 label={action.label}
                 icon={action.icon}
-                side="top"
                 onClick={() => action.run(item)}
                 className={cn(
                   ON_HOVER,
-                  "pointer-events-auto",
                   "pointer-coarse:hidden @max-[8rem]/tile:hidden",
                 )}
               />
@@ -727,7 +739,7 @@ export function ExampleTile({
       )}
       <div
         className={cn(
-          "absolute top-2 right-2 flex items-center gap-1",
+          "absolute top-2 right-2 flex",
           picking && "hidden",
         )}
       >
@@ -752,10 +764,18 @@ export function ExampleTile({
             onToggleFavorite={star.toggle}
             onDownload={() => downloadExample(example)}
             onDelete={() => void removeExample(example.id)}
-            deleteLabel="Remove example"
+            deleteLabel="Delete image"
             leadingItems={<ExampleEntries example={example} onUse={onUse} />}
           />
         </span>
+      </div>
+      {versions > 1 && !toolStart && <VersionCount count={versions} />}
+      <div
+        className={cn(
+          "pointer-events-none absolute top-2 left-2 flex items-center gap-1 *:pointer-events-auto",
+          picking && "hidden",
+        )}
+      >
         <TileButton
           tabIndex={tabIndex}
           label={star.favorite ? "Remove from favorites" : "Add to favorites"}
@@ -766,21 +786,12 @@ export function ExampleTile({
             star.favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
           }
         />
-      </div>
-      {versions > 1 && !toolStart && <VersionCount count={versions} />}
-      <div
-        className={cn(
-          "pointer-events-none absolute right-2 bottom-2 flex",
-          picking && "hidden",
-        )}
-      >
         <TileButton
           tabIndex={tabIndex}
           label={action.label}
           icon={action.icon}
-          side="top"
           onClick={act}
-          className={cn(ON_HOVER, "pointer-events-auto pointer-coarse:hidden")}
+          className={cn(ON_HOVER, "pointer-coarse:hidden")}
         />
       </div>
     </div>

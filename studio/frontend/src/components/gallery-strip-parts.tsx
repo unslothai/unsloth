@@ -31,14 +31,18 @@ import { cn } from "@/lib/utils";
 const MARK =
   "pointer-events-none absolute flex items-center justify-center rounded-full bg-background/80 text-foreground shadow-sm backdrop-blur";
 
-export function TileTick({ ticked }: { ticked: boolean }) {
+export function TileTick({
+  ticked,
+  className = "right-4 bottom-4",
+}: { ticked: boolean; className?: string }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
         MARK,
-        "left-4 top-4 z-30 size-4 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
+        "z-30 size-4 ring-[1.5px] ring-white/85 bg-black/35 dark:bg-black/35",
         ticked && "bg-foreground text-background ring-background dark:bg-foreground",
+        className,
       )}
     >
       {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-2.5" />}
@@ -69,7 +73,7 @@ export function TileDot({
         event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-open]")?.focus();
       }}
       className={cn(
-        "group/dot absolute left-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
+        "group/dot absolute right-2 bottom-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
         className,
       )}
     >
