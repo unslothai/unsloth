@@ -57,6 +57,18 @@ def reader_mode() -> str:
     return "auto"
 
 
+def shared_memory_backend() -> dict[str, str]:
+    """``safe_open`` arguments for weights that go straight to the GPU: on an NVIDIA chip that shares its memory
+    with the CPU (DGX Spark) a copy from a freshly mapped file runs at about 0.12 GB/s, one read into memory at 3.9."""
+    from .host_pinning import cuda_is_integrated
+
+    if not (pread_wanted(integrated_cuda = True) and cuda_is_integrated()):
+        return {}
+    from safetensors import safe_open
+
+    return {"backend": "pread"} if _supports_backend(safe_open) else {}
+
+
 def pread_wanted(integrated_cuda: bool = False) -> bool:
     mode = reader_mode()
     if mode != "auto":

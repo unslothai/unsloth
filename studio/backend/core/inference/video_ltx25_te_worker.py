@@ -660,7 +660,11 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     kind = device.split(":", 1)[0]
     room: Optional[int] = None
     try:
-        free, total = getattr(torch, kind).mem_get_info(torch.device(device))
+        if kind == "cuda":
+            from core.inference.diffusion_memory import cuda_mem_get_info as reading
+        else:
+            reading = torch.xpu.mem_get_info
+        free, total = reading(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
     except Exception:  # noqa: BLE001
@@ -908,6 +912,8 @@ _BOUNCED = {"bytes": 0}
 
 
 def _bounce_for_encode(model: Any, device: Any) -> bool:
+    if _shared_memory_bounce_wanted(device):
+        return True
     if not _rocm_bounce_wanted(device):
         return False
     if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in (
@@ -939,6 +945,17 @@ def _onload_host_tensors(model: Any) -> list:
             seen.add(id(tensor))
             out.append(tensor)
     return out
+
+
+def _shared_memory_bounce_wanted(device: Any) -> bool:
+    """DGX Spark: a direct copy from file-backed pages runs at about 0.13 GB/s, cached or not."""
+    if (os.environ.get(ROCM_BOUNCE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if not sys.platform.startswith("linux"):
+        return False
+    from core.inference.host_pinning import cuda_is_integrated
+
+    return cuda_is_integrated(device)
 
 
 def _rocm_bounce_wanted(device: Any) -> bool:
