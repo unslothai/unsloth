@@ -5187,6 +5187,38 @@ class TestGgufVisionToolRouting:
         deltas = [p["choices"][0].get("delta", {}) for p in result.payloads if p.get("choices")]
         assert "".join(d.get("content", "") for d in deltas) == "hi"
 
+    @pytest.mark.parametrize("return_progress", [False, True])
+    def test_standard_gguf_prompt_progress(self, monkeypatch, return_progress):
+        monkeypatch.setattr(inf_mod, "_LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S", 0.005)
+
+        def generate(*, perf_callback, **_kwargs):
+            for processed in (100, 50, 200):
+                perf_callback({"prompt_progress": {"processed": processed, "total": 400}})
+                time.sleep(0.05)
+            yield "Hi"
+            yield _stop_metadata()
+
+        result = self._run_gguf_case(
+            monkeypatch,
+            generate = generate,
+            payload_kwargs = {"stream": True, "return_progress": return_progress},
+        )
+        role, *progress, content, finish = result.payloads
+        assert content["choices"][0]["delta"] == {"content": "Hi"}
+        assert finish["choices"][0]["finish_reason"] == "stop"
+        if not return_progress:
+            assert not progress
+            assert inf_mod._OPENAI_PREFILL_PROGRESS_SSE in result.chunks
+            return
+        assert [p["prompt_progress"] for p in progress] == [
+            {"processed": 100, "total": 400},
+            {"processed": 200, "total": 400},
+        ]
+        for chunk in progress:
+            assert chunk["object"] == "chat.completion.chunk"
+            assert chunk["id"] == role["id"]
+            assert chunk["choices"] == [{"index": 0, "delta": {}}]
+
     def test_standard_gguf_stream_splits_reasoning_content(self, monkeypatch):
         def _generate(**_kwargs):
             yield "<thi"
