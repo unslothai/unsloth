@@ -7669,14 +7669,14 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# A load sets these for its own model. If they stay set, a model of another family gets the wrong dtypes or trains uncompiled.
+# A load sets these for its own model; if they stay set, another family gets wrong dtypes or trains uncompiled.
 LOAD_SCOPED_ENV_VARS = (
     "UNSLOTH_HIGH_PRECISION_LAYERNORM",
     "UNSLOTH_FORCE_CUSTOM_DTYPE",
     "UNSLOTH_COMPILE_DISABLE",
     "UNSLOTH_DISABLE_STATIC_GENERATION",
 )
-# Their own model still reads these after its load, so only the next load takes them back: {name: (before, after)}.
+# A load's model still reads these after it, so only the next load restores them: {name: (before, after)}.
 _LAST_LOAD_ENV = {}
 _NEXT_LOAD_RESETS = (
     "UNSLOTH_FORCE_FLOAT32",
@@ -7696,7 +7696,7 @@ def _restore_load_scoped_env(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
         for name, (before, after) in _LAST_LOAD_ENV.items():
-            if os.environ.get(name) == after:  # else the user changed it since then
+            if os.environ.get(name) == after:
                 _put_env(name, before)
         _LAST_LOAD_ENV.clear()
         saved = {name: os.environ.get(name) for name in LOAD_SCOPED_ENV_VARS}

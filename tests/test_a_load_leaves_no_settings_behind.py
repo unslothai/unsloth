@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""What a load sets for its own model must not reach other models of the session, and must stay with its own."""
-
 import contextlib
 import os
 import types
@@ -28,7 +26,7 @@ class Model:
     checked = False
 
     @property
-    def hf_quantizer(self):  # read right after the switches: they let the model pass
+    def hf_quantizer(self):
         self.checked = True
         raise RuntimeError
 
@@ -90,7 +88,7 @@ def test_the_next_load_starts_without_the_forced_float32_of_the_last(fails, monk
         with contextlib.suppress(ValueError):
             from_pretrained()
     assert seen == [None, None] and COMPILE not in os.environ
-    os.environ[FLOAT32] = "0"  # the user's own value
+    os.environ[FLOAT32] = "0"
     with contextlib.suppress(ValueError):
         from_pretrained()
     assert seen[-1] == "0"
@@ -114,7 +112,6 @@ def test_layers_of_an_eager_model_stay_eager_in_a_wrapped_class(monkeypatch):
 
 
 def test_a_loaded_adapter_tells_the_model_inside():
-    """generate() of a PeftModel runs on the model inside, and a loaded adapter skips get_peft_model."""
     from peft import LoraConfig, get_peft_model
     from transformers import LlamaConfig, LlamaForCausalLM
 
