@@ -77,5 +77,4 @@ def test_factor_matches_the_installed_trainer(config, change):
     )
     labels = torch.tensor([[1, 2, -100], [3, -100, -100]])
     count = trainer._get_num_items_in_batch([{"labels": labels}], torch.device("cpu"))
-    # Every rank holds these 3 tokens, and each pair of ranks shares them.
     assert float(count) == 3 * counted_processes(trainer)

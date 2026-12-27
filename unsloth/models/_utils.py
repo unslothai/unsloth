@@ -18917,8 +18917,7 @@ def _raise_if_no_lora_targets_left(
 
 
 def counted_processes(trainer):
-    """The factor for a loss divided by the Trainer's token count: num_processes, without the tensor parallel ranks if
-    the count leaves them out. Transformers divides it by parallelism_config (< 5.19) or by get_tp_size()."""
+    """Factor for a loss the Trainer divides by its token count: num_processes over TP if the count leaves TP out."""
     accelerator = getattr(trainer, "accelerator", None)
     name, names = "_get_num_items_in_batch", ()
     for counter in (
@@ -18927,7 +18926,7 @@ def counted_processes(trainer):
     ):
         if counter is not None:
             names = getattr(getattr(inspect.unwrap(counter), "__code__", None), "co_names", ())
-            if name not in names:  # else an override that calls the next one
+            if name not in names:
                 break
     tp_size = 1
     if "get_tp_size" in names:

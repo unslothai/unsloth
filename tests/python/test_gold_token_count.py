@@ -149,5 +149,4 @@ def test_tensor_parallel_ranks_follow_the_trainer_count(counts_tp_once, factor):
     trainer._get_num_items_in_batch = (
         (lambda: trainer.get_tp_size()) if counts_tp_once else (lambda: None)
     )
-    # Row 1 has 7 answer tokens and no window tells the total: the Trainer's count is used.
     assert rl._unsloth_gold_share(trainer, rows[1], 7).item() == factor

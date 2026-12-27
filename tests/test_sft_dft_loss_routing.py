@@ -184,11 +184,10 @@ def _shared_batch_rank(rank, world, port, queue):
         trainer._get_num_items_in_batch = count.__get__(trainer)
         labels = torch.tensor([[1, 2, -100], [3, -100, -100]])
         losses = []
-        # accelerate >= 1.10 has a parallelism_config for a tensor parallel model, older releases do not.
         for config in (None, SimpleNamespace(tp_size = world, non_data_parallel_size = world)):
             trainer.accelerator.parallelism_config = config
             items = trainer._get_num_items_in_batch([{"labels": labels}], torch.device("cpu"))
-            assert items is not None  # the Trainer swallows errors of the count
+            assert items is not None
             loss = trainer.compute_loss(_FusedModel(), {}, num_items_in_batch = items)
             losses.append(loss.item())
         queue.put(losses)
