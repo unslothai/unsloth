@@ -5992,6 +5992,7 @@ class GgufPackedPlannerSizes:
 
     # The planner sizes merge transients through param_element_size only for pre-quantized loads.
     pre_quantized = True
+    # Read by unsloth_zoo's plan_block_swap: a recompute keeps one layer's 16-bit weights until its backward.
     keeps_decoded_layer = True
 
     def __init__(

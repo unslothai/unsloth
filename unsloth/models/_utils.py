@@ -13805,6 +13805,7 @@ def _training_reserve_bytes(
     reserve = estimate(model.config, seq_len, **known)
     margin = 0 if step_only or training_step_bytes is None else plan_margin()
     if margin:
+        # On top of the step alone: many reserves already hold more than that.
         step = estimate(model.config, seq_len, **{**known, "known_batch": True})
         reserve = max(reserve, step + margin)
     return reserve, seq_len
