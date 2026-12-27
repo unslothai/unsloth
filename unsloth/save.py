@@ -4381,13 +4381,17 @@ def _compressed_scheme_weight_bits(scheme):
     return 4 if scheme.startswith("W4") or "FP4" in scheme else 8
 
 
-def _compressed_ignore_patterns(model):
+def _compressed_ignore_patterns(model, needs_calibration = False):
     """Read from `_compressed_quantize.py` so the sizing cannot drift from the recipe's `ignore` list."""
     try:
         from unsloth._compressed_quantize import compressed_ignore_patterns
+        from unsloth._compressed_quantize import layers_text_skips, linears_beside_the_text_model
 
         config = getattr(model, "config", None)
         patterns = list(compressed_ignore_patterns(config))
+        patterns += linears_beside_the_text_model(model)
+        if needs_calibration:
+            patterns += layers_text_skips(config)
         if getattr(config, "model_type", None) == "gpt_oss":
             # Its expert stacks are no linear layers: the export leaves them in 16 bits.
             patterns.append(r"re:.*\.mlp\.experts(\..*)?$")
@@ -4850,7 +4854,7 @@ def _preflight_merge_disk(
                 need,
                 _compressed_scheme_weight_bits(compressed[0]),
                 # The recipe keeps these at 16 bits: vision tower, linear attention, MTP, MoE gates.
-                _compressed_ignore_patterns(model),
+                _compressed_ignore_patterns(model, compressed[1]),
             )
             sibling_suffix = compressed[2]
             need += sibling_bytes
@@ -10983,7 +10987,9 @@ def _unsloth_save_compressed_tensors(
 
         # The subprocess reloads default weight filenames, so never write variant-named shards here.
         variant = merge_kwargs.pop("variant", None)
-        _report_lora_quant_survival(model, scheme, _compressed_ignore_patterns(model))
+        _report_lora_quant_survival(
+            model, scheme, _compressed_ignore_patterns(model, needs_calibration)
+        )
         print(f"Unsloth: Merging to 16bit before {scheme} quantization...")
         merge_args = dict(merge_kwargs)
         merge_args.update(

@@ -77,6 +77,33 @@ def test_a_name_counts_only_as_a_whole():
         assert not _matches(name, ignore), name
 
 
+class _VisionModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        linear = lambda: torch.nn.Linear(32, 32)
+        self.config = types.SimpleNamespace(vision_config = object())
+        self.language_model = torch.nn.ModuleDict({"up_proj": linear()})
+        self.spatial_projectors = torch.nn.ModuleList([linear()])
+        self.vision_tower = linear()
+        self.lm_head = linear()
+
+    def get_decoder(self):
+        return self.language_model
+
+
+def test_a_part_with_an_unknown_name_stays_in_16_bits_too():
+    # Granite 4 Vision has `spatial_projectors`.
+    model = _VisionModel()
+    named = child.compressed_ignore_patterns(model.config)
+    assert child._ignored_layers(model.config, model, "FP8_DYNAMIC") == [
+        *named,
+        "spatial_projectors.0",
+    ]
+    # Its text encoder is not in `get_decoder()`.
+    model.config.is_encoder_decoder = True
+    assert child._ignored_layers(model.config, model, "FP8_DYNAMIC") == named
+
+
 def _export(
     monkeypatch,
     tmp_path,

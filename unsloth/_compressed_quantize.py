@@ -70,6 +70,32 @@ def compressed_ignore_patterns(config):
     return ignore
 
 
+def layers_text_skips(config):
+    """Llama 3.2 Vision has layers that look at the image between those of its text model."""
+    looking = getattr(getattr(config, "text_config", None), "cross_attention_layers", None)
+    return [f"re:.*\\.layers\\.{i}\\..*" for i in looking or ()]
+
+
+def linears_beside_the_text_model(model):
+    """In a vision model, whatever their names."""
+    import torch
+
+    config = getattr(model, "config", None)
+    if getattr(config, "vision_config", None) is None:
+        return []
+    if getattr(config, "is_encoder_decoder", False):  # its text encoder is not in `get_decoder()`
+        return []
+    try:
+        text = {id(module) for module in model.get_decoder().modules()}
+    except (AttributeError, NotImplementedError):
+        return []
+    return [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and id(module) not in text
+    ]
+
+
 def _ignored_layers(config, model, scheme):
     """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
@@ -82,14 +108,17 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
+    kept = lambda name: name in ignore or any(
+        re.match(x[3:], name) for x in ignore if x.startswith("re:")
+    )
+    ignore += [name for name in linears_beside_the_text_model(model) if not kept(name)]
     odd = [
         name
         for name, module in model.named_modules()
         if size
         and isinstance(module, torch.nn.Linear)
         and module.in_features % size
-        and not any(re.match(x.removeprefix("re:"), name) for x in ignore if x.startswith("re:"))
-        and name not in ignore
+        and not kept(name)
     ]
     if odd:
         print(
@@ -640,11 +669,8 @@ def _recipe(args, model, samples, factors, ignored):
                 config_groups = {"group_0": groups}, ignore = ignored(config, model, groups)
             )
     ignore = ignored(config, model, args.scheme)
-    if (
-        args.needs_calibration
-    ):  # nor does it run the layers of Llama 3.2 Vision that look at the image
-        looking = getattr(getattr(config, "text_config", None), "cross_attention_layers", None)
-        ignore += [f"re:.*\\.layers\\.{i}\\..*" for i in looking or ()]
+    if args.needs_calibration:
+        ignore += layers_text_skips(config)
     return QuantizationModifier(targets = "Linear", scheme = args.scheme, ignore = ignore)
 
 
