@@ -63,14 +63,11 @@ def test_one_short_completion(backend, cmd):
     [
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", True, 32),
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "256"}, "linux", True, 32),
-        # llama.cpp's own reserve: another program does not stop the recording.
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "128"}, "linux", True, 1),
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "much"}, "linux", True, 1),
         ({}, "linux", True, 1),
-        # Not measured: Radeon (reads the same variable) and Windows.
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "linux", False, 1),
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384"}, "win32", True, 1),
-        # Restarted without graphs after the GPU stopped answering.
         ({"GGML_CUDA_GRAPH_RESERVE_MIB": "384", "GGML_CUDA_DISABLE_GRAPHS": "1"}, "linux", True, 1),
     ],
 )

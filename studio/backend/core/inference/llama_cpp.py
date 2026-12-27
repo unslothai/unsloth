@@ -15847,14 +15847,13 @@ _QWEN4_PROMPT_ROOM = {
 }
 
 
-# llama.cpp's own reserve. Tokens that the warm-up writes where Studio raised it.
 _CUDA_GRAPH_RESERVE_DEFAULT_MIB = 128
 _RESERVED_GRAPH_WARMUP_TOKENS = 32
 _RESERVED_GRAPH_WARMUP_SWITCH = "UNSLOTH_MOE_CACHE_WARMUP_GRAPHS"
 
 
 def _moe_warmup_tokens(cmd: Sequence[str], env: Mapping[str, str]) -> int:
-    """With a raised reserve, writing steps are recorded as CUDA graphs only while enough memory is free: the warm-up writes enough to record them before another program takes some."""
+    """Write enough tokens to record the CUDA graphs before another program takes the free memory; Radeon is not measured."""
     try:
         reserve = int(env.get(_CUDA_GRAPH_RESERVE_ENV) or 0)
     except ValueError:
@@ -15864,7 +15863,6 @@ def _moe_warmup_tokens(cmd: Sequence[str], env: Mapping[str, str]) -> int:
         or _moe_switch(_RESERVED_GRAPH_WARMUP_SWITCH) == "off"
         or not sys.platform.startswith("linux")
         or "GGML_CUDA_DISABLE_GRAPHS" in env
-        # Radeon builds read the same variable: not measured there.
         or not _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV)
     ):
         return 1
