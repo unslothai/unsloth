@@ -109,6 +109,8 @@ def test_the_notice_goes_when_the_prompt_is_read_again(monkeypatch):
         ([_slot(308, 604), _slot(310, 0)], {}),
         (None, {}),
         ([{"next_token": None, "is_processing": True}, "x"], {}),
+        ([{"next_token": [], "is_processing": True}], {}),
+        ([{"next_token": {"n_decoded": 308}, "is_processing": True}], {}),
         ([*OTHERS, _slot(308, 0)], {"tool_running": True}),
     ],
 )

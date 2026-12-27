@@ -9075,7 +9075,10 @@ class _PauseWatch:
         for slot in slots or ():
             if not isinstance(slot, dict) or not slot.get("is_processing"):
                 continue
-            step = (slot.get("next_token") or [{}])[0]
+            step = slot.get("next_token")
+            # Older llama.cpp builds send an object here, not a list.
+            if isinstance(step, list) and step:
+                step = step[0]
             decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
             near = 0 <= (decoded or 0) - mine <= self._AHEAD
             # A pause drops the tokens (n_prompt_tokens 0); parking keeps a copy in RAM (is_preempted).
