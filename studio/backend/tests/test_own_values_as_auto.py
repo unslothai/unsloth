@@ -515,3 +515,12 @@ def test_the_same_request_again_keeps_the_running_server(tmp_path):
         assert on[cell][2] != off[cell][2], "Auto's plan was not taken"
         assert on[cell][0]["started"]["reused"], cell
     assert on[f16][0]["started"]["cache_type_kv"] == "f16"
+
+
+@pytest.mark.parametrize(
+    "value, want",
+    [("608", 608), ("512/768", 512), ("512,768", 512), ("x", 1024), (None, 1024)],
+)
+def test_a_fit_target_is_read_as_llama_cpp_reads_it(value, want):
+    argv = ["llama-server", "-c", "8192", *(["--fit-target", value] if value else [])]
+    assert L._LaunchFacts.read(argv, {}, False).fit_target_mib == want

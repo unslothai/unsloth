@@ -6259,7 +6259,7 @@ class _LaunchFacts(NamedTuple):
     drafter_declined: bool = False
     prompt_cache_mib: int = 0
     args: tuple[str, ...] = ()
-    fit_target_mib: int = 0
+    fit_target_mib: float = 0
 
     @classmethod
     def read(
@@ -6294,9 +6294,10 @@ class _LaunchFacts(NamedTuple):
                 _last_flag_value(argv, frozenset({"--cache-ram"})) or _LLAMA_CACHE_RAM_DEFAULT_MIB
             ),
             args = _argv_without_run_values(argv, {"--fit-target"}),
-            fit_target_mib = int(
-                str(_last_flag_value(argv, frozenset({"--fit-target"})) or 0).split(",")[0]
-            ),
+            fit_target_mib = (
+                _fit_target_entries(_last_flag_value(argv, frozenset({"--fit-target"})) or "", 1)
+                or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
+            )[0],
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
