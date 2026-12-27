@@ -9512,7 +9512,7 @@ class VideoBackend:
         else:
             from .diffusion_families import family_selectable
 
-            # The import takes seconds and leaves nothing to import beside a download: only to word a refusal.
+            # Importing diffusers takes seconds, so only a refusal does it here; load_pipeline checks the class.
             if not family_selectable(fam):
                 _assert_diffusers_has(fam)
         # A lone .safetensors file is trusted per file, from any repo.

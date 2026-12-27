@@ -17,6 +17,7 @@ pytest.importorskip("diffusers")
 _CHILD = """
 import json, sys, types
 import core.inference.video as v
+from core.inference.diffusion import DiffusionBackend
 from utils import torch_warmup
 
 v.VideoBackend._run_load = lambda self, **kwargs: None
@@ -32,6 +33,8 @@ picks = {
 before = set(sys.modules)  # Studio puts a stand-in for torchao there on Windows with an AMD card
 for repo, name in picks.items():
     v.VideoBackend().begin_load(repo, gguf_filename = name, local_files_only = True)
+# This picture model names its own pipeline class.
+DiffusionBackend().validate_load_request("black-forest-labs/FLUX.2-klein-9B-KV", model_kind = "pipeline")
 slow = [m for m in ("diffusers", "transformers", "torchao") if m in sys.modules and m not in before]
 out = {"imported": slow, "claimed": torch_warmup._media_import_claimed, "refused": []}
 old = types.SimpleNamespace(__version__ = "0.30.0", ModularPipeline = object)

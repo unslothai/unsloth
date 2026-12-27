@@ -106,6 +106,7 @@ from .diffusion_families import (
     supported_family_names,
     family_for_checkpoint,
     family_pipeline_class,
+    family_selectable,
     companion_base,
     transformer_config_overrides_for,
     transformer_variant_differs_from_base,
@@ -8510,7 +8511,8 @@ class DiffusionBackend:
         if pick_pipeline_class and pick_pipeline_class != fam.pipeline_class:
             # A GGUF routed to the native sd.cpp engine needs no pipeline class, so an older diffusers is fine.
             try:
-                assert_pipeline_class_available(pick_pipeline_class, fam.name)
+                if not family_selectable(replace(fam, pipeline_class = pick_pipeline_class)):
+                    assert_pipeline_class_available(pick_pipeline_class, fam.name)
             except ValueError:
                 if not _gguf_pick_runs_native(fam, kind, gguf_filename):
                     raise
