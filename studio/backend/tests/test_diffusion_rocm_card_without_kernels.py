@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image and video loads on an AMD PC whose PyTorch has kernels for only some of its cards (#27136)."""
-
 import asyncio
 import sys
 import types
@@ -109,7 +107,6 @@ def test_a_discrete_card_beats_an_integrated_one_with_more_memory(host):
 def test_no_card_with_kernels_is_refused_with_the_fix(host):
     from core.inference.video import assert_video_precision_available
 
-    # The reporter's second install: the gfx1100 pack, on a PC with no gfx1100 card.
     host(REPORTED, ["gfx1100"])
     assert dd.auto_cuda_ordinal_for_load() is None
     with pytest.raises(ValueError) as refused:
