@@ -574,6 +574,8 @@ from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
+    mapped_upload,
+    move_pipeline,
     start_load_prefetch,
     start_te_prefetch,
     stop_prefetch,
@@ -18255,7 +18257,7 @@ class DiffusionBackend:
                     storage_dtype = flux3_storage_dtype(target, dtype),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if is_anima_family(fam):
             from .diffusion_anima import load_anima_pipeline
@@ -18271,7 +18273,7 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == MOSS_IMAGE_FAMILY_NAME:
             from .diffusion_moss_image import load_moss_image_pipeline
@@ -18311,7 +18313,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == KREA2_FAMILY_NAME:
             # krea ships transformers-5.x configs and no top-level tokenizer files, so assemble per-component.
@@ -18349,7 +18351,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         pipe_kwargs: dict[str, Any] = {
             "local_files_only": local_files_only,
@@ -18414,7 +18416,7 @@ class DiffusionBackend:
             )
         drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
-        pipe.to(device)
+        move_pipeline(pipe, device, logger)
         return pipe
 
     def _bf16_table_plan(
@@ -19416,6 +19418,7 @@ class DiffusionBackend:
         load_token: Any = None,
     ) -> None:
         """Must run after the DiT is placed."""
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_small_host import (
             decide_encoder_resident,
             materialize_streamed_encoder_,
@@ -19435,7 +19438,7 @@ class DiffusionBackend:
                 continue
             if need <= 0:
                 continue
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(_mapped_denoiser_mib(pipe))
             ok, why = decide_encoder_resident(
                 need,
                 host_total_mib = total,
@@ -19879,13 +19882,11 @@ class DiffusionBackend:
                 single_file_fp8_stored_mib = single_file_stored_at(offloaded, True)
                 plan = _plan(model_dense_mib)
         if single_file_fp8_stored_mib is not None and model_dense_mib is not None:
-            from .diffusion_memory import _available_system_memory_mib
-
             fp8_rule = dict(
                 lora = lora,
                 offload = not plan_keeps_transformer_resident(plan) or mps_plan_tight(plan),
                 widened_mib = transformer_resident,
-                host_available_mib = _available_system_memory_mib(),
+                host_available_mib = host_ram_mib()[1],
             )
             store = fp8_storage_wanted(target, **fp8_rule)
             picks = self.__dict__.setdefault("_fp8_storage_picks", {})
@@ -20051,7 +20052,8 @@ class DiffusionBackend:
                     "memory mode to use ControlNet, or generate without it."
                 )
             else:
-                cn_model = cn_model.to(state.device)
+                with mapped_upload([cn_model], state.device, logger = logger):
+                    cn_model = cn_model.to(state.device)
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -24286,7 +24288,7 @@ class DiffusionBackend:
         uninstall_cfg_batch(state.pipe)
         uninstall_zimage_cfg_split(state.pipe)
         # Before clear_gpu_cache(), or the graph pool stays reserved for the life of the process.
-        cuda_graph.uninstall_all(state.cuda_graphs)
+        cuda_graph.uninstall_all(state.cuda_graphs, flush = False)
         uninstall_static_step_skip(state.pipe)
         prompt_cache.release(state.pipe)
         if getattr(state.family, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
@@ -24323,7 +24325,8 @@ class DiffusionBackend:
 
         wait_for_sizing()
         try:
-            clear_gpu_cache()
+            with cuda_graph.flush_after_collect():
+                clear_gpu_cache()
         finally:
             # finally: a sticky CUDA fault must not keep the pinned chunks locked.
             release_pinned_host_memory()
