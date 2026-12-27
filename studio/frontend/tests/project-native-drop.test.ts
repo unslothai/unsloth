@@ -529,7 +529,6 @@ for (const [label, nextView, nextNonce] of [
 }
 
 
-// As ChatPage does once a project's first message gave the chat its thread.
 function rememberScope(remembered: Map<string, string>, projectChatShownId: string, nativeAttachmentTargetKey: string) {
   const statement = findNode(
     (node) => ts.isIfStatement(node) && node.expression.getText(source) === "projectChatShownId",

@@ -49,7 +49,6 @@ type Kind = "Image" | "OpenDocument" | "Audio" | "Video";
 type Destination = {
   key: string;
   runtimeId: string;
-  // Moves when an unsent chat is given up.
   epoch?: number;
 };
 const original: Destination = {
@@ -414,7 +413,6 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
     const h = harness(kind);
     try {
       await h.suspended;
-      // The address changes first, then the message box goes away.
       h.mount({ ...original, key: "single:saved" });
       h.mount({ key: "single:saved", runtimeId: "saved" }, true);
       assert.equal(h.render(), false);

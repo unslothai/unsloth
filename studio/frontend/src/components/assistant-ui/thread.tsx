@@ -4245,7 +4245,6 @@ const Composer: FC<{
       void keepDraftFiles(previousKey, []);
     }
     const next = composer.getState();
-    // Saved to history, a temporary chat keeps its next message.
     if (
       previous.incognito &&
       !incognito &&
@@ -4406,7 +4405,6 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  // Not while a saved chat is about to show: they would be added there.
   const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;

@@ -116,7 +116,6 @@ function chat(search: Search, detached = false) {
     Switch({ nonce, projectId, paused: false, newThreadSwitchStateRef: state });
     await new Promise((resolve) => setImmediate(resolve));
   };
-  // ProjectLanding mounts on the page's old nonce, then replaces it before that thread arrives.
   const open = async (next: Search) => {
     search = next;
     if (next.thread) return;
@@ -190,7 +189,6 @@ function chat(search: Search, detached = false) {
       await chooseFolder({ token: "lease", displayName: "docs" });
     },
     open,
-    // Back to the address a sent chat had before its own.
     reopen: async (next: Search) => {
       reopened = true;
       await open(next);
@@ -201,7 +199,6 @@ function chat(search: Search, detached = false) {
     search: () => search,
     attach: () => void (files = 2),
     temporary: (next: boolean) => void (incognito = next),
-    // The message box swaps an unsent one's files for the saved ones. Away: another page or Compare is over it.
     endTemporary: async ({ away = false, wasSent = false } = {}) => {
       incognito = false;
       sent = wasSent;
@@ -214,7 +211,6 @@ function chat(search: Search, detached = false) {
     epoch: () => draftEpoch,
     saved: () => saved.length,
     save: () => void (saved = ["kept"]),
-    // A saved chat opened, as ThreadAutoSwitch leaves it.
     leave: () => void Object.assign(state.current, { activeNonce: null, savedShown: true }),
     addDocument: (id = "saved") => void (savedId = id),
     // Another chat on screen, or the same one at a new address.

@@ -69,7 +69,6 @@ test("a New chat never shows with the project of the chat before it, not even at
   assert.equal(show({ new: "c" })[0], "p3", "moved to a project while it is open");
 });
 
-/** An expression of the message box, as it reads with `state`. */
 const inBox = (from: string, to: string) => {
   const start = thread.indexOf(from);
   assert.ok(start >= 0, from);

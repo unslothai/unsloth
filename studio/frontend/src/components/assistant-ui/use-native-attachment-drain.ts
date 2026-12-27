@@ -100,7 +100,6 @@ export function useNativeAttachmentDrain(
     const cancelQueuedSend = () => {
       if (stillThisComposer()) cancelQueuedSendRef.current?.();
     };
-    // The chat can be at another address by now: its message box claims the batch by the owner.
     const requeue = (intents: NativeIntent[]) => {
       store[`add${kind}Attachments`](targetKey, intents);
       store[`note${gate}DropOwner`](targetKey, owner);
