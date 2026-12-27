@@ -8,12 +8,19 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from core.inference import tool_facts
 from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
-from core.inference.tool_loop_controller import ToolLoopController, restore_replayed_tool_results
+from core.inference.tool_loop_controller import (
+    ToolLoopController,
+    own_output,
+    restore_replayed_tool_results,
+)
 
 
 def _tool(name: str) -> dict:
@@ -154,3 +161,38 @@ def test_a_forced_retrieval_card_replays_as_its_own_exchange():
     )
     cards = [e for e in built["events"] if e["type"] in ("tool_start", "tool_end")]
     assert [c["provenance"] for c in cards] == [{"source": "local"}, {"source": "local"}]
+
+
+_STUDIO = "mcp__unsloth__"
+
+
+@pytest.mark.parametrize(
+    "name, media",
+    [
+        ("generate_image", True),
+        ("generate_video", True),
+        (_STUDIO + "generate_image", True),
+        (_STUDIO + "generate_audio", True),
+        (_STUDIO + "generate_video", True),
+        (_STUDIO + "get_job", False),
+        ("mcp__other__generate_image", False),
+        ("python", False),
+        ("web_search", False),
+    ],
+)
+def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, media):
+    """A small model answered a refused picture with an edit of app.py."""
+    if name.startswith("mcp__"):
+        tool = {"name": name.split("__")[2]}
+        tool_facts.note_mcp_tool(name, tool, studio = name.startswith(_STUDIO))
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    controller = ToolLoopController(tools = [_tool(name)])
+    call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    seen = controller.record_result(controller.prepare_call(call), refusal).model_message()
+    assert seen["content"].startswith(refusal)
+    assert ("different approach" in seen["content"]) is not media
+    assert ("tell the user in plain words" in seen["content"]) is media
+    # A replay sends the same bytes, once, and the note never counts as the tool's own output.
+    once = restore_replayed_tool_results([{**seen, "content": refusal}])
+    assert once == [seen] == restore_replayed_tool_results(once)
+    assert own_output(seen["content"]) == refusal

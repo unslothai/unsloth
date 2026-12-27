@@ -29,8 +29,10 @@ from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
+    MEDIA_ERROR_NUDGE,
     REPEATABLE,
     awaits_user,
+    makes_media,
     reads_only,
     repeatable,
     safe_to_rerun,
@@ -342,7 +344,7 @@ class ToolCallCompletion:
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
-            content = content + TOOL_ERROR_NUDGE
+            content = content + tool_error_nudge(self.decision.tool_name)
         message: dict[str, Any] = {
             "role": "tool",
             "name": self.decision.tool_name,
@@ -1025,6 +1027,10 @@ def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
 
+def tool_error_nudge(tool_name: Any) -> str:
+    return MEDIA_ERROR_NUDGE if makes_media(tool_name) else TOOL_ERROR_NUDGE
+
+
 _STUDIO_NOTE = re.compile(
     r"\[(?:No room in the window for this result, so |[^\n\]]+ returned exactly this "
     r"(?:\d+ times; it will not change|for the last \d+ calls))[^\n]*\]"
@@ -1038,7 +1044,8 @@ _STUDIO_NOTE = re.compile(
 def own_output(result: str) -> str:
     """A result without the notes Studio wrote under it."""
     if is_tool_error(result):
-        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        nudge = MEDIA_ERROR_NUDGE if MEDIA_ERROR_NUDGE in result else TOOL_ERROR_NUDGE
+        above, _, after = result.rpartition(nudge)
         # Followed by anything but a further note, it is a quote in the output.
         if above and (not after or after.startswith("\n\n")):
             result = above
@@ -1076,9 +1083,9 @@ def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
         suffix = extra.get(TOOL_MODEL_SUFFIX_KEY) if isinstance(extra, dict) else None
         suffix = suffix if isinstance(suffix, str) else ""
         # `in`: restored output may carry feedback after the nudge.
-        nudge = (
-            TOOL_ERROR_NUDGE if is_tool_error(content) and TOOL_ERROR_NUDGE not in content else ""
-        )
+        nudge = tool_error_nudge(message.get("name")) if is_tool_error(content) else ""
+        if nudge in content:
+            nudge = ""
         restored = {**message, "content": content}
         if nudge or suffix:
             # Before any envelope, as live: text after the image array breaks its parse.
