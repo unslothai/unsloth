@@ -19701,7 +19701,6 @@ _PIN_OPT_INS = (
         free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
         cuda_sms = frozenset({89}),
     ),
-    # The same card held to 11,705 MiB free: 8K prompts 1.07x, 27K 1.04x, 32K 1.06x (2026-12-27).
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
