@@ -16253,7 +16253,7 @@ class _PinOptIn:
     table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
-    measured_card_only: bool = False  # =on lifts none of this row's gates
+    measured_card_only: bool = False
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -17653,7 +17653,6 @@ _QWEN4_DRAFTER_EXPERTS_ON_GPU = (
 
 
 def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The one launch this was timed on: UD-Q4_K_XL with MTP, 65,536 tokens of f16 K/V."""
     return (
         _qwen4_cpu_misses(cmd, env)
         and all(
