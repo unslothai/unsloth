@@ -741,6 +741,10 @@ def needs_answer_column(rewards: Iterable[dict]) -> bool:
     return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
 
 
+def _default_prompt_column(columns: list[str]) -> Optional[str]:
+    return next((c for c in (*PROMPT_COLUMN_CANDIDATES, "messages") if c in columns), None)
+
+
 def resolve_columns(
     column_names: Iterable[str],
     prompt_column: Optional[str],
@@ -757,9 +761,7 @@ def resolve_columns(
             )
         prompt = prompt_column
     else:
-        prompt = next((c for c in PROMPT_COLUMN_CANDIDATES if c in columns), None)
-        if prompt is None and "messages" in columns:
-            prompt = "messages"
+        prompt = _default_prompt_column(columns)
         if prompt is None:
             raise GRPOConfigError(
                 "Could not find a prompt column; set grpo.prompt_column to one of: "
@@ -1094,16 +1096,25 @@ def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Option
     return [str(i + int(kind)) for i in range(len(texts))]
 
 
-def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
+def _choice_labels(
+    dataset, column: str, answer_col: str, prompt_columns: tuple[str, ...]
+) -> Optional[str]:
     """How answers name an option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
 
     def key(value):
         return _normalize_text(extract_answer(_answer_text(value)), False)
 
+    def rows():
+        # A skipped question must not rule out a label scheme used by the other rows.
+        fields = list(dict.fromkeys([column, answer_col, *prompt_columns]))
+        for batch in dataset.select_columns(fields).iter(1000):
+            for i, pair in enumerate(zip(batch[column], batch[answer_col])):
+                if any(_content_text(batch[c][i]).strip() for c in prompt_columns):
+                    yield pair
+
     class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
     kinds, found = ["text", "own", "letter", "0", "1"], False
-    batches = dataset.select_columns([column, answer_col]).iter(1000)
-    for options, answer in ((o, a) for b in batches for o, a in zip(b[column], b[answer_col])):
+    for options, answer in rows():
         (labels, texts), name = _choices(options), key(answer)
         if not name or not texts:
             continue
@@ -1143,6 +1154,27 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
+def _first_prompt_row(dataset, column: str) -> Optional[dict]:
+    def usable(value):
+        if value is None or isinstance(value, str):
+            return bool(value and value.strip())
+        try:
+            prompt_messages(value, None)
+        except EmptyPromptError:
+            return False
+        return True
+
+    first = dataset[0] if len(dataset) else None
+    if first is None or usable(first[column]):
+        return first
+    # Only scan the prompt column, in batches, when the first row would be skipped.
+    batches = dataset.select_columns([column]).iter(1000)
+    for index, value in enumerate(v for batch in batches for v in batch[column]):
+        if usable(value):
+            return dataset[index]
+    return None
+
+
 def build_prompt_dataset(
     dataset,
     prompt_column: Optional[str | tuple[str, str]] = None,
@@ -1152,7 +1184,6 @@ def build_prompt_dataset(
 ):
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
-    first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
     choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
     if choice:
@@ -1161,9 +1192,10 @@ def build_prompt_dataset(
             raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
     pairs = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
     pair = prompt_column if prompt_column in pairs else None
-    prompt_col, answer_col = resolve_columns(
-        columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
-    )
+    source = pair[1] if pair else prompt_column
+    column = source or _default_prompt_column(columns)
+    first_row = _first_prompt_row(dataset, column) if column in columns else None
+    prompt_col, answer_col = resolve_columns(columns, source, answer_column, rewards, first_row)
     if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
         answer_col = None
     if not prompt_column:
@@ -1182,10 +1214,15 @@ def build_prompt_dataset(
                 f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
         pair = None
-    if not prompt_column and answer_col and isinstance((first_row or {}).get(prompt_col), str):
+    if (
+        not prompt_column
+        and answer_col
+        and (pair == _ALPACA_PROMPT or isinstance((first_row or {}).get(prompt_col), str))
+    ):
+        prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
         for name in _CHOICE_COLUMNS:
             if name in columns and name not in (prompt_col, answer_col):
-                kind = _choice_labels(dataset, name, answer_col)
+                kind = _choice_labels(dataset, name, answer_col, prompt_columns)
                 if kind:
                     choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
                     choice.labels = kind
