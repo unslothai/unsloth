@@ -200,7 +200,7 @@ def _pointers(cache: Path) -> dict[str, list[Path]]:
 
 @contextlib.contextmanager
 def _uv_stays_away(cache: Path):
-    """uv holds this lock shared when working, `uv cache prune` exclusive. False: uv is working."""
+    """uv holds this lock shared, `uv cache prune` exclusive. False: uv is working."""
     with open(cache / ".lock", "a+b") as handle:
         try:
             if os.name == "nt":
@@ -294,7 +294,7 @@ def clean(
             return 0, 0
         left = {inode: links for files in old.values() for inode, links, _ in files}
         count = total = 0
-        # Budget starts here, else a slow disk could spend it all looking, never removing.
+        # Starts here, else a slow disk could spend it all looking.
         end = time.monotonic() + budget
         for archive, files in sorted(
             old.items(), key = lambda item: -sum(file[2] for file in item[1])

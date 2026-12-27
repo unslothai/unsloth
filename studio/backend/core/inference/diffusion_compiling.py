@@ -68,7 +68,7 @@ def is_compiling() -> bool:
     if compiler.is_dynamo_compiling():
         return True
     if _STATE["torch"] is None:
-        install()  # Never in a trace: Dynamo cannot take install()'s lock.
+        install()  # Dynamo cannot take install()'s lock.
     if not compiler.is_compiling():
         return False
     return _STATE["per_thread"] or getattr(_TLS, "depth", 0) > 0 or _OPEN[0] == 0

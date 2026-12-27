@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cut `sed -n 'A,Bp' FILE` names the next lines of FILE, and only FILE."""
+"""A cut `sed -n 'A,Bp' FILE` names the next lines of FILE only."""
 
 import re
 
@@ -40,7 +40,7 @@ def test_following_the_hint_reads_every_line_once(run, tmp_path, script, end):
             break
         command = _next(out)
         assert command.endswith(" document.txt")
-        # Named beside it, the saved copy is read with the numbers of the file.
+        # If named, it would be read with FILE's numbers
         assert tools._SPILL_DIR not in out
     assert read == _LINES[806 : None if "$" in script else 1200]
 

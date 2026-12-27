@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-# Pinned to a dated release, not "current", so the bytes match the hash.
+# A dated release, not "current", so the bytes match the hash.
 ROOTFS = {
     "url": "https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz",
     "sha256": "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea",
@@ -479,7 +479,7 @@ def ensure_build_tools(run_guest, progress = None) -> None:
         raise RuntimeError("Could not check WSL build tools. Retry the installation.")
     if progress:
         progress("Installing WSL build tools")
-    # Cancel can leave packages unpacked but unconfigured; dpkg is repaired before retrying.
+    # Cancel can leave packages unpacked but unconfigured.
     run_guest(["dpkg", "--configure", "-a"])
     run_guest(["apt-get", "update"])
     run_guest(["apt-get", "install", "-y", "--no-install-recommends", "build-essential"])
@@ -607,7 +607,7 @@ def gpu_uuids(gpu_ids: list[int]) -> list[str]:
 
 
 def guest_gpu_indices(gpu_ids: list[int]) -> list[int]:
-    """Maps host GPU ids to guest indices by UUID; use them with CUDA_DEVICE_ORDER=PCI_BUS_ID."""
+    """Host GPU ids to guest indices by UUID; use with CUDA_DEVICE_ORDER=PCI_BUS_ID."""
     wanted = gpu_uuids(gpu_ids)
     table = _uuid_table(
         guest(
@@ -657,6 +657,6 @@ def _nvidia_smi() -> str:
 
 
 def summary() -> dict:
-    """Reads only the state file: polling never boots WSL."""
+    """State file only: polling never boots WSL."""
     state = read_state()
     return {"state": state.get("state"), "distro": state.get("distro"), "rocm": state.get("rocm")}

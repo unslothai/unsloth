@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every page-lock of host memory asks host_pinning_allowed. Source only: CI has no diffusers, so import none."""
+"""Page-locks must ask host_pinning_allowed. Source only: CI has no diffusers."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-# No gate of their own: each is reached only through one, or exempt for the reason given.
+# No own gate: reached only through one, or exempt for the reason given.
 _REACHED_THROUGH_A_GATE = {
     ("core/inference/diffusion_fast_load.py", "_ring_copy"): "fast_upload",
     (
@@ -189,7 +189,7 @@ def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
 
 
 def test_every_cuda_group_offload_stream_asks_the_predicate():
-    # diffusers pins every streamed group's host copy, so use_stream is itself a pinning decision.
+    # diffusers pins every streamed group's host copy.
     loose = []
     for path, tree in _parsed((BACKEND / "core" / "inference").glob("*.py"), "use_stream"):
         for node in ast.walk(tree):

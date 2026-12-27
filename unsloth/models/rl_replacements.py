@@ -1213,11 +1213,23 @@ def _unsloth_dpo_copy_policy_into_reference(
 
 
 def _unsloth_complete_reference_adapter(model):
-    # TRL fills its "ref" adapter by matching ".default.", missing PEFT ParameterDict names ending in ".default".
+    # PEFT gives "ref" per-expert Linears, not a stack, so copy the policy's stack slice by slice.
     if "ref" not in (getattr(model, "peft_config", None) or {}):
         return
     with torch.no_grad():
         for name, param in model.named_parameters():
+            if name.endswith((".lora_A.default.weight_stack", ".lora_B.default.weight_stack")):
+                owner = model.get_submodule(name.rsplit(".", 1)[0])
+                projs = getattr(owner, "_unsloth_stack_projs", None)
+                if projs is not None:
+                    attr = name.rsplit(".", 3)[1]
+                    for i, proj in enumerate(projs):
+                        getattr(proj, attr)["ref"].weight.copy_(param[i])
+                    continue
+            if ".default." in name:
+                model.get_parameter(name.replace(".default.", ".ref.")).copy_(param)
+                continue
+            # PEFT ParameterDict names end in ".default".
             if not name.endswith(".default"):
                 continue
             try:
@@ -1233,11 +1245,11 @@ def preference_trainer_complete_reference_adapter(function_name, function):
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
         return function
     return re.sub(
-        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?m)^(?P<add>(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n)"
         r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
         r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
         r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
-        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        lambda m: m["add"] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
         function,
         count = 1,
     )

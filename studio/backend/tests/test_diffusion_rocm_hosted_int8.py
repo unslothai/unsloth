@@ -66,6 +66,7 @@ def _host(
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: ready)
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: proven)
+    monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda target: False)
     for env in ENVS:
         monkeypatch.delenv(env, raising = False)
     return asked

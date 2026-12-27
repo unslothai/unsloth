@@ -1,25 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metadata-only compatibility preflight for a diffusion pick.
-
-A FLUX.2 GGUF only carries the transformer; its size (``inner_dim``) has to agree with the companion
-diffusers base repo the loader assembles around it. ``assert_flux2_gguf_matches_base`` already
-catches a mismatch, but it opens the downloaded checkpoint, so it fires from inside
-``load_pipeline`` -- after the prefetch pulled ~19 GB of base shards and after the resident pipeline
-was torn down to make room.
-
-This module answers the same question from metadata alone: one HTTP range request for the first few
-hundred KiB of the GGUF, where its tensor table lives. That is cheap enough to run at SELECTION time
-(``/images/download-plan``) and again on the pre-eviction path, so the refusal lands before a byte
-moves and before anything is unloaded.
-
-Fail-open throughout, deliberately: an unreadable or truncated header, a base repo outside the size
-table, an offline host, a server that ignores Range all yield "no opinion", and the load proceeds
-with the loader's own guard as the backstop. A false positive here would refuse a pick that works,
-which is strictly worse than the download this saves. (A known ungated MIRROR of a base is not an
-exception: it is byte-identical to what it copies, ``canonical_base`` maps it back, and it is
-checked like its upstream.)
+"""Metadata-only compatibility preflight for a diffusion pick: a FLUX.2 GGUF's inner_dim must agree
+with its companion diffusers base repo. assert_flux2_gguf_matches_base checks that only after
+the ~19 GB base download and the teardown of the resident pipeline; this reads just the GGUF
+header by range request, before either. Fail-open: an unreadable header, a base outside the size
+table or an offline host yields no opinion, since refusing a pick that works is worse than the
+download saved.
 """
 
 from __future__ import annotations

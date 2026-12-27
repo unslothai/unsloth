@@ -80,7 +80,7 @@ export function createBoundaryScan(): {
   };
 }
 
-/** Prefer exact argsText, else args: strict templates reject the whole request on bad JSON. */
+/** Exact argsText, else args: strict templates reject the request on bad JSON. */
 export function toolCallReplayArguments(
   argsText: string | undefined,
   args: unknown,
@@ -98,7 +98,7 @@ export function toolCallReplayArguments(
   }
   const parsed = JSON.parse(serialized) as Record<string, unknown>;
   const keys = Object.keys(parsed);
-  // `{ _raw }` is an adapter marker only if _raw is argsText.
+  // Adapter marker only if _raw is argsText.
   if (
     keys.length === 1 &&
     keys[0] === "_raw" &&
