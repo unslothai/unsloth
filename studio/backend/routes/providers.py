@@ -211,7 +211,6 @@ _SHARED_READ_ONLY = "This connection is shared by the installation owner. Only t
 
 
 def _server_of(url: str | None) -> tuple[str, str, int] | None:
-    """The origin, with one spelling per host: the form rewrites IPv6 and international names."""
     origin = origin_of(url)
     if origin is None:
         return None

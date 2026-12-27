@@ -21,7 +21,6 @@ export function resolveProviderCredentialEdit(
 export const OTHER_SERVER_MESSAGE =
   "This address is another server. Enter the API key for it, or remove the saved key.";
 
-/** A saved key belongs to one server: only the path of its address may change without a new key. */
 export function pointsToAnotherServer(savedUrl: string, nextUrl: string | null): boolean {
   if (!nextUrl) return false;
   try {
