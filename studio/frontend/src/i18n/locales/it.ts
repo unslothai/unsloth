@@ -710,6 +710,7 @@ export const it = {
     sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
+    quoted: "Questa chiamata compare parola per parola in un file, una pagina o un messaggio di questa chat.",
   },
   askUser: {
     label: "Domanda",

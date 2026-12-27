@@ -713,6 +713,7 @@ export const zhCN = {
     sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
+    quoted: "此调用逐字出现在本聊天的某个文件、网页或消息中。",
   },
   askUser: {
     label: "问题",

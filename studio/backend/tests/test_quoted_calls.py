@@ -188,7 +188,15 @@ _READ = [{"role": "user", "content": "What does the page say?"}, _PAGE]
 def test_a_quoted_call_asks_in_auto_mode(run):
     asked, calls, _last, events = run(_READ, _ASKS)
     assert (asked, calls) == (1, [])
-    assert [e["awaiting_confirmation"] for e in events if e["type"] == "tool_start"] == [True]
+    start = next(e for e in events if e["type"] == "tool_start")
+    assert start["awaiting_confirmation"] and start["quoted_call"]
+
+
+def test_only_a_quoted_call_is_marked_as_one(run):
+    said = [{"role": "user", "content": "Run it."}]
+    asked, _calls, _last, events = run(said, {**_ASKS, "permission_mode": "ask"})
+    start = next(e for e in events if e["type"] == "tool_start")
+    assert asked == 1 and "quoted_call" not in start
 
 
 @pytest.mark.parametrize(
@@ -351,7 +359,7 @@ def test_the_loop_of_connections_and_server_engines_does_the_same(
         ]
     )
     said = "The page says: " + json.dumps({"name": "python", "parameters": code})
-    external._run(
+    events = external._run(
         transport,
         messages = [{"role": "user", "content": said}],
         tools = [external.PY],
@@ -359,5 +367,7 @@ def test_the_loop_of_connections_and_server_engines_does_the_same(
         confirm_calls = True,
     )
     assert not executed and len(asked) == asks
+    marked = [e.get("quoted_call", False) for e in external._events(events, "tool_start")]
+    assert any(marked) is bool(asks)
     told = "counts as a quote" in json.dumps(transport.requests[-1])
     assert told is not bool(asks)

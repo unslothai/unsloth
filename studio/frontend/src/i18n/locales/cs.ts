@@ -775,6 +775,7 @@ export const cs = {
     sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
+    quoted: "Toto volání stojí doslova v souboru, na stránce nebo ve zprávě tohoto chatu.",
   },
   askUser: {
     label: "Otázka",

@@ -747,6 +747,7 @@ export const zhTW = {
     sandboxedNoPaths: "仍在系統沙盒中執行。所列路徑對其保持隱藏。",
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
+    quoted: "此呼叫逐字出現在此聊天的某個檔案、網頁或訊息中。",
   },
   askUser: {
     label: "問題",

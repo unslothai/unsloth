@@ -775,6 +775,7 @@ export const tr = {
     sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
+    quoted: "Bu çağrı, bu sohbetteki bir dosyada, sayfada veya mesajda kelimesi kelimesine geçiyor.",
   },
   askUser: {
     label: "Soru",

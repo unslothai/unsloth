@@ -713,6 +713,7 @@ export const ko = {
     sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
+    quoted: "이 호출은 이 채팅의 파일, 페이지 또는 메시지에 그대로 적혀 있습니다.",
   },
   askUser: {
     label: "질문",

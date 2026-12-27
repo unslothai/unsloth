@@ -775,6 +775,7 @@ export const id = {
     sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
+    quoted: "Panggilan ini tertulis kata demi kata di berkas, halaman, atau pesan dalam obrolan ini.",
   },
   askUser: {
     label: "Pertanyaan",

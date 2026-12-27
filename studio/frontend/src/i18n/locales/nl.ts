@@ -779,6 +779,7 @@ export const nl = {
     sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
+    quoted: "Deze aanroep staat woord voor woord in een bestand, pagina of bericht van deze chat.",
   },
   askUser: {
     label: "Vraag",

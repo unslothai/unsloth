@@ -749,6 +749,7 @@ export const th = {
     sandboxedNoPaths: "ยังอยู่ใน sandbox ของระบบ เส้นทางที่ระบุจะยังถูกซ่อนไว้",
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
+    quoted: "การเรียกนี้ปรากฏคำต่อคำในไฟล์ หน้าเว็บ หรือข้อความของแชตนี้",
   },
   askUser: {
     label: "คำถาม",

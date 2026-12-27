@@ -1892,6 +1892,8 @@ def run_safetensors_tool_loop(
             start_event["awaiting_confirmation"] = needs_confirm
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirm:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirm:

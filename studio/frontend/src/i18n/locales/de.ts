@@ -713,6 +713,7 @@ export const de = {
     sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
+    quoted: "Dieser Aufruf steht wörtlich in einer Datei, Seite oder Nachricht dieses Chats.",
   },
   askUser: {
     label: "Frage",

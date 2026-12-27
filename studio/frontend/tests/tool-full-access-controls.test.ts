@@ -20,7 +20,7 @@ function label(node: Node): unknown {
   return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string");
 }
 
-function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
+function harness({ owner = true, disclosure = false, quoted = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
@@ -29,6 +29,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
   const confirmation = {
     approvalId: "approval-a", sessionId: "project-shared", threadId: "chat-a",
     runId: "run-a", autoAllowKey: "project-shared:chat-a", toolName: approvalFor as string | undefined,
+    ...(quoted ? { quoted } : {}),
     ...(disclosure ? { imageDisclosure: { size_bytes: 1, server: "remote", tool: "view", destination: "outside" } } : {}),
   };
   const state = {
@@ -188,6 +189,20 @@ test("already parked calls upgrade only within the confirmed chat", async () => 
   const image = harness({ grantedThread: "chat-a", disclosure: true });
   image.render(); image.runEffects(); await settle();
   assert.deepEqual(image.requests, [], "Full access cannot auto-share an attached image");
+});
+
+test("a quoted call waits for a press on its own card", async () => {
+  for (const options of [{ alwaysAllowed: ["python"] }, { grantedThread: "chat-a" }]) {
+    const plain = harness({ approvalFor: "python", ...options });
+    plain.render("python"); plain.runEffects(); await settle();
+    assert.equal(plain.requests.length, 1);
+    const h = harness({ approvalFor: "python", quoted: true, ...options });
+    const nodes = h.render("python");
+    h.runEffects(); await settle();
+    assert.deepEqual(h.requests, []);
+    assert.equal(controls(nodes), "Allow|Deny");
+    assert.ok(nodes.some((node) => node.props["data-slot"] === "quoted-call"));
+  }
 });
 
 test("a different chat's scoped Full Access does not hide this card's shortcut", () => {

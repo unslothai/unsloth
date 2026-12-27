@@ -2192,6 +2192,8 @@ async def _stream_with_studio_tools(
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirmation:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:

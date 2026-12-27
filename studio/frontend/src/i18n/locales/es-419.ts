@@ -779,6 +779,7 @@ export const es419 = {
     sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
+    quoted: "Esta llamada aparece palabra por palabra en un archivo, página o mensaje de este chat.",
   },
   askUser: {
     label: "Pregunta",

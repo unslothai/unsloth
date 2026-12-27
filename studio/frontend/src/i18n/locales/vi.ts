@@ -776,6 +776,7 @@ export const vi = {
     sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
+    quoted: "Lệnh gọi này có nguyên văn trong một tệp, trang hoặc tin nhắn của cuộc trò chuyện này.",
   },
   askUser: {
     label: "Câu hỏi",

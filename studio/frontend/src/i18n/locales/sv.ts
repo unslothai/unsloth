@@ -739,6 +739,7 @@ export const sv = {
     sandboxedNoPaths: "Stannar i OS-sandlådan. Sökvägarna den nämner förblir dolda.",
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
+    quoted: "Det här anropet står ordagrant i en fil, på en sida eller i ett meddelande i den här chatten.",
   },
   askUser: {
     label: "Fråga",
