@@ -16,7 +16,7 @@ def _facts(plan):
 
 
 def check(tmp_path, cases, switch, **profile):
-    """cases: (model, card, PC, slots, free MiB) -> (context, --preempt-ram), switch off and on."""
+    """cases: (model, card, PC, slots, RAM MiB) -> (context, --preempt-ram), switch off and on."""
     profiles = {
         f"park{i}": {"n_parallel": slots, "avail_mib": ram, **profile}
         for i, (_, _, _, slots, ram) in enumerate(cases)
