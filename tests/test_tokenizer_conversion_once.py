@@ -3,6 +3,7 @@
 
 import base64
 import os
+import subprocess
 import sys
 import threading
 import types
@@ -184,3 +185,39 @@ def test_a_loaded_tokenizer_is_not_copied(repo, monkeypatch):
     )
     first, second = _load(repo), _load(repo)
     assert [first._tokenizer is handed[0], second._tokenizer is handed[1]] == [True, True]
+
+
+def test_import_unsloth_alone_installs_every_patch():
+    script = """
+import sys, unsloth
+from unsloth._tokenizer_conversion import _FLAG
+found = []
+for module, owner, name in (
+    ("convert_slow_tokenizer", "TikTokenConverter", "converted"),
+    ("convert_slow_tokenizer", "MistralConverter", "converted"),
+    ("convert_slow_tokenizer", "SentencePieceExtractor", "extract"),
+    ("convert_slow_tokenizer", "GemmaSentencePieceExtractor", "extract"),
+    ("tokenization_utils_tokenizers", "TokenizersBackend", "convert_to_native_format"),
+):
+    function = getattr(getattr(sys.modules.get("transformers." + module), owner, None), name, None)
+    if function is not None:
+        found.append(owner)
+        assert getattr(function, _FLAG, False), owner
+assert "TikTokenConverter" in found
+"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.pathsep.join([root, *filter(None, [os.environ.get("PYTHONPATH")])])
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        env = {
+            **os.environ,
+            "PYTHONPATH": path,
+            "UNSLOTH_FORCE_CPU": "1",
+            "CUDA_VISIBLE_DEVICES": "",
+        },
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+    )
+    assert run.returncode == 0, run.stderr[-3000:]

@@ -14,7 +14,6 @@ _SWITCH = "UNSLOTH_TOKENIZER_CACHE"
 _FORMAT = 1
 _KEEP = 8
 _FLAG = "_unsloth_tokenizer_conversion"
-_CONVERTERS = "transformers.convert_slow_tokenizer"
 
 _own_stack = threading.local()
 _unsaved = {}
@@ -190,21 +189,24 @@ def _patch(module, owner, name, wrap):
 
 
 def fix_transformers_repeated_tokenizer_conversion():
-    import importlib
+    import transformers.convert_slow_tokenizer
+
+    try:
+        import transformers.tokenization_utils_tokenizers
+    except Exception:
+        pass  # transformers 4
+    # Not an attribute of transformers: that name is also a function there.
+    converters = sys.modules["transformers.convert_slow_tokenizer"]
+    backend = sys.modules.get("transformers.tokenization_utils_tokenizers")
     for module, owner, name, wrap in (
-        (_CONVERTERS, "TikTokenConverter", "converted", _converted_once),
+        (converters, "TikTokenConverter", "converted", _converted_once),
         # tekken.json gives two tokens one id: its result cannot be read back from a file.
-        (_CONVERTERS, "MistralConverter", "converted", _with_own_stack),
-        (_CONVERTERS, "SentencePieceExtractor", "extract", _with_own_stack),
-        (_CONVERTERS, "GemmaSentencePieceExtractor", "extract", _with_own_stack),
-        (
-            "transformers.tokenization_utils_tokenizers",
-            "TokenizersBackend",
-            "convert_to_native_format",
-            _native_format,
-        ),
+        (converters, "MistralConverter", "converted", _with_own_stack),
+        (converters, "SentencePieceExtractor", "extract", _with_own_stack),
+        (converters, "GemmaSentencePieceExtractor", "extract", _with_own_stack),
+        (backend, "TokenizersBackend", "convert_to_native_format", _native_format),
     ):
         try:
-            _patch(importlib.import_module(module), owner, name, wrap)
+            _patch(module, owner, name, wrap)
         except Exception:
             continue
