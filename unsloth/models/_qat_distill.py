@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Quantization-aware distillation (QAD) for QAT + LoRA, with the student's own weights as the teacher.
-
-`get_peft_model(..., qat_scheme = ..., qat_distill = coef)` (or `UNSLOTH_QAT_DISTILL=coef`) trains on
-
-    loss = (1 - coef) * CE(student) + coef * KD(teacher || student)
-
-where the student is the fake-quantized LoRA model and the teacher is the same model with its adapters off and every
-fake quantizer off: the unquantized 16-bit base, scored under `torch.no_grad()`, with no second copy of any weight.
-KD is TRL GKD's generalized JSD over `logits / temperature`: beta 0 is forward KL(teacher || student) (the default),
-1 reverse KL, in between the JSD with mixture `(1 - beta) p_student + beta p_teacher`. Both terms are summed over the
-tokens whose shifted label is not -100 and divided by `num_items_in_batch` when the Trainer passes it (gradient
-accumulation exact), else by the local token count. Student and teacher run their decoders once each and return the
-head input (UNSLOTH_RETURN_HIDDEN_STATES=1); the head projection, CE and KD then go through the zoo's chunked fused
-linear losses, so no full logits tensor is built.
-
-`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`
-and the opt-in `candidate_k` (KD over the teacher's top-k ids, renormalized over them; a different objective, CE
-stays full).
-Rounding frozen base weights onto the QAT grid in place (`_qat_round`) would turn the teacher into the quantized
-base, so a model that distills keeps its 16-bit base weights and is never rounded."""
+"""Quantization-aware distillation (QAD): the teacher is the student's own 16-bit base, adapters and QAT off."""
 
 import contextlib
 import math
@@ -121,7 +102,6 @@ def _unwrap(model):
 
 
 def qat_distill_config(model):
-    """The QAD config stored on `model` (or a wrapper of it), else None."""
     return getattr(_unwrap(model), _ATTR, None)
 
 
@@ -212,8 +192,7 @@ def _pass_through(x):
 
 @contextlib.contextmanager
 def qat_teacher(model):
-    """Run `model` as its own QAD teacher: adapters off, every torchao fake quantizer off (weight, activation,
-    embedding, NVFP4 / MX linears), restored on exit. No weight is copied or written."""
+    """Run `model` as its own QAD teacher: adapters and fake quantizers off, restored on exit, no weight written."""
     from ._on_policy_distillation import _adapter_off, _peft_student
 
     student = _peft_student(model, "qat_distill")
@@ -304,7 +283,17 @@ def _transform(logits, scale, softcap, temperature):
     return logits / temperature
 
 
-def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate_k):
+def _dense_row_losses(
+    s,
+    t,
+    labels,
+    beta,
+    temperature,
+    scale,
+    softcap,
+    candidate_k,
+    ids_out = None,
+):
     """(CE sum, KD sum) over rows of student logits `s` and teacher logits `t` (both [rows, V])."""
     vocab = s.shape[-1]
     s = _transform(s, scale, softcap, 1.0)
@@ -313,6 +302,8 @@ def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate
     s_kd, t_kd = s / temperature, t / temperature
     if candidate_k is not None:
         ids = t_kd.topk(min(int(candidate_k), vocab), dim = -1).indices
+        if ids_out is not None:
+            ids_out.copy_(ids)  # Preserve the actual tie choices of this topk.
         s_kd, t_kd = s_kd.gather(-1, ids), t_kd.gather(-1, ids)
     s_lp = torch.log_softmax(s_kd, dim = -1)
     t_lp = torch.log_softmax(t_kd, dim = -1)
@@ -341,9 +332,7 @@ def _dense_chunks(rows, vocab):
 
 
 class _ChunkedDenseQAD(torch.autograd.Function):
-    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients (the unchunked graph
-    kept several float32 [tokens, V] copies); the backward only scales and adds them. ce_grad=False (pure KD) skips
-    the CE gradient and returns a non-differentiable CE."""
+    """Forward stores each chunk's CE / KD gradients, so no float32 [tokens, V] graph is kept; backward scales them."""
 
     @staticmethod
     def forward(
@@ -355,9 +344,20 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         ce_grad = need_grad and ce_grad
         # float16 gradients stored before the loss scale is applied would underflow: keep those in float32.
         g_dtype = torch.bfloat16 if student.dtype == torch.bfloat16 else torch.float32
-        g_ce = g_kd = None
+        g_ce = g_kd = kd_ids = None
         if need_grad:
-            g_kd = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
+            # Off the top-k dKD/dlogit is 0: store k columns unless k is wide, logits transformed or divisor extreme.
+            width = vocab
+            if (
+                candidate_k is not None
+                and 0 < int(candidate_k) <= vocab // 8
+                and not softcap
+                and scale == 1.0
+                and 1e-20 <= temperature <= 1e20
+            ):
+                width = int(candidate_k)
+                kd_ids = rows.new_empty((rows.numel(), width), dtype = torch.long)
+            g_kd = s_flat.new_empty((rows.numel(), width), dtype = g_dtype)
         if ce_grad:
             g_ce = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
         ce = kd = None
@@ -368,11 +368,16 @@ class _ChunkedDenseQAD(torch.autograd.Function):
                 c, k = _dense_row_losses(
                     s, t_flat.index_select(0, idx), labels[i:j],
                     beta, temperature, scale, softcap, candidate_k,
+                    ids_out = None if kd_ids is None else kd_ids[i:j],
                 )  # fmt: skip
                 if ce_grad:
                     g_ce[i:j] = torch.autograd.grad(c, s, retain_graph = True)[0]
                 if need_grad:
-                    g_kd[i:j] = torch.autograd.grad(k, s)[0]
+                    grad_k = torch.autograd.grad(k, s)[0]
+                    if kd_ids is not None:
+                        grad_k = grad_k.gather(1, kd_ids[i:j])
+                    g_kd[i:j].copy_(grad_k)
+                    del grad_k
             c_sum, k_sum = c.detach(), k.detach()
             del s, c, k
             ce = c_sum if ce is None else ce + c_sum
@@ -382,23 +387,28 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         if not ce_grad:
             ce = ce.clone()  # kd may be the same zero tensor
             ctx.mark_non_differentiable(ce)
-        ctx.save_for_backward(rows, g_ce, g_kd)
+        ctx.save_for_backward(rows, g_ce, g_kd, kd_ids)
         ctx.student_shape, ctx.student_dtype = student.shape, student.dtype
         return ce, kd
 
     @staticmethod
     def backward(ctx, grad_ce, grad_kd):
-        rows, g_ce, g_kd = ctx.saved_tensors
+        rows, g_ce, g_kd, kd_ids = ctx.saved_tensors
         if g_kd is None:
             return (None,) * 10
-        vocab = g_kd.shape[-1]
+        vocab = ctx.student_shape[-1]
         grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab), dtype = ctx.student_dtype)
         for i, j in _dense_chunks(rows.numel(), vocab):
             g = 0.0
             if grad_ce is not None and g_ce is not None:
                 g = g + grad_ce * g_ce[i:j].float()
             if grad_kd is not None:
-                g = g + grad_kd * g_kd[i:j].float()
+                part = g_kd[i:j].float()
+                if kd_ids is not None:
+                    # Expand before applying upstream scales, including Inf/NaN.
+                    part = part.new_zeros((j - i, vocab)).scatter_(1, kd_ids[i:j], part)
+                g = g + grad_kd * part
+                del part
             if torch.is_tensor(g):
                 grad.index_copy_(0, rows[i:j], g.to(grad.dtype))
         return (grad.view(ctx.student_shape),) + (None,) * 9
@@ -449,7 +459,7 @@ def qat_distill_compute_loss(
     return_outputs = False,
     config = None,
 ):
-    """The QAD training loss for one micro batch (see the module docstring), as Trainer.compute_loss returns it."""
+    """The loss (1 - coef) * CE + coef * KD for one micro batch, as Trainer.compute_loss returns it."""
     config = config or qat_distill_config(model)
     coef, beta, temperature = config["coef"], config["beta"], config["temperature"]
     candidate_k = config.get("candidate_k")
@@ -459,8 +469,7 @@ def qat_distill_compute_loss(
     except Exception:
         pass
     shift_labels = _shifted_labels(inputs)
-    # Without labels the forward may slice to the last logits_to_keep positions; the losses score every shifted
-    # label, so drop the slicing arguments too (a labelled training forward ignores them anyway).
+    # Without labels the forward may slice to logits_to_keep, but the losses score every shifted label.
     forward_inputs = {
         k: v
         for k, v in inputs.items()
@@ -474,7 +483,7 @@ def qat_distill_compute_loss(
         )
     }
     forward_inputs.setdefault("use_cache", False)
-    # Structured outputs for both forwards: a config with return_dict = False would hand back tuples.
+    # A config with return_dict = False would hand back tuples.
     forward_inputs["return_dict"] = True
 
     from .rl_replacements import (
@@ -504,7 +513,7 @@ def qat_distill_compute_loss(
         reason = "UNSLOTH_FUSED_LINEAR=0"
 
     prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
-    # Set either way: a caller's UNSLOTH_RETURN_HIDDEN_STATES=1 would hand the dense path hidden states as logits.
+    # Set either way: a caller's value of 1 would hand the dense path hidden states as logits.
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if reason is None else "0"
     try:
         outputs = model(**forward_inputs)
@@ -552,16 +561,18 @@ def qat_distill_compute_loss(
                     "candidate_k). Update unsloth_zoo, or drop candidate_k for the full-vocabulary KD."
                 )
             kd_extra["candidate_k"] = min(candidate_k, head.weight.shape[0])
-        ce = fused_ce(
-            s_hidden,
-            s_weight,
-            head.bias,
-            shift_labels,
-            divisor = divisor,
-            scaling = scaling,
-            logit_scale_multiply = scale if scale != 1.0 else 0.0,
-            logit_softcapping = softcap,
-        )
+        # Fused CE computes gradients during forward. Pure KD only logs the CE scalar.
+        with torch.set_grad_enabled(torch.is_grad_enabled() and coef < 1.0):
+            ce = fused_ce(
+                s_hidden,
+                s_weight,
+                head.bias,
+                shift_labels,
+                divisor = divisor,
+                scaling = scaling,
+                logit_scale_multiply = scale if scale != 1.0 else 0.0,
+                logit_softcapping = softcap,
+            )
         kd = fused_jsd(
             s_hidden,
             s_weight,

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 import { enhanceRestoreFor } from "../src/features/images/lib/prompt-enhance.ts";
 import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-options.ts";
@@ -12,7 +12,7 @@ import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/
 import * as workflows from "../src/features/images/workflows.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
-function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null) {
+function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
   const source = readSrc("features/images/images-page.tsx");
   const tree = ts.createSourceFile(
     "images-page.tsx",
@@ -59,6 +59,9 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     detailerNotApplied,
     fastCfgEndFromRecipe,
     fastCfgNotApplied,
+    externalModelId,
+    status: undefined,
+    offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
     isWorkflowEnabled,
@@ -68,10 +71,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
       warning: (title: string) => (state.toastWarning = title),
     },
   };
-  // Every closure name the callback reads that is not a real global resolves to a recording no-op,
-  // so a new dependency of restoreSettings (#13569 added changeSamplerChoice / samplerOptions) does
-  // not throw a ReferenceError before the negative prompt is reached. Globals (String, Number, Array)
-  // still resolve to the real ones.
+  // Unknown closure names become recording no-ops so new dependencies don't throw; real globals still resolve.
   const scope = new Proxy(known, {
     has: (target, key) =>
       typeof key === "string" && (key in target || !(key in globalThis)),
@@ -156,6 +156,9 @@ test("restoring a recipe whose tab the loaded model lacks applies nothing and wa
   assert.match(String(lacking.state.toastWarning), /Inpaint, which the loaded model cannot run/);
   for (const key of ["setWorkflow", "setPromptFor", "setSeed", "setSteps", "toastSuccess"])
     assert.equal(key in lacking.state, false, key);
+  const onProvider = restoreSettingsWith(true, ["create", "edit"], "external::p1::gpt-image");
+  assert.equal(onProvider.restore(image), true);
+  assert.equal(onProvider.state.setExternalModelId, null);
   const capable = restoreSettingsWith(true, ["create", "inpaint"]);
   assert.equal(capable.restore(image), true);
   assert.equal(capable.state.setWorkflow, "inpaint");

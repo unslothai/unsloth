@@ -4,7 +4,7 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, only_text_parts
+from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -62,8 +62,7 @@ _CUSTOM_PROMPT_TEMPLATE_ERROR = (
 
 
 def _map_with_pickle_fallback(dataset, function, map_kwargs):
-    """Retries dataset.map in one process when workers cannot pickle the function: a remote-code
-    tokenizer pickled by value can drag in unpicklable state, e.g. an SSLContext."""
+    """Retry in one process if workers cannot pickle the function, e.g. over a remote-code tokenizer's state."""
     try:
         return dataset.map(function, **map_kwargs)
     except Exception as exc:
@@ -98,7 +97,6 @@ def _chat_template_kwargs() -> dict:
 
 
 def get_tokenizer_chat_template(tokenizer, model_name):
-    """Apply a chat template to ``tokenizer``, using Unsloth's get_chat_template when ``model_name`` (a model class name such as "Gemma3ForCausalLM") is in the mapper. Returns the tokenizer with the template applied."""
     try:
         from unsloth.chat_templates import get_chat_template
     except ImportError:
@@ -173,6 +171,15 @@ def _set_chat_template(tokenizer, chat_template):
         inner.chat_template = chat_template
 
 
+def allow_null_thinking(tokenizer):
+    """OpenAI's gpt-oss template fails on the null `thinking` Arrow gives turns without reasoning."""
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, str) and '"thinking" in message' in template:
+        _set_chat_template(
+            tokenizer, template.replace('"thinking" in message', "message.thinking is string")
+        )
+
+
 def _drop_none_values(value):
     # loaded dicts cannot distinguish nulls from keys added by another row, unlike JSON strings.
     if isinstance(value, dict):
@@ -212,8 +219,7 @@ def _row_tools(tools):
 
 
 def _sharegpt_tool_turns(conversation, content = "", probe = False,):
-    """Maps ShareGPT function_call/observation turns to OpenAI tool turns; with probe, arguments and
-    results become markers. Returns the conversation as is without either role."""
+    """Map ShareGPT function_call/observation turns to OpenAI tool turns; probe swaps args and results for markers."""
     if not any(
         isinstance(message, dict) and message.get("role") in ("observation", "function_call")
         for message in conversation
@@ -418,10 +424,69 @@ def _render_with_empty_call_content(tokenizer, messages, tools_kwargs):
     return None
 
 
+def _nine_char_call_ids(tokenizer, conversation):
+    """Mistral v0.3 and Nemo refuse a row unless each call and its result share a nine-alphanumeric id; an empty tool_calls list is no call."""
+    from core.inference.chat_template_helpers import _NINE_CHAR_ID, _NINE_CHAR_ID_CHECK
+
+    def calls_of(message):
+        return message.get("tool_calls") if isinstance(message, dict) else None
+
+    if not any(
+        isinstance(calls_of(message), list)
+        or (isinstance(message, dict) and message.get("role") == "tool")
+        for message in conversation
+    ):
+        return conversation
+    if not _NINE_CHAR_ID_CHECK.search(str(getattr(tokenizer, "chat_template", None) or "")):
+        return conversation
+    turns = []
+    for message in conversation:
+        if calls_of(message) == []:
+            message = {key: value for key, value in message.items() if key != "tool_calls"}
+        turns.append(message)
+    calls = [call for message in turns for call in calls_of(message) or []]
+    ids = [call.get("id") for call in calls if isinstance(call, dict)]
+    answered = [
+        message.get("tool_call_id")
+        for message in turns
+        if isinstance(message, dict) and message.get("role") == "tool"
+    ]
+    ids += answered
+    if len(ids) < len(calls) or all(
+        isinstance(value, str) and _NINE_CHAR_ID.fullmatch(value) for value in ids
+    ):
+        return turns
+    count = 0
+    renamed = {}
+    waiting = []
+    for index, message in enumerate(turns):
+        if calls_of(message):
+            waiting = []
+            numbered = []
+            for call in message["tool_calls"]:
+                count += 1
+                new = f"call{count:05d}"
+                renamed[call.get("id") or None] = new
+                waiting.append((new, call.get("id")))
+                numbered.append({**call, "id": new})
+            turns[index] = {**message, "tool_calls": numbered}
+        elif isinstance(message, dict) and message.get("role") == "tool":
+            old = message.get("tool_call_id")
+            new = renamed.get(old) if old else None
+            if new is None and waiting and (not old or None in renamed):
+                # A result that names no call belongs to the next call that no result names.
+                new = next((n for n, call_id in waiting if not call_id or call_id not in answered), waiting[0][0])
+            if new is not None:
+                waiting = [entry for entry in waiting if entry[0] != new]
+                turns[index] = {**message, "tool_call_id": new}
+    return turns
+
+
 def _render_messages(tokenizer, conversation, tools = None, fallback_without_tools = True):
     from core.inference.chat_template_helpers import _normalize_tool_call_arguments
 
     conversation = _thinking_as_reasoning_content(tokenizer, conversation)
+    conversation = _nine_char_call_ids(tokenizer, conversation)
     attempts = []
     for messages in (_drop_none_values(conversation), conversation):
         for attempt in (_normalize_tool_call_arguments(messages), messages):
@@ -446,27 +511,75 @@ def _render_messages(tokenizer, conversation, tools = None, fallback_without_too
     raise first_error
 
 
+def _call_probe(conversation):
+    # Mark names only on assistant calls: a name may also appear in user text or the tools catalog.
+    if not isinstance(conversation, list):
+        return conversation, []
+    probe = list(conversation)
+    markers = []
+    for index, turn in enumerate(conversation):
+        if not isinstance(turn, dict) or turn.get("role") != "assistant":
+            continue
+        calls = turn.get("tool_calls")
+        if not isinstance(calls, list) or not calls:
+            continue
+        marked = list(calls)
+        for ordinal, call in enumerate(calls):
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict) and function.get("name"):
+                markers.append(f"unslothcallname{len(markers)}end")
+                marked[ordinal] = {**call, "function": {**function, "name": markers[-1]}}
+        probe[index] = {**turn, "tool_calls": marked}
+    return probe, markers
+
+
 def _template_render_stats(tokenizer, rows):
     rendered = 0
-    advertised = 0
-    tool_rows = 0
+    preserved = 0
+    required = 0
     for conversation, tools in rows:
+        probe, markers = _call_probe(conversation)
+        required += bool(tools) + bool(markers)
         try:
+            text = _render_conversation(tokenizer, conversation, tools)
+            rendered += 1
             if tools:
-                tool_rows += 1
-                with_tools = _render_conversation(tokenizer, conversation, tools)
                 try:
                     without_tools = _render_conversation(tokenizer, conversation)
                 except Exception:
-                    advertised += 1
+                    preserved += 1
                 else:
-                    advertised += with_tools != without_tools
-            else:
-                _render_conversation(tokenizer, conversation)
-            rendered += 1
+                    preserved += text != without_tools
+            if markers:
+                marked = _render_conversation(tokenizer, probe, tools)
+                preserved += all(marker in marked for marker in markers)
         except Exception:
             pass
-    return rendered, advertised, tool_rows
+    return rendered, preserved, required
+
+
+def _first_call_row(dataset, column):
+    # Find the first call from Arrow list lengths: decoding every conversation is slow on long contexts.
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not hasattr(dataset, "with_format") or not hasattr(dataset, "features"):
+        return None
+    turns = dataset.features.get(column)
+    fields = turns[0] if isinstance(turns, list) else getattr(turns, "feature", None)
+    if not isinstance(fields, dict) or "tool_calls" not in fields:
+        return None
+    offset = 0
+    for batch in dataset.with_format("arrow", columns = [column]).iter(batch_size = 1024):
+        messages = batch.column(column).combine_chunks()
+        calls = pc.struct_field(pc.list_flatten(messages), "tool_calls")
+        if not (pa.types.is_list(calls.type) or pa.types.is_large_list(calls.type)):
+            return None
+        index = pc.index(pc.greater(pc.list_value_length(calls), 0), True).as_py()
+        if index >= 0:
+            return dataset[offset + pc.list_parent_indices(messages)[index].as_py()]
+        offset += len(batch)
+    return None
 
 
 def _sample_template_rows(dataset, chat_column, limit = _TEMPLATE_PROBE_ROWS,):
@@ -500,11 +613,18 @@ def _sample_template_rows(dataset, chat_column, limit = _TEMPLATE_PROBE_ROWS,):
                     break
     except Exception:
         return []
+    if n_rows > limit and not any(_call_probe(c)[1] for c, _ in sampled):
+        try:
+            row = _first_call_row(dataset, chat_column)
+            if row is not None:
+                sampled.append((row[chat_column], _row_tools(row.get("tools"))))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass  # Non-Arrow datasets still use the sampled rows.
     return sampled
 
 
 def keep_renderable_chat_template(tokenizer, dataset, chat_column, own_template):
-    """restore the checkpoint template when it renders more rows or preserves tool catalogs."""
+    """restore the checkpoint template when it renders more rows or preserves tool catalogs and calls."""
     override = getattr(tokenizer, "chat_template", None)
     if not own_template or override == own_template:
         return None
@@ -513,18 +633,18 @@ def keep_renderable_chat_template(tokenizer, dataset, chat_column, own_template)
     if not sampled:
         return None
 
-    override_rendered, override_advertised, tool_rows = _template_render_stats(
+    override_rendered, override_preserved, tool_requirements = _template_render_stats(
         tokenizer, sampled
     )
-    if override_rendered == len(sampled) and override_advertised == tool_rows:
+    if override_rendered == len(sampled) and override_preserved == tool_requirements:
         return None
 
     _set_chat_template(tokenizer, own_template)
-    own_rendered, own_advertised, _ = _template_render_stats(tokenizer, sampled)
+    own_rendered, own_preserved, _ = _template_render_stats(tokenizer, sampled)
     restores_tools = (
-        tool_rows
-        and override_advertised < tool_rows
-        and own_advertised == tool_rows
+        tool_requirements
+        and override_preserved < tool_requirements
+        and own_preserved == tool_requirements
         and own_rendered == len(sampled)
     )
     if own_rendered <= override_rendered and not restores_tools:
@@ -532,7 +652,7 @@ def keep_renderable_chat_template(tokenizer, dataset, chat_column, own_template)
         return None
 
     return (
-        "📝 The Unsloth chat template cannot render every conversation or tool catalog; "
+        "📝 The Unsloth chat template cannot render every conversation, tool catalog or call; "
         "using the model's own chat template instead"
     )
 
@@ -592,6 +712,97 @@ def _with_system_turn(convo, system):
     ):
         return [{"role": "system", "content": system}, *convo]
     return convo
+
+
+def _system_in_last_user_turn(tokenizer, turns):
+    """Mistral v0.3 and Nemo write the system text only when the chat ends in a user turn: otherwise prepend it to the last user text."""
+    template = getattr(tokenizer, "chat_template", None)
+    if not (isinstance(template, str) and "loop.last and system_message is defined" in template):
+        return turns
+    system = _flatten_text_parts(turns[0]) if turns and isinstance(turns[0], dict) else {}
+    text = system.get("content")
+    if system.get("role") != "system" or not isinstance(text, str):
+        return turns
+    for index in range(len(turns) - 1, 0, -1):
+        user = _flatten_text_parts(turns[index])
+        if isinstance(user, dict) and user.get("role") == "user":
+            if index == len(turns) - 1 or not isinstance(user.get("content"), str):
+                return turns
+            merged = {**user, "content": text + "\n\n" + user["content"]}
+            return [*turns[1:index], merged, *turns[index + 1 :]]
+    return turns
+
+
+def _with_template(tokenizer):
+    if getattr(tokenizer, "chat_template", None):
+        return tokenizer
+    return getattr(tokenizer, "tokenizer", tokenizer)
+
+
+def takes_system_beside_image(tokenizer):
+    """Whether a system text part renders as text beside an image: Llama 3.2 Vision raises, GLM-4.1V prints its repr."""
+    tokenizer = _with_template(tokenizer)
+    probe = "unsloth-studio-vision-probe"
+
+    def _turn(role, parts):
+        text = f"{probe}-{role}"
+        if not parts:
+            return {"role": role, "content": text}
+        image = [{"type": "image"}] if role == "user" else []
+        return {"role": role, "content": [*image, {"type": "text", "text": text}]}
+
+    def _renders(*turns):
+        try:
+            text = tokenizer.apply_chat_template([_turn(*turn) for turn in turns], tokenize = False)
+        except Exception:
+            return False
+        return f"{probe}-{turns[0][0]}" in text and "'type': 'text'" not in text
+
+    for answer in (True, False):
+        chat = (("user", True), ("assistant", answer))
+        if _renders(*chat):
+            return _renders(("system", True), *chat)
+    return _renders(("system", False), ("user", False), ("assistant", False))
+
+
+def _prints_parts(text, turns):
+    parts = [part for turn in turns if isinstance(turn["content"], list) for part in turn["content"]]
+    return any(
+        str(part) in text
+        or (part.get("type") == "text" and json.dumps(part, ensure_ascii = False) in text)
+        for part in parts
+    )
+
+
+def accepted_tool_turns(tokenizer, messages, tools = None):
+    """First form of the turns and tools the template renders, or None if it refuses all. Llama 3.2 Vision raises on two calls in one turn."""
+    from core.inference.chat_template_helpers import _normalize_tool_call_arguments
+
+    tokenizer = _with_template(tokenizer)
+
+    def _forms(turns):
+        parsed = _normalize_tool_call_arguments(turns)
+        for form in (parsed, turns, _one_call_per_message(parsed)):
+            yield form
+            yield [_flatten_text_parts(turn) for turn in form]
+
+    def _render(turns, schemas):
+        try:
+            return tokenizer.apply_chat_template(turns, tokenize = False, tools = schemas)
+        except Exception:
+            return None
+
+    called, _ = _sharegpt_tool_turns(messages)
+    probe, markers = _sharegpt_tool_turns(messages, probe = True)
+    for turns, probed in ((called, probe), (messages, None)) if markers else ((messages, None),):
+        for schemas in (tools, None) if tools else (None,):
+            for shown, marked in zip(_forms(turns), _forms(probed or turns)):
+                text = _render(shown, schemas)
+                if text is None or _prints_parts(text, shown):
+                    continue
+                if probed is None or all(m in (_render(marked, schemas) or "") for m in markers):
+                    return shown, schemas
+    return None
 
 
 def apply_chat_template_to_dataset(
@@ -668,6 +879,7 @@ def apply_chat_template_to_dataset(
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
             def _apply_custom_mapping(examples):
+                examples = join_question_options(examples, custom_format_mapping)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 
@@ -761,8 +973,7 @@ def apply_chat_template_to_dataset(
             return _render_messages(tokenizer, turns)
 
         def _probe_content_parts():
-            # A list-only template given strings renders empty turns.
-            # Strings first: a string template on a processor prints a parts list as its repr.
+            # Try strings first: a string template on a processor prints a parts list as its repr.
             probe = "unsloth-studio-alpaca-probe"
             for parts in (False, True):
                 try:
@@ -805,9 +1016,7 @@ def apply_chat_template_to_dataset(
             instructions = examples["instruction"]
             n = len(instructions)
             inputs = examples["input"] if "input" in examples else [""] * n
-            systems = examples.get("system")
-            if systems is None:
-                systems = [None] * n
+            systems = system_cells(examples, n)
             for instruction, input_, output, system in zip(
                 instructions, inputs, examples["output"], systems
             ):
@@ -895,16 +1104,51 @@ def apply_chat_template_to_dataset(
         while error_column in existing_columns:
             error_column += "_"
 
+        batch_chat = False
+        if getattr(tokenizer, "is_fast", False):
+            from transformers import PreTrainedTokenizerBase
+
+            batch_chat = (
+                getattr(tokenizer.apply_chat_template, "__func__", None)
+                is PreTrainedTokenizerBase.apply_chat_template
+            )
+
+        def _training_turns(convo, system):
+            return _system_in_last_user_turn(tokenizer, _with_system_turn(convo, system))
+
         def _format_chatml(examples):
             convos = examples[chat_column]
-            systems = examples.get("system") or [None] * len(convos)
+            systems = system_cells(examples, len(convos))
             row_tools = examples.get("tools") or [None] * len(convos)
+            if batch_chat and not any(row_tools) and all(
+                isinstance(convo, list) and convo and all(
+                    isinstance(turn, dict) and len(turn) == 2
+                    and turn.get("role") in ("system", "user", "assistant")
+                    and isinstance(turn.get("content"), str)
+                    for turn in convo
+                )
+                for convo in convos
+            ):
+                try:
+                    texts = tokenizer.apply_chat_template(
+                        [_training_turns(c, s) for c, s in zip(convos, systems)],
+                        tokenize = False, add_generation_prompt = False,
+                    )
+                except Exception:
+                    pass
+                else:
+                    if remove_bos_prefix:
+                        texts = [text.removeprefix('<bos>') for text in texts]
+                    if add_eos_token:
+                        texts = [text + eos_token for text in texts]
+                    return {"text": texts, error_column: [""] * len(texts)}
+
             texts = []
             row_errors = []
 
             for convo, system, tools in zip(convos, systems, row_tools):
                 try:
-                    with_system = _with_system_turn(convo, system)
+                    with_system = _training_turns(convo, system)
                     tools = _row_tools(tools)
                     try:
                         text = _render_conversation(

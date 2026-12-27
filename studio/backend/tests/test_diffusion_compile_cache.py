@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch.compile cache tests use fake Mega-cache APIs; fingerprint helpers run on real torch."""
-
 from __future__ import annotations
 
 import hashlib
@@ -100,7 +98,7 @@ def test_vae_decode_flag_changes_the_key():
 
 
 def test_a_load_whose_vae_decision_did_not_move_keeps_its_bundle_key():
-    # Keys saved before the flag existed are {fullgraph, dynamic, ...}: an eager decode must still hit them after update.
+    # Keys saved before the vae_decode flag existed must still hit for an eager decode.
     efp = cc.environment_fingerprint()
     base = dict(
         family = "flux.1", transformer = _transformer(), dtype = "bf16", quant = None, attention_backend = "x"
@@ -176,7 +174,6 @@ def test_begin_returns_none_without_megacache_api(monkeypatch):
 
 @pytest.fixture
 def fake_megacache(monkeypatch):
-    """Patch torch.compiler save/load with deterministic in-memory behaviour."""
     import torch
 
     state = {"saved": None, "loaded_with": None}
@@ -403,8 +400,7 @@ def test_restore_inductor_dir(monkeypatch, tmp_path, fake_megacache):
 
 
 def test_the_import_fallback_matches_the_resolver(monkeypatch):
-    """The fallback runs when a CLI entry point imports this module without studio/backend on
-    sys.path; it must match the resolver, or the same path routes by import order."""
+    """The fallback for CLI imports without studio/backend on sys.path must match the resolver."""
     import builtins
     import string
 
@@ -461,7 +457,6 @@ def test_an_unparseable_cache_root_never_pins_the_unparseable_path(
 def test_two_models_under_an_unparseable_root_do_not_share_one_inductor_cache(
     monkeypatch, tmp_path, fake_megacache
 ):
-    """The isolation the per-key directory exists for has to survive the substitution."""
     import os
 
     root = tmp_path / "o'brien"
@@ -480,7 +475,6 @@ def test_two_models_under_an_unparseable_root_do_not_share_one_inductor_cache(
 
 
 def _seed_legacy_bundle(monkeypatch, tmp_path, fake_megacache) -> tuple:
-    """Seeds a bundle under a pre-relocation legacy root, then returns an upgraded install to migrate it."""
     legacy = tmp_path / "legacy" / "diffusion_compile_cache"
     studio_home = tmp_path / "studio"
     monkeypatch.setenv(cc._ENV_MODE, "auto")
@@ -515,7 +509,7 @@ def test_legacy_bundle_is_read_but_the_new_root_takes_the_writes(
 
 
 def test_an_interrupted_migration_leaves_no_partial_pair(monkeypatch, tmp_path, fake_megacache):
-    """Migration must copy through a temp file and rename, or a torn manifest reads as a miss."""
+    """Migration must copy via a temp file and rename, or a torn manifest reads as a miss."""
     legacy, studio_home, legacy_bundle = _seed_legacy_bundle(monkeypatch, tmp_path, fake_megacache)
 
     import shutil as _shutil
@@ -579,7 +573,7 @@ def test_key_absent_from_legacy_never_writes_into_it(monkeypatch, tmp_path, fake
 
 
 def test_portable_mode_never_falls_back_to_the_home_directory(monkeypatch, tmp_path):
-    # begin() points TORCHINDUCTOR_CACHE_DIR inside this root; a fallback here writes GBs into home.
+    # begin() points TORCHINDUCTOR_CACHE_DIR in this root; a home fallback would write GBs there.
     monkeypatch.delenv(cc._ENV_DIR, raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_HOME", raising = False)
     monkeypatch.setenv("UNSLOTH_HOME", str(tmp_path / "portable"))
@@ -605,7 +599,7 @@ def test_explicit_dir_override_ignores_the_legacy_root(monkeypatch, tmp_path):
 
 
 def test_an_unreadable_legacy_root_is_a_miss_not_a_failure(monkeypatch, tmp_path):
-    # Path.exists raises for EACCES and EIO before 3.14, and begin() does not catch around here.
+    # Path.exists raises for EACCES and EIO before Python 3.14, and begin() does not catch it.
     monkeypatch.delenv(cc._ENV_DIR, raising = False)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.delenv("UNSLOTH_HOME", raising = False)
@@ -644,7 +638,7 @@ def test_an_unreadable_legacy_bundle_pair_is_a_miss_not_a_failure(monkeypatch, t
 
 
 def test_a_manifest_that_is_not_an_object_is_a_miss(monkeypatch, tmp_path, fake_megacache):
-    """A manifest that is not a JSON object must be a cache miss, since .get() on it raises."""
+    """.get() raises on a manifest that is not a JSON object."""
     legacy, _, legacy_bundle = _seed_legacy_bundle(monkeypatch, tmp_path, fake_megacache)
     for payload in ("[]", "null", '"a string"', "42"):
         for key_dir in legacy.iterdir():
@@ -654,7 +648,6 @@ def test_a_manifest_that_is_not_an_object_is_a_miss(monkeypatch, tmp_path, fake_
 
 
 def test_an_unreadable_write_root_falls_back_to_legacy(monkeypatch, tmp_path, fake_megacache):
-    """An exists() that raises on an unreadable parent must fall back to legacy, not abort begin()."""
     legacy, studio_home, legacy_bundle = _seed_legacy_bundle(monkeypatch, tmp_path, fake_megacache)
     real_exists = Path.exists
 
@@ -668,10 +661,9 @@ def test_an_unreadable_write_root_falls_back_to_legacy(monkeypatch, tmp_path, fa
     assert ctx.hit is True
 
 
-# save_async hands writes to one daemon worker; these gate the fake save on Events, never sleep.
+# save_async writes on one daemon worker; gate the fake save on Events, never sleep.
 @pytest.fixture
 def drained():
-    """Leave the shared worker idle for the next test whatever this one did."""
     yield
     cc.wait_for_saves(timeout = 10.0)
 
@@ -681,8 +673,7 @@ _WORKER_THREAD = "unsloth-compile-cache-save"
 
 @pytest.fixture
 def no_prior_compiles(monkeypatch):
-    """begin() snapshots torch's artifacts itself when Dynamo holds compiled code (#17110), which an earlier test
-    in the same xdist worker may have left. That call would land in a gated save on the test thread."""
+    """begin() snapshots artifacts if Dynamo holds code (#17110), which would hit the gated save."""
     monkeypatch.setattr(cc, "_dynamo_entries", lambda: None)
 
 
@@ -739,7 +730,6 @@ def test_async_save_is_a_noop_on_a_clean_context(monkeypatch, tmp_path, fake_meg
 def test_worker_serialises_two_queued_saves(
     monkeypatch, tmp_path, fake_megacache, drained, no_prior_compiles
 ):
-    """One save in flight at a time: the second context waits in the queue, untouched."""
     import threading
 
     import torch
@@ -780,7 +770,6 @@ def test_worker_serialises_two_queued_saves(
 def test_redirtied_context_queues_a_second_save(
     monkeypatch, tmp_path, fake_megacache, drained, no_prior_compiles
 ):
-    """A shape registered WHILE a save runs is not in that bundle, so it must get its own save."""
     import threading
 
     import torch
@@ -860,7 +849,6 @@ def test_worker_failure_is_swallowed_and_logged(monkeypatch, tmp_path, fake_mega
 
 
 def test_atomic_write_never_publishes_a_partial_file(monkeypatch, tmp_path, fake_megacache):
-    """A save killed mid-write must leave the PREVIOUS bundle, not a truncated new one."""
     monkeypatch.setenv(cc._ENV_MODE, "on")
     monkeypatch.setenv(cc._ENV_SYNC, "1")
     monkeypatch.setenv(cc._ENV_DIR, str(tmp_path))
@@ -888,10 +876,9 @@ def test_atomic_write_replaces_in_place(tmp_path):
     assert list(tmp_path.iterdir()) == [target]
 
 
-# Content-addressed bundles, one manifest commit point: a killed save leaves a matching pair.
+# Content-addressed bundles, one manifest commit: a killed save leaves a matching pair.
 @pytest.fixture
 def mutable_megacache(monkeypatch):
-    """Like ``fake_megacache`` but the artifact bytes can change between saves."""
     import torch
 
     state = {"bytes": b"ARTIFACT-ONE"}
@@ -908,7 +895,6 @@ def mutable_megacache(monkeypatch):
 
 
 def _cold_pair(monkeypatch, tmp_path):
-    """A committed manifest/bundle pair, saved synchronously."""
     monkeypatch.setenv(cc._ENV_MODE, "on")
     monkeypatch.setenv(cc._ENV_SYNC, "1")
     monkeypatch.setenv(cc._ENV_DIR, str(tmp_path))
@@ -932,7 +918,6 @@ def test_bundles_are_content_addressed_and_named_by_the_manifest(
 def test_an_interrupted_bundle_write_leaves_the_previous_pair_loadable(
     monkeypatch, tmp_path, mutable_megacache
 ):
-    """Window 1: the manifest is committed and the NEW bundle is only half written."""
     ctx = _cold_pair(monkeypatch, tmp_path)
     live, live_bytes = ctx.bundle, ctx.bundle.read_bytes()
 
@@ -959,7 +944,6 @@ def test_an_interrupted_bundle_write_leaves_the_previous_pair_loadable(
 def test_a_bundle_published_without_its_manifest_leaves_the_previous_pair_loadable(
     monkeypatch, tmp_path, mutable_megacache
 ):
-    """A bundle published without its manifest must leave the previous pair loadable."""
     ctx = _cold_pair(monkeypatch, tmp_path)
     live, live_bytes = ctx.bundle, ctx.bundle.read_bytes()
 
@@ -1002,7 +986,6 @@ def test_a_bundle_published_without_its_manifest_leaves_the_previous_pair_loadab
 def test_a_superseded_bundle_is_collected_and_the_live_pair_still_loads(
     monkeypatch, tmp_path, mutable_megacache
 ):
-    """Window 3: a committed new pair retires the old bundle, and what is left still loads."""
     monkeypatch.setattr(cc, "_GC_GRACE_SECONDS", -1.0)
     ctx = _cold_pair(monkeypatch, tmp_path)
     first = ctx.bundle
@@ -1029,7 +1012,7 @@ def test_collection_never_removes_the_live_bundle_or_one_a_racing_process_just_w
 
     ctx = _cold_pair(monkeypatch, tmp_path)
 
-    # An uncommitted bundle from another process is named by nothing; the grace window spares it.
+    # Another process's uncommitted bundle is unnamed; the grace window spares it.
     stray = ctx.dir / cc._bundle_name("f" * 64)
     stray.write_bytes(b"written by another process, manifest still pending")
     assert cc._collect_superseded(ctx.dir, None) == []
@@ -1048,7 +1031,7 @@ def test_collection_never_removes_the_live_bundle_or_one_a_racing_process_just_w
 def test_a_manifest_from_before_content_addressing_still_hits(
     monkeypatch, tmp_path, mutable_megacache
 ):
-    """Bundles written by the old layout name no "bundle" key, so they resolve to cache.bin and keep hitting."""
+    """The old layout has no "bundle" key, so it must resolve to cache.bin."""
     ctx = _cold_pair(monkeypatch, tmp_path)
     legacy = ctx.dir / cc._BUNDLE_NAME
     ctx.bundle.rename(legacy)
@@ -1097,7 +1080,7 @@ def test_a_bundle_spared_by_the_grace_window_is_collected_when_the_key_is_opened
 def test_a_bundle_rejected_on_its_checksum_is_rewritten_rather_than_kept(
     monkeypatch, tmp_path, mutable_megacache
 ):
-    # A recompile yields the same content-addressed name, so a rejected bundle must be overwritten.
+    # A recompile yields the same name, so a rejected bundle must be overwritten.
     ctx = _cold_pair(monkeypatch, tmp_path)
     good = ctx.bundle.read_bytes()
     ctx.bundle.write_bytes(b"CORRUPT" + good[7:])
@@ -1114,7 +1097,7 @@ def test_a_bundle_rejected_on_its_checksum_is_rewritten_rather_than_kept(
 
 
 def test_a_temp_file_left_by_a_killed_save_is_collected(monkeypatch, tmp_path, mutable_megacache):
-    # _atomic_write's finally does not run when the interpreter kills the daemon thread mid-write.
+    # A killed daemon thread skips _atomic_write's finally, leaving the temp file.
     import os as _os
 
     ctx = _cold_pair(monkeypatch, tmp_path)
@@ -1131,7 +1114,7 @@ def test_a_temp_file_left_by_a_killed_save_is_collected(monkeypatch, tmp_path, m
 
 
 def test_mark_recompiled_dirties_a_context_whose_shape_is_already_registered(tmp_path):
-    # Automatic dynamic recompiles at an unchanged key, so the context must be re-dirtied explicitly.
+    # Automatic dynamic recompiles at an unchanged key, so the context must be re-dirtied.
     ctx = cc.CacheContext(
         key = "abc",
         dir = tmp_path / "abc",
@@ -1441,7 +1424,7 @@ def _bundle_ctx(tmp_path):
 
 
 def _grouped_mega_cache():
-    # The per-type group format these tests exercise is torch 2.8+; torch 2.7 wrote one flat artifact list.
+    # Per-type artifact groups are torch 2.8+; torch 2.7 wrote one flat list.
     cache_mod = pytest.importorskip("torch.compiler._cache")
     if not hasattr(cache_mod, "_deserialize_single_cache"):
         pytest.skip("torch build without per-type artifact groups")
@@ -1449,7 +1432,7 @@ def _grouped_mega_cache():
 
 
 def test_a_resave_after_a_recompile_restores_every_graph(tmp_path, monkeypatch):
-    # Before the merge, a re-saved bundle restored only the newest per-type group (torch loads them with dict()).
+    # torch loads per-type groups with dict(), so unmerged re-saves kept only the newest.
     _grouped_mega_cache()
     from torch.compiler._cache import CacheArtifactManager as M
 
@@ -1501,7 +1484,7 @@ def test_a_resave_keeps_both_contents_of_a_repeated_inductor_key(tmp_path, monke
 def test_a_resave_keeps_every_guarded_candidate_and_applies_a_repeated_autotune_key_last(
     tmp_path, monkeypatch
 ):
-    # Inductor candidates sharing a key are separate guarded entries; an autotune key is one slot, written in order.
+    # Inductor entries sharing a key are separate; an autotune key is one slot, written in order.
     _grouped_mega_cache()
     from torch.compiler._cache import CacheArtifactManager as M
 
@@ -1525,8 +1508,7 @@ def test_a_resave_keeps_every_guarded_candidate_and_applies_a_repeated_autotune_
 
 
 def test_the_bundle_is_serialised_under_torch_compile_lock(tmp_path, monkeypatch):
-    # An artifact recorded while torch serialises is cleared from the pending list but stays "seen": lost for good.
-    # A compile on another thread (a render, a background compile) records under compile_lock, so the save takes it.
+    # An artifact recorded during serialisation is lost, so the save takes compile_lock.
     import threading
 
     import torch
@@ -1540,14 +1522,13 @@ def test_the_bundle_is_serialised_under_torch_compile_lock(tmp_path, monkeypatch
         return None
 
     monkeypatch.setattr(convert_frame, "compile_lock", lock)
-    # raising=False: torch 2.6 has no Mega-cache API, the lock is what is under test
+    # torch 2.6 has no Mega-cache API, hence raising=False.
     monkeypatch.setattr(torch.compiler, "save_cache_artifacts", save, raising = False)
     cc._write_bundle(_bundle_ctx(tmp_path), None)
     assert held == [True]
 
 
 def test_a_flat_artifact_list_is_saved_as_is_without_a_warning(monkeypatch):
-    # torch 2.7 (flat artifact list, no _deserialize_single_cache): saves must not log a merge failure.
     cache_mod = pytest.importorskip("torch.compiler._cache")
     monkeypatch.delattr(cache_mod, "_deserialize_single_cache", raising = False)
     warnings = []

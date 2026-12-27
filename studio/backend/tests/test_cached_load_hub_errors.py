@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load whose files are all cached survives a Hub that does not answer (CPU, fakes).
-
-Seen on a Windows ARM64 box with no token: the Hub's API rate limit (429) hit transformers' Mistral regex probe
-during a FLUX.3 processor load, which surfaced as ``OSError: Unable to load vocabulary from file`` with every file on
-disk. The snapshot check had already given up on the same 429 and sent the load to the per-file revalidating path."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +18,6 @@ COMP = {"loader": "flux3", "text_encoder": False}
 
 
 def _http_error(status):
-    """HfHubHTTPError with a response, portable across huggingface_hub 0.x (requests) and 1.x (httpx)."""
     import requests
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -99,11 +92,8 @@ def test_hub_unanswered_classification():
     assert reach.hub_unanswered(requests.exceptions.ChunkedEncodingError("dropped"))
 
 
-# --- transformers' Mistral regex probe -----------------------------------------------------------------------------
-
-
 def _old_tokenizer(error):
-    """transformers 4.57.6 / 5.5.4 shape: the probe's Hub error escapes ``_patch_mistral_regex``."""
+    """Like transformers 4.57.6 and 5.5.4: the probe's Hub error escapes the guard."""
 
     class Tok:
         @classmethod
@@ -119,10 +109,10 @@ def test_a_rate_limited_probe_keeps_the_tokenizer():
     with pytest.raises(OSError):
         Tok._patch_mistral_regex("tok", "org/model")
     assert probe.install([Tok]) == 1
-    assert probe.install([Tok]) == 0  # idempotent
+    assert probe.install([Tok]) == 0
     assert Tok._patch_mistral_regex("tok", "org/model", local_files_only = True) == "tok"
 
-    class Sub(Tok):  # a concrete tokenizer class inherits the guard
+    class Sub(Tok):
         pass
 
     assert Sub._patch_mistral_regex("tok", "org/model") == "tok"
@@ -154,7 +144,6 @@ def test_a_non_hub_error_still_fails_the_load(error):
 def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limits(
     tmp_path, monkeypatch
 ):
-    """The installed transformers end to end: a >100k vocabulary reaches the probe; model_info answers 429."""
     pytest.importorskip("tokenizers")
     transformers = pytest.importorskip("transformers")
     import huggingface_hub
@@ -184,7 +173,7 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
 
     monkeypatch.setattr(huggingface_hub, "model_info", _rate_limited)
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _rate_limited)
-    # Offline mode skips the probe entirely, which would let this pass without the guard.
+    # Offline mode skips the probe, so this would pass without the guard.
     for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
@@ -192,12 +181,11 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
 
     if hasattr(tf_hub, "_is_offline_mode"):  # 4.57.x snapshots the flag at import
         monkeypatch.setattr(tf_hub, "_is_offline_mode", False)
-    # Restore the unguarded classmethods afterwards so later tests see stock transformers.
     for cls in probe._default_targets():
         if isinstance(cls, type) and "_patch_mistral_regex" in cls.__dict__:
             raw = cls.__dict__["_patch_mistral_regex"]
             monkeypatch.setattr(cls, "_patch_mistral_regex", raw)
-            # An earlier test in this session may have installed the guard: run the control on the stock method.
+            # An earlier test may have installed the guard; unwrap it for the control.
             if isinstance(raw, classmethod) and getattr(raw.__func__, probe._MARK, False):
                 monkeypatch.setattr(
                     cls, "_patch_mistral_regex", classmethod(raw.__func__.__wrapped__)
@@ -208,8 +196,7 @@ def test_a_cached_large_vocab_tokenizer_loads_by_repo_id_while_the_hub_rate_limi
             "org/tok", cache_dir = str(tmp_path / "hub"), local_files_only = True
         )
 
-    # Control without the guard: transformers that probe under local_files_only (4.57.x .. 5.5.x) fail here; later
-    # ones either skip the probe (5.18: no Hub call) or catch its error themselves (5.22).
+    # Without the guard, transformers 4.57 to 5.5 fail here; later ones do not.
     try:
         _load()
         unguarded_failed = False

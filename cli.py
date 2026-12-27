@@ -3,7 +3,6 @@
 
 import sys
 
-# Match the console-script setup before importing commands.
 if __name__ == "__main__":
     sys.argv[0] = "unsloth"
 

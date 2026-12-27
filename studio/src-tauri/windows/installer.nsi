@@ -229,6 +229,9 @@ Function PageReinstall
   ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
   ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
+  ; UNSLOTH_PATCH_START: an app update installs in place, without this page.
+  ${IfThen} $UpdateMode = 1 ${|} Abort ${|}
+  ; UNSLOTH_PATCH_END
 
   ; Compare this installar version with the existing installation
   ; and modify the messages presented to the user accordingly
@@ -244,31 +247,19 @@ Function PageReinstall
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
 
-  ; UNSLOTH_PATCH_START: non-WiX newer/unknown upgrades install in place.
-  ; Do not invoke stale internal NSIS uninstallers during normal desktop
-  ; upgrades; continue to Section Install so Tauri handles the running app.
-  ${If} $WixMode <> 1
-    ${If} $UpdateMode = 1
-      Abort
-    ${ElseIf} $R0 = 1
-      Abort
-    ${ElseIf} $R0 <> 0
-      ${If} $R0 <> -1
-        StrCpy $R0 1
-        Abort
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ; UNSLOTH_PATCH_END
-
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
     StrCpy $R2 "$(addOrReinstall)"
     StrCpy $R3 "$(uninstallApp)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
+  ; UNSLOTH_PATCH_START: only an old MSI shows this page on an upgrade. Any other upgrade
+  ; (or unknown version) reaches the Abort below and installs in place. Keep this one
+  ; condition: as a separate block it matched Bitdefender's Gen:Variant.Ser.121 (#25581).
   ; Upgrading
   ${ElseIf} $R0 = 1
+  ${AndIf} $WixMode = 1
+  ; UNSLOTH_PATCH_END
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
@@ -780,6 +771,8 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  ; For winget uninstall: without it our window waits for a click while winget already reports success.
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 

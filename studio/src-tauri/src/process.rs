@@ -98,8 +98,7 @@ fn appdir_entries_demoted(name: &str) -> Option<std::ffi::OsString> {
     std::env::join_paths(host.into_iter().chain(bundled)).ok()
 }
 
-// Set by the AppRun when it, not the operator, turned the bundled atk-bridge off (#15260); host
-// programs get their bridge back, an operator's NO_AT_BRIDGE still reaches them.
+// Set when AppRun, not the operator, turned the bundled atk-bridge off (#15260).
 #[cfg(target_os = "linux")]
 const APPIMAGE_AT_BRIDGE_MARKER: &str = "UNSLOTH_APPIMAGE_NO_AT_BRIDGE";
 
@@ -135,8 +134,7 @@ pub(crate) fn open_detached(target: impl AsRef<std::ffi::OsStr>) -> std::io::Res
     for mut cmd in open::commands(target.as_ref()) {
         scrub_appimage_launcher_env(&mut cmd);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // Same double fork + setsid as the `open` crate, so the launcher outlives us; waiting
-        // reaps the intermediate child.
+        // Double fork + setsid so the launcher outlives us; waiting reaps the intermediate child.
         unsafe {
             use std::os::unix::process::CommandExt;
             cmd.pre_exec(|| {
@@ -446,8 +444,7 @@ fn acquire_named_studio_runtime_launch_guard(
     const WAIT_OBJECT_0: u32 = 0x0000_0000;
     const WAIT_ABANDONED: u32 = 0x0000_0080;
     const WAIT_TIMEOUT: u32 = 0x0000_0102;
-    // Only the rights the guard uses. CreateMutexW asks for MUTEX_ALL_ACCESS, which an
-    // elevated holder's mutex denies to this process: error 5 instead of busy (#9928).
+    // CreateMutexW asks MUTEX_ALL_ACCESS, which an elevated holder's mutex denies (#9928).
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const MUTEX_MODIFY_STATE: u32 = 0x0000_0001;
 
@@ -787,8 +784,7 @@ fn process_image_path(process_id: u32) -> Option<std::path::PathBuf> {
     )))
 }
 
-/// Reject an update while a process runs from the target venv or shim. Callers must hold the
-/// runtime launch mutex across the mutation: this scan finds existing users, the gate blocks new ones.
+/// Callers must hold the runtime launch mutex across the mutation to block new users.
 pub(crate) fn ensure_managed_environment_is_idle(
     managed_binary: &std::path::Path,
 ) -> Result<(), String> {
@@ -1151,7 +1147,7 @@ mod studio_runtime_launch_guard_tests {
 pub(crate) enum OwnedBackendHandle {
     Spawned {
         child: Box<dyn ChildWrapper + Send>,
-        owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+        owner: crate::desktop_backend_owner::BackendOwnerState,
         reported_port: Option<u16>,
         pid: u32,
         generation: u64,
@@ -1168,7 +1164,7 @@ pub(crate) enum OwnedBackendHandle {
 impl OwnedBackendHandle {
     pub(crate) fn spawned(
         child: Box<dyn ChildWrapper + Send>,
-        owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+        owner: crate::desktop_backend_owner::BackendOwnerState,
         pid: u32,
         generation: u64,
     ) -> Self {
@@ -1210,10 +1206,8 @@ impl OwnedBackendHandle {
         } = self
         {
             *reported_port = Some(port);
-            if let Some(owner) = owner.as_mut() {
-                if let Err(error) = owner.update_port(port) {
-                    warn!("Could not update desktop backend owner metadata: {}", error);
-                }
+            if let Err(error) = owner.update_port(port) {
+                warn!("Could not update desktop backend owner metadata: {}", error);
             }
         }
     }
@@ -1227,11 +1221,7 @@ impl OwnedBackendHandle {
 
     fn remove_owner_metadata(self) {
         match self {
-            Self::Spawned {
-                owner: Some(owner), ..
-            }
-            | Self::Adopted { owner, .. } => owner.remove(),
-            Self::Spawned { owner: None, .. } => {}
+            Self::Spawned { owner, .. } | Self::Adopted { owner, .. } => owner.remove(),
         }
     }
 }
@@ -1244,8 +1234,7 @@ pub struct BackendProcess {
     pub generation: u64,
     pub diagnostics_session: Option<BackendLog>,
     pub adopted_watchdog_generation: Option<u64>,
-    /// Set by the start watchdog, under this mutex, once it commits to server-start-timeout; port
-    /// validation then refuses to claim.
+    /// Set by the start watchdog, under this mutex, on server-start-timeout; port validation then refuses to claim.
     pub start_timed_out: bool,
     /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
     pub model_loads_in_flight: u64,
@@ -1267,7 +1256,7 @@ impl BackendProcess {
 
 #[derive(Clone)]
 pub(crate) struct OwnedBackendSnapshot {
-    pub(crate) owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+    pub(crate) owner: crate::desktop_backend_owner::BackendOwnerState,
     pub(crate) port: Option<u16>,
     pub(crate) generation: u64,
     pub(crate) is_adopted: bool,
@@ -1330,7 +1319,7 @@ pub(crate) fn owned_backend_snapshot(
             is_adopted: false,
         }),
         Some(OwnedBackendHandle::Adopted { owner, port, .. }) => Some(OwnedBackendSnapshot {
-            owner: Some(owner.clone()),
+            owner: owner.clone(),
             port: Some(*port),
             generation: proc.generation,
             is_adopted: true,
@@ -1453,8 +1442,6 @@ pub(crate) fn clear_adopted_backend_if_current(
     true
 }
 
-/// Drop a spawned handle whose child provably exited (e.g. died without stdout EOF), so a launch
-/// can spawn. Removes the owner file too.
 pub(crate) fn clear_spawned_backend_if_exited(
     state: &BackendState,
     generation: u64,
@@ -1554,10 +1541,47 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
+/// Retry `attempt` while the runtime gate is busy, up to `wait`; any other result returns at once.
+pub(crate) async fn retry_while_runtime_gate_busy<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match attempt() {
+            Err(error)
+                if error == STUDIO_RUNTIME_GATE_BUSY && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
+pub(crate) fn join_output_readers(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    grace: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    for handle in threads {
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = handle.join();
+    }
+    true
+}
+
 /// Longest line handed to `tauri.log`; matches the phase log's cap.
 pub(crate) const MAX_BACKEND_LOG_LINE_BYTES: usize = 16 * 1024;
 
-/// Keep only the last non-empty frame of a `\r` progress redraw.
 /// Same rule as `_TeeStream._last_frame` in studio/backend/run.py.
 pub(crate) fn collapse_progress_frames(text: &str) -> &str {
     if !text.contains('\r') {
@@ -1569,8 +1593,6 @@ pub(crate) fn collapse_progress_frames(text: &str) -> &str {
         .unwrap_or_else(|| text.rsplit('\r').next().unwrap_or(""))
 }
 
-/// True for the backend's own 2xx access-log records, already in the phase and session logs.
-/// Non-2xx and unparsable records stay at INFO so failures reach tauri.log.
 fn is_backend_access_log_line(text: &str) -> bool {
     let trimmed = text.trim_start();
     if !trimmed.starts_with('{') {
@@ -1627,8 +1649,6 @@ pub(crate) fn force_kill_process_tree(
     info!("{} process tree force stopped", label);
 }
 
-/// Whether site-packages holds something the trampoline could import (package dir, or dist-info for
-/// editable installs). Filesystem-only, since this runs on the launch path.
 #[cfg(windows)]
 fn windows_site_packages_carries_the_cli(site_packages: &std::path::Path) -> bool {
     if site_packages.join("unsloth_cli").exists() {
@@ -1653,8 +1673,6 @@ pub(crate) fn find_unsloth_binary_in_studio_dir(
 
     let bases = [new_base, old_base];
 
-    // Three passes, since an interrupted migration can leave half of either layout:
-    // 1) launcher+interpreter, 2) (Windows) interpreter only, package-holding first, 3) launcher only.
     for base in &bases {
         #[cfg(unix)]
         let bin = base.join("bin").join("unsloth");
@@ -1703,11 +1721,7 @@ pub fn find_unsloth_binary() -> Option<std::path::PathBuf> {
     find_unsloth_binary_in_studio_dir(&crate::studio_home::studio_root()?)
 }
 
-/// Run the CLI via python.exe: Application Control blocks the unsigned unsloth.exe wrapper.
-/// No -I (it implies -E); instead drop the implicit cwd sys.path[0], except under safe_path
-/// (3.11+, hence getattr).
-/// -X utf8 deliberately diverges from the console script. sys.argv[0] is set before the import:
-/// unsloth_cli checks it at import time.
+/// Runs python.exe as Application Control blocks unsloth.exe; no -I (implies -E); argv[0] set before import.
 #[cfg(windows)]
 pub(crate) const WINDOWS_CLI_ENTRYPOINT: &str =
     "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; sys.argv[0] = 'unsloth'; from unsloth_cli import app; sys.exit(app())";
@@ -1736,8 +1750,7 @@ pub(crate) fn resolve_managed_cli_invocation(
     resolve_managed_cli_invocation_with(bin, args, Isolation::Inherit)
 }
 
-/// Only the updater runs isolated (-I): it rewrites the environment it runs in. Everything else
-/// inherits the ambient Python env like the console script.
+/// Only the updater runs isolated (-I): it rewrites the environment it runs in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Isolation {
     Inherit,
@@ -1761,8 +1774,7 @@ pub(crate) fn resolve_managed_cli_invocation_with(
                 python.display()
             ));
         }
-        // No -I (see WINDOWS_CLI_ENTRYPOINT). -X utf8 goes before -I: -I implies -E, which drops
-        // PYTHONUTF8.
+        // -X utf8 goes before -I: -I implies -E, which drops PYTHONUTF8.
         let mut argv: Vec<std::ffi::OsString> = match isolation {
             Isolation::Inherit => vec!["-X", "utf8", "-c", WINDOWS_CLI_ENTRYPOINT],
             Isolation::Isolated => vec!["-X", "utf8", "-I", "-c", WINDOWS_CLI_ENTRYPOINT],
@@ -1805,8 +1817,6 @@ pub(crate) fn build_managed_cli_command_with(
     Ok(cmd)
 }
 
-/// Async flavour of [`resolve_managed_cli_invocation`], for the probe and
-/// provisioning call sites that already drive tokio children.
 pub(crate) fn build_managed_cli_command_tokio(
     bin: &std::path::Path,
     args: &[&str],
@@ -1818,8 +1828,6 @@ pub(crate) fn build_managed_cli_command_tokio(
     Ok(cmd)
 }
 
-/// Whether the user's profile is reachable at all: the managed install lives
-/// under it, so an unmounted roaming profile looks like no install.
 pub(crate) fn home_dir_available() -> Result<(), String> {
     usable_home_dir(dirs::home_dir(), &windows_roots(), true).map(|_| ())
 }
@@ -1832,8 +1840,6 @@ fn usable_home_dir(
 ) -> Result<std::path::PathBuf, String> {
     let home = home.ok_or_else(|| "Could not determine the home directory".to_string())?;
 
-    // A SYSTEM account's home is under the Windows tree
-    // (C:\Windows\System32\config\systemprofile), the folder the CLI rejects.
     if is_inside_windows_dir(&home, windirs) {
         return Err(format!(
             "Home directory {} is inside the Windows directory",
@@ -1887,8 +1893,7 @@ fn working_dir_under(
     Ok(work_dir)
 }
 
-// Case-insensitive, either separator, no trailing one, no \\?\ prefix. Not
-// cfg-gated, so the check stays unit-testable from Linux CI.
+// Case-insensitive, either separator, no trailing one or \\?\ prefix; not cfg-gated, so Linux CI can test it.
 fn normalize_windows_path(path: &std::path::Path) -> String {
     // Lowercased first: \\?\unc\ is accepted too, and must not read as relative.
     let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -1920,8 +1925,6 @@ pub(crate) fn managed_cli_working_dir() -> Result<std::path::PathBuf, String> {
     managed_cli_working_dir_from(dirs::home_dir(), &windirs)
 }
 
-/// Only the directories the CLI guard refuses (C:\Windows\Temp stays allowed), plus the AppImage's
-/// read-only `$APPDIR/usr`.
 fn is_unusable_cwd(
     path: &std::path::Path,
     windirs: &[std::path::PathBuf],
@@ -1979,7 +1982,6 @@ fn windows_roots_from(
     roots
 }
 
-/// Single-path overrides that a relative value makes cwd-dependent.
 /// Must stay identical to `_RELATIVE_PATH_ENV` in unsloth_cli/_system_dir_guard.py (parity test).
 pub(crate) const RELATIVE_PATH_ENV: &[&str] = &[
     "UNSLOTH_HOME",
@@ -2142,8 +2144,6 @@ fn path_list_separator(windows: bool) -> char {
     }
 }
 
-/// Whether the value depends on process state `join` cannot see: the current
-/// directory of a drive ("D:cache") or of the current drive ("\\cache").
 fn needs_os_resolution(value: &str) -> bool {
     if value.starts_with('\\') || value.starts_with('/') {
         return true;
@@ -2154,8 +2154,7 @@ fn needs_os_resolution(value: &str) -> bool {
 /// MLX_HOSTFILE holds either a filename or the host list itself, as JSON.
 const INLINE_JSON_ENV: &[&str] = &["MLX_HOSTFILE", "MLX_IBV_DEVICES"];
 
-/// Names whose readers disagree about %VAR% (huggingface_hub expands, hf_cache_settings does not);
-/// expanding first makes both see one path. Scoped since "%data%" is a legal folder name.
+/// Scoped: readers of these disagree about %VAR%, and "%data%" is a legal folder name.
 const EXPANDED_ENV: &[&str] = &[
     "HF_HOME",
     "HF_TOKEN_PATH",
@@ -2166,8 +2165,7 @@ const EXPANDED_ENV: &[&str] = &[
     "SENTENCE_TRANSFORMERS_HOME",
 ];
 
-/// The pre-quant allowlist skips a bare on/off token so there is no allow-all
-/// mode; anchoring one would turn it into a real allowlisted directory.
+/// The allowlist skips a bare on/off token; anchoring one would allow a real directory.
 const TOGGLE_ENV: &[&str] = &["UNSLOTH_ALLOW_LOCAL_PREQUANT_PATH"];
 
 /// Mirrors ntpath.expandvars, pattern included: `'[^']*'?|%(%|[^%]*%?)|\$(\$|[-\w]+|\{[^}]*\}?)`.
@@ -2176,8 +2174,6 @@ fn expand_windows_vars(value: &str, lookup: &impl Fn(&str) -> Option<String>) ->
     let mut out = String::with_capacity(value.len());
     let mut index = 0;
     while index < bytes.len() {
-        // Only taken for the three ASCII markers below, where index + 1 is
-        // always a character boundary.
         match bytes[index] {
             b'\'' => {
                 // A quoted run is copied through unexpanded.
@@ -2260,7 +2256,6 @@ fn expand_windows_vars(value: &str, lookup: &impl Fn(&str) -> Option<String>) ->
     out
 }
 
-/// `value` expanded once, or None if a second pass would still change it (nested, escaped, self-ref).
 /// The twin of `_expand_settled` in the CLI guard.
 fn expand_settled(
     value: &str,
@@ -2321,8 +2316,7 @@ fn expand_windows_user(
     let base = if name.is_empty() {
         home.into_owned()
     } else {
-        // ntpath only guesses a sibling when this profile is named after the current user. Split on the
-        // string: these are Windows paths on any platform.
+        // Split on the string: these are Windows paths on any platform.
         let cut = match home.rfind(['\\', '/']) {
             Some(cut) => cut,
             None => return value.to_string(),
@@ -2337,8 +2331,7 @@ fn expand_windows_user(
     format!("{}{}", base, rest)
 }
 
-/// `~`, `~/rest`, `~name/rest` off Windows via getpwnam_r, the lookup preflight::managed uses,
-/// so child pinning and the fingerprint agree. Unknown names are left as is.
+/// Same getpwnam_r lookup as preflight::managed, so child pinning and the fingerprint agree.
 fn expand_posix_user(value: &str, home: Option<&std::path::Path>) -> String {
     if !value.starts_with('~') {
         return value.to_string();
@@ -2418,8 +2411,7 @@ fn relative_override_pins_from(
                 continue;
             }
             let Some(value) = lookup(name) else { continue };
-            // A list is judged entry by entry: "C:\\vendor;plugins" starts with a
-            // drive and still carries something the lost directory decided.
+            // A list is judged per entry: one starting with a drive can still hold relative entries.
             let raw = value.trim();
             let entries: Vec<&str> = if PATH_LIST_ENV.contains(name) {
                 raw.split(path_list_separator(windows)).collect()
@@ -2455,16 +2447,12 @@ fn relative_override_pins_from(
         }
         return Ok(Vec::new());
     };
-    // The usual case: the child keeps the directory it inherited, so every
-    // relative value still means what it did and nothing is rewritten.
     if cwd == work_dir {
         return Ok(Vec::new());
     }
     // A value the OS cannot resolve refuses the move rather than silently retargeting (as the CLI guard).
     let anchor = |name: &str, value: &str| -> Result<std::path::PathBuf, String> {
         if needs_os_resolution(value) {
-            // "D:cache" is drive D's own current directory and "\\cache" the
-            // root of the current drive, neither of which join() knows.
             absolute(value)
                 .ok_or_else(|| format!("{name} names a path this machine cannot resolve"))
         } else {
@@ -2657,7 +2645,6 @@ fn needs_explicit_cwd(work_dir: &std::path::Path) -> bool {
         .unwrap_or(true)
 }
 
-/// Pin the working directory and mark the child desktop-managed; env scrubbing stays with the caller.
 /// For the update, which is the one child that reads STUDIO_LOCAL_REPO.
 pub(crate) fn apply_managed_cli_context(cmd: &mut Command) -> Result<(), String> {
     apply_managed_cli_context_inner(cmd, &managed_cli_working_dir()?, &update_child_skipped_env())
@@ -3116,9 +3103,6 @@ mod tests {
         (port, tx, handle)
     }
 
-    // ── #9756: a spawned handle whose child has exited must not block the next launch ──
-    // A spawned handle whose child exited without stdout EOF must not block the next launch.
-
     #[cfg(unix)]
     const ALREADY_EXITED: [&str; 3] = ["/bin/sh", "-c", "exit 3"];
     #[cfg(unix)]
@@ -3164,7 +3148,12 @@ mod tests {
             let mut proc = state.lock().unwrap();
             proc.generation = generation;
             proc.port = Some(8888);
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, 4242, generation));
+            proc.owned = Some(OwnedBackendHandle::spawned(
+                child,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8888),
+                4242,
+                generation,
+            ));
         }
         state
     }
@@ -3326,8 +3315,7 @@ pub fn start_backend(
         crate::windows_job::resume_after_update_installer().map_err(|error| {
             format!("Refusing to start the backend with crash cleanup disarmed: {error}")
         })?;
-        // Reset like the UI's resume, or the next pre-exit hook suspends kill-on-close without
-        // stopping this backend.
+        // Reset, or the next pre-exit hook suspends kill-on-close without stopping this backend.
         crate::reset_termination_cleanup();
     }
 
@@ -3435,10 +3423,7 @@ pub fn start_backend(
     #[cfg(target_os = "linux")]
     scrub_appimage_python_env(&mut cmd);
 
-    // Tauri uses its own root whatever the environment says; scrub so the
-    // spawned Python backend can't diverge. Off the shared list, so a name added
-    // there cannot be honoured by the backend and missed here.
-    // UNSLOTH_LLAMA_CPP_PATH is a pre-existing user-controlled override; keep it.
+    // Scrubbed because Tauri uses its own root despite env; keep the user's UNSLOTH_LLAMA_CPP_PATH override.
     for name in MANAGED_CHILD_SCRUBBED_ENV {
         cmd.env_remove(name);
     }
@@ -3474,8 +3459,7 @@ pub fn start_backend(
 
         let backend_log = diagnostics::begin_backend_session(diagnostics_state, port, generation);
 
-        // The app is in a KILL_ON_JOB_CLOSE job (main.rs), so children are cleaned up without a
-        // per-child job.
+        // The app's KILL_ON_JOB_CLOSE job (main.rs) cleans up children without a per-child job.
         #[cfg(windows)]
         let mut child: Box<dyn ChildWrapper + Send> = {
             use std::os::windows::process::CommandExt;
@@ -3549,7 +3533,7 @@ pub fn start_backend(
 
         proc.owned = Some(OwnedBackendHandle::spawned(
             child,
-            Some(owner),
+            owner,
             backend_pid,
             generation,
         ));
@@ -3604,86 +3588,6 @@ pub fn start_backend(
     Ok(generation)
 }
 
-async fn generic_backend_health_ok(port: u16, timeout: Duration) -> bool {
-    let started = std::time::Instant::now();
-    let client = match crate::loopback_http::client(timeout) {
-        Ok(client) => client,
-        Err(error) => {
-            warn!("Could not build backend validation client: {}", error);
-            return false;
-        }
-    };
-    let mut last_status = None;
-    let mut json = None;
-    for path in ["/api/liveness", "/api/health"] {
-        let response = match client
-            .get(format!("http://127.0.0.1:{port}{path}"))
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                warn!(
-                    "Backend port candidate {} failed health request: {}",
-                    port, error
-                );
-                return false;
-            }
-        };
-        if response.status() == reqwest::StatusCode::NOT_FOUND && path == "/api/liveness" {
-            last_status = Some(response.status());
-            continue;
-        }
-        if !response.status().is_success() {
-            warn!(
-                "Backend port candidate {} returned HTTP {} from health",
-                port,
-                response.status()
-            );
-            return false;
-        }
-        json = match response.json::<serde_json::Value>().await {
-            Ok(json) => Some(json),
-            Err(error) => {
-                warn!(
-                    "Backend port candidate {} returned invalid health JSON: {}",
-                    port, error
-                );
-                return false;
-            }
-        };
-        break;
-    }
-    let Some(json) = json else {
-        warn!(
-            "Backend port candidate {} returned HTTP {} from health",
-            port,
-            last_status
-                .map(|status| status.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        );
-        return false;
-    };
-    let live = json
-        .get("status")
-        .and_then(|v| v.as_str())
-        .map(|s| s == "alive" || s == "healthy")
-        .unwrap_or(false);
-    let service = json
-        .get("service")
-        .and_then(|v| v.as_str())
-        .map(|s| s == "Unsloth UI Backend")
-        .unwrap_or(false);
-    info!(
-        "Backend port candidate {} liveness live={} service={} in {}ms",
-        port,
-        live,
-        service,
-        started.elapsed().as_millis()
-    );
-    live && service
-}
-
 /// Doubling backoff: each probe costs two requests against a busy backend.
 const PORT_VALIDATION_RETRY_MIN: Duration = Duration::from_millis(250);
 /// The health watchdog's per-request budget: warm-up right after TAURI_PORT can hold the GIL past 2s.
@@ -3730,22 +3634,18 @@ async fn validate_candidate_port(
         // Never past the deadline: the answer would be discarded anyway.
         let budget = PORT_VALIDATION_PROBE_TIMEOUT
             .min(deadline.saturating_duration_since(std::time::Instant::now()));
-        let ok = if let Some(owner) = owner.clone() {
-            matches!(
-                crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
-                    owner,
-                    Some(port),
-                    false,
-                    budget,
-                )
-                .await,
-                crate::desktop_backend_owner::OwnedBackendProbe::Verified(
-                    crate::desktop_backend_owner::VerifiedOwnedBackend { port: verified_port, .. }
-                ) if verified_port == port
+        let ok = matches!(
+            crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
+                owner.clone(),
+                Some(port),
+                false,
+                budget,
             )
-        } else {
-            generic_backend_health_ok(port, budget).await
-        };
+            .await,
+            crate::desktop_backend_owner::OwnedBackendProbe::Verified(
+                crate::desktop_backend_owner::VerifiedOwnedBackend { port: verified_port, .. }
+            ) if verified_port == port
+        );
         if ok {
             // A late success must not emit server-port after server-start-timeout.
             if std::time::Instant::now() < deadline {
@@ -3830,8 +3730,7 @@ async fn validate_candidate_port(
 /// Deliberately loose (~12s typical): ends an unbounded wait without failing slow machines.
 const BACKEND_START_DEADLINE: Duration = Duration::from_secs(300);
 
-/// Report a backend that never becomes reachable, with its last log lines, without killing it;
-/// the health watchdog owns the kill decision.
+/// Does not kill the backend; the health watchdog owns that decision.
 fn start_watchdog(
     app: &AppHandle,
     state: &BackendState,
@@ -3966,8 +3865,7 @@ fn read_output_stream<R: std::io::Read>(
                     None
                 };
 
-                // Old reader threads can outlive a restart; only the current generation may record
-                // port or logs.
+                // Old reader threads can outlive a restart; only the current generation may record port or logs.
                 let mut candidate_port = None;
                 let current_generation = if let Ok(mut proc) = state.lock() {
                     if proc.generation != generation {
@@ -4035,8 +3933,7 @@ fn read_output_stream<R: std::io::Read>(
         }
     }
 
-    // Leaving early must not drop the read end of a live child: its next write gets EPIPE and it dies.
-    // Keep draining to EOF.
+    // Keep draining to EOF: dropping the read end gives a live child EPIPE and it dies.
     if !saw_eof {
         warn!(
             "Backend {} reader stopped parsing without eof (generation {}); draining so \
@@ -4129,8 +4026,7 @@ fn unrequested_exit_reason(intentional: bool, clean_exit: bool) -> Option<String
     (!intentional && clean_exit).then(|| "clean_exit".to_string())
 }
 
-/// Exit status of a child whose stdout closed, or None if still alive. Polls briefly since EOF can
-/// precede exit visibility; stdout EOF alone is not death (the backend may close stdout).
+/// Stdout EOF alone is not death, and it can precede exit visibility.
 fn exit_status_after_stdout_closed(
     child: &mut Box<dyn ChildWrapper + Send>,
 ) -> Option<std::process::ExitStatus> {
@@ -4360,6 +4256,117 @@ pub fn stop_attached_backend(port: u16) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod runtime_gate_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_briefly_busy_gate_is_waited_out() {
+        let mut calls = 0;
+        let result = retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_gate_that_stays_busy_still_fails_and_other_errors_are_not_retried() {
+        let started = std::time::Instant::now();
+        let busy: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_millis(600), || {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            })
+            .await;
+        assert_eq!(busy, Err(STUDIO_RUNTIME_GATE_BUSY.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut calls = 0;
+        let other: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+                calls += 1;
+                Err("spawn failed".to_string())
+            })
+            .await;
+        assert_eq!(other, Err("spawn failed".to_string()));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod output_reader_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn drain_in_thread(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink);
+        })
+    }
+
+    fn child_leaving_a_pipe_holder() -> Command {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & exit 0"]);
+            cmd
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -NoNewWindow -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1'",
+            ]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn readers_stop_waiting_when_a_leftover_child_holds_the_pipe() {
+        let mut child = child_leaving_a_pipe_holder()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+
+        let started = std::time::Instant::now();
+        assert!(!join_output_readers(vec![reader], Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn readers_are_joined_once_the_pipe_closes() {
+        #[cfg(unix)]
+        let mut cmd = Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.args(["-c", "echo done"]);
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/C", "echo done"]);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+        assert!(join_output_readers(vec![reader], OUTPUT_DRAIN_GRACE));
+    }
+}
+
+#[cfg(test)]
 mod attached_backend_stop_tests {
     use super::*;
     use std::io::{Read, Write};
@@ -4395,11 +4402,7 @@ mod attached_backend_stop_tests {
     }
 }
 
-/// Graceful shutdown of owned backend handles.
-/// Unix spawned: SIGTERM to process group -> wait -> SIGKILL.
-/// Windows spawned: exact-port HTTP shutdown -> CTRL_BREAK_EVENT -> taskkill.
-/// Adopted handles: exact-port HTTP shutdown only; PID fallback is refused
-/// until the backend process identity can be bound to the verified port.
+/// Adopted handles get HTTP shutdown only: no PID fallback until process identity is bound to the port.
 pub fn stop_backend(
     state: &BackendState,
     shutdown: &ShutdownFlag,
@@ -4481,7 +4484,7 @@ fn stop_backend_inner(
             reported_port,
             pid,
             ..
-        })) => stop_spawned_backend(child, owner, reported_port, pid),
+        })) => stop_spawned_backend(child, Some(owner), reported_port, pid),
         Some(StopTarget::Adopted {
             owner,
             port,
@@ -6084,7 +6087,6 @@ mod port_validation_budget_tests {
         let body = &body[..body.find("\n}\n").expect("could not find the function end")];
         assert!(body.contains("PORT_VALIDATION_PROBE_TIMEOUT"));
         assert!(body.contains("probe_owned_backend_state_with_timeout("));
-        assert!(body.contains("generic_backend_health_ok(port, budget)"));
         assert!(!body.contains("probe_owned_backend_state(owner"));
         assert!(
             super::PORT_VALIDATION_PROBE_TIMEOUT >= std::time::Duration::from_secs(10),
@@ -6214,11 +6216,14 @@ mod owned_backend_liveness_tests {
         let state = new_backend_state();
         {
             let mut proc = state.lock().unwrap();
-            let pid = 0;
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, pid, 1));
-            if let Some(handle) = proc.owned.as_mut() {
-                handle.set_reported_port(port);
-            }
+            // Not set_reported_port: it would write the owner file and tighten the temp folder.
+            proc.owned = Some(OwnedBackendHandle::Spawned {
+                child,
+                owner: crate::desktop_backend_owner::test_owner_state("root", "token", port),
+                reported_port: Some(port),
+                pid: 0,
+                generation: 1,
+            });
             proc.port = Some(port);
         }
         state
@@ -6274,7 +6279,7 @@ mod owned_backend_liveness_tests {
             let mut proc = state.lock().unwrap();
             proc.owned = Some(OwnedBackendHandle::spawned(
                 spawn_owned(&LIVE_CHILD),
-                None,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8765),
                 0,
                 1,
             ));
@@ -6303,7 +6308,12 @@ mod owned_backend_liveness_tests {
         let state = new_backend_state();
         {
             let mut proc = state.lock().unwrap();
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, 0, 1));
+            proc.owned = Some(OwnedBackendHandle::spawned(
+                child,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8765),
+                0,
+                1,
+            ));
         }
         assert!(
             !owned_backend_could_bind_port(&state, 8765),

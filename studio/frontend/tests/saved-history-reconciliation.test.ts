@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type { ExportedMessageRepository, MessageStatus } from "@assistant-ui/react";
 
@@ -96,6 +96,32 @@ for (const savedText of ["Partial reply", "Finished reply"]) {
     assert.equal(messages[0].message.metadata.custom?.localView, true);
   });
 }
+
+test("a reply another tab finished brings its time and statistics along", () => {
+  const runtime = assistantRuntime("assistant-1", "Partial");
+  const message = {
+    ...runtime,
+    metadata: { ...runtime.metadata, custom: { incomplete: { reason: "interrupted" }, localView: true } },
+  };
+  const reconcile = (text: string, metadata: Record<string, unknown>) =>
+    reconcileOrdinarySavedMessagesInExport(
+      { messages: [{ parentId: "user-1", message }] },
+      [{ ...storedAssistant("assistant-1", text), metadata }],
+      { editingMessageId: null },
+    ).messages[0].message.metadata as { timing?: unknown; custom: Record<string, unknown> };
+
+  const running = reconcile("Partial reply", { incomplete: { reason: "interrupted" }, serverTimings: { cache_n: 1 } });
+  assert.equal(running.timing, undefined);
+  assert.equal(running.custom.serverTimings, undefined);
+
+  const timing = { streamStartTime: 1, totalStreamTime: 5180, totalChunks: 3, toolCallCount: 0 };
+  const saved = { timing, serverTimings: { predicted_per_second: 9 }, stopReason: "stop", notShown: true };
+  const finished = reconcile("Partial reply, finished", saved);
+  assert.deepEqual(finished.timing, timing);
+  assert.equal(reconcile("Partial reply", { ...saved, incomplete: { reason: "cancelled" } }).timing, undefined);
+  const { notShown: _, ...statistics } = saved;
+  assert.deepEqual(finished.custom, { incomplete: undefined, localView: true, ...statistics });
+});
 
 test("a saved interruption becomes visible without a new text delta", () => {
   const runtime = assistantRuntime("assistant-1", "Partial reply");

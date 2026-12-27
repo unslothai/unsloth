@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""'Assistant completions only' for audio VLMs (Gemma 3n / Gemma 4 audio).
-
-The audio VLM collator builds its labels per batch, so the shared dataset-level masking never reaches it. These
-tests exec the collator block of core/training/trainer.py (importing the trainer drags in the whole torch/unsloth
-stack) against a small fake processor.
-"""
-
 from __future__ import annotations
 
 import logging

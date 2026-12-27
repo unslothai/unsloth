@@ -291,7 +291,7 @@ test("the Images page wires downloads, the stamp setting and import", () => {
   );
   assert.match(
     page,
-    /onImportFromImage=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
+    /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
   );
   assert.match(page, /onDrop=\{onImportDrop\}/);
   const store = readSrc("features/library/settings-store.ts");
@@ -373,8 +373,7 @@ test("a ComfyUI PNG imports its prompt, seed, steps, CFG, size and checkpoint", 
   );
 });
 
-// Written by Pillow the way ComfyUI's WebP save nodes do (comfy_api/latest/_ui.py
-// _create_webp_metadata): IFD0 Model = `prompt:{graph}`, Make = `workflow:{...}`, no Exif IFD.
+// As ComfyUI's WebP save writes it: IFD0 Model is the prompt, Make the workflow, no Exif IFD.
 const COMFY_WEBP_B64 =
   "UklGRvACAABXRUJQVlA4WAoAAAAIAAAABwAABwAAVlA4TBEAAAAvB8ABAAdQniKXov+BiOh/AABFWElGuAIAAE1NAC" +
   "oAAAAIAAIBDwACAAAAFwAAACYBEAACAAACeQAAAD4AAAAAd29ya2Zsb3c6eyJub2RlcyI6IFtdfQAAcHJvbXB0Onsi" +
@@ -406,8 +405,6 @@ test("a ComfyUI WebP imports its graph from EXIF Model, with sampler and schedul
   });
 });
 
-// ComfyUI's Flux dev example: SamplerCustomAdvanced, guidance on FluxGuidance, size on
-// EmptySD3LatentImage, model through ModelSamplingFlux.
 const COMFY_FLUX_PROMPT = JSON.stringify({
   "13": {
     class_type: "SamplerCustomAdvanced",
@@ -540,13 +537,29 @@ test("a UNICODE UserComment decodes in either byte order inside a little-endian 
   }
 });
 
+test("a connected model's settings survive a round through the file", () => {
+  const recipe = {
+    prompt: "p",
+    workflow: "edit",
+    model_kind: "connection",
+    provider_id: "p1",
+    connection_options: { quality: "high" },
+    snapback: true,
+    sources: { init: { key: "a" } },
+  };
+  const settings = recipeSettings(recipe, { width: 1024, height: 1024, steps: 8, guidance: 3.5 });
+  const { sources: _dropped, ...kept } = recipe;
+  assert.partialDeepStrictEqual(settings, kept);
+  assert.deepEqual(unknownRecipeKeys(recipe), []);
+});
+
 test("an imported reference count is capped at the request limit", () => {
   const defaults = { width: 1024, height: 1024, steps: 8, guidance: 3.5 };
   const capped = recipeSettings(
     { prompt: "p", workflow: "reference", reference_image_count: 1e9 },
     defaults,
   );
-  assert.equal(capped.reference_image_count, 9);
+  assert.equal(capped.reference_image_count, 15);
   assert.equal(
     recipeSettings({ prompt: "p", reference_image_count: 3 }, defaults)
       .reference_image_count,
@@ -870,6 +883,6 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   assert.equal(recipeSettings({ prompt: "p", model_kind: "connection" }, defaults).model_kind, "connection");
   assert.equal(recipeSettings({ prompt: "p", model_kind: "gguf" }, defaults).model_kind, undefined);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /settings\.seed === null && settings\.model_kind !== "connection"/);
+  assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
 });

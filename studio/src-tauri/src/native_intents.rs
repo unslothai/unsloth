@@ -11,7 +11,7 @@ use crate::native_path_policy::{
     office_template_mime_type, reveal_target, ClassifiedPath, NativeArtifactKind,
 };
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -105,7 +105,6 @@ pub struct NativeDocumentFolderSelection {
 #[derive(Default)]
 struct NativeIntakeInner {
     tokens: HashMap<String, NativePathEntry>,
-    queued_intents: VecDeque<NativeIntent>,
     // Paths Rust saw land on the window, so the renderer can only register what the user dropped.
     recent_drops: HashMap<PathBuf, u64>,
 }
@@ -115,8 +114,7 @@ pub struct NativeIntakeState {
     lease_secret: Vec<u8>,
 }
 
-/// Per process, deliberately not persisted: spent nonces live only in memory, so a persisted key
-/// would let a consumed lease replay against a restarted backend.
+/// Not persisted: spent nonces are in memory, so a saved key would allow lease replay.
 pub fn new_native_intake_state() -> NativeIntakeState {
     NativeIntakeState {
         inner: Mutex::new(NativeIntakeInner::default()),
@@ -127,18 +125,6 @@ pub fn new_native_intake_state() -> NativeIntakeState {
 impl NativeIntakeState {
     pub fn lease_secret_env(&self) -> String {
         encode_secret_env(&self.lease_secret)
-    }
-
-    #[allow(dead_code)]
-    pub fn enqueue_model_path(
-        &self,
-        path: impl AsRef<Path>,
-        source_kind: NativePathSourceKind,
-    ) -> Result<NativeIntent, String> {
-        let intent = self.register_model_path(path, source_kind)?;
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        inner.queued_intents.push_back(intent.clone());
-        Ok(intent)
     }
 
     fn register_model_path(
@@ -288,12 +274,6 @@ impl NativeIntakeState {
         Ok(entry)
     }
 
-    fn drain_intents(&self) -> Result<Vec<NativeIntent>, String> {
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        prune_expired(&mut inner);
-        Ok(inner.queued_intents.drain(..).collect())
-    }
-
     fn entry_for_operation(
         &self,
         token: &str,
@@ -396,9 +376,6 @@ impl NativePathEntry {
 fn prune_expired(inner: &mut NativeIntakeInner) {
     let now = now_ms();
     inner.tokens.retain(|_, entry| entry.expires_at_ms > now);
-    inner
-        .queued_intents
-        .retain(|intent| intent.path.expires_at_ms > now);
 }
 
 pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String> {
@@ -407,15 +384,6 @@ pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String>
     } else {
         Err("Native path commands are only available to the main window.".to_string())
     }
-}
-
-#[tauri::command]
-pub fn drain_native_intents(
-    webview: tauri::Webview,
-    state: tauri::State<'_, NativeIntakeState>,
-) -> Result<Vec<NativeIntent>, String> {
-    ensure_main_window(&webview)?;
-    state.drain_intents()
 }
 
 #[tauri::command]
@@ -627,6 +595,8 @@ const MAX_NATIVE_OPEN_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_NATIVE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 // Mirrors rawLimitFor in reference-budget.ts; each caller still enforces its own tighter limit.
 const MAX_NATIVE_VIDEO_BYTES: u64 = 75_497_280;
+// Past the composer's own audio limit, so it can offer a transcript instead of failing the read.
+const MAX_NATIVE_AUDIO_BYTES: u64 = MAX_NATIVE_VIDEO_BYTES;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -636,7 +606,7 @@ pub struct NativeAttachmentFile {
     base64: String,
 }
 
-fn attachment_mime_type(path: &Path) -> Option<&'static str> {
+pub(crate) fn attachment_mime_type(path: &Path) -> Option<&'static str> {
     if is_text_attachment_name(path) {
         return Some("text/plain");
     }
@@ -730,7 +700,7 @@ fn attachment_payload_mime_type(path: &Path, raw: &[u8]) -> Option<&'static str>
 }
 
 // Never traverse a link swapped in after validation, and never block on a FIFO.
-fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
+pub(crate) fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
     let unavailable = || "Path is no longer available.".to_string();
     let metadata = fs::symlink_metadata(path).map_err(|_| unavailable())?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -745,8 +715,7 @@ fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
             .open(path)
             .map_err(|_| unavailable())
     }
-    // Open the reparse point itself, then refuse it. Literals: windows-sys is built without
-    // Win32_Storage_FileSystem here.
+    // Literal flags: windows-sys is built without Win32_Storage_FileSystem here.
     #[cfg(windows)]
     {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -793,6 +762,8 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         MAX_NATIVE_IMAGE_BYTES
     } else if mime_type.starts_with("video/") {
         MAX_NATIVE_VIDEO_BYTES
+    } else if mime_type.starts_with("audio/") {
+        MAX_NATIVE_AUDIO_BYTES
     } else if crate::native_path_policy::is_server_document_attachment(path)
         || mime_type.starts_with("application/vnd.oasis.opendocument.")
         || mime_type.starts_with("application/vnd.openxmlformats-officedocument.")
@@ -856,7 +827,7 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         return Err("Attachment is unavailable or too large.".to_string());
     }
     // Reapply the audio cap once a provisional 3GP is identified as audio-only.
-    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_ATTACHMENT_BYTES {
+    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_AUDIO_BYTES {
         return Err("Attachment is unavailable or too large.".to_string());
     }
     let name = path
@@ -895,8 +866,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -1003,7 +972,7 @@ mod tests {
     fn audio_only_3gp_read_reapplies_the_audio_cap() {
         let path = temp_path("oversized-recording").with_extension("3gp");
         let mut raw = three_gp_with_tracks(&[*b"soun"]);
-        raw.resize(MAX_NATIVE_ATTACHMENT_BYTES as usize + 1, 0);
+        raw.resize(MAX_NATIVE_AUDIO_BYTES as usize + 1, 0);
         fs::write(&path, raw).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(error) = read_attachment_payload(&entry) else {
@@ -1292,7 +1261,7 @@ mod tests {
     #[test]
     fn audio_read_refuses_more_than_the_audio_cap() {
         let path = temp_path("huge").with_extension("wav");
-        fs::write(&path, vec![0u8; MAX_NATIVE_ATTACHMENT_BYTES as usize + 1]).unwrap();
+        fs::write(&path, vec![0u8; MAX_NATIVE_AUDIO_BYTES as usize + 1]).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(err) = read_attachment_payload(&entry) else {
             panic!("expected the read to be refused");

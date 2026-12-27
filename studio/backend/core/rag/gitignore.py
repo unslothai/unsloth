@@ -1,27 +1,104 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The .gitignore rules a linked-folder scan honours, per https://git-scm.com/docs/gitignore."""
+"""Gitignore rules for linked-folder scans: https://git-scm.com/docs/gitignore"""
 
 from __future__ import annotations
 
 import re
+import string
 from dataclasses import dataclass
 
 MAX_GITIGNORE_BYTES = 256 * 1024
 _MAX_GLOBSTARS = 3
+_POSIX_CLASSES = {
+    "alnum": "A-Za-z0-9",
+    "alpha": "A-Za-z",
+    "blank": r"\t ",
+    "cntrl": r"\x00-\x1f\x7f",
+    "digit": "0-9",
+    "graph": "!-~",
+    "lower": "a-z",
+    "print": " -~",
+    "punct": re.escape(string.punctuation),
+    "space": r"\t\n\r ",
+    "upper": "A-Z",
+    "xdigit": "A-Fa-f0-9",
+}
+
+
+def _byte_view(text: str) -> str:
+    """One str character per UTF-8 byte: wildmatch's "?" and classes consume bytes."""
+    if text.isascii():
+        return text
+    try:
+        data = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        data = text.encode("utf-8", "surrogatepass")
+    return data.decode("latin-1")
 
 
 @dataclass(frozen = True)
 class Rule:
-    base: str  # posix directory of the .gitignore, relative to the scan root; "" for the root
+    base: str  # POSIX dir of the .gitignore, relative to the scan root; "" for the root
     regex: re.Pattern[str]
     negate: bool
     dir_only: bool
 
 
-def _tokens(pattern: str) -> list[tuple[str, str]]:
-    """(kind, regex) pairs: "star", "char" (one non-"/" character), or "other"."""
+def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
+    """Returns (regex, index of "]"), or (None, _) if git aborts the whole match."""
+    n = len(pattern)
+    i = start + 1
+    negate = pattern[i : i + 1] in ("!", "^")
+    i += negate
+    parts: list[str] = []
+    prev = None
+    first = True
+    while i < n and (first or pattern[i] != "]"):
+        first = False
+        c = pattern[i]
+        if c == "\\":
+            i += 1
+            if i == n:
+                return None, i
+            c = pattern[i]
+        elif c == "-" and prev is not None and i + 1 < n and pattern[i + 1] != "]":
+            i += 1
+            high = pattern[i]
+            if high == "\\":
+                i += 1
+                if i == n:
+                    return None, i
+                high = pattern[i]
+            if prev <= high:
+                parts.append(f"{re.escape(prev)}-{re.escape(high)}")
+            prev = None
+            i += 1
+            continue
+        elif c == "[" and pattern[i + 1 : i + 2] == ":":
+            end = pattern.find("]", i + 2)
+            if end == -1:
+                return None, i
+            if end > i + 2 and pattern[end - 1] == ":":
+                chars = _POSIX_CLASSES.get(pattern[i + 2 : end - 1])
+                if chars is None:
+                    return None, i
+                parts.append(chars)
+                prev = None
+                i = end + 1
+                continue
+        parts.append(re.escape(c))
+        prev = c
+        i += 1
+    if i == n:
+        return None, i
+    body = "".join(parts)
+    # WM_PATHNAME: neither form matches "/".
+    return (f"[^/{body}]" if negate else f"(?!/)[{body}]"), i
+
+
+def _tokens(pattern: str) -> list[tuple[str, str]] | None:
     out: list[tuple[str, str]] = []
     i, n = 0, len(pattern)
     while i < n:
@@ -42,21 +119,10 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
         elif c == "?":
             out.append(("char", "[^/]"))
         elif c == "[":
-            start = i + 1
-            if pattern[start : start + 1] in ("!", "^"):
-                start += 1
-            if pattern[start : start + 1] == "]":
-                start += 1
-            end = pattern.find("]", start)
-            if end == -1:
-                out.append(("char", re.escape(c)))
-            else:
-                body = pattern[i + 1 : end].replace("\\", "\\\\").replace("[", "\\[")
-                if body[:1] in ("!", "^"):
-                    # Like "*" and "?", a negated class never matches "/".
-                    body = "^/" + body[1:]
-                out.append(("char", "[" + body + "]"))
-                i = end
+            regex, i = _character_class(pattern, i)
+            if regex is None:
+                return None
+            out.append(("char", regex))
         else:
             if c == "\\" and i + 1 < n:
                 i += 1
@@ -66,8 +132,10 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
     return out
 
 
-def _translate(pattern: str) -> str:
+def _translate(pattern: str) -> str | None:
     tokens = _tokens(pattern)
+    if tokens is None:
+        return None
     out: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -83,8 +151,7 @@ def _translate(pattern: str) -> str:
             end += 1
         chunk = "".join(regex for _, regex in tokens[i:end])
         if end < n and tokens[end][0] == "star":
-            # Atomic group (as fnmatch.translate on Python < 3.11): plain [^/]* groups backtrack
-            # exponentially on "*a*a*a...b", and the earliest fit is as good as any when "*" follows.
+            # Emulates an atomic group (no native one before Python 3.11): plain [^/]* groups backtrack exponentially.
             group = f"g{len(out)}"
             out.append(f"(?=(?P<{group}>[^/]*?{chunk}))(?P={group})")
         else:
@@ -95,7 +162,9 @@ def _translate(pattern: str) -> str:
 
 def parse(text: str, base: str) -> list[Rule]:
     rules: list[Rule] = []
-    for raw in text.splitlines():
+    base = _byte_view(base)
+    # Git splits on " " only; splitlines() would also break at bytes like 0x85.
+    for raw in _byte_view(text).split("\n"):
         line = raw.rstrip("\r")
         stripped = line.rstrip(" ")
         if stripped.endswith("\\") and len(stripped) < len(line):
@@ -116,6 +185,8 @@ def parse(text: str, base: str) -> list[Rule]:
         anchored = "/" in line
         line = line.lstrip("/")
         body = _translate(line)
+        if body is None:
+            continue
         if not anchored:
             body = "(?:.*/)?" + body
         # Each "**/" multiplies the depths tried; real rules use one or two.
@@ -124,14 +195,13 @@ def parse(text: str, base: str) -> list[Rule]:
         try:
             regex = re.compile(f"^{body}$", re.DOTALL)
         except re.error:
-            # A malformed class like "[z-a]" matches nothing in git; it must not fail the scan.
             continue
         rules.append(Rule(base, regex, negate, dir_only))
     return rules
 
 
 class Matcher:
-    """``is_ignored`` compiled once: one regex per run of same-``negate`` rules; last matching run wins."""
+    """One regex per run of same-negate rules; the last matching run wins."""
 
     __slots__ = ("_dir_plan", "_file_plan")
 
@@ -140,6 +210,7 @@ class Matcher:
         self._file_plan = _plan([rule for rule in rules if not rule.dir_only])
 
     def is_ignored(self, rel: str, is_dir: bool) -> bool:
+        rel = _byte_view(rel)
         for negate, matcher in self._dir_plan if is_dir else self._file_plan:
             if isinstance(matcher, Rule):
                 if matcher.base:
@@ -158,7 +229,7 @@ def _plan(rules) -> "tuple[tuple[bool, re.Pattern[str] | Rule], ...]":
     runs: list[tuple[bool, list]] = []
     for rule in rules:
         if rule.regex.groupindex:
-            # Named groups (the atomic "*" emulation) would clash inside one regex: kept alone.
+            # Named groups would clash inside one joined regex, so these rules stay alone.
             runs.append((rule.negate, [rule]))
             continue
         body = rule.regex.pattern[1:]
@@ -178,8 +249,8 @@ def _plan(rules) -> "tuple[tuple[bool, re.Pattern[str] | Rule], ...]":
 
 
 def is_ignored(rel: str, is_dir: bool, rules: tuple[Rule, ...]) -> bool:
-    """Whether `rel` (posix, relative to the scan root) is ignored; the last matching rule wins."""
     ignored = False
+    rel = _byte_view(rel)
     for rule in rules:
         if rule.dir_only and not is_dir:
             continue

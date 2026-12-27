@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Re-log transformers' load report: debug when benign, warning if it could change the model."""
-
 from __future__ import annotations
 
 import logging
@@ -39,7 +37,7 @@ _RESTORE: list = []
 
 
 def _attach_sink(name: str = _REPORT_LOGGER):
-    """Logger is process-global: restore propagate and level, or later tests silently lose records."""
+    """The logger is process-global: restore it, or later tests lose records."""
     log = logging.getLogger(name)
     sink = _Sink()
     _RESTORE.append((log, sink, log.propagate, log.level))
@@ -130,7 +128,6 @@ def test_a_caller_that_already_disabled_bars_stays_disabled(_progress_bar_state)
 
 
 def test_a_concurrent_thread_is_not_captured():
-    # the filters sit on process-global loggers, so concurrent loads must keep their own reports
     import threading
     log, sink = _attach_sink()
     try:
@@ -171,7 +168,7 @@ def test_reports_are_re_emitted_when_the_load_fails():
 
 @pytest.fixture
 def _progress_bar_state():
-    """Restore the progress-bar switches, which are process-global and make tests order-dependent."""
+    """Progress-bar switches are process-global."""
     from huggingface_hub.utils import (
         are_progress_bars_disabled,
         disable_progress_bars,
@@ -195,7 +192,7 @@ def _progress_bar_state():
 
 
 def test_a_hub_only_progress_disable_survives(_progress_bar_state):
-    # transformers' enable_progress_bar() also enables Hub bars, undoing unsloth's xet disable
+    # transformers' enable_progress_bar() also enables Hub bars, undoing the xet disable.
     from huggingface_hub.utils import are_progress_bars_disabled, disable_progress_bars
     from transformers.utils import logging as hf_logging
 
@@ -207,7 +204,6 @@ def test_a_hub_only_progress_disable_survives(_progress_bar_state):
 
 
 def test_an_unexpected_key_other_than_the_legacy_one_stays_a_warning():
-    # a discarded encoder weight can degrade retrieval; only bge position_ids is quiet
     log, sink = _attach_sink()
     try:
         with _quiet_transformers_load() as report:
@@ -259,7 +255,7 @@ def test_a_mixed_report_is_serious():
 
 
 def test_the_notes_section_is_not_read_as_a_key_row():
-    # transformers appends a "Notes:" footer to reports with unexpected keys; not a row
+    # transformers appends a "Notes:" footer to reports with unexpected keys.
     log, sink = _attach_sink()
     with_notes = (
         "BertModel LOAD REPORT from: unsloth/bge-small-en-v1.5\n"
@@ -292,7 +288,7 @@ def test_a_serious_report_is_flattened_to_one_plain_line():
 
 
 def test_a_key_merely_containing_position_ids_is_serious():
-    # a real discarded weight, not the legacy buffer: a substring match would hide it
+    # A substring match on position_ids would hide a real discarded weight.
     log, sink = _attach_sink()
     with _quiet_transformers_load() as report:
         log.warning(

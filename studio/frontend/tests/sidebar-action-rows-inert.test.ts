@@ -10,8 +10,6 @@ const APP_SIDEBAR = atDefaultUiScale(readSrc("components/app-sidebar.tsx"));
 
 const INDEX = atDefaultUiScale(readSrc("index.css"));
 
-// Action rows must not mark active: nav rows paint one pill for active and hover.
-
 function navItemFor(source: string, label: string): string {
   const rows = source.split("<NavItem").slice(1);
   const row = rows.find((chunk) => chunk.includes(label));
@@ -46,12 +44,17 @@ test("desktop branding clears the titlebar actions", async () => {
   );
 });
 
-test("custom titlebar branding centers on the chat header's model picker", async () => {
+test("the logo row starts 8px below the custom titlebar; on web only the logo drops 3px", async () => {
   const header = APP_SIDEBAR.split("<SidebarHeader")[1].split("</SidebarHeader>")[0];
   assert.match(
     header,
-    /usesCustomTitlebar\s*\?\s*"shrink-0 p-0 pt-\[calc\(var\(--studio-content-top-inset,0px\)\+var\(--studio-chat-header-padding-top,11px\)\)\]"/,
+    /usesCustomTitlebar\s*\?\s*"shrink-0 p-0 pt-\[calc\(var\(--studio-content-top-inset,0px\)\+8px\)\]"/,
   );
+  assert.match(
+    header,
+    /"pl-3 pr-3 pt-\[var\(--studio-chat-header-padding-top,11px\)\] pb-\[7px\] group-data-\[collapsible=icon\]:px-0"/,
+  );
+  assert.match(header, /!usesDesktopTitlebar && "top-\[3px\]"/);
   assert.match(
     header,
     /usesCustomTitlebar && "h-\[var\(--studio-chat-control-height,34px\)\]"/,
@@ -61,7 +64,7 @@ test("custom titlebar branding centers on the chat header's model picker", async
 test("the smaller logo and shared-size Search are web Studio only; desktop keeps its header", async () => {
   const header = APP_SIDEBAR.split("<SidebarHeader")[1].split("</SidebarHeader>")[0];
   assert.match(header, /usesDesktopTitlebar\s*\?\s*"h-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\] w-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\]"\s*:\s*"h-\[calc\(20\.5px/);
-  assert.match(header, /usesDesktopTitlebar && "relative top-px"/);
+  assert.match(header, /usesNativeMacTitlebar && "relative top-px"/);
   assert.match(header, /className=\{usesDesktopTitlebar \? "size-4" : "size-icon"\}/);
 });
 
@@ -79,8 +82,6 @@ test("footer profile sits 11px above the sidebar edge", async () => {
 });
 
 test("navigation rows align while the profile footer ignores the scroll rail", async () => {
-  // Rows in the scroller lose the rail width, so New Chat adds it back to align.
-  // The footer keeps full width. Logical sides, since the rail moves under rtl.
   const source = APP_SIDEBAR;
   assert.match(
     source,
@@ -104,58 +105,62 @@ test("navigation rows align while the profile footer ignores the scroll rail", a
 });
 
 test("the sidebar list measures its scroll rail", async () => {
-  // 0 for overlay scrollbars, else the thin rail width; written to the DOM to avoid state loops.
   const source = APP_SIDEBAR;
   assert.match(
     source,
     /const rail = el\.offsetWidth - el\.clientWidth;[\s\S]*el\.parentElement\?\.style\.setProperty\(\s*"--sidebar-rail",\s*`\$\{rail\}px`,?\s*\)/,
   );
-  // A callback ref: the Sheet unmounts on close, so the scroller is a new node each time.
+  // The Sheet unmounts on close, so the scroller is a new node each time.
   assert.match(source, /ref=\{attachScroller\}/);
   assert.match(
     source,
     /const attachScroller = useCallback\(\s*\(el: HTMLDivElement \| null\) => \{/,
   );
   assert.equal(/useLayoutEffect/.test(source), false);
-  // Old observer goes first, or a detached node keeps one.
   assert.match(source, /railObserverRef\.current\?\.disconnect\(\);/);
-  // Cache is per node: a new parent has no variable even at the same width.
   assert.match(source, /railWidthRef\.current = null;/);
-  // Measured on attach, or a list overflowing on arrival stays misaligned.
   assert.match(source, /if \(!el\) return;\s*measureScrollRail\(el\);/);
   // Observe the box, not renders: row counts change without rendering AppSidebar.
   assert.match(
     source,
     /const observer = new ResizeObserver\(\(\) => \{\s*measureScrollRail\(el\);\s*syncFade\(el\);\s*\}\);\s*observer\.observe\(el\);/,
   );
-  // Writes the DOM, never state: that pairing is what looped.
   assert.equal(/new ResizeObserver\([^)]*set[A-Z]/.test(source), false);
   assert.match(source, /if \(fade\.dataset\.visible !== visible\) fade\.dataset\.visible = visible;/);
   assert.equal(/setCanScrollDown/.test(source), false);
   assert.match(source, /for \(const section of el\.children\) observer\.observe\(section\);/);
   assert.match(source, /sections\.observe\(el, \{ childList: true \}\);/);
-  // Only on a change, so it cannot re-trigger itself.
   assert.match(source, /if \(rail === railWidthRef\.current\) return;/);
   assert.match(
     source,
     /absolute start-0 end-\[var\(--sidebar-rail,0px\)\] bottom-full/,
   );
-  // Only the Windows-wide auto reset may set a width; a width override hid the rail.
   const railWidthDecls = (
     INDEX.match(
       /\.sidebar-scroll-fade[^{]*\{[^}]*scrollbar-width:\s*[^;}]+/g,
     ) ?? []
   ).map((rule) => /scrollbar-width:\s*([^;}]+)/.exec(rule)?.[1].trim());
-  assert.deepEqual(railWidthDecls, []);
+  assert.deepEqual(railWidthDecls, ["auto"]);
   assert.match(
     INDEX,
-    /:root\.client-windows \* \{\s*scrollbar-width: auto;/,
+    /\.sidebar-scroll-fade,\s*:root\.client-windows \* \{\s*scrollbar-width: auto;\s*scrollbar-color: auto !important;/,
   );
   assert.equal(
     /\.sidebar-scroll-fade::-webkit-scrollbar \{/.test(INDEX),
     false,
   );
-  assert.match(INDEX, /\.sidebar-scroll-fade:hover::-webkit-scrollbar-thumb,/);
+  const hoverRules = INDEX.match(
+    /\.sidebar-scroll-fade:hover::-webkit-scrollbar-thumb,[^{]*\{[^}]*\}/g,
+  );
+  assert.ok(hoverRules && hoverRules.length === 2);
+  for (const rule of hoverRules) {
+    // A background shorthand resets the thumb's clip and fills the entire rail.
+    assert.match(rule, /background-color:/);
+  }
+  assert.match(
+    INDEX,
+    /\.sidebar-scroll-fade::-webkit-scrollbar-thumb \{\s*border-inline: 2px solid transparent;\s*border-inline-end-width: 1px;\s*background-clip: padding-box;/,
+  );
   // A mask covers the scrollbar, so the top fade keeps the rail column opaque.
   assert.match(
     INDEX,

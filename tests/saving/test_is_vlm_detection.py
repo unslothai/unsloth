@@ -1,4 +1,5 @@
-"""_is_vlm must treat config.architectures = None as empty, or the export dies with a TypeError."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""_is_vlm must treat config.architectures = None as empty."""
 
 import ast
 import os

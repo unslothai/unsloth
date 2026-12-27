@@ -103,8 +103,11 @@ def _train_with(
     tmp_path,
     monkeypatch,
     own_template = None,
+    captured = None,
+    format_type = "auto",
+    with_eval = False,
 ):
-    captured = {}
+    captured = {} if captured is None else captured
     monkeypatch.setattr(tmod, "SFTConfig", lambda **kwargs: kwargs, raising = False)
     monkeypatch.setattr(tmod, "SFTTrainer", lambda **kwargs: captured.update(kwargs), raising = False)
     monkeypatch.setattr(tmod, "resolve_output_dir", lambda p: tmp_path, raising = True)
@@ -114,6 +117,7 @@ def _train_with(
         dataset,
         model_name = trainer.model_name,
         tokenizer = trainer.tokenizer,
+        format_type = format_type,
         num_proc = 1,
     )
     assert dataset_info["success"], dataset_info["errors"]
@@ -130,6 +134,7 @@ def _train_with(
             gradient_accumulation_steps = 1,
             max_steps = 1,
             output_dir = str(tmp_path),
+            eval_dataset = dataset_info["dataset"] if with_eval else None,
         )
     assert captured, "SFTTrainer was never built, so this asserts nothing"
     assert captured["tokenizer"] is trainer.tokenizer
@@ -176,3 +181,47 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 
     assert trainer.tokenizer.chat_template == "own-template"
     assert trainer.tokenizer.eos_token == BASE_EOS
+
+
+@pytest.mark.parametrize(
+    "rows, format_type, dropped",
+    [
+        (
+            {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
+            "auto",
+            ["prompt"],
+        ),
+        ({"text": ["A plain document."], "prompt": ["web"]}, "raw", ["prompt"]),
+        (
+            {
+                "prompt": ["Hi"],
+                "chosen": CONVERSATION["messages"],
+                "rejected": CONVERSATION["messages"],
+                "messages": CONVERSATION["messages"],
+            },
+            "auto",
+            ["prompt", "chosen", "rejected"],
+        ),
+        (CONVERSATION.to_dict(), "auto", []),
+        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", []),
+        ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),
+        ({"text": ["A plain document."], "source": ["web"]}, "raw", []),
+    ],
+)
+def test_sft_trainer_gets_no_unpaired_prompt_column(
+    rows, format_type, dropped, trainer, tmp_path, monkeypatch
+):
+    captured = {}
+    dataset_info = _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        format_type = format_type,
+        with_eval = True,
+    )
+
+    kept = [c for c in dataset_info["dataset"].column_names if c not in dropped]
+    assert captured["train_dataset"].column_names == kept
+    assert captured["eval_dataset"].column_names == kept

@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Learned peaks per render phase (``diffusion_measured_peaks``) and the encoder residency the planner lends to the
-VAE decode (``diffusion_memory.refine_plan_from_loaded_weights`` / ``release_for_decode``), plus the per-workflow key.
-
-The Qwen-Image-2.1 case uses what an auto load logged on an RTX 3090: int8 DiT 6922 MiB resident, 8917 MiB of text
-encoders, a 21013 MiB safe budget. The first load (empty store) placed from the 2304 MiB seed and kept every encoder
-resident; after one 1024x1024 render the store held ~5.9 GB and every later load kept only part of the encoders
-resident, so every new prompt streamed the rest. The phases are the ones a 24 GiB-capped B200 render recorded: 1864 MiB
-real peak (the VAE decode; encode + steps ~900) plus a 4187 MiB streamed-window pad (the encoders' largest leaf and the
-transformer's largest block, times the prefetch depth + 1), 6051 MiB on the whole-render scale. CPU-only.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +15,7 @@ import core.inference.diffusion_memory as dm
 
 @pytest.fixture(autouse = True)
 def _trusted_free_reading(monkeypatch):
-    """The wider encoder room reads free memory as a measurement; a Windows ROCm host (a ceiling) keeps the flat room."""
+    """A Windows ROCm host's free reading is only a ceiling, so force it to be trusted."""
     monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False, raising = False)
 
 
@@ -99,7 +88,6 @@ def _phases(
     dec,
     pad = PAD,
 ):
-    """What ``diffusion._record_peak_probe`` stores for real pre-decode / decode peaks ``pre`` / ``dec``."""
     return {
         mp.PHASE_PRE_DECODE: pre + pad,
         mp.PHASE_DECODE: dec + pad,
@@ -121,21 +109,16 @@ def _record(
     return mp.record(**kw, peak_mib = peak, phases = phases)
 
 
-# ---------------------------------------------------------------------------------------------------- planner
-
-
 def test_decode_phase_peak_keeps_the_encoders_resident_on_24gb(qwen_pipe):
     plan = _qwen_flat_plan()
     assert plan.offload_policy == dm.OFFLOAD_GROUP and not plan.stream_transformer
     assert plan.stream_text_encoders
     first = _refine(qwen_pipe, plan)
-    assert first.resident_text_encoder_mib == 8917  # the seeded first load
+    assert first.resident_text_encoder_mib == 8917
     _record(**B200)
     later = _refine(qwen_pipe, plan)
-    assert (
-        later.estimates["measured_runtime_headroom_mib"] == 7168
-    )  # the whole-render reserve is unchanged
-    assert later.resident_text_encoder_mib == 8917  # main: 4621
+    assert later.estimates["measured_runtime_headroom_mib"] == 7168
+    assert later.resident_text_encoder_mib == 8917
     assert later.estimates["measured_phase_headroom_mib"] == 2304  # max(seed 1849, 1864) x 1.15
     assert later.estimates["measured_phase_all_resident"]
     assert later.estimates["decode_lend_text_encoder_mib"] == 8917 - 4621
@@ -144,11 +127,9 @@ def test_decode_phase_peak_keeps_the_encoders_resident_on_24gb(qwen_pipe):
 
 
 def test_whole_render_peaks_alone_place_as_before(qwen_pipe):
-    """A store written before phases existed (or a render that recorded none) keeps today's placement."""
     plan = _qwen_flat_plan()
     _record(B200["peak"])
     later = _refine(qwen_pipe, plan)
-    # the flat room as before; beside the whole transformer the encoders may keep what free memory leaves
     assert (
         later.estimates.get("flat_resident_text_encoder_mib", later.resident_text_encoder_mib)
         == 4621
@@ -160,14 +141,13 @@ def test_whole_render_peaks_alone_place_as_before(qwen_pipe):
 
 def test_a_peak_no_phase_recorded_render_explains_keeps_the_whole_render_reserve(qwen_pipe):
     plan = _qwen_flat_plan()
-    _record(6800)  # an older render, phase unknown, above what the phase-recorded one saw
+    _record(6800)  # Phase unknown, and above what the phase-recorded render saw.
     _record(**B200)
     assert _refine(qwen_pipe, plan).resident_text_encoder_mib < 8917
     assert dm.learned_phase_split(KEY["family"], KEY["quant"], KEY["speed_mode"]) is None
 
 
 def test_encoders_that_cannot_all_stay_resident_size_against_the_pre_decode_phase(qwen_pipe):
-    """Encoders size against padded encode + steps at 16 GiB; decode borrows the difference."""
     plan = _qwen_flat_plan(budget_mib = 13132, total_mib = 16384)
     _record(B200["peak"])
     before = _refine(qwen_pipe, plan)
@@ -213,23 +193,18 @@ def test_12_16_and_24gb_never_keep_less_resident(qwen_pipe, budget, total):
     assert after.stream_transformer == before.stream_transformer
 
 
-# ---------------------------------------------------------------------------------------------------- store
-
-
 def test_phases_are_stored_beside_the_whole_render_peak(store):
     assert _record(5900, {mp.PHASE_PRE_DECODE: 2000, mp.PHASE_DECODE: 5900})
-    assert mp.lookup(**KEY, phase = mp.PHASE_UNPADDED) is None  # not given
+    assert mp.lookup(**KEY, phase = mp.PHASE_UNPADDED) is None
     assert mp.lookup(**KEY) == 5900
     assert mp.lookup(**KEY, phase = mp.PHASE_PRE_DECODE) == 2000
     assert mp.lookup(**KEY, phase = mp.PHASE_DECODE) == 5900
-    # a lower whole-render peak still raises a phase (max wins per phase), the whole-render value stays
     assert not _record(5000, {mp.PHASE_PRE_DECODE: 2400, mp.PHASE_DECODE: 5000})
     assert mp.lookup(**KEY) == 5900
     assert mp.lookup(**KEY, phase = mp.PHASE_PRE_DECODE) == 2400
     entry = json.loads(store.read_text(encoding = "utf-8"))["entries"]
     (only,) = entry.values()
     assert only["phases"][mp.PHASE_DECODE] == {str(1024 * 1024): 5900}
-    # a phase never exceeds the render's own peak, unknown names are dropped
     _record(100, {mp.PHASE_PRE_DECODE: 9000, "bogus": 1}, width = 512, height = 512)
     assert mp.lookup(**KEY, width = 512, height = 512, phase = mp.PHASE_PRE_DECODE) == 100
 
@@ -285,17 +260,17 @@ class _FakeCudaTorch:
 def test_probe_splits_the_render_at_the_decode_without_resetting(monkeypatch):
     fake = _FakeCudaTorch()
     monkeypatch.setitem(sys.modules, "torch", fake)
-    fake.alloc(15000)  # resident weights before the render
+    fake.alloc(15000)
     probe = mp.PeakProbe("cuda:0")
-    fake.alloc(2000)  # encode
+    fake.alloc(2000)
     fake.free(2000)
-    fake.alloc(1500)  # denoise
+    fake.alloc(1500)
     fake.free(1500)
     probe.mark_decode()
     peak_before = fake.peak
-    fake.alloc(5900)  # untiled decode
+    fake.alloc(5900)
     fake.free(5900)
-    assert fake.peak >= peak_before  # nothing reset the shared counters
+    assert fake.peak >= peak_before
     assert probe.finish() == 5900
     assert probe.phase_peaks == {mp.PHASE_PRE_DECODE: 2000, mp.PHASE_DECODE: 5900}
 
@@ -318,7 +293,7 @@ def test_render_records_phases_and_keys_non_txt2img_workflows(store, monkeypatch
     import core.inference.diffusion_cuda_graph as cg
 
     monkeypatch.setattr(cg, "failed_capture_count", lambda: 0)
-    # recorded without a device target: the SDPA verdict counts as known
+    # With no device target, the SDPA verdict must count as known.
     monkeypatch.setattr(diffusion, "_attention_scaling_known", lambda target, engaged = None: True)
     pipe = types.SimpleNamespace(_unsloth_peak_identity = (KEY["family"], KEY["quant"], "default"))
     state = types.SimpleNamespace(pipe = pipe, speed_mode = "default")
@@ -346,13 +321,13 @@ def test_render_records_phases_and_keys_non_txt2img_workflows(store, monkeypatch
     assert mp.lookup(**KEY) == 5964
     assert mp.lookup(**KEY, phase = mp.PHASE_PRE_DECODE) == 2064
     assert mp.lookup(**KEY, phase = mp.PHASE_DECODE) == 5964
-    # nothing streams during the decode, and a load keeping every weight resident holds no window: no pad
+    # Decode streams nothing and an all-resident load holds no window, so no pad.
     assert mp.lookup(**KEY, phase = mp.PHASE_DECODE_UNPADDED) == 5900
     assert mp.lookup(**KEY, phase = mp.PHASE_UNPADDED) == 5900
     diffusion._record_peak_probe(
         state, _Probe(7800, {}), width = 1024, height = 1024, batch_size = 1, workflow = "edit"
     )
-    assert mp.lookup(**KEY) == 5964  # an edit no longer raises the text-to-image key
+    assert mp.lookup(**KEY) == 5964
     assert mp.lookup(**dict(KEY, quant = KEY["quant"] + "|wf:edit")) == 7864
 
 
@@ -380,16 +355,11 @@ def test_edit_request_is_sized_from_its_own_key(qwen_pipe):
     )
     kw = dict(width = 1024, height = 1024, batch_size = 1, cfg = False)
     assert dm.measured_request_extra_mib(qwen_pipe, **kw, workflow = "txt2img") == 0
-    assert (
-        dm.measured_request_extra_mib(qwen_pipe, **kw, workflow = "edit") == 0
-    )  # nothing learned for edits yet
+    assert dm.measured_request_extra_mib(qwen_pipe, **kw, workflow = "edit") == 0
     _record(7800, quant = KEY["quant"] + "|wf:edit")
     # 7800 x 1.15 rounded to 256 = 9216, past the 7168 the load reserved
     assert dm.measured_request_extra_mib(qwen_pipe, **kw, workflow = "edit") == 9216 - 7168
     assert dm.measured_request_extra_mib(qwen_pipe, **kw, workflow = "txt2img") == 0
-
-
-# ---------------------------------------------------------------------------------------------------- decode guard
 
 
 class _GuardTorch:
@@ -468,13 +438,11 @@ def test_decode_streams_lent_encoders_only_when_free_memory_is_short(monkeypatch
     monkeypatch.setitem(sys.modules, "torch", _GuardTorch(free_mib = 5000))
     assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is not None
     assert calls == [6785 + dm._DECODE_SLACK_MIB - 5000]
-    # a larger canvas scales the learned decode the way the store does
     assert dm.decode_need_mib(pipe._unsloth_decode_lend, width = 2048, height = 2048) == 6785 * 4
     assert dm.release_for_decode(types.SimpleNamespace(), width = 1024, height = 1024) is None
 
 
 def test_edit_only_family_records_under_the_load_key(store, monkeypatch):
-    # an edit-only family runs nothing but edits: its renders keep teaching the key its next load places from
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_cuda_graph as cg
 
@@ -521,15 +489,12 @@ def test_cfg_off_edit_request_reads_its_cfg_off_workflow_key(qwen_pipe):
         False,
     )
     kw = dict(width = 1024, height = 1024, batch_size = 1, workflow = "edit")
-    # what the recorder writes for a guidance-off edit on a CFG-capable family
     _record(7800, quant = KEY["quant"] + "|cfg:off|wf:edit")
     assert dm.measured_request_extra_mib(qwen_pipe, **kw, cfg = False) == 9216 - 7168
-    # a CFG request is not covered by the guidance-off sample
     assert dm.measured_request_extra_mib(qwen_pipe, **kw, cfg = True) == 0
 
 
 def _seeded_edit_pipe(pipe):
-    """A phase-seeded load that reserved 7168 MiB from a 6051 MiB learned whole-render peak."""
     pipe._unsloth_peak_expects_cfg = True
     pipe._unsloth_peak_identity = (KEY["family"], KEY["quant"], "default")
     pipe._unsloth_measured_reserve = (
@@ -557,9 +522,9 @@ def test_edit_workflow_peak_does_not_charge_the_condition_images_twice(qwen_pipe
         workflow = "edit",
         condition_pixels = int(1024 * 1024 * 0.32),
     )
-    # 7168 seed reserve + 3014 condition allowance - 7168 headroom: what main charges, store or no store
+    # 7168 seed reserve + 3014 condition allowance - 7168 headroom
     assert dm.measured_request_extra_mib(pipe, **kw) == 3014
-    # Learned edit peak holds the condition images, so use it instead of seed plus allowance.
+    # A learned edit peak already holds the condition images.
     _record(7800, quant = KEY["quant"] + "|cfg:off|wf:edit")
     assert dm.measured_request_extra_mib(pipe, **kw) == 3014
 
@@ -575,7 +540,7 @@ def test_edit_workflow_peak_above_seed_plus_allowance_is_followed(qwen_pipe):
 
 
 def test_decode_headroom_does_not_credit_cuda_graph_pool_cache(monkeypatch):
-    # a graph pool's free blocks sit inside reserved - allocated yet an ordinary VAE allocation cannot reuse them
+    # An ordinary VAE allocation cannot reuse a CUDA graph pool's free blocks.
     import core.inference.diffusion_cuda_graph as cg
 
     calls = []
@@ -595,7 +560,7 @@ def test_decode_headroom_does_not_credit_cuda_graph_pool_cache(monkeypatch):
 
 
 def test_render_whose_decode_released_lent_groups_records_nothing(store, monkeypatch):
-    # the decode ran net of the streamed groups' bytes: its peak (and whole-render peak) would under-size the bucket
+    # The decode ran net of the streamed groups' bytes, so its peak would under-size.
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_cuda_graph as cg
 
@@ -619,12 +584,9 @@ def test_render_whose_decode_released_lent_groups_records_nothing(store, monkeyp
     diffusion._record_peak_probe(
         state, _Probe(), width = 1024, height = 1024, batch_size = 1, workflow = "txt2img"
     )
-    assert finished == [1]  # the probe's window still closes
+    assert finished == [1]
     assert mp.lookup(**KEY) is None
     assert mp.lookup(**KEY, phase = mp.PHASE_DECODE_UNPADDED) is None
-
-
-# ---------------------------------------------------------------------------------------------------- v1 store
 
 
 def _write_v1(store, entries):
@@ -636,7 +598,6 @@ def _write_v1(store, entries):
 
 
 def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
-    """Pre-workflow peaks under the load key must not size or block txt2img once it has one."""
     plan = _qwen_flat_plan()
     fresh = _refine(qwen_pipe, plan)
     base = mp.model_key(
@@ -653,9 +614,9 @@ def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
     _write_v1(
         store,
         {
-            base: {"peaks": {bucket: 13000}},  # an edit render's peak, pre-PR
+            base: {"peaks": {bucket: 13000}},
             edit: {"peaks": {bucket: 9000}},
-            # the per-workflow format: the inflated whole-render value falls back to its phases
+            # Per-workflow format: the inflated whole-render value falls back to its phases.
             other: {"peaks": {bucket: 13000}, "phases": phased},
         },
     )
@@ -678,7 +639,6 @@ def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
         == fresh.estimates["measured_runtime_headroom_mib"]
     )
     assert legacy.resident_text_encoder_mib == fresh.resident_text_encoder_mib == 8917
-    # a fresh txt2img sample is learned, the split works again, and the store is rewritten as version 2
     _record(**B200)
     assert mp.lookup(**KEY) == B200["peak"]
     assert dm.learned_phase_split(KEY["family"], KEY["quant"], KEY["speed_mode"]) is not None
@@ -690,7 +650,6 @@ def test_pre_workflow_store_peak_no_longer_sizes_txt2img(qwen_pipe, store):
 
 
 def test_16gb_later_loads_keep_the_wider_encoder_room_over_a_decode_lend(qwen_pipe, monkeypatch):
-    """Colab L4, 16 GiB budget: after a recorded render the wider room beats the ~2.1 GB decode lend and needs no lend."""
     monkeypatch.delenv(dm.TE_RESIDENT_ROOM_ENV, raising = False)
     free, total = 16234, 16376
     plan = dm.plan_diffusion_memory(
@@ -706,7 +665,7 @@ def test_16gb_later_loads_keep_the_wider_encoder_room_over_a_decode_lend(qwen_pi
     )
     if plan.offload_policy == dm.OFFLOAD_MODEL:
         plan = dm.torchao_streaming_plan(plan)
-    pad = 619  # the denoiser's window only: the encoders' window now pads the encode phase
+    pad = 619  # Denoiser window only, because the encoders' window pads the encode phase.
     _record(1771 + pad, phases = _phases(900, 1771, pad = pad))
     later = _refine(qwen_pipe, plan)
     headroom = later.estimates["measured_runtime_headroom_mib"]
@@ -716,8 +675,156 @@ def test_16gb_later_loads_keep_the_wider_encoder_room_over_a_decode_lend(qwen_pi
     assert "decode_lend_text_encoder_mib" not in later.estimates
     assert dm.decode_lend_from_plan(later) is None
     assert 6922 + 254 + later.resident_text_encoder_mib + headroom + slack <= free
-    # kill switch: the lend path as before
     monkeypatch.setenv(dm.TE_RESIDENT_ROOM_ENV, "0")
     old = _refine(qwen_pipe, plan)
     assert old.estimates.get("decode_lend_text_encoder_mib", 0) > 0
     assert old.resident_text_encoder_mib < later.resident_text_encoder_mib
+
+
+class _SplitGuardTorch(_GuardTorch):
+    def __init__(
+        self,
+        free_mib,
+        reserved_mib = 0,
+        allocated_mib = 0,
+        split_mib = 0,
+    ):
+        super().__init__(free_mib, reserved_mib, allocated_mib)
+        outer = self
+        self.emptied = 0
+
+        def _empty_cache():
+            outer.emptied += 1
+
+        self.cuda.memory_stats = staticmethod(
+            lambda dev = None: {"inactive_split_bytes.all.current": split_mib << 20}
+        )
+        self.cuda.empty_cache = staticmethod(_empty_cache)
+
+
+def test_decode_release_does_not_count_split_cache_and_returns_the_released_segments(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace()
+    pipe._unsloth_decode_lend = (4040, 5900, 1024 * 1024, False)
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 1500)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is not None
+    # Only whole free cache counts: 6785 + slack - (6000 + 500)
+    assert calls == [6785 + dm._DECODE_SLACK_MIB - 6500]
+    assert fake.emptied == 1
+    calls.clear()
+    fake = _SplitGuardTorch(free_mib = 6000, reserved_mib = 3000, allocated_mib = 1000, split_mib = 0)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0") is None
+    assert calls == [] and fake.emptied == 0
+
+
+def test_decode_usable_cache_counts_whole_fixed_segments_and_free_expandable_blocks(monkeypatch):
+    """On expandable segments the OOM retry unmaps free blocks, so they count."""
+    import core.inference.diffusion_cuda_graph as cg
+
+    G = 1 << 30
+    P = 20 << 20
+    segments = [
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": 4 * G, "active_size": 3 * G},
+        {"device": 0, "segment_pool_id": (0, 0), "total_size": G, "active_size": 0},
+        {"device": 0, "segment_pool_id": (1, 0), "total_size": 2 * G, "active_size": 0},
+        {"device": 1, "segment_pool_id": (0, 0), "total_size": 8 * G, "active_size": 0},
+        {
+            "device": 0,
+            "segment_pool_id": (0, 0),
+            "is_expandable": True,
+            "total_size": 300 * P,
+            "active_size": 150 * P,
+            "blocks": [
+                {"size": 100 * P, "state": "inactive"},
+                {"size": 150 * P, "state": "active_allocated"},
+                {"size": 50 * P, "state": "inactive"},
+            ],
+        },
+    ]
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: segments)
+    assert dm._decode_usable_cache_bytes(0) == G + 150 * P
+
+    def _broken():
+        raise RuntimeError("no snapshot")
+
+    monkeypatch.setattr(cg, "_allocator_segments", _broken)
+    assert dm._decode_usable_cache_bytes(0) is None
+
+
+def _expandable_layout(fragmented):
+    M = 1 << 20
+    if fragmented:
+        sizes = [(s, n) for _ in range(200) for s, n in (("active_allocated", 4), ("inactive", 16))]
+    else:
+        sizes = [("active_allocated", 800), ("inactive", 3200)]
+    blocks, addr = [], 0x10000000
+    for state, n in sizes:
+        blocks.append({"address": addr, "size": n * M, "state": state})
+        addr += n * M
+    return [
+        {
+            "device": 0,
+            "address": 0x10000000,
+            "segment_pool_id": (0, 0),
+            "segment_type": "large",
+            "is_expandable": True,
+            "total_size": 4000 * M,
+            "active_size": 800 * M,
+            "blocks": blocks,
+        }
+    ]
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_decode_release_credits_only_releasable_expandable_pages(monkeypatch, fragmented):
+    import core.inference.diffusion_cuda_graph as cg
+
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: _expandable_layout(fragmented))
+    calls = []
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda pipe, need, logger = None, reason = "", device = None, **kw: calls.append(need)
+        or (lambda: None),
+    )
+    pipe = types.SimpleNamespace(_unsloth_decode_lend = (4040, 5900, 1024 * 1024, False))
+    monkeypatch.setitem(
+        sys.modules, "torch", _SplitGuardTorch(free_mib = 3900, reserved_mib = 4000, allocated_mib = 800)
+    )
+    dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
+    need = 6785 + dm._DECODE_SLACK_MIB
+    if fragmented:
+        assert dm._decode_usable_cache_bytes(0) == 16 << 20
+        assert calls == [need - 3900 - 16]
+    else:
+        assert dm._decode_usable_cache_bytes(0) == 3200 << 20
+        assert need < 3900 + 3200 and calls == []
+
+
+def test_expandable_partial_pages_at_block_edges_do_not_count(monkeypatch):
+    import core.inference.diffusion_cuda_graph as cg
+
+    M = 1 << 20
+    seg = {
+        "device": 0,
+        "address": 0,
+        "segment_pool_id": (0, 0),
+        "is_expandable": True,
+        "blocks": [
+            {"address": 0, "size": 10 * M, "state": "active_allocated"},
+            {"address": 10 * M, "size": 50 * M, "state": "inactive"},
+            {"address": 60 * M, "size": 5 * M, "state": "active_allocated"},
+            {"address": 65 * M, "size": 100 * M, "state": "inactive"},
+            {"address": 165 * M, "size": 5 * M, "state": "active_allocated"},
+        ],
+    }
+    monkeypatch.setattr(cg, "_allocator_segments", lambda: [seg])
+    assert dm._decode_usable_cache_bytes(0) == (40 + 100) * M

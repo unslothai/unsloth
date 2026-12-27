@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-card --fit-target reserve for DSpark/DFlash sidecars llama.cpp's fitter cannot size."""
-
 from __future__ import annotations
 
 import inspect
 import math
 import os
-import pathlib
 from pathlib import Path
 
 import pytest
@@ -26,8 +23,7 @@ def _studio_home(tmp_path, monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_SPLIT_MODE", raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
-    # These price the sidecar reserve over llama.cpp's own 1024 MiB margin; the small-card
-    # Auto trim of that margin has its own tests (test_auto_fit_target_trim.py).
+    # Zero the small-card Auto trim so reserves sit on llama.cpp's 1024 MiB margin.
     monkeypatch.setattr(lc, "_auto_fit_target_trim_mib", lambda *_a, **_k: 0.0)
 
 
@@ -63,7 +59,6 @@ class TestIntegrityFlags:
         assert int(h.last(flags, "--fit-target")) == 6464 + 7630
 
     def test_reserve_makes_the_legacy_path_speak(self):
-        # The legacy path is silent at llama.cpp's own default; a reserve is not that.
         assert "--fit-target" not in B._ctx_integrity_flags(1, True, False, 0, 0, h.CAPS)
         flags = B._ctx_integrity_flags(1, True, False, 0, 0, h.CAPS, fit_target_reserve_mib = 100)
         assert int(h.last(flags, "--fit-target")) == 1024 + 100
@@ -120,8 +115,7 @@ class TestDiscreteLaunch:
 
 
 def test_the_integrity_margin_never_carries_the_reserve():
-    """The reserve rides only on the trailing pair the spawn appends, so it can neither make
-    an unpriced child look budget-priced nor be mistaken for a user's equal margin."""
+    """The reserve is only on the spawn's trailing pair, never mistaken for priced or user margins."""
     src = Path(lc.__file__).read_text(encoding = "utf-8")
     assert "fit_target_reserve_mib = _sidecar_fit_reserve_mib" not in src
     assert "fit_target_reserve_mib = 0," in src
@@ -129,8 +123,7 @@ def test_the_integrity_margin_never_carries_the_reserve():
 
 @pytest.mark.parametrize("spec_type", ["draft-dspark", "draft-dflash"])
 def test_a_pass_through_sidecar_is_reserved_too(tmp_path, spec_type):
-    """Extras owning --spec-type replace Studio's emission, so the reserve follows the
-    sidecar the child really loads, even with Studio's own speculation off."""
+    """Extras owning --spec-type replace Studio's emission, so the reserve follows their sidecar."""
     backend, gguf = h.cuda_backend(tmp_path, draft_key = "sidecar")
     path = tmp_path / "custom-sidecar-Q8_0.gguf"
     path.write_bytes(b"draft")
@@ -142,9 +135,6 @@ def test_a_pass_through_sidecar_is_reserved_too(tmp_path, spec_type):
     )["cmd"]
     assert str(path) in cmd
     assert h.margin(cmd) >= FLOOR
-
-
-# _sidecar_reserve_margin_flags: the spawn's one question of the argv + env it launches.
 
 
 @pytest.mark.parametrize(
@@ -397,7 +387,7 @@ def test_underscore_spellings_are_read_like_llama_cpp():
 
 
 def _dsv41_dspark_pair():
-    """DeepSeek-V4.1 target and its DSpark drafter, dims read off the published GGUFs."""
+    """Dims read off the published DeepSeek-V4.1 and DSpark GGUFs."""
     target = B.__new__(B)
     target._embedding_length, target._vocab_size = 5120, 129280
     draft = B.__new__(B)
@@ -420,8 +410,7 @@ def _dsv41_dspark_pair():
 
 @pytest.mark.parametrize("ub, measured_mib", [(512, 725.5), (2048, 2900.5)])
 def test_a_dspark_prompt_graph_is_priced_with_the_micro_batch(ub, measured_mib):
-    """llama.cpp b11734 reserves 725.5 MiB at -ub 512 and 2900.5 MiB at 2048 for this
-    drafter's compute; the old flat 349 MiB let the reserve fall 2.2 GiB short."""
+    """llama.cpp b11734 reserves 725.5 MiB at -ub 512 and 2900.5 MiB at 2048 for this drafter."""
     b = _dsv41_dspark_pair()
     got = (
         b._mtp_draft_compute_bytes(8192, drafter_path = "/d.gguf", n_ubatch = ub)
@@ -525,7 +514,7 @@ def test_a_partly_placed_drafter_keeps_its_compute_floor(tmp_path, extras):
     [(["-nkvo"], {}), (["--no-kv-offload"], {}), ([], {"LLAMA_ARG_NO_KV_OFFLOAD": "1"})],
 )
 def test_host_resident_draft_kv_is_not_reserved_on_the_card(tmp_path, monkeypatch, extras, env):
-    """The draft copies the target's params, so -nkvo also puts the draft KV in host buffers."""
+    """The draft copies the target's params, so -nkvo also puts draft KV in host buffers."""
     for d in ("on", "off"):
         (tmp_path / d).mkdir()
 
@@ -551,7 +540,7 @@ def test_a_cpu_child_gets_no_reserve_and_no_report(tmp_path, monkeypatch, device
 
 
 def test_a_draft_with_its_own_embeddings_and_head_gets_no_reserve(tmp_path, monkeypatch):
-    """llama_context needs the target's context only when the draft lacks token_embd or output."""
+    """llama_context needs the target's context only if the draft lacks token_embd or output."""
     monkeypatch.setattr(lc, "_sidecar_borrows_target_tensors", lambda path: False)
     backend, gguf = h.cuda_backend(tmp_path)
     assert h.margin(h.dspark(backend, gguf, tmp_path)) < FLOOR
@@ -652,8 +641,7 @@ def test_a_static_server_beside_a_stale_common_library_keeps_the_reserve(tmp_pat
 
 
 def test_the_common_library_is_followed_through_the_server_impl_library(tmp_path):
-    """b11734 layout: llama-server links libllama-server-impl.so, which links
-    libllama-common.so.0, where fit.cpp lives."""
+    """b11734: llama-server links libllama-server-impl.so, which links libllama-common (fit.cpp)."""
     binary = h.elf(tmp_path / "llama-server", b"libllama-server-impl.so")
     h.elf(tmp_path / "libllama-server-impl.so", b"libllama-common.so.0")
     h.elf(tmp_path / "libllama-common.so.0", h.NATIVE_MARKER)
@@ -676,14 +664,17 @@ def test_the_linked_library_names_are_read_once_per_binary_version(tmp_path, mon
     server.write_bytes(b"\0libllama-common.so.0\0" * 4)
     lib = tmp_path / "libllama-common.so.0"
     lib.write_bytes(b"lib")
+    from utils import binary_scan
+
+    binary_scan.clear()
     reads = []
-    real = pathlib.Path.read_bytes
+    real = open
 
-    def read_bytes(self):
-        reads.append(self.name)
-        return real(self)
+    def counting_open(path, *a, **k):
+        reads.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **k)
 
-    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(binary_scan, "open", counting_open, raising = False)
     for _ in range(3):
         assert lc._linked_llama_libs(server, tmp_path) == [lib]
     assert reads.count("llama-server") == 1
@@ -708,8 +699,7 @@ def test_a_missing_binary_fails_closed(tmp_path):
 def test_a_cached_probe_rereads_the_shared_library(tmp_path, monkeypatch):
     """Capability cache keys on the server only; a swapped libllama-common must re-probe."""
     binary = h.elf(tmp_path / "llama-server", b"libllama-common.so")
-    st = binary.stat()
-    key = (str(binary), st.st_mtime_ns, st.st_size)
+    key = B._probe_cache_key(str(binary))
     monkeypatch.setattr(B, "_exec_path_for_launch", staticmethod(lambda b: b))
     monkeypatch.setitem(
         B._capability_cache,
@@ -780,9 +770,6 @@ def test_a_one_card_tensor_split_is_reserved_and_reported(tmp_path, monkeypatch)
     assert not any("is not reserved" in m for m in messages)
 
 
-# Retries: the reserve is reconciled at every spawn off the argv being launched.
-
-
 def _flash_crash(i, cmd):
     return -11 if h.last(cmd, "--flash-attn") == "on" else None
 
@@ -809,7 +796,6 @@ def test_the_drafter_free_startup_retry_drops_the_reserve(tmp_path):
 
 
 def test_the_drafter_free_fallback_keeps_the_reserve_for_a_user_drafter(tmp_path):
-    """A bare user --model-draft survives the fallback and still loads, so its reserve stays."""
     backend, gguf = h.cuda_backend(tmp_path)
     custom = tmp_path / "custom-dspark-Q8_0.gguf"
     custom.write_bytes(b"draft")
@@ -836,8 +822,7 @@ def _spawn_source():
 
 
 def test_the_fit_on_startup_retry_carries_the_reserve():
-    """Every attempt of _spawn_and_wait (the --fit on retry re-enters its loop) reconciles
-    the reserve before spawning. Checked at the source: the retry needs a real crash."""
+    """Checked at the source because the --fit on retry needs a real crash."""
     _src, spawn = _spawn_source()
     assert "_sidecar_fit_reserve_eligible_mib" in spawn
     assert "_sidecar_reserve_margin_flags(" in spawn
@@ -917,8 +902,7 @@ def test_a_retry_added_reserve_leaves_with_the_drafter(tmp_path):
     cmds = h.spawns(
         backend,
         gguf,
-        # flash on: signal crash (fit-on retry, then the --flash-attn off retry carries the
-        # reserve forward); flash off with the drafter: plain exit, so the drafter goes.
+        # Flash on: signal crash. Flash off with the drafter: plain exit, so the drafter goes.
         crash = lambda i, cmd: (
             -11 if h.last(cmd, "--flash-attn") == "on" else (1 if "--model-draft" in cmd else None)
         ),
@@ -960,13 +944,22 @@ def test_the_one_slot_retry_reprices_the_reserve(tmp_path):
     assert h.last(retry, "--parallel") in (None, "1")
     assert "--model-draft" in retry
     assert h.margin(first) >= FLOOR + 4 * 1024
-    # Still reserved for the drafter and its one slot, not for the three slots dropped.
     assert FLOOR + 1024 <= h.margin(retry) < FLOOR + 2 * 1024
     assert retry.count("--fit-target") <= first.count("--fit-target")
 
 
-def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
-    """User --fit-target equal to the reserve stays theirs; retry drops only Studio's pair."""
+def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path, monkeypatch):
+    # The spawn passes only the last pair; check the planned argv the retry rebuilds from.
+    planned = []
+    single = lc._single_fit_target_argv
+
+    def record(cmd):
+        out = single(cmd)
+        if cmd and str(cmd[0]) == "/fake/llama-server":
+            planned.append(list(cmd))
+        return out
+
+    monkeypatch.setattr(lc, "_single_fit_target_argv", record)
     (tmp_path / "plain").mkdir()
     backend, gguf = h.cuda_backend(tmp_path / "plain")
     plain = h.spawns(
@@ -979,6 +972,7 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         dspark_draft_path = h.sidecar(tmp_path),
     )[0]
     reserved = str(h.margin(plain))
+    planned.clear()
     backend, gguf = h.cuda_backend(tmp_path)
     cmds = _one_slot_retry(
         h.slot_priced(backend),
@@ -987,12 +981,12 @@ def test_the_one_slot_retry_keeps_a_user_margin_equal_to_the_reserve(tmp_path):
         extra_args = ["--fit-target", reserved, "--fit-target", "1024"],
     )
     assert len(cmds) >= 2, [c[-6:] for c in cmds]
-    retry = h.fit_targets(cmds[1])
+    spawned = h.fit_targets(cmds[1])
+    assert len(spawned) == 1, spawned
+    retry = h.fit_targets(next(p for p in planned if single(p) == cmds[1]))
     assert retry[-3:-1] == [reserved, "1024"], retry
+    assert spawned == retry[-1:], (spawned, retry)
     assert FLOOR + 1024 <= int(retry[-1]) < FLOOR + 2 * 1024, retry
-
-
-# _drop_sidecar_margins: the fallback's cleanup takes back exactly the pairs Studio added.
 
 
 @pytest.mark.parametrize(
@@ -1037,7 +1031,6 @@ def test_a_repeated_cleanup_keeps_the_users_identical_margin():
         ["--fit-target", "1024"],
         ["--fit-target", "9449"],
     )
-    # Studio's copy is already gone; only the user's remains.
     cmd = ["llama-server", "-m", "m.gguf", "--fit-target", "1024", *user]
     assert lc._drop_sidecar_margins(cmd, integrity, rebuilt, [], user_args = user) == cmd
     cmd = ["llama-server", "--fit-target", "9449", *user]

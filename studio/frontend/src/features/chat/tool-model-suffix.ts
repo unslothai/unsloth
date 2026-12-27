@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Model-only feedback (the tool budget notice) on a finished card, replayed with its result. */
-
 type NotedPart = {
   toolCallId: string;
   backendToolCallId?: string;
   provenance?: Record<string, unknown>;
 };
 
-/** The LAST match: generated ids restart at call_0 every round. */
+/** LAST match: generated ids restart at call_0 each round. */
 export function toolModelNoteTarget(
   parts: readonly NotedPart[],
   backendToolCallId: string,
@@ -27,7 +25,6 @@ export function toolModelNoteTarget(
   return -1;
 }
 
-/** A note delivered twice (a reconnect replay) is kept once. */
 export function withToolModelSuffix(
   provenance: Record<string, unknown> | undefined,
   suffix: string,

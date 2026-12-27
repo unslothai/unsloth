@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Studio's CSP (backend and tauri.conf.json) has no data: in connect-src, so fetch() on a sent
-// attachment's data URL is refused outside `tauri dev`: "Could not open clip.mp4" (#16248).
+// Studio's CSP blocks fetch() of data: URLs outside `tauri dev`.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,6 +9,7 @@ import test from "node:test";
 
 import type * as OpenModule from "../src/components/assistant-ui/attachment-browser-open.tsx";
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
+import * as fileKinds from "../src/components/file-viewer/kind.ts";
 import * as dataUri from "../src/lib/data-uri.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -18,7 +18,7 @@ const CLIP_B64 = Buffer.from(CLIP).toString("base64");
 
 function load() {
   const fetched: string[] = [];
-  const opened: { blob: Blob; name: string }[] = [];
+  const opened: { blob: Blob; name: string; plainText?: boolean }[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = ((input: unknown) => {
     fetched.push(String(input));
@@ -35,7 +35,17 @@ function load() {
       "react/jsx-runtime": stubJsxRuntime(),
       react: { useCallback: (fn: unknown) => fn, useLayoutEffect: () => {}, useRef: (v: unknown) => ({ current: v }) },
       "@/features/auth": { authFetch: () => Promise.reject(new Error("authFetch")) },
-      "@/features/chat": {},
+      "@/i18n/en/surfaces": {},
+      "@/i18n": {},
+      "@/features/chat": {
+        isPastedTextFile: () => false,
+        isPastedTextContent: () => false,
+        parseAttachmentText: () => ({ label: null }),
+        attachmentBodyText: (text: string) => text,
+        isServerReadAttachmentName: () => false,
+        isToolOnlyAttachmentName: () => false,
+      },
+      "@/components/file-viewer/kind": fileKinds,
       "@/features/browser": { openFileInBrowser: (o: { blob: Blob; name: string }) => opened.push(o) },
       "@/lib/api-base": { isStudioUrl: () => false },
       "@/lib/data-uri": dataUri,
@@ -46,6 +56,7 @@ function load() {
       "./attachment-browser-open-context": { AttachmentBrowserOpenContext: { Provider: "Provider" } },
       "./link-context-menu": { FileContextMenu: "FileContextMenu" },
     },
+    { relativePassthrough: true },
   );
   return { mod, fetched, opened, restore: () => (globalThis.fetch = realFetch) };
 }
@@ -81,6 +92,27 @@ for (const data of [CLIP_B64, `data:video/mp4;base64,${CLIP_B64}`]) {
       assert.equal(opened[0].name, "clip.mp4");
       assert.equal(opened[0].blob.type, "video/mp4");
       assert.deepEqual(new Uint8Array(await opened[0].blob.arrayBuffer()), CLIP);
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const [text, name] of [
+  ["# Title\n\nprint(1)", "train.txt"],
+  [`{"cells": [${" ".repeat(300_000)}]}`, "train.ipynb"],
+]) {
+  test(`a sent notebook kept only as text opens whole, as ${name}`, async () => {
+    const { mod, opened, restore } = load();
+    try {
+      const element = mod.AttachmentBrowserOpenProvider({
+        source: source({ kind: "text", name: "train.ipynb", contentType: "", text }),
+        children: null,
+      }) as unknown as StubElement;
+      (element.props.open as () => void)();
+      await flush();
+      assert.deepEqual(opened.map((o) => [o.name, o.plainText]), [[name, name.endsWith(".txt")]]);
+      assert.equal(await opened[0].blob.text(), text);
     } finally {
       restore();
     }

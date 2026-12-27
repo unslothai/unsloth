@@ -19,7 +19,7 @@ from core.inference import diffusion_transformer_quant as tq  # noqa: E402
 
 SCHEMA = (
     "unsloth_studio::fp8_rowwise_gemm_rt(Tensor a, Tensor a_scale, Tensor w, Tensor b_scale, Tensor? bias, "
-    "ScalarType output_dtype, bool fast_accum, bool acc_fp32) -> Tensor"
+    "ScalarType output_dtype, bool fast_accum, bool acc_fp32, bool acc16=False) -> Tensor"
 )
 
 

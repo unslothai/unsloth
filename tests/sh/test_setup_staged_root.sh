@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A staged update must write nothing outside the stage root, so deletes under $STUDIO_HOME
-# are gated on the override. Source-shape asserts: driving the scripts needs a real venv.
+# Source-shape asserts: driving the scripts needs a real venv.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +26,7 @@ check "setup.ps1 reads the stage override" \
 check "setup.ps1 falls back to StudioHome" \
     "$(has "$SETUP_PS1" '$RuntimeRoot = if ($StageRoot) { $StageRoot } else { $StudioHome }')"
 
-# Every venv must follow the override, or a staged run installs into the live environment.
+# A venv outside the override would make a staged run install into the live environment.
 for v in VENV_DIR VENV_T5_530_DIR VENV_T5_550_DIR VENV_T5_510_DIR; do
     check "setup.sh points $v at RUNTIME_ROOT" \
         "$(grep -qE "^${v}=\"\\\$RUNTIME_ROOT/" "$SETUP_SH" && echo 0 || echo 1)"
@@ -37,7 +36,6 @@ for v in VenvDir VenvT5_530Dir VenvT5_550Dir VenvT5_510Dir; do
         "$(grep -qE "^\\\$${v} = Join-Path \\\$RuntimeRoot " "$SETUP_PS1" && echo 0 || echo 1)"
 done
 
-# Legacy sidecar delete must not run in a staged run, or the live install loses its sidecar.
 _sh_legacy=$(sed -n '/^elif \[ -d "\$STUDIO_HOME\/\.venv_t5" \]; then$/,/^fi$/p' "$SETUP_SH")
 check "setup.sh legacy sidecar block found" \
     "$([ -n "$_sh_legacy" ] && echo 0 || echo 1)"
@@ -54,7 +52,6 @@ check "setup.ps1 guards the legacy sidecar removal on StageRoot" \
 check "setup.ps1 still removes it on a live update" \
     "$(printf '%s' "$_ps_legacy" | grep -qF 'Remove-Item -LiteralPath $VenvT5Legacy -Recurse -Force' && echo 0 || echo 1)"
 
-# The WebView cache belongs to the app that is still running and rendering from it.
 check "setup.sh skips the webview cache clear while staging" \
     "$(has "$SETUP_SH" 'if [ -z "$STAGE_ROOT" ] && [ -x "$VENV_DIR/bin/python" ]; then')"
 check "setup.ps1 skips the webview cache clear while staging" \
@@ -90,9 +87,7 @@ check "setup.ps1 does not install Git while staging" \
     "$(has "$SETUP_PS1" 'Background staging cannot install Git; retry with the foreground updater.')"
 check "setup.ps1 installs Git in the foreground only when a clone needs it" \
     "$(grep -qF 'if ($gitNeeded -or -not $StageRoot) {' "$SETUP_PS1" && echo 1 || echo 0)"
-# The branch that decides TORCHINDUCTOR_CACHE_DIR, by what it does rather than by its old
-# spelling: a staged run must take the stage root and must be asked FIRST, ahead of the Studio
-# cache and the short drive-root fallback that a normal install chooses between.
+# Staging must be checked before the Studio cache and drive-root fallback.
 _tcd="$(awk '/^\$TorchCacheDir = \$null$/{g=1} g{print} g && /^\$env:TORCHINDUCTOR_CACHE_DIR/{exit}' "$SETUP_PS1")"
 check "setup.ps1 keeps the staging compiler cache under the stage root" \
     "$(printf '%s' "$_tcd" | grep -qF 'if ($StageRoot) {' \
@@ -103,7 +98,7 @@ check "setup.ps1 asks about staging before anything else" \
          "$(printf '%s' "$_tcd" | grep -n 'LongPathsEnabled' | head -1 | cut -d: -f1)" ] \
        && echo 0 || echo 1)"
 
-# A copied venv's activate scripts name the original root, so the staged branch sets PATH itself.
+# A copied venv's activate scripts name the original root.
 check "setup.sh activates the staged venv without sourcing the copy" \
     "$(has "$SETUP_SH" 'elif [ -n "$STAGE_ROOT" ]; then')"
 check "setup.ps1 activates the staged venv without dot-sourcing the copy" \

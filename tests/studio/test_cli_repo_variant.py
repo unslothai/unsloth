@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Loads studio.py with a typer stub, avoiding the unsloth training stack import."""
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import pytest
 
 
 def _load_split_repo_variant():
-    """Load ``_split_repo_variant`` from studio.py with typer stubbed (discards decorator calls)."""
     if "typer" not in sys.modules:
         typer_stub = types.ModuleType("typer")
 

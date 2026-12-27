@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote-code consent: CRITICAL always blocks; HIGH/MEDIUM need approval; unscannable fails closed."""
-
 import os
 from dataclasses import dataclass, field
 from typing import Optional
@@ -22,6 +20,7 @@ from utils.security.remote_code_scan import (
     MEDIUM,
     RemoteCodeUnscannable,
     config_declares_auto_map,
+    dynamic_module_copies,
     hub_config_path,
     remote_code_config_paths,
     versioned_config_paths,
@@ -48,8 +47,6 @@ def managed_remote_code_refused() -> bool:
 
 @dataclass
 class RemoteCodeDecision:
-    """Outcome of the consent gate for one (model, trust_remote_code) load."""
-
     model_name: str
     has_remote_code: bool
     blocked: bool
@@ -60,9 +57,11 @@ class RemoteCodeDecision:
     findings: list = field(default_factory = list)
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
+    code_sources: list = field(default_factory = list)
+    # For science_packages; never sent to the frontend.
+    code_files: list = field(default_factory = list, repr = False)
 
     def blocked_message(self, subject: str = "Model") -> str:
-        """Only a scan that ran can have flagged anything; other blocks state their own cause."""
         if self.max_severity:
             return (
                 f"{subject} '{self.model_name}' ships custom code flagged as "
@@ -71,7 +70,6 @@ class RemoteCodeDecision:
         return self.findings_summary or self.reason
 
     def response_payload(self) -> dict:
-        """Machine-readable detail for the frontend. ``error_kind`` splits a user-approvable prompt (``remote_code_consent_required``) from a hard block (``remote_code_blocked``), whose ``block_cause`` says why."""
         return {
             "block_cause": self.block_cause,
             "error_kind": (
@@ -94,7 +92,7 @@ def _config_has_auto_map(
     *,
     load_subdirs = (),
 ) -> Optional[bool]:
-    """A repo id ending in .gguf can still ship auto_map, so only a direct .gguf file is skipped; returns None when a config is unreadable, so the caller scans."""
+    """Only a direct .gguf file is skipped; None means a config was unreadable, so scan."""
     if _is_direct_gguf_file_ref(model_name):
         return False
     configs = _load_remote_code_configs(model_name, hf_token, load_subdirs = load_subdirs)
@@ -109,12 +107,12 @@ def _config_has_auto_map(
 
 
 def _config_declares_model_file(cfg) -> bool:
-    """MLX loaders exec a config's ``model_file`` like an ``auto_map`` entry."""
+    """MLX loaders exec a config's model_file like an auto_map entry."""
     return isinstance(cfg, dict) and bool(cfg.get("model_file"))
 
 
 def _is_direct_gguf_file_ref(model_name: str) -> bool:
-    """Whether ``model_name`` names a specific ``.gguf`` FILE (llama.cpp) rather than a repo: a local ``.gguf`` path or a remote ``org/repo/.../file.gguf`` (>= 2 slashes). A bare ``org/name.gguf`` is a repo id that can still ship safetensors + auto_map, so it falls through to the scan."""
+    """A bare org/name.gguf is a repo id that can still ship auto_map, so it is scanned."""
     name = model_name or ""
     if not name.lower().endswith(".gguf"):
         return False
@@ -125,7 +123,6 @@ def _is_direct_gguf_file_ref(model_name: str) -> bool:
             return not os.path.isdir(os.path.expanduser(normalize_path(name)))
     except Exception:
         pass
-    # Remote: a file reference is repo_id ("org/name") + filename => >= 2 slashes.
     return name.count("/") >= 2
 
 
@@ -135,7 +132,7 @@ def _load_remote_code_configs(
     *,
     load_subdirs = (),
 ) -> Optional[list]:
-    """Read every config that can declare ``auto_map`` (model/tokenizer/processor) as raw dicts. Returns the configs present (``[]`` when all 404, a definitive "no auto_map"), or None when one is unreadable (transient/auth) so the caller scans. The 404-vs-error split matters: real absence is "allow", unreadable is "unknown"."""
+    """Returns [] only when no config exists, None when one is unreadable so the caller scans."""
     import json
     from pathlib import Path
 
@@ -147,7 +144,7 @@ def _load_remote_code_configs(
             root = Path(normalize_path(model_name)).expanduser()
             configs = []
             if root.is_file():
-                # A JSON file path loads as the config itself: AutoConfig reads it and imports its auto_map.
+                # AutoConfig reads a JSON file path as the config itself and imports its auto_map.
                 try:
                     configs.append(json.loads(root.read_text(encoding = "utf-8-sig")))
                 except ValueError:
@@ -163,18 +160,18 @@ def _load_remote_code_configs(
             return configs
 
         configs = []
+        commits: list = []
         for name in names:
             try:
-                p = hub_config_path(model_name, name, hf_token)
+                p = hub_config_path(model_name, name, hf_token, commits)
             except Exception:
-                # Transient/auth failure is not "absent" -> fail closed to "unknown" so the caller scans.
+                # A transient or auth failure is not "absent": return None so the caller scans.
                 return None
             if p is not None:
                 configs.append(json.loads(Path(p).read_text(encoding = "utf-8-sig")))
                 names.extend(
                     [n for n in versioned_config_paths(name, configs[-1]) if n not in names]
                 )
-        # Every config was read or a genuine 404 -> an empty list is a definitive "no auto_map".
         return configs
     except Exception as exc:
         logger.debug("auto_map check could not read config for %s: %s", model_name, exc)
@@ -182,7 +179,6 @@ def _load_remote_code_configs(
 
 
 def _unscannable_decision(target: str, *, declared: bool, missing: bool) -> RemoteCodeDecision:
-    """Fails closed either way; only a declaration read from a config says the repo has code."""
     from utils.hf_probe import repo_not_found_message
     from utils.hub_settings import active_source_label
 
@@ -236,7 +232,6 @@ def evaluate_remote_code_consent(
     trusted_org: Optional[bool] = None,
     subject: Optional[str] = None,
 ) -> RemoteCodeDecision:
-    """Single-repo consent; thin wrapper over the for_targets form. ``trusted_org`` is accepted for backward compatibility but no longer changes the decision."""
     return evaluate_remote_code_consent_for_targets(
         [model_name],
         hf_token,
@@ -247,7 +242,6 @@ def evaluate_remote_code_consent(
 
 
 def _fingerprint_target_key(target: str) -> str:
-    """Canonical namespace key for a target in the combined fingerprint."""
     try:
         import os
         from pathlib import Path
@@ -276,11 +270,38 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
     )
 
 
+def _shown_source(target: str) -> str:
+    from pathlib import Path
+
+    from utils.paths import is_local_path, normalize_path
+
+    if is_local_path(target):
+        path = Path(normalize_path(target)).expanduser()
+        if path.is_file():
+            return str(path.parent)
+    return target
+
+
+def _code_sources(origins: dict) -> list:
+    grouped: dict = {}
+    for source, filename in origins.values():
+        entry = grouped.setdefault(_fingerprint_target_key(source), (source, set()))
+        entry[1].add(filename)
+    return [{"source": source, "files": sorted(names)} for source, names in grouped.values()]
+
+
+def _readable_findings(findings: list, origins: dict, *, name_source: bool) -> list:
+    for finding in findings:
+        if finding["file"] in origins:
+            source, filename = origins[finding["file"]]
+            finding["file"] = f"{source}/{filename}" if name_source else filename
+    return findings
+
+
 _MAX_ADAPTER_CHAIN = 4
 
 
 def _adapter_base_of(target: str, hf_token) -> Optional[str]:
-    """base_model_name_or_path from a target's own adapter_config.json (local or Hub), else None."""
     import json
     from pathlib import Path
 
@@ -303,8 +324,7 @@ def _adapter_base_of(target: str, hf_token) -> Optional[str]:
 
 
 def _discovered_root_allowed(path: str) -> bool:
-    """A root found by following a config is scanned for a managed account only inside its own
-    workspace: the scan returns snippets of what it reads, and the load refuses the rest anyway."""
+    """Managed accounts scan a config-discovered root only in their workspace: scans return snippets."""
     from pathlib import Path
 
     from utils.paths.storage_roots import within_account
@@ -317,7 +337,7 @@ def _discovered_root_allowed(path: str) -> bool:
         return False
 
 
-# A trained EAGLE-3 drafter folder: GGUF export runs the converter on it under the load's trust.
+# GGUF export runs the converter on this EAGLE-3 drafter folder under the load's trust.
 _DRAFTER_SUBDIR = "eagle3"
 
 
@@ -338,9 +358,7 @@ def _local_drafter_dir(target: str) -> Optional[str]:
 
 
 def _with_adapter_chains(targets, hf_token) -> list:
-    """transformers follows a base's own adapter_config.json to the model named there and runs its
-    auto_map code, so every model along an adapter chain is scanned, not only the first base; a
-    local checkpoint's drafter folder is converted under the same trust, so it is scanned too."""
+    """transformers runs auto_map code along adapter chains, so every model there is scanned."""
     out = list(targets)
     seen = set(out)
     for target in list(targets):
@@ -368,7 +386,7 @@ def evaluate_remote_code_consent_for_targets(
     subject: Optional[str] = None,
     load_subdirs_by_target = None,
 ) -> RemoteCodeDecision:
-    """Scans every target as one unit under one fingerprint, so adapter code is never unreviewed; a prior approval skips the dialog, never the scan."""
+    """One fingerprint over all targets; a prior approval skips the dialog, never the scan."""
     targets = [t for t in dict.fromkeys(targets) if t]
     primary = targets[0] if targets else ""
 
@@ -377,7 +395,7 @@ def evaluate_remote_code_consent_for_targets(
             primary, False, False, None, None, "", "trust_remote_code disabled"
         )
 
-    # Persistent per-user approval seeds the stored fingerprint so the scan below auto-approves an unchanged repo, skipping the prompt but never the scan. Gated so it cannot weaken the scan: the approval must match the current ruleset and a resolvable commit SHA the approved revision, and the fingerprint and the CRITICAL block still apply.
+    # A stored approval needs the current ruleset and, if resolvable, its commit SHA; scan and CRITICAL block remain.
     caller_approved_fingerprint = approved_fingerprint
     if subject:
         from utils.security import remote_code_approvals
@@ -389,8 +407,10 @@ def evaluate_remote_code_consent_for_targets(
             if _sha is None or _sha == _stored.commit_sha:
                 approved_fingerprint = approved_fingerprint or _stored.fingerprint
 
-    # Gather executable .py from every target that ships auto_map. A definitively auto_map-free target contributes nothing, an unreadable config is scanned anyway, and if ANY target's code is present but unscannable the whole load fails closed.
+    # If any target's code is present but unscannable, the whole load fails closed.
     combined: dict = {}
+    origins: dict = {}
+    code_files: list = []
     has_remote_code = False
     load_subdirs_by_target = load_subdirs_by_target or {}
     for target in _with_adapter_chains(targets, hf_token):
@@ -400,11 +420,11 @@ def evaluate_remote_code_consent_for_targets(
         if declares_code is False:
             continue
         if declares_code is True and managed_remote_code_refused():
-            # Refused whatever the code says, so do not download and scan every .py first.
             return _managed_refusal(primary)
         try:
             files = repo_remote_code_files(target, hf_token = hf_token, **scan_kwargs)
         except RemoteCodeUnscannable:
+            from huggingface_hub import constants
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
@@ -412,27 +432,40 @@ def evaluate_remote_code_consent_for_targets(
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
+            remote = not is_local_path(target)
+            # Use the Hub client's offline flag: a Studio-only offline spelling still allows downloads.
+            offline = remote and bool(constants.HF_HUB_OFFLINE)
             missing = (
-                (on_modelscope or not declared)
-                and not is_local_path(target)
+                not offline
+                and (on_modelscope or not declared)
+                and remote
                 and hub_repo_not_found(target, hf_token)
             )
-            # Hugging Face's 404 may only mean private to this caller, so only ModelScope's counts.
-            snapshot = hf_cache_snapshot_dir_for_repo(target) if missing and on_modelscope else None
+            # HF's 404 may only mean private, so only ModelScope's counts; offline, only the cached snapshot can run.
+            snapshot = (
+                hf_cache_snapshot_dir_for_repo(target)
+                if offline or (missing and on_modelscope)
+                else None
+            )
             if snapshot is None:
                 return _unscannable_decision(target, declared = declared, missing = missing)
-            # The hub falls back to this snapshot on a 404, so judge what it holds.
             if _config_has_auto_map(str(snapshot), hf_token, **scan_kwargs) is False:
                 continue
             try:
                 files = repo_remote_code_files(str(snapshot), hf_token = hf_token, **scan_kwargs)
+                for name, body in dynamic_module_copies(snapshot.name).items():
+                    files.setdefault(name, body)
             except RemoteCodeUnscannable:
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True
-        # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
+        code_files.append(files)
+        # Namespace filenames by target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
+        external = getattr(files, "external", {})
+        source = _shown_source(target)
         for filename, body in files.items():
             combined[f"{target_key}\0{filename}"] = body
+            origins[f"{target_key}\0{filename}"] = external.get(filename, (source, filename))
 
     if not has_remote_code:
         return RemoteCodeDecision(
@@ -440,7 +473,6 @@ def evaluate_remote_code_consent_for_targets(
         )
 
     if not combined:
-        # auto_map declared but no executable .py (e.g. GGUF repo) -> nothing to scan -> allow.
         return RemoteCodeDecision(
             primary,
             False,
@@ -455,6 +487,7 @@ def evaluate_remote_code_consent_for_targets(
         return _managed_refusal(primary)
 
     result = scan_remote_code_files(combined)
+    code_sources = _code_sources(origins)
     fingerprint = remote_code_fingerprint(combined)
     sev = result.max_severity
 
@@ -469,10 +502,9 @@ def evaluate_remote_code_consent_for_targets(
     elif approved:
         blocked, reason = False, "approved by fingerprint"
     elif sev == HIGH:
-        # HIGH is user-approvable but must pin the fingerprint via the dialog.
         blocked, reason = True, "blocked: scan found HIGH patterns; approval required"
     elif sev == MEDIUM:
-        # MEDIUM (e.g. a big embedded base64 blob) also pins approval like HIGH, so a direct API caller cannot run flagged code by just setting trust_remote_code=True.
+        # MEDIUM needs pinned approval too, so trust_remote_code=True alone cannot run flagged code.
         blocked, reason = True, "blocked: scan found MEDIUM patterns; approval required"
     else:
         blocked, reason = False, "allowed: no high-risk patterns"
@@ -485,7 +517,7 @@ def evaluate_remote_code_consent_for_targets(
             fingerprint[:12],
         )
 
-    # Persist a genuine user approval (a matching fingerprint from the caller, not a cache seed) under the current scanner version, so the repo is not re-prompted until code or ruleset changes.
+    # Persist only the caller's own matching approval, not one seeded from the cache.
     if approved and subject and caller_approved_fingerprint == fingerprint:
         from utils.security import remote_code_approvals
         remote_code_approvals.record(
@@ -505,7 +537,11 @@ def evaluate_remote_code_consent_for_targets(
         sev,
         result.summary(),
         reason,
-        findings = result.findings_payload(),
+        findings = _readable_findings(
+            result.findings_payload(), origins, name_source = len(code_sources) > 1
+        ),
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
+        code_sources = code_sources,
+        code_files = code_files,
     )

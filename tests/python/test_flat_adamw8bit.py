@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/flat_adamw8bit.py: the per-group 8-bit AdamW step is bitwise the stock one."""
-
 import copy
 import importlib.util
 import io
@@ -22,7 +20,7 @@ _spec = importlib.util.spec_from_file_location("_unsloth_flat_adamw8bit_under_te
 flat = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flat)
 
-# LoRA r16 shapes (A: r x in, B: out x r), all multiples of 256 elements.
+# LoRA r16 shapes, all multiples of 256 elements.
 _SHAPES = [(16, 1024), (2048, 16), (16, 1024), (1024, 16), (16, 3072), (1024, 16)] * 3
 
 
@@ -63,7 +61,7 @@ def _run(
         if none_at is not None and s == none_at:
             params[3].grad = None
         for group in opt.param_groups:
-            group["lr"] = 2e-4 * (1.0 - 0.05 * s)  # a scheduler between steps
+            group["lr"] = 2e-4 * (1.0 - 0.05 * s)
         opt.step()
         opt.zero_grad(set_to_none = True)
 
@@ -76,7 +74,7 @@ def _same(pa, pb, oa, ob):
         assert sa["step"] == sb["step"]
         assert sa.keys() == sb.keys()
         for key in ("state1", "state2", "absmax1", "absmax2"):
-            if key not in sa:  # 32-bit state (an override) has no absmax
+            if key not in sa:  # 32-bit: no absmax
                 continue
             assert sa[key].shape == sb[key].shape
             assert torch.equal(sa[key], sb[key]), key
@@ -122,7 +120,6 @@ def test_bitwise_equal_to_stock(monkeypatch, cls_name, chunk):
 
 
 def test_fallbacks_match_stock(monkeypatch):
-    # A tensor whose size is not a multiple of 256 sends its group to the stock step.
     shapes = _SHAPES[:5] + [(17, 300)] + _SHAPES[5:]
     pa, pb = _params(shapes), _params(shapes)
     oa, ob = _make(pa), _make(pb)
@@ -132,8 +129,7 @@ def test_fallbacks_match_stock(monkeypatch):
     assert not _engaged(ob)
     _same(pa, pb, oa, ob)
 
-    # A missing gradient runs that step stock; the skipped tensor's step counter then lags, so
-    # every later step stays stock too.
+    # A missing gradient lags that tensor's step counter, so later steps stay stock.
     pa, pb = _params(_SHAPES), _params(_SHAPES)
     oa, ob = _make(pa), _make(pb)
     flat.install_flat_adamw8bit(ob)
@@ -142,9 +138,7 @@ def test_fallbacks_match_stock(monkeypatch):
     assert _fused(ob) == 2
     _same(pa, pb, oa, ob)
 
-    # A per-parameter override (Trainer's 32-bit embedding state) runs stock. Made after
-    # construction it reaches pid2config only; recent bitsandbytes honours that in get_config,
-    # older ones (0.45.5) read index2config alone and keep 8-bit state, so compare with stock.
+    # bitsandbytes 0.45.5 ignores a late 32-bit override, so compare with stock.
     pa, pb = _params(_SHAPES), _params(_SHAPES)
     mng = bnb.optim.GlobalOptimManager.get_instance()
     oa, ob = _make(pa), _make(pb)
@@ -161,7 +155,6 @@ def test_fallbacks_match_stock(monkeypatch):
         mng.pid2config.pop(id(pa[0]), None)
         mng.pid2config.pop(id(pb[0]), None)
 
-    # The same override registered by index (index2config, read by every release) is fp32.
     pa, pb = _params(_SHAPES), _params(_SHAPES)
     mng.index2config[(0, 0)] = {"optim_bits": 32}
     try:
@@ -175,12 +168,10 @@ def test_fallbacks_match_stock(monkeypatch):
     finally:
         mng.index2config.pop((0, 0), None)
 
-    # Kill switch.
     monkeypatch.setenv("UNSLOTH_FLAT_ADAMW8BIT", "0")
     pb = _params(_SHAPES)
     assert flat.install_flat_adamw8bit(_make(pb)) is None
 
-    # Paged and 32-bit optimizers are left alone.
     monkeypatch.setenv("UNSLOTH_FLAT_ADAMW8BIT", "1")
     assert flat.install_flat_adamw8bit(bnb.optim.PagedAdamW8bit(_params(_SHAPES), lr = 1e-4)) is None
     assert (
@@ -198,7 +189,6 @@ def _roundtrip(src_opt):
 
 @pytest.mark.parametrize("direction", ["flat_to_stock", "stock_to_flat"])
 def test_checkpoint_resume_either_way(direction):
-    # Reference: 8 uninterrupted stock steps.
     pr = _params(_SHAPES)
     orf = _make(pr)
     _run(orf, pr, 8)
@@ -221,7 +211,7 @@ def test_checkpoint_resume_either_way(direction):
 
 
 def test_empty_group_does_not_block_the_fused_path():
-    # transformers.Trainer.create_optimizer keeps an empty no-decay group for a LoRA model.
+    # Trainer keeps an empty no-decay group for a LoRA model.
     pa, pb = _params(_SHAPES), _params(_SHAPES)
     oa = bnb.optim.AdamW(
         [{"params": pa, "weight_decay": 0.01}, {"params": [], "weight_decay": 0.0}],
@@ -254,8 +244,7 @@ def test_step_hooks_fire_once_and_closure():
 
 
 def test_side_stream_runs_stock():
-    # bitsandbytes launches on the legacy default stream: off it the fused gather / copy-back would
-    # race the update, so every step taken under a side stream is the stock one.
+    # bitsandbytes launches on the legacy default stream; off it the fused copies would race.
     pa, pb = _params(_SHAPES), _params(_SHAPES)
     oa, ob = _make(pa), _make(pb)
     flat.install_flat_adamw8bit(ob)

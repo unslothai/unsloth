@@ -181,6 +181,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
                 "is_active",
                 "created_at",
                 "setup_code_pending",
+                "setup_status",
                 "model_allowlist",
                 "login_alias",
                 "display_name",
@@ -317,6 +318,44 @@ def test_expired_setup_code_is_the_same_generic_401_as_wrong_password(auth_env):
     ]
     assert all(r.status_code == 401 for r in responses)
     assert len({r.content for r in responses}) == 1
+
+
+def test_account_list_says_which_accounts_have_not_finished_setup(auth_env):
+    client, _, _ = auth_env
+    codes = {name: create(client, name).json() for name in ("waiting", "expired", "spent", "done")}
+    with storage.get_connection() as conn:
+        conn.execute(
+            "UPDATE auth_user SET setup_code_expires_at = ? WHERE account_id = ?",
+            (
+                (datetime.now(timezone.utc) - timedelta(seconds = 1)).isoformat(),
+                codes["expired"]["account"]["account_id"],
+            ),
+        )
+    assert login(client, "spent", codes["spent"]["setup_code"]).status_code == 200
+    session = login(client, "done", codes["done"]["setup_code"]).json()
+    changed = client.post(
+        "/api/auth/change-password",
+        headers = {"Authorization": "Bearer " + session["access_token"]},
+        json = {"current_password": codes["done"]["setup_code"], "new_password": "done-password"},
+    )
+    assert changed.status_code == 200
+    assert codes["waiting"]["account"]["setup_status"] == "pending"
+    rows = {
+        a["username"]: a["setup_status"]
+        for a in client.get("/api/accounts", headers = headers()).json()["accounts"]
+    }
+    assert rows == {
+        "unsloth": None,
+        "waiting": "pending",
+        "expired": "expired",
+        "spent": "password_not_set",
+        "done": None,
+    }
+    regenerated = client.post(
+        f"/api/accounts/{codes['expired']['account']['account_id']}/setup-code",
+        headers = headers(),
+    ).json()
+    assert regenerated["account"]["setup_status"] == "pending"
 
 
 def test_setup_consumption_is_atomic(auth_env):
@@ -773,6 +812,29 @@ def test_unknown_account_id_returns_404(matrix, method, suffix, payload):
     )
     assert response.status_code == 404
     assert response.json() == {"detail": "Account not found"}
+
+
+@pytest.mark.parametrize("chat", ["chat", None])
+def test_a_reply_that_ends_after_its_account_leaves_no_prompt(auth_env, chat):
+    from core.inference import turn_record
+    from state import active_generations
+
+    _, _, accounts = auth_env
+    storage.create_initial_user("alice", "alice-password", secrets.token_urlsafe(64))
+    account = storage.get_account("alice")
+    key = account.account_id, chat or "", "server"
+    try:
+        with active_generations.ActiveGeneration(
+            threading.Event(), thread_id = chat, account_id = account.account_id
+        ):
+            turn_record._SENT[key] = {}
+            accounts.retire_account_roots(account)
+            assert key not in turn_record._SENT
+            turn_record._SENT[key] = {}
+        assert key not in turn_record._SENT
+    finally:
+        turn_record._SENT.pop(key, None)
+        active_generations.reset_for_tests()
 
 
 def test_retirement_preserves_symlink_target_and_collision(auth_env, monkeypatch):

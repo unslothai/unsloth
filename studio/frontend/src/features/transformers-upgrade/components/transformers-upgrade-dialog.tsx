@@ -19,8 +19,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PackageIcon } from "@hugeicons/core-free-icons";
+import { PackageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   upgradeDialogActions,
@@ -66,7 +67,6 @@ export function TransformersUpgradeDialog() {
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        // Escape/overlay dismiss must not abandon an in-flight install.
         if (!next && !installing) resolve(false);
       }}
     >
@@ -138,13 +138,12 @@ export function TransformersUpgradeDialog() {
           {installable ? (
             <>
               {customCode ? (
-                // Installing forces 16-bit, so this is a 4-bit run's only path; the code scan follows.
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild={true}>
                     <Button variant="outline">
                       Other
                       <HugeiconsIcon
-                        icon={ArrowDown01Icon}
+                        icon={ChevronDownStandardIcon}
                         className="size-4"
                       />
                     </Button>
@@ -160,7 +159,6 @@ export function TransformersUpgradeDialog() {
                 disabled={installing}
                 className={cn(installing && "pointer-events-none")}
                 onClick={(event) => {
-                  // Keep the dialog open; the store closes it on success.
                   event.preventDefault();
                   void install();
                 }}

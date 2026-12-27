@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
@@ -26,13 +27,15 @@ import type { ModelPickTarget } from "../components/model-selector/types";
 import {
   DEFAULT_PER_MODEL_CONFIG,
   type PerModelConfig,
+  savedContextPin,
 } from "../model-config/per-model-config";
 import { sharedExtraArgsError } from "./extra-args";
 import {
   SHARED_CONFIG_FIELDS,
-  SHARED_CONFIG_KEYS,
   type SharedConfigKey,
   formatSharedConfigValue,
+  sharedConfigKeys,
+  validSharedField,
 } from "./fields";
 import {
   DESKTOP_RUN_CONFIG_URL_WARNING_LENGTH,
@@ -79,37 +82,42 @@ export function ShareRunConfigDialog({
   config: PerModelConfig;
   onClose: () => void;
 }) {
+  const t = useT();
   const id = useId();
+  const format = target.isGguf ? "gguf" : "mlx";
   const config = useMemo(
     () => ({
       ...sourceConfig,
       llamaExtraArgs: sourceConfig.llamaExtraArgs ?? null,
+      ...(format === "mlx" && {
+        customContextLength: savedContextPin(sourceConfig),
+      }),
     }),
-    [sourceConfig],
+    [sourceConfig, format],
   );
   const model = target.configId ?? target.id;
   const shareableModel = isShareableModelId(model);
   const fields = useMemo(
     () =>
-      SHARED_CONFIG_KEYS.filter((key) => config[key] !== undefined).map(
-        (key) => {
+      sharedConfigKeys(format)
+        .filter((key) => config[key] !== undefined)
+        .map((key) => {
           const error =
             key === "llamaExtraArgs" && config[key] !== null
               ? sharedExtraArgsError(config[key])
-              : SHARED_CONFIG_FIELDS[key].valid(config[key])
+              : validSharedField(format, key, config[key])
                 ? null
                 : (SHARED_CONFIG_FIELDS[key].error ??
                   "This value cannot be shared.");
           const detail =
             error === null
-              ? formatSharedConfigValue(key, config)
+              ? formatSharedConfigValue(key, config, t)
               : key === "llamaExtraArgs"
                 ? `Excluded: ${error} Edit Extra Arguments in Run settings to share them.`
                 : error;
           return { key, valid: error === null, detail };
-        },
-      ),
-    [config],
+        }),
+    [config, format, t],
   );
   const [includeModel, setIncludeModel] = useState(shareableModel);
   const [includeVariant, setIncludeVariant] = useState(
@@ -144,6 +152,7 @@ export function ShareRunConfigDialog({
           ...(includeVariant && target.ggufVariant
             ? { ggufVariant: target.ggufVariant }
             : {}),
+          ...(format === "mlx" ? { format } : {}),
           config: Object.fromEntries(
             [...selected].map((key) => [key, config[key]]),
           ),
@@ -157,6 +166,7 @@ export function ShareRunConfigDialog({
       model,
       includeVariant,
       target.ggufVariant,
+      format,
       destination,
     ],
   );
@@ -236,7 +246,7 @@ export function ShareRunConfigDialog({
             {target.ggufVariant &&
               choice(
                 "variant",
-                "GGUF variant",
+                format === "mlx" ? "Precision folder" : "GGUF variant",
                 includeVariant,
                 setIncludeVariant,
                 target.ggufVariant,

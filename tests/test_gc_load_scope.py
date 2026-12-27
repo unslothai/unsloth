@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gc.freeze() scope around from_pretrained: CPU only, the module is loaded by path (no unsloth import)."""
-
 import ast
 import gc
 import importlib.util
@@ -84,7 +82,6 @@ def test_nested_loads_freeze_once(scope, monkeypatch):
 
     @scope.gc_freeze_during_load
     def load(depth = 0):
-        # FastLanguageModel.from_pretrained dispatching to FastModel.from_pretrained.
         if depth < 2:
             load(depth + 1)
             after_inner[depth] = gc.get_freeze_count()
@@ -97,7 +94,7 @@ def test_nested_loads_freeze_once(scope, monkeypatch):
 
 
 def test_collected_heap_still_freezes(scope):
-    # Python 3.12 moves its static immortal objects into the permanent generation on every collection.
+    # Python 3.12 moves static immortal objects to the permanent generation on each collection.
     gc.collect()
     with scope.unsloth_gc_load_scope():
         assert scope._frozen_count is not None and scope._heap_frozen()
@@ -107,7 +104,7 @@ def test_collected_heap_still_freezes(scope):
 def test_caller_frozen_heap_left_alone(scope):
     gc.freeze()
     assert scope._heap_frozen()
-    # Frozen objects can die mid-scope, so assert no freeze / unfreeze call, not the count.
+    # Frozen objects can die mid-scope, so check the calls, not the count.
     calls, freeze, unfreeze = [], gc.freeze, gc.unfreeze
     gc.freeze, gc.unfreeze = (lambda: calls.append("freeze")), (lambda: calls.append("unfreeze"))
     try:
@@ -119,7 +116,7 @@ def test_caller_frozen_heap_left_alone(scope):
 
 
 def test_freeze_inside_load_is_kept(scope):
-    # The vLLM engine freezes its heap after start-up; unfreezing would undo that too.
+    # The vLLM engine freezes its heap after start-up; unfreezing would undo that.
     keep = []
     with scope.unsloth_gc_load_scope():
         keep.extend([object()] for _ in range(1000))
@@ -207,7 +204,7 @@ def _fake_walker(found):
 
 
 def test_zoo_heap_walk_sees_layers_loaded_before(scope, monkeypatch):
-    # A second load under another UNSLOTH_FORCE_FLOAT32 restamps the first model's live LoRA layers.
+    # A second load under another UNSLOTH_FORCE_FLOAT32 restamps live LoRA layers.
     import sys
     import types
 
@@ -259,7 +256,7 @@ def test_real_zoo_walker_restamps_frozen_layers(scope, monkeypatch):
 
     previous = make_forward("1")
     LoraLinear.forward = previous
-    layer = LoraLinear()  # the first model's layer, alive before the second load
+    layer = LoraLinear()
     with scope.unsloth_gc_load_scope():
         compiler._install_lora_forward_variant(LoraLinear, previous, make_forward("0"))
     assert layer.__dict__.get("_unsloth_force_float32") == "1"
@@ -296,7 +293,7 @@ def test_no_collect_before_freeze_without_device_memory(scope, monkeypatch):
     [((0, 0), False), ((1, 0), True), ((0, 1), True), (RuntimeError, True)],
 )
 def test_accelerator_memory_probe(scope, monkeypatch, allocated, expected):
-    # (current device, another device): a model on cuda:1 counts while cuda:0 is current.
+    # Tuple is (current device, another device).
     import sys
     import types
 
@@ -323,7 +320,7 @@ def test_accelerator_memory_probe_without_torch(scope, monkeypatch):
 
 
 def test_fla_routing_inside_load_leaves_heap_unfrozen(scope, monkeypatch):
-    # _route_fla_kernel thaws for its gc.get_referrers walk; its refreeze must not outlive the load.
+    # _route_fla_kernel thaws for gc.get_referrers; its refreeze must not outlive the load.
     pytest.importorskip("torch")
     import sys
     import types
@@ -357,16 +354,20 @@ def test_fla_routing_inside_load_leaves_heap_unfrozen(scope, monkeypatch):
     assert not scope._heap_frozen()
 
 
-def _decorators(tree, class_name):
+def _decorators(
+    tree,
+    class_name,
+    method = "from_pretrained",
+):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name == "from_pretrained":
+                if isinstance(item, ast.FunctionDef) and item.name == method:
                     return [
                         d.id if isinstance(d, ast.Name) else ast.unparse(d)
                         for d in item.decorator_list
                     ]
-    raise AssertionError(f"{class_name}.from_pretrained not found")
+    raise AssertionError(f"{class_name}.{method} not found")
 
 
 @pytest.mark.parametrize("class_name", ["FastLanguageModel", "FastModel"])
@@ -376,3 +377,13 @@ def test_from_pretrained_runs_inside_scope(class_name):
     decorators = _decorators(tree, class_name)
     # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.
     assert decorators[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+
+
+@pytest.mark.parametrize(
+    "file_name, class_name", [("llama.py", "FastLlamaModel"), ("vision.py", "FastBaseModel")]
+)
+def test_adapter_setup_runs_inside_scope(file_name, class_name):
+    with open(os.path.join(os.path.dirname(_SCOPE_PATH), file_name), encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    decorators = _decorators(tree, class_name, "get_peft_model")
+    assert decorators[:2] == ["staticmethod", "gc_freeze_during_peft"], decorators

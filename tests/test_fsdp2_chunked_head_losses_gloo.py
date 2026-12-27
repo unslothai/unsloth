@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chunked / fused lm_head losses (GKD, DPO family) under accelerate FSDP2, two gloo ranks on CPU.
-
-The models go through accelerate's real ``fsdp2_prepare_model`` (with Unsloth's hook). The chunked path
-reads ``lm_head.weight`` outside ``lm_head.forward``, so ``fsdp2_gather_output_head`` gathers the root and
-the head's unit first. Each case checks, on the same sharded model:
-- the chunked path engaged (its call counter moved);
-- loss and gradients (a trainable lm_head and a LoRA weight) match TRL's full-logits path;
-- ``UNSLOTH_FSDP2_CHUNKED_HEAD=0`` and FSDP1 keep the full-logits path.
-"""
+"""The chunked path reads lm_head.weight outside forward, so the root and head unit are gathered first."""
 
 from __future__ import annotations
 
@@ -42,7 +34,6 @@ def _causal_forward(
     attention_mask = None,
     **kwargs,
 ):
-    """Unsloth's CausalLM forward: hidden states as ``.logits`` under UNSLOTH_RETURN_HIDDEN_STATES=1."""
     from transformers.modeling_outputs import CausalLMOutputWithPast
 
     hidden = self.model(
@@ -131,7 +122,7 @@ def _gkd_case(rank, rr, model, teacher, accelerator):
         from trl.experimental.gkd.gkd_trainer import GKDTrainer
     except ImportError:
         from trl.trainer.gkd_trainer import GKDTrainer
-    # Unsloth's generated trainer keeps TRL's own body as _unsloth_trl_compute_loss: the full-logits path.
+    # _unsloth_trl_compute_loss is TRL's own body: the full-logits path.
     stock_loss = getattr(GKDTrainer, "_unsloth_trl_compute_loss", GKDTrainer.compute_loss)
     source = inspect.getsource(stock_loss).replace(
         "def _unsloth_trl_compute_loss(", "def compute_loss("
@@ -386,7 +377,7 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
         result["selected"] = chunked is not None
         with torch.no_grad():
             rr._unsloth_dpo_model_forward(model, ids, kwargs, False)
-        # Unsloth keeps the last block gathered after forward (backward starts there): only the root's own.
+        # Unsloth keeps the last block gathered for backward, so only the root's own modules are checked.
         result["unsharded"] = [n for n in _root_unsharded(model) if ".layers." not in n]
     return result
 
@@ -467,6 +458,7 @@ def _worker(rank, port, case, out_dir):
             result = _gkd_case(rank, rr, model, teacher, accelerator)
         else:
             result = _dpo_case(rank, rr, model, accelerator)
+        dist.barrier()  # the FSDP1 cases never talk: a rank that leaves first can cut off a joining peer
         if rank == 0:
             with open(os.path.join(out_dir, f"{case}.json"), "w") as f:
                 json.dump(result, f)

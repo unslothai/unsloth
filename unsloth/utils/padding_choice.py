@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unset padding_free: padded only on Linux CUDA with a measured capability; explicit padding_free
-always wins; UNSLOTH_PADDING_CHOICE sets the mode."""
+"""Chooses padded or padding-free batches when padding_free is unset."""
 
 import logging
 import math
@@ -23,8 +22,7 @@ _EFFICIENCY = (
     0.5  # fraction of the datasheet peak a LoRA step reaches when GPU bound (A100 measured 0.5)
 )
 _MAX_PADDED_GPU_S = 0.10  # padded micro batch GPU estimate below which the host dominates
-# Padded GPU-time thresholds per compute capability, measured on torch 2.14.1 (sm120 also torch
-# 2.10.0); unlisted capabilities keep padding-free.
+# Measured on torch 2.14.1; unlisted capabilities keep padding-free.
 _MAX_PADDED_GPU_S_BY_CAPABILITY = {
     (7, 5): 0.10,
     (8, 0): 0.10,
@@ -54,8 +52,6 @@ def estimate_microbatch_tokens(
     max_length = None,
     seed = 0,
 ):
-    """Expected real tokens, padded tokens and attention pairs (when padded) per micro batch;
-    batches drawn uniformly from lengths, padded to longest."""
     lengths = [int(x) for x in lengths if x is not None and int(x) > 0]
     if not lengths or batch_size < 1:
         return None
@@ -83,8 +79,7 @@ def choose_padding(
     load_in_4bit = False,
     capability = None,
 ):
-    """Returns (use_padding_free, reason, padded_gpu_s); capability is CUDA (major, minor), None
-    applies the default threshold, unmeasured capabilities keep padding-free."""
+    """capability is the CUDA (major, minor); None applies the default threshold."""
     if not peak_tflops or peak_tflops <= 0 or not linear_flops_per_token or not padded_tokens:
         return True, "no estimate", None
     max_gpu_s = _MAX_PADDED_GPU_S
@@ -108,10 +103,6 @@ def choose_padding(
             gpu_s,
         )
     return False, f"host bound (padded micro batch ~{gpu_s * 1e3:.0f} ms of GPU work)", gpu_s
-
-
-# ---------------------------------------------------------------------------------------------
-# Feature gathering. Every failure returns None, which keeps padding-free.
 
 
 def _sample_indices(
@@ -232,9 +223,7 @@ def _total_microbatches(config, n_rows):
 
 
 def _effective_max_length(model, config):
-    """The row cap training will use. This runs before the generated SFTTrainer init, which
-    replaces SFTConfig's default `max_length` with the model's `max_seq_length` and keeps only a
-    caller-set value below it (unsloth/models/rl.py), so mirror that precedence here."""
+    """Mirrors the max_length precedence of the generated SFTTrainer init (unsloth/models/rl.py)."""
     given = getattr(config, "max_length", None)
     default = None
     try:
@@ -276,8 +265,7 @@ def _decide(model, config, train_dataset, processing_class, formatting_func):
 
     if model is None or isinstance(model, str) or not hasattr(model, "modules"):
         return True, "model not loaded"
-    # Measured only on Linux + NVIDIA CUDA. ROCm / HIP (torch.cuda.is_available() is True there),
-    # Windows (slower host, triton-windows compile), XPU, MPS and CPU keep padding-free unchanged.
+    # ROCm needs its own check: torch.cuda.is_available() is True there.
     if getattr(torch.version, "hip", None):
         return True, "ROCm / HIP device (not measured)"
     if sys.platform == "win32":

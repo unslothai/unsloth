@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# $HasNvidiaSmi suppresses AMD and Intel detection, so presence must mean a healthy VEN_10DE
-# adapter.
-# Run: pwsh -NoProfile -File tests/studio/test_nvidia_adapter_presence.ps1
+# $HasNvidiaSmi suppresses AMD and Intel detection.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path

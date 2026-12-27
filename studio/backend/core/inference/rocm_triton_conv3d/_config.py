@@ -3,7 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/utils/conv_config_utils.py and aiter/ops/triton/configs/gfx1151/triton/conv/conv3d_*/DEFAULT.json (PR #6973); gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: the gfx1151 conv3d JSON tables inlined (NDHWC table unused, dropped); the same four-tier walk as get_conv_config().
+# Changes: the gfx1151 conv3d JSON tables inlined (NDHWC table and the Winograd per-size entries unused, dropped); the same four-tier walk as get_conv_config().
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -29,9 +29,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Conv3D kernel configs: the gfx1151 tables of ROCm/aiter PR #6973 and the four-tier lookup of aiter's
-``get_conv_config()`` (variant exact shape, exact shape, ``M_LEQ_<n>`` bucket, ``any``). Other gfx11 archs (explicit
-opt-in only) borrow the gfx1151 tables."""
+"""gfx1151 tables from ROCm/aiter PR #6973; other gfx11 archs (explicit opt-in only) borrow them."""
 
 from __future__ import annotations
 
@@ -359,125 +357,14 @@ TABLES = {
                 "BLOCK_N": 64,
                 "GROUP_SIZE_M": 8,
                 "num_stages": 1,
-                "num_warps": 2,
-            },
-            "shapes": {
-                "N=1,C=320,D=3,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 32,
-                    "BLOCK_M": 128,
-                    "BLOCK_N": 128,
-                    "GROUP_SIZE_M": 4,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=384,D=4,H=90,W=100,K=384,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 64,
-                    "BLOCK_M": 128,
-                    "BLOCK_N": 64,
-                    "GROUP_SIZE_M": 4,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=640,D=3,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 64,
-                    "BLOCK_M": 128,
-                    "BLOCK_N": 64,
-                    "GROUP_SIZE_M": 4,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
+                "num_warps": 4,
             },
         },
         "CONV3D-WINO-HW-F4X3-INPUT": {
-            "any": {"BLOCK_C": 256, "num_stages": 1, "num_warps": 4},
-            "shapes_ncdhw": {
-                "N=1,C=160,D=3,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=160,D=6,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=160,D=6,H=354,W=642,K=160,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 64,
-                    "num_stages": 1,
-                    "num_warps": 2,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=192,D=6,H=178,W=198,K=192,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 64,
-                    "num_stages": 1,
-                    "num_warps": 2,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=256,D=6,H=354,W=642,K=256,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=320,D=3,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=320,D=3,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 64,
-                    "num_stages": 1,
-                    "num_warps": 2,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=320,D=4,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=320,D=6,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-                "N=1,C=384,D=4,H=90,W=100,K=384,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 64,
-                    "num_stages": 1,
-                    "num_warps": 2,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=512,D=6,H=354,W=642,K=256,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 64,
-                    "num_stages": 1,
-                    "num_warps": 8,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=640,D=3,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_C": 128,
-                    "num_stages": 1,
-                    "num_warps": 4,
-                },
-            },
+            "any": {"BLOCK_T": 16, "BLOCK_C": 32, "num_stages": 1, "num_warps": 8},
         },
         "CONV3D-WINO-HW-F4X3-OUTPUT": {
-            "any": {"BLOCK_K": 256, "num_stages": 1, "num_warps": 8},
-            "shapes": {
-                "N=1,C=160,D=6,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 128,
-                    "num_stages": 1,
-                    "num_warps": 8,
-                },
-                "N=1,C=320,D=3,H=90,W=162,K=640,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 128,
-                    "num_stages": 1,
-                    "num_warps": 8,
-                    "waves_per_eu": 2,
-                },
-                "N=1,C=320,D=6,H=178,W=322,K=320,T=3,R=3,S=3,sd=1,sh=1,sw=1,pd=0,ph=0,pw=0,dd=1,dh=1,dw=1": {
-                    "BLOCK_K": 128,
-                    "num_stages": 1,
-                    "num_warps": 8,
-                },
-            },
+            "any": {"BLOCK_T": 16, "BLOCK_K": 32, "num_stages": 1, "num_warps": 8},
         },
     }
 }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each open re-reads the file, so a page the model edited shows the edit.
-
 import {
   type SandboxOpenFailure,
   sandboxHtmlLabels,
@@ -14,12 +12,11 @@ export type HtmlView = "preview" | "source";
 
 export type SandboxHtmlPorts = {
   load: (sessionId: string, file: string) => Promise<Blob>;
-  openPage: (page: { code: string; name: string; key: string; view: HtmlView }) => void;
+  openPage: (page: { sandbox: SandboxHtmlTarget; code: string; name: string; key: string; view: HtmlView }) => void;
 };
 
 export type SandboxHtmlTarget = { sessionId: string; file: string };
 
-/** False once the chat that asked is no longer on screen. */
 export type StillWanted = () => boolean;
 
 export type SandboxHtmlOpenResult =
@@ -31,7 +28,6 @@ export type SandboxHtmlTextResult =
   | { ok: false; reason: SandboxOpenFailure | "too-large" };
 
 export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
-  // Overlapping opens of one file share a fetch.
   const loading = new Map<string, Promise<Blob>>();
   const load = ({ sessionId, file }: SandboxHtmlTarget): Promise<Blob> => {
     const key = sandboxHtmlOpenKey(sessionId, file);
@@ -50,7 +46,6 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
     ): Promise<SandboxHtmlOpenResult> {
       try {
         const blob = await load(target);
-        // The size the tool result gave can be stale or absent.
         if (target.maxBytes !== undefined && blob.size > target.maxBytes) {
           return { ok: false, reason: "too-large" };
         }
@@ -58,6 +53,7 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
         // The tab would otherwise land in whichever chat is now showing.
         if (target.stillWanted && !target.stillWanted()) return { ok: true };
         ports.openPage({
+          sandbox: { sessionId: target.sessionId, file: target.file },
           code,
           name: sandboxHtmlLabels(target.file).title,
           key: sandboxHtmlOpenKey(target.sessionId, target.file),
@@ -97,7 +93,6 @@ export function createAutoOpenRegistry() {
 /** App-session lifetime: returning to a chat must not reopen its page. */
 export const sandboxHtmlAutoOpens = createAutoOpenRegistry();
 
-/** Per tool call, so a later call in the same reply that rewrites the page opens it again. */
 export function autoOpenClaimKey(
   messageId: string,
   toolCallId: string | null,
