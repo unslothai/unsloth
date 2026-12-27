@@ -4194,7 +4194,8 @@ def set_chat_project_working_folder(
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
-            "instructions_file = CASE WHEN working_folder IS ? THEN instructions_file END, "
+            "instructions_file = CASE WHEN working_folder IS ? AND working_folder IS ? "
+            "THEN instructions_file END, "
             "folder_skills = (folder_skills AND working_folder IS ?), working_folders = ? "
             "WHERE id = ?",
             (
@@ -4202,6 +4203,7 @@ def set_chat_project_working_folder(
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                path,
                 same_folder,
                 same_folder,
                 json.dumps(folders),

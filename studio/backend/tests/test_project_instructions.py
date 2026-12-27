@@ -152,11 +152,30 @@ def test_changing_working_folder_clears_the_file(env, tmp_path):
     repo.mkdir()
     path = str(repo.resolve())
     info = repo.stat()
-    studio_db.set_chat_project_working_folder("p1", path, (info.st_dev, info.st_ino))
+    _set_file("rules.md")
+    identity = (info.st_dev, info.st_ino)
+    assert (
+        studio_db.set_chat_project_working_folder("p1", path, identity)["instructionsFile"] is None
+    )
     (repo / "rules.md").write_text("Repo {{project_name}}", encoding = "utf-8")
     _set_file("rules.md")
     assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Repo Billing API"
+    assert (
+        studio_db.set_chat_project_working_folder("p1", path, identity)["instructionsFile"]
+        == "rules.md"
+    )
     assert studio_db.set_chat_project_working_folder("p1", None)["instructionsFile"] is None
+
+
+def test_missing_linked_folder_does_not_read_a_different_file(env, tmp_path):
+    (_folder(env) / "guide.md").write_text("Sandbox", encoding = "utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    info = repo.stat()
+    studio_db.set_chat_project_working_folder("p1", str(repo.resolve()), (info.st_dev, info.st_ino))
+    _set_file("guide.md")
+    repo.rmdir()
+    assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Typed rules."
 
 
 def test_only_the_owner_ui_can_select_a_file(env, monkeypatch):

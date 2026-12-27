@@ -178,13 +178,13 @@ def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Op
         return sources
     root = Path(project["rootPath"])
     sources.append(((root / "AGENTS.md", root / "CLAUDE.md"), None))
-    folder = project_folder(project)
+    folder = project_folder(project, fallback = True)
     if folder is not None:
         sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
     return sources
 
 
-def project_folder(project: dict) -> Optional[Path]:
+def project_folder(project: dict, *, fallback: bool = False) -> Optional[Path]:
     from storage.studio_db import available_project_working_folder
 
     if not is_owner_context() or project.get("archived") or not project.get("rootPath"):
@@ -192,6 +192,8 @@ def project_folder(project: dict) -> Optional[Path]:
     working = available_project_working_folder(project)
     if working:
         return Path(working)
+    if project.get("workingFolder") and not fallback:
+        return None
     sandbox = project.get("sandboxPath")
     root = os.path.realpath(project["rootPath"])
     if sandbox and os.path.realpath(sandbox).startswith(root + os.sep):

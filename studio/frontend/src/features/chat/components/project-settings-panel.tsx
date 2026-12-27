@@ -224,7 +224,7 @@ export function ProjectSettingsPanel({ project, showFolder = false, onDelete, cl
           <InstructionsFile
             key={JSON.stringify([project.id, project.instructionsFile, project.workingFolder])}
             project={project}
-            onSave={(instructionsFile) => holdSendsFor(change({ instructionsFile }, recount))}
+            onSave={(instructionsFile) => change({ instructionsFile }, recount)}
           />
         )}
       </ProjectSettingsSection>

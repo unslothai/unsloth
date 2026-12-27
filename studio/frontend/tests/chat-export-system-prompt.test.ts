@@ -38,6 +38,8 @@ import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.
 import {
   EMPTY_AGENTS_MD,
   composeChatInstructions,
+  trackProjectInstructions,
+  waitForProjectInstructions,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
 import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
@@ -190,6 +192,7 @@ function loadExporters(
     },
     composeChatInstructions,
     systemPromptClock,
+    waitForProjectInstructions,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,
@@ -276,6 +279,17 @@ test("model-bound instructions keep project instructions and AGENTS.md when the 
       "Keep this system prompt.",
   );
   assert.deepEqual(requests, ["/api/chat/projects/billing"]);
+});
+
+test("a pending instruction change finishes before either model-bound read", async () => {
+  const calls: string[] = [];
+  const { resolveChatInstructions } = loadExporters(["support"], [], [], {
+    authFetch: async () => { calls.push("typed"); return Response.json(PROJECTS.billing); },
+    getChatAgentsMd: async () => { calls.push("file"); return EMPTY_AGENTS_MD; },
+  });
+  trackProjectInstructions("billing", new Promise((resolve) => setTimeout(resolve, 20)).then(() => calls.push("saved")));
+  await resolveChatInstructions("support", "", "", undefined, { agentsMd: true });
+  assert.deepEqual(calls, ["saved", "typed", "file"]);
 });
 
 test("each send sees file edits immediately, while exports keep the saved text", async () => {

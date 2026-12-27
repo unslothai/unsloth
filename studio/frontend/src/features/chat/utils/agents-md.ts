@@ -8,6 +8,20 @@ export type AgentsMdRecord = {
 
 export const EMPTY_AGENTS_MD: AgentsMdRecord = { text: "" };
 
+const pendingInstructions = new Map<string, Promise<unknown>>();
+
+export function trackProjectInstructions(projectId: string, save: Promise<unknown>): void {
+  const pending = Promise.allSettled([pendingInstructions.get(projectId), save]);
+  pendingInstructions.set(projectId, pending);
+  void pending.then(() => {
+    if (pendingInstructions.get(projectId) === pending) pendingInstructions.delete(projectId);
+  });
+}
+
+export function waitForProjectInstructions(projectId: string) {
+  return pendingInstructions.get(projectId);
+}
+
 let agentsMdEdits = 0;
 
 export function forgetAgentsMd(): void {
