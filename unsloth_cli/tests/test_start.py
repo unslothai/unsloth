@@ -9438,7 +9438,6 @@ def test_pi_reasoning_flags_set_the_thinking_level(
     assert result.exit_code == 0, result.output
     assert "already running" not in result.output
     model = _pi_generated_model(tmp_path, as_subagent)
-    # samplingParams would override the level the user picks later in the session.
     assert "samplingParams" not in model
     assert model["reasoning"] is True
     assert model["thinkingLevelMap"].get("max") == ("max" if level == "max" else None)
