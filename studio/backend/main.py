@@ -3838,6 +3838,7 @@ _CROSSORIGIN = _re.compile(
 )
 
 
+@functools.lru_cache(maxsize = 1)
 def _strip_crossorigin(html_bytes: bytes) -> bytes:
     """crossorigin breaks fonts in Firefox HTTPS-Only over HTTP."""
     return _CROSSORIGIN.sub(rb"\1", html_bytes)
