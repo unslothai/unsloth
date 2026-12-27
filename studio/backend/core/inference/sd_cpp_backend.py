@@ -2858,6 +2858,7 @@ def _native_condition_images(
     from core.inference.diffusion_conditioning import (
         check_output_size,
         decode_condition_images,
+        fit_photo_to_output,
         match_source_size,
     )
 
@@ -2871,6 +2872,8 @@ def _native_condition_images(
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
+    if getattr(fam, "name", None) == "flux.1-kontext":
+        images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
         # Off by the grid's rounding only: scale it, the padding below would add a white border.
         sw, sh = images[0].size

@@ -174,6 +174,18 @@ def test_the_native_engine_makes_the_same_sizes(photo):
         assert (w, h) == size == Image.open(io.BytesIO(blobs[0])).size
 
 
+def test_the_native_engine_cuts_the_photo_instead_of_stretching_it():
+    x = np.tile(np.linspace(0, 255, 1920, dtype = np.float32), (1080, 1)).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(x).convert("RGB").save(buf, format = "PNG")
+    photo = base64.b64encode(buf.getvalue()).decode()
+    *_, blobs = bk._native_condition_images(
+        KONTEXT, photo, None, None, None, None, full_fidelity = False, pad_to_output = True
+    )
+    row = np.asarray(Image.open(io.BytesIO(blobs[0])))[384, :, 0].astype(float)
+    assert len(row) == 1360 and np.abs(row - (np.arange(1360) + 2.7) * 255 / 1365).max() <= 1.5
+
+
 def test_the_native_engine_reads_the_photo_as_large_as_a_larger_output():
     state = types.SimpleNamespace(family = KONTEXT)
     assert bk._request_ref_image_args(state, True, 2048, 1536) == "vae_input_max_pixels=3145728"
