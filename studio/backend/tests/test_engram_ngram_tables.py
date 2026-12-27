@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standalone ngram/ tables with no table shard (unslothai/unsloth#22460)."""
+"""Standalone tables published as ngram/<model>-ngram-<PRECISION>.gguf, with no table shard
+(ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF, unslothai/unsloth#22460)."""
 
 from __future__ import annotations
 
