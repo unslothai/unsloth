@@ -30,7 +30,7 @@ dataset_map = datasets.Dataset.map
 
 def recorded_map(self, *args, **kwargs):
     if str(kwargs.get("desc")).startswith("Caching reference log probs"):
-        written.append(kwargs["cache_file_name"])
+        written.append(kwargs.get("cache_file_name"))
     return dataset_map(self, *args, **kwargs)
 
 
