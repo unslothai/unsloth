@@ -687,6 +687,7 @@ def _stub_selection(
     install_kind = "linux-cuda",
 ):
     seen = []
+    monkeypatch.setattr(ilp, "detect_host", lambda **kw: _linux_host("x86_64"))
     monkeypatch.setattr(ilp, "diffusion_visual_server_backfill_needed", lambda *a, **k: False)
 
     def _select(

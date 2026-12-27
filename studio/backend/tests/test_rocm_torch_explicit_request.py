@@ -141,18 +141,14 @@ def _clean_env(extra: "dict | None" = None) -> dict:
     return env
 
 
-def _run_bash(
-    script: str,
-    *args: str,
-    env: "dict | None" = None,
-) -> subprocess.CompletedProcess[str]:
+def _run_bash(script: str, *, env: "dict | None" = None) -> subprocess.CompletedProcess[str]:
     # System32 bash is a WSL launcher, and the lifted functions can exceed Windows' argv limit.
     bash = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe" if os.name == "nt" else "bash"
     with tempfile.TemporaryFile() as source:
         source.write(script.encode("utf-8"))
         source.seek(0)
         return subprocess.run(
-            [bash, "-s", "--", *args],
+            [bash, "-s"],
             stdin = source,
             capture_output = True,
             text = True,
@@ -2215,29 +2211,18 @@ def test_the_host_that_did_ask_still_resolves_its_mask(stack, monkeypatch):
     assert _mask_probe_count(stack, monkeypatch, requested = True) > 0
 
 
-def test_an_escaped_mask_is_not_decoded_into_an_ordinal(stack):
-    """`awk -v vis=...` ESCAPE-PROCESSES its operand, so a literal four-character \061 arrived
-    inside awk as the ordinal 1 and the shell half selected the second card."""
-    script = "\n".join(
-        [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
+@pytest.mark.parametrize("mask, expected", [(r"\061", ""), ("1", "gfx1100")])
+def test_only_a_literal_ordinal_selects_the_second_device(stack, monkeypatch, mask, expected):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask)
+    script = (
+        _shell_function("_amd_mask_survivors")
+        + """
+_amd_mask_survivors 'gfx1010
+gfx1100' "$HIP_VISIBLE_DEVICES"
+"""
     )
-    out = _run_bash(script, "gfx1010\ngfx1100", "\\061")
-    assert out.returncode == 0, out.stderr
-    assert out.stdout == "", f"an escaped ordinal resolved a device: {out.stdout!r}"
-    os.environ["HIP_VISIBLE_DEVICES"] = "\\061"
-    try:
-        assert stack._hip_layer_mask_names_a_device(2) is False
-    finally:
-        os.environ.pop("HIP_VISIBLE_DEVICES", None)
-
-
-def test_a_plain_ordinal_still_selects_its_device(stack):
-    script = "\n".join(
-        [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
-    )
-    out = _run_bash(script, "gfx1010\ngfx1100", "1")
-    assert out.returncode == 0, out.stderr
-    assert out.stdout == "gfx1100", out.stdout
+    assert _bash(script, env = _clean_env({"HIP_VISIBLE_DEVICES": mask})) == expected
+    assert stack._hip_layer_mask_names_a_device(2) is bool(expected)
 
 
 def test_the_index_selector_does_not_inherit_a_previous_target(stack):
