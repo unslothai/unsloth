@@ -217,6 +217,7 @@ import {
   serializeById,
   sortGalleryItems,
   subscribeArchiveChanged,
+  notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import {
@@ -4299,10 +4300,10 @@ export function ImagesPage({
   const watchArriving = useCallback(() => {
     const turn = (arrivingWatch.current += 1);
     void watchArrivingImages(
-      () => refreshLoadedGallery(),
+      () => notifyGalleryChanged("images"),
       () => isMounted.current && arrivingWatch.current === turn,
     );
-  }, [refreshLoadedGallery]);
+  }, []);
 
   // generate-progress has no terminal record, so refresh the gallery on completion.
   const resumeGeneratePoll = useCallback(() => {
