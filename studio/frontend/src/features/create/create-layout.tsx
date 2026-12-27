@@ -11,7 +11,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
-  SidebarLeft01Icon,
+  PanelLeftIcon,
   ApiIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -322,7 +322,7 @@ export function ToolMenuChoice() {
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
-        <MenuIcon icon={SidebarLeft01Icon} />
+        <MenuIcon icon={PanelLeftIcon} />
         Side menu
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
