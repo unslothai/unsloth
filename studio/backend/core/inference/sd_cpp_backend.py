@@ -3743,10 +3743,17 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
 
 
 VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
-# Up to this size, memory the firmware reserves for an integrated GPU counts as part of the RAM.
 _IGPU_SMALL_SHARE_MIB = 8192
 # Left free beside the weights: a 2048 px picture took up to 10.5 GB with a decode in one piece.
 _IGPU_RESIDENT_ROOM_MIB = 12288
+# An encoder on the GPU changes the picture; a 2048 px decode in one piece took 6 GB of the RAM left to Windows.
+_IGPU_RESIDENT_FLAGS = (
+    *_SHARED_GPU_FLAGS,
+    sd_cpp_args_mod.LEGACY_DIFFUSION_FA,
+    "--vae-tiling",
+    "--vae-tile-size",
+    str(sd_cpp_args_mod.GPU_VAE_TILE_SIZES[0]),
+)
 
 
 def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
@@ -3769,7 +3776,7 @@ def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
 
 
 def _igpu_reserved_mib() -> int:
-    """Memory the firmware keeps for the only (AMD) GPU, outside the RAM Windows or Linux reports; 0 if small."""
+    """Memory the firmware keeps for the only AMD GPU, outside the RAM the system reports; 0 if small."""
     try:
         if sys.platform == "win32":
             from core.inference.llama_cpp import LlamaCppBackend
@@ -3799,34 +3806,28 @@ def _vulkan_card_free_mib(
     if not row.get("is_igpu"):
         return int(row["free_mib"]), int(row.get("total_mib") or 0) or None
     spare = _offload_host_spare_mib(files)
-    if spare is None:
-        return None, None
-    reserved = _igpu_reserved_mib()
-    own = _igpu_reserved_free_mib(row, reserved) if reserved else 0
-    return min(int(row["free_mib"]), max(0, spare) + own), None
-
-
-def _igpu_resident_flags(binary: Optional[str]) -> tuple[str, ...]:
-    """The offload's plan without its copies: an encoder on the GPU changes the picture, and a 2048 px decode in one
-    piece took 6 GB of the RAM left to Windows."""
-    flags = (*_SHARED_GPU_FLAGS, sd_cpp_args_mod.LEGACY_DIFFUSION_FA)
-    if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
-        return flags
-    return (*flags, "--vae-tiling", "--vae-tile-size", str(sd_cpp_args_mod.GPU_VAE_TILE_SIZES[0]))
+    return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
 
 
 def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     """Offloading would only copy the weights between two parts of the same RAM and fill the smaller one."""
-    reserved = _igpu_reserved_mib()
-    row = _vulkan_card_row(binary) if reserved else None
-    if row is None or not row.get("is_igpu"):
-        return False
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import file_mib
+    from core.inference.video_minimax_h3 import vulkan_device_is_amd
 
+    reserved = _igpu_reserved_mib()
+    # Asks only whether UNSLOTH_SD_CPP_VAE_GPU keeps the decode off the GPU.
+    if not reserved or not sd_cpp_args_mod.gpu_vae_tile_size(reserved, 0):
+        return False
+    row = _vulkan_card_row(binary)
+    # Linux: the reserved memory can be a Radeon card's beside the Intel GPU sd.cpp uses.
+    if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
+        return False
     # A lowered VRAM Budget keeps the offload that can enforce it.
-    if _user_budget_reserve_mib(reserved) > 0 or not sd_cpp_args_mod.sd_cpp_supports_flag(
-        binary, "--params-backend"
+    if (
+        _user_budget_reserve_mib(reserved) > 0
+        or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+        or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary)
     ):
         return False
     dit = file_mib(getattr(files, "diffusion_model", None))
@@ -3965,13 +3966,21 @@ def _cpu_backend_offload(
 def _steps_only_on_card(state: Any) -> Any:
     """For a lost Vulkan device: same object unless an offload load also encoded or decoded on the card."""
     flags = list(getattr(state, "offload_flags", ()) or ())
+    resident = tuple(flags[: len(_SHARED_GPU_FLAGS)]) == _SHARED_GPU_FLAGS
     if (
         getattr(state, "device", None) != "vulkan"
-        or not {"--offload-to-cpu", "--vae-tile-size"} <= set(flags)
+        or not (resident or "--offload-to-cpu" in flags)
+        or "--vae-tile-size" not in flags
         or {"--vae-on-cpu", "--backend"} & set(flags)
     ):
         return state
     files, binary = state.files, getattr(state.server, "binary", None)
+    if resident:
+        # Without the weights' copy in RAM the decode moves alone.
+        at = flags.index("--vae-tile-size")
+        size = _cpu_vae_tile_size(files, binary, getattr(state.family, "name", None))
+        flags[at : at + 2] = ["--vae-tile-size", str(int(size))] if size else []
+        return replace(state, offload_flags = (*flags, "--vae-on-cpu"))
     moved = _cpu_backend_offload(flags, files, binary, getattr(state.family, "name", None))
     if "--mmap" in flags:
         moved.append("--mmap")
@@ -4831,7 +4840,7 @@ class SdCppDiffusionBackend:
                     and (memory_mode or "").strip().lower() in ("", "auto")
                     and _igpu_reserved_holds_model(files, binary)
                 ):
-                    return placed, _igpu_resident_flags(binary)
+                    return placed, _IGPU_RESIDENT_FLAGS
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,

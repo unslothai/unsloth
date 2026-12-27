@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 from pathlib import Path
@@ -241,8 +242,9 @@ def test_the_text_encoder_has_to_fit_the_ram(shared_pc, missing, fits):
     assert (flags == RESIDENT) is fits
 
 
-def test_an_engine_without_the_flag_keeps_the_offload(shared_pc, monkeypatch):
-    monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: False)
+@pytest.mark.parametrize("lacks", ["sd_cpp_supports_flag", "sd_cpp_vae_tile_size_in_pixels"])
+def test_an_engine_without_the_flags_keeps_the_offload(shared_pc, monkeypatch, lacks):
+    monkeypatch.setattr(args_mod, lacks, lambda *_a: False)
     flags, _ = shared_pc(96)
     assert "--offload-to-cpu" in flags
 
@@ -265,14 +267,34 @@ def test_another_program_in_that_memory_is_counted(shared_pc, used, stays):
     # 4,897 MiB of weights and the room for a 2048 px picture.
     flags, _ = shared_pc(32, used = used)
     assert ("--offload-to-cpu" not in flags) is stays
-    # What is left there still counts for the decode.
-    assert stays or "--vae-on-cpu" not in flags
 
 
+@pytest.mark.parametrize("spare_mib", [500, 7_600])
 @pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
-def test_an_offload_the_user_chose_is_kept(shared_pc, asked_for):
-    flags, _ = shared_pc(96, **asked_for)
+def test_an_offload_the_user_chose_keeps_its_whole_plan(shared_pc, asked_for, spare_mib):
+    flags, _ = shared_pc(96, spare_mib = spare_mib, **asked_for)
     assert "--offload-to-cpu" in flags
+    assert flags == shared_pc(0, spare_mib = spare_mib, **asked_for)[0]
+
+
+def test_a_decode_kept_off_the_gpu_keeps_the_offload(shared_pc, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_VAE_GPU", "0")
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags and "--vae-on-cpu" in flags
+
+
+def test_the_memory_of_a_radeon_beside_an_intel_gpu_is_not_counted(shared_pc, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CARD", "Intel(R) Arc(TM) Graphics (MTL)")
+    flags, _ = shared_pc(24, "linux")
+    assert "--offload-to-cpu" in flags
+
+
+def test_a_lost_device_moves_the_decode_to_the_processor(monkeypatch):
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 512)
+    fields = {"device": "vulkan", "offload_flags": RESIDENT}
+    fields.update(dict.fromkeys(("files", "server", "family")))
+    state = dataclasses.make_dataclass("State", list(fields))(**fields)
+    assert bk._steps_only_on_card(state).offload_flags == (*RESIDENT[:-1], "512", "--vae-on-cpu")
 
 
 def test_a_lowered_vram_budget_keeps_the_offload(shared_pc, monkeypatch):
@@ -289,11 +311,9 @@ def test_the_switch_restores_the_offload_there_too(shared_pc, monkeypatch):
     assert "--offload-to-cpu" in flags and "--vae-on-cpu" in flags
 
 
-def test_the_free_part_is_counted_beside_free_ram(monkeypatch):
+def test_the_decode_of_an_offload_counts_only_free_ram(monkeypatch):
     # The Ryzen AI Max+ 395 with 96 of 128 GB for the graphics, read on 2026-12-26.
-    monkeypatch.setattr(bk, "_igpu_reserved_mib", lambda: 98_126)
     monkeypatch.setattr(bk, "_offload_host_spare_mib", lambda _files: 7_596)
     row = {**_row(0, 108_844, igpu = True), "total_mib": 114_573}
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: [row]))
-    free, _total = bk._vulkan_card_free_mib("/sd/sd-cli", types.SimpleNamespace())
-    assert free == 7_596 + 98_126 - (114_573 - 108_844)
+    assert bk._vulkan_card_free_mib("/sd/sd-cli", types.SimpleNamespace()) == (7_596, None)
