@@ -159,7 +159,7 @@ def _fsdp2_type():
     for path in (
         "torch.distributed.fsdp",
         "torch.distributed._composable.fsdp",
-    ):  # torch 2.6+, then 2.4 / 2.5
+    ):
         try:
             return importlib.import_module(path).FSDPModule
         except Exception:
@@ -168,8 +168,7 @@ def _fsdp2_type():
 
 
 def _flag_shards(model):
-    """A forward swaps FSDP2's shards for gathered copies, so PEFT sets requires_grad on the copies only. The optimizer
-    and the next gather read the shards."""
+    """PEFT flags only the gathered copies; copy the flag onto the shards the optimizer reads."""
     if (
         not torch.distributed.is_available()
         or not torch.distributed.is_initialized()

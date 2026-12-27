@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: scoring the reference with another adapter or none must leave training exactly as it was."""
-
 import multiprocessing
 import os
 
@@ -49,12 +47,11 @@ def _run(native, arm, tmp):
                 model(**inputs)
 
         def compute_loss(self, model, inputs, *args, **kwargs):
-            # As GRPO: the reference of a whole window is scored before its first micro-batch.
             if arm in ("first", "ref_adapter", "gathered", "off") and self.calls % 2 == 0:
                 self.reference(model, inputs)
             self.calls += model.training
             loss = super().compute_loss(model, inputs, *args, **kwargs)
-            if arm == "after_policy":  # as DPO and KTO
+            if arm == "after_policy":
                 self.reference(model, inputs)
             return loss
 
@@ -102,8 +99,6 @@ def _run(native, arm, tmp):
 
 
 def _flag_calls(native):
-    """The flags of the shards after each call, with a forward before it, against the same calls on an unsharded model."""
-
     def freeze(model):
         model.set_requires_grad("default", False)
 
@@ -197,7 +192,7 @@ def test_reference_scoring_keeps_adapter_gradients(tmp_path):
         assert isinstance(r, dict), r
         print("REFERENCE", rank, r)
         flipped, diff = r.pop("off")
-        if hasattr(PeftModel, "_reenable_on_fsdp_shards"):  # PEFT 0.22+ reaches the shards itself
+        if hasattr(PeftModel, "_reenable_on_fsdp_shards"):
             assert (flipped, diff) == (0, 0.0)
         else:
             assert flipped and diff > 1e-4, "the switch must bring the lost gradients back"
