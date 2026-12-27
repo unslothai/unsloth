@@ -45,7 +45,9 @@ _WORKER = textwrap.dedent(
     )
 
     import unsloth  # noqa: F401
-    from transformers import Gemma4Config, Gemma4ForConditionalGeneration
+    import transformers
+
+    name = "Gemma4" if hasattr(transformers, "Gemma4Config") else "Gemma3"  # transformers 4.x
     from transformers.trainer import Trainer
 
     def _fast_inner_training_loop(*args, **kwargs):
@@ -67,7 +69,7 @@ _WORKER = textwrap.dedent(
     from torch.distributed.device_mesh import init_device_mesh
 
     torch.manual_seed(0)
-    cfg = Gemma4Config(
+    cfg = getattr(transformers, name + "Config")(
         text_config = dict(
             hidden_size = 64,
             intermediate_size = 128,
@@ -95,7 +97,7 @@ _WORKER = textwrap.dedent(
             patch_size = 14,
         ),
     )
-    base = Gemma4ForConditionalGeneration(cfg)
+    base = getattr(transformers, name + "ForConditionalGeneration")(cfg)
     base.max_seq_length = 64
     base._old_generate = base.generate
     base.generate = types.MethodType(
