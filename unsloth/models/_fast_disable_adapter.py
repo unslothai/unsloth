@@ -5,7 +5,6 @@
 
 import contextlib
 import functools
-import importlib
 import os
 import warnings
 import weakref
@@ -156,15 +155,14 @@ def _untouched(model, layers, params, key, actives):
 
 
 def _fsdp2_type():
-    for path in (
-        "torch.distributed.fsdp",
-        "torch.distributed._composable.fsdp",
-    ):
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except Exception:
         try:
-            return importlib.import_module(path).FSDPModule
+            from torch.distributed._composable.fsdp import FSDPModule
         except Exception:
-            continue
-    return None
+            return None
+    return FSDPModule
 
 
 def _flag_shards(model):
