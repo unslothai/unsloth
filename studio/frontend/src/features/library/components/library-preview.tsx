@@ -709,6 +709,9 @@ export function LibraryPreview({
       title={item?.name ?? ""}
       onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
+      mark={
+        item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
+      }
       media={media}
       variant={wanted}
       itemKey={item?.id}

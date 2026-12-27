@@ -119,6 +119,7 @@ export interface VideoGenerateProgress {
   // How long the engine decodes, and the part of it that is done when it says so.
   phase_seconds?: number | null;
   phase_fraction?: number | null;
+  eta_without_decode?: boolean;
   preview?: string | null;
   preview_seq?: number;
   video?: GalleryVideo | null;

@@ -72,8 +72,9 @@ test("an erased place in a sky fits on every side, also where the model's tones 
   const cover = area(w, h, (x, y) => x >= 50 && x < 110 && y >= 40 && y < 80);
   const ring = area(w, h, (x, y) => x >= 30 && x < 130 && y >= 25 && y < 95);
   assert.ok(edit.patchIn(own, made, cover, ring, w));
+  const wanted = picture(w, h, sky);
   let worst = 0;
-  for (let i = 0; i < own.length; i++) if (i % 4 < 3) worst = Math.max(worst, Math.abs(own[i] - picture(w, h, sky)[i]));
+  for (let i = 0; i < own.length; i++) if (i % 4 < 3) worst = Math.max(worst, Math.abs(own[i] - wanted[i]));
   assert.ok(worst <= 1, `${worst} of 255`);
 });
 
