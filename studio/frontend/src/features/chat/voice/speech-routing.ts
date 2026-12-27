@@ -22,17 +22,18 @@ export interface RoutedSpeech {
 
 type SpeechRouter = (text: string) => RoutedSpeech | null;
 
-const routers = new Set<SpeechRouter>();
+const routers = new Map<SpeechRouter, string | undefined>();
 
-export function registerSpeechRouter(router: SpeechRouter): () => void {
-  routers.add(router);
+export function registerSpeechRouter(router: SpeechRouter, threadId?: string): () => void {
+  routers.set(router, threadId);
   return () => {
     routers.delete(router);
   };
 }
 
-export function routeSpeech(text: string): RoutedSpeech | null {
-  for (const router of routers) {
+export function routeSpeech(text: string, threadId?: string): RoutedSpeech | null {
+  for (const [router, owner] of routers) {
+    if (owner !== threadId) continue;
     const routed = router(text);
     if (routed) return routed;
   }

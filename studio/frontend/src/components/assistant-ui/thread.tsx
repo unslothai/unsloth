@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import "@/i18n/en/surfaces";
+import { useBoundRun } from "@/features/chat/use-bound-run";
 import { ChatActiveContext } from "@/features/chat/runtime-provider";
 import { mainThreadId, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { MemoryToolUI } from "./tool-ui-memory";
@@ -703,6 +704,7 @@ import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-at
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
+const ReplySettingsContext = createContext<ReturnType<typeof useBoundRun> | null>(null);
 export const ReplyReloadUnavailableContext = createContext<string | undefined>(undefined);
 
 const FOLLOW_UP_SHORTCUTS = {
@@ -2751,7 +2753,10 @@ export const Thread: FC<{
     return () => el.removeEventListener("scroll", onScroll);
   }, [viewportEl, applySpacerPx]);
 
+  const replySettings = useBoundRun(threadId);
+  useAuiEvent("thread.runEnd", replySettings.release);
   useAuiEvent("thread.runStart", () => {
+    replySettings.capture();
     runStartAtRef.current = performance.now();
     releaseSpacerExcess();
   });
@@ -2817,6 +2822,7 @@ export const Thread: FC<{
 
   return (
     <ChatActiveContext.Provider value={chatActive}>
+    <ReplySettingsContext.Provider value={replySettings}>
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
       <PageDragContext.Provider value={pageDragging || windowDragging}>
       <IntentAwareScrollProvider value={autoScrollContext}>
@@ -2954,6 +2960,7 @@ export const Thread: FC<{
       <DeleteMessageDialogMount />
       </PageDragContext.Provider>
     </GeneratedImageOverlayProvider>
+    </ReplySettingsContext.Provider>
     </ChatActiveContext.Provider>
   );
 });
@@ -4653,6 +4660,15 @@ const Composer: FC<{
   }, [aui, referenceThreadId]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
+  const parkedRun = useBoundRun(referenceThreadId);
+  useLayoutEffect(() => {
+    if (!savedSplit || !pendingSend) return;
+    useChatSplitStore.setState({ parked: true });
+    return () => useChatSplitStore.setState({ parked: false });
+  }, [savedSplit, pendingSend]);
+  useEffect(() => {
+    if (!threadIsRunning && !preStreamRunActive) parkedRun.release();
+  }, [threadIsRunning, preStreamRunActive, parkedRun]);
   const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
@@ -5466,6 +5482,7 @@ const Composer: FC<{
         | "settings" = "indexing",
     ) => {
       if (pendingSendRef.current) return;
+      parkedRun.capture(false);
       pendingSendRef.current = true;
       setPendingSend(true);
       const title =
@@ -5488,7 +5505,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [awaitingTranscript, cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend, parkedRun],
   );
 
   const steerParkedSend = useCallback(
@@ -5693,7 +5710,7 @@ const Composer: FC<{
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
-    if (inactivePane || hasPendingAttachments) return;
+    if (hasPendingAttachments || (inactivePane && !parkedRun.has(referenceThreadId))) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
     const answering = awaitsUserAnswer(aui.thread().getState().messages.at(-1));
@@ -5785,9 +5802,12 @@ const Composer: FC<{
       clearStoredDraft();
       // keep this synchronous so stale run state cannot drop the send after dismissing the toast.
       // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
+      if (inactivePane) parkedRun.bind();
       sendReservedComposer();
     }
   }, [
+    parkedRun,
+    referenceThreadId,
     pendingSend,
     inactivePane,
     hasPendingAttachments,
@@ -6646,11 +6666,12 @@ const Composer: FC<{
     () => (
       <ThreadDocumentsBar
         threadId={referenceThreadId}
+        focused={!inactivePane}
         besideProjectId={detached || splitOpen ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, detached, splitOpen, projectScope, handleIndexingChange],
+    [referenceThreadId, inactivePane, detached, splitOpen, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -8862,8 +8883,9 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const splitOpen = useChatSplitStore((s) => s.split !== null);
   const chatActive = useChatActive();
   const pairing = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
+  const replySettings = useContext(ReplySettingsContext);
   const autoContinuing =
-    (!splitOpen || (chatActive && !pairing)) &&
+    (!splitOpen || (chatActive && !pairing) || replySettings?.has(runThreadId)) &&
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
@@ -8891,10 +8913,11 @@ const ContinueMessageBarForLastMessage: FC = () => {
         const state = useChatRuntimeStore.getState();
         const lostFocus = (splitOpen || useChatSplitStore.getState().split) &&
           (state.threadScopedSettingsPending || state.activeThreadId !== runThreadId);
-        if (!stillThere || lostFocus) {
+        if (!stillThere || (lostFocus && !replySettings?.has(runThreadId))) {
           forgetAutoContinue(messageId);
           return;
         }
+        if (lostFocus) replySettings?.bind();
         holdAutoContinueRun(messageId, runThreadId);
         // Record BEFORE the run, even if unmounted, so an empty round spends its budget.
         recordAutoContinue(parentId);
@@ -8913,6 +8936,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
   }, [
     aui,
     autoContinuing,
+    replySettings,
     splitOpen,
     parentId,
     messageId,

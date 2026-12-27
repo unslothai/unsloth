@@ -3316,9 +3316,12 @@ function useStudioRuntimeAdapters(
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
-        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter())
+        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter(() => {
+            const item = aui.threadListItem().getState();
+            return item.remoteId ?? item.id;
+          }))
         : undefined,
-    [],
+    [aui],
   );
   const attachments = useMemo(() => {
     const server = new ServerDocumentAttachmentAdapter();

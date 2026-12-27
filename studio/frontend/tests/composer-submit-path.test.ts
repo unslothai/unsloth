@@ -150,6 +150,8 @@ function parkedSendDeps(behavior: string) {
     awaitsUserAnswer,
     cancelReplyRef: { current: null },
     pendingSend: true,
+    parkedRun: { has: () => false },
+    referenceThreadId: "own-chat",
     inactivePane: false,
     hasPendingAttachments: false,
     pendingSendRef: { current: true },

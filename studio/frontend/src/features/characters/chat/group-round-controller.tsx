@@ -2,16 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
-import { useChatRuntimeStore, withChatOwnedSettings } from "@/features/chat/stores/chat-runtime-store";
-import { chatOwnedSamplingKeys, withChatMaxTokens } from "@/features/chat/stores/compare-settings-store";
-import { persistChatModelSelection } from "@/features/chat/utils/chat-model-selection-persistence";
-import {
-  consumeQueuedChatRunSettings,
-  discardQueuedChatRunSettings,
-  registerQueuedChatRunSettings,
-  snapshotQueuedChatRunSettings,
-  type QueuedChatRunSettings,
-} from "@/features/chat/utils/queued-chat-run-settings";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useBoundRun } from "@/features/chat/use-bound-run";
 import { threadAutoReads } from "@/features/chat/voice/speech-routing";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -38,13 +30,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const running = useAuiState(({ thread }) => thread.isRunning);
   const ask = useAskToReply();
-  const roundSettings = useRef<QueuedChatRunSettings | null>(null);
-  const registration = useRef<number | null>(null);
-  const release = () => {
-    if (registration.current !== null) discardQueuedChatRunSettings(registration.current);
-    registration.current = null;
-  };
-  useEffect(() => release, [threadId]);
+  const round = useBoundRun(threadId);
   const seen = useRef<{ threadId: string | null; running: boolean }>({ threadId: null, running: false });
 
   useEffect(() => {
@@ -55,21 +41,11 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const finished = seen.current.threadId === threadId && seen.current.running && !running;
     seen.current = { threadId, running };
     if (running && threadId && (useCharactersStore.getState().scenes[threadId]?.cast.length ?? 0) > 1) {
-      const state = useChatRuntimeStore.getState();
-      roundSettings.current = consumeQueuedChatRunSettings(threadId) ??
-        (state.activeThreadId === threadId && !state.threadScopedSettingsPending
-          ? snapshotQueuedChatRunSettings(withChatMaxTokens(state, threadId), {
-              chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
-              chatThinking: withChatOwnedSettings(state).reasoningEnabled,
-              modelIntent: persistChatModelSelection.intent(),
-            })
-          : null);
+      round.capture();
       return;
     }
-    release();
+    round.release();
     if (!finished || !threadId) return;
-    const settings = roundSettings.current;
-    roundSettings.current = null;
     const scene = useCharactersStore.getState().scenes[threadId];
     if (!scene || scene.cast.length < 2) return;
     const messages = aui.thread().getState().messages;
@@ -87,7 +63,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const advance = () => {
       const state = useChatRuntimeStore.getState();
       const background = state.activeThreadId !== threadId || state.threadScopedSettingsPending;
-      if (background && !settings) {
+      if (background && !round.has(threadId)) {
         resume = useChatRuntimeStore.subscribe((s) => {
           if (s.activeThreadId !== threadId || s.threadScopedSettingsPending) return;
           resume?.();
@@ -105,9 +81,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
       }
       advancing.delete(threadId);
       if (aui.threads().getState().mainThreadId === threadId && !aui.thread().getState().isRunning) {
-        if (background && settings) {
-          registration.current = registerQueuedChatRunSettings([threadId], settings);
-        }
+        if (background) round.bind();
         markAutomaticRunStart(aui.threadListItem().getState().id);
         ask(next, name, background);
       }
@@ -118,7 +92,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
       window.clearTimeout(timer);
       advancing.delete(threadId);
     };
-  }, [running, threadId, mainThreadId, aui, ask]);
+  }, [running, threadId, mainThreadId, aui, ask, round]);
 
   useEffect(
     () => (focused && threadId ? registerAsk(threadId, ask, () => aui.thread().getState().messages) : undefined),

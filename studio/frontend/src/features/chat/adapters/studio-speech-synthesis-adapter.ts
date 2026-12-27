@@ -690,6 +690,12 @@ function speakWithBackendAudio(
 }
 
 export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
+  private readonly threadId?: () => string | undefined;
+
+  constructor(threadId?: () => string | undefined) {
+    this.threadId = threadId;
+  }
+
   static systemVoicesSupported(): boolean {
     return (
       typeof window !== "undefined" &&
@@ -711,7 +717,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     lang?: string,
     options?: { systemFallback?: boolean },
   ): SpeechSynthesisAdapter.Utterance {
-    const routed = routeSpeech(spokenText);
+    const routed = routeSpeech(spokenText, this.threadId?.());
     const voice = routed?.voice ?? null;
     // After routing: the reply picks the voice, the selection is what gets read.
     const selected = takeReadSelection();

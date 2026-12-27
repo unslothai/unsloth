@@ -971,10 +971,12 @@ function AttachmentTargetMenu({
 export function ThreadDocumentsBar({
   threadId,
   besideProjectId,
+  focused = true,
   onIndexingChange,
 }: {
   threadId: string | null;
   besideProjectId?: string | null;
+  focused?: boolean;
   onIndexingChange?: (active: boolean) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -1335,8 +1337,8 @@ export function ThreadDocumentsBar({
   ));
   const fileCount = documents.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
-    useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
-  }, [fileCount]);
+    if (focused) useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
+  }, [focused, fileCount]);
   const countSuffix = fileCount === 1 ? "1 file" : `${fileCount} files`;
   // Keep first in every branch's fragment, so a source move or deleting the active KB never remounts the dialog.
   const kbDialog = (

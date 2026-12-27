@@ -22,6 +22,7 @@ type ChatSplitState = {
   returnTo: string | null | undefined;
   dragging: boolean;
   runtimeRunning: boolean;
+  parked: boolean;
 };
 
 export const useChatSplitStore = create<ChatSplitState>(() => ({
@@ -29,6 +30,7 @@ export const useChatSplitStore = create<ChatSplitState>(() => ({
   returnTo: undefined,
   dragging: false,
   runtimeRunning: false,
+  parked: false,
 }));
 
 export function mainThreadId(
@@ -70,7 +72,8 @@ export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
   const id = state.split?.threadId;
   if (
     id &&
-    (state.runtimeRunning ||
+    (state.parked ||
+      state.runtimeRunning ||
       runtime.runningByThreadId[id] ||
       hasPreStreamRunReservation([id]))
   )

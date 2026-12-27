@@ -38,6 +38,16 @@ function runtime(active: string | null) {
   };
 }
 
+test("a parked send keeps the split open until cancelled or dispatched", () => {
+  const store = runtime("A");
+  changeSplit(store, chat("B"));
+  useChatSplitStore.setState({ parked: true });
+  assert.equal(changeSplit(store, null), false);
+  assert.equal(changeSplit(store, chat("C")), false);
+  useChatSplitStore.setState({ parked: false });
+  assert.equal(changeSplit(store, null), true);
+});
+
 test("New Chat follows the focused project even when the second chat has none", () => {
   for (const projectId of ["beta", null]) {
     const store = runtime("A");
@@ -235,7 +245,7 @@ test("a pane waiting for focus cannot send with the outgoing settings", () => {
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
   assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
-  assert.match(thread, /if \(inactivePane \|\| hasPendingAttachments\) return;/);
+  assert.match(thread, /inactivePane && !parkedRun\.has\(referenceThreadId\)/);
 });
 
 test("split project picks and research panels stay with the visible thread", () => {
