@@ -10,6 +10,7 @@ from typing import Any
 from utils.client_ip import (
     _is_loopback_ip,
     _normalize_addr,
+    _rightmost_header_value,
     request_from_managed_tunnel,
     trust_forwarded_headers,
 )
@@ -46,20 +47,23 @@ class ManagedTunnelProxyHeaders:
 
 
 def _rewrite_client_and_scheme(scope, client_header):
-    proto = None
+    protos = []
     addrs = []
     for name, value in scope.get("headers") or ():
         if name == b"x-forwarded-proto":
-            proto = value.decode("latin-1").strip()
+            protos.append(value.decode("latin-1"))
         elif name == client_header:
             addrs.append(value.decode("latin-1"))
     scope = dict(scope)
+    raw_proto = _rightmost_header_value(",".join(protos)) if protos else None
+    proto = raw_proto.lower() if raw_proto else None
     if proto in ("http", "https", "ws", "wss"):
         if scope["type"] == "websocket":
             scope["scheme"] = proto.replace("http", "ws")
         else:
-            scope["scheme"] = proto
-    visitor = _normalize_addr(",".join(addrs).rsplit(",", 1)[-1]) if addrs else None
+            scope["scheme"] = proto.replace("ws", "http")
+    raw_visitor = _rightmost_header_value(",".join(addrs)) if addrs else None
+    visitor = _normalize_addr(raw_visitor) if raw_visitor else None
     if visitor:
         scope["client"] = (visitor, 0)
     return scope

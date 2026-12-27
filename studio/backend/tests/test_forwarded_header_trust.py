@@ -310,3 +310,85 @@ def test_lan_keyless_inference_still_serves_a_direct_lan_client(_lan_listener):
 @pytest.mark.parametrize("header", _RELAY_HEADERS)
 def test_lan_keyless_inference_refuses_a_relayed_request(_lan_listener, header):
     assert kl.keyless_transport_allowed(_lan_request([header]), "inference") is False
+
+
+@pytest.mark.parametrize(
+    "proto, expected_scheme",
+    [
+        ("HTTPS", "https"),
+        ("http, https", "https"),
+        ("https, http", "http"),
+        ("wss", "https"),
+        ("WSS", "https"),
+        ("ws", "http"),
+        ("https, bogus", "http"),
+    ],
+)
+def test_forwarded_proto_handles_case_multi_hop_and_http_scheme_normalization(
+    _no_user, proto, expected_scheme
+):
+    headers = {
+        "host": _TUNNEL_HOST,
+        "cf-connecting-ip": "198.51.100.7",
+        "x-forwarded-proto": proto,
+    }
+    seen = _post_all(_served(cloudflare_url = _TUNNEL_URL), [headers], host = _TUNNEL_HOST)
+    assert seen[0]["scheme"] == expected_scheme
+    assert seen[0]["client"] == "198.51.100.7"
+
+
+@pytest.mark.parametrize(
+    "proto, expected_scheme",
+    [
+        ("HTTPS", "wss"),
+        ("http, https", "wss"),
+        ("https, http", "ws"),
+        ("WSS", "wss"),
+    ],
+)
+def test_websocket_forwarded_proto_handles_case_and_multi_hop(proto, expected_scheme):
+    captured = {}
+
+    async def capture(scope, receive, send):
+        captured["scheme"] = scope["scheme"]
+        captured["client"] = scope["client"]
+
+    state = types.SimpleNamespace(cloudflare_url = _TUNNEL_URL)
+    app = wrap_direct_server(capture, state, is_colab = False)
+    scope = {
+        "type": "websocket",
+        "scheme": "ws",
+        "client": ("127.0.0.1", 40000),
+        "headers": [
+            (b"host", _TUNNEL_HOST.encode()),
+            (b"cf-connecting-ip", b"198.51.100.7"),
+            (b"x-forwarded-proto", proto.encode()),
+        ],
+    }
+    asyncio.run(app(scope, None, None))
+    assert captured["scheme"] == expected_scheme
+    assert captured["client"] == ("198.51.100.7", 0)
+
+
+def test_trailing_empty_forwarded_for_entry_keeps_rightmost_proxy_ip(_no_user, monkeypatch):
+    seen = _post_all(
+        _served(is_colab = True),
+        [{"x-forwarded-for": "203.0.113.1, 10.0.0.2, ", "x-forwarded-proto": "HTTPS"}],
+        host = "8888-test.prod.colab.dev",
+    )
+    assert seen[0]["client"] == "10.0.0.2"
+    assert seen[0]["scheme"] == "https"
+
+    # An unparseable rightmost proxy entry must still not fall back to earlier client-supplied hops.
+    bad = _post_all(
+        _served(is_colab = True),
+        [{"x-forwarded-for": "203.0.113.1, not-an-ip", "x-forwarded-proto": "https"}],
+        host = "8888-test.prod.colab.dev",
+    )
+    assert bad[0]["client"] == "127.0.0.1"
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_TRUST_FORWARDED", "1")
+    req = _request("127.0.0.1", [("x-forwarded-for", "203.0.113.1, 198.51.100.9, ")])
+    assert client_ip(req) == "198.51.100.9"
+    bad_req = _request("127.0.0.1", [("x-forwarded-for", "203.0.113.1, not-an-ip")])
+    assert client_ip(bad_req) == "relayed:127.0.0.1"

@@ -42,6 +42,14 @@ def _normalize_addr(value: str | None) -> str | None:
         return None
 
 
+def _rightmost_header_value(raw: str) -> str | None:
+    for entry in reversed(raw.split(",")):
+        candidate = entry.strip()
+        if candidate:
+            return candidate
+    return None
+
+
 def header_fields(headers, name: str) -> str:
     """get() returns only the first field, and HAProxy appends one."""
     getlist = getattr(headers, "getlist", None)
@@ -58,7 +66,7 @@ def client_ip(request) -> str:
         # The leftmost XFF hop is spoofable.
         xff = header_fields(request.headers, "x-forwarded-for")
         if xff:
-            normalized = _normalize_addr(xff.rsplit(",", 1)[-1])
+            normalized = _normalize_addr(_rightmost_header_value(xff))
             if normalized:
                 return normalized
     if _is_loopback(peer):
