@@ -162,6 +162,7 @@ import {
   readLoadedStatus,
   readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
+  reasoningEffortSaved,
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
   saveSpeculativeType,
@@ -2768,7 +2769,8 @@ export function useChatModelRuntime() {
                     existingReasoningEffort,
                     reasoningEffortLevels,
                     loadResponse.reasoning_effort_default,
-                    !reloadingSameModel,
+                    // A level the user picked outlives a load; the model's default is for everyone else.
+                    !reloadingSameModel && !reasoningEffortSaved(),
                   )
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({

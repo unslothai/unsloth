@@ -336,6 +336,11 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
     localLoad,
     /const existingReasoningEffort =\s*\(pinHoldsLiveEffort\(\) \? takeEffortDisplacedByPin\(\) : null\) \?\?\s*useChatRuntimeStore\.getState\(\)\.reasoningEffort;/,
   );
+  // A load must not swap the level the user picked for the model's default.
+  assert.match(
+    localLoad,
+    /\? reasoningEffortOnLoad\(\s*existingReasoningEffort,\s*reasoningEffortLevels,\s*loadResponse\.reasoning_effort_default,[^)]*!reloadingSameModel && !reasoningEffortSaved\(\),\s*\)/,
+  );
   const statusApply = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
   assert.match(
     statusApply,
@@ -343,7 +348,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel && !reasoningEffortSaved\(\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   // parseInt stops at "e", so 1e5 read as 1.

@@ -336,8 +336,7 @@ export function applyActiveModelStatusToStore(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
-          hydratingExistingModel &&
-            (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
+          hydratingExistingModel && !reasoningEffortSaved(),
         )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
