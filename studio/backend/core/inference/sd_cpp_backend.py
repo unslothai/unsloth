@@ -3736,11 +3736,13 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
 
 
 VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
+# Up to this size, memory the firmware reserves for an integrated GPU counts as part of the RAM.
+_IGPU_SMALL_SHARE_MIB = 8192
+# Left free beside the weights: a 2048 px picture decodes in one piece.
+_IGPU_RESIDENT_ROOM_MIB = 12288
 
 
-def _vulkan_card_free_mib(
-    binary: Optional[str], files: Any
-) -> "tuple[Optional[int], Optional[int]]":
+def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
     """Only for a load without a device pin: it reads sd.cpp's default card."""
     if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
         "0",
@@ -3748,20 +3750,79 @@ def _vulkan_card_free_mib(
         "false",
         "no",
     ):
-        return None, None
+        return None
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
     except Exception as exc:  # noqa: BLE001 -- a failed reading keeps the CPU VAE
         logger.debug("sd_cpp.vae_gpu: Vulkan card unreadable: %s", exc)
-        return None, None
+        return None
     row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
-    if row is None or not row.get("free_mib"):
+    return row if row is not None and row.get("free_mib") else None
+
+
+def _igpu_reserved_mib() -> int:
+    """Memory the firmware keeps for the only (AMD) GPU, outside the RAM Windows or Linux reports; 0 if small."""
+    try:
+        if sys.platform == "win32":
+            from core.inference.llama_cpp import LlamaCppBackend
+            size = LlamaCppBackend._igpu_dedicated_memory_bytes(ordinals_are_vulkan = True)
+        else:
+            from core.inference.video_minimax_h3 import amdgpu_vram_reading
+            size = amdgpu_vram_reading()[1]
+    except Exception as exc:  # noqa: BLE001 -- unread counts as shared RAM
+        logger.debug("sd_cpp.placement: reserved GPU memory unreadable: %s", exc)
+        return 0
+    mib = int(size or 0) >> 20
+    return mib if mib > _IGPU_SMALL_SHARE_MIB else 0
+
+
+def _igpu_reserved_free_mib(row: dict, reserved: int) -> int:
+    """The driver's figures add the shared RAM; all use is taken to be in the reserved part."""
+    shared = max(0, int(row.get("total_mib") or 0) - reserved)
+    return max(0, min(reserved, int(row["free_mib"]) - shared))
+
+
+def _vulkan_card_free_mib(
+    binary: Optional[str], files: Any
+) -> "tuple[Optional[int], Optional[int]]":
+    row = _vulkan_card_row(binary)
+    if row is None:
         return None, None
     if not row.get("is_igpu"):
         return int(row["free_mib"]), int(row.get("total_mib") or 0) or None
     spare = _offload_host_spare_mib(files)
-    return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
+    if spare is None:
+        return None, None
+    reserved = _igpu_reserved_mib()
+    own = _igpu_reserved_free_mib(row, reserved) if reserved else 0
+    return min(int(row["free_mib"]), max(0, spare) + own), None
+
+
+def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
+    """Offloading would only copy the weights between two parts of the same RAM and fill the smaller one."""
+    reserved = _igpu_reserved_mib()
+    row = _vulkan_card_row(binary) if reserved else None
+    if row is None or not row.get("is_igpu"):
+        return False
+    from core.inference.diffusion_memory import _user_budget_reserve_mib
+    from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+
+    # sd.cpp's auto-fit takes no VRAM cap, so a lowered VRAM Budget keeps the offload it can enforce.
+    if _user_budget_reserve_mib(reserved) > 0:
+        return False
+    dit = file_mib(getattr(files, "diffusion_model", None))
+    weights = dit + sum(file_mib(getattr(files, f, None)) for f in ("vae", *TEXT_ENCODER_FIELDS))
+    free = _igpu_reserved_free_mib(row, reserved)
+    fits = bool(dit) and weights + _IGPU_RESIDENT_ROOM_MIB <= free
+    logger.info(
+        "sd_cpp.placement: %s MiB of weights %s the %s MiB free in the GPU's own %s MiB",
+        weights,
+        "stay in" if fits else "do not fit",
+        free,
+        reserved,
+    )
+    return fits
 
 
 def _offload_card_limit_mib(
@@ -4747,6 +4808,14 @@ class SdCppDiffusionBackend:
                     klass,
                     sd_cpp_listed_device(binary)[1] if binary else None,
                     gpu_ordinal,
+                ):
+                    unmeasured = False
+                elif (
+                    unmeasured
+                    and klass == "vulkan"
+                    and not cpu_offload
+                    and (memory_mode or "").strip().lower() in ("", "auto")
+                    and _igpu_reserved_holds_model(files, binary)
                 ):
                     unmeasured = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
