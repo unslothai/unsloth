@@ -28,7 +28,7 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
-    external_table_precision,
+    external_table_precisions,
     remember_listing,
     remember_plans,
     remembered_listing,
@@ -274,6 +274,7 @@ def _with_remembered_engram(
     if remembered is None:
         return response
     tables, own_by_quant = remembered
+    external = external_table_precisions(repo_id)
     cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
     # Without the Hub only a cached table or a quant's own one can load.
     on_disk = {(v.quant or "").lower() for v in response.variants if v.downloaded or v.partial}
@@ -289,7 +290,7 @@ def _with_remembered_engram(
         # A quant with no table shard has its own table as a standalone file.
         if v.downloaded and (
             cached.get(own)
-            if external_table_precision(repo_id, v.quant)
+            if v.quant.lower() in external
             else _all_shards_cached(repo_id, v.filename, pinned_to)
         ):
             ready.insert(0, own)
@@ -2900,6 +2901,9 @@ async def get_gguf_variants_answer(
         def _is_fully_downloaded(variant) -> bool:
             quant = variant.quant.lower()
             requirement = requirements_by_quant.get(quant)
+            if requirement and requirement.engram_shard in requirement.engram_tables:
+                # The backbone alone meets the quant byte count even without a table.
+                return bool(_engram_ready(requirement, False))
             # Non-mmproj drafters must be present, else the loader fetches gigabytes with no Downloads row.
             companions = _non_mmproj_companions(requirement)
             if (
@@ -3027,8 +3031,9 @@ async def get_gguf_variants_answer(
             own = requirement.engram_precision if requirement is not None else None
             if own is None:
                 return []
-            ready = [own] if downloaded else []
             shard = requirement.engram_shard
+            external = shard in requirement.engram_tables
+            ready = [own] if downloaded and not external else []
             rest = frozenset(name for name in requirement.main_filenames if name != shard.path)
             companions = _non_mmproj_companions(requirement)
             backbone = any(
@@ -3041,6 +3046,8 @@ async def get_gguf_variants_answer(
                 not requirement.mmproj_filenames or _any_mmproj_cached(requirement.mmproj_filenames)
             )
             if backbone:
+                if external and _table_cached(shard.path, shard.size):
+                    ready.append(own)
                 ready += [
                     precision
                     for table in requirement.engram_tables

@@ -7003,11 +7003,31 @@ def _default_engram_precision(
     Hub load and for a cached Hub quant loaded by its path (the /v1 auto-switch)."""
     repo = hf_repo or hf_cache_repo_id(gguf_path)
     quant = hf_variant
-    if not quant and not hf_repo:
+    if not quant and repo and gguf_path:
         from utils.models.model_config import _gguf_variant_key
         relative = hf_cache_relative_path(gguf_path)
         quant = _gguf_variant_key(relative) if relative else None
-    return external_table_precision(repo, quant)
+    precision = external_table_precision(repo, quant)
+    if precision or not repo or not gguf_path or not _SHARD_FULL_RE.match(gguf_path):
+        return precision
+
+    # A manually populated Hub snapshot may predate the first online listing.
+    from core.inference.engram_tables import cached_engram_tables
+    from utils.models.model_config import _engram_table_shard_skipped
+
+    snapshot = _snapshot_dir_of(gguf_path)
+    if snapshot and (snapshot / "ngram").is_dir() and _engram_table_shard_skipped(Path(gguf_path)):
+        try:
+            choices = engram_tables(
+                (p.relative_to(snapshot).as_posix(), p.stat().st_size)
+                for p in cached_engram_tables(snapshot)
+                if p.parent.name == "ngram"
+            )
+        except OSError:
+            return None
+        if choices:
+            return choices[0].precision
+    return None
 
 
 @dataclass(frozen = True)
@@ -7163,7 +7183,7 @@ def _resolve_engram_swap(
     bundled = bundled_table(((name, sizes.get(name, 0)) for name in split), tables)
     if bundled is not None and bundled[1].precision == table.precision:
         return None
-    if bundled is None and len(split) == 1:
+    if bundled is None and len(split) == 1 and not _SHARD_FULL_RE.match(split[0]):
         own = _single_file_bundled_table(
             hf_repo, hf_variant, split[0], sizes.get(split[0]), hf_token, tables, offline, load_path
         )

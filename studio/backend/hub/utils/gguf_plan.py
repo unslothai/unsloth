@@ -53,7 +53,10 @@ class GgufVariantPlan:
         """Swaps the table shard, or adds the table to a single-file quant; no-op if same size, absent or unknown."""
         table = self.engram_table(precision)
         shard = self.engram_shard
-        if table is None or (shard is not None and table.size == shard.size):
+        if table is None or (
+            shard is not None
+            and (table == shard if shard in self.engram_tables else table.size == shard.size)
+        ):
             return self
         if shard is None and len(self.main_filenames) != 1:
             return self

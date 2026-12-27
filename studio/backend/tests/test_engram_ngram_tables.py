@@ -36,10 +36,9 @@ from core.inference.engram_tables import (  # noqa: E402
     cached_sizes,
     engram_table_precision,
     engram_tables,
-    external_table_precision,
 )
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E402
-from hub.utils.gguf import is_engram_table_path, pick_best_gguf  # noqa: E402
+from hub.utils.gguf import pick_best_gguf  # noqa: E402
 from hub.utils.gguf_plan import build_gguf_variant_plans  # noqa: E402
 
 REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
@@ -80,7 +79,6 @@ class TestNames:
     )
     def test_ngram_tables_are_tables_like_engram_ones(self, path, precision):
         assert engram_table_precision(path) == precision
-        assert is_engram_table_path(path)
 
     @pytest.mark.parametrize(
         "path",
@@ -98,7 +96,6 @@ class TestNames:
     )
     def test_other_files_are_not_tables(self, path):
         assert engram_table_precision(path) is None
-        assert not is_engram_table_path(path)
 
     def test_both_tables_are_listed_most_precise_first(self):
         tables = engram_tables(ISTA_LISTING.items())
@@ -119,16 +116,33 @@ class TestRows:
         assert sorted(v.quant for v in variants) == ["IQ2_S", "IQ3_S", "IQ3_XXS", "Q2_K_XL"]
         assert has_vision is True
 
+    def test_direct_hub_load_discovers_the_default(self, monkeypatch, listing_store):
+        from utils.models import model_config
+
+        monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+        monkeypatch.setattr(model_config, "_hub_was_silent", lambda repo: False)
+        monkeypatch.setattr(
+            model_config,
+            "_hub_model_info_slow_link",
+            lambda *a, **kw: SimpleNamespace(siblings = _siblings()),
+        )
+        variants, _ = model_config.list_gguf_variants(REPO)
+        assert len(variants) == 4
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
+
     def test_a_table_is_never_picked_as_the_best_quant(self):
         assert pick_best_gguf([BF16_TABLE, Q8_TABLE, IQ3_XXS]) == IQ3_XXS
         assert pick_best_gguf([BF16_TABLE, Q8_TABLE]) is None
 
     def test_a_cached_table_is_not_a_local_variant(self, tmp_path):
         from hub.utils.gguf import list_local_gguf_variants
+        from utils.models import model_config
 
         _write(tmp_path / IQ3_XXS, _gguf([("token_embd.weight", [8, 8], F16)], "qwen4"))
         _write(tmp_path / BF16_TABLE, _gguf([(PLE, [160, 1024], BF16)]))
         variants, _ = list_local_gguf_variants(str(tmp_path), model_root = str(tmp_path))
+        assert [v.quant for v in variants] == ["IQ3_XXS"]
+        variants, _ = model_config.list_local_gguf_variants(str(tmp_path), model_root = str(tmp_path))
         assert [v.quant for v in variants] == ["IQ3_XXS"]
 
     def test_a_local_folder_of_the_repo_lists_no_table_row(self, tmp_path):
@@ -266,20 +280,20 @@ class TestRememberedDefault:
 
     def test_a_quant_with_no_table_shard_loads_its_table_by_default(self, listing_store):
         et.remember_listing(REPO, self.TABLES, {"iq3_xxs": "BF16"}, external = ["IQ3_XXS"])
-        assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
-        assert external_table_precision(REPO.lower(), "iq3_xxs") == "BF16"
-        assert external_table_precision(REPO, "IQ2_S") is None
-        assert external_table_precision("Org/Other-GGUF", "IQ3_XXS") is None
-        assert external_table_precision(None, "IQ3_XXS") is None
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        assert et.external_table_precision(REPO.lower(), "iq3_xxs") == "BF16"
+        assert et.external_table_precision(REPO, "IQ2_S") is None
+        assert et.external_table_precision("Org/Other-GGUF", "IQ3_XXS") is None
+        assert et.external_table_precision(None, "IQ3_XXS") is None
 
     def test_a_quant_shipping_its_table_shard_has_no_default_swap(self, listing_store):
         et.remember_listing(REPO, self.TABLES, {"ud-iq1_s": "Q8_0"}, external = [])
-        assert external_table_precision(REPO, "UD-IQ1_S") is None
+        assert et.external_table_precision(REPO, "UD-IQ1_S") is None
 
     def test_a_later_listing_without_the_set_keeps_it(self, listing_store):
         et.remember_listing(REPO, self.TABLES, {"iq3_xxs": "BF16"}, external = ["iq3_xxs"])
         et.remember_listing(REPO, self.TABLES, {"iq3_xxs": "BF16", "q4": "Q8_0"})
-        assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
         assert et.remembered_listing(REPO)[1] == {"iq3_xxs": "BF16", "q4": "Q8_0"}
 
     @pytest.mark.parametrize(
@@ -329,7 +343,7 @@ class TestVariantsListing:
         _write(snap / Q8_TABLE, _gguf([(PLE, [160, 1024], Q8_0)]))
         cache = snap.parent.parent
         (cache / "refs").mkdir()
-        (cache / "refs" / "main").write_text("abc")
+        (cache / "refs" / "main").write_text("abc", encoding = "utf-8")
         sizes = {name: (snap / name).stat().st_size for name in (IQ3_XXS, BF16_TABLE, Q8_TABLE)}
         siblings = _siblings(sizes)
         variant = GgufVariantInfo(filename = IQ3_XXS, quant = "IQ3_XXS", size_bytes = sizes[IQ3_XXS])
@@ -340,8 +354,6 @@ class TestVariantsListing:
         return snap
 
     def test_the_downloaded_quant_offers_both_tables(self, repo):
-        import asyncio
-
         from hub.services.models import gguf_variants as gv
 
         response = asyncio.run(gv.get_gguf_variants_response(REPO))
@@ -354,24 +366,42 @@ class TestVariantsListing:
             ("BF16", True),
             ("Q8_0", True),
         ]
+        assert all(t.deletable for t in response.engram_tables)
         # Remembered, so a load naming no table reads the BF16 one with --ple.
-        assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
+
+    @pytest.mark.parametrize("alternate", [False, True])
+    def test_backbone_alone_does_not_make_the_default_ready(self, repo, alternate):
+        from hub.services.models import gguf_variants as gv
+
+        (repo / BF16_TABLE).unlink()
+        if not alternate:
+            (repo / Q8_TABLE).unlink()
+        row = asyncio.run(gv.get_gguf_variants_response(REPO)).variants[0]
+        assert row.engram_ready == (["Q8_0"] if alternate else [])
+        assert row.downloaded is alternate
+        assert row.partial is not alternate
 
 
 class TestLoadWithoutAListing:
     """The default table must not depend on the picker having listed the repo first."""
 
+    def test_cached_path_without_a_listing(self, tmp_path, listing_store):
+        from core.inference.llama_cpp import _default_engram_precision
+        snap = _ista_snapshot(tmp_path)
+        assert _default_engram_precision(None, None, str(snap / IQ3_XXS)) == "BF16"
+
     def test_a_v1_auto_download_remembers_the_default_table(self, listing_store, hub):
         from core.inference import openai_auto_download as auto_dl
 
         hub["info"] = _Info(_siblings())
-        assert external_table_precision(REPO, "IQ3_XXS") is None
+        assert et.external_table_precision(REPO, "IQ3_XXS") is None
         refusal = asyncio.run(auto_dl.maybe_auto_download(f"{REPO}:IQ3_XXS"))
         assert refusal.code == "model_downloading"
         assert hub["started"][0][:2] == (REPO, "IQ3_XXS")
         # The download fetched the BF16 table in place of the shard, so the load must read it.
-        assert external_table_precision(REPO, "IQ3_XXS") == "BF16"
-        assert external_table_precision(REPO, "IQ2_S") == "BF16"
+        assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
+        assert et.external_table_precision(REPO, "IQ2_S") == "BF16"
 
     def test_v1_never_offers_a_table_as_a_quant(self):
         from core.inference import openai_auto_download as auto_dl

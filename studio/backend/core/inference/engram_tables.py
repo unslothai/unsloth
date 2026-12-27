@@ -141,21 +141,20 @@ def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[s
     return (tables, own) if tables else None
 
 
-def external_table_precision(repo_id: Optional[str], quant: Optional[str]) -> Optional[str]:
-    """The table precision a quant loads by default when the repo publishes no table shard for
-    it, so the table is a standalone file read with --ple; None for every other quant."""
-    if not repo_id or not quant:
-        return None
+def external_table_precisions(repo_id: str) -> dict[str, str]:
     entry = _read_listings().get(repo_id.strip().lower())
     if not isinstance(entry, dict):
+        return {}
+    external, own = entry.get("external"), entry.get("own")
+    if not isinstance(external, list) or not isinstance(own, dict):
+        return {}
+    return {q: str(own[q]) for q in external if isinstance(q, str) and own.get(q)}
+
+
+def external_table_precision(repo_id: Optional[str], quant: Optional[str]) -> Optional[str]:
+    if not repo_id or not quant:
         return None
-    external = entry.get("external")
-    own = entry.get("own")
-    key = quant.strip().lower()
-    if not isinstance(external, list) or key not in external or not isinstance(own, dict):
-        return None
-    precision = own.get(key)
-    return str(precision) if precision else None
+    return external_table_precisions(repo_id).get(quant.strip().lower())
 
 
 def cached_engram_tables(snapshot: Path) -> list[Path]:
@@ -168,9 +167,7 @@ def cached_engram_tables(snapshot: Path) -> list[Path]:
         except OSError:
             continue
         tables += [
-            entry
-            for entry in entries
-            if engram_table_precision(f"{name}/{entry.name}") and entry.is_file()
+            entry for entry in entries if engram_table_precision(str(entry)) and entry.is_file()
         ]
     return tables
 
@@ -285,7 +282,7 @@ def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
 def standalone_table_cached(repo_id: str, precision: str) -> bool:
     wanted = precision.strip().upper()
     return any(
-        (engram_table_precision(f"{ENGRAM_FOLDER}/{entry.name}") or "").upper() == wanted
+        (engram_table_precision(str(entry)) or "").upper() == wanted
         for snapshot in repo_snapshots(repo_id)
         for entry in cached_engram_tables(snapshot)
     )
@@ -293,7 +290,8 @@ def standalone_table_cached(repo_id: str, precision: str) -> bool:
 
 def builtin_table_precisions(repo_id: str) -> set[str]:
     listing = remembered_listing(repo_id)
-    own = {p.upper() for p in listing[1].values()} if listing else set()
+    external = external_table_precisions(repo_id) if listing else {}
+    own = {p.upper() for q, p in listing[1].items() if q not in external} if listing else set()
     shards = _shard_tables(repo_snapshots(repo_id))
     return own | {(engram_table_precision(name) or "").upper() for name in shards}
 

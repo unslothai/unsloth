@@ -86,11 +86,7 @@ def _is_model_directory(d: Path) -> bool:
         if suffix == ".safetensors":
             return True
         if suffix == ".gguf":
-            return (
-                "mmproj" not in f.name.lower()
-                and not _is_mtp_drafter_path(f.name)
-                and not _is_imatrix_filename(f.name)
-            )
+            return _is_main_gguf_file(f)
         if suffix == ".bin":
             name = f.name.lower()
             return (
@@ -780,7 +776,7 @@ def _iter_hf_cache_model_files(path: Path) -> list[Path]:
     if not scan_is_dir(path):
         return files
     if any(
-        _is_main_gguf_filename(entry.name)
+        _is_main_gguf_file(entry)
         or _is_transformers_safetensors_weight_file(entry)
         or _is_checkpoint_weight_file(entry)
         for entry in drop_appledouble_metadata(files)

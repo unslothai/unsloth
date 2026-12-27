@@ -633,6 +633,7 @@ def suppress_grouped_gguf_file_rows(rows: Sequence[object]) -> list:
                 is_mmproj_filename(file.name)
                 or is_imatrix_filename(file.name)
                 or is_mtp_drafter_path(filename)
+                or is_engram_table_path(str(file))
                 or is_appledouble_metadata(file)
                 or is_big_endian_gguf_path(filename, _loader_quant(filename))
             ):
@@ -843,6 +844,7 @@ def dedupe_custom_gguf_rows(rows: Sequence[object]) -> list:
                     and not is_mmproj_filename(file.name)
                     and not is_imatrix_filename(file.name)
                     and not is_mtp_drafter_path(file.name)
+                    and not is_engram_table_path(str(file))
                     and not is_appledouble_metadata(file)
                 ]
             except OSError:
@@ -1253,14 +1255,14 @@ def list_partial_gguf_variants_from_state(
         main_filename: Optional[str] = None
         size_bytes = 0
         companion_bytes = 0
-        imatrix_only = False
+        non_model_only = False
         if manifest is not None:
             for expected in manifest.expected_files:
                 if not is_gguf_filename(expected.path):
                     continue
-                if is_imatrix_filename(expected.path):
+                if is_imatrix_filename(expected.path) or is_engram_table_path(expected.path):
                     # Older manifests can name an imatrix: it counts towards neither size.
-                    imatrix_only = True
+                    non_model_only = True
                     continue
                 if is_mtp_drafter_path(expected.path):
                     # MTP drafters download with every variant but aren't selectable; count their size.
@@ -1275,7 +1277,11 @@ def list_partial_gguf_variants_from_state(
                 size_bytes += max(0, int(expected.size or 0))
         if main_filename is None:
             # Older builds saved imatrix as a variant; skip it, but only when nothing eligible was found.
-            if imatrix_only or is_imatrix_filename(variant):
+            if (
+                non_model_only
+                or is_imatrix_filename(variant)
+                or is_engram_table_path(f"{variant}.gguf")
+            ):
                 continue
             main_filename = f"{variant}.gguf"
         variants.append(

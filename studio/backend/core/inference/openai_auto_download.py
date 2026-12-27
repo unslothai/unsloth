@@ -223,6 +223,10 @@ def _probe_remote_gguf_audio_type(
 
 
 def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
+    return _gguf_sizes_and_plans(siblings, repo_id)[0]
+
+
+def _gguf_sizes_and_plans(siblings, repo_id: str):
     from hub.utils.gguf import extract_quant_label as canonical_quant_label
     from hub.utils.gguf import _is_selectable_repo_gguf, gguf_variant_key, is_engram_table_path
     from hub.utils.gguf_plan import build_gguf_variant_plans
@@ -267,7 +271,7 @@ def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
             sizes[quant] = plan.download_size_bytes
         else:
             sizes[quant] = sizes.get(quant, 0) + int(getattr(sibling, "size", 0) or 0)
-    return sizes
+    return sizes, plans
 
 
 def _remaining_bytes(repo_id: str, plan, expected_bytes: int) -> int:
@@ -587,7 +591,7 @@ async def _admit_and_start(
         _release(active)
         return _gated_refusal(repo_id)
 
-    variants = _gguf_variants(getattr(info, "siblings", None), repo_id)
+    variants, plans = _gguf_sizes_and_plans(getattr(info, "siblings", None), repo_id)
     if not variants:
         _release(active)
         _mark_not_servable(repo_id, hf_token, endpoint)
@@ -646,9 +650,8 @@ async def _admit_and_start(
 
     expected_bytes = variants[variant]
     from core.inference.engram_tables import remember_plans
-    from hub.utils.gguf_plan import build_gguf_variant_plans, plan_for_variant
+    from hub.utils.gguf_plan import plan_for_variant
 
-    plans = build_gguf_variant_plans(list(getattr(info, "siblings", None) or []), repo_id)
     plan = plan_for_variant(plans, variant)
     # The load after this download may come by path, with no variants listing behind it.
     remember_plans(repo_id, plans)

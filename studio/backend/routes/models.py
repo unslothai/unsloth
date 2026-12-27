@@ -2774,7 +2774,11 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
 
     weights: list[tuple[Path, str]] = []
     for path in root.rglob("*"):
-        if not path.is_file() or not _is_main_gguf_filename(path.name):
+        if (
+            not path.is_file()
+            or not _is_main_gguf_filename(path.name)
+            or _is_engram_table_path(str(path))
+        ):
             continue
         if is_appledouble_metadata(path):
             continue
