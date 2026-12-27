@@ -1548,6 +1548,10 @@ function scheduleGenerationRecovery(
                     metadata: {
                       ...item.message.metadata,
                       custom: nextMetadata,
+                      // As in the tab that streamed it: a stopped reply shows no time until reopened.
+                      ...(nextMetadata.timing && nextMetadata.generationStatus !== "cancelled"
+                        ? { timing: nextMetadata.timing }
+                        : {}),
                     },
                   } as ThreadMessage,
                 }

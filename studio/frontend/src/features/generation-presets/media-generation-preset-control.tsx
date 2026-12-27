@@ -31,7 +31,8 @@ interface MediaGenerationPresetControlProps {
   onSelect: (name: string) => void;
   onSave: (name: string) => Promise<string | null>;
   onDelete: () => Promise<boolean>;
-  onImportFromImage?: () => void;
+  onImportFromFile?: () => void;
+  importLabel?: string;
   onPasteParameters?: () => void;
 }
 
@@ -44,7 +45,8 @@ export function MediaGenerationPresetControl({
   onSelect,
   onSave,
   onDelete,
-  onImportFromImage,
+  onImportFromFile,
+  importLabel = "Load settings from an image",
   onPasteParameters,
 }: MediaGenerationPresetControlProps) {
   const [open, setOpen] = useState(false);
@@ -242,18 +244,18 @@ export function MediaGenerationPresetControl({
               Reset to recommended
             </button>
           ) : null}
-          {onImportFromImage ? (
+          {onImportFromFile ? (
             <button
               type="button"
               disabled={saving}
               onClick={() => {
                 changeOpen(false);
-                onImportFromImage();
+                onImportFromFile();
               }}
               className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-3.5" />
-              Load settings from an image
+              {importLabel}
             </button>
           ) : null}
           {onPasteParameters ? (
