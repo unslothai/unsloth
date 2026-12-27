@@ -68,7 +68,7 @@ def test_the_timed_sizes(keeps):
         dict(card = None),
         dict(linux = False),
         dict(backend = "vulkan"),
-        dict(link = 7.9),  # PCIe 3 x8 or 4 x4
+        dict(link = 7.9),
         dict(link = None),
         dict(free_mib = 22 * 1024),
         dict(free_mib = 23553),
@@ -116,7 +116,6 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
     fuller = plans["f22900"][0]
     assert [H.flag(r[2], "--ubatch-size") for r in (new, old, fuller)] == ["2048", "1536", "2048"]
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == ctx
-    # Only what follows from the longer context differs.
     grows = {H.flag(r[2], f) for r in (new, fuller) for f in ("-c", "--preempt-ram")}
     assert [a for a in new[2] if a not in grows] == [a for a in fuller[2] if a not in grows]
     assert new[0]["env_added"] == fuller[0]["env_added"]

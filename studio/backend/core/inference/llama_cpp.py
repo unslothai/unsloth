@@ -13487,8 +13487,8 @@ _QWEN4_10GB_UBATCH_QUANT = "ud-q4_k_xl"
 _QWEN4_10GB_UBATCH_SKIP = 1536
 _QWEN4_10GB_UBATCH_MAX_FREE_MIB = 11264
 _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
-# An RTX 4090 that also drives a desktop: the longer context takes the raise to 2048 just under 0.9 of the experts (0.885).
-# Timed at 23,200 and 23,500 MiB free against 1536: 8K prompts 1.22x and 1.20x, writing the same (2026-12-27).
+# Desktop-driving 4090: the longer context takes 2048 to 0.885 of the experts, just under 0.9.
+# Timed at 23,200 and 23,500 MiB free vs 1536: 8K prompts 1.22x and 1.20x, writing the same (2026-12-27).
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
@@ -28207,7 +28207,6 @@ class LlamaCppBackend:
         binary: Optional[str],
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
-        """Whether the spilled raise to 2048 may cost a little more than the usual tenth of the resident experts."""
         if (
             architecture != "qwen4exp"
             or _QWEN4_10GB_UBATCH_QUANT not in os.path.basename(model_path or "").lower()
