@@ -60,7 +60,7 @@ from unsloth.models.tp_native import is_tensor_parallel
 wrapped = [bool(is_tensor_parallel(model)), bool(is_expert_parallel(model))]  # a CPU load leaves both to the Trainer
 tokens = set()
 if "loaded" in mode:
-    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0.input_layernorm")]
+    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0")]
     layers[0].register_forward_pre_hook(lambda m, a: tokens.add(a[0].shape[1]))
 if "tower" in mode and resume == "-":  # as after a run on images; a resumed run may only read it from the checkpoint
     with torch.no_grad():

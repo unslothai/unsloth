@@ -21,7 +21,7 @@ export function OnboardingMount() {
   const epoch = getAuthSessionEpoch();
   const pages = useOnboardingStore((s) => s.pages);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch is the trigger, so a switched account decides afresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch: account switched
   useEffect(() => {
     if (!settled || isAutomated(globalThis.navigator)) return;
     let cancelled = false;

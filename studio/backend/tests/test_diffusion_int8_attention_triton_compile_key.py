@@ -14,7 +14,7 @@ if T.triton is None:
 try:
     from triton._C.libtriton import native_specialize_impl
     from triton.backends.compiler import BaseBackend
-except Exception:  # noqa: BLE001 -- older Triton without the native specialiser
+except Exception:  # older Triton without the native specialiser
     pytest.skip("this Triton has no native_specialize_impl", allow_module_level = True)
 
 LENGTHS = (
@@ -37,7 +37,7 @@ LENGTHS = (
 
 
 def _key(kernel, args):
-    # The runtime int arguments of a launch, in order, against the kernel's non-constexpr parameters.
+    # A launch's int arguments, in order, against the kernel's non-constexpr parameters.
     params = [p for p in kernel.params if not p.is_constexpr]
     ints = []
     for p, a in zip(params, args):
