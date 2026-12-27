@@ -4830,6 +4830,11 @@ html[data-chat-font] .aui-root {
 		container-type: inline-size;
 	}
 
+	/* Size containers have no intrinsic width in a fit-content bubble. */
+	.aui-user-message-content .aui-md-table:not(.aui-md-table-dialog) {
+		container-type: normal;
+	}
+
 	.aui-md-table-scroll {
 		--md-table-fade-start: 0px;
 		--md-table-fade-end: 0px;
