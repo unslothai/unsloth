@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""GOLD weighs every answer token of an update once, however the rows are split over steps and processes."""
+
+import inspect
+import types
+
+import pytest
+import torch
+
+gold = pytest.importorskip("trl.experimental.gold.gold_trainer")
+rl = pytest.importorskip("unsloth.models.rl_replacements")
+
+TRL_LOSS = """    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        assert num_items_in_batch is None  # the mean of this micro-batch
+        loss = inputs["value"][:, 1:][inputs["labels"][:, 1:] != -100].mean() * model
+        return (loss, "outputs") if return_outputs else loss
+"""
+
+
+def _trainer(**extra):
+    ns = {"torch": torch, "_unsloth_gold_share": rl._unsloth_gold_share}
+    exec("class T:\n" + rl.gold_trainer_compute_loss("compute_loss", TRL_LOSS), ns)
+    trainer = ns["T"]()
+    trainer.__dict__.update(use_uld_loss = True, teacher_tokenizer = None)
+    trainer.args = types.SimpleNamespace(
+        n_gpu = 1, gradient_accumulation_steps = 2, average_tokens_across_devices = False
+    )
+    trainer.accelerator = types.SimpleNamespace(num_processes = 1)
+    trainer.__dict__.update(extra)
+    return trainer
+
+
+def _rows():
+    labels = torch.full((4, 9), -100)
+    for i, n in enumerate((1, 7, 3, 5)):
+        labels[i, 9 - n :] = 1
+    return [{"labels": x[None], "value": torch.rand(1, 9)} for x in labels]
+
+
+def _mean(rows):
+    kept = [r["value"][:, 1:][r["labels"][:, 1:] != -100] for r in rows]
+    return torch.cat(kept).mean()
+
+
+def test_the_repeated_batch_is_counted_once():
+    trainer, rows = _trainer(), _rows()
+    for window in (rows[:2], rows[2:]):
+        trainer._buffered_inputs = window
+        # The Trainer saw every row twice, or counted answers that were replaced.
+        got = sum(
+            trainer.compute_loss(1.0, x, num_items_in_batch = torch.tensor(99.0)) for x in window
+        )
+        torch.testing.assert_close(got, _mean(window))
+
+
+def test_two_processes_average_to_the_mean_of_all_tokens():
+    rows, total = _rows(), []
+    trainers = [_trainer(_buffered_inputs = rows[2 * i : 2 * i + 2]) for i in range(2)]
+    everywhere = sum((r["labels"][:, 1:] != -100).sum() for r in rows)
+    for trainer in trainers:
+        trainer.args.average_tokens_across_devices = True
+        trainer.accelerator = types.SimpleNamespace(
+            num_processes = 2, reduce = lambda x, reduction: total.append(x) or everywhere
+        )
+    losses = [
+        t.compute_loss(1.0, x, num_items_in_batch = 99) for t in trainers for x in t._buffered_inputs
+    ]
+    torch.testing.assert_close(sum(losses) / 2, _mean(rows))
+    assert len(total) == 2  # one reduction per update
+
+
+def test_without_a_buffer_the_count_of_the_trainer_is_used():
+    trainer, rows = _trainer(), _rows()
+    count = sum((r["labels"][:, 1:] != -100).sum() for r in rows)
+    got = sum(trainer.compute_loss(1.0, x, num_items_in_batch = count) for x in rows)
+    torch.testing.assert_close(got, _mean(rows))
+
+
+def test_a_teacher_with_another_tokenizer_gives_the_mean_of_the_steps():
+    trainer, rows = _trainer(teacher_tokenizer = object()), _rows()[:2]
+    got = sum(trainer.compute_loss(1.0, x, num_items_in_batch = torch.tensor(9)) for x in rows)
+    torch.testing.assert_close(got, sum(_mean([x]) for x in rows) / 2)
+
+
+def test_evaluation_and_outputs_are_untouched():
+    trainer, rows = _trainer(), _rows()
+    assert torch.equal(trainer.compute_loss(1.0, rows[1]), _mean(rows[1:2]))
+    assert trainer.compute_loss(1.0, rows[1], True, torch.tensor(7))[1] == "outputs"
+
+
+def test_trl_still_has_what_the_factor_reads():
+    source = inspect.getsource(gold)
+    assert all(
+        x in source for x in ("self.use_uld_loss", "self.teacher_tokenizer", "def compute_loss(")
+    )
+    assert 'reduction="batchmean"' in source  # the mean over the answer tokens of a micro-batch
