@@ -20,6 +20,7 @@ from core.inference.chat_template_helpers import (
 )
 from core.inference.tool_call_parser import (
     _ATTR_FUNC_OPEN_RE,
+    _GEMMA_JSON_NUMBER_RE,
     _MINIMAX_INVOKE_CLOSE,
     _MINIMAX_INVOKE_OPEN_RE,
     TOOL_XML_SIGNALS,
@@ -374,7 +375,11 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
             return None
         if end == start and kind in ("array", "object"):
             return ([] if kind == "array" else {}), end + len(closer)
-        return text[start:end], end + len(closer)
+        raw = text[start:end]
+        # M3 renders empty containers like "" and numbers and booleans like their strings.
+        if kind is None and (raw in ("", "true", "false") or _GEMMA_JSON_NUMBER_RE.fullmatch(raw)):
+            return None
+        return raw, end + len(closer)
     end = _WS_RE.match(text, pos).end()
     if not text.startswith(closer, end):
         return None
