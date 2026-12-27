@@ -13,7 +13,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
-from . import card_room_ahead, numpy_huge_pages
+from . import card_room_ahead
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_te_embed_host import merge_tied_token_tables
@@ -11514,28 +11514,28 @@ def request_fast_pins(pipe: Any) -> None:
         pass
 
 
-# "0": page-locked buffers use normal 4 KiB pages.
-LARGE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_LARGE_PIN_PAGES"
-_LARGE_PIN_MIN_BYTES = 8 << 20
+# "0": page-locked buffers use shared 4 KiB pages.
+PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
 
 
 def _host_mapping(nbytes: int) -> Any:
-    """In 2 MiB pages where Linux has them free: the kernel then sets up, locks and frees 512 times fewer pages."""
+    """Linux: private pages are set up and freed twice as fast as shared ones, 2 MiB pages many times faster."""
     import mmap
 
-    if (
-        nbytes >= _LARGE_PIN_MIN_BYTES
-        and hasattr(mmap, "MADV_HUGEPAGE")
-        and not _env_off(LARGE_PIN_PAGES_ENV)
-        and numpy_huge_pages.enough_free_ram()
-    ):
+    from utils.host_memory import free_mib
+
+    if hasattr(mmap, "MADV_DONTFORK") and not _env_off(PRIVATE_PIN_PAGES_ENV):
         room = mmap.mmap(-1, nbytes, flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
         try:
             room.madvise(mmap.MADV_DONTFORK)  # a forked child would copy private locked pages
-            room.madvise(mmap.MADV_HUGEPAGE)
-            return room
-        except OSError:  # a kernel without large pages
+        except OSError:
             room.close()
+            return mmap.mmap(-1, nbytes)
+        # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
+        if (free_mib() or 0) >= 2 * nbytes >> 20:
+            with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
+                room.madvise(mmap.MADV_HUGEPAGE)
+        return room
     return mmap.mmap(-1, nbytes)
 
 

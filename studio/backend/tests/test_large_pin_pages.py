@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Page-locked buffers use 2 MiB pages on Linux: a 24 GB encoder in 4 KiB pages takes seconds to lock and free."""
+"""Page-locked buffers on Linux: a 24 GB encoder in shared 4 KiB pages takes seconds to set up, lock and free."""
 
 import mmap
 import os
@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from core.inference import diffusion_memory as dm
-from core.inference import numpy_huge_pages as nhp
+from utils import host_memory
 
 MIB = 1 << 20
 
@@ -26,8 +26,8 @@ def driver(monkeypatch):
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *_a: None)
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda *_a: True)
-    monkeypatch.setattr(nhp, "_available_share", lambda: 0.8)
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_LARGE_PIN_PAGES", raising = False)
+    monkeypatch.setattr(host_memory, "_meminfo_mib", lambda _key: 1 << 20)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES", raising = False)
 
 
 def _flags(address: int) -> list:
@@ -63,28 +63,28 @@ def test_a_slab_asks_for_large_pages_and_stays_out_of_forked_children(driver):
 
 
 @linux
-@pytest.mark.parametrize(
-    "why", ["small", "little RAM", "RAM unknown", "switched off", "old kernel"]
-)
-def test_normal_pages_where_large_ones_do_not_help(driver, monkeypatch, why):
-    size = 32 * MIB
-    if why == "small":
-        size = 4 * MIB
-    elif why == "little RAM":
-        monkeypatch.setattr(nhp, "_available_share", lambda: 0.3)
-    elif why == "RAM unknown":
-        monkeypatch.setattr(nhp, "_available_share", lambda: None)
-    elif why == "switched off":
-        monkeypatch.setenv("UNSLOTH_DIFFUSION_LARGE_PIN_PAGES", "0")
-    else:
+@pytest.mark.parametrize("why", ["RAM full of files", "RAM unknown", "old kernel"])
+def test_no_large_pages_where_the_search_for_them_can_stall(driver, monkeypatch, why):
+    if why == "old kernel":
         monkeypatch.setattr(mmap, "MADV_HUGEPAGE", 9999)  # the kernel answers EINVAL
-    slab = dm.registered_pinned_empty(size)
-    assert "hg" not in _flags(slab.data_ptr() + size // 2)
-    assert "sh" in _flags(slab.data_ptr() + size // 2)
+    else:
+        free = 63 if why == "RAM full of files" else None
+        monkeypatch.setattr(host_memory, "_meminfo_mib", lambda _key: free)
+    slab = dm.registered_pinned_empty(32 * MIB)
+    flags = _flags(slab.data_ptr() + 16 * MIB)
+    assert "hg" not in flags and "sh" not in flags and "dc" in flags
     assert not slab.any()
 
 
-@pytest.mark.parametrize("attribute", ["MADV_HUGEPAGE", None])
+@linux
+def test_the_switch_restores_shared_pages(driver, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES", "0")
+    slab = dm.registered_pinned_empty(32 * MIB)
+    flags = _flags(slab.data_ptr() + 16 * MIB)
+    assert "hg" not in flags and "sh" in flags
+
+
+@pytest.mark.parametrize("attribute", ["MADV_HUGEPAGE", "MADV_DONTFORK", None])
 def test_every_system_gets_a_buffer(driver, monkeypatch, attribute):
     """macOS and Windows have no such advice."""
     if attribute:
