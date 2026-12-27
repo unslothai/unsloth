@@ -4245,6 +4245,17 @@ def _references_unpriced(fam: Any) -> bool:
     )
 
 
+def _denoiser_stream_window_mib(pipe: Any) -> int:
+    """MiB of transformer blocks a step holds beside its activations; 0 while no block streams."""
+    try:
+        from .diffusion_memory import _stream_window_mib, _streamed_group_count
+        if not _streamed_group_count(_offload_groups(pipe.transformer)):
+            return 0
+        return max(0, _stream_window_mib(pipe))
+    except Exception:  # noqa: BLE001 - unknown: the token price alone, as before
+        return 0
+
+
 def _flux3_guard_denoise_mib(
     fam: Any,
     state: Any,
@@ -4277,7 +4288,7 @@ def _flux3_guard_denoise_mib(
         rocm = is_rocm_torch(torch)
     except Exception:  # noqa: BLE001 - unknown device keeps the flat estimate
         return None
-    return flux3_conditioned_denoise_mib(
+    denoise = flux3_conditioned_denoise_mib(
         width = width,
         height = height,
         references = 1 + max(0, int(extra_images or 0)),
@@ -4288,6 +4299,8 @@ def _flux3_guard_denoise_mib(
         text_tokens = flux3_prompt_tokens(prompt_bytes),
         photo_pixels = _flux3_photo_area(source_size and (source_size, width, height)),
     )
+    # The rate was measured with the transformer resident: streamed blocks come on top.
+    return denoise and denoise + _denoiser_stream_window_mib(getattr(state, "pipe", None))
 
 
 def _calibrated_activation(
@@ -22089,7 +22102,9 @@ class DiffusionBackend:
                             measured_activation = guard_measured,
                             controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
-                            conditioned_denoise_mib = guard_flux3_denoise,
+                            # priced again on each call: a release above may have made the transformer stream
+                            conditioned_denoise_mib = guard_flux3_denoise
+                            and _flux3_denoise_mib(guard_batch),
                             advice = RequestAdvice(
                                 pictures = 0 if init_pil is None else 1 + len(ref_extra),
                                 lower_details = sorted(

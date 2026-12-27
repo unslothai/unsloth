@@ -272,6 +272,37 @@ def test_a_2k_edit_on_a_small_card_tiles_or_is_refused(ada, free, action):
     assert verdict.action == action
 
 
+# RTX 3060 12 GB, klein INT8 compiled, one photo: (its size where it is read at the output's size, output, whether the
+# whole transformer streamed, peak of a step in MiB above what was held). The peak falls into the first blocks, which
+# stream last: with only later blocks streamed the tokens alone cover it.
+MEASURED_3060 = [
+    (None, (2016, 1520), False, 1473),
+    ((4032, 3024), (2016, 1520), True, 2547),
+    (None, (1328, 1776), False, 1161),
+    ((3024, 4032), (1328, 1776), False, 1475),
+]
+
+
+def _streaming_pipe(monkeypatch, streams):
+    group = types.SimpleNamespace(stream = object(), _unsloth_resident = not streams)
+    monkeypatch.setattr(diff, "_offload_groups", lambda module: [group])
+    monkeypatch.setattr(dm, "_stream_window_mib", lambda pipe: 702)
+    return types.SimpleNamespace(transformer = object())
+
+
+@pytest.mark.parametrize("size,output,streams,peak", MEASURED_3060)
+def test_priced_step_covers_the_peaks_of_a_streamed_transformer(
+    ada, monkeypatch, size, output, streams, peak
+):
+    state = _state("int8")
+    args = (_FAM["flux.3-klein"], state, _Target(), True, 0, *output, 1)
+    alone = diff._flux3_guard_denoise_mib(*args, source_size = size)
+    state.pipe = _streaming_pipe(monkeypatch, streams)
+    priced = diff._flux3_guard_denoise_mib(*args, source_size = size)
+    assert priced == alone + (702 if streams else 0)
+    assert priced >= peak
+
+
 def test_call_site_unmeasured_tiers_keep_the_flat_estimate(ada):
     fam = _FAM["flux.3-klein"]
     args = (_Target(), True, 3, 2048, 2048, 1)
