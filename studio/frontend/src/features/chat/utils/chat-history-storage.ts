@@ -45,6 +45,7 @@ import {
   markChatThreadsDeleted,
 } from "./chat-thread-tombstones";
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
+import { isThreadIncognito } from "./incognito-threads";
 // eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
 import { setForkBoundary } from "../stores/fork-boundary-store";
 
@@ -71,20 +72,7 @@ function withStopReason(message: MessageRecord): MessageRecord {
   return metadata === message.metadata ? message : { ...message, metadata } as MessageRecord;
 }
 
-// Incognito is tagged at thread creation, never read from the live toggle.
-const incognitoThreadIds = new Set<string>();
-
-export function markThreadIncognito(threadId: string): void {
-  incognitoThreadIds.add(threadId);
-}
-
-export function unmarkThreadIncognito(threadId: string): void {
-  incognitoThreadIds.delete(threadId);
-}
-
-export function isThreadIncognito(threadId: string): boolean {
-  return incognitoThreadIds.has(threadId);
-}
+export { isThreadIncognito, markThreadIncognito, unmarkThreadIncognito } from "./incognito-threads";
 
 // Read live: initialize() clears newThreadId before persisting thread.
 const newThreadIdSources = new Set<() => string | null | undefined>();
@@ -1157,6 +1145,7 @@ function forgetChatThreads(threadIds: string[]): void {
 
 export async function saveStoredChatMessage(
   incoming: MessageRecord,
+  thread?: Promise<ThreadRecord | undefined>,
 ): Promise<MessageRecord> {
   const message = withStopReason(incoming);
   if (isThreadIncognito(message.threadId)) return message;
@@ -1168,7 +1157,7 @@ export async function saveStoredChatMessage(
     rememberRejectedPayload(message.threadId, message.id, payload);
     return message;
   }
-  await ensureStoredChatThread(message.threadId);
+  await (thread ?? ensureStoredChatThread(message.threadId));
   try {
     return await saveChatMessage(message, { coalesce: true });
   } catch (error) {

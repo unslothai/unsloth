@@ -60,6 +60,7 @@ function PhoneBar() {
     <header
       ref={ref}
       data-covering={title !== null || undefined}
+      data-floating-bar={title === null || undefined}
       className="modal-pe-live pointer-events-none sticky top-0 z-[45] -mb-[var(--studio-chat-header-height,48px)] flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-center gap-1 border-b border-transparent px-1 transition-colors duration-150 data-covering:pointer-events-auto data-covering:border-border/60 data-covering:bg-background"
     >
       <SidebarTrigger className="pointer-events-auto !size-[calc(40px*var(--ui-space-scale,1))]" />

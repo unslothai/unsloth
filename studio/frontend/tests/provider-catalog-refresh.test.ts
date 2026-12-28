@@ -228,7 +228,7 @@ test("a Custom connection offers the levels its server lists for each model", as
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [splash], connectionsEnabled: true });
+    store.setState({ providers: [splash] });
     up = false;
     const start = Date.now();
     await open(start);
@@ -333,7 +333,7 @@ test("a llama.cpp model still loading when Studio opened gets its thinking contr
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [connection], connectionsEnabled: true });
+    store.setState({ providers: [connection] });
     await open(0);
     assert.deepEqual([asked, caps().supportsReasoning], [1, false]);
     loading = false;

@@ -15,27 +15,34 @@ const ENABLED =
 
 const observers = new WeakMap<Element, IntersectionObserver>();
 
-const parkedWidths = new WeakMap<Element, number>();
+const parkedAt = new WeakMap<Element, { width: number; wide: boolean }>();
+
+// Parked, no scrollbar shows, but overflow still says whether one is needed.
+const isWide = (body: HTMLElement) => body.scrollWidth > body.clientWidth;
 
 function park(bodies: HTMLElement[]): void {
   const boxes = bodies.map((body) => ({
     body,
     width: body.offsetWidth,
+    wide: isWide(body),
     right: body.offsetWidth - body.clientWidth,
     bottom: body.offsetHeight - body.clientHeight,
   }));
-  for (const { body, width, right, bottom } of boxes) {
+  for (const { body, width, wide, right, bottom } of boxes) {
     body.style.setProperty("--parked-scrollbar-right", `${right}px`);
     body.style.setProperty("--parked-scrollbar-bottom", `${bottom}px`);
     body.setAttribute(SCROLLER_PARKED_ATTR, "");
-    parkedWidths.set(body, width);
+    parkedAt.set(body, { width, wide });
   }
 }
 
 export function resizeParkedScrollers(entries: Pick<ResizeObserverEntry, "target">[]): void {
   const bodies = entries
     .map(({ target }) => target as HTMLElement)
-    .filter((body) => body.offsetWidth > 0 && body.offsetWidth !== parkedWidths.get(body));
+    .filter((body) => {
+      const at = parkedAt.get(body);
+      return body.offsetWidth > 0 && (body.offsetWidth !== at?.width || isWide(body) !== at.wide);
+    });
   for (const body of bodies) body.removeAttribute(SCROLLER_PARKED_ATTR);
   park(bodies);
 }

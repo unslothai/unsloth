@@ -100,6 +100,35 @@ _FOLLOW_OS_MOTION_JS = """
 """
 
 
+def library_media_item(kind: str, record: dict[str, Any]) -> dict[str, Any]:
+    prompt = record.get("prompt") or ""
+    created_ms = int(record["created_at"] * 1000)
+    return {
+        "id": f"{kind}:{record['id']}",
+        "name": prompt,
+        "source": "generated",
+        "contentType": "video/mp4" if kind == "video" else "image/png",
+        "sizeBytes": 1024,
+        "createdAt": created_ms,
+        "updatedAt": created_ms,
+        "fileUrl": record["url"],
+        "threadId": None,
+        "threadTitle": None,
+        "textOnly": False,
+        "favorite": False,
+        "folderId": None,
+        "openedAt": None,
+        "model": None,
+        "archived": bool(record.get("archived")),
+        "media": {
+            "width": record.get("width"),
+            "height": record.get("height"),
+            "durationS": record.get("duration_s"),
+            "prompt": prompt,
+        },
+    }
+
+
 def follow_os_reduced_motion(ctx: Any) -> None:
     ctx.add_init_script(_FOLLOW_OS_MOTION_JS)
 

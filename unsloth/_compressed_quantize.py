@@ -50,14 +50,48 @@ def _has_mtp(config):
     return False
 
 
+_TOWERS = (
+    "visual visual_tokenizer vision_tower vision_model vision_encoder vision_adapter vision_projection vision_embed_tokens "
+    "audio_tower embed_vision embed_audio projector multi_modal_projector mm_projector connector aligner merger mlp_AR "
+    "resampler_model"
+).split()
+
+
 def compressed_ignore_patterns(config):
     """A re: prefix is re.match on the qualified name, else an exact name or parent class."""
-    ignore = ["lm_head"]
+    ignore = ["lm_head", "re:.*\\.lm_head$"]
     # Skip what RedHatAI/NVIDIA skip for Qwen3.5 / Qwen3-Next: shapes not divisible by group_size.
-    ignore += ["re:.*\\.linear_attn\\..*", "re:.*\\.visual\\..*", "re:.*mtp.*"]
+    ignore += ["re:.*\\.linear_attn\\..*", "re:.*mtp.*"]
+    # Calibration on text never runs image and audio parts: llm-compressor would write their weights as zeros.
+    ignore.append(f"re:(?:.*\\.)?(?:{'|'.join(_TOWERS)})(?:\\..*)?$")
     if _is_moe(config):
         ignore += ["re:.*\\.gate$", "re:.*\\.shared_expert_gate$"]
     return ignore
+
+
+def layers_text_skips(config):
+    # Llama 3.2 Vision has layers for the image between its text layers.
+    looking = getattr(getattr(config, "text_config", None), "cross_attention_layers", None)
+    return [f"re:.*\\.layers\\.{i}\\..*" for i in looking or ()]
+
+
+def linears_beside_the_text_model(model):
+    import torch
+
+    config = getattr(model, "config", None)
+    if getattr(config, "vision_config", None) is None:
+        return []
+    if getattr(config, "is_encoder_decoder", False):  # its text encoder is not in `get_decoder()`
+        return []
+    try:
+        text = {id(module) for module in model.get_decoder().modules()}
+    except (AttributeError, NotImplementedError):
+        return []
+    return [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and id(module) not in text
+    ]
 
 
 def _ignored_layers(config, model, scheme):
@@ -72,14 +106,17 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
+    kept = lambda name: name in ignore or any(
+        re.match(x[3:], name) for x in ignore if x.startswith("re:")
+    )
+    ignore += [name for name in linears_beside_the_text_model(model) if not kept(name)]
     odd = [
         name
         for name, module in model.named_modules()
         if size
         and isinstance(module, torch.nn.Linear)
         and module.in_features % size
-        and not any(re.match(x.removeprefix("re:"), name) for x in ignore if x.startswith("re:"))
-        and name not in ignore
+        and not kept(name)
     ]
     if odd:
         print(
@@ -629,9 +666,10 @@ def _recipe(args, model, samples, factors, ignored):
             return QuantizationModifier(
                 config_groups = {"group_0": groups}, ignore = ignored(config, model, groups)
             )
-    return QuantizationModifier(
-        targets = "Linear", scheme = args.scheme, ignore = ignored(config, model, args.scheme)
-    )
+    ignore = ignored(config, model, args.scheme)
+    if args.needs_calibration:
+        ignore += layers_text_skips(config)
+    return QuantizationModifier(targets = "Linear", scheme = args.scheme, ignore = ignore)
 
 
 def _rounded_for_lora(name, module, factors, rounding):
@@ -723,6 +761,7 @@ def _export_from_files(args, auto_model):
                 _out_of_memory,
                 trust_remote_code = args.trust_remote_code,
                 variant = args.variant,
+                folder_is_temporary = args.model_is_temporary,
             )
         except OSError:
             raise
@@ -760,6 +799,11 @@ def main():
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument(
+        "--model-is-temporary",
+        action = "store_true",
+        help = "files of --model may be deleted once read, if the disk is too full to keep them",
+    )
     ap.add_argument("--cpu", action = "store_true", help = "leave the card alone")
     ap.add_argument(
         "--or-cpu",
@@ -775,7 +819,8 @@ def main():
     try:
         _export(args)
     except Exception as e:
-        if args.cpu or not _out_of_memory(e):
+        # By name: `_shards` loads its module anew each time.
+        if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
             raise
         if args.or_cpu:
             print(
@@ -1023,7 +1068,7 @@ def _export_loaded(
     model.save_pretrained(args.out, save_compressed = True, **save_kwargs)
     if empty is not None:
         _shards().names_of_the_source(empty, args.model, args.out)
-        _shards().complete_ignore(empty, args.model, args.out)
+    _shards().complete_ignore(model if empty is None else empty, args.model, args.out)
     if _has_mtp(getattr(model, "config", None)):
         print(
             "Unsloth: WARNING - this model has MTP / speculative-decoding tensors that are not "

@@ -700,6 +700,54 @@ def test_listed_images_are_sized_in_the_folder_in_use_after_listing(client, monk
     assert _items(client)[0][f"image:{image}"]["sizeBytes"] == 3
 
 
+def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    first = _gallery_image("A boat")
+    meta = {"prompt": "Red sail", "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+    sources = {"init": {"id": first, "key": "0" * 64 + ".png"}}
+    edit = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
+    )["id"]
+    media = {key: item["media"] for key, item in _items(client)[0].items()}
+    assert not media[f"image:{first}"]["edited"]
+    assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
+
+
+@pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
+def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatch, path):
+    from core.inference import gallery_flags, image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    pinned, other = _gallery_image("A boat"), _gallery_image("A pier")
+    (image_gallery.gallery_dir() / ".flags.json").write_text(
+        json.dumps({"version": 1, "items": {pinned: {"pinned_at": 5.0}}}), encoding = "utf-8"
+    )
+    body = client.get(path).json()
+    favorites = body.get("ids") or [i["id"] for i in body["items"] if i["favorite"]]
+    assert favorites == [f"image:{pinned}"] and other
+    assert gallery_flags.read(image_gallery.gallery_dir()) == {}
+    client.patch("/api/library/items", json = {"id": f"image:{pinned}", "favorite": False})
+    assert client.get("/api/library/favorites").json()["ids"] == []
+
+
+def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._audio_items,))
+    script = "First line.\n\n" + "word " * 200
+    whole, short = _gallery_audio(script), _gallery_audio("Hello")
+    items = _items(client)[0]
+    listed = items[f"audio:{whole}"]["media"]
+    assert listed["promptCut"] and len(listed["prompt"]) == 500 and "\n" not in listed["prompt"]
+    assert items[f"audio:{short}"]["media"]["promptCut"] is False
+    url = "/api/library/items/prompt"
+    assert client.get(url, params = {"id": f"audio:{whole}"}).json() == {"prompt": script.strip()}
+    for missing in ("audio:gone", "upload:x", "nonsense"):
+        assert client.get(url, params = {"id": missing}).status_code == 404
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery
@@ -714,6 +762,17 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
+    assert item["media"].pop("orderAt") > 0
+    assert item["media"] == {
+        "width": 1,
+        "height": 1,
+        "durationS": 1,
+        "prompt": "A calm sea",
+        "promptCut": False,
+        "draft": False,
+        "edited": False,
+        "sourceId": None,
+    }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
     assert audio_gallery.audio_path(audio) is None
@@ -1639,6 +1698,36 @@ def test_storage_counts_what_the_audio_page_keeps_outside_its_clips(client, monk
         if path.is_file() and listed not in path.name
     )
     assert body["unlistedBytes"] == {"audio": hidden + 1000 + 500}
+
+
+def test_storage_counts_images_kept_with_an_edit(client, monkeypatch):
+    from core.inference import image_gallery, image_sources
+
+    monkeypatch.setattr(library, "_SOURCES", ())
+    assert "image" not in client.get("/api/library").json()["unlistedBytes"]
+    kept = image_gallery.gallery_dir() / image_sources.SOURCES_DIR
+    kept.mkdir(parents = True)
+    (kept / ("a" * 64)).write_bytes(b"x" * 700)
+    assert client.get("/api/library").json()["unlistedBytes"]["image"] == 700
+
+
+def test_an_unchanged_listing_is_not_sent_again_and_a_changed_one_is_packed(client, monkeypatch):
+    _upload(client, *((f"note-{n}.txt", b"words", "text/plain") for n in range(20)))
+    plain = client.get("/api/library", headers = {"Accept-Encoding": "identity"})
+    packed = client.get("/api/library", headers = {"Accept-Encoding": "gzip, br"})
+    assert "content-encoding" not in plain.headers and packed.headers["content-encoding"] == "gzip"
+    assert packed.json() == {**plain.json(), "disk": packed.json()["disk"]}
+    assert int(packed.headers["content-length"]) < int(plain.headers["content-length"]) / 2
+    assert packed.headers["cache-control"] == "no-store"
+
+    asked = {"If-None-Match": packed.headers["etag"]}
+    disk = library.disk_usage()
+    monkeypatch.setattr(library, "disk_usage", lambda: {**disk, "freeBytes": 5})
+    same = client.get("/api/library", headers = asked)
+    assert (same.status_code, same.content) == (304, b"")
+    _upload(client, ("new.txt", b"new", "text/plain"))
+    changed = client.get("/api/library", headers = asked)
+    assert changed.status_code == 200 and len(changed.json()["items"]) == 21
 
 
 def test_the_listing_reports_the_library_disk_and_the_sources_on_it(client, monkeypatch):

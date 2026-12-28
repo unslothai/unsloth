@@ -287,6 +287,57 @@ def _argv_for(tmp_path, monkeypatch, **kwargs):
     return _launched(tmp_path, monkeypatch, **kwargs)[1]
 
 
+@pytest.mark.parametrize("source", ["env", "argv"])
+@pytest.mark.parametrize("override_m3", [True, False])
+def test_tool_healing_uses_the_launched_template(tmp_path, monkeypatch, source, override_m3):
+    path = tmp_path / "own.jinja"
+    m3, generic = "]<]minimax[>[", "<tool_call>"
+    path.write_text(m3 if override_m3 else generic, encoding = "utf-8")
+    if source == "env":
+        monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", str(path))
+    backend, _ = _launched(
+        tmp_path,
+        monkeypatch,
+        os_label = "linux",
+        vendor = "cpu",
+        modern = True,
+        template = None,
+        architecture = "minimax-m3",
+        gguf_template = generic if override_m3 else m3,
+        extra_args = ["--chat-template-file", str(path)] if source == "argv" else None,
+    )
+    path.unlink()
+    assert (backend.passthrough_tool_format is not None) == override_m3
+
+
+@pytest.mark.parametrize(
+    "arch, model, enabled",
+    [
+        ("minimax-m3", "renamed.gguf", True),
+        ("minimax_m3", "custom", True),
+        (None, "unsloth/MiniMax-M3.1-Flash-GGUF", True),
+        (None, "MiniMax-M30", False),
+        (None, "MiniMax-M3/other.gguf", False),
+        ("qwen3", "MiniMax-M3", False),
+        ("minimax-m2", "MiniMax-M2", False),
+        ("minimax-m4", "MiniMax-M4", False),
+    ],
+)
+def test_only_m3_selects_the_native_healer(tmp_path, monkeypatch, arch, model, enabled):
+    backend, _ = _launched(
+        tmp_path,
+        monkeypatch,
+        os_label = "linux",
+        vendor = "cpu",
+        modern = True,
+        template = None,
+        gguf_template = "]<]minimax[>[",
+        architecture = arch,
+        model_identifier = model,
+    )
+    assert (backend.passthrough_tool_format is not None) == enabled
+
+
 @pytest.fixture(autouse = True)
 def _no_inherited_reasoning(monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_REASONING", raising = False)

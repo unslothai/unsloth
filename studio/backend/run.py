@@ -2526,6 +2526,13 @@ _PARALLEL_MAX = 64
 _PARALLEL_DEFAULT_PLAIN = 4
 
 
+def _say_what_windows_blocked(error: BaseException) -> None:
+    from utils.code_integrity import refused_library_message
+    message = refused_library_message(error, "Unsloth Studio", rest_works = False)
+    if message is not None:
+        print(f"\n{message}\n", file = sys.stderr, flush = True)
+
+
 def _drops_its_marker_on_failure(start):
     """Removes the startup marker on failure: an embedded host keeps running and no exit hook fires; a decorator since run_server signature is a contract."""
     import functools
@@ -2534,11 +2541,12 @@ def _drops_its_marker_on_failure(start):
     def started(*args, **kwargs):
         try:
             return start(*args, **kwargs)
-        except BaseException:
+        except BaseException as error:
             # Only with no live server thread: a sibling could clear a live backend's cache.
             thread = _server_thread
             if thread is None or not thread.is_alive():
                 _remove_startup_marker()
+            _say_what_windows_blocked(error)
             raise
 
     return started

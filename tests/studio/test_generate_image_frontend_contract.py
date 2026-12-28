@@ -26,14 +26,11 @@ def test_media_chat_tools_match_backend() -> None:
         r"export const MEDIA_CHAT_TOOLS[^=]*= new Set\(\[([^\]]*)\]\)", frontend
     )
     assert backend_set and frontend_set
-    assert (
-        _names(backend_set.group(1))
-        == _names(frontend_set.group(1))
-        == {
-            "generate_image",
-            "generate_video",
-        }
-    )
+    tools = _names(backend_set.group(1))
+    assert tools == _names(frontend_set.group(1))
+    assert tools >= {"generate_image", "generate_video"}
+    thread = source("components/assistant-ui/thread.tsx")
+    assert not [name for name in tools if f"{name}: " not in thread], "a media tool has no card"
     assert "...MEDIA_CHAT_TOOLS," in frontend
     assert "MEDIA_CHAT_TOOLS.has(" in source("components/assistant-ui/tool-fold-exemptions.ts")
 

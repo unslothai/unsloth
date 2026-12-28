@@ -53,6 +53,7 @@ def place(backend21, monkeypatch):  # noqa: F811
             monkeypatch.setattr(diff, name, lambda target, **kw: cards[0])
         monkeypatch.setattr(hp, "_other_card_memory", lambda *a: cards[1], raising = False)
         monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram)
+        monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: ram)
         return backend21
 
     return put

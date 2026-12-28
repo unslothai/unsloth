@@ -1273,6 +1273,8 @@ interface ModelRowProps {
   showVision?: boolean;
   quantChip?: string | null;
   tags?: string[];
+  note?: ReactNode;
+  about?: string;
   alignMeta?: "device" | "hub";
   showSize?: boolean;
   memory?: ModelMemorySource;
@@ -1302,6 +1304,8 @@ const ModelRowView = memo(function ModelRowView({
   showVision,
   quantChip,
   tags,
+  note,
+  about,
   alignMeta,
   showSize,
   memory,
@@ -1479,7 +1483,12 @@ const ModelRowView = memo(function ModelRowView({
               <span className="shrink-0 text-muted-foreground/80">/</span>
             </span>
           ) : null}
-          <span className="min-w-0 flex-1 truncate">
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              about ? "w-[calc(172px*var(--ui-space-scale,1))] shrink-0" : "flex-1",
+            )}
+          >
             <span
               ref={nameRef}
               onPointerEnter={onNameEnter}
@@ -1516,6 +1525,14 @@ const ModelRowView = memo(function ModelRowView({
               {tags.map((tag) => (
                 <QuantChip key={tag} label={tag} />
               ))}
+            </span>
+          ) : null}
+          {about ? (
+            <span className="ml-2 min-w-0 flex-1 truncate text-ui-12 text-muted-foreground">{about}</span>
+          ) : null}
+          {note ? (
+            <span className="ml-2 min-w-0 shrink-[99] truncate text-ui-11 text-muted-foreground">
+              {note}
             </span>
           ) : null}
         </span>
@@ -3915,6 +3932,7 @@ export function HubModelPicker({
   mediaCards,
   npu,
   rowFilter,
+  rowNote,
   moreModels,
   cpuLoad = false,
 }: {
@@ -3950,6 +3968,7 @@ export function HubModelPicker({
   mediaCards?: MediaListCards;
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
   moreModels?: {
     label: string;
     models: (ModelOption & {
@@ -6561,7 +6580,11 @@ export function HubModelPicker({
     const groups = [...byProvider.values()]
       .map((group) => ({
         ...group,
-        models: group.models.sort((a, b) => a.name.localeCompare(b.name)),
+        models: group.models.sort(
+          (a, b) =>
+            (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) ||
+            a.name.localeCompare(b.name),
+        ),
       }))
       .sort((a, b) => a.providerName.localeCompare(b.providerName));
     if (connectedSort === "provider") return groups;
@@ -7146,6 +7169,7 @@ export function HubModelPicker({
           <ModelRow
             label={more?.name ?? name}
             tags={tags}
+            note={rowNote?.(id)}
             hubUrl={hubRepoUrl(id)}
             tooltipText={
               more?.description ? (
@@ -7415,12 +7439,13 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={model.name}
+            about={model.description}
             tooltipText={
-              headless ? (
+              headless || model.description ? (
                 <>
                   {providerModelId}
                   <span className="block text-ui-10 mt-1">
-                    {model.providerName}
+                    {model.description ?? model.providerName}
                   </span>
                 </>
               ) : (
@@ -7997,7 +8022,9 @@ export function HubModelPicker({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
-                section === "downloaded"
+                showConnected
+                  ? "Search connected models"
+                  : section === "downloaded"
                   ? "Search local models"
                   : communityDiscoveryEnabled
                     ? "Search models"
@@ -9169,7 +9196,7 @@ function FineTunedRows({
                           exportType: "gguf",
                           ggufVariant: quant,
                         });
-                        await repinExportedGgufAfterDelete(adapter.id);
+                        await repinExportedGgufAfterDelete(adapter.id, quant);
                         onModelsChange?.({
                           id: adapter.id,
                           ggufVariant: quant,

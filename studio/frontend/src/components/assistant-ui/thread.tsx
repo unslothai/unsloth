@@ -297,7 +297,6 @@ import {
 import {
   NativeAttachmentDragContext,
   useNativeAttachmentTargetKey,
-  useNativeAttachmentOwnerScope,
 } from "@/features/native-intents";
 import { readAttachment, wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
 import {
@@ -328,6 +327,10 @@ import {
   runningReplyTail,
   ToolCallsPausedNotice,
 } from "@/features/chat";
+import { useChatIsRefused } from "@/features/token-limit/chat-limit";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
+import { offerStoppedReply } from "@/features/token-limit/stopped-reply";
+import { refreshTokenLimit } from "@/features/token-limit/store";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -696,7 +699,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
-import { useNativeAttachmentDrain } from "./use-native-attachment-drain";
+import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
@@ -3508,9 +3511,11 @@ const ComposerAnimated: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
+      <LimitBanner threadId={threadKey} />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -3942,8 +3947,10 @@ const Composer: FC<{
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey();
-  const nativeAttachmentOwnerScope = useNativeAttachmentOwnerScope();
+  const threadListItemRemoteId = useAuiState(
+    ({ threadListItem }) => threadListItem.remoteId,
+  );
+  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey(threadListItemId, threadListItemRemoteId);
   const nativeAttachmentTargetKeyRef = useRef(nativeAttachmentTargetKey);
   nativeAttachmentTargetKeyRef.current = nativeAttachmentTargetKey;
 
@@ -4006,12 +4013,11 @@ const Composer: FC<{
   // A parked send must not fire on a failed drop; assigned below.
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
-  const nativeAttachmentOwner = nativeAttachmentOwnerScope
-    ? JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? ""])
-    : threadListItemId ?? "";
+  const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
-    owner: nativeAttachmentOwner,
+    owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),
+    draftEpoch: threadListItemRemoteId === undefined ? draftEpoch : undefined,
     disabled,
     cancelQueuedSendRef,
   };
@@ -4032,9 +4038,6 @@ const Composer: FC<{
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
-  const threadListItemRemoteId = useAuiState(
-    ({ threadListItem }) => threadListItem.remoteId,
-  );
   const referenceThreadId = threadId ?? activeThreadId ?? null;
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
@@ -4081,7 +4084,7 @@ const Composer: FC<{
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4249,6 +4252,18 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
       void keepDraftFiles(previousKey, []);
     }
+    const next = composer.getState();
+    if (
+      previous.incognito &&
+      !incognito &&
+      !shareDraft &&
+      previous.draftThreadId === threadListItemRemoteId &&
+      !isThreadIncognito(threadListItemRemoteId) &&
+      (next.text || next.attachments.length > 0)
+    ) {
+      writeComposerDraft(draftKey, next.text);
+      pasteKeyShownRef.current = draftKey;
+    }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
         pasteKeyShownRef.current = null;
@@ -4398,7 +4413,7 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  const restoreDraftFiles = useDraftFiles(composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
+  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -7078,11 +7093,7 @@ const WebSearchToggle: FC = () => {
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7339,11 +7350,7 @@ const ComposerToolsMenu: FC<{
   );
   const [skillsSwitchOn] = useSkillsSwitch();
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7449,7 +7456,7 @@ const ComposerToolsMenu: FC<{
       const byRecent = [...rows].sort((a, b) => b.updatedAt - a.updatedAt);
       const pinnedIds = usePlusMenuPrefsStore.getState().pinnedPromptIds;
       const pinned = byRecent.filter((p) => pinnedIds.includes(p.id));
-      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.slice(0, 3));
+      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.filter((p) => !p.kind).slice(0, 3));
     } catch {
       // Clear on error: a stale list row would run its cached items.
       if (seq === recentSeqRef.current) setRecentPrompts([]);
@@ -7905,9 +7912,13 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const chat = aui.threadListItem().getState().id;
+            const pickOwner = () => {
+              const { id, remoteId } = aui.threadListItem().getState();
+              return detached ? id : nativeAttachmentOwner(id, useChatRuntimeStore.getState().draftEpoch, remoteId !== undefined);
+            };
+            const owner = pickOwner();
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => pickOwner() === owner);
           }}
         />
       </PlusMenuGroup>
@@ -8646,13 +8657,14 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // An interrupted tool-calling turn hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  const cutShort =
+    stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(
     () =>
-      stamped?.reason === "interrupted" && geminiReplayTurns.length === 0
+      cutShort && geminiReplayTurns.length === 0
         ? splitInterruptedToolTurn(messageContent)
         : null,
-    [stamped?.reason, messageContent, geminiReplayTurns],
+    [cutShort, messageContent, geminiReplayTurns],
   );
   const resumed = useMemo(() => {
     if (!toolTurn) return { partial, reasoning };
@@ -8767,6 +8779,28 @@ function useContinuation() {
   };
 }
 
+const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, onClick }) => {
+  const t = useT();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      className="shrink-0 gap-1.5 text-xs"
+      onClick={() => {
+        onClick();
+      }}
+    >
+      {retry ? (
+        <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
+      ) : (
+        <QueueResumeIcon className="size-3.5" />
+      )}
+      <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
+    </Button>
+  );
+};
+
 const ContinueMessageBar: FC = () => {
   const isLast = useAuiState(({ message }) => message.isLast);
   if (!isLast) {
@@ -8782,6 +8816,25 @@ const ContinueMessageBarForLastMessage: FC = () => {
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
+
+  const atTokenLimit = reason === "token_limit";
+  const refused = useChatIsRefused() && atTokenLimit;
+  const chatActive = useChatActive();
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
+  const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
+  const retryable = atTokenLimit && !resumable && !reloadUnavailable;
+  const goOn = useCallback(
+    () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
+    [aui, resumable, retryable, startContinuation],
+  );
+  const offered = atTokenLimit && chatActive;
+  useEffect(
+    () => (offered ? offerStoppedReply(threadKey, goOn) : undefined),
+    [offered, threadKey, goOn],
+  );
+  useEffect(() => {
+    if (atTokenLimit) void refreshTokenLimit();
+  }, [atTokenLimit, messageId]);
 
   const remedy = reason ? incompleteRemedyKey(reason) : null;
 
@@ -8850,7 +8903,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     runThreadId,
   ]);
 
-  if (!reason || (!remedy && !resumable)) {
+  if (!reason || (!remedy && !resumable && !atTokenLimit)) {
     return null;
   }
   if (autoContinuing) {
@@ -8867,21 +8920,9 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy && !(reason === "repeating" && resumable) ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="shrink-0 gap-1.5 text-xs"
-          onClick={() => {
-            startContinuation();
-          }}
-        >
-          <QueueResumeIcon className="size-3.5" />
-          {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
-          <span>{t("messageActions.resume")}</span>
-        </Button>
-      )}
+      {(resumable || retryable) && !refused && (!remedy || reason === "repeating") ? (
+        <GoOnButton retry={!resumable} onClick={goOn} />
+      ) : null}
     </div>
   );
 };
@@ -8985,6 +9026,7 @@ const ASSISTANT_PART_COMPONENTS = {
       code_execution: CodeExecutionToolUIConfirmable,
       image_generation: ImageGenerationToolUIConfirmable,
       generate_image: ImageGenerationToolUIConfirmable,
+      edit_picture: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
       ask_user: AskUserToolUI,

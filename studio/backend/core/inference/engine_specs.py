@@ -27,6 +27,7 @@ class Launch:
     hub_cache: Optional[Path] = None
     model_data_dir: Optional[Path] = None
     cancelled: Optional[Callable[[], bool]] = None
+    by_hip_index: bool = False
 
 
 @dataclass
@@ -57,6 +58,7 @@ class ServerEngine:
     prompt_progress = False
     # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
+    rocm_gfx: tuple = ()
     picks_context = False
 
     def digest(self) -> str:

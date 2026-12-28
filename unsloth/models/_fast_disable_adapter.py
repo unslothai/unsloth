@@ -6,12 +6,14 @@
 import contextlib
 import functools
 import os
+import warnings
 import weakref
 
 import torch
 
 from .._module_walk import walk_modules
 from . import _initial_lora_reference as _initial
+from ._on_policy_distillation import neftune_off
 
 __all__ = ["patch_peft_disable_adapter"]
 
@@ -153,6 +155,65 @@ def _untouched(model, layers, params, key, actives):
         return False
 
 
+def _fsdp2_type():
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except Exception:
+        try:
+            from torch.distributed._composable.fsdp import FSDPModule
+        except Exception:
+            return None
+    return FSDPModule
+
+
+def _flag_shards(model):
+    """PEFT flags only the gathered copies; copy the flag onto the shards the optimizer reads."""
+    if (
+        not torch.distributed.is_available()
+        or not torch.distributed.is_initialized()
+        or os.environ.get("UNSLOTH_FSDP2_ADAPTER_FLAGS", "1") == "0"
+    ):
+        return
+    fsdp2 = _fsdp2_type()
+    if fsdp2 is None:
+        return
+    for module in walk_modules(model):
+        if not isinstance(module, fsdp2):
+            continue
+        try:
+            state = module._get_fsdp_state()
+            groups = getattr(state, "_fsdp_param_groups", None)
+            if groups is None:
+                groups = [state._fsdp_param_group]
+            for group in groups:
+                for x in () if group is None else group.fsdp_params:
+                    shard, info = x.sharded_param, x._module_info
+                    live = info.module._parameters.get(info.param_name)
+                    if live is not None and live.requires_grad != shard.requires_grad:
+                        shard.requires_grad_(live.requires_grad)
+        except AttributeError as e:
+            warnings.warn(
+                f"Unsloth: FSDP2 of torch {torch.__version__} has other internals ({e}), so LoRA layers can stay "
+                "frozen after disable_adapter() or set_adapter(). PEFT 0.22.0 or newer avoids this."
+            )
+            return
+
+
+def _patch_flag_setter(PeftModel, name):
+    original = getattr(PeftModel, name, None)
+    if original is None:
+        return
+
+    @functools.wraps(original)
+    def setter(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            _flag_shards(self)
+
+    setattr(PeftModel, name, setter)
+
+
 def patch_peft_disable_adapter():
     try:
         from peft import PeftModel
@@ -162,18 +223,20 @@ def patch_peft_disable_adapter():
     if getattr(original, "_unsloth_fast", False):
         return True
 
-    @functools.wraps(original)
     @contextlib.contextmanager
-    def disable_adapter(self):
+    def adapter_off(self):
         plan = _replay_plan(self)
         if plan is None:
             STATS["peft"] += 1
-            with original(self):
-                if _initial.wanted():
-                    with _initial.swap_in_initial_lora(self):
+            try:
+                with original(self):
+                    if _initial.wanted():
+                        with _initial.swap_in_initial_lora(self):
+                            yield
+                    else:
                         yield
-                else:
-                    yield
+            finally:
+                _flag_shards(self)
             # Normal exit only: record the state PEFT's re-enable produced.
             _snapshot(self)
             return
@@ -211,7 +274,15 @@ def patch_peft_disable_adapter():
             if not untouched:
                 _snapshot(self)
 
+    @functools.wraps(original)
+    @contextlib.contextmanager
+    def disable_adapter(self):
+        with adapter_off(self), neftune_off(self):
+            yield
+
     disable_adapter._unsloth_fast = True
     disable_adapter._unsloth_original = original
     PeftModel.disable_adapter = disable_adapter
+    for name in ("set_adapter", "set_requires_grad"):
+        _patch_flag_setter(PeftModel, name)
     return True

@@ -84,7 +84,7 @@ def host_memory() -> Optional[tuple[int, int]]:
         from .diffusion_memory import _cgroup_available_memory_mib, _cgroup_memory_limit_mib
         headroom_mib = _cgroup_available_memory_mib()
         limit_mib = _cgroup_memory_limit_mib()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return available, total
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) * 1024 * 1024)
@@ -108,7 +108,7 @@ def _system_memory() -> Optional[tuple[int, int]]:
 
         vm = psutil.virtual_memory()
         return int(vm.available), int(vm.total)
-    except Exception:  # noqa: BLE001 - unknown: the caller keeps mmap
+    except Exception:  # unknown: the caller keeps mmap
         return None
 
 
@@ -154,6 +154,18 @@ def pressure_decision(
     return False, f"{numbers} >= headroom {headroom / GiB:.1f} GiB"
 
 
+def _own_memory_decision(load_bytes: int) -> Optional[tuple[bool, str]]:
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
+    own = rocm_windows_apu_own_free_bytes()
+    if own is None or load_bytes > own:
+        return None
+    return (
+        False,
+        f"load {load_bytes / GiB:.1f} GiB <= {own / GiB:.1f} GiB free of the GPU's own memory",
+    )
+
+
 class _PressureGate:
     def __init__(self) -> None:
         self.pread: Optional[bool] = None
@@ -167,7 +179,7 @@ class _PressureGate:
             use, reason = True, f"{PREAD_ENV}=pread"
         else:
             load_bytes = checkpoint_bytes(shard)
-            use, reason = pressure_decision(load_bytes)
+            use, reason = _own_memory_decision(load_bytes) or pressure_decision(load_bytes)
         self.pread = use
         reader = "pread" if use else "mmap"
         if not use and sys.platform == "win32":
@@ -178,7 +190,7 @@ class _PressureGate:
             get_logger(__name__).info(
                 "safetensors reader: %s on a ROCm integrated GPU (%s)", reader, reason
             )
-        except Exception:  # noqa: BLE001 - logging never fails a load
+        except Exception:  # logging never fails a load
             pass
         return use
 
@@ -216,7 +228,7 @@ def pread_available() -> bool:
     try:
         from safetensors import safe_open
         return _supports_backend(safe_open)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -329,7 +341,7 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
                     if callable(get_all):
                         return get_all()
                     return {name: handle.get_tensor(name) for name in handle.keys()}
-            except Exception:  # noqa: BLE001 - diffusers' own read raises its own error on a bad shard
+            except Exception:  # diffusers' own read raises its own error on a bad shard
                 pass
         return load_state_dict(checkpoint_file, *args, **kwargs)
 
@@ -361,7 +373,7 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
     try:
         spans = _tensor_spans(filename)
         fd = os.open(filename, os.O_RDONLY)
-    except Exception:  # noqa: BLE001
+    except Exception:
         spans = {}
     out = {}
     try:
@@ -387,7 +399,7 @@ def _import_diffusers_loaders() -> None:
     for name in _DIFFUSERS_LOADERS:
         try:
             importlib.import_module(name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
@@ -397,7 +409,7 @@ def _install_diffusers() -> None:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
             return
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
     for name in _DIFFUSERS_LOADERS:
@@ -447,7 +459,7 @@ def pread_safetensors(
                 if installed:
                     _install_diffusers()
                     _depth += 1
-        except Exception:  # noqa: BLE001 - the mmap backend still loads wherever commit allows
+        except Exception:  # the mmap backend still loads wherever commit allows
             installed = False
         if installed:
             to = None if convert_to is None else str(convert_to).replace("torch.", "")
@@ -471,3 +483,13 @@ def pread_safetensors(
                         modeling_utils.safe_open = _original
                     _original = None
                     _restore_diffusers()
+
+
+def shared_memory_loads() -> Any:
+    """DGX Spark copies a mapped file to the GPU at about 0.13 GB/s, so a whole run reads its shards first."""
+    from .host_pinning import cuda_is_integrated
+    return (
+        pread_safetensors(integrated_cuda = True)
+        if cuda_is_integrated()
+        else contextlib.nullcontext()
+    )
