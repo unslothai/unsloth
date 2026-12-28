@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pinned payloads never reach the DEVICE_COUNT > 1 branch, so this leg leaves both cards visible."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -45,7 +43,6 @@ def test_the_happy_reading_passes():
 
 
 def test_the_nullcontext_shim_is_the_failure_this_leg_exists_for():
-    """A nullcontext shim performs no device switch, so a leg that got it must not pass as coverage."""
     facts = dict(
         GOOD,
         torch_gpu_device_is_real_switch = False,
@@ -56,7 +53,6 @@ def test_the_nullcontext_shim_is_the_failure_this_leg_exists_for():
 
 
 def test_one_visible_card_fails_and_says_only_that():
-    """Pinned runs measure the wrong machine: with one card, report only the count failure."""
     facts = dict(
         GOOD,
         device_count = 1,
@@ -73,7 +69,7 @@ def test_one_visible_card_fails_and_says_only_that():
 
 
 def test_an_import_before_the_cards_were_visible_is_caught_separately():
-    """unsloth.kernels.utils binds devices at import, so an early import is a separate failure."""
+    """unsloth.kernels.utils binds devices at import."""
     facts = dict(GOOD, module_device_count = 1)
     broken = _payload().multi_gpu_failures(facts, expected_cards = 2)
     assert broken and "imported before the cards were visible" in broken[0]
@@ -90,7 +86,6 @@ def test_short_stream_and_buffer_arrays_each_fail():
 
 
 def test_missing_facts_are_a_failure_rather_than_a_silence():
-    """Null or empty multi-GPU readings must fail; a silent pass once let a payload never run."""
     payload = _payload()
     assert payload.multi_gpu_failures(None, expected_cards = 2)
     assert payload.multi_gpu_failures({}, expected_cards = 2)
@@ -104,7 +99,7 @@ def test_a_model_entirely_off_the_gpu_fails():
 
 
 def test_the_spread_across_cards_is_RECORDED_and_not_required():
-    """Placement across cards is recorded, not asserted, until a session answers the open question."""
+    """Card placement is recorded, not asserted: still an open question."""
     payload = _payload()
     one_card = dict(GOOD, cuda_devices_holding_parameters = ["cuda:0"])
     spread = dict(
@@ -117,9 +112,7 @@ def test_the_spread_across_cards_is_RECORDED_and_not_required():
 
 
 def test_the_reading_is_taken_from_the_module_and_not_recomputed():
-    """`torch.cuda.device_count()` on both sides of the comparison is how a
-    rule ends up unable to fail: the binding is made once at import, so asking
-    torch again answers a different question and answers it agreeably."""
+    """Asking torch again would not test the count bound at import."""
     import ast
 
     source = (SMOKE_DIR / "run_t4_smoke.py").read_text(encoding = "utf-8")
@@ -135,7 +128,6 @@ def test_the_reading_is_taken_from_the_module_and_not_recomputed():
 
 
 def test_the_leg_asks_for_two_cards_and_the_BUILT_payload_enforces_it():
-    """Assert on the generated notebook: a dataclass field nothing emits looks like coverage."""
     leg = legs.LEGS["multi_gpu"]
     assert leg.all_cards is True
     notebook = build_kernel.build_payload_notebook(
@@ -151,7 +143,6 @@ def test_the_leg_asks_for_two_cards_and_the_BUILT_payload_enforces_it():
 
 
 def test_every_OTHER_leg_still_requires_exactly_one():
-    """Pin check catches unpinned drivers; widen it for multi_gpu only, not the other legs."""
     for name, leg in legs.LEGS.items():
         if name == "multi_gpu":
             continue
@@ -163,11 +154,9 @@ def test_every_OTHER_leg_still_requires_exactly_one():
 
 
 def test_the_leg_is_small_enough_to_co_tenant():
-    """Must co-tenant with gptoss: a whole card would block it, using 12.78 of the 13.0 budget."""
     leg = legs.LEGS["multi_gpu"]
     budget = 13.0  # CARD_VRAM_BUDGET_GB in build_kernel.py
 
-    # Relative to the budget, not fixed: the leg must share a card with any ordinary leg.
     others = [
         other.vram_gb
         for name, other in legs.LEGS.items()
@@ -185,7 +174,6 @@ def test_the_leg_is_small_enough_to_co_tenant():
 
 
 def test_the_declaration_is_measured_and_not_copied_from_a_sibling():
-    """vram_gb must be measured for this leg, since it holds a CUDA context on both cards, not copied."""
     import json
 
     measured = json.loads((SMOKE_DIR / "measured_vram.json").read_text(encoding = "utf-8"))[
@@ -198,7 +186,7 @@ def test_the_declaration_is_measured_and_not_copied_from_a_sibling():
 
 
 def test_it_does_not_export_a_gguf_and_the_reason_is_recorded():
-    """The bundle install_llama_cpp fetches is CPU-only, so a two-card tensor-split check could not fail."""
+    """The llama.cpp bundle is CPU-only, so a two-card tensor-split check could not fail."""
     leg = legs.LEGS["multi_gpu"]
     assert "--export-gguf" not in leg.args
     source = (ROOT / ".github" / "scripts" / "kaggle_t4_ci" / "legs.py").read_text(encoding = "utf-8")
@@ -233,8 +221,7 @@ def test_the_all_card_payload_is_kept_out_of_the_card_queue():
 
 
 def test_it_runs_UNPINNED_or_it_measures_the_single_card_branch():
-    """`run_one(name, None, idx)`. An index here sets CUDA_VISIBLE_DEVICES and
-    the leg would take the nullcontext branch under a multi-GPU name."""
+    """An index here sets CUDA_VISIBLE_DEVICES, and the leg would take the nullcontext branch."""
     source = _driver_source()
     lane = source.split("def _all_card_lane")[1].split("threads = []")[0]
     assert "run_one(name, None, idx)" in lane
@@ -246,7 +233,6 @@ def test_the_reservation_is_all_or_nothing():
     source = _driver_source()
     body = source.split("def _admit_all(name):")[1].split("def _release_all")[0]
     check, commit = body.split("for g in range(N_GPU):")[1:3]
-    # Every rejection happens before any card is charged.
     assert "return False" in check
     assert "return False" not in commit
     assert "card_load[g] += want" in commit
@@ -254,7 +240,6 @@ def test_the_reservation_is_all_or_nothing():
 
 
 def test_the_contention_is_global_and_the_vram_is_per_card():
-    """Unpinned legs contend for cores, not cards: count them globally, never per card."""
     source = _driver_source()
     body = source.split("def _admit_all(name):")[1].split("def _release_all")[0]
     assert "unpinned_count[0] += 1" in body
@@ -262,7 +247,6 @@ def test_the_contention_is_global_and_the_vram_is_per_card():
         "the all-card leg is charging a card slot again, which is what put the "
         "two longest payloads on one card and idled the other for 622.6s"
     )
-    # The global bound must be enforced on both admit paths.
     pinned = source.split("def _admit(gpu_index, name):")[1].split("def _release")[0]
     for where, text in (("_admit", pinned), ("_admit_all", body)):
         assert "unpinned_count[0] >= N_GPU * MAX_LEGS_PER_CARD" in text, where
@@ -271,7 +255,6 @@ def test_the_contention_is_global_and_the_vram_is_per_card():
 
 
 def test_the_all_card_lane_is_joined_with_the_card_workers():
-    """It runs beside training legs, so anything declaring the cards free must wait for it."""
     source = _driver_source()
     assert "for t in all_card_threads:" in source
     assert source.index("for t in all_card_threads:") < source.index(
@@ -280,7 +263,6 @@ def test_the_all_card_lane_is_joined_with_the_card_workers():
 
 
 def test_a_single_leg_dispatch_still_stands_down_on_one_card():
-    """One-leg kernels derive expected_gpus=1, wrong for the all-card leg, so a one-card box is infra."""
     notebooks = build_kernel.build_kernel(
         SMOKE_DIR,
         ("multi_gpu",),
@@ -306,7 +288,7 @@ def test_a_single_leg_dispatch_still_stands_down_on_one_card():
 
 
 def test_the_weights_go_on_one_card_while_both_stay_visible():
-    """Both cards stay visible; --single-device stops accelerate sharding weights, which breaks training."""
+    """--single-device stops accelerate sharding weights, which breaks training."""
     leg = legs.LEGS["multi_gpu"]
     assert leg.all_cards is True
     assert "--single-device" in leg.args
@@ -323,7 +305,6 @@ def test_single_device_reaches_the_child_and_sets_a_device_map():
     body = ast.unparse(train)
     assert "single_device" in body
     assert "'device_map'] = {'': 0}" in body or '"device_map"] = {"": 0}' in body
-    # The cycle child loads the model, so the flag must be appended to cmd, not just parsed.
     main = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")
     assert "cmd.append('--single-device')" in ast.unparse(main), (
         "the flag is parsed but never forwarded, so the cycle child loads "
@@ -332,7 +313,6 @@ def test_single_device_reaches_the_child_and_sets_a_device_map():
 
 
 def test_a_crash_mid_cycle_still_reports_what_was_measured():
-    """A crash in trainer.train() must still report the measurements taken, not a null multi_gpu entry."""
     import ast
 
     source = (SMOKE_DIR / "run_t4_smoke.py").read_text(encoding = "utf-8")
@@ -340,7 +320,6 @@ def test_a_crash_mid_cycle_still_reports_what_was_measured():
     facts = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "multi_gpu_facts"
     )
-    # Stashed immediately, not on the way out, so it survives an unwinding frame.
     published = ast.unparse(facts)
     assert "global _LAST_MULTI_GPU_FACTS" in published
     assert "_LAST_MULTI_GPU_FACTS = facts" in published
@@ -349,15 +328,12 @@ def test_a_crash_mid_cycle_still_reports_what_was_measured():
     child = ast.unparse(main)
     assert "except BaseException as exc" in child
     assert "'multi_gpu': _LAST_MULTI_GPU_FACTS" in child
-    # A partial report must be distinguishable, and the crash must still propagate.
     assert "'partial': True" in child
     assert "'cycle_error'" in child
     assert "\n            raise" in child
 
 
 def test_the_stash_is_populated_by_the_real_function_before_it_can_fail():
-    """Driven, not read. `multi_gpu_facts` walks the model, and a model that
-    raises mid-walk must still leave the device count behind."""
     payload = _payload()
     payload._LAST_MULTI_GPU_FACTS = None
 

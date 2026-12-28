@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Argument and pipe-safety tests for scripts/uninstall.sh, using a copy aborting before removal.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -60,10 +59,10 @@ assert_fixture() {
     if [ -z "$_missing" ]; then ok "$1"; else nope "$1 (wrong state:$_missing)"; fi
 }
 
-# A global, not command substitution: $() would swallow setup failures under -e.
+# $() would swallow setup failures under -e, hence a global.
 FIXTURE_HOME=""
 make_home() {
-    # Explicit template: BSD mktemp without one implies -t and lands outside _TMP_ROOT.
+    # BSD mktemp without a template implies -t and lands outside _TMP_ROOT.
     FIXTURE_HOME=$(mktemp -d "$_TMP_ROOT/home.XXXXXX") || FIXTURE_HOME=""
     case "$FIXTURE_HOME" in
         "$_TMP_ROOT"/*) ;;
@@ -74,7 +73,7 @@ make_home() {
              "$FIXTURE_HOME/.local/share/unsloth" \
              "$FIXTURE_HOME/.local/bin"
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
-    # What install.sh leaves for the uninstaller's ownership gate: the marker and its venv.
+    # The marker and venv satisfy the uninstaller's ownership gate.
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/pyvenv.cfg"
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin/python"
@@ -115,12 +114,10 @@ for _flag in --help -h; do
     run_uninstall "$FIXTURE_HOME" "$_flag"
     check "$_flag exits 0" "0" "$RC"
     assert_says "$_flag prints usage" "Unsloth Studio uninstaller" "$OUT"
-    # Inside the loop: each flag gets a fresh fixture, so check per iteration.
     assert_fixture "$_flag keeps the install" "$FIXTURE_HOME" present
 done
 
-# `... | sh -h` sets the shell's hashall option and uninstalls with no arguments,
-# so the piped help form is spelled out.
+# `... | sh -h` sets hashall and uninstalls, so the piped help form is spelled out.
 make_home
 run_uninstall "$FIXTURE_HOME" --help
 assert_says "usage documents the piped help form" "sh -s -- --help" "$OUT"
@@ -142,7 +139,6 @@ assert_fixture "a rejected positional argument keeps the install" "$FIXTURE_HOME
 make_home
 run_uninstall "$FIXTURE_HOME" --dry-run --help
 check "'--dry-run --help' exits 2" "2" "$RC"
-# An exit code alone would pass even if removal started before the rejection.
 assert_fixture "'--dry-run --help' keeps the install" "$FIXTURE_HOME" present
 
 make_home
@@ -158,7 +154,6 @@ check "no arguments reach the instrumented body" "99" "$RC"
 assert_says "the instrumented body announces itself" "$BODY_MARKER" "$OUT"
 assert_fixture "instrumentation keeps the install" "$FIXTURE_HOME" present
 
-# The body reaches host state on WSL, so do not run it there.
 if grep -qi microsoft /proc/version 2>/dev/null; then
     echo "  SKIP: WSL -- the uninstall body reaches Windows-side state outside the fixture"
 else
@@ -170,7 +165,6 @@ fi
 
 echo "=== behaviour: the documented piped help form reaches the guard ==="
 
-# `sh -s --` is the only piped spelling that passes arguments to the script.
 make_home
 OUT=$(HOME="$FIXTURE_HOME" sh -s -- --help < "$UNINSTALL_SH" 2>&1) || true
 assert_says     "'sh -s -- --help' prints usage"               "Unsloth Studio uninstaller" "$OUT"
@@ -226,7 +220,7 @@ fi
 
 echo "=== behaviour: the vulnerable final-call prefix is inert ==="
 
-# Truncated right after the function name: without the block this is a no-argument uninstall.
+# Truncated after the function name: without the block this is a no-argument uninstall.
 _tail_prefix="$_TMP_ROOT/tail-after-function-name.sh"
 sed '$d' "$UNINSTALL_SH" | sed '$s/ "\$@"$//' > "$_tail_prefix"
 make_home

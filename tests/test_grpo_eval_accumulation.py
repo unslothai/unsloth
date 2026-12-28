@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Eval must not divide by current_gradient_accumulation_steps, which Trainer leaves stale in eval."""
+"""Trainer leaves current_gradient_accumulation_steps stale in eval, so don't divide by it."""
 
 from __future__ import annotations
 
@@ -50,7 +50,6 @@ class _Trainer:
     [
         (True, 4, 4),
         (True, 1, 1),
-        # Evaluating mid-run: the stale training window must not reach the loss.
         (False, 4, 1),
         (False, 16, 1),
         (False, None, 1),
@@ -63,7 +62,6 @@ def test_grpo_accumulation_divisor_is_one_outside_training(training, steps, expe
 
 
 def test_compute_loss_uses_the_helper():
-    """The generated trainer's `compute_loss` must go through the helper, not the raw attribute."""
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"), filename = str(SOURCE_PATH))
     outer = next(
         node

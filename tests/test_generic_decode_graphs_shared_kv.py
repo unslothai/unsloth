@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Gemma 3n shared-KV layers (transformers 5.x) decode through graphs instead of refusing; tokens match eager."""
-
 import os
 import sys
 import types

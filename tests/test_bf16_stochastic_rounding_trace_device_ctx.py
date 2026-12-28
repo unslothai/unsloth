@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bf16 stochastic rounding under tracing and under a default-device context.
-
-A dispatch mode (fake tensors, make_fx, op counters) must never reach a raw-pointer Triton probe or launch, and
-must not leave a cached kernel verdict behind. A default-device context (with torch.device(...) /
-set_default_device) is not tracing, so the rounding paths run there: their host-side scalars and tables must
-stay on the host instead of following the context."""
+"""A default-device context is not tracing: rounding runs there with host scalars and tables on the host."""
 
 import os
 import subprocess
@@ -21,7 +16,7 @@ torch = pytest.importorskip("torch")
 
 
 def _default_device_to_restore():
-    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None if none was set."""
     holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
     return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
 
@@ -61,8 +56,7 @@ class _Mode(torch.utils._python_dispatch.TorchDispatchMode):
 
 @pytest.mark.parametrize("warm", [False, True])
 def test_float32_step_never_probes_or_launches_under_dispatch_mode(sr, monkeypatch, warm):
-    # bitsandbytes' per-weight fallback steps a float32 copy and rounds it back: under a dispatch mode the
-    # rounding must go through torch ops (make_fx records the write), not a raw Triton launch
+    # Under a dispatch mode, rounding must use torch ops (make_fx records them), not a raw launch.
     probed, launched = [], []
     real_probe = sr._triton_ok
     monkeypatch.setattr(
@@ -80,7 +74,7 @@ def test_float32_step_never_probes_or_launches_under_dispatch_mode(sr, monkeypat
 
 
 def test_cold_probes_do_not_cache_a_verdict_under_tracing(sr, monkeypatch):
-    # a traced call has no real launch to judge: it declines, and the first eager step still probes
+    # A traced call must decline without caching, so the first eager step still probes.
     def boom(*args, **kwargs):
         raise AssertionError("a probe kernel ran under a dispatch mode")
 
@@ -214,7 +208,7 @@ def test_muon_rounding_under_default_device_context(sr, kind):
             opt.step()
         assert opt.state[w]["step"].device.type == "cpu"
     w.grad = torch.full((16, 16), 0.1, dtype = torch.bfloat16)
-    opt.step()  # and after the context: the state was not left on meta
+    opt.step()
     assert int(opt.state[w]["step"].item()) == 3
     assert torch.isfinite(w.float()).all() and not torch.equal(w, torch.ones_like(w))
 
@@ -268,7 +262,6 @@ print("OK")
 
 
 def test_multi_tensor_plan_tables_stay_on_host_under_default_device():
-    # the bitsandbytes multi-tensor step now runs (and seeds) under a default-device context
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "")
     env.pop("PYTHONPATH", None)
     proc = subprocess.run(

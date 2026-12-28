@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Probes must report the server's response body on an HTTP 4xx, not just the status line."""
 
 from __future__ import annotations
 
@@ -24,7 +23,7 @@ _HEREDOC_START = re.compile(r"^(\s*)python3? - <<'PY'\s*$")
 
 
 def _python_blocks(path: Path) -> list[tuple[int, str]]:
-    """Every `python - <<'PY' ... PY` block, as (1-based start line, source)."""
+    """Returns (1-based start line, source) for each python heredoc."""
     blocks: list[tuple[int, str]] = []
     lines = path.read_text(encoding = "utf-8").splitlines()
     i = 0
@@ -48,7 +47,6 @@ def _python_blocks(path: Path) -> list[tuple[int, str]]:
 
 
 def _handler_reraises_only(handler: ast.ExceptHandler) -> bool:
-    """A handler whose entire body is `raise`, i.e. one that adds nothing."""
     return all(isinstance(node, ast.Raise) and node.exc is None for node in handler.body)
 
 
@@ -65,7 +63,6 @@ def _calls(tree: ast.AST) -> list[ast.Call]:
 
 
 def _sends_a_request(func: ast.FunctionDef) -> bool:
-    """A helper that actually opens the URL, as opposed to one of its callers."""
     for call in _calls(func):
         target = call.func
         if isinstance(target, ast.Attribute) and target.attr == "urlopen":
@@ -97,7 +94,7 @@ def test_every_embedded_probe_is_valid_python(name: str) -> None:
 
 @pytest.mark.parametrize("name", SMOKE_WORKFLOWS)
 def test_every_request_helper_has_an_http_error_handler(name: str) -> None:
-    """Each request helper needs its own HTTPError handler, or a 4xx is retried as a transport stall."""
+    """Without its own HTTPError handler, a 4xx is retried as a transport stall."""
     path = WORKFLOWS / name
     helpers = [helper for _, source in _python_blocks(path) for helper in _request_helpers(source)]
     assert helpers, f"{name}: no request helper found"
@@ -115,7 +112,6 @@ def test_every_request_helper_has_an_http_error_handler(name: str) -> None:
 
 @pytest.mark.parametrize("name", SMOKE_WORKFLOWS)
 def test_an_http_error_reports_the_response_body(name: str) -> None:
-    """An HTTPError handler must read and report the response body, not just re-raise the status line."""
     path = WORKFLOWS / name
     for _, source in _python_blocks(path):
         for helper in _request_helpers(source):

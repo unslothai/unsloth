@@ -18,8 +18,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 from core.inference import video_minimax_h3_vae as H
 from core.inference.diffusion_vae_canvas import CANVAS_ENV
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# A "+rocm" version tag also means ROCm (torch.version.hip unset), so faking NVIDIA clears both.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 CUDA = torch.cuda.is_available() and not getattr(torch.version, "hip", None)
@@ -122,7 +121,7 @@ def test_apply_is_a_no_op_off_cuda(monkeypatch):
     CUDA or ROCM_GPU, reason = "checks the real gate on a host without an NVIDIA or ROCm GPU"
 )
 @pytest.mark.parametrize("tier", ["eager", "default", "max"])
-def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
+def test_without_cuda_the_real_gate_only_takes_the_canvas(tier):
     vae = _tiny_vae()
     encoder_forward, decoder_forward, decode = (
         vae.encoder.forward,
@@ -131,7 +130,7 @@ def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
     )
     weights = {k: v.clone() for k, v in vae.state_dict().items()}
     assert H.plan_h3_vae_levers(tier, workflow = "fl2va")
-    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == ()
+    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == (H.LEVER_CANVAS,)
     assert vae.encoder.forward == encoder_forward and vae.decoder.forward == decoder_forward
     assert vae.decode == decode
     for k, v in vae.state_dict().items():
@@ -376,8 +375,6 @@ def test_fused_decoder_matches_the_stock_decoder(device):
 
 
 def _mixed_precision_vae(tmp_path, device):
-    """The tiny VAE through diffusers' own bfloat16 load: ``_keep_in_fp32_modules`` pins the norms and the
-    ``scale1`` / ``scale2`` anchors to float32 while the decoder GEMMs load in bfloat16, as Studio's H3 load does."""
     _tiny_vae().save_pretrained(tmp_path / "vae")
     vae = type(_tiny_vae()).from_pretrained(tmp_path / "vae", torch_dtype = torch.bfloat16)
     return vae.to(device).eval()
@@ -1610,11 +1607,7 @@ def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
 
 
 def test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock(monkeypatch):
-    """AutoencoderKLMiniMaxH3Image reuses _fast_block_stack (add+RMSNorm, QK-norm+RoPE, SwiGLU) with exact parity in
-    both fp32 and mixed low-precision block-Linear weights, honours kill switches, and wires through
-    install_h3_image_vae_canvas."""
-    # The vendored AutoencoderKLMiniMaxH3Image imports diffusers, which Backend CI does not install;
-    # studio-vae-seam-guard.yml runs this test with the pinned diffusers and requires it there.
+    # Backend CI lacks diffusers; studio-vae-seam-guard.yml runs this test and requires it.
     if importlib.util.find_spec("diffusers") is None:
         if os.environ.get("UNSLOTH_H3_IMAGE_VAE_REQUIRE") == "1":
             pytest.fail("UNSLOTH_H3_IMAGE_VAE_REQUIRE=1 but diffusers is not installed")

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What counts as proof of a second modality when the auto-switch judges a downloaded checkpoint: the
-transformers 5 spellings (unsloth#10951, a conversion that kept its placeholder token ids after losing its vision
-tower), and that a nested ``text_config`` is NOT proof, since transformers 5 nests one in text-only configs too."""
-
 from __future__ import annotations
 
 import json
@@ -19,21 +15,18 @@ from utils.hardware import hardware as hw
 
 @pytest.fixture(autouse = True)
 def _host_serves_non_gguf(monkeypatch):
-    """Pin the host-capability gates: these tests are about the config rules, not this machine."""
     monkeypatch.setattr(resolver, "_host_has_a_non_gguf_backend", lambda: True)
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA, raising = False)
 
 
 @pytest.fixture(autouse = True)
 def _clean_resolver_index():
-    """Drop the scan cache around every test: the index is keyed by id and has a TTL."""
     resolver.invalidate_index()
     yield
     resolver.invalidate_index()
 
 
 def _checkpoint(root, name: str, config: dict):
-    """An on-disk non-GGUF checkpoint carrying *config*: what the index scan needs to see."""
     path = root / name
     path.mkdir(parents = True)
     (path / "config.json").write_text(json.dumps(config), encoding = "utf-8")
@@ -57,7 +50,6 @@ REPORTED_CONFIG = {
     "vision_start_token_id": 151652,
     "vision_end_token_id": 151653,
 }
-# The working control: same family, vision_config kept.
 CONTROL_CONFIG = {
     "architectures": ["Qwen3_5ForConditionalGeneration"],
     "model_type": "qwen3_5",
@@ -71,7 +63,7 @@ CONTROL_CONFIG = {
 
 
 def test_the_reported_language_only_conversion_is_servable(tmp_path):
-    """#10951: installed, unloaded, and 404 model_not_found from the API until it is accepted."""
+    """#10951: the API returned 404 model_not_found for this config."""
     info = _checkpoint(tmp_path, "Ornith-1.5-35B-A3B-MLX-4bit", REPORTED_CONFIG)
 
     assert _classifies(info, REPORTED_CONFIG) is True
@@ -96,7 +88,7 @@ def test_the_control_from_the_same_report_stays_servable(tmp_path):
     ],
 )
 def test_one_visual_token_id_is_enough_on_its_own(tmp_path, marker):
-    """A conversion keeps whichever ids its template still emits, so no id may be mandatory."""
+    """A conversion keeps whichever ids its template emits, so no id may be mandatory."""
     config = {
         "architectures": ["Qwen3_5MoeForConditionalGeneration"],
         "model_type": "qwen3_5_moe",
@@ -155,7 +147,6 @@ def test_a_nested_text_config_alone_is_not_proof_of_a_modality(tmp_path, name, c
     ["vision_config", "audio_config", "image_token_id", "video_token_id", "image_token_index"],
 )
 def test_a_text_config_counts_beside_a_modality_sibling(tmp_path, partner):
-    """The other half of the rule: text_config is not refused, it is simply not the evidence."""
     value = {"hidden_size": 1} if partner.endswith("_config") else 151655
     config = {
         "architectures": ["Qwen3_5MoeForConditionalGeneration"],
@@ -176,8 +167,7 @@ def test_text_config_is_not_recorded_as_a_modality_key():
 
 
 def _safe_dir_name(text: str) -> str:
-    """A fixture directory name Windows will accept: `{"id": 1}` spells out as `bad-marker-dict-{'id': 1}`,
-    which windows-latest rejected with NotADirectoryError [WinError 267] while Linux built it happily."""
+    """Windows rejects names like bad-marker-dict-{'id': 1}."""
     import re
     return re.sub(r"[^A-Za-z0-9._-]", "_", text)[:60]
 
@@ -201,7 +191,6 @@ def _safe_dir_name(text: str) -> str:
     ],
 )
 def test_a_visual_marker_that_is_not_a_token_id_does_not_admit_anything(tmp_path, value):
-    """The key is there, the value is not a vocabulary index. `true` is separate: bool is an int subclass."""
     config = {
         "architectures": ["Qwen3_5MoeForConditionalGeneration"],
         "model_type": "qwen3_5_moe",
@@ -233,7 +222,6 @@ def test_a_visual_marker_that_is_not_a_token_id_does_not_admit_anything(tmp_path
 def test_a_seq2seq_carrying_a_null_visual_marker_is_still_refused(
     tmp_path, architecture, model_type, marker
 ):
-    """The counterexample a presence-only predicate passes: T5 and BART carrying a new key, set to null."""
     config = {
         "architectures": [architecture],
         "model_type": model_type,
@@ -248,7 +236,7 @@ def test_a_seq2seq_carrying_a_null_visual_marker_is_still_refused(
 
 @pytest.mark.parametrize("value", [0, 1, 151655, [151655], [151655, 151656], (151655,)])
 def test_a_real_visual_marker_still_admits_the_reported_conversion(tmp_path, value):
-    """Zero is a legal vocabulary index, and transformers 5 writes a LIST for a multi-slot model."""
+    """0 is a legal token id, and transformers 5 writes a list for multi-slot models."""
     config = {
         "architectures": ["Qwen3_5MoeForConditionalGeneration"],
         "model_type": "qwen3_5_moe",
@@ -261,7 +249,6 @@ def test_a_real_visual_marker_still_admits_the_reported_conversion(tmp_path, val
 
 
 def test_a_visual_marker_does_not_get_an_audio_family_past_its_own_gate(tmp_path, monkeypatch):
-    """A visual marker must not carry an audio family past the MLX refusal its own branch applies."""
     config = {
         "architectures": ["CsmForConditionalGeneration"],
         "model_type": "csm",
@@ -291,8 +278,7 @@ def test_a_visual_marker_does_not_get_an_audio_family_past_its_own_gate(tmp_path
 def test_an_audio_token_id_does_not_admit_a_family_off_the_audio_allowlist(
     tmp_path, architecture, model_type
 ):
-    """These carry audio_token_id and no audio_config in transformers 5.17: a marker-based audio rule would
-    advertise a TTS and an ASR model as chat targets, around _SUPPORTED_CONDITIONAL_AUDIO_MODEL_TYPES."""
+    """transformers 5.17 gives these TTS/ASR models audio_token_id and no audio_config."""
     config = {
         "architectures": [architecture],
         "model_type": model_type,
@@ -305,7 +291,6 @@ def test_an_audio_token_id_does_not_admit_a_family_off_the_audio_allowlist(
 
 
 def test_csm_keeps_its_host_dependent_audio_verdict(tmp_path, monkeypatch):
-    """csm is on the audio allowlist, so its verdict stays the host's: MLX rejects TTS outright."""
     config = {
         "architectures": ["CsmForConditionalGeneration"],
         "model_type": "csm",

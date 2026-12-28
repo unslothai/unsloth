@@ -7,7 +7,7 @@ import {
   ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-// Relative with .ts: the node tests import this file and cannot resolve @/.
+// Relative .ts imports: the node tests cannot resolve @/.
 import { ExpandArrowsIcon } from "../../lib/expand-icons.ts";
 import { AiImageIcon } from "../../lib/hugeicons-derived.ts";
 import { ImagesIcon } from "../../lib/hugeicons-derived.ts";
@@ -22,7 +22,7 @@ export type WorkflowId =
   | "reference"
   | "edit";
 
-/** `requires` is the backend workflow id the loaded model must support; null = always. */
+/** `requires` is the backend workflow id the model must support; null = always. */
 export const WORKFLOW_TABS: Array<{
   id: WorkflowId;
   label: string;
@@ -36,7 +36,7 @@ export const WORKFLOW_TABS: Array<{
     label: "Create",
     heading: "Create images",
     requires: null,
-    // Not the pencil: that is the sidebar's New chat icon.
+    // The pencil is New chat's icon.
     icon: AiImageIcon,
     hint: "Generate images from prompts",
   },
@@ -84,8 +84,19 @@ export const WORKFLOW_TABS: Array<{
   },
 ];
 
-/** Create and Edit only: the others need a strength or mask, which servers' /images/edits do not take uniformly. */
 export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
+
+export function workflowTabsFor(workflows: readonly string[]): WorkflowId[] {
+  return WORKFLOW_TABS.filter((tab) => workflows.includes(tab.requires ?? "txt2img")).map((tab) => tab.id);
+}
+
+export function offeredWorkflows(
+  connection: { workflows: readonly string[] | null } | null,
+  loaded: readonly string[] | null,
+): WorkflowId[] | null {
+  if (connection) return connection.workflows ? workflowTabsFor(connection.workflows) : [...CONNECTION_WORKFLOWS];
+  return loaded && workflowTabsFor(loaded);
+}
 
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
@@ -96,7 +107,15 @@ export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   upscale: "Upscale",
   reference: "Reference",
   controlnet: "ControlNet",
+  resize: "Resize",
+  cutout: "Remove background",
+  markup: "Markup",
+  erase: "Erase",
 };
+
+export function madeByHand(image: { workflow?: string | null }): boolean {
+  return ["resize", "cutout", "markup", "erase"].includes(image.workflow ?? "");
+}
 
 export function recipeWorkflowLabel(workflow: string | null | undefined): string {
   if (!workflow || workflow === "txt2img") return "Create";
@@ -107,18 +126,33 @@ export function recipeWorkflowTab(workflow: string | null | undefined): Workflow
   return WORKFLOW_TABS.find((t) => t.requires === workflow)?.id ?? "create";
 }
 
-export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, string> = {
-  create:
-    "A cozy wooden cabin on a snowy mountain at dusk, warm light glowing from the windows, pine trees and gently falling snow. Cinematic photo, soft golden light.",
-  edit: "Make the sky a bright sunset orange and add a red kite flying above the trees.",
-  transform:
-    "Turn this into a watercolor painting with soft pastel colors and loose, visible brush strokes.",
-  inpaint:
-    "A fluffy orange cat curled up asleep in the painted area, soft window light, realistic fur.",
-  extend:
-    "Continue the scene outward with more sandy beach, gentle waves and palm trees under a clear blue sky.",
-  upscale: "Sharp, highly detailed photo with crisp textures, clean edges and natural colors.",
-  reference:
-    "The character from the reference exploring a neon lit city street at night, cinematic lighting.",
+export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
+  create: "Describe your picture",
+  edit: "Say what to change",
+  transform: "Describe how the picture should look",
+  inpaint: "Paint an area, then describe the change",
+  extend: "Describe the new space",
+  upscale: "Describe the picture, to guide the new detail",
+  reference: "Describe the new picture",
 };
 
+export const WORKFLOW_SLOTS: Record<
+  Exclude<WorkflowId, "create">,
+  { before: string; after?: string }
+> = {
+  edit: { before: "Change", after: "so that…" },
+  transform: { before: "Turn", after: "into…" },
+  inpaint: { before: "Repaint part of" },
+  extend: { before: "Grow", after: "past its edges" },
+  upscale: { before: "Sharpen", after: "with more detail" },
+  reference: { before: "Make a new picture from" },
+};
+
+export const EXAMPLE_SLOTS: typeof WORKFLOW_SLOTS = {
+  edit: { before: "Change this example, or" },
+  transform: { before: "Turn this example, or", after: "into…" },
+  inpaint: { before: "Paint this example, or" },
+  extend: { before: "Grow this example, or" },
+  upscale: { before: "Sharpen this example, or" },
+  reference: { before: "Start from this example, or" },
+};

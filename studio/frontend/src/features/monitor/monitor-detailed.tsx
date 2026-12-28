@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { formatGiB, temperatureLevel } from "@/components/monitor-details";
-import type { GpuDevice } from "@/hooks/use-system";
+import {
+  formatGiB,
+  formatTemperature,
+  temperatureLevel,
+  temperatureSuffix,
+  temperatureValue,
+} from "@/components/monitor-details";
+import type { MonitorGpu } from "@/components/monitor-cards";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
+import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
-  Layers01Icon,
+  RamMemoryIcon,
   TemperatureIcon,
   ZapIcon,
 } from "@hugeicons/core-free-icons";
@@ -16,7 +24,6 @@ import {
   type MonitorSample,
   type RequestTotals,
   formatTokens,
-  gpuLabel,
 } from "./live-history";
 import type { MonitorWidget } from "./monitor-grid";
 import {
@@ -27,7 +34,6 @@ import {
   SURFACE,
   formatTokPerSec,
 } from "./monitor-parts";
-import { gpuKey } from "./use-live-monitor";
 
 function gpuSeries(
   samples: readonly MonitorSample[],
@@ -54,21 +60,20 @@ function temperatureTone(celsius: number | null): string | undefined {
 
 export function sensorWidgets({
   energy: energyTotals,
-  devices,
-  unified,
+  gpus,
   counters,
   samples,
   windowMs,
+  temperatureUnit,
 }: {
   energy: Readonly<Record<string, number>>;
-  devices: readonly GpuDevice[];
-  unified: boolean;
+  gpus: readonly MonitorGpu[];
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
   windowMs: number;
+  temperatureUnit: TemperatureUnit;
 }): MonitorWidget[] {
   const cards: MonitorWidget[] = [];
-  const many = devices.length > 1;
   const cpuTemp = counters?.cpu.temperature_c ?? null;
   if (cpuTemp != null || samples.some((sample) => sample.cpuTempC != null)) {
     cards.push({
@@ -80,8 +85,12 @@ export function sensorWidgets({
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
           title="CPU temperature"
-          value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
-          unit="°C"
+          value={
+            cpuTemp == null
+              ? "–"
+              : String(temperatureValue(cpuTemp, temperatureUnit))
+          }
+          unit={temperatureSuffix(temperatureUnit)}
           caption={
             <span className={temperatureTone(cpuTemp)}>
               {counters?.cpu.name ?? "Processor"}
@@ -101,7 +110,7 @@ export function sensorWidgets({
                 },
               ]}
               formatValue={(value) =>
-                value == null ? "–" : `${Math.round(value)}°C`
+                value == null ? "–" : formatTemperature(value, temperatureUnit)
               }
             />
           }
@@ -109,9 +118,8 @@ export function sensorWidgets({
       ),
     });
   }
-  devices.forEach((device, position) => {
-    const key = gpuKey(device, position);
-    const name = many ? gpuLabel(device, position) : "GPU";
+  for (const { key, device, label, name: cardName, vramTotalGb: total } of gpus) {
+    const name = label ?? (gpus.length > 1 ? cardName : "GPU");
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
     const limit = device.power_limit_w ?? null;
@@ -127,8 +135,12 @@ export function sensorWidgets({
             testId="monitor-gpu-temperature"
             icon={TemperatureIcon}
             title={`${name} temperature`}
-            value={temperature == null ? "–" : String(Math.round(temperature))}
-            unit="°C"
+            value={
+              temperature == null
+                ? "–"
+                : String(temperatureValue(temperature, temperatureUnit))
+            }
+            unit={temperatureSuffix(temperatureUnit)}
             caption={
               <span className={temperatureTone(temperature)}>
                 {device.name ?? "GPU"}
@@ -144,7 +156,7 @@ export function sensorWidgets({
                   { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
-                  value == null ? "–" : `${Math.round(value)}°C`
+                  value == null ? "–" : formatTemperature(value, temperatureUnit)
                 }
               />
             }
@@ -194,8 +206,7 @@ export function sensorWidgets({
         ),
       });
     }
-    const total = device.memory_total_gb ?? 0;
-    if (!unified && total > 0) {
+    if (total !== null) {
       const used = device.vram_used_gb ?? null;
       cards.push({
         id: `${key}-vram`,
@@ -204,7 +215,7 @@ export function sensorWidgets({
         element: (
           <MetricCard
             testId="monitor-gpu-vram"
-            icon={Layers01Icon}
+            icon={RamMemoryIcon}
             title={`${name} VRAM`}
             value={used == null ? "–" : used.toFixed(1)}
             unit={`/ ${formatGiB(total)}`}
@@ -235,7 +246,7 @@ export function sensorWidgets({
         ),
       });
     }
-  });
+  }
   return cards;
 }
 
@@ -282,7 +293,7 @@ export function SessionStrip({
         energy == null
           ? "–"
           : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
-      hint: "while Monitor was open",
+      hint: "while a monitor was open",
     },
     {
       label: "Load average",
@@ -332,8 +343,8 @@ export function ModelsTable({
 }: { rows: readonly ModelRow[] }): ReactElement {
   const headers = [
     "Model",
-    "Active",
-    "Queued",
+    "In flight",
+    "Unknown phase",
     "Requests",
     "Latest tok/s",
     "Average tok/s",
@@ -382,7 +393,7 @@ export function ModelsTable({
                   {row.running}
                 </td>
                 <td className="px-3 py-2 text-right text-muted-foreground">
-                  {row.queued}
+                  {row.unknownPhase}
                 </td>
                 <td className="px-3 py-2 text-right text-foreground">
                   {row.requests}
@@ -446,7 +457,7 @@ export function SystemSection({
           : null,
     },
     { label: "Studio", value: software?.studio },
-    { label: "llama.cpp", value: software?.llama_cpp },
+    { label: UNSLOTH_LLAMA_CPP_NAME, value: software?.llama_cpp },
     { label: "NVIDIA driver", value: software?.nvidia_driver },
     { label: "CUDA", value: software?.cuda },
     { label: "ROCm", value: software?.rocm },

@@ -20,7 +20,9 @@ from routes.external_import import router as external_import_router
 from routes.providers import router as providers_router
 
 from routes.openai_codex_auth import router as openai_codex_auth_router
+from routes.mcp_agent_apps import router as mcp_agent_apps_router
 from routes.mcp_servers import router as mcp_servers_router
+from routes.mcp_servers import public_router as mcp_servers_public_router
 from routes.skills import router as skills_router
 from routes.computer_use import router as computer_use_router
 from routes.rag import router as rag_router
@@ -46,7 +48,9 @@ __all__ = [
     "external_import_router",
     "providers_router",
     "openai_codex_auth_router",
+    "mcp_agent_apps_router",
     "mcp_servers_router",
+    "mcp_servers_public_router",
     "skills_router",
     "computer_use_router",
     "rag_router",

@@ -118,3 +118,29 @@ test("saved model settings keep the Strata picks", () => {
   assert.equal(back.engineMtp, "off");
   assert.equal(back.engineParallelRequests, 4);
 });
+
+test("a Strata pick saved at another context reloads, and Auto matches only an Auto load", () => {
+  const standing = {
+    speculativeType: null,
+    gpuMemoryMode: "auto" as const,
+    gpuLayers: -1,
+    nCpuMoe: 0,
+    reconcileGpuIds: (ids: number[] | null) => ids,
+    resolveContextLength: (length: number | null) => length ?? 0,
+    parallelSlots: null,
+    splitRatio: null,
+    normalizeSpeculative: (value: string | null | undefined) => value ?? null,
+  };
+  const matches = (requested: number, saved: number | null, maxSeqLength: number | null = null) =>
+    residentRuntimeMatchesConfig(
+      { engine: "strata", is_gguf: false, requested_context_length: requested, context_length: requested || 131072 },
+      normalizePerModelConfig({ engine: "strata", customContextLength: saved, maxSeqLength }),
+      standing,
+    );
+  assert.equal(matches(32768, 32768), true);
+  assert.equal(matches(32768, 65536), false);
+  assert.equal(matches(32768, null), false);
+  assert.equal(matches(0, null), true);
+  assert.equal(matches(0, 131072), false);
+  assert.equal(matches(32768, 32768, 4096), true);
+});

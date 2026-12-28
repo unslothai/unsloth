@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc, readText } from "./helpers/kit.ts";
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 import { AUTH_SESSION_ENDING_EVENT } from "../src/features/auth/session-events.ts";
@@ -136,7 +136,7 @@ test("leaving the page lets a transcription finish into history; the input card 
   );
   assert.match(
     readSrc("features/audio/audio-page.tsx"),
-    /<AudioActiveProvider value=\{active\}>/,
+    /<AudioPageShownProvider value=\{active\}>/,
   );
   assert.match(
     source,

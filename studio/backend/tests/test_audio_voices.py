@@ -32,7 +32,7 @@ def test_save_list_rename_and_delete_a_voice(client):
     )
     assert created.status_code == 201, created.text
     voice = created.json()
-    keys = "id name transcript language duration_s sample_rate created_at url"
+    keys = "id name transcript language description tags duration_s sample_rate created_at url"
     assert set(voice) == set(keys.split())
     assert (voice["name"], voice["transcript"]) == ("My voice", "Okay, I'm Cemo.")
     assert (voice["sample_rate"], voice["duration_s"]) == (24000, 2.0)

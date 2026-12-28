@@ -3,9 +3,9 @@
 
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { createServer } from "vite";
 import type { ExternalProviderConfig } from "../src/features/chat/external-providers.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 installLocalStorageFake();
 Object.assign(window.location, { href: "http://localhost/" });
@@ -15,12 +15,7 @@ Object.assign(document, {
   createElement: () => ({ appendChild() {} }),
   createTextNode: () => ({}),
 });
-const vite = await createServer({
-  appType: "custom",
-  logLevel: "silent",
-  optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true, watch: null },
-});
+const vite = await createSsrServer();
 after(() => vite.close());
 const providers = await vite.ssrLoadModule(
   "/src/features/chat/external-providers.ts",

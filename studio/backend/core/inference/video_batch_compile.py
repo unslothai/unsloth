@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batch shapes of a resident, compiled LTX-2.5 load: compiled in idle time, never on a user's request.
-
-A solo render records its DiT calls; an idle-only thread replays them at each size in ``SIZES`` while Studio is idle,
-paused by renders and closed on unload. Until a (shape, size) pair is ready, Auto renders that shape one clip at a time."""
+"""Compiles batch shapes of a resident LTX-2.5 load in idle time, never on a user's request."""
 
 from __future__ import annotations
 
@@ -18,13 +15,13 @@ ENV = "UNSLOTH_VIDEO_BATCH_RESIDENT_COMPILE"
 IDLE_ENV = "UNSLOTH_VIDEO_BATCH_COMPILE_IDLE_S"
 _IDLE_S = 5.0
 _IDLE_MAX_S = 600.0
-# Sizes that passed the paired quality gate: 4 (LPIPS gap 0.0070); 2 failed the 0.01 bar (0.0106).
+# Batch sizes that passed the paired quality gate; batch size 2 failed it.
 SIZES = (4,)
-# Caps keep the graphs under LTX2_RECOMPILE_LIMIT (64) with the solo shapes: 2 graphs per call shape per size.
+# Caps keep the graphs under LTX2_RECOMPILE_LIMIT with the solo shapes: 2 graphs per call shape per size.
 _MAX_CALLS = 4
 _MAX_SHAPES = 2
 _MAX_RETRIES = 3
-# The stance a ready batch runs under: its graphs replay, a guard miss runs eager (never compiles).
+# Ready graphs replay; a guard miss runs eager and never compiles.
 READY_STANCE = "eager_on_recompile"
 ATTR = "_unsloth_video_batch_compile"
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
@@ -68,7 +65,6 @@ def _candidate(state: Any) -> bool:
 
 
 def _sizes() -> tuple:
-    """The ``SIZES`` a batch may run at under the row cap (``video_batch.max_rows``); empty means no idle compile."""
     try:
         from .video_batch import max_rows
         cap = int(max_rows())
@@ -85,7 +81,6 @@ def ready_sizes(state: Any, key: Any) -> frozenset:
 
 
 def shape_decline(state: Any, key: Any) -> Optional[str]:
-    """Why a resident compiled load renders this shape one clip at a time, else None."""
     if key is None or not _candidate(state):
         return None
     if ready_sizes(state, key):
@@ -118,7 +113,7 @@ def recording(
     key: Any,
     logger: Any = None,
 ):
-    # A row cap below every compiled size never batches: recording would only feed a wasted idle compile.
+    # A row cap below every compiled size never batches, so recording would feed a wasted idle compile.
     if key is None or not _sizes() or not _candidate(state):
         return contextlib.nullcontext()
     found = shapes(state, create = True)
@@ -128,7 +123,7 @@ def recording(
 
 
 def hold(state: Any, logger: Any = None) -> Optional[tuple]:
-    """A render starts: stop this load's idle compile at once. Pass the result to ``release``."""
+    """Stops this load's idle compile for a render; pass the result to ``release``."""
     found = shapes(state)
     if found is None:
         return None
@@ -158,7 +153,7 @@ def release(
 
 
 def close(state: Any) -> None:
-    """Unload: stop the idle compile (it holds the denoiser) and forget every shape."""
+    """On unload: stops the idle compile (it holds the denoiser) and forgets every shape."""
     found = shapes(state)
     if found is not None:
         found.close()
@@ -279,7 +274,6 @@ class BatchShapes:
         return (job, paused)
 
     def schedule(self, logger: Any = None) -> bool:
-        """Start the idle compile of the next recorded shape (one at a time). Returns whether one runs."""
         with self._lock:
             if self.closed:
                 return False
@@ -307,7 +301,6 @@ class BatchShapes:
         return True
 
     def retry(self, key: Any, size: int, why: str) -> None:
-        """Compile ``key`` again on its next idle job (the recorded calls are kept), up to ``_MAX_RETRIES``."""
         with self._lock:
             tries = self.retries.get(key, 0) + 1
             self.retries[key] = tries
@@ -363,7 +356,7 @@ _IDLE_COMPILE: list = []
 
 
 def _IdleCompile(owner: BatchShapes, key: Any, calls: list, logger: Any) -> Any:
-    """Idle compile of ``key``'s calls; built on first use, so importing this module never imports torch."""
+    """Built on first use, so importing this module never imports torch."""
     if not _IDLE_COMPILE:
         _IDLE_COMPILE.append(_make_idle_compile())
     return _IDLE_COMPILE[0](owner, key, calls, logger)
@@ -408,12 +401,12 @@ def _make_idle_compile() -> Any:
             self.sizes = _sizes()
             self.size_logger = logger
             self.idle = True
+            self._settled = False
             self._idle_grace_s = idle_seconds()
             # Non-empty so kick() starts the thread; each size replaces it.
             self.samples = list(calls)
 
         def _boundary(self) -> None:
-            # Idle means no request and no held compile stance, rechecked after every grace park.
             while True:
                 super()._boundary()
                 if not _busy():
@@ -421,7 +414,7 @@ def _make_idle_compile() -> Any:
                 self._park_for_work()
 
         def _park_for_work(self) -> None:
-            # Parked, so a render's pause() returns at once even without a freeze (Python 3.11, FREEZE_ENV=0).
+            # Parked, so a render's pause() returns at once even without a freeze.
             with self._cv:
                 self._parked = True
                 self._cv.notify_all()
@@ -431,8 +424,13 @@ def _make_idle_compile() -> Any:
                 finally:
                     self._parked = False
 
+        def compiling(self) -> bool:
+            # The base state reads "done" before the owner has this size's result, so a render would miss the job.
+            thread = self._thread
+            return thread is not None and thread.is_alive() and not self._settled
+
         def yields(self) -> bool:
-            # Every compiled LTX-2.5 block calls yield_point first: a render stops it between blocks without a freeze.
+            # Every compiled LTX-2.5 block calls yield_point, so a render stops it between blocks.
             from .diffusion_bg_compile import yield_enabled
             return yield_enabled()
 
@@ -442,11 +440,10 @@ def _make_idle_compile() -> Any:
             finally:
                 if self.state == "compiling":
                     self.state = "failed"
-                # The owner keeps the recorded calls a retry needs; this job's input clones go with it.
                 self.calls = []
                 self.samples = []
+                self._settled = True
                 if not self._closed.is_set():
-                    # The next recorded shape (or this one's retry) waits for the idle grace on its own job.
                     try:
                         self.owner.schedule(self.size_logger)
                     except Exception:  # noqa: BLE001
@@ -458,7 +455,7 @@ def _make_idle_compile() -> Any:
             try:
                 from .video_ltx2 import ensure_recompile_limit
 
-                # Per thread on torch 2.12+: the render threads raise it before each LTX-2.5 render.
+                # The limit is per thread on torch 2.12+.
                 ensure_recompile_limit()
             except Exception:  # noqa: BLE001
                 pass
@@ -467,7 +464,7 @@ def _make_idle_compile() -> Any:
                 if self._closed.is_set():
                     return
                 try:
-                    # Idle first: the batch inputs are 4x the recorded ones on the card.
+                    # Wait for idle first: the batch inputs take GPU memory.
                     self._boundary()
                 except _Closed:
                     return
@@ -486,8 +483,7 @@ def _make_idle_compile() -> Any:
                     return
                 after = _stance_mark()
                 if self.state == "done" and (before[1] or after[1] or before[0] != after[0]):
-                    # A process-wide stance (a render's eager batch) overlapped the compile: its calls may have run
-                    # eager, so nothing proves this size's graphs exist.
+                    # A process-wide stance may have run the calls eager, so nothing proves this size's graphs exist.
                     self.state = "retry"
                     self.owner.retry(self.key, size, "a compile stance overlapped the idle compile")
                     return

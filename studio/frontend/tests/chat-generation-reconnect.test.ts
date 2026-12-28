@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 const {
+  askChatGenerationSupport,
   cancelChatGenerationRun,
   chatGenerationStopPlan,
   createChatGenerationRun,
@@ -271,6 +272,71 @@ test("a backend without chat runs selects the legacy path", async () => {
   assert.equal(await supportsChatGenerationRuns("thread-1"), false);
 });
 
+test("a question asked ahead is answered without a second request", async () => {
+  let calls = 0;
+  let status = 200;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ runs: [] }), { status });
+  }) as typeof fetch;
+  const signal = new AbortController().signal;
+  const supported = askChatGenerationSupport("thread-1");
+  assert.equal(calls, 1);
+  assert.equal(await supported(signal), true);
+  status = 404;
+  assert.equal(await askChatGenerationSupport("thread-1")(signal), false);
+  assert.equal(calls, 2);
+});
+
+test("a question that failed ahead is asked again on use", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  assert.equal(await supported(new AbortController().signal), true);
+  assert.equal(calls, 2);
+});
+
+test("a Stop does not wait for a question asked ahead", async () => {
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      const fail = () => reject(init?.signal?.reason);
+      if (init?.signal?.aborted) fail();
+      init?.signal?.addEventListener("abort", fail);
+    })) as typeof fetch;
+  const stop = new AbortController();
+  const supported = askChatGenerationSupport("thread-1")(stop.signal);
+  stop.abort();
+  await assert.rejects(supported, { name: "AbortError" });
+});
+
+test("a Stop after the early answer starts nothing", async () => {
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    init?.signal?.throwIfAborted();
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(supported(AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("an old early answer is asked again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  assert.equal(await supported(new AbortController().signal), true);
+  assert.equal(calls, 2);
+});
+
 test("durable admission survives the network drop of a locked phone", async () => {
   let calls = 0;
   let hidden = true;
@@ -407,6 +473,19 @@ test("missing history rows select the legacy stream", async () => {
   }
 });
 
+test("only a local durable chat requests the selected model's launch settings", async () => {
+  const markers: (string | null)[] = [];
+  globalThis.fetch = async (_input, init) => {
+    markers.push(new Headers(init?.headers).get("X-Unsloth-Chat-Model"));
+    return Response.json(run("queued", 1), { status: 202 });
+  };
+  for (const routing of [{}, { provider_id: "id" }, { provider_type: "custom" }, { external_model: "m" }]) {
+    const input = createInput();
+    await createChatGenerationRun({ ...input, requestPayload: { ...input.requestPayload, ...routing } });
+  }
+  assert.deepEqual(markers, ["1", null, null, null]);
+});
+
 test("an ambiguous create retries the same run instead of starting generation twice", async () => {
   const bodies: string[] = [];
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -541,4 +620,37 @@ test("Stop before admission resolves still reaches the server", () => {
     cancelRunId: null,
     postLegacyCancel: false,
   });
+});
+
+test("recovery rereads hidden research events preceding a saved cursor", async () => {
+  const snapshot = run("completed", 2);
+  snapshot.requestPayload.research_handoff = { inferenceRequest: { model: "local" } };
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return sse([frame(1, "chunk", {}), frame(2, "chunk", {})]);
+  };
+  const seen: number[] = [];
+  for await (const update of followChatGenerationRun(snapshot.id, {
+    initialRun: snapshot, replayFrom: 1,
+  })) {
+    if (update.event) seen.push(update.event.seq);
+  }
+  assert.match(urls[0], /after=0$/);
+  assert.deepEqual(seen, [1, 2]);
+});
+
+test("only an unknown researchSettings envelope selects legacy streaming on 422", async () => {
+  const unknown = { type: "extra_forbidden", loc: ["body", "researchSettings"], msg: "Extra inputs are not permitted" };
+  const invalid = { type: "missing", loc: ["body", "userMessageId"], msg: "Field required" };
+  for (const detail of [[unknown], [invalid], [unknown, invalid], [{ ...unknown, loc: ["body", "other"] }]]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), { status: 422 });
+    await assert.rejects(
+      createChatGenerationRun({ ...createInput(), researchSettings: { inferenceRequest: { model: "local" } } }),
+      (error: unknown) => {
+        assert.equal(isLegacyFallbackChatGenerationAdmissionError(error), detail.length === 1 && detail[0] === unknown);
+        return true;
+      },
+    );
+  }
 });

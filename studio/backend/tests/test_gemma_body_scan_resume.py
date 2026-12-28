@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Gemma body brace scan resumes a saved walk of a prefix; every answer must match a fresh walk."""
-
 import random
 
 import pytest
@@ -101,7 +99,7 @@ def test_interleaved_and_rewritten_buffers_match_a_fresh_walk():
 def test_trailing_backslash_inside_a_quote_is_not_saved_past():
     head = 'call:f{content:"' + "y" * 400
     assert tcp._gemma_body_brace_end(head + "\\", 6) is None
-    # The backslash escapes the quote that follows, so the body is still open.
+    # The backslash escapes the following quote, so the body is still open.
     assert tcp._gemma_body_brace_end(head + '\\"}', 6) is None
     assert tcp._gemma_body_brace_end(head + '\\""}', 6) == len(head) + 3
 

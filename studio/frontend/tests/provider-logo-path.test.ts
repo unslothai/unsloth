@@ -58,6 +58,6 @@ test("custom, unknown, and absent providers leave rendering to the fallback", ()
   }
 });
 
-test("a Remote Unsloth connection shows the green app icon used for desktop shortcuts", () => {
-  assert.equal(providerLogoPath("unsloth_studio"), "/rounded-512.png");
+test("a Remote Unsloth connection shows the sidebar's sticker logo", () => {
+  assert.equal(providerLogoPath("unsloth_studio"), "/circle-logo-small.png");
 });

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pi coding agent: ``$PI_CODING_AGENT_DIR/sessions/**/<ts>_<id>.jsonl``.
-Files keep abandoned branches; the active one runs from the last entry up its parentId chain."""
+"""Active branch: last entry up its parentId chain."""
 
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ from core.external_import import (
     SourceProject,
     Transcript,
     clean_text,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -71,15 +71,20 @@ def _active_branch(entries: list[dict]) -> list[dict]:
 
 
 def _forks(entries: list[dict], branch: list[dict]) -> list[int]:
-    """Indexes of the branch's entries that have a sibling: /tree appends a new branch in place.
-    The deepest names the revision; the ledger re-bases at the shallowest, since turns past it may
-    never have been imported."""
+    """Deepest fork names the revision; re-base at the shallowest to miss no turns."""
     children: dict = {}
     for entry in entries:
         if entry.get("id"):
             parent = entry.get("parentId")
             children[parent] = children.get(parent, 0) + 1
     return [i for i, entry in enumerate(branch) if children.get(entry.get("parentId"), 0) > 1]
+
+
+def _image(block: dict) -> dict | None:
+    mime = str(block.get("mimeType") or "")
+    if block.get("type") == "image" and block.get("data") and mime.startswith("image/"):
+        return {"data": str(block["data"]), "mimeType": mime}
+    return None
 
 
 def _parts(message: dict) -> list[dict]:
@@ -94,13 +99,9 @@ def _parts(message: dict) -> list[dict]:
         kind = block.get("type")
         if kind == "text":
             parts += text_part(block.get("text"))
-        elif (
-            kind == "image"
-            and block.get("data")
-            and str(block.get("mimeType") or "").startswith("image/")
-        ):
+        elif image := _image(block):
             images.append(
-                {"type": "image", "image": f"data:{block['mimeType']};base64,{block['data']}"}
+                {"type": "image", "image": f"data:{image['mimeType']};base64,{image['data']}"}
             )
         elif kind == "toolCall":
             args = block.get("arguments")
@@ -111,6 +112,15 @@ def _parts(message: dict) -> list[dict]:
                 )
             )
     return images + parts
+
+
+def _result(message: dict) -> str | dict:
+    blocks = [b for b in message.get("content") or [] if isinstance(b, dict)]
+    text = clean_text(
+        "\n\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
+    )
+    images = [image for b in blocks if (image := _image(b))]
+    return {"text": text, "images": images} if images else text
 
 
 def _bash_parts(message: dict) -> list[dict]:
@@ -161,13 +171,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if role == "toolResult":
             call = calls.get(str(message.get("toolCallId")))
             if call is not None:
-                call["result"] = clean_text(
-                    "\n\n".join(
-                        str(b.get("text") or "")
-                        for b in message.get("content") or []
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    )
-                )
+                call["result"] = _result(message)
             continue
         if role == "bashExecution":
             # v1 entries have no ids: keep the positional ids the old reader gave the other turns.
@@ -207,5 +211,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     session_key = lambda path: path.stem.rsplit("_", 1)[-1],
 )

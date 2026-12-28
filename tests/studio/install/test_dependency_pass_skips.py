@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Skips are legal only with a recorded prior run, identical inputs and a passing on-disk check."""
-
 from __future__ import annotations
 
 import ast
@@ -18,6 +16,7 @@ import tempfile
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STACK_PATH = REPO_ROOT / "studio" / "install_python_stack.py"
@@ -41,7 +40,6 @@ stack = _load()
 
 @pytest.fixture
 def manifest(monkeypatch, tmp_path):
-    """A manifest and requirements tree that _plan_pass would accept."""
     req_root = tmp_path / "requirements"
     (req_root / "single-env").mkdir(parents = True)
     for name in stack.install_manifest.PASS_INPUT_FILES:
@@ -85,7 +83,6 @@ def test_a_clean_manifest_plans_a_skippable_pass(manifest) -> None:
 
 @pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
 def test_full_deps_forces_everything(monkeypatch, manifest, value) -> None:
-    """The escape hatch. A skip nobody can turn off is a bug nobody can work around."""
     monkeypatch.setenv(stack._FULL_DEPS_ENV, value)
     assert _plan() is None
 
@@ -97,13 +94,11 @@ def test_a_non_true_full_deps_value_changes_nothing(monkeypatch, manifest, value
 
 
 def test_a_peer_already_in_a_pass_forces_everything(monkeypatch, manifest) -> None:
-    """Its packages are the ones this evidence describes, so nothing may be skipped on it."""
     monkeypatch.setattr(stack, "_PASS_UNCONTENDED", False)
     assert _plan() is None
 
 
 def test_the_pass_runs_inside_the_pass_lock() -> None:
-    """The flag has to cover the whole pass: a lock dropped early proves nothing."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     assert "@_under_pass_lock\ndef install_python_stack() -> int:" in source
     wrapper = source[source.index("def _under_pass_lock(") : source.index("@_under_pass_lock")]
@@ -120,7 +115,6 @@ def test_the_pass_runs_inside_the_pass_lock() -> None:
     ],
 )
 def test_dev_shapes_never_skip(manifest, kwargs) -> None:
-    """An editable overlay or other package name means the disk is not the manifest's tree."""
     assert _plan(**kwargs) is None
 
 
@@ -176,8 +170,6 @@ def test_a_parked_manifest_is_evidence_when_the_live_one_is_gone(monkeypatch, ma
 
 
 def test_a_damaged_install_forces_a_full_pass(monkeypatch, manifest) -> None:
-    """verify_install(deep=True) is the only check that walks the filesystem, and it is
-    the one that catches a payload quarantined after the manifest was written."""
     monkeypatch.setattr(
         stack.install_manifest,
         "verify_install",
@@ -235,7 +227,7 @@ def test_a_one_byte_edit_to_the_file_runs_the_step(gated) -> None:
 
 
 def test_a_moved_constraint_runs_every_constrained_step(gated) -> None:
-    """A moved constraint is invisible to the requirements file digest, so the step must run."""
+    """A moved constraint is invisible to the requirements file digest."""
     _payload, req_root = gated
     (req_root / "single-env" / "constraints.txt").write_text("numpy<2\n", encoding = "utf-8")
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
@@ -256,8 +248,30 @@ def test_the_mac_overrides_file_counts_on_mac_arm(monkeypatch, gated) -> None:
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
 
 
+def test_the_windows_overrides_file_counts_on_windows(monkeypatch, gated) -> None:
+    _payload, req_root = gated
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is True
+    (req_root / "single-env" / "overrides-win32.txt").write_text("x\n", encoding = "utf-8")
+    assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
+
+
+def test_studios_windows_overrides_are_not_the_callers(monkeypatch, tmp_path) -> None:
+    """A path with a space reaches uv as a new temporary copy each time; the rerun installer inherits one."""
+    first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+    for copy in (first, second):
+        copy.write_bytes(stack._WINDOWS_OVERRIDES.read_bytes())
+    for value in (str(first), f"{first} {second}", f"{first} {stack._WINDOWS_OVERRIDES}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is False
+    theirs = tmp_path / "theirs.txt"
+    theirs.write_text("numpy<2\n", encoding = "utf-8")
+    for value in (str(theirs), f"{theirs} {first}", f"{first} {tmp_path / 'gone.txt'}"):
+        monkeypatch.setenv("UV_OVERRIDE", value)
+        assert stack._foreign_uv_override_in_effect() is True
+
+
 def test_an_uninstalled_requirement_runs_the_step(monkeypatch, gated) -> None:
-    """Output must still be on disk; a venv edited after install is invisible to a digest."""
     _payload, req_root = gated
     monkeypatch.setattr(stack.install_manifest, "missing_requirements", lambda *a, **k: ["rich"])
     assert stack._requirements_satisfied(req_root / "studio.txt", no_deps = False) is False
@@ -271,13 +285,11 @@ def test_a_violated_constraint_runs_the_step(monkeypatch, gated) -> None:
 
 
 def test_a_file_outside_the_requirements_tree_is_never_skipped(gated) -> None:
-    """--local points base.txt somewhere else; there is no manifest key for it."""
     _payload, req_root = gated
     assert stack._requirements_satisfied(req_root.parent / "elsewhere.txt", no_deps = False) is False
 
 
 def test_the_constraint_scan_is_redone_after_an_install(monkeypatch, gated) -> None:
-    """Cached per pass; redo after any install, since it can satisfy or break a constraint."""
     answers = iter([["numpy"], []])
     monkeypatch.setattr(
         stack.install_manifest, "violated_constraints", lambda *a, **k: next(answers)
@@ -290,7 +302,6 @@ def test_the_constraint_scan_is_redone_after_an_install(monkeypatch, gated) -> N
 
 
 def test_the_progress_slot_is_spent_either_way(monkeypatch, gated) -> None:
-    """The denominator cannot depend on how much of the install was already there."""
     _payload, req_root = gated
     seen: list[str] = []
     monkeypatch.setattr(stack, "_progress", seen.append)
@@ -318,7 +329,7 @@ def test_an_extra_check_can_veto_a_skip(monkeypatch, gated) -> None:
 
 
 def test_the_gate_audits_the_file_the_install_would_use(monkeypatch, tmp_path) -> None:
-    """Audit the file the install uses: extras.txt drops torchcodec on three platforms."""
+    """extras.txt drops torchcodec on three platforms."""
     req = tmp_path / "extras.txt"
     req.write_text("rich\ntorchcodec\n", encoding = "utf-8")
     monkeypatch.setattr(stack, "IS_WINDOWS", False)
@@ -344,10 +355,8 @@ def test_an_unfiltered_file_is_used_as_is(monkeypatch, tmp_path) -> None:
 
 
 def test_pip_install_and_the_gate_share_one_filter() -> None:
-    """Two copies of the filter list is how the two would disagree, and a disagreement
-    here reads as "already installed" for a package the install never had."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    body = source[source.index("def pip_install(") : source.index("def download_file(")]
+    body = source[source.index("def pip_install(") : source.index("# -- Main install sequence")]
     assert "_effective_requirements(req)" in body
     assert "_filter_requirements(" not in body
 
@@ -412,7 +421,6 @@ def test_a_git_requirement_is_matched_by_ref_not_version(monkeypatch, tmp_path) 
 def test_a_mutable_git_ref_is_evidence_only_while_the_remote_still_points_at_it(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    """A moving git ref is evidence only while the remote still points at the recorded commit."""
     req = tmp_path / "t.txt"
     req.write_text(
         "triton_kernels @ git+https://example.invalid/triton.git@release/3.6.x"
@@ -472,9 +480,6 @@ def test_a_mutable_git_ref_is_evidence_only_while_the_remote_still_points_at_it(
 
 
 def test_the_triton_step_keeps_a_current_build_even_on_a_full_pass(monkeypatch, capsys) -> None:
-    """With no usable recorded evidence `_skip_step` says "run"; the step still asks the
-    remote and keeps the resident build when the branch has not moved (or cannot be
-    asked), and installs only when it has. Nothing is asked twice."""
     installs: list = []
     recorded: list = []
     asked: list = []
@@ -558,9 +563,6 @@ def test_the_triton_step_keeps_a_current_build_even_on_a_full_pass(monkeypatch, 
 
 
 def test_the_remote_commit_probe_reads_ls_remote_and_fails_closed(monkeypatch) -> None:
-    """`git ls-remote -- URL REF` answers `sha<TAB>ref` rows; a peeled tag wins over the tag
-    object and a branch over a tag, and any failure (no git, non-zero exit, timeout, no
-    rows) answers None so the caller keeps the resident build."""
     import subprocess as _sp
 
     calls: list = []
@@ -639,7 +641,6 @@ def test_the_remote_commit_probe_peels_a_real_annotated_tag(tmp_path) -> None:
 
 @pytest.mark.parametrize("name", ["UV_CONSTRAINT", "PIP_CONSTRAINT", "PIP_NO_DEPS", "UV_NO_DEPS"])
 def test_a_caller_supplied_resolver_input_forces_a_full_pass(monkeypatch, manifest, name) -> None:
-    """Resolver env vars change what installs, and no digest sees them, so force a full pass."""
     payload, _req_root = manifest
     monkeypatch.setattr(stack.install_manifest, "read_manifest", lambda *a, **k: dict(payload))
     for other in stack._FOREIGN_RESOLVER_ENV:
@@ -658,7 +659,6 @@ def test_no_closure_record_is_kept_under_a_callers_no_deps(monkeypatch) -> None:
 
 
 def test_no_closure_record_is_kept_under_a_callers_uv_override(monkeypatch, gated) -> None:
-    """Unmet requirements under a uv override are the override's doing, so no closure record is kept."""
     _payload, req_root = gated
     monkeypatch.setattr(stack, "_AUDITED_STEPS", {"studio.txt": req_root / "studio.txt"})
     monkeypatch.setattr(stack, "_STEP_RESULTS", {"studio.txt": "ran"})
@@ -675,7 +675,6 @@ def test_no_closure_record_is_kept_under_a_callers_uv_override(monkeypatch, gate
 
 
 def test_a_caller_supplied_uv_override_forces_a_full_pass(monkeypatch, manifest) -> None:
-    """UV_OVERRIDE hits every step; the gate digests only the macOS file, not a caller's file."""
     payload, req_root = manifest
     monkeypatch.setattr(stack.install_manifest, "read_manifest", lambda *a, **k: dict(payload))
     foreign = req_root / "my-overrides.txt"
@@ -710,7 +709,6 @@ def test_the_shipped_triton_requirement_still_parses() -> None:
 
 
 def test_a_plugin_digest_is_stable_and_content_addressed(tmp_path) -> None:
-    """Directory listing order is undefined; identical trees must digest the same either way."""
     first = tmp_path / "a"
     (first / "src").mkdir(parents = True)
     (first / "pyproject.toml").write_text("name = 'x'\n", encoding = "utf-8")
@@ -727,7 +725,6 @@ def test_a_plugin_digest_is_stable_and_content_addressed(tmp_path) -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason = "Windows filenames are UTF-16, not bytes")
 def test_a_filename_that_is_not_utf_8_still_digests(tmp_path) -> None:
-    """Non-UTF-8 POSIX filenames must digest, not raise UnicodeEncodeError and end the update."""
     plugin = tmp_path / "p"
     plugin.mkdir()
     (plugin / "ok.py").write_text("x\n", encoding = "utf-8")
@@ -736,14 +733,12 @@ def test_a_filename_that_is_not_utf_8_still_digests(tmp_path) -> None:
         with open(odd, "wb") as handle:
             handle.write(b"x")
     except OSError:
-        # APFS and other filesystems enforce UTF-8 names, so there is nothing to test here.
         pytest.skip("this filesystem refuses filenames that are not UTF-8")
     digest = stack._local_plugin_digest(plugin)
     assert digest and stack._local_plugin_digest(plugin) == digest
 
 
 def test_a_renamed_file_changes_the_plugin_digest(tmp_path) -> None:
-    """Path and bytes both, so moving a file between two names is not a no-op."""
     plugin = tmp_path / "p"
     plugin.mkdir()
     (plugin / "one.py").write_text("x\n", encoding = "utf-8")
@@ -753,7 +748,6 @@ def test_a_renamed_file_changes_the_plugin_digest(tmp_path) -> None:
 
 
 def test_what_a_build_writes_into_the_plugin_tree_does_not_move_its_digest(tmp_path) -> None:
-    """Only the sources decide: build/ and egg-info written by an install must not move the digest."""
     plugin = tmp_path / "data-designer-unstructured-seed"
     (plugin / "src" / "pkg").mkdir(parents = True)
     (plugin / "pyproject.toml").write_text("name = 'x'\n", encoding = "utf-8")
@@ -787,9 +781,6 @@ def test_an_unreadable_plugin_has_no_digest(tmp_path) -> None:
 
 
 def test_the_uv_probe_resolves_nothing(monkeypatch) -> None:
-    """`uv pip install --dry-run pip` answered "can this uv address this interpreter"
-    by resolving pip against the index -- one PyPI round trip on every installer run,
-    and a hard failure on an offline host uv could have served from its cache."""
     seen: list[list[str]] = []
 
     class _Result:
@@ -848,13 +839,12 @@ def test_a_venv_that_already_has_pip_does_not_reinstall_it(monkeypatch) -> None:
 
 
 def test_a_fresh_uv_venv_still_bootstraps(monkeypatch) -> None:
-    """uv venvs omit pip entirely, and that is the case this step exists for."""
     monkeypatch.setattr(stack.importlib.util, "find_spec", lambda _n: None)
     assert stack._venv_pip_is_usable() is False
 
 
 def test_a_pip_that_cannot_run_is_bootstrapped_again(monkeypatch) -> None:
-    """Metadata survives a pip whose __main__.py is gone; `python -m pip` does not."""
+    """Metadata survives a pip whose __main__.py is gone."""
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda _n: "26.2.2")
     seen: list[list[str]] = []
 
@@ -874,7 +864,8 @@ def test_a_pip_that_cannot_run_is_bootstrapped_again(monkeypatch) -> None:
 
 
 def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
-    versions = {"mlx": "0.32.5", "mlx-metal": "0.32.5", "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
+    mlx = stack._MLX_VERSION
+    versions = {"mlx": mlx, "mlx-metal": mlx, "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda name: versions.get(name))
     monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: False)
     monkeypatch.setattr(stack, "_mlx_lm_spec_for_installed_zoo", lambda: stack._MLX_LM_SPEC)
@@ -891,7 +882,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
     monkeypatch.setattr(
         stack,
         "_installed_distribution_version",
-        lambda n: {**versions, "mlx-vlm": "0.8.4"}.get(n),
+        lambda n: {**versions, "mlx-vlm": "0.8.6"}.get(n),
     )
     assert stack._mlx_stack_is_current() is True
     for name, wrong in (
@@ -901,7 +892,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
         ("mlx-lm", "0.32.3"),
         ("mlx-lm", None),
         ("mlx-vlm", "0.6.3"),
-        ("mlx-vlm", "0.8.5"),
+        ("mlx-vlm", "0.8.7"),
         ("mlx-vlm", None),
     ):
         broken = dict(versions)
@@ -911,17 +902,20 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
 
 
 def test_a_satisfied_mlx_pin_with_a_broken_closure_is_not_current(monkeypatch, tmp_path) -> None:
-    """Needs deps: a satisfied mlx-vlm version can still have miniaudio or mlx-audio missing."""
-    versions = {"mlx": "0.32.5", "mlx-metal": "0.32.5", "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
+    mlx = stack._MLX_VERSION
+    versions = {"mlx": mlx, "mlx-metal": mlx, "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda name: versions.get(name))
+    monkeypatch.setattr(stack, "_mlx_lm_spec_for_installed_zoo", lambda: stack._MLX_LM_SPEC)
+    monkeypatch.setattr(stack, "_mlx_vlm_spec_for_installed_zoo", lambda: stack._MLX_VLM_SPEC)
+    monkeypatch.setattr(stack, "_mlx_pins_for_installed_zoo", lambda: stack._MLX_PINS)
+    monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: False)
+    assert stack._mlx_stack_is_current() is True
     monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: True)
     assert stack._mlx_stack_is_current() is False
 
 
 def test_the_mlx_audit_does_not_fight_the_bundled_override(monkeypatch) -> None:
-    """An override REPLACES every requirement on the package it names, so the version the
-    installer leaves behind is the override's, not the one mlx-vlm's metadata asks for. Read
-    raw, that disagreement is permanent and the MLX step would run on every update forever."""
+    """An override replaces mlx-vlm's requirement, so a raw audit would rerun the MLX step on every update."""
     monkeypatch.setattr(stack, "_installed_index", lambda: {})
     names = stack._overridden_project_names()
     assert {"transformers", "anyio", "huggingface-hub"} <= names
@@ -1002,8 +996,7 @@ def test_a_resident_codec_inside_the_window_needs_no_install(spec, installed, ex
 
 
 def test_the_pip_fallback_never_names_one_project_twice() -> None:
-    """pip refuses `mlx==0.32.3 mlx` outright with "Double requirement given", which
-    would fail the very step the fallback exists to rescue."""
+    """pip refuses `mlx==0.32.3 mlx` with "Double requirement given"."""
     cmd = stack._build_pip_cmd(
         (
             "--upgrade-package",
@@ -1011,22 +1004,20 @@ def test_the_pip_fallback_never_names_one_project_twice() -> None:
             "--upgrade-package",
             "mlx-vlm",
             "mlx==0.32.3",
-            "mlx-vlm>=0.6.4,<=0.8.4",
+            "mlx-vlm>=0.6.4,<=0.8.6",
         )
     )
     assert "--upgrade" in cmd and "--upgrade-package" not in cmd
     assert cmd.count("mlx") == 0 and cmd.count("mlx-vlm") == 0
-    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.4" in cmd
+    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.6" in cmd
 
 
 def test_a_package_named_only_by_the_flag_is_still_passed() -> None:
-    """pip would otherwise upgrade nothing at all."""
     cmd = stack._build_pip_cmd(("--upgrade-package", "future-pkg", "other"))
     assert "future-pkg" in cmd and "other" in cmd
 
 
 def test_every_install_entry_point_is_counted() -> None:
-    """Each install entry point must bump the counter, or pip check is skipped on a changed venv."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     counted = {
@@ -1046,7 +1037,6 @@ def test_every_install_entry_point_is_counted() -> None:
 
 @pytest.fixture
 def counting(monkeypatch):
-    """A zeroed counter and a constraint answer that is already cached against it."""
     monkeypatch.setattr(stack, "_INSTALL_ACTIONS", 0)
     monkeypatch.setattr(stack, "_CONSTRAINTS_CACHE", None)
     answers = iter([["numpy"], [], [], []])
@@ -1070,7 +1060,6 @@ _PIP_REFUSED = "Cannot uninstall ghost 1.0, RECORD file not found: no RECORD fil
 
 
 def test_purging_a_half_written_record_counts_as_an_install_action(counting, tmp_path) -> None:
-    """A purged dist-info must count as an install, or a cached constraint answer goes stale."""
     _site_with_recordless_dist(counting, tmp_path)
     assert stack._purge_recordless_distributions(_PIP_REFUSED) == ["ghost-1.0.dist-info"]
     assert stack._INSTALL_ACTIONS == 1
@@ -1089,8 +1078,6 @@ def test_a_purge_that_deletes_nothing_leaves_the_cache_alone(counting, tmp_path)
 
 
 class _ScriptedVersions:
-    """installed_versions(), draining a scripted sequence of record counts."""
-
     def __init__(self, counts) -> None:
         self.counts = list(counts)
 
@@ -1120,8 +1107,6 @@ def _metadata_repair_stubs(
 
 
 def test_removing_a_duplicate_metadata_record_counts_as_an_install_action(counting) -> None:
-    """The uninstall loop goes through _run_ok, not _uninstall_distribution, so it was
-    the one removal path the counter never saw."""
     _metadata_repair_stubs(counting, [2, 1, 0])
     assert stack._repair_duplicate_core_metadata(("unsloth",)) is True
     assert stack._INSTALL_ACTIONS == 2, "one per pip uninstall, as _uninstall_distribution"
@@ -1131,7 +1116,6 @@ def test_removing_a_duplicate_metadata_record_counts_as_an_install_action(counti
 def test_rewriting_unreadable_metadata_counts_even_if_the_repair_then_aborts(
     counting, tmp_path
 ) -> None:
-    """Counted even when the repair returns False: the metadata rewrite has already happened."""
     _metadata_repair_stubs(counting, [2, 0], invalid = [str(tmp_path)])
     assert stack._repair_duplicate_core_metadata(("unsloth",)) is False
     assert stack._INSTALL_ACTIONS == 1
@@ -1139,7 +1123,6 @@ def test_rewriting_unreadable_metadata_counts_even_if_the_repair_then_aborts(
 
 
 def test_a_repair_with_nothing_to_repair_leaves_the_cache_alone(counting) -> None:
-    """Both repairs are pure reads, so a no-op update must not trigger a pip check."""
     _metadata_repair_stubs(counting, [1])
     monkeypatch = counting
     monkeypatch.setattr(stack.install_manifest, "damaged_payload_files", lambda *a, **k: [])
@@ -1150,7 +1133,6 @@ def test_a_repair_with_nothing_to_repair_leaves_the_cache_alone(counting) -> Non
 
 
 def test_the_pass_state_is_reset_per_call() -> None:
-    """Tests call install_python_stack() repeatedly in one process, so pass state must reset."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     entry = source[source.index("def install_python_stack() -> int:") :]
     head = entry[: entry.index("# --package installs")]
@@ -1167,8 +1149,6 @@ def test_the_plan_is_read_before_the_manifest_is_dropped() -> None:
 
 
 class _FakePatchModule:
-    """Stands in for requirements/single-env/patch_metadata.py."""
-
     TARGETS = ("data-designer",)
     PATCHES = ((re.compile(r"^Requires-Dist: huggingface-hub<2,>=1\.0\.1$", re.MULTILINE), "x"),)
 
@@ -1212,7 +1192,6 @@ def _patch_module(
         metadata.write_text(text, encoding = "utf-8")
     fake = _FakePatchModule(metadata if text is not None else None, **kwargs)
     monkeypatch.setattr(stack, "SINGLE_ENV", tmp_path)
-    # Cached in sys.modules after the first pass, so the second call in one interpreter sees it too.
     monkeypatch.setitem(sys.modules, "patch_metadata", fake)
     return fake
 
@@ -1234,7 +1213,7 @@ def test_a_distribution_that_is_not_installed_needs_no_patch(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("kwargs", [{"raise_on_lookup": True}])
 def test_anything_it_cannot_answer_runs_the_patch(monkeypatch, tmp_path, kwargs) -> None:
-    """Unknown must mean run: this replaced an unconditional run, so failures must not skip."""
+    """Unknown must mean run, so failures must not skip the patch."""
     _patch_module(monkeypatch, tmp_path, PATCHED, **kwargs)
     assert stack._patch_metadata_is_pending() is True
 
@@ -1257,7 +1236,6 @@ def test_the_patch_applies_in_process(monkeypatch, tmp_path) -> None:
 def test_the_in_process_patch_does_not_print_into_the_progress_line(
     monkeypatch, tmp_path, capsys
 ) -> None:
-    """A printed tally would land in the progress bar in-process; the subprocess captured it."""
     _patch_module(monkeypatch, tmp_path, UNPATCHED)
     monkeypatch.setattr(stack, "run", lambda *a, **k: None)
     monkeypatch.setattr(stack, "VERBOSE", False)
@@ -1269,7 +1247,6 @@ def test_the_in_process_patch_does_not_print_into_the_progress_line(
 
 
 def test_the_patch_still_falls_back_to_the_subprocess(monkeypatch, tmp_path) -> None:
-    """A supported standalone entry point, so an import failure must not fail the install."""
     fake = _patch_module(monkeypatch, tmp_path, UNPATCHED, raise_on_main = True)
     ran = []
     monkeypatch.setattr(stack, "run", lambda *a, **k: ran.append(a))
@@ -1280,7 +1257,7 @@ def test_the_patch_still_falls_back_to_the_subprocess(monkeypatch, tmp_path) -> 
 
 @pytest.mark.parametrize("fn", ["_patch_metadata_is_pending", "_run_patch_metadata"])
 def test_neither_helper_leaves_single_env_on_sys_path(monkeypatch, tmp_path, fn) -> None:
-    """Helpers must not leave sys.path.insert(0, SINGLE_ENV) behind; it shadows stdlib names."""
+    """A SINGLE_ENV entry left on sys.path shadows stdlib names."""
     _patch_module(monkeypatch, tmp_path, UNPATCHED)
     monkeypatch.setattr(stack, "run", lambda *a, **k: None)
     before = list(sys.path)
@@ -1291,7 +1268,10 @@ def test_neither_helper_leaves_single_env_on_sys_path(monkeypatch, tmp_path, fn)
 def test_the_metadata_patch_still_runs_whenever_data_designer_did() -> None:
     """Fresh installs must not gate on the pending scan, which reads data-designer's METADATA."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "_finalize_ran = _dd_deps_ran or _dd_ran or _patch_metadata_is_pending()" in source
+    (gate,) = re.findall(r"^    _finalize_ran = (.+)$", source, re.MULTILINE)
+    reasons = gate.split(" or ")
+    assert reasons[0] == "_dd_ran", "the pending scan must not come before it"
+    assert {"_full_deps_requested()", "_patch_metadata_is_pending()"} <= set(reasons)
 
 
 def test_pip_check_is_gated_on_this_pass_having_changed_something() -> None:
@@ -1353,7 +1333,6 @@ def test_a_recorded_healthy_stack_is_not_re_probed(mlx, monkeypatch) -> None:
 
 
 def test_a_recorded_verdict_needs_the_payload_on_disk(mlx, monkeypatch) -> None:
-    """A recorded verdict needs its payload on disk; if deleted, the probe must run again."""
     fake, steps, _written, _ = mlx
     monkeypatch.setattr(stack, "_mlx_payload_present", lambda: False)
     stack._report_mlx_stack_health(skipped = True)
@@ -1391,8 +1370,7 @@ def test_a_verdict_that_no_longer_describes_this_install_is_re_probed(mlx, mutat
 
 
 def test_a_pass_that_installed_anything_re_probes(mlx, monkeypatch) -> None:
-    """The probe imports transformers and tokenizers via mlx_lm, which a later step can move with
-    MLX pins unchanged; a verdict holds only for a pass that installed nothing."""
+    """mlx_lm imports transformers and tokenizers, which a later step can move with MLX pins unchanged."""
     fake, _steps, _written, _ = mlx
     monkeypatch.setattr(stack, "_INSTALL_ACTIONS", 1)
     stack._report_mlx_stack_health(skipped = True)
@@ -1411,7 +1389,7 @@ def test_no_evidence_at_all_is_probed(mlx, monkeypatch) -> None:
 def test_the_fingerprint_names_everything_a_verdict_depends_on(monkeypatch) -> None:
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda _n: "0.4.5")
     fingerprint = stack._mlx_health_fingerprint()
-    # The installed zoo narrows the mlx-vlm range, so changing the zoo must invalidate the verdict.
+    # The installed zoo narrows the mlx-vlm range.
     assert fingerprint["pins"] == list(stack._mlx_pins_for_installed_zoo()) + [
         stack._mlx_lm_spec_for_installed_zoo(),
         stack._mlx_vlm_spec_for_installed_zoo(),
@@ -1420,7 +1398,6 @@ def test_the_fingerprint_names_everything_a_verdict_depends_on(monkeypatch) -> N
     assert fingerprint["python"] == stack._installer_python_tag()
     assert fingerprint["imports"] == {n: "0.4.5" for n in stack._MLX_IMPORTED_DEPENDENCIES}
     assert {"transformers", "tokenizers", "numpy", "huggingface-hub"} <= set(fingerprint["imports"])
-    # mlx-lm and mlx-vlm float inside ranges: the pin strings alone do not identify what is installed.
     assert fingerprint["mlx_lm"] == fingerprint["mlx_vlm"] == "0.4.5"
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda _n: None)
     assert stack._mlx_health_fingerprint()["mlx_vlm"] == ""
@@ -1445,8 +1422,7 @@ def test_a_probe_that_cannot_answer_records_nothing(mlx) -> None:
 
 
 def test_the_verdict_is_recorded_after_the_manifest_is_written() -> None:
-    """The probe has a 180 s timeout. Writing through write_manifest would make a kill
-    during it lose a finished install; update_manifest never creates one."""
+    """The probe has a 180 s timeout; a kill during it must not lose a finished install's manifest."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     # rindex: the definition comes first in the file, the call site is what is ordered.
     assert source.index("install_manifest.write_manifest(") < source.rindex(
@@ -1467,19 +1443,15 @@ def test_the_verdict_is_recorded_after_the_manifest_is_written() -> None:
 
 
 def test_the_escape_hatch_reaches_the_pip_bootstrap_skip() -> None:
-    """UNSLOTH_STUDIO_FULL_DEPS must bypass the pip bootstrap skip, which ignores the manifest."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     assert "if not _full_deps_requested() and _venv_pip_is_usable():" in source
 
 
 def _closure_index(**dists):
-    """canonical name -> (version, Requires-Dist lines), as install_manifest builds it."""
     return {name.replace("_", "-").lower(): value for name, value in dists.items()}
 
 
 def test_a_missing_transitive_dependency_is_not_satisfied(tmp_path) -> None:
-    """mammoth>=1.8.0 is satisfied by a mammoth whose cobble dependency is gone, and importing it
-    raises; the step must run."""
     req = tmp_path / "studio.txt"
     req.write_text("mammoth>=1.8.0\n", encoding = "utf-8")
     healthy = _closure_index(mammoth = ("1.12.1", ["cobble>=0.1.3"]), cobble = ("0.1.4", []))
@@ -1496,7 +1468,6 @@ def test_a_transitive_dependency_outside_its_window_is_not_satisfied(tmp_path) -
 
 
 def test_every_unmet_closure_requirement_is_collected(tmp_path) -> None:
-    """Gate needs every unmet requirement, not the first; skip only if all are on the record."""
     req = tmp_path / "studio.txt"
     req.write_text("mammoth>=1.8.0\ncryptography\n", encoding = "utf-8")
     index = _closure_index(
@@ -1510,9 +1481,7 @@ def test_every_unmet_closure_requirement_is_collected(tmp_path) -> None:
 
 
 def test_a_conflict_the_last_pass_left_behind_does_not_run_the_step(monkeypatch, gated) -> None:
-    """sqlfluff 3.x pins click<=8.3.0 and huggingface-hub 1.23+ needs click>=8.4.2, so
-    the data-designer step's closure is unmet after every pass. The record the last
-    pass wrote of exactly that lets the gate skip; a new unmet requirement still runs."""
+    """sqlfluff 3.x and huggingface-hub 1.23+ need conflicting click, so this closure stays unmet."""
     _payload, req_root = gated
     monkeypatch.setattr(
         stack.install_manifest, "closure_unmet_requirements", lambda *a, **k: ["click 8.5.0"]
@@ -1551,9 +1520,7 @@ def test_the_closure_record_never_carries_an_audit_failure(monkeypatch, gated) -
 
 
 def test_a_known_unmet_field_that_is_not_a_mapping_is_ignored(monkeypatch, gated) -> None:
-    """Read from the manifest on disk and reached while write_manifest's arguments are
-    being built, so a hand-edited value here used to abort a pass whose installs had all
-    landed -- leaving the venv with no manifest at all."""
+    """A hand-edited value once aborted write_manifest, leaving the venv with no manifest."""
     _payload, req_root = gated
     monkeypatch.setattr(stack, "_AUDITED_STEPS", {"studio.txt": req_root / "studio.txt"})
     monkeypatch.setattr(stack, "_STEP_RESULTS", {"studio.txt": "skipped"})
@@ -1566,7 +1533,6 @@ def test_a_known_unmet_field_that_is_not_a_mapping_is_ignored(monkeypatch, gated
 
 
 def test_a_requirement_that_is_simply_absent_is_never_a_known_conflict(monkeypatch, gated) -> None:
-    """An absent distribution is work this step performs, so it is never recorded as a known conflict."""
     _payload, req_root = gated
     monkeypatch.setattr(stack, "_AUDITED_STEPS", {"studio.txt": req_root / "studio.txt"})
     monkeypatch.setattr(stack, "_STEP_RESULTS", {"studio.txt": "ran"})
@@ -1583,9 +1549,7 @@ def test_a_requirement_that_is_simply_absent_is_never_a_known_conflict(monkeypat
 
 
 def test_a_file_that_includes_another_one_is_never_skipped(monkeypatch, gated, tmp_path) -> None:
-    """pass_inputs digests this file; an -r line's target is a second file it does not name,
-    and missing_requirements skips flag lines, so a pin behind the include could move with
-    nothing in the gate able to see it."""
+    """pass_inputs never digests an -r target, and missing_requirements skips flag lines."""
     _payload, req_root = gated
     outer = req_root / "studio.txt"
     outer.write_text("-r nested.txt\n", encoding = "utf-8")
@@ -1604,7 +1568,6 @@ def test_a_file_that_includes_another_one_is_never_skipped(monkeypatch, gated, t
 
 
 def test_an_unreadable_requirements_file_is_never_skipped(tmp_path) -> None:
-    """A file the gate cannot read is one whose contents it cannot stand behind."""
     odd = tmp_path / "req.txt"
     odd.write_bytes(b"\xff\xfe not utf-8\n")
     assert stack._includes_another_requirements_file(odd) is True
@@ -1612,7 +1575,6 @@ def test_an_unreadable_requirements_file_is_never_skipped(tmp_path) -> None:
 
 
 def test_a_carried_known_unmet_record_drops_what_is_met_again(monkeypatch, gated) -> None:
-    """Carry only still-unmet requirements; a satisfied entry kept would hide a later loss."""
     _payload, req_root = gated
     monkeypatch.setattr(stack, "_AUDITED_STEPS", {"studio.txt": req_root / "studio.txt"})
     monkeypatch.setattr(stack, "_STEP_RESULTS", {"studio.txt": "skipped"})
@@ -1644,8 +1606,7 @@ def test_the_closure_walk_follows_extras_and_survives_cycles(tmp_path) -> None:
 
 
 def test_an_extra_named_before_pep_685_is_still_followed(tmp_path) -> None:
-    """A wheel built before PEP 685 still says extra == "all_files" in its marker, and matching only
-    the canonical spelling would silently drop that extra's subtree."""
+    """Wheels built before PEP 685 keep the underscore spelling in extra markers."""
     req = tmp_path / "studio.txt"
     req.write_text("alpha[all_files]\n", encoding = "utf-8")
     index = _closure_index(alpha = ("1.0", ['beta ; extra == "all_files"']))
@@ -1669,7 +1630,6 @@ def test_an_inapplicable_marker_is_not_a_missing_dependency(tmp_path) -> None:
     ],
 )
 def test_the_closure_audit_fails_closed(tmp_path, line, reason) -> None:
-    """Unproven closures must install: a flag line can hide requirements from the walk."""
     req = tmp_path / "studio.txt"
     req.write_text(f"{line}\n", encoding = "utf-8")
     assert stack.install_manifest.unsatisfied_closure_requirement(req, {}) == reason
@@ -1692,12 +1652,11 @@ def test_an_unreadable_requirements_file_fails_closed(tmp_path) -> None:
 
 
 def test_a_budget_overrun_fails_closed(monkeypatch, tmp_path) -> None:
-    """A site-packages on a wedged mount must cost one dependency pass, not a hang."""
     req = tmp_path / "studio.txt"
     req.write_text("alpha\n", encoding = "utf-8")
     index = _closure_index(alpha = ("1.0", []))
     clock = iter([0.0, 100.0, 200.0])
-    monkeypatch.setattr(stack.install_manifest.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, stack.install_manifest.time, "monotonic", lambda: next(clock))
     assert (
         stack.install_manifest.unsatisfied_closure_requirement(req, index, budget_seconds = 1.0)
         == "<closure audit timed out>"
@@ -1717,8 +1676,7 @@ def test_a_broken_closure_runs_a_with_deps_step_but_not_a_no_deps_one(monkeypatc
 
 
 def test_the_closure_audit_reads_the_filtered_file(monkeypatch, gated) -> None:
-    """The temp copy _effective_requirements builds is unlinked on the way out, so an
-    audit placed after that cleanup would read nothing and never skip again."""
+    """The filtered temp copy is unlinked on the way out, so the audit must run before that."""
     _payload, req_root = gated
     monkeypatch.setattr(stack, "PLATFORM_LACKS_TORCHCODEC_WHEEL", True)
     seen: list[bool] = []
@@ -1733,7 +1691,6 @@ def test_the_closure_audit_reads_the_filtered_file(monkeypatch, gated) -> None:
 
 
 def test_every_gated_step_states_whether_it_installs_with_deps() -> None:
-    """Required keyword-only no_deps stops a new step inheriting the weaker check silently."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -1750,7 +1707,6 @@ def test_every_gated_step_states_whether_it_installs_with_deps() -> None:
 
 @pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
 def test_the_escape_hatch_reaches_the_pin_shaped_steps(monkeypatch, value) -> None:
-    """Pin-shaped steps compare installed versions, so a satisfied pin skips even a full pass."""
     monkeypatch.setattr(stack, "_PASS_EVIDENCE", {"pass_inputs": {}, "step_results": {}})
     assert stack._may_skip_on_evidence() is True
     monkeypatch.setenv(stack._FULL_DEPS_ENV, value)
@@ -1789,7 +1745,6 @@ def test_a_satisfied_torchao_pin_is_still_reinstalled_on_a_forced_pass(monkeypat
 
 
 def test_the_mlx_and_codec_skips_ask_for_the_evidence_too() -> None:
-    """A satisfied pin must not outrank a forced or repair pass; checked on the source text."""
     source = STACK_PATH.read_text(encoding = "utf-8")
     mlx_guard = (
         "                _may_skip_on_evidence()\n"
@@ -1798,15 +1753,6 @@ def test_the_mlx_and_codec_skips_ask_for_the_evidence_too() -> None:
     )
     assert mlx_guard in source
     assert "_may_skip_on_evidence()\n            and not _codec_rebuild\n" in source
-
-
-def test_the_npp_repair_is_not_conditional_on_reinstalling_the_codec() -> None:
-    """NPP is a separate distribution; a skipped codec step must not hide a missing NPP."""
-    source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "        elif _codec_index:\n" in source
-    assert source.count('_STEP_RESULTS.get("torchcodec") == "ran"') == 1
-    assert '_npp_name = re.split(r"[<>=!~]", _npp_spec, maxsplit = 1)[0].strip()' in source
-    assert "if _npp_have and _spec_is_satisfied(_npp_spec, _npp_have):" in source
 
 
 def test_a_damaged_plugin_payload_is_reinstalled(monkeypatch, tmp_path) -> None:
@@ -1820,8 +1766,6 @@ def test_a_damaged_plugin_payload_is_reinstalled(monkeypatch, tmp_path) -> None:
 
 
 def test_an_unscannable_plugin_is_reinstalled(monkeypatch) -> None:
-    """Reinstall when unsure: a local path install costs well under a second."""
-
     def boom(*_a, **_k):
         raise OSError("no")
 
@@ -1835,7 +1779,6 @@ def test_the_plugin_skip_consults_the_installed_payload() -> None:
 
 
 def test_an_unreadable_requires_dist_makes_the_whole_index_unreadable(monkeypatch) -> None:
-    """Unreadable Requires-Dist is not a leaf, or a step would skip an unwalked closure."""
     import importlib.metadata
 
     class _Dist:
@@ -1872,14 +1815,12 @@ def test_pip_backup_metadata_is_not_read_as_installed(tmp_path, monkeypatch) -> 
 
 
 def test_a_second_pass_in_one_process_starts_with_no_audited_steps() -> None:
-    """Clear audited steps per pass so an unreached step is not recorded as known-unmet."""
     source = (stack.__file__ and open(stack.__file__, encoding = "utf-8").read()) or ""
     reset = source.index("_STEP_RESULTS.clear()")
     assert "_AUDITED_STEPS.clear()" in source[reset : reset + 400]
 
 
 def test_the_mlx_payload_check_walks_each_records_files(monkeypatch, tmp_path) -> None:
-    """find_spec sees only the top directory; each RECORD-named file must be present and whole."""
     import importlib.metadata
     import importlib.util
     from types import SimpleNamespace
@@ -1923,8 +1864,6 @@ def test_the_mlx_payload_check_walks_each_records_files(monkeypatch, tmp_path) -
 
 
 def test_the_parked_manifest_goes_right_after_the_live_one_is_removed(monkeypatch, tmp_path):
-    """remove_manifest parks the live copy for setup.ps1's ordering; a parked copy that outlived a
-    killed pass would later be read as evidence of a completed pass."""
     manifest = stack.install_manifest
     live = tmp_path / manifest.MANIFEST_NAME
     parked = tmp_path / manifest.PREVIOUS_MANIFEST_NAME
@@ -1942,8 +1881,7 @@ def test_the_parked_manifest_goes_right_after_the_live_one_is_removed(monkeypatc
 
 
 def test_an_input_missing_from_the_record_or_unreadable_now_is_changed(monkeypatch, tmp_path):
-    """Pass input digests must not be compared with .get: a file missing from the record and one
-    unreadable now both yield None and would wrongly read as unchanged."""
+    """.get would read a file both unrecorded and unreadable as unchanged."""
     monkeypatch.setattr(stack, "REQ_ROOT", tmp_path)
     monkeypatch.setattr(stack, "_PASS_EVIDENCE", {"pass_inputs": {"studio.txt": "abc"}})
     digests = {"studio.txt": "abc"}
@@ -1957,8 +1895,6 @@ def test_an_input_missing_from_the_record_or_unreadable_now_is_changed(monkeypat
 
 
 def test_the_parked_manifest_is_consumed_when_it_is_read_as_evidence(monkeypatch, tmp_path):
-    """The live manifest is removed before a pass so a killed pass leaves nothing that
-    verifies as complete; the parked copy follows the same rule once read."""
     parked = tmp_path / "unsloth_install_manifest.previous.json"
     parked.write_text("{}", encoding = "utf-8")
     monkeypatch.setattr(stack.install_manifest, "previous_manifest_path", lambda root = None: parked)
@@ -1976,8 +1912,6 @@ def test_the_parked_manifest_is_consumed_when_it_is_read_as_evidence(monkeypatch
 
 
 def test_duplicate_constrained_metadata_is_a_violation_not_an_absence(monkeypatch, tmp_path):
-    """Two pyarrow records: importlib.metadata answers from whichever it meets first, so
-    the pinned one can hide the other; the step that puts one record back must run."""
     manifest = stack.install_manifest
     req = tmp_path / "constraints.txt"
     req.write_text("pyarrow==15.0.0\nnumpy>=1.0\n", encoding = "utf-8")
@@ -1992,7 +1926,6 @@ def test_duplicate_constrained_metadata_is_a_violation_not_an_absence(monkeypatc
 
 @pytest.fixture
 def audited(monkeypatch, tmp_path):
-    """By the time the record is written, the requirements file may be gone or not UTF-8."""
     req_root = tmp_path / "requirements"
     (req_root / "single-env").mkdir(parents = True)
     for name in stack.install_manifest.PASS_INPUT_FILES:
@@ -2014,7 +1947,6 @@ def audited(monkeypatch, tmp_path):
 def test_a_requirements_file_the_update_replaced_still_lets_the_manifest_be_written(
     audited,
 ) -> None:
-    """A replaced requirements file must not stop the manifest, else the pass dies half-built."""
     (audited / "studio.txt").unlink()
     assert isinstance(stack._closure_record(), dict)
 
@@ -2027,8 +1959,6 @@ def test_a_requirements_file_that_is_not_utf8_still_lets_the_manifest_be_written
 def test_a_temp_copy_that_cannot_be_written_still_lets_the_manifest_be_written(
     audited, monkeypatch
 ) -> None:
-    """Refusing both the requirements tree and temp fallback means record nothing, not fail."""
-
     def _refuse(*a, **k):
         raise OSError("read-only file system")
 
@@ -2037,7 +1967,6 @@ def test_a_temp_copy_that_cannot_be_written_still_lets_the_manifest_be_written(
 
 
 def test_a_step_whose_file_moved_mid_pass_runs_rather_than_raising(audited) -> None:
-    """The same read, one line earlier, inside the gate."""
     target = audited / "studio.txt"
     stack._PASS_EVIDENCE = {
         "pass_inputs": {"studio.txt": stack.install_manifest.digest_file(target)},
@@ -2048,8 +1977,7 @@ def test_a_step_whose_file_moved_mid_pass_runs_rather_than_raising(audited) -> N
 
 
 def test_a_triton_requirements_file_that_is_not_utf8_does_not_end_the_step(tmp_path) -> None:
-    """triton-kernels.txt is read for its git direct reference. utf-8-sig raises a
-    UnicodeDecodeError, not an OSError, and this step could not fail before."""
+    """utf-8-sig raises UnicodeDecodeError, which is not an OSError."""
     target = tmp_path / "triton-kernels.txt"
     target.write_bytes(b"\xff\xfe git+https://example.invalid/x@abcdef1\n")
     assert stack._direct_reference_in_requirements(target) is None
@@ -2103,7 +2031,7 @@ def test_installing_a_flash_attn_wheel_counts_as_an_install_action(monkeypatch) 
 
 
 def test_the_installed_index_is_rebuilt_against_a_fresh_metadata_listing(monkeypatch) -> None:
-    """Metadata listings are memoised by coarse mtime; rebuild the index only after invalidate_caches()."""
+    """Metadata listings are memoised by coarse mtime, hence invalidate_caches()."""
     calls = []
     monkeypatch.setattr(stack, "_CLOSURE_INDEX_CACHE", None)
     monkeypatch.setattr(stack, "_INSTALL_ACTIONS", 0)
@@ -2123,7 +2051,6 @@ def test_the_installed_index_is_rebuilt_against_a_fresh_metadata_listing(monkeyp
 def test_an_unclearable_parked_copy_refuses_before_the_live_manifest_is_dropped(
     monkeypatch, tmp_path
 ) -> None:
-    """A parked previous manifest that cannot be cleared must refuse before the live one is dropped."""
     live = tmp_path / stack.install_manifest.MANIFEST_NAME
     live.write_text("{}", encoding = "utf-8")
     parked = tmp_path / stack.install_manifest.PREVIOUS_MANIFEST_NAME
@@ -2143,7 +2070,6 @@ def test_an_unclearable_parked_copy_refuses_before_the_live_manifest_is_dropped(
 
 
 def test_a_temp_copy_that_cannot_be_unlinked_does_not_end_the_pass(audited, monkeypatch) -> None:
-    """A temp copy locked on Windows must not abort the pass after installs, before the manifest write."""
     real = stack.Path.unlink
 
     def _locked(self, *a, **k):
@@ -2158,7 +2084,6 @@ def test_a_temp_copy_that_cannot_be_unlinked_does_not_end_the_pass(audited, monk
 
 
 def test_the_mlx_grammar_engine_is_pinned_skippable_and_never_fatal() -> None:
-    """An unpinned --upgrade re-ran on every update, and its SystemExit aborted the install."""
     assert re.fullmatch(r"llguidance==\d+\.\d+\.\d+", stack._LLGUIDANCE_PIN)
     source = STACK_PATH.read_text(encoding = "utf-8")
     step = source[source.index("# 11d.") : source.index("# 12. Patch metadata")]

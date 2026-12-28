@@ -154,8 +154,28 @@ def test_create_huggingface_repo_also_names_the_method(uploading):
     assert "# Uploaded  model" not in pushed["content"]
 
 
+@pytest.mark.parametrize("config_license", [None, "mit", "apache-2.0"])
+@pytest.mark.parametrize("function", ["upload_to_huggingface", "create_huggingface_repo"])
+def test_model_card_declares_no_license_the_publisher_did_not_choose(
+    uploading, function, config_license
+):
+    env, pushed = uploading
+    model = Model()
+    model.config = SimpleNamespace(**vars(Model.config))
+    if config_license:
+        model.config.license = config_license
+    arguments = ("finetuned", "trl") if function == "upload_to_huggingface" else ()
+
+    env[function](model, "owner/model", "token", *arguments)
+
+    card = ModelCard(pushed["content"])
+    assert card.data.license is None
+    assert "license" not in pushed["content"].lower()
+    assert card.data.language == ["en"]
+    assert "- **Finetuned from model :** base/model" in card.text
+
+
 def test_no_card_in_save_py_is_formatted_without_a_method():
-    """The heading is "# Uploaded {method} model": an empty method ships "Uploaded  model"."""
     tree = ast.parse(SAVE_PY.read_text(encoding = "utf-8"))
 
     formats = [

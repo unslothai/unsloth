@@ -1,28 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""`import unsloth` must not change models it never loaded.
-
-vllm/platforms/cuda.py turns cuDNN SDPA off when imported, and Unsloth's import imports vLLM to probe it,
-so the switch reached every model in the process. The import now puts the caller's value back and an
-Unsloth load re-applies vLLM's value, so Unsloth models keep the backends they always ran with.
-
-The zoo fused lm_head + cross entropy forward and the causal mask patch replace transformers functions for
-the whole process; at import Unsloth asks zoo to keep them for the models it loads or trains (model_marker).
-"""
 
 import ast
 import os
@@ -60,7 +37,7 @@ def test_caller_switch_off_is_kept(cudnn_state):
     import_fixes.snapshot_cudnn_sdpa_before_import()
     import_fixes.restore_cudnn_sdpa_after_import()
     assert torch.backends.cuda.cudnn_sdp_enabled() is False
-    torch.backends.cuda.enable_cudnn_sdp(True)  # the caller turns it back on later
+    torch.backends.cuda.enable_cudnn_sdp(True)
     import_fixes.apply_cudnn_sdpa_for_unsloth_load()
     assert torch.backends.cuda.cudnn_sdp_enabled() is True
 
@@ -74,7 +51,6 @@ def test_no_switch_off_during_import_leaves_loads_alone(cudnn_state):
 
 
 def _top_level_calls(tree):
-    """Line of each import_fixes helper imported at module level (any nesting of if / try)."""
     lines = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "import_fixes":
@@ -100,10 +76,7 @@ def test_init_snapshots_before_gpu_init_and_restores_last():
 
 
 def _first_work_is_the_load_hook(fn):
-    """True when the first statement of `fn` that does anything is `_unsloth_load_begins()`.
-
-    Local imports (and a docstring) may come first: they only bind names, and the hook itself is one of
-    them. Counting statements instead broke as soon as a load path needed a third import (#20022)."""
+    """Imports are skipped because they only bind names; don't count statements (#20022)."""
     for node in fn.body:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
@@ -181,7 +154,7 @@ def test_unsloth_load_marks_every_transformers_model():
         num_key_value_heads = 1,
     )
     marked, plain = LlamaForCausalLM(config), LlamaForCausalLM(config)
-    _mark_requested_float32(marked, False)  # every loader.py from_pretrained return passes here
+    _mark_requested_float32(marked, False)
     assert getattr(marked, model_marker.MODEL_MARKER, False) is True
     assert getattr(marked.model, model_marker.MODEL_MARKER, False) is True
     assert not hasattr(plain, model_marker.MODEL_MARKER)
@@ -216,8 +189,7 @@ def test_trainer_marks_every_model_it_holds():
     for model in (policy, ref, reward):
         assert getattr(model, model_marker.MODEL_MARKER, False) is True
     assert not hasattr(other, model_marker.MODEL_MARKER)
-    # Installed on the transformers Trainer at import, before any Unsloth load. Later Unsloth patches
-    # (patch_gradient_accumulation_fix wraps __init__) sit on top and call through via __wrapped__.
+    # Later Unsloth patches wrap these, so follow the __wrapped__ chain.
     for name in ("__init__", "call_model_init", "train"):
         assert _wrapper_chain_marks(getattr(transformers.Trainer, name)), name
 

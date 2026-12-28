@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 GEMM with discarded M / N lanes redirected to index 0 (UNSLOTH_NATIVE_INT8_RDNA_ZERO_TAIL): bit for bit
-main's indexing for every shipped and race tile in the Triton interpreter (fp16: the interpreter has no bf16 dot),
-nothing stored past the [M, N] view, and the launcher / store-key wiring."""
+"""The Triton interpreter runs fp16 here because it has no bf16 dot."""
 
 import os
 import subprocess
@@ -124,7 +122,6 @@ def test_launcher_routes_zero_tail_per_tile(monkeypatch, zero_tail):
         rdna._launch_tile(t, x, x, x, x, None, x, 4096, 3072, 3072)
     want = [zero_tail and t == (64, 128, 128, 8, 4, 2) for t in tiles]
     assert [kw["ZERO_TAIL"] for kw in got] == want
-    # gfx1151's short-K default is the only redirected tile; the race alternatives keep main's indexing
     assert rdna._CFG["mm_large_short_k"] in rdna._ZERO_TAIL_TILES
     assert not set(race.RACE_TILES) & rdna._ZERO_TAIL_TILES
 
@@ -155,7 +152,6 @@ def test_zero_tail_has_its_own_store_key(monkeypatch):
     monkeypatch.setattr(rdna, "_ZERO_TAIL", True)
     on = race._skey(key, today)
     assert on == off + "|zero_tail"
-    # a today's tile that keeps main's indexing keeps main's key
     assert race._skey(key, (128, 128, 128, 8, 8, 2)).endswith("today128x128x128x8x8x2")
 
 

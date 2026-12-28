@@ -65,6 +65,7 @@ const ReadSkillToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={label}
+        unapprovedName={`Skill · ${name}`}
         status={status}
         icon={SkillIcon}
       />

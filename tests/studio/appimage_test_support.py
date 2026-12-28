@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared assertions for packaged Linux AppImage smoke tests."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,12 +11,11 @@ LOADER_ERROR_MARKERS = (
     "undefined symbol:",
 )
 
-# Not the floor: release builds stamp newer, so the floor would trigger the bundled installer.
+# Above the floor, or newer release builds run the bundled installer.
 FIXTURE_BACKEND_VERSION = "9999.12.31"
 
 
 def assert_fixture_version_clears_floor(repo_root: Path) -> None:
-    """Fails if the floor reaches the sentinel; compares leading numbers, not strings."""
     source = (repo_root / "studio/src-tauri/src/preflight/version.rs").read_text(encoding = "utf-8")
     marker = 'MIN_DESKTOP_BACKEND_VERSION: &str = "'
     start = source.find(marker)
@@ -33,8 +30,6 @@ def assert_fixture_version_clears_floor(repo_root: Path) -> None:
 
 
 def assert_no_loader_errors(*logs: Path) -> None:
-    """Reject mixed host/bundle loader failures even when the UI path succeeds."""
-
     failures: list[str] = []
     for log in logs:
         if not log.is_file():
