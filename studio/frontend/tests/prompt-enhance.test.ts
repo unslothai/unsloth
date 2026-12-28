@@ -53,6 +53,11 @@ test("sending waits for a running rewrite", () => {
   assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
 
+test("a rewrite in Side chat keeps the chat's pick, whichever assistant is open next to it", () => {
+  assert.match(MENU, /const inSideChat = useInDetachedChat\(\);/);
+  assert.match(MENU, /keepPastes,\n\s+inSideChat \? null : undefined,\n\s+\);/);
+});
+
 test("dictation waits for a running rewrite", () => {
   const start = THREAD.slice(
     THREAD.indexOf("const startDictation = useCallback("),

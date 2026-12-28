@@ -158,6 +158,7 @@ export async function speakerModelRun(
   runtime: ChatRuntime,
   signal: AbortSignal,
   chatThinking = runtime.reasoningEnabled,
+  announceFallback = true,
 ): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
@@ -229,6 +230,6 @@ export async function speakerModelRun(
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   markSpeakerModelFailed(own, true);
-  noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
+  if (announceFallback) noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }
