@@ -501,12 +501,16 @@ _CUDA_SDPA_STORE = CardStore(
     "cuda_sdpa", ("diffusion_attention.py", "diffusion_sdpa_pin.py"), quant_sources = False
 )
 _CUDA_SDPA_CHILD_LOCK = threading.Lock()
-_CUDA_SDPA_CHILD_FULL: dict[tuple[str, str], float] = {}
+_CUDA_SDPA_CHILD_FULL: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
+
+
+class _IncompleteKernels(tuple):
+    """A full card cut the probe short: a load must ask again."""
 
 
 def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str, ...]]:
-    """Asked in a throwaway child: the CUDA context a probe opens here holds VRAM until Studio exits. Empty when the
-    card had no room for the child, None when no child answered."""
+    """Asked in a throwaway child: the CUDA context a probe opens here holds VRAM until Studio exits. None when no
+    child answered."""
     import json
     from pathlib import Path
     import subprocess
@@ -526,8 +530,8 @@ def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str
         if isinstance(hit, list) and hit and all(kernel in known for kernel in hit):
             return tuple(hit)
         full = _CUDA_SDPA_CHILD_FULL.get((index, name))
-        if full is not None and time.monotonic() - full < _ROCM_PROBE_RETRY_S:
-            return ()
+        if full is not None and time.monotonic() - full[0] < _ROCM_PROBE_RETRY_S:
+            return full[1]
         env = utf8_child_env(child_env_without_native_path_secret())
         backend = str(Path(__file__).resolve().parents[2])
         env["PYTHONPATH"] = os.pathsep.join(filter(None, (backend, env.get("PYTHONPATH"))))
@@ -552,9 +556,10 @@ def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str
             return None
         if complete:
             _CUDA_SDPA_STORE.put(index, name, kernels)
-        elif not kernels:
-            _CUDA_SDPA_CHILD_FULL[(index, name)] = time.monotonic()
-        return tuple(kernels)
+            return tuple(kernels)
+        answer = _IncompleteKernels(kernels)
+        _CUDA_SDPA_CHILD_FULL[(index, name)] = (time.monotonic(), answer)
+        return answer
 
 
 def _is_out_of_memory(exc: BaseException) -> bool:
@@ -648,8 +653,8 @@ def _sdpa_capability(target: Any) -> tuple[str, ...]:
         available = _probe_sdpa_kernels(device, dtype)
     except Exception:  # noqa: BLE001 - a probe is a diagnostic; it may never fail a load
         available = ()
-    # Empty means the probe itself failed (transient), and a forced MATH is retried: memoize neither.
-    if not available or key in _ROCM_PROBE_FORCED_MATH:
+    # Retried, so never memoized: no answer (the probe failed), a forced MATH and a full card's partial answer.
+    if not available or key in _ROCM_PROBE_FORCED_MATH or isinstance(available, _IncompleteKernels):
         return available
     with _SDPA_PROBE_LOCK:
         return _SDPA_PROBE_CACHE.setdefault(key, available)

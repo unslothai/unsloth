@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 
@@ -867,16 +868,16 @@ def test_a_preview_asks_for_the_attention_kernels_in_a_child(sdpa_child):
     assert (sdpa_child.children, sdpa_child.in_process) == (1, 0)
 
 
-def test_a_full_card_is_neither_saved_nor_probed_by_the_preview(sdpa_child):
-    sdpa_child.reply = 'UNSLOTH_SDPA_PROBE [["flash"], false]'
+@pytest.mark.parametrize("kernels", [(), ("math",)])
+def test_a_full_card_during_a_preview_decides_nothing_for_a_load(sdpa_child, monkeypatch, kernels):
+    sdpa_child.reply = f"UNSLOTH_SDPA_PROBE [{json.dumps(kernels)}, false]"
     with sdpa_child.scope():
-        assert att.available_sdpa_kernels(sdpa_child.target) == ("flash",)
-        att._SDPA_PROBE_CACHE.clear()
-        sdpa_child.reply = "UNSLOTH_SDPA_PROBE [[], false]"
         for _ in range(2):
-            assert att.available_sdpa_kernels(sdpa_child.target) == ()
-    assert sdpa_child.store.saved == {}
-    assert (sdpa_child.children, sdpa_child.in_process) == (2, 0)
+            assert att.available_sdpa_kernels(sdpa_child.target) == kernels
+    assert (sdpa_child.children, sdpa_child.in_process) == (1, 0)
+    assert sdpa_child.store.saved == {} and att._SDPA_PROBE_CACHE == {}
+    monkeypatch.setattr(att, "_probe_sdpa_kernels", lambda *a: ("flash", "math"))
+    assert att.sdpa_math_only(sdpa_child.target) is False
 
 
 def test_the_attention_probe_stays_in_process_when_a_child_saves_nothing(sdpa_child):
