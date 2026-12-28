@@ -169,7 +169,7 @@ class BenchmarkLease(BaseModel):
 
 
 @router.post("/lease")
-def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
+async def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
     """One benchmark at a time across tabs and devices: each reloads the one llama-server, so a
     second runner would swap settings under the first and credit its rows to the wrong row."""
     deadline = time.monotonic() + LEASE_DRAIN_SECONDS
@@ -182,7 +182,7 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "message": "A reply is still being generated. Start the run once it finishes.",
                 },
             )
-        time.sleep(0.05)
+        await asyncio.sleep(0.05)
     return {"ttl": LEASE_TTL_SECONDS, "outside": outside}
 
 
