@@ -10451,7 +10451,7 @@ def wsl2_pin_refused(exc: BaseException, logger: Any = None) -> bool:
 _PIN_REFUSED_MARKS = (
     "cuda error: out of memory",
     "cuda out of memory",
-    "resource already mapped",  # what Windows drivers answer when no more memory can be promised
+    "resource already mapped",  # Windows drivers answer this when no more memory can be promised
     "hip error: out of memory",
     "hip out of memory",
     "cumemhostalloc",
@@ -10461,7 +10461,6 @@ _PIN_REFUSED_LOGGED = [float("-inf")]
 
 
 def pin_refused(exc: BaseException, logger: Any = None) -> bool:
-    """On True the caller copies from ordinary memory; the next weight tries to pin again (except on WSL2)."""
     if wsl2_pin_refused(exc, logger):
         return True
     if not isinstance(exc, RuntimeError):

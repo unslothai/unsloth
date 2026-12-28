@@ -1415,7 +1415,7 @@ class _WriteJob:
         self.held_bytes = nbytes
         self.pinned_map_bytes = 0
         self.file_bytes = 0
-        self.names_at: dict = {}  # host address -> name in flat, for adopt()
+        self.names_at: dict = {}
 
     def tensors(self) -> Iterable[Any]:
         return self.flat.values() if self.flat is not None else ()
@@ -1489,15 +1489,13 @@ class _WriteJob:
         }
 
     def adopt(self, src: Any, copy: Any) -> bool:
-        """Write ``copy`` (same bytes, page-locked, held by the model) instead of ``src``, so ``src`` can go."""
         flat, at = self.flat, int(src.data_ptr())
         name = self.names_at.get(at)
         held = flat.get(name) if flat is not None and name is not None else None
         if (
             held is None
             or isinstance(held, _FileSlice)
-            or int(held.data_ptr())
-            != at  # written and freed: the address belongs to another tensor
+            or int(held.data_ptr()) != at  # freed, and the address was reused
             or held.dtype != copy.dtype
             or held.shape != copy.shape
         ):
@@ -1609,7 +1607,7 @@ def _windows_commit_room_bytes() -> Optional[int]:
     try:
         from .diffusion_fast_load import _commit_room_mib
         room = _commit_room_mib()
-    except Exception:  # noqa: BLE001 - unreadable: free RAM alone decides
+    except Exception:  # noqa: BLE001
         return None
     return None if room is None else int(room) << 20
 
@@ -1623,7 +1621,7 @@ def _host_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     if total is None or avail is None:
         return None, None
     total, avail = int(total) << 20, int(avail) << 20
-    # Windows promises RAM plus page file, card memory included; free RAM does not show that limit.
+    # Windows' limit (RAM plus page file, card memory included) is not visible in free RAM.
     room = _windows_commit_room_bytes()
     if room is not None:
         avail = min(avail, room)
@@ -1749,7 +1747,7 @@ class PendingWrite:
         job, self._job = self._job, None
         if job is not None:
             job.close()
-            # Now: an unload that waits for this write next gives the page-locked memory back to the system.
+            # Dropped here, so an unload that waits on this write frees the page-locked memory.
             job.flat = None
             job.names_at = {}
         job = None
@@ -1781,9 +1779,7 @@ class PendingWrite:
 
 
 def adopt_pinned(src: Any, copy: Any) -> None:
-    """Placement page-locked a weight that a write still holds: without this a first load holds the model twice.
-
-    Windows only: there both copies count against RAM plus page file. Elsewhere ``_defer_blocker`` has left the room."""
+    """Windows: a page-locked copy replaces a weight that a write still holds, so a first load holds the model once."""
     if sys.platform != "win32" or not _BACKGROUND:
         return
     with _lock:
@@ -1797,7 +1793,6 @@ def adopt_pinned(src: Any, copy: Any) -> None:
 
 
 def before_host_weights_change(logger: Any = None) -> None:
-    """The writer reads the model's own host tensors: end it before one is written in place."""
     with _lock:
         running = [p.key for p in _BACKGROUND]
     if running:

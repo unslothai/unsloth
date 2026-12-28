@@ -656,7 +656,6 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
 
 
 def _pin_or_pageable(src: Any) -> Any:
-    """The system may refuse to pin more: fall back to a slower pageable copy."""
     if src.is_pinned():
         return src
     try:

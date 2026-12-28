@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first INT8 load on Windows: the copy being saved does not hold the model a second time, a refused page-lock is no
-failed picture, and a full PC is not reported as a full graphics card."""
-
 from __future__ import annotations
 
 import gc
@@ -37,7 +34,6 @@ def _page_lock(
     monkeypatch,
     slab = lambda n: torch.empty(n, dtype = torch.uint8),
 ) -> None:
-    """What group offloading does with every weight, without a card."""
     monkeypatch.setattr(arena_mod, "_alloc_slab", slab)
     arena = arena_mod.PinnedArena(slab_bytes = 1 << 20)
     for t in [*model.parameters(), *model.buffers()]:
@@ -72,8 +68,6 @@ def test_the_write_takes_the_page_locked_copy_and_frees_its_own(
 
 
 class _Finished(threading.Event):
-    """Notes what the write still holds at the moment an unload that waits for it goes on."""
-
     def __init__(self, slabs):
         super().__init__()
         self.slabs, self.alive = slabs, None
@@ -124,7 +118,7 @@ def test_an_unload_during_the_write_leaves_a_whole_file_or_none_and_no_locked_me
 
     monkeypatch.setattr(C, "write_streaming_safetensors", held_up)
     assert pending.start() and writing.wait(30.0)
-    del model  # what an unload does
+    del model
     gc.collect()
     assert slabs and any(ref() is not None for ref in slabs)
     if cancelled:
@@ -147,7 +141,7 @@ def test_page_locking_an_unrelated_tensor_leaves_the_write_alone(env, tmp_path, 
     monkeypatch.setattr(sys, "platform", "win32")
     name, t = next((n, t) for n, t in before.items() if t.dim() == 2 and t.numel() > 1)
     C.adopt_pinned(torch.zeros_like(t), torch.zeros_like(t))
-    C.adopt_pinned(t, torch.zeros(1))  # another shape at the same address
+    C.adopt_pinned(t, torch.zeros(1))
     assert all(pending._job.flat[n] is before[n] for n in before), name
     pending.discard()
 
@@ -279,7 +273,7 @@ OOM = (
         (MemoryError(), "win32", 40_000, True),
         (MemoryError(), "linux", None, True),
         (RuntimeError(OOM), "win32", 700, True),
-        # what the driver answered on an RTX 5090 PC with 0 to 1.9 GB left to promise
+        # the driver's answer on an RTX 5090 PC with under 2 GB left to promise
         (
             RuntimeError("CUDA error: unknown error\nSearch for `cudaErrorUnknown'"),
             "win32",

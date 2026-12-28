@@ -149,13 +149,12 @@ HOST_MEMORY_DETAIL = (
     "The computer ran out of memory (RAM plus page file), not the graphics card. Close other programs, or enlarge the "
     "page file on Windows, then try again."
 )
-# Below this Windows refuses memory to the card's driver too, which answers with any of these.
+# Below this Windows also refuses the card's driver memory, which answers with these marks.
 _COMMIT_EXHAUSTED_MIB = 2048
 _COMMIT_EXHAUSTED_MARKS = ("out of memory", "resource already mapped", "cuda error: unknown error")
 
 
 def ran_out_of_host_memory(exc: BaseException) -> bool:
-    """For the text of a failed render: Windows can run out of memory to promise while the card has room."""
     if is_host_memory_error(exc):
         return True
     text = str(exc).lower()
@@ -166,7 +165,7 @@ def ran_out_of_host_memory(exc: BaseException) -> bool:
     try:
         from .diffusion_fast_load import _commit_room_mib
         room = _commit_room_mib()
-    except Exception:  # noqa: BLE001 - unreadable: the usual text
+    except Exception:  # noqa: BLE001
         return False
     return room is not None and room < _COMMIT_EXHAUSTED_MIB
 
