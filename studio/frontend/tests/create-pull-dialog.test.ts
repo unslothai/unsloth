@@ -4,23 +4,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { untickedPlace } from "../src/features/chat/lib/git-actions.ts";
-import { jsxRuntime, open, react } from "./helpers/component-view.ts";
+import { newPullUrl, untickedPlace } from "../src/features/chat/lib/git-actions.ts";
+import { jsxRuntime, open, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type World = {
-  changed: { path: string; oldPath?: string }[];
+  changed?: { path: string; oldPath?: string }[];
   unticked?: string[];
   git?: object;
   list?: () => Promise<object>;
+  project?: string;
+  folder?: string;
+  gh?: boolean;
+  signedIn?: boolean;
+  onSwitch?: () => Promise<void>;
 };
 
 const names = new Proxy({}, { get: (_, name) => name });
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
-async function openWindow({ changed, unticked = [], git, list }: World) {
+const globals = globalThis as unknown as { window?: object };
+const signOut: (() => void)[] = [];
+globals.window = { addEventListener: (type: string, run: () => void) => type === "signed-out" && signOut.push(run) };
+const drafts = loadWithStubs<object>(new URL("../src/stores/window-drafts.ts", import.meta.url), {
+  react,
+  zustand: { create: zustandCreate },
+  "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "signed-out", AUTH_SESSION_MARK_KEY: "mark" },
+});
+
+async function openWindow(world: World) {
+  const { changed = [], unticked = [], git, list, project = "p", folder = "/garden", gh = true } = world;
   const commits: (string[] | null)[] = [];
   const pushes: unknown[] = [];
+  const pages: string[] = [];
   const state = {
     branch: "topic", head: "a", mainBranch: false, published: true, ahead: 1, remoteUrl: "github.com/a/b",
     changed: changed.length, leftOut: 0, large: [], secret: [], hidden: 0, identity: true,
@@ -44,33 +60,47 @@ async function openWindow({ changed, unticked = [], git, list }: World) {
         useT: () => (key: string, values?: { count?: number }) =>
           [key.split(".").at(-1), values?.count ?? []].flat().join(" "),
       },
-      "@/lib/open-link": {},
+      "@/lib/open-link": { openExternalLink: (url: string) => pages.push(url) },
       "@/lib/toast": { toast: { success() {} } },
+      "@/stores/window-drafts": drafts,
       "../api/chat-api": {
         getProjectChanges: list ?? (async () => ({ repo: true, changes: changed, truncated: false })),
       },
       "../api/project-git-api": {
         getGitState: async () => ({ state }),
         getPullTarget: async () => ({ defaultBranch: "main", repository: null }),
-        gitCommit: async (_: string, { paths }: { paths: string[] | null }) => commits.push(paths),
-        gitPush: async (_: string, body: unknown) => pushes.push(body),
-        createPullRequest: async () => ({ url: "https://github.com/a/b/pull/1" }),
+        gitCommit: async (_: string, { paths }: { paths: string[] | null }) => {
+          commits.push(paths);
+          Object.assign(state, { head: `${state.head}+`, changed: 0 });
+        },
+        gitPush: async (_: string, body: unknown) => {
+          if (world.signedIn === false) throw new Error();
+          pushes.push(body);
+        },
+        gitSwitch: async (_: string, { name }: { name: string }) => {
+          await world.onSwitch?.();
+          Object.assign(state, { branch: name, mainBranch: false, published: false });
+        },
+        createPullRequest: async () => {
+          if (!gh) throw Object.assign(new Error(), { code: "gh" });
+          return { url: "https://github.com/a/b/pull/1" };
+        },
       },
       "../hooks/use-chat-projects": {
-        useChatProjects: () => ({ projects: [{ id: "p", workingFolder: "/garden" }] }),
+        useChatProjects: () => ({ projects: [{ id: project, workingFolder: folder }] }),
       },
       "../stores/pull-request-store": {
         usePullStore: Object.assign(
-          (pick: (all: object) => unknown) => pick({ writing: "p", kind: "create" }),
+          (pick: (all: object) => unknown) => pick({ writing: project, kind: "create", opened: state }),
           { setState() {} },
         ),
       },
       "./chat-files-menu": { useFilesProjectTurns: () => 0 },
       "./git-common": {
         LoadFailed: "LoadFailed",
-        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run() }),
+        useGitAction: () => ({ busy: false, act: (run: () => Promise<unknown>) => run().catch(() => {}) }),
         useGitState: () => ({ state }),
-        useUnticked: (pick: (all: object) => unknown) => pick({ [untickedPlace("p", "/garden")]: { paths: unticked } }),
+        useUnticked: (pick: (all: object) => unknown) => pick({ [untickedPlace(project, folder)]: { paths: unticked } }),
       },
       "./git-dock": names,
     },
@@ -81,6 +111,14 @@ async function openWindow({ changed, unticked = [], git, list }: World) {
   return {
     commits,
     pushes,
+    pages,
+    text: () => view.text(),
+    write: (text: string) => view.type(text),
+    cancel: () => view.click("cancel"),
+    switchTo: (branch: string) => {
+      state.branch = branch;
+      return view.settle();
+    },
     ready: () => view.enabled("createPr"),
     failed: () => view.find("LoadFailed").length > 0,
     row: () => view.find("label").flatMap(({ props }) => props.children).find((text) => /^pullCommit/.test(text)),
@@ -121,4 +159,85 @@ test("Create PR says so when it cannot tell which files are ticked", async () =>
     await all.submit();
     assert.deepEqual([all.failed(), all.commits], [false, [null]]);
   }
+});
+
+const TEXT = "Why: the fern needs it\n- tested & ok";
+const MAIN = { branch: "main", mainBranch: true, ahead: 0 };
+const textIn = async (world: World = {}) => (await openWindow(world)).text();
+async function write(world: World = {}) {
+  const window = await openWindow(world);
+  await window.write(TEXT);
+  return window;
+}
+
+test("a description stays until the pull request exists or it is cancelled", async () => {
+  await write();
+  assert.equal(await textIn(), TEXT);
+  await (await openWindow({})).cancel();
+  assert.equal(await textIn(), "");
+  await (await write()).submit();
+  assert.equal(await textIn(), "");
+});
+
+test("a description stays with its branch, folder, project and account", async () => {
+  await write();
+  for (const other of [{ git: { branch: "other" } }, { git: MAIN }, { folder: "/shed" }, { project: "q" }])
+    assert.equal(await textIn(other), "", JSON.stringify(other));
+  assert.equal(await textIn(), TEXT);
+  for (const run of signOut) run();
+  assert.equal(await textIn(), "");
+});
+
+test("a description stays in the open window when the branch changes outside, and goes with its pull request", async () => {
+  const window = await write();
+  await window.switchTo("other");
+  assert.equal(window.text(), TEXT);
+  await window.submit();
+  assert.equal(await textIn(), "");
+  assert.equal(await textIn({ git: { branch: "other" } }), "");
+  const refused = await write({ signedIn: false });
+  await refused.switchTo("other");
+  await refused.submit();
+  assert.equal(await textIn({ git: { branch: "other" } }), TEXT);
+  assert.equal(await textIn(), "");
+  await (await openWindow({ git: { branch: "other" } })).cancel();
+});
+
+test("a description moves to the branch Create PR makes, also when the push needs a sign-in", async () => {
+  const world: World = { git: MAIN, changed: files("one.txt"), signedIn: false };
+  const made = { git: { branch: "water-twice" } };
+  const window = await write(world);
+  world.onSwitch = () => window.write(`${TEXT}\nMore, typed while it runs`);
+  await window.submit();
+  assert.equal(window.text(), `${TEXT}\nMore, typed while it runs`);
+  assert.equal(await textIn(made), window.text());
+  assert.equal(await textIn({ git: MAIN }), "");
+  await (await openWindow(made)).cancel();
+
+  const cancelled = await write(world);
+  world.onSwitch = () => cancelled.cancel();
+  await cancelled.submit();
+  assert.equal(await textIn(made), "");
+});
+
+test("GitHub's page gets the description, and the window keeps it until the branch changes", async () => {
+  const window = await write({ gh: false });
+  await window.submit();
+  assert.equal(new URL(window.pages[0]).searchParams.get("body"), TEXT);
+  assert.equal(await textIn(), TEXT);
+  assert.equal(await textIn({ git: { head: "b" } }), "");
+  assert.equal(await textIn({ changed: files("one.txt") }), "");
+  const again = await openWindow({ gh: false, signedIn: false });
+  await again.submit();
+  assert.equal(await textIn({ git: { head: "b" } }), TEXT, "a refused push has sent nothing");
+});
+
+test("GitHub's address carries the description only when there is one and it fits", () => {
+  const git = { branch: "fix/a#1", remoteUrl: "github.com/a/b" } as Parameters<typeof newPullUrl>[0];
+  const plain = "https://github.com/a/b/pull/new/fix/a%231";
+  const filled = new URL(newPullUrl(git, { title: "Water & go", body: TEXT }) ?? "");
+  assert.equal(filled.pathname, "/a/b/compare/fix/a%231");
+  assert.deepEqual(Object.fromEntries(filled.searchParams), { expand: "1", title: "Water & go", body: TEXT });
+  for (const body of [undefined, " ", "x".repeat(2000)])
+    assert.equal(newPullUrl(git, body === undefined ? body : { title: "Water", body }), plain);
 });

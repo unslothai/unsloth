@@ -90,12 +90,25 @@ export function branchNameFor(title: string): string {
   return words.replace(/^-+|-+$/g, "") || "changes";
 }
 
-export function newPullUrl(state: GitState): string | null {
+// Windows opens no address past 2081 characters.
+const PULL_URL_MAX = 2000;
+
+export function newPullUrl(
+  state: GitState,
+  written?: { title: string; body: string },
+): string | null {
   const { branch } = state;
   const repository = githubRepository(state);
   if (!branch || !repository) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/${repository}/pull/new/${name}`;
+  const site = `https://github.com/${repository}`;
+  // An empty body would keep the repository's template out.
+  if (written?.body.trim()) {
+    const query = new URLSearchParams({ expand: "1", ...written });
+    const filled = `${site}/compare/${name}?${query}`;
+    if (filled.length <= PULL_URL_MAX) return filled;
+  }
+  return `${site}/pull/new/${name}`;
 }
 
 export type Unticked = {

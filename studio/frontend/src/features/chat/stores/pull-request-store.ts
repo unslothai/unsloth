@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import type { GitState } from "../api/project-git-api";
 
 export const PULL_KINDS = ["create", "draft", "manual"] as const;
 export type PullKind = (typeof PULL_KINDS)[number];
@@ -31,10 +32,12 @@ export const usePullStore = create<{
   kind: PullKind;
   dismissed: string[];
   writing: string | null;
+  opened: GitState | null;
 }>(() => ({
   kind: PULL_KINDS.find((kind) => kind === load(KIND_KEY)) ?? "create",
   dismissed: Array.isArray(savedDismissed) ? savedDismissed : [],
   writing: null,
+  opened: null,
 }));
 
 export function setPullKind(kind: PullKind): void {

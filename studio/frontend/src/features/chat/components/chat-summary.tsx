@@ -642,7 +642,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
   const start = () => {
     const page = state && kind === "manual" && !state.changed ? pullRequestUrl(state) : null;
     if (page) openExternalLink(page);
-    else afterClose(onClose, () => usePullStore.setState({ writing: projectId }));
+    else afterClose(onClose, () => usePullStore.setState({ writing: projectId, opened: state }));
   };
   return (
     <Tooltip>
