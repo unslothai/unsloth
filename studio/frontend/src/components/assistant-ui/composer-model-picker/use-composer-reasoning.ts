@@ -19,6 +19,7 @@ import {
   type ComparePaneKey,
   useCompareReasoningStore,
 } from "@/features/chat/stores/compare-reasoning-store";
+import { setCompareThinking } from "@/features/chat/stores/compare-settings-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
 import { type TranslationKey, useT } from "@/i18n";
@@ -66,6 +67,7 @@ const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
 
 export interface ComposerReasoningPane {
   key: ComparePaneKey;
+  pairId: string;
   id: string;
 }
 
@@ -78,9 +80,9 @@ export function useComposerReasoning(
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const checkpoint = pane ? pane.id : runtimeCheckpoint;
   const paneReasoning = useCompareReasoningStore((s) =>
-    pane ? s.byPane[pane.key] : undefined,
+    pane ? s.byPair[pane.pairId]?.[pane.key] : undefined,
   );
-  const setPaneChoice = useCompareReasoningStore((s) => s.setChoice);
+  const storedCaps = useCompareReasoningStore((s) => (pane ? s.capsByPane[pane.key] : undefined));
   const setPaneCaps = useCompareReasoningStore((s) => s.setCaps);
   const supportsReasoning = useChatRuntimeStore((s) => s.supportsReasoning);
   const reasoningAlwaysOn = useChatRuntimeStore((s) => s.reasoningAlwaysOn);
@@ -137,7 +139,7 @@ export function useComposerReasoning(
     reasoningEffortDefault,
   ]);
   const paneCaps =
-    pane && paneReasoning?.caps?.forId === pane.id ? paneReasoning.caps : null;
+    pane && storedCaps?.forId === pane.id ? storedCaps : null;
 
   const externalSelection = parseExternalModelId(checkpoint);
   const provider =
@@ -212,7 +214,7 @@ export function useComposerReasoning(
 
   const turnOn = (nextEffort?: ReasoningEffort) => {
     if (pane) {
-      setPaneChoice(pane.key, {
+      setCompareThinking(pane.pairId, pane.key, {
         enabled: true,
         ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
       });
@@ -227,7 +229,7 @@ export function useComposerReasoning(
   };
   const turnOff = () => {
     if (pane) {
-      setPaneChoice(pane.key, { enabled: false });
+      setCompareThinking(pane.pairId, pane.key, { enabled: false });
       return;
     }
     applyQwenThinkingParams(false, () => {
