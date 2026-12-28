@@ -1030,6 +1030,22 @@ def _defer_module_pins(
     return True
 
 
+def _follow_renamed_weights(mod: Any, state: dict) -> None:
+    """A LoRA renames the weights below it (``x.base_layer.weight``, ``x.weight``) but keeps the Parameter objects, so
+    their host copies and pinned chunks stay theirs. ``owner`` holds each object, so its id is never reused."""
+    now = {id(p): name for name, p in mod.named_parameters()}
+    names = {old: now.get(id(p)) for old, p in state["owner"].items()}
+    if all(old == new for old, new in names.items()):
+        return
+    for kept in (state["host"], state["owner"]):
+        # list: a background pin may still add to host
+        moved = {names[old]: value for old, value in list(kept.items()) if names.get(old)}
+        kept.clear()
+        kept.update(moved)
+    for _buf, entries in state.get("pin_layout") or ():
+        entries[:] = [(names.get(entry[0]) or entry[0], *entry[1:]) for entry in entries]
+
+
 def _wrap_cpu_offload_hook(
     hook: Any,
     module: Any,
@@ -1046,6 +1062,7 @@ def _wrap_cpu_offload_hook(
     buffer_version = state.setdefault("buffer_version", {})
 
     def _capture(mod: Any) -> None:
+        _follow_renamed_weights(mod, state)  # diffusers adds a LoRA between two enables
         host.clear()
         owner.clear()
         buffer_host.clear()
@@ -1119,6 +1136,7 @@ def _wrap_cpu_offload_hook(
             pinner = ref() if ref is not None else None
             if pinner is not None:
                 pinner.wait(mod)  # never read weights a background pin is replacing
+            _follow_renamed_weights(mod, state)
             for name, p in mod.named_parameters():
                 kept = host.get(name)
                 if kept is not None and (
@@ -1287,11 +1305,13 @@ _load_heap_trim_warning_logged = False
 
 
 def _rss_anon_mib() -> Optional[int]:
+    """Without the page-locked weights: private pages count here, shared ones as RssShmem."""
     try:
         with open("/proc/self/status", encoding = "utf-8") as status:
             for line in status:
                 if line.startswith("RssAnon:"):
-                    return int(line.split()[1]) >> 10
+                    locked = sum(list(_PRIVATE_LOCKED_BYTES.values()))
+                    return max(0, (int(line.split()[1]) << 10) - locked) >> 20
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
@@ -1828,11 +1848,29 @@ def with_other_programs(memory: DeviceMemory) -> DeviceMemory:
     )
 
 
+def _loaded_chat_servers() -> set[int]:
+    """Pids of loaded chat servers; one holding its lock (an unload, or part of a load) is skipped, not waited for."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    pids = set()
+    for backend in module._serving_backends_snapshot() if module is not None else ():
+        if backend._lock.acquire(blocking = False):
+            try:
+                if backend.is_loaded:
+                    pids.add(int(backend._process.pid))
+            finally:
+                backend._lock.release()
+    return pids
+
+
 def _only_other_programs_hold(memory: DeviceMemory) -> bool:
-    """WDDM: free plus what other programs hold is the idle card, so nothing of ours is still coming back."""
     if memory.free_mib is None or memory.total_mib is None:
         return False
-    others = other_programs_mib()
+    try:
+        from utils.hardware import linux_staying_bytes
+        staying = linux_staying_bytes(_loaded_chat_servers)
+    except Exception:  # noqa: BLE001
+        return False
+    others = other_programs_mib() if staying is None else staying // (1024 * 1024)
     return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
 
 
@@ -2043,7 +2081,8 @@ def credit_page_cache(
         )
         if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
             return free, total
-        if _torch_is_rocm(torch):
+        # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
+        if _torch_is_rocm(torch) or _is_wsl2():
             return free, total
         free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
     except Exception:
@@ -2369,6 +2408,7 @@ def flux3_conditioned_denoise_mib(
     capability: Optional[tuple],
     rocm: bool = False,
     text_tokens: Optional[int] = None,
+    photo_pixels: Optional[int] = None,
 ) -> Optional[int]:
     """None keeps the flat estimate: the rate was measured on L4 / A100-40 only."""
     try:
@@ -2384,7 +2424,8 @@ def flux3_conditioned_denoise_mib(
         h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
         tokens = (
             (w // _FLUX3_PATCH_PIXELS) * (h // _FLUX3_PATCH_PIXELS)
-            + refs * _FLUX3_REFERENCE_TOKENS
+            + (refs - 1) * _FLUX3_REFERENCE_TOKENS
+            + max(_FLUX3_REFERENCE_TOKENS, int(photo_pixels or 0) // _FLUX3_PATCH_PIXELS**2)
             + max(_FLUX3_TEXT_TOKENS, int(text_tokens or 0))
         )
         batch = max(1, int(batch_size or 1))
@@ -8419,6 +8460,9 @@ def hook_resident_denoiser(
                 getattr(g, "_unsloth_resident", False) for g in _offload_groups(transformer)
             ):
                 raise RuntimeError("not every offload group stayed resident")
+        from .diffusion_block_graph import keep_compiled_below_late_hooks
+
+        keep_compiled_below_late_hooks(transformer)
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         _unhook_and_return(transformer, onload, torch_hooks)
         if logger is not None:
@@ -9381,6 +9425,9 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    from .diffusion_vae_strips import set_planned_tight
+
+    set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
     from .rocm_shared_mapping import share_pipeline_mapped_weights
 
@@ -9463,6 +9510,7 @@ def apply_memory_plan(
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
             if lowered is not None:
                 applied = True
+                set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(lowered))
                 try:
                     pipe._unsloth_applied_plan = lowered
                 except Exception:
@@ -10315,6 +10363,9 @@ def _remove_group_offload_hooks(module: Any) -> None:
                 registry.remove_hook(hook, recurse = True)
     except Exception:  # noqa: BLE001 - the fallback reports its own failure
         pass
+    with contextlib.suppress(Exception):
+        from .diffusion_block_graph import drop_late_hook_layers
+        drop_late_hook_layers(module)
     with contextlib.suppress(Exception):
         from .video_minimax_h3_te import release_host_rows
         release_host_rows(module)
@@ -11554,6 +11605,31 @@ def request_fast_pins(pipe: Any) -> None:
         pass
 
 
+# "0": page-locked buffers use shared 4 KiB pages.
+PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
+
+
+def _host_mapping(nbytes: int) -> tuple[Any, bool]:
+    """(mapping, private). Linux sets up and frees private pages twice as fast, 2 MiB pages many times faster."""
+    import mmap
+
+    from utils.host_memory import free_mib
+
+    if hasattr(mmap, "MADV_DONTFORK") and not _env_off(PRIVATE_PIN_PAGES_ENV):
+        room = mmap.mmap(-1, nbytes, flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            room.madvise(mmap.MADV_DONTFORK)  # a forked child would copy private locked pages
+        except OSError:
+            room.close()
+            return mmap.mmap(-1, nbytes), False
+        # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
+        if nbytes >= 2 << 20 and (free_mib() or 0) >= 2 * nbytes >> 20:
+            with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
+                room.madvise(mmap.MADV_HUGEPAGE)
+        return room, True
+    return mmap.mmap(-1, nbytes), False
+
+
 def _fast_pin_supported(device: Any = None) -> bool:
     if (os.environ.get(FAST_PIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -11577,6 +11653,7 @@ def _fast_pin_supported(device: Any = None) -> bool:
 
 # address -> bytes; a dict because ``__del__`` can run inside any other update of a counter
 _REGISTERED_HOST_BYTES: dict[int, int] = {}
+_PRIVATE_LOCKED_BYTES: dict[int, int] = {}
 
 
 def _locked_host_mib() -> int:
@@ -11594,13 +11671,12 @@ class _RegisteredHostBuffer:
 
     def __init__(self, nbytes: int):
         import ctypes
-        import mmap
 
         import torch
 
         self._cudart = torch.cuda.cudart()
         self._size = max(int(nbytes), 1)
-        self._map = mmap.mmap(-1, self._size)
+        self._map, self._private = _host_mapping(self._size)
         self._anchor = ctypes.c_char.from_buffer(self._map)
         self.ptr = ctypes.addressof(self._anchor)
         self._registered = False
@@ -11624,6 +11700,8 @@ class _RegisteredHostBuffer:
         self._device = torch.cuda.current_device()
         self._registered = True
         _REGISTERED_HOST_BYTES[self.ptr] = self._size
+        if self._private:
+            _PRIVATE_LOCKED_BYTES[self.ptr] = self._size
 
     def __del__(self) -> None:
         try:
@@ -11639,6 +11717,7 @@ class _RegisteredHostBuffer:
             pass
         try:
             _REGISTERED_HOST_BYTES.pop(self.ptr, None)
+            _PRIVATE_LOCKED_BYTES.pop(self.ptr, None)
             del self._anchor
             self._map.close()
         except Exception:

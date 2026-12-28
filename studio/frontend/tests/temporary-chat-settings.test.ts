@@ -363,6 +363,7 @@ function newChatSwitch(
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
+      threadListItem: () => ({ getState: () => ({}) }),
       threads: () => ({
         getState: () => threads,
         switchToNewThread: arrives,
@@ -374,11 +375,18 @@ function newChatSwitch(
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
+    useChatActive: () => true,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
     endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    isCarriedDraftChat: () => false,
+    isQueryDraftId: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    NEW_CHAT_DRAFT_ID: "__new__",
+    composerDraftKey: String,
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
@@ -401,17 +409,27 @@ for (const from of ["n1", null]) {
     const store = Object.assign(() => undefined, { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
+    const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
+    const epoch = chat.state().draftEpoch;
+    const first = temporaryChatDraft(epoch);
     if (from) {
       show(from);
       chat.state().setActiveThreadId(null);
       chat.state().setIncognito(true);
       show(from);
       await settle();
+      assert.equal(temporaryChatDraft(chat.state().draftEpoch), first);
       assert.deepEqual(chat.shown(), OWN, "a re-render or a visit to another page is not a new draft");
     }
     chat.state().setActiveThreadId(null);
     chat.state().setIncognito(true);
     show("n2");
+    const next = chat.state().draftEpoch;
+    assert.deepEqual(takeTemporaryChatDraft(next), {});
+    const second = temporaryChatDraft(next);
+    assert.notEqual(second, first);
+    assert.deepEqual(takeTemporaryChatDraft(epoch), {});
+    assert.deepEqual(takeTemporaryChatDraft(next), { temporary_chat_draft: second });
     assert.deepEqual(chat.shown(), DEFAULTS);
     chat.send("t9");
     await settle();

@@ -16,15 +16,18 @@ import pytest
 
 
 def _shared_setup_1(code, no_torch_venv):
+    # Studio's real modules answer whatever a test does not stub.
     result = subprocess.run(
         [no_torch_venv, "-c", code],
         capture_output = True,
         timeout = 30,
+        env = {**os.environ, "PYTHONPATH": str(BACKEND_DIR)},
     )
     return result
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO_ROOT / "studio" / "backend"
 DATA_COLLATORS = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "data_collators.py"
 CHAT_TEMPLATES = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "chat_templates.py"
 FORMAT_CONVERSION = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "format_conversion.py"
@@ -366,6 +369,7 @@ class TestFormatConversionNoTorchVenv:
 
             # Stub utils.hardware
             utils_mod = types.ModuleType('utils')
+            utils_mod.__path__ = [{str(BACKEND_DIR / "utils")!r}]
             hardware_mod = types.ModuleType('utils.hardware')
             hardware_mod.dataset_map_num_proc = lambda n=None: 1
             # In process, as the real one answers for an in-memory dataset with no cache files.
@@ -426,6 +430,7 @@ class TestFormatConversionNoTorchVenv:
             sys.modules['iterable'] = iterable_mod
 
             utils_mod = types.ModuleType('utils')
+            utils_mod.__path__ = [{str(BACKEND_DIR / "utils")!r}]
             hardware_mod = types.ModuleType('utils.hardware')
             hardware_mod.dataset_map_num_proc = lambda n=None: 1
             # In process, as the real one answers for an in-memory dataset with no cache files.

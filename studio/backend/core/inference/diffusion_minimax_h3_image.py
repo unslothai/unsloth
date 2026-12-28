@@ -4595,7 +4595,8 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
         if weight.dtype == torch.float32 != dtype:
             exact[name] = weight.data
             modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
-    block.to(device)
+    with mapped_upload([block], device):
+        block.to(device)
     rotatable = []
     if scheme == "int8":
         from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
@@ -5938,15 +5939,14 @@ def other_adapter_kind_refusal(
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
         refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
@@ -6251,14 +6251,16 @@ def load_h3_image_transformer(
             del state, local
             if scheme in QUANT_SCHEMES:
                 stats["quantized_linears"] += quantize_block_(block, scheme, device = target)
-            block.to(park)
+            with mapped_upload([block], park):
+                block.to(park)
             check()
         if grid is not None:
             install_grid_time_embedding(model, grid)
         model.eval()
         model.requires_grad_(False)
         if keep_on_device:
-            model.to(target)
+            with mapped_upload([model], target):
+                model.to(target)
         else:
             for name, child in model.named_children():
                 if name != "transformer_blocks":

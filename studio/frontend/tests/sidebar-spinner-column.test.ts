@@ -243,8 +243,8 @@ test("the expanded row and the flyout both show a pending tooltip", async () => 
   );
 });
 
-test("both capability rows carry a pending tooltip", async () => {
-  for (const row of ["train", "video"]) {
+test("the capability row carries a pending tooltip", async () => {
+  for (const row of ["train"]) {
     const block = APP_SIDEBAR.slice(APP_SIDEBAR.indexOf(`    ${row}: {`));
     const body = block.slice(0, block.indexOf("\n    },"));
     assert.match(

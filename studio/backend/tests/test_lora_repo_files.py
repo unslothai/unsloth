@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import types
 from pathlib import Path
 
@@ -254,8 +255,37 @@ def test_the_task_of_a_load():
 
 
 def test_every_h3_lora_lookup_of_a_load_says_the_task():
-    source = Path(vid.__file__).read_text(encoding = "utf-8")
-    lookups = source.count("video_lora.resolve(") + source.count(
-        "video_lora.planned_side_branch_quant("
-    )
-    assert lookups == source.count("task = _lora_task(") == 4
+    def is_task(node):
+        return any(
+            getattr(getattr(n, "func", None), "id", "") == "_lora_task" for n in ast.walk(node)
+        )
+
+    def functions(node):
+        return [n for n in ast.walk(node) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+    lookups, without = 0, []
+    for function in functions(ast.parse(Path(vid.__file__).read_text(encoding = "utf-8"))):
+        nested = {
+            id(n) for inner in functions(function) if inner is not function for n in ast.walk(inner)
+        }
+        own = [n for n in ast.walk(function) if id(n) not in nested]
+        names = {
+            target.id
+            for node in own
+            if isinstance(node, ast.Assign) and is_task(node.value)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for call in own:
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            if getattr(call.func.value, "id", "") != "video_lora" or call.func.attr not in (
+                "resolve",
+                "planned_side_branch_quant",
+            ):
+                continue
+            lookups += 1
+            task = next((k.value for k in call.keywords if k.arg == "task"), None)
+            if task is None or not (is_task(task) or getattr(task, "id", "") in names):
+                without.append(call.lineno)
+    assert lookups >= 5 and not without, f"video.py lines without the task of the load: {without}"

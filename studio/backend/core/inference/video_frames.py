@@ -137,13 +137,15 @@ def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def default_video_track(container: Any, switch: str) -> int:
+    from utils.media_tracks import picture_track
+
     videos = container.streams.video
     if len(videos) > 1 and os.environ.get(switch, "1") != "0":
         for index, stream in enumerate(videos):
             flags = getattr(stream, "disposition", 0) or 0
             if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
-                return index
-    return 0
+                return picture_track(container, index)
+    return picture_track(container)
 
 
 def pixel_aspect(stream: Any) -> float:

@@ -88,12 +88,13 @@ test("a row shows a one-line prompt snippet and the settings that tell jobs apar
 
 test("while a render runs the page offers Queue beside Stop, and Generate queues behind waiting jobs", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /\{canQueue && compareRun === null && \(\s*<Button[^>]*onClick=\{handleQueue\}/);
-  // generate-gate.ts turns the button into Queue while jobs wait.
-  assert.match(page, /onClick=\{generateButton\.action === "queue" \? handleQueue : handleGenerateWithRecall\}/);
-  assert.match(page, /queueWaiting,\s*canQueue,\s*\}\);/);
+  assert.match(page, /\{canQueue && compareRun === null && \(\s*<RunArrow label="Queue" onClick=\{queueAnother\}/);
+  assert.match(page, /const queueAnother = \(\) => \{[\s\S]{0,400}?void handleQueue\(\);/);
+  assert.match(page, /if \(generateButton\.action === "queue"\) return void handleQueue\(\);/);
+  assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*else if /);
+  assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
-  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
+  assert.match(page, /const sent = generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
 });
 
 test("an image picked during a run keeps the stage until the page knows nothing runs or waits", () => {
