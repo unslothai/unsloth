@@ -114,6 +114,15 @@ export interface PanelResizeOptions {
   maxWidth: number;
   defaultWidth: () => number;
   storageKey: string;
+  /** Clamps a growing width to the actual available vertical space (`constraintsHeight - top`). */
+  constrainWidthForHeight?: (fit: {
+    width: number;
+    startWidth: number;
+    naturalHeight: number;
+    availableHeight: number;
+    minWidth: number;
+    maxWidth: number;
+  }) => number;
 }
 
 export interface ResizeEdges {
@@ -142,4 +151,17 @@ export function resizedWidth(
 ): number {
   const next = session.width + session.edges.x * dx;
   return clampWidth(next, bounds.min, Math.max(bounds.min, bounds.max));
+}
+
+// Content height, not the rendered box: maxHeight would hide growth.
+export function desiredPanelHeight(
+  renderedHeight: number,
+  scroll: { getBoundingClientRect: () => { height: number } } | null,
+  content: { getBoundingClientRect: () => { height: number } } | null,
+): number {
+  if (!(scroll && content)) {
+    return renderedHeight;
+  }
+  const chrome = renderedHeight - scroll.getBoundingClientRect().height;
+  return chrome + content.getBoundingClientRect().height;
 }
