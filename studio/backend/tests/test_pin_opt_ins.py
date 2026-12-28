@@ -4815,8 +4815,23 @@ def _one_pass(
     return env if ONE_PASS in done else None
 
 
+@pytest.fixture
+def one_pass_row():
+    row = next(row for row in lc._PIN_OPT_INS if row.env == ONE_PASS)
+    off = row.max_link_gbps
+    object.__setattr__(row, "max_link_gbps", lc._SLOW_LINK_MAX_GBPS)
+    yield
+    object.__setattr__(row, "max_link_gbps", off)
+
+
+def test_long_prompts_in_one_pass_only_when_asked(tmp_path, linux, monkeypatch):
+    assert _one_pass(tmp_path) is None
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _one_pass(tmp_path)[ONE_PASS] == "auto"
+
+
 @pytest.mark.parametrize("link", [PCIE_3_X8, PCIE_4_X4, PCIE_3_X4])
-def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
+def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, one_pass_row, link):
     env = _one_pass(tmp_path, link = link)
     assert env == {**env, ONE_PASS: "auto", **ONE_PASS_SETS}
 
@@ -4847,11 +4862,11 @@ def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
         {"env": {ONE_PASS: "9000"}},
     ],
 )
-def test_no_one_pass_prompts_elsewhere(tmp_path, linux, case):
+def test_no_one_pass_prompts_elsewhere(tmp_path, linux, one_pass_row, case):
     assert _one_pass(tmp_path, **case) is None
 
 
-def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
+def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch, one_pass_row):
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "off")
     assert _one_pass(tmp_path) is None
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
@@ -4876,7 +4891,7 @@ def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
     ],
 )
 def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
-    tmp_path, linux, monkeypatch, gib, lazy, once, scanned, on
+    tmp_path, linux, monkeypatch, one_pass_row, gib, lazy, once, scanned, on
 ):
     cls, mib = lc.LlamaCppBackend, 1024 * 1024
     named = {"per_layer_token_embd.weight": 10986 * mib, "token_embd.weight": 273 * mib}
