@@ -415,6 +415,23 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
         "busy_slots": {**W12, "free_mib": 10800, "n_parallel": 2},
         "target": {**W12, "extra_args": ("--fit-target", "1536")},
     }
+    # Set by hand below the first range: the longer context is refused, so the KV type and the drafts must not change.
+    by_hand = {
+        "ctx": {"ctx": 32768},
+        "ctx_arg": {"extra_args": ("-c", "32768")},
+        "ubatch": {"n_ubatch": 2048},
+        "ubatch_arg": {"extra_args": ("--ubatch-size", "1024")},
+        "batch": {"n_batch": 4096},
+        "bf16": {"kv": "bf16"},
+        "few_cpus": {"cpus": 4, "phys": 2},
+        "env_kv": {"env": {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}},
+        "env_step": {"env": {"LLAMA_KV_LEND_STEP": "4096"}},
+    }
+    keep |= {
+        f"{name}_{free}": {**W12, "free_mib": free, **asked}
+        for name, asked in by_hand.items()
+        for free in (10600, 11000)
+    }
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     grown = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in grow]
     kept = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in keep] + [q4 + "r32|w50"]
@@ -453,8 +470,6 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
             "LLAMA_KV_LEND_SHRINK_FIRST": "1",
             "LLAMA_KV_LEND_STEP": "8192",
             "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
-        }
-        want |= {
             "LLAMA_MOE_EXPERTS_AT": "1",
             "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
             "LLAMA_MOE_PROMPT_CHAIN": "1",

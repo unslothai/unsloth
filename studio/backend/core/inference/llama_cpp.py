@@ -48361,6 +48361,19 @@ class LlamaCppBackend:
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                     )
 
+                # Below the first range, a shorter context or batch set by hand keeps the launch Auto had there.
+                _windows_typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
+
+                def _windows_card_lends() -> bool:
+                    _gpu_id, _free_mib = _detected_gpus[0][:2]
+                    return self._qwen4_windows_lend_card(_gpu_id, _free_mib) and not (
+                        _free_mib <= _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB[0]
+                        and (
+                            0 < _windows_typed_ctx < _QWEN4_LONG_CTX_PICKED
+                            or 0 < _as_auto_ubatch_cap < _QWEN4_PROMPT_GROUP_UBATCH
+                        )
+                    )
+
                 # Native Windows was timed with the drafts, the KV type and the longer context together only.
                 def _windows_long_ctx_planned(quant: str) -> bool:
                     return bool(
@@ -48370,12 +48383,20 @@ class LlamaCppBackend:
                         and n_parallel == 1
                         and not args_that_plan(extra_args)
                         and fit_target_margin_in((), os.environ) is None
-                        and not any(name in os.environ for name in _CTX_OVERRIDE_ENVS)
+                        and not any(
+                            name.startswith(("LLAMA_ARG_", "LLAMA_KV_LEND")) for name in os.environ
+                        )
+                        and not _user_named_batch
+                        and _requested_kv_type(_kv_named)
+                        in (None, "q8_0" if quant == _QWEN4_LONG_CTX_QUANTS[0] else "f16")
+                        and not _spill_mtp_host_too_weak(
+                            0.0, _spilled_decode_threads(n_threads, extra_args)
+                        )
                         and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
                         and (self._host_ram_budget_mib() or 0) >= _QWEN4_LONG_CTX_MIN_RAM_MIB
                         and self._is_qwen4_model(model_path)
                         and len(_detected_gpus or ()) == 1
-                        and self._qwen4_windows_lend_card(*_detected_gpus[0][:2])
+                        and _windows_card_lends()
                         and _qwen4_lends(
                             binary,
                             total_by_idx.get(_detected_gpus[0][0]),
@@ -62369,8 +62390,7 @@ class LlamaCppBackend:
                         binary,
                         total_by_idx.get(_detected_gpus[0][0]),
                         model_path,
-                        windows_card = not explicit_ctx
-                        and self._qwen4_windows_lend_card(*_detected_gpus[0][:2]),
+                        windows_card = not explicit_ctx and _windows_card_lends(),
                     )
                 ):
                     _plan_long_ctx = functools.partial(
