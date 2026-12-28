@@ -152,7 +152,9 @@ def test_begin_load_refuses_before_the_worker_downloads(guardrail, monkeypatch):
 
     calls, state = guardrail
     state["raise"] = _http_error("GatedRepoError", 403)
-    fam = types.SimpleNamespace(name = "cosmos3-nano")
+    fam = types.SimpleNamespace(
+        name = "cosmos3-nano", pipeline_class = "Cosmos3OmniPipeline", modular_workflow = None
+    )
     monkeypatch.setattr(VideoBackend, "validate_load_request", lambda self, *a, **k: fam)
     started = []
     monkeypatch.setattr(VideoBackend, "_run_load", lambda self, **kwargs: started.append(kwargs))
