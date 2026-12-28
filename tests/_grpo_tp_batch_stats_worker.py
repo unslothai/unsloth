@@ -20,6 +20,7 @@ from datasets import Dataset  # noqa: E402
 from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM  # noqa: E402
 from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer  # noqa: E402
+from unsloth.models._rollout_tail_cut import _innermost  # noqa: E402
 
 assert os.path.realpath(unsloth.__file__).startswith(
     os.path.realpath(sys.argv[2])
@@ -159,7 +160,8 @@ for algo in ("grpo", "rloo"):
         ("_generate_and_score_completions", "_unsloth_keep_shared_rng(self)"),
         ("_prepare_inputs", "_unsloth_own_rng = _unsloth_shuffle_like_peers(self)"),
     ):
-        assert call in inspect.getsource(getattr(trainer, method)), (algo, method)
+        source = inspect.getsource(_innermost(getattr(type(trainer), method), method))
+        assert call in source, (algo, method)
     steps = []
     generate = trainer._generate_and_score_completions
 
