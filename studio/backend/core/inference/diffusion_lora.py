@@ -330,7 +330,7 @@ def may_use(lora_id: str) -> bool:
     try:
         for reference in account_access.media_adapter_references(pick):
             account_access.require_model_access(reference, offline = True)
-    except Exception:  # noqa: BLE001 - a refusal, or a folder that cannot be read: neither may fail a status or a recipe
+    except Exception:  # noqa: BLE001 - a refusal or an unreadable folder must not fail a status or a recipe
         return False
     return True
 
