@@ -158,7 +158,8 @@ def load_key(
         refs = _component_files(request)
         for ref in (request.base_repo, getattr(request, "transformer_prequant_path", None)):
             if ref:
-                refs[ref] = (ref, None)
+                # Not the bare name: the checkpoint can lie in the same folder.
+                refs[f"base {ref}"] = (ref, None)
         refs[request.model_path] = (request.model_path, request.gguf_filename)
         if video_family is not None:
             refs[request.model_path] += (video_family,)

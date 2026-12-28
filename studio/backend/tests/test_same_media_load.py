@@ -279,6 +279,20 @@ def test_a_changed_component_beside_the_model_loads(tmp_path, field):
     assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
 
 
+def test_a_changed_file_of_a_base_folder_that_holds_the_checkpoint_loads(tmp_path):
+    for name in ("model.gguf", "vae/vae.safetensors"):
+        (tmp_path / name).parent.mkdir(exist_ok = True)
+        (tmp_path / name).write_bytes(b"one")
+    request = DiffusionLoadRequest(
+        model_path = str(tmp_path), gguf_filename = "model.gguf", base_repo = str(tmp_path)
+    )
+    state = types.SimpleNamespace(offload_policy = "none")
+    then = same_media_load.load_key(request, None)
+    assert same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+    (tmp_path / "vae/vae.safetensors").write_bytes(b"three")
+    assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+
+
 def test_a_component_file_on_the_hub_is_looked_up_in_its_repo(monkeypatch):
     asked = []
     monkeypatch.setattr(same_media_load, "_on_disk", lambda *ref: asked.append(ref))
