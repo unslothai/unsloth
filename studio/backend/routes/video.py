@@ -583,7 +583,7 @@ async def load_video_model_gated(
         from core.inference.same_media_load import load_key, same_load
 
         same_key = (
-            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
             if user_initiated
             else None
         )
