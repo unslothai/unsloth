@@ -95,7 +95,7 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--create-edge) - var(--wide)) / 2);
 }
-.dark .create-dock {
+.dark :is(.create-dock, .create-select-bar) {
   --composer-shadow: 0 0 0 1px
     color-mix(in srgb, var(--foreground) 9%, transparent);
 }

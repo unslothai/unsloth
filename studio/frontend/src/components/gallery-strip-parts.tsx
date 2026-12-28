@@ -76,17 +76,11 @@ export function TileDot({
         event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-open]")?.focus();
       }}
       className={cn(
-        "group/dot absolute right-2 bottom-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
+        "absolute right-2 bottom-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
         className,
       )}
     >
-      <span className="grid size-4 place-items-center rounded-full bg-black/35 ring-[1.5px] ring-white/85 transition-colors group-hover/dot:bg-black/60">
-        <HugeiconsIcon
-          icon={Tick02Icon}
-          strokeWidth={2.75}
-          className="size-2.5 opacity-0 transition-opacity group-hover/dot:opacity-100"
-        />
-      </span>
+      <span className="size-4 rounded-full bg-black/35 ring-[1.5px] ring-white/85" />
     </button>
   );
 }
@@ -274,7 +268,7 @@ export function StripSelectionBar({
       data-bottom-bar=""
       role="toolbar"
       aria-label="Selected items"
-      className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"
+      className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-card p-1 pl-4 shadow-[var(--composer-shadow)]"
     >
       <ClearCornerCards of="[role=toolbar]" />
       <span aria-live="polite" className="mr-2 whitespace-nowrap text-sm font-medium tabular-nums">
