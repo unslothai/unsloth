@@ -594,6 +594,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.network_settings import router as network_settings_router
+from routes.usage_cap import router as usage_cap_router
 from routes.settings import router as settings_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
@@ -2340,6 +2341,7 @@ app.add_middleware(
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
+        "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,
         *_browser_routes.EXPOSED_HEADERS,
     ],
@@ -2408,6 +2410,7 @@ app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = [
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(usage_cap_router, prefix = "/api/settings/token-limit", tags = ["settings"])
 app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
