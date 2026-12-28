@@ -1552,7 +1552,14 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
     backend = getattr(target, "backend", device)
 
     if device == "cuda":
-        free, total, kind, basis = _cuda_memory_reading(backend)
+        from .diffusion_device import cuda_image_plan
+
+        if cuda_image_plan() and backend != "rocm":
+            free, total, kind, basis = _cuda_memory_reading(
+                backend, ordinal = getattr(target, "ordinal", None), preview = True
+            )
+        else:
+            free, total, kind, basis = _cuda_memory_reading(backend)
         return DeviceMemory(backend, device, kind, free, total, credit_basis = basis)
     if device == "xpu":
         free, total = _xpu_memory()
@@ -1968,7 +1975,7 @@ def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
 
 
 def _cuda_memory_reading(
-    backend: str, *, ordinal: Optional[int] = None
+    backend: str, *, ordinal: Optional[int] = None, preview: bool = False
 ) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
     try:
         import torch
@@ -1976,10 +1983,17 @@ def _cuda_memory_reading(
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
         from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
-        free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
-        own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
-        if own is not None:
-            free, total = min(free, own[0]), own[1]
+        if preview:
+            from .diffusion_device import preview_memory
+
+            if ordinal is None:
+                ordinal = torch.cuda.current_device()
+            free, total = preview_memory(ordinal)
+        else:
+            free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+            own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
+            if own is not None:
+                free, total = min(free, own[0]), own[1]
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
@@ -1990,6 +2004,8 @@ def _cuda_memory_reading(
                 kind = "unified_memory"
         except Exception:
             pass
+        if free is None:
+            return None, int(total) >> 20, kind, None
         free = min(total, free + card_room_ahead.held_bytes())
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
         # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.

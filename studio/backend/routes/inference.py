@@ -58460,8 +58460,17 @@ async def media_load_cards(
     return await asyncio.to_thread(_cards)
 
 
+@asynccontextmanager
+async def _image_plan_scope():
+    from core.inference.diffusion_device import image_plan_scope
+
+    with image_plan_scope():
+        yield
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
+@_image_plan_scope()
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):

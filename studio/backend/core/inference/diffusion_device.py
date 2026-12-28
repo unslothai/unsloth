@@ -644,7 +644,12 @@ def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
         try:
             import torch
 
-            free, total = torch.cuda.mem_get_info(ordinal)
+            if cuda_image_plan():
+                free, total = preview_memory(ordinal)
+                if free is None:
+                    return -(1 << 62)
+            else:
+                free, total = torch.cuda.mem_get_info(ordinal)
             free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
@@ -1001,9 +1006,39 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     return resolve_auto_cuda_ordinal(**rule)
 
 
+# asyncio.to_thread copies the request context. Loads on other workers must
+# still select a device and read live allocator counters.
+_IMAGE_PLAN: ContextVar[bool] = ContextVar("image_download_plan", default = False)
+
+
+@contextmanager
+def image_plan_scope():
+    token = _IMAGE_PLAN.set(True)
+    try:
+        yield
+    finally:
+        _IMAGE_PLAN.reset(token)
+
+
+def cuda_image_plan() -> bool:
+    if not _IMAGE_PLAN.get():
+        return False
+    from core._torchao_stub import torch_is_rocm
+
+    return not torch_is_rocm()
+
+
+def preview_memory(ordinal: int) -> tuple[Optional[int], int]:
+    import torch
+    from utils.hardware.hardware import _context_free_cuda_memory_info
+
+    total = int(torch.cuda.get_device_properties(ordinal).total_memory)
+    return _context_free_cuda_memory_info(ordinal, total), total
+
+
 @contextmanager
 def diffusion_device_scope(ordinal: Optional[int]):
-    if ordinal is None:
+    if ordinal is None or cuda_image_plan():
         yield
         return
     # Only entry may fail: body exceptions must propagate untouched.
