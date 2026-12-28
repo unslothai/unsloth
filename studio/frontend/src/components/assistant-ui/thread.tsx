@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import "@/i18n/en/surfaces";
 import { useBoundRun } from "@/features/chat/use-bound-run";
-import { ChatActiveContext } from "@/features/chat/runtime-provider";
+import { ChatActiveContext, trackBackgroundRun } from "@/features/chat/runtime-provider";
 import { mainThreadId, queueThreads, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
@@ -4935,10 +4935,6 @@ const Composer: FC<{
         Boolean(getThreadRuntime()?.getState().isRunning),
       append: async (prompt, automatic, onAccepted) => {
         const epoch = appendEpoch;
-        const thread = getThreadRuntime();
-        if (!thread) {
-          throw new Error("Prompt queue thread runtime is unavailable");
-        }
         if (incognitoAtQueueStart) {
           for (const id of getQueueThreadIds()) {
             markThreadIncognito(id);
@@ -5076,13 +5072,19 @@ const Composer: FC<{
           if (isPromptQueueTakenOver(remoteId)) {
             throw new Error("Another tab took this prompt queue");
           }
+          const thread = getThreadRuntime();
+          if (!thread) throw new Error("Prompt queue thread runtime is unavailable");
           onAccepted();
           if (automatic) markAutomaticRunStart(state.id);
           const appendResult = thread.append(
             queuedPromptMessage(readyPrompt),
           ) as unknown;
           freshThreadAppendAccepted = true;
-          // thread.append accepts synchronously; later provider failures must not dispatch a duplicate
+          if (!queueThreads.has(remoteId)) {
+            const cancel = () => thread.cancelRun();
+            useChatRuntimeStore.getState().registerThreadCancel(remoteId, cancel);
+            trackBackgroundRun([remoteId], thread, cancel);
+          }
           if (
             appendResult &&
             typeof (appendResult as Promise<void>).catch === "function"

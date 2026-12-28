@@ -4731,20 +4731,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         return;
       }
       // assistant-ui runs before preflight sets runningByThreadId: keep cancel handle.
-      if (!splitPane) {
-        for (const id of threadIds) backgroundRuns.set(id, thread);
-      }
-      let unsubscribe = () => {};
-      unsubscribe = thread.subscribe(() => {
-        if (thread.getState().isRunning) {
-          return;
-        }
-        for (const threadId of threadIds) {
-          if (backgroundRuns.get(threadId) === thread) backgroundRuns.delete(threadId);
-          useChatRuntimeStore.getState().clearThreadCancel(threadId, cancel);
-        }
-        unsubscribe();
-      });
+      trackBackgroundRun(threadIds, thread, cancel, splitPane);
     };
   }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane, splitRunning]);
   useEffect(() => () => {
@@ -4753,6 +4740,25 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
   }, [finishing]);
 
   return null;
+}
+
+export function trackBackgroundRun(
+  threadIds: string[],
+  thread: ThreadRuntime,
+  cancel: () => void,
+  splitPane = false,
+) {
+  for (const id of threadIds) {
+    if (!splitPane) backgroundRuns.set(id, thread);
+  }
+  const unsubscribe = thread.subscribe(() => {
+    if (thread.getState().isRunning) return;
+    unsubscribe();
+    for (const threadId of threadIds) {
+      if (backgroundRuns.get(threadId) === thread) backgroundRuns.delete(threadId);
+      useChatRuntimeStore.getState().clearThreadCancel(threadId, cancel);
+    }
+  });
 }
 
 function ThreadBackendAutosave({

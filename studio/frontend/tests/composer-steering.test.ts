@@ -598,6 +598,7 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getById: () => thread,
   };
   return {
+    queueThreads: new Map([["chat", thread]]),
     aui: {
       threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
       threadListItem: () => ({ getState: () => item }),
@@ -632,6 +633,32 @@ test("a saved queue follows the live thread when it moves panes", async () => {
     queueThreads.set("chat", { cancelRun: () => { cancelled = pane; } });
     target.cancelActiveRun();
     assert.equal(cancelled, pane);
+  }
+});
+
+test("queued replies follow a pane opened during upload or register the background run", async () => {
+  for (const mounted of [false, true]) {
+    const calls: string[] = [];
+    const deps = queueTargetDeps({
+      params: { checkpoint: "local" },
+      draftMemoryOff: [],
+      registerThreadCancel: () => calls.push("cancel"),
+    }, () => calls.push("source"));
+    deps.queueThreads.clear();
+    const create = targetFactory({
+      ...deps,
+      pythonToolRunsInStudio: () => false,
+      prepareQueuedPromptFiles: async (prompt: object) => {
+        if (mounted) deps.queueThreads.set("chat", {
+          getState: () => ({ messages: [] }), append: () => calls.push("split"),
+        });
+        return prompt;
+      },
+      queuedPromptMessage: (prompt: object) => prompt,
+      trackBackgroundRun: (ids: string[]) => calls.push(...ids),
+    });
+    await (await create()).append({ prompt: "next" }, false, () => undefined);
+    assert.deepEqual(calls, mounted ? ["split"] : ["source", "cancel", "chat"]);
   }
 });
 
