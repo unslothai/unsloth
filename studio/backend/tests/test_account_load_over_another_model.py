@@ -22,6 +22,7 @@ from state import active_generations
 from test_account_inference_isolation import ALICE, BOB, OWNER, client_for
 from test_diffusion_routes import _FakeBackend as _ImageFake
 from test_diffusion_routes import _unloaded_status as _no_image
+from test_video_lora_load_identity import H3, h3_route_env  # noqa: F401
 from test_video_routes import _FakeBackend as _VideoFake
 from test_video_routes import _unloaded_status as _no_video
 from utils.account_context import run_as
@@ -227,3 +228,25 @@ def test_the_owner_and_a_single_account_see_what_is_loaded(studio, monkeypatch):
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: False)
     assert _identity(ask(OWNER, "load", old)) == _shown(new)
     assert _identity(ask(OWNER, "status")) == _shown(new)
+
+
+def test_a_lora_changed_in_place_makes_the_model_the_own_one(h3_route_env, monkeypatch, tmp_path):
+    _several_accounts(monkeypatch, tmp_path)
+
+    def ask(account, weight = None):
+        with client_for(account) as c:
+            if weight is None:
+                return c.get("/api/inference/video/status").json()
+            body = {"model_path": H3, "loras": [{"id": "one", "weight": weight}]}
+            r = c.post("/api/inference/video/load", json = body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    ask(ALICE, 1.0)
+    assert ask(BOB) == HIDDEN
+    ask(BOB, 0.5)
+    assert len(h3_route_env.full_loads) == 1
+    status = ask(BOB)
+    assert _identity(status) == _shown(H3)
+    assert status["baked_lora_specs"] == [{"id": "one", "weight": 0.5}]
+    assert ask(ALICE) == HIDDEN
