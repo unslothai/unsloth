@@ -603,7 +603,7 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         "name": "files",
         "kind": "command",
         "revision": listed["cursor", "files"]["revision"],
-        "target": "npx",
+        "target": "npx fs-server",
         "auth": "oauth",
     }
     assert not any(
