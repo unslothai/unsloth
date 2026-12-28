@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""llama.cpp's LoRA converter joins the LoRAs of two projections since 2026-12-28; Unsloth keeps them apart."""
-
 import json
 import subprocess
 import sys
