@@ -523,12 +523,17 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (8704, 10240)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
+    q4_rtx50 = rows.pop(6)
+    assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
+    assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
+    assert q4_rtx50.drops == ((SHARE, "1"),) and q4_rtx50.sets == lc._QWEN4_16GB_LEND_SETS
     rtx30 = rows.pop(6)
     assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)

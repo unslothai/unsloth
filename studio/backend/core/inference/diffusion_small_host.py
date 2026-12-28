@@ -1360,8 +1360,10 @@ def encoder_resident_mode() -> Optional[bool]:
     return None
 
 
-def encoder_resident_keep_mib(host_total_mib: Optional[int]) -> int:
-    return host_reserve_mib(host_total_mib) + _ENCODER_RESIDENT_RUNTIME_MIB
+def encoder_resident_keep_mib(
+    host_total_mib: Optional[int], runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB
+) -> int:
+    return host_reserve_mib(host_total_mib) + int(runtime_mib)
 
 
 def encoder_resident_share_mib(
@@ -1371,12 +1373,13 @@ def encoder_resident_share_mib(
     host_available_mib: Optional[int],
     host_commit_mib: Optional[int] = None,
     min_share_mib: int = 0,
+    runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB,
 ) -> tuple[int, str]:
     if streamed_mib <= 0:
         return 0, "no memory-mapped encoder weights"
     if host_available_mib is None:
         return 0, "host RAM unreadable"
-    keep = encoder_resident_keep_mib(host_total_mib)
+    keep = encoder_resident_keep_mib(host_total_mib, runtime_mib)
     room = int(host_available_mib) - keep
     if host_commit_mib is not None:
         room = min(room, int(host_commit_mib) - keep)

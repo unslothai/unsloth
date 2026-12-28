@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import struct
 from types import SimpleNamespace
 
 import numpy as np
@@ -784,6 +785,19 @@ def test_automatic_bos_eos_must_match_the_header():
     assert "merges" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values)
 
 
+def test_gemma_4_leaves_bos_to_its_template():
+    # Its GGUF always says add_bos_token, also when the converter writes it from this same tokenizer.
+    tokens = [f"t{i}" for i in range(_VOCAB)]
+    values = {
+        "tokenizer.ggml.model": "gemma4",
+        "tokenizer.ggml.tokens": tokens,
+        "tokenizer.ggml.add_bos_token": True,
+    }
+    assert sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values) is None
+    values["tokenizer.ggml.add_bos_token"] = False
+    assert "BOS" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens, bos = True), values)
+
+
 def test_bpe_merges_are_compared():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
@@ -796,6 +810,25 @@ def test_bpe_merges_are_compared():
     values["tokenizer.ggml.merges"] = ["b a"]
     assert "merges" in sm._tokenizer_mismatch(tokenizer, values)
     assert sm._bpe_merge_lines(tokenizer) == [b"a b"]
+
+
+def test_merges_with_newlines_are_compared():
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"a": 0, "\n": 1, "\n\n": 2, "a\n\n": 3}
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab, [("\n", "\n"), ("a", "\n\n")]))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend)
+
+    def mismatch(merges):
+        strings = [merge.encode("utf-8") for merge in merges]
+        header = b"".join(struct.pack("<Q", len(s)) + s for s in strings)
+        span = (len(strings), 0, len(header), [len(s) for s in strings])
+        layout = {"header": header, "arrays": {"tokenizer.ggml.merges": span}}
+        return sm._tokenizer_mismatch(tokenizer, {"tokenizer.ggml.tokens": list(vocab)}, layout)
+
+    assert mismatch(["\n \n", "a \n\n"]) is None
+    assert "merges" in mismatch(["a \n\n", "\n \n"])
 
 
 def test_source_rewritten_after_planning_falls_back(tmp_path):
@@ -1620,3 +1653,595 @@ def test_save_pretrained_gguf_on_a_small_disk_says_so_and_keeps_the_folder(tmp_p
         save.unsloth_save_pretrained_gguf(model, str(out), tokenizer, quantization_method = "q4_k_m")
     assert sorted(p.name for p in out.iterdir()) == before
     assert not list(tmp_path.glob("export*/**/*.gguf*"))
+
+
+def _skip_unless_packed_experts():
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(
+            reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
+        )
+    if gp.gguf_expert_param_class() is None:
+        pytest.skip(reason = "this unsloth_zoo cannot keep GGUF expert stacks packed")
+
+
+def _dense_model_weights(model):
+    out = {}
+    for name, module in model.named_modules():
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+            out[name + ".weight"] = module.dequantize_weight(torch.float32)
+    for name, param in model.named_parameters():
+        if name.endswith(".weight_packed"):
+            continue
+        out[name] = (
+            param.dequantize(torch.float32)
+            if getattr(param, "packed_format", None) == "gguf"
+            else param.detach().float()
+        )
+    return out
+
+
+def test_expert_lora_factor_orientations_and_layouts(monkeypatch):
+    """Covers both `_did_swap_in_out_features` values (PEFT 0.18 vs 0.19+)."""
+    E, rows, cols, rank = 3, 64, 64, 4
+    gen = torch.Generator().manual_seed(11)
+    want_A = torch.randn(E, rank, cols, generator = gen)
+    want_B = torch.randn(E, rows, rank, generator = gen)
+    for packed_transposed in (False, True):
+        for did_swap in (False, True):
+            for b_layout in ("rank_major", "grouped_by_expert"):
+                monkeypatch.setattr(sm, "_expert_lora_b_layout", lambda _l, _a, b = b_layout: b)
+                need_transpose = packed_transposed == did_swap
+                A_3d = want_B.transpose(1, 2) if need_transpose else want_A
+                B_3d = want_A.transpose(1, 2) if need_transpose else want_B
+                A_flat = A_3d.reshape(E * rank, A_3d.shape[-1]).contiguous()
+                if b_layout == "grouped_by_expert":
+                    B_flat = B_3d.permute(1, 0, 2).reshape(B_3d.shape[1], E * rank).contiguous()
+                else:
+                    B_flat = B_3d.permute(1, 2, 0).reshape(B_3d.shape[1], rank * E).contiguous()
+                la = nn.Linear(A_flat.shape[1], A_flat.shape[0], bias = False)
+                lb = nn.Linear(B_flat.shape[1], B_flat.shape[0], bias = False)
+                la.weight.data.copy_(A_flat)
+                lb.weight.data.copy_(B_flat)
+                wrapper = type(
+                    "W",
+                    (),
+                    {
+                        "lora_A": {"a": la},
+                        "lora_B": {"a": lb},
+                        "scaling": {"a": 2.5},
+                        "_did_swap_in_out_features": did_swap,
+                    },
+                )()
+                packed = type("P", (), {"packed_transposed": packed_transposed})()
+                factors, reason = sm._expert_lora_factors(
+                    wrapper, packed, ["a"], E, rows, cols, row_slice = slice(16, 48)
+                )
+                assert factors is not None, reason
+                got_A, got_B, scale = factors[0]
+                assert scale == 2.5
+                torch.testing.assert_close(got_A, want_A)
+                torch.testing.assert_close(got_B, want_B[:, 16:48, :])
+
+
+def _refused_after(text, layout, edits):
+    assert sm._rope_mismatch(text, layout) is None
+    for owner, key, value in edits:
+        saved = dict(owner)
+        owner[key] = value
+        assert sm._rope_mismatch(text, layout) is not None, (key, value)
+        owner.clear()
+        owner.update(saved)
+    assert sm._rope_mismatch(text, layout) is None
+
+
+def test_each_changed_proportional_rope_parameter_is_refused(tmp_path):
+    full = {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1e6}
+    sliding = {"rope_type": "default", "rope_theta": 1e4}
+    text = type("C", (), {"max_position_embeddings": 256, "global_head_dim": 64})
+    text.rope_parameters = {"full_attention": full, "sliding_attention": sliding}
+    (tmp_path / "freqs").write_bytes(np.array([1.0] * 8 + [1e30] * 24, np.float32).tobytes())
+    table = {"name": "rope_freqs.weight", "type": 0, "ne": [32], "offset": 0}
+    layout = {
+        "path": tmp_path / "freqs",
+        "data_start": 0,
+        "tensors": [table],
+        "values": {
+            "general.architecture": "gemma4",
+            "gemma4.context_length": 256,
+            "gemma4.rope.freq_base": 1e6,
+            "gemma4.rope.freq_base_swa": 1e4,
+        },
+    }
+    edits = [(full, "factor", 2.0), (full, "partial_rotary_factor", 0.5), (full, "rope_theta", 1e5)]
+    edits += [(full, "rope_type", kind) for kind in ("default", "linear", "yarn", "dynamic")]
+    edits += [(sliding, "rope_theta", 1e5), (sliding, "rope_type", "linear")]
+    edits += [(layout, "tensors", []), (layout["values"], "gemma4.rope.scaling.type", "linear")]
+    _refused_after(text, layout, edits)
+
+
+def test_each_changed_yarn_rope_parameter_is_refused():
+    fields = {
+        "max_position_embeddings": 1024,
+        "rope_theta": 1e4,
+        "compress_rope_theta": 1.6e5,
+        "qk_rope_head_dim": 16,
+        "rope_yarn_factor": 4.0,
+        "rope_yarn_original_max_position_embeddings": 64,
+        "rope_yarn_beta_fast": 32.0,
+        "rope_yarn_beta_slow": 1.0,
+    }
+
+    class _Text:
+        def __getattr__(self, name):
+            if name in fields:
+                return fields[name]
+            raise AttributeError(name)
+
+    a = "deepseek41"
+    values = {
+        "general.architecture": a,
+        f"{a}.context_length": 1024,
+        f"{a}.rope.freq_base": 1e4,
+        f"{a}.attention.compress_rope_freq_base": 1.6e5,
+        f"{a}.rope.dimension_count": 16,
+        f"{a}.rope.scaling.factor": 4.0,
+        f"{a}.rope.scaling.original_context_length": 64,
+        f"{a}.rope.scaling.yarn_beta_fast": 32.0,
+        f"{a}.rope.scaling.yarn_beta_slow": 1.0,
+    }
+    layout = {"values": values, "tensors": []}
+    edits = [(fields, key, value * 2) for key, value in fields.items()]
+    edits.append((fields, "rope_yarn_original_max_position_embeddings", 0))
+    _refused_after(_Text(), layout, edits)
+    del values[f"{a}.rope.scaling.yarn_beta_fast"], values[f"{a}.rope.scaling.yarn_beta_slow"]
+    _refused_after(_Text(), layout, edits)
+
+
+@pytest.mark.parametrize("ggml_type, dtype", [(1, torch.float16), (30, torch.bfloat16)])
+def test_a_light_lora_on_a_16bit_layer_is_not_rounded_away(monkeypatch, ggml_type, dtype):
+    import io
+
+    peft = pytest.importorskip("peft")
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(1024, 256, bias = False))
+    base = (torch.randn(256, 1024) * 0.02).to(dtype)
+    config = peft.LoraConfig(r = 4, target_modules = ["0"], init_lora_weights = False)
+    layer = peft.get_peft_model(model, config).base_model.model[0]
+    size = 1e-5 if dtype == torch.bfloat16 else 1e-6
+    with torch.no_grad():
+        layer.lora_B["default"].weight *= size / layer.get_delta_weight("default").std()
+    delta = layer.get_delta_weight("default").detach()
+    info = {"name": "output.weight", "type": ggml_type, "ne": [1024, 256], "offset": 0}
+    source = base.view(torch.uint8).numpy().tobytes()
+
+    def merged():
+        out = io.BytesIO()
+        with torch.no_grad():
+            sm._write_merged_dense_linear_tensor(out, io.BytesIO(source), info, layer, ["default"])
+        return out.getvalue()
+
+    share = {}
+    for mode in ("nearest", "auto"):
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+        whole = merged()
+        got = torch.frombuffer(bytearray(whole), dtype = dtype).view(256, 1024).float()
+        share[mode] = float(((got - base.float()) * delta).sum() / delta.square().sum())
+    assert share["nearest"] < 0.5
+    assert 0.9 < share["auto"] < 1.1
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 7 * 1024)
+    assert merged() == whole
+
+
+def test_sampling_the_expert_rows_is_batched(monkeypatch):
+    experts, rows, cols, rank = 8, 64, 256, 16
+    gen = torch.Generator().manual_seed(0)
+    codes = rq.quantize_rows(torch.randn(experts * rows, cols, generator = gen), 8)
+    codes = codes.view(experts, rows, -1)
+    factors = [
+        (
+            torch.randn(experts, rank, cols, generator = gen),
+            torch.randn(experts, rows, rank, generator = gen),
+            s,
+        )
+        for s in (0.5, 2.0)
+    ]
+    info = {"name": "blk.0.ffn_down_exps.weight", "type": 8}
+    deltas, sizes, bmm = [], [], torch.bmm
+    monkeypatch.setattr(
+        lora_rounding,
+        "nearest_keeps_gguf",
+        lambda _codes, _type, delta: deltas.append(delta) or True,
+    )
+    monkeypatch.setattr(torch, "bmm", lambda b, a: sizes.append(a.numel()) or bmm(b, a))
+    for limit in (sm._MERGE_CHUNK_ELEMENTS, 10 * rank * cols):
+        monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", limit)
+        sizes.clear()
+        sm._expert_rounds_by_chance(
+            codes, 0, rows, codes.shape[-1], info, factors, torch.device("cpu")
+        )
+        assert max(sizes) <= limit
+    assert len(sizes) > len(factors)
+    torch.testing.assert_close(deltas[0], deltas[1], rtol = 0, atol = 1e-5)
+
+
+def _assert_keeps_the_lora(got, want, plain):
+    # Median over the tokens: requantizing can tip a top-k choice and send one token to another expert.
+    error, effect = ((a - want).abs().amax(-1).median() for a in (got, plain))
+    assert float(error) < 0.2 * float(effect)
+
+
+def _wrap_packed_moe_peft(
+    base,
+    tok,
+    target_modules,
+    target_parameters,
+    r = 4,
+    lora_alpha = 16,
+):
+    peft = pytest.importorskip("peft")
+    save = pytest.importorskip("unsloth.save")
+    from unsloth.models.grouped_linear_lora import (
+        grouped_linear_classes,
+        register_grouped_linear_lora,
+    )
+
+    lora_cfg = peft.LoraConfig(
+        r = r,
+        lora_alpha = lora_alpha,
+        target_modules = list(target_modules),
+        target_parameters = list(target_parameters),
+    )
+    if grouped_linear_classes(base):
+        register_grouped_linear_lora(lora_cfg, base)
+    model = peft.get_peft_model(base, lora_cfg)
+    save.patch_saving_functions(model)
+    return model
+
+
+def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeypatch):
+    _skip_unless_packed_experts()
+    gguf = pytest.importorskip("gguf")
+    from transformers import AutoModelForCausalLM
+
+    from tests import test_gguf_packed_moe_export as tmoe
+
+    qdir = tmp_path / "qwen35moe"
+    qdir.mkdir()
+    qpath = qdir / "tiny.gguf"
+    orig_writer = gguf.GGUFWriter
+
+    class _UDIQ3Writer(orig_writer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.add_file_type(23)
+
+    monkeypatch.setattr(gguf, "GGUFWriter", _UDIQ3Writer)
+    tmoe._write_qwen35moe_gguf(qpath)
+    monkeypatch.setattr(gguf, "GGUFWriter", orig_writer)
+
+    with gp.gguf_packed_load():
+        base = AutoModelForCausalLM.from_pretrained(
+            str(qdir),
+            gguf_file = qpath.name,
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+        )
+    tok = _Tokenizer([f"t{i}" for i in range(tmoe._C["vocab"])])
+    tok.save_pretrained = lambda *_a, **_kw: ()
+    model = _wrap_packed_moe_peft(
+        base,
+        tok,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    tmoe._randomize_lora(model)
+    model.eval()
+
+    plan, reason = sm.plan_stream_merge(model, tok, "iq3_xxs")
+    assert plan is not None, reason
+    expert_targets = [info["name"] for info, *_ in plan["targets"] if "_exps." in info["name"]]
+    assert len(expert_targets) == 3 * tmoe._C["layers"]
+
+    monkeypatch.setattr(
+        gp, "write_gguf_dense_base", lambda *_a, **_kw: pytest.fail("fell back to 16-bit base")
+    )
+    out_dir = tmp_path / "out_ud"
+    saved = model.save_pretrained_gguf(str(out_dir), tok, quantization_method = "iq3_xxs")
+    merged_file = os.fspath((saved["gguf_files"] if isinstance(saved, dict) else saved)[0])
+    assert os.path.isfile(merged_file)
+    reloaded = AutoModelForCausalLM.from_pretrained(
+        os.path.dirname(merged_file), gguf_file = os.path.basename(merged_file), dtype = torch.float32
+    ).eval()
+    ids = torch.randint(0, tmoe._C["vocab"], (1, 10), generator = torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        got = reloaded(input_ids = ids).logits
+        want = model(input_ids = ids).logits
+        with model.disable_adapter():
+            plain = model(input_ids = ids).logits
+    assert float((want - plain).abs().max()) > 1e-2
+    _assert_keeps_the_lora(got, want, plain)
+
+    gen = torch.Generator().manual_seed(3)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = gen) * 2e-4)
+    exp_target = next(t for t in plan["targets"] if t[0]["name"] == "blk.0.ffn_down_exps.weight")
+    exp_info, _, exp_layer, exp_adapters = exp_target
+    exp_packed = exp_layer.get_base_layer()._parameters[exp_layer.parameter_name]
+    E, N_total, cols = exp_packed.packed_dims()
+    lo, hi = exp_info["expert_slice"]
+    factors, _ = sm._expert_lora_factors(
+        exp_layer, exp_packed, exp_adapters, E, N_total, cols, row_slice = slice(lo, hi)
+    )
+    codes = exp_packed.as_subclass(torch.Tensor)
+    row_bytes = sm._tensor_nbytes(exp_info) // (E * (hi - lo))
+    assert sm._expert_rounds_by_chance(
+        codes, lo, hi - lo, row_bytes, exp_info, factors, codes.device
+    )
+    small_out = tmp_path / "small_merged.gguf"
+    sm.write_stream_merged_gguf(plan, small_out)
+    _, orig_tensors = _tensors(qpath)
+    _, small_tensors = _tensors(small_out)
+    assert not np.array_equal(
+        np.asarray(small_tensors["blk.0.ffn_down_exps.weight"].data),
+        np.asarray(orig_tensors["blk.0.ffn_down_exps.weight"].data),
+    )
+
+    exp_mod = model.get_base_model().model.layers[0].mlp.experts.get_base_layer()
+    exp_mod.down_proj.packed_scales = torch.ones(tmoe._C["experts"], dtype = torch.float32)
+    declined, why = sm.plan_stream_merge(model, tok, "iq3_xxs")
+    assert declined is None and "weight scale" in why
+    exp_mod.down_proj.packed_scales = torch.empty(0, dtype = torch.float32)
+
+
+def test_gemma4_moe_and_qwen4exp_mixed_halves_stream_merge(tmp_path):
+    _skip_unless_packed_experts()
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+    from transformers import AutoModelForCausalLM
+
+    from tests import test_gguf_packed_gemma4 as tg4
+    from tests import test_gguf_packed_qwen4exp as tq4e
+
+    tg4._skip_unless_supported()
+    gdir = tmp_path / "gemma4"
+    gdir.mkdir()
+    gcfg, _, gtensors = tg4._build("moe")
+    for key, (kind, data) in list(gtensors.items()):
+        if kind == "Q5_1":
+            E, R, _ = data.shape
+            val = (
+                torch.randn(E * R, tg4._HIDDEN, generator = torch.Generator().manual_seed(42)) * 0.05
+            )
+            blocks = gguf.quants.quantize(val.numpy(), gguf.GGMLQuantizationType.Q8_0)
+            p8 = (
+                torch.from_numpy(np.ascontiguousarray(blocks))
+                .view(torch.uint8)
+                .view(E, R, -1)
+                .contiguous()
+            )
+            gtensors[key] = ("Q8_0", p8)
+    gkv = tg4._metadata(gcfg, "moe")
+    gkv["general.file_type"] = ("u32", 15)
+    gpath = tg4._write(gdir / "gemma4.gguf", gkv, gtensors)
+    gm = tg4._gguf_load(gpath)
+    gtok = _Tokenizer([f"<t{i}>" for i in range(tg4._VOCAB)])
+    gtok.bos_token_id, gtok.eos_token_id, gtok.pad_token_id = (
+        gcfg.bos_token_id,
+        gcfg.eos_token_id,
+        gcfg.pad_token_id,
+    )
+    gtok.save_pretrained = lambda *_a, **_kw: ()
+    gpeft = _wrap_packed_moe_peft(
+        gm,
+        gtok,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        target_parameters = ["experts.gate_up_proj", "experts.down_proj"],
+    )
+    gen = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for name, param in gpeft.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = gen) * 0.04)
+    gpeft.eval()
+    gsaved = gpeft.save_pretrained_gguf(str(tmp_path / "g_out"), gtok, quantization_method = "q4_k_m")
+    gmerged = os.fspath((gsaved["gguf_files"] if isinstance(gsaved, dict) else gsaved)[0])
+    greloaded = tg4._gguf_load(gmerged)
+    gids = tg4._ids()[:1, :12]
+    with torch.no_grad():
+        got = greloaded(input_ids = gids).logits
+        want = gpeft(input_ids = gids).logits
+        with gpeft.disable_adapter():
+            plain = gpeft(input_ids = gids).logits
+    _assert_keeps_the_lora(got, want, plain)
+
+    tq4e._skip_unless_supported()
+    q4dir = tmp_path / "qwen4exp"
+    q4dir.mkdir()
+    q4cfg, q4model, _, q4tensors = tq4e._build()
+    for key, (kind, data) in list(q4tensors.items()):
+        if kind == "IQ2_XXS":
+            E, R, _ = data.shape
+            val = (
+                torch.randn(E * R, tq4e._HIDDEN, generator = torch.Generator().manual_seed(77)) * 0.05
+            )
+            p5 = rq.quantize_rows(val, 13).view(E, R, -1).contiguous()
+            q4tensors[key] = ("Q5_K", p5)
+    q4kv, _ = tq4e._metadata(q4cfg, q4model)
+    q4kv["general.file_type"] = ("u32", 17)
+    q4path = q4dir / "q4e.gguf"
+    writer = gguf.GGUFWriter(str(q4path), "qwen4exp")
+    T = gguf.GGUFValueType
+    for key, (kind, value) in q4kv.items():
+        if key == "general.architecture":
+            continue
+        if kind == "u32":
+            writer.add_uint32(key, int(value))
+        elif kind == "f32":
+            writer.add_float32(key, float(value))
+        elif kind == "str":
+            writer.add_string(key, value)
+        elif kind == "astr":
+            writer.add_array(key, list(value))
+        else:
+            writer.add_key_value(
+                key, list(value), T.ARRAY, {"ai32": T.INT32, "au64": T.UINT64}[kind]
+            )
+    for name, (kind, data) in q4tensors.items():
+        raw = data.view(torch.uint8) if kind == "BF16" else data
+        writer.add_tensor(name, raw.numpy(), raw_dtype = gguf.GGMLQuantizationType(tq4e._TYPES[kind]))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    with gp.gguf_packed_load():
+        q4m = AutoModelForCausalLM.from_pretrained(
+            str(q4dir),
+            gguf_file = q4path.name,
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+        ).eval()
+    assert gp._type_halves(q4m.model.layers[0].mlp.experts.gate_up_proj.ggml_type) == (13, 8)
+    q4tok = _Tokenizer([f"<t{i}>" for i in range(tq4e._VOCAB)])
+    q4tok.bos_token_id, q4tok.eos_token_id, q4tok.pad_token_id = 0, tq4e._EOS, 2
+    q4tok.save_pretrained = lambda *_a, **_kw: ()
+    q4peft = _wrap_packed_moe_peft(
+        q4m,
+        q4tok,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "in_proj_qkv",
+            "in_proj_z",
+            "out_proj",
+            "key_proj",
+            "value_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    gen = torch.Generator().manual_seed(9)
+    with torch.no_grad():
+        for name, param in q4peft.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = gen) * 0.04)
+    q4peft.eval()
+    q4saved = q4peft.save_pretrained_gguf(
+        str(tmp_path / "q4_out"), q4tok, quantization_method = "q5_k_m"
+    )
+    q4merged = os.fspath((q4saved["gguf_files"] if isinstance(q4saved, dict) else q4saved)[0])
+    with gp.gguf_packed_load():
+        q4reloaded = AutoModelForCausalLM.from_pretrained(
+            os.path.dirname(q4merged),
+            gguf_file = os.path.basename(q4merged),
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+        ).eval()
+    q4ids = torch.randint(3, tq4e._VOCAB, (1, 12), generator = torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        got = q4reloaded(input_ids = q4ids).logits
+        want = q4peft(input_ids = q4ids).logits
+        with q4peft.disable_adapter():
+            plain = q4peft(input_ids = q4ids).logits
+    _assert_keeps_the_lora(got, want, plain)
+
+
+def test_deepseek_v41_split_gguf_stream_merge(tmp_path, monkeypatch):
+    _skip_unless_packed_experts()
+
+    from tests import test_gguf_packed_deepseek_v41 as tdsv
+
+    tdsv._skip_unless_supported()
+    monkeypatch.setattr(tdsv, "_EXPERT_TYPES", ["Q5_K"] * len(tdsv._EXPERT_TYPES))
+    orig_meta, orig_packed, orig_deq, orig_wone = (
+        tdsv._metadata,
+        tdsv._packed,
+        tdsv._dequant,
+        tdsv._write_one,
+    )
+    monkeypatch.setattr(
+        tdsv,
+        "_metadata",
+        lambda cfg, primes, offsets: orig_meta(cfg, primes, offsets)
+        | {"general.file_type": ("u32", 17)},
+    )
+    monkeypatch.setattr(
+        tdsv,
+        "_packed",
+        lambda kind, rows, cols, seed: orig_packed(
+            "Q6_K" if kind in ("IQ1_S", "IQ2_XXS") else kind, rows, cols, seed
+        ),
+    )
+    monkeypatch.setattr(
+        tdsv,
+        "_dequant",
+        lambda kind, packed, shape: orig_deq(
+            "Q6_K" if kind in ("IQ1_S", "IQ2_XXS") else kind, packed, shape
+        ),
+    )
+    monkeypatch.setattr(
+        tdsv,
+        "_write_one",
+        lambda path, kv, tensors, shard, count, total: orig_wone(
+            path,
+            kv,
+            {
+                k: ("Q6_K" if v[0] in ("IQ1_S", "IQ2_XXS") else v[0], v[1], v[2])
+                for k, v in tensors.items()
+            },
+            shard,
+            count,
+            total,
+        ),
+    )
+    ddir = tmp_path / "dsv41"
+    ddir.mkdir()
+    paths, _, _, _ = tdsv._build(ddir)
+    dm = tdsv._gguf_load(paths)
+    dtok = _Tokenizer([f"<t{i}>" for i in range(tdsv._VOCAB)])
+    dtok.bos_token_id, dtok.eos_token_id, dtok.pad_token_id = 0, 1, 2
+    dtok.save_pretrained = lambda *_a, **_kw: ()
+    dpeft = _wrap_packed_moe_peft(
+        dm,
+        dtok,
+        target_modules = dm.unsloth_lora_target_modules(None),
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    gen = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        for name, param in dpeft.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = gen) * 0.015)
+    dpeft.eval()
+    dsaved = dpeft.save_pretrained_gguf(str(tmp_path / "d_out"), dtok, quantization_method = "q5_k_m")
+    dmerged = os.fspath((dsaved["gguf_files"] if isinstance(dsaved, dict) else dsaved)[0])
+    assert os.path.isfile(dmerged)
+    dreloaded = tdsv._gguf_load([dmerged])
+    oracle = dpeft.merge_and_unload().eval()
+    got_w = _dense_model_weights(dreloaded)
+    want_w = _dense_model_weights(oracle)
+    assert set(got_w) == set(want_w)
+    for key, expected in want_w.items():
+        assert float((got_w[key] - expected).abs().max()) < 0.03, key

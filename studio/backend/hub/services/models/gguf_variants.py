@@ -708,6 +708,8 @@ def _local_main_gguf_blobs_by_quant(
     repo_id: str,
     repo_cache_dir: Optional[Path] = None,
     hf_token: Optional[str] = None,
+    *,
+    commit: Optional[str] = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Shared companions are copied into every quant bucket, so update checks need no remote call."""
     result: dict[str, dict[str, set[str]]] = {}
@@ -725,7 +727,8 @@ def _local_main_gguf_blobs_by_quant(
         for path, hashes in cache_inventory._repo_gguf_blob_map(
             repo_info,
             include_companions = True,
-            snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
+            snapshot_hashes = lambda revision: _snapshot_file_hashes(repo_id, revision, hf_token),
+            commit = commit,
         ).items():
             normalized = str(path).replace("\\", "/")
             if not hashes:
@@ -2380,6 +2383,8 @@ async def get_gguf_variants_answer(
                         repo_signal_applies = (
                             repo_signal_applies if key in complete_here else not detail.downloaded
                         ),
+                    ) and not hf_cache_scan.whole_recorded_copy(
+                        repo_id, detail.quant, repo_cache_dir, snapshot_scope
                     )
                 except Exception as e:
                     logger.warning(
@@ -3157,6 +3162,41 @@ async def get_gguf_variants_answer(
                 ),
             )
 
+        # The signals above describe a stopped update; the copy it was replacing may still be whole.
+        kept_blobs: dict[str, dict[str, set[str]]] = {}
+        for variant in partial_scan_variants:
+            key = variant.quant.lower()
+            requirement = requirements_by_quant.get(key)
+            if variant.quant not in partial_quants or requirement is None:
+                continue
+            copy = hf_cache_scan.whole_recorded_copy(
+                repo_id, variant.quant, repo_cache_dir, snapshot_scope
+            )
+            if copy is None:
+                continue
+            ready = _is_fully_downloaded(variant)
+            blobs = local_blobs_by_quant.get(key, {})
+            if not ready or any(
+                file.sha256 and file.sha256 not in blobs.get(file.path, ())
+                for file in requirement.expected_files
+            ):
+                on_disk = _local_main_gguf_blobs_by_quant(
+                    repo_id, repo_cache_dir, hf_token, commit = copy.commit_hash
+                )
+                recorded = {f.path: {f.sha256} for f in copy.expected_files if f.sha256}
+                blobs = {**on_disk.get(key, {}), **recorded}
+            # An update that only adds a companion still asks for it, as it did before it started.
+            if (
+                ready
+                or not requirement.main_filenames <= blobs.keys()
+                or _variant_update_available_from_requirement(
+                    blobs, requirement, variant.quant, alternates, missing_is_update = False
+                )
+            ):
+                kept_blobs[key] = blobs
+                partial_quants.discard(variant.quant)
+                partial_quant_transports.pop(variant.quant, None)
+
         hf_update_requirements = (
             _hf_update_requirements(repo_id)
             if local_blobs_by_quant and not (prefer_local_cache or offline)
@@ -3167,12 +3207,13 @@ async def get_gguf_variants_answer(
             is_partial = v.quant in partial_quants
             key = v.quant.lower()
             requirement = requirements_by_quant.get(key)
-            local_blobs = local_blobs_by_quant.get(key, {})
+            local_blobs = kept_blobs.get(key, local_blobs_by_quant.get(key, {}))
             has_update = not is_partial and _variant_update_available_from_requirement(
                 local_blobs, requirement, v.quant, alternates
             )
             downloaded = not is_partial and (
-                _is_fully_downloaded(v)
+                key in kept_blobs
+                or _is_fully_downloaded(v)
                 or (has_update and _has_previous_download(v.quant, requirement))
             )
             engram_ready = _engram_ready(requirement, downloaded)

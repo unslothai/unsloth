@@ -256,13 +256,12 @@ def test_the_memory_check_counts_the_format(monkeypatch, precision, base, most):
     + [("nvfp4", dict(_DENSE, quantization_config = {"quant_method": "x"}), True)],
 )
 def test_the_offload_check_counts_the_format(monkeypatch, precision, base, offloads):
-    from core.inference import inference
+    from core.inference import diffusion_memory, inference
 
     gb = 1024**3
-    cuda = SimpleNamespace(
-        is_available = lambda: True, device_count = lambda: 1, mem_get_info = lambda _i: (20 * gb, 0)
-    )
+    cuda = SimpleNamespace(is_available = lambda: True, device_count = lambda: 1)
     monkeypatch.setattr(inference, "torch", SimpleNamespace(cuda = cuda))
+    monkeypatch.setattr(diffusion_memory, "cuda_mem_get_info", lambda _i: (20 * gb, 0))
     monkeypatch.setattr(inference, "_checkpoint_bytes", lambda *_a: 20 * gb)
     monkeypatch.setattr(
         hardware, "_load_config_for_gpu_estimate", lambda *_a, **_k: SimpleNamespace(**base)

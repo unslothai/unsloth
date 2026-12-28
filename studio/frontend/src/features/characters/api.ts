@@ -199,7 +199,12 @@ export async function listPersonas(): Promise<Persona[]> {
   return result.personas;
 }
 
-export async function createPersona(input: { name: string; description?: string; isDefault?: boolean }): Promise<Persona> {
+export async function createPersona(input: {
+  name: string;
+  description?: string;
+  isDefault?: boolean;
+  characterId?: string;
+}): Promise<Persona> {
   return json(
     await authFetch(`${CHARACTERS_API}/personas`, { method: "POST", ...body(input) }),
     "Could not create the persona",

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 
+import * as pagePicture from "../src/lib/page-picture.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -24,9 +25,9 @@ function fakeReact() {
   let effectIndex = 0;
   let dirty = false;
   const react = {
-    useState<T>(initial: T) {
+    useState<T>(initial: T | (() => T)) {
       const i = index++;
-      if (!(i in state)) state[i] = initial;
+      if (!(i in state)) state[i] = typeof initial === "function" ? (initial as () => T)() : initial;
       const set = (next: T | ((prev: T) => T)) => {
         const value =
           typeof next === "function"
@@ -74,6 +75,7 @@ function load() {
     typeof import("../src/hooks/use-notification-frequency.ts")
   >(new URL("../src/hooks/use-notification-frequency.ts", import.meta.url), {
     react: fake.react,
+    "../lib/page-picture.ts": pagePicture,
   });
   return { ...fake, mod };
 }
@@ -121,12 +123,19 @@ test("turning a channel off releases an open notification's hold", () => {
   }
 });
 
-test("a hidden tab does not use up the quiet period", () => {
+test("a hidden tab does not use up the quiet period, nor when it is drawn for a screenshot", async () => {
   store.clear();
+  let changed = () => {};
   const doc = {
     visibilityState: "hidden",
-    addEventListener() {},
+    addEventListener(_type: string, listener: () => void) {
+      changed = listener;
+    },
     removeEventListener() {},
+  };
+  const show = (state: string) => {
+    doc.visibilityState = state;
+    changed();
   };
   Object.assign(globalThis, { document: doc });
   mock.timers.enable({
@@ -138,8 +147,23 @@ test("a hidden tab does not use up the quiet period", () => {
     mod.setNotificationFrequency("unsloth", "weekly");
     const gate = () => mod.useNotificationGate("unsloth", true);
     render(gate);
+    for (const pictureMs of [200, 4400]) {
+      let taken = () => {};
+      const picture = pagePicture.inPicture(() => new Promise<void>((resolve) => (taken = resolve)));
+      show("visible");
+      mock.timers.tick(pictureMs);
+      render(gate);
+      taken();
+      await picture;
+      mock.timers.tick(100);
+      render(gate);
+      show("hidden");
+      mock.timers.tick(5000);
+    }
+    render(gate);
     assert.equal(store.has("unsloth_unsloth_notification_last_shown"), false);
-    doc.visibilityState = "visible";
+    show("visible");
+    mock.timers.tick(1000);
     assert.equal(render(gate), true);
     assert.equal(store.has("unsloth_unsloth_notification_last_shown"), true);
   } finally {

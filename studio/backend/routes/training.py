@@ -114,6 +114,7 @@ except ImportError:
     from utils.paths import is_local_path, normalize_path, resolve_dataset_path
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import require_permission
 from hub.dependencies import get_hf_token, get_request_hf_token
 from hub.utils.host_paths import redact_host_paths
 from hub.utils.hf_tokens import HfTokenArg, cached_read_refused, hf_token_arg
@@ -3319,7 +3320,11 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
-@router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES)
+@router.post(
+    "/start",
+    responses = _TRAINING_START_ERROR_RESPONSES,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_training(
     request: TrainingStartRequest,
     current_subject: str = Depends(get_current_subject),
@@ -3383,12 +3388,18 @@ async def start_training(
 
         if request.s3_config is not None and not request.resume_from_checkpoint:
             from core.training.s3_dataset import boto3_available
-            from utils.s3_runtime import S3DependencyUnavailable, ensure_boto3
+            from utils.s3_runtime import (
+                S3_INSTALLING_MESSAGE,
+                S3DependencyUnavailable,
+                ensure_boto3,
+            )
             if not boto3_available():
+                backend.note_start_request(reserved_start_request_id, S3_INSTALLING_MESSAGE)
                 try:
                     await asyncio.to_thread(ensure_boto3)
                 except S3DependencyUnavailable as exc:
                     raise HTTPException(status_code = 501, detail = str(exc)) from exc
+                backend.note_start_request(reserved_start_request_id)
 
         await _await_finished_worker_exit(backend)
         if await asyncio.to_thread(backend.is_training_active):
@@ -4794,7 +4805,11 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
-@router.post("/diffusion/start", response_model = DiffusionTrainingStartResponse)
+@router.post(
+    "/diffusion/start",
+    response_model = DiffusionTrainingStartResponse,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_diffusion_training(
     body: DiffusionTrainingStartRequest,
     current_subject: str = Depends(get_current_subject),

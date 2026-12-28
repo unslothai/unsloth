@@ -13832,8 +13832,8 @@ def test_speech_switch_admission(monkeypatch, audio_type, context, text, instruc
     "workflow, speech_type, workflows, admitted, message",
     [
         ("separate", None, ["separate"], True, None),
-        ("separate", None, [], False, "Separate (separate). Unsloth Studio has no Audio page"),
-        ("clone", "audiocpp_tts", ["speak"], False, "Clone (clone). It runs on Text to Speech"),
+        ("separate", None, [], False, "Split song (separate). Unsloth Studio has no Audio page"),
+        ("clone", "audiocpp_tts", ["speak"], False, "Copied voice (clone). It runs on Speech"),
         ("clone", "audiocpp_tts", ["speak", "clone"], True, None),
     ],
 )
