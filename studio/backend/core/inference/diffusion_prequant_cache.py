@@ -1483,7 +1483,7 @@ class _WriteJob:
             int(t.data_ptr()): name
             for name, t in self.flat.items()
             if not isinstance(t, (_FileSlice, _FlatRef))
-            and getattr(t.device, "type", None) == "cpu"
+            and getattr(getattr(t, "device", None), "type", None) == "cpu"
             and t.numel()
             and t.is_contiguous()
         }
