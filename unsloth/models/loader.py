@@ -2891,11 +2891,10 @@ class FastLanguageModel(FastLlamaModel):
         if modelscope_pending_download is not None:
             snapshot_download(modelscope_pending_download)
 
-        # Also compressed-tensors: the llama path finds no `weight` in its packed layers.
-        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) in (
-            "torchao",
-            "compressed-tensors",
-        )
+        if _torchao_offload and _loaded_quant_method(model_config) != "torchao":
+            # Packed layers have no `weight` for the llama path; other compressed-tensors formats stay on it.
+            from .compressed_tensors_bnb import compressed_tensors_bnb_plan
+            _torchao_offload = compressed_tensors_bnb_plan(model_config) is not None
         if _torchao_offload:
             model_type = None
         if model_type == "llama":

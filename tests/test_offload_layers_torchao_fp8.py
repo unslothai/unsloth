@@ -100,6 +100,25 @@ def test_quantized_checkpoint_goes_to_fastmodel_only_when_offloaded(
     assert len(calls) == 1
 
 
+_FP8 = {
+    "quant_method": "compressed-tensors",
+    "format": "float-quantized",
+    "config_groups": {
+        "group_0": {
+            "targets": ["Linear"],
+            "weights": {"num_bits": 8, "type": "float", "strategy": "channel"},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize("layers", [1, "auto"])
+def test_compressed_tensors_that_is_not_packed_keeps_the_old_route(calls, tmp_path, layers):
+    with pytest.raises(_Reached):
+        _load(_checkpoint(tmp_path, "llama", _FP8), offload_layers = layers)
+    assert not calls
+
+
 def test_an_older_unsloth_zoo_keeps_the_old_route(calls, monkeypatch, tmp_path):
     monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", None)
     with pytest.raises(_Reached):
