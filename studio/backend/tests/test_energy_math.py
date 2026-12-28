@@ -391,6 +391,31 @@ def test_cpu_outage_is_not_bridged_by_the_unsettled_gpu_tail():
     assert today(h)["cpu"] * J == pytest.approx((120 + 60) / 2 * 3)
 
 
+@pytest.mark.parametrize("repeat", [False, True])
+def test_cpu_recovery_preserves_measured_prefix_while_gpu_is_cached(repeat):
+    h = new_book()
+    samples = [
+        point(0),
+        point(3000, 2500, gpuStamp = T),
+        point(6000, cpu = None, gpuStamp = T),
+        point(9000, 7500, cpu = 140, gpuStamp = T),
+    ]
+    if repeat:
+        samples.append(point(10500, 7500, cpu = 140, gpuStamp = T))
+    samples.append(point(12000, cpu = 50))
+    for a, b in zip(samples, samples[1:]):
+        tick(h, a, b, [request(1000, 2000)] if a["t"] == T else [])
+    # 0–2.5 s was measured before the outage. The resumed line falls
+    # from 140 W at 7.5 s to 50 W at 12 s, but coverage starts at 9 s.
+    s = today(h)
+    assert s["seconds"] == 5.5 and s["missing"] == 6.5
+    assert s["cpu"] * J == pytest.approx(250 + (110 + 50) / 2 * 3)
+    assert s["gpu"] * J == pytest.approx(480)
+    assert s["kwh"] * J == pytest.approx(490 + 40 * 5.5)
+    assert s["tokens"] == s["pricedTokens"] == 50
+    assert s["genCost"] * J == pytest.approx(1400)
+
+
 @pytest.mark.parametrize("bad_history", [1, [None], [[0, 5], [1, -3]], [[0, True]]])
 def test_bad_sensor_history_falls_back_to_real_endpoints(bad_history):
     h = new_book()
@@ -646,6 +671,37 @@ def test_nvml_gap_survives_delayed_cpu_even_if_next_ring_is_unavailable():
     assert today(h)["seconds"] == 6
 
 
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
+@pytest.mark.parametrize("device, single", [("cpu", False), ("gpu", False), ("gpu", True)])
+def test_six_second_poll_loses_previously_available_history(device, single, mode):
+    h = new_book()
+    before = point(0)
+    step = 2000 if device == "cpu" else 100
+    before[device + "Trace"] = [(T - step, before[device]), (T, before[device])]
+    after = point(6000, cpuTrace = [], gpuTrace = [(T + 6000, 40)] if single else [])
+    tick(h, before, after, [request(1500, 5500)], dict(PLAN, mode = mode))
+    assert today(h)["seconds"] == 6 and today(h)["missing"] == 0
+    assert today(h)["pricedTokens"] == 50
+    assert today(h)["kwh"] * J == pytest.approx({"cpu": 600, "gpu": 240, "both": 840}[mode])
+    assert bool(today(h).get("estimated")) == (mode in (device, "both"))
+    assert bool(h["generation"].get("estimated")) == (mode in (device, "both"))
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
+def test_stalled_nvml_ring_flags_only_the_smi_bridge(mode):
+    h = new_book()
+    plan = dict(PLAN, mode = mode)
+    trace = [(T + i, 40) for i in range(0, 2801, 100)]
+    mid = point(3000, gpuTrace = trace)
+    tick(h, point(0), mid, [request(2200, 2800)], plan)
+    assert not h["generation"].get("estimated")
+    tick(h, mid, point(6000, gpuTrace = trace), [request(3400, 4600, name = "b")], plan)
+    assert today(h)["gpu"] * J == pytest.approx(240)
+    assert today(h)["pricedTokens"] == 100
+    assert bool(today(h).get("estimated")) == (mode != "cpu")
+    assert bool(h["generation"].get("estimated")) == (mode != "cpu")
+
+
 def test_new_nvml_hole_must_not_discard_proven_pulse_in_delayed_tail():
     h = new_book()
     trace = [(T + i, 320 if 2100 <= i <= 2500 else 20) for i in range(0, 6001, 100)]
@@ -664,6 +720,45 @@ def test_gap_in_midnight_request_flags_the_quote_on_its_completion_day():
     assert h["generation"]["estimated"]
     assert today(h)["estimated"]
     assert today(h)["pricedTokens"] == 50
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
+@pytest.mark.parametrize("gap", ["start", "end"])
+def test_six_second_cpu_trace_marks_only_missing_publications(mode, gap):
+    h = new_book()
+    # One missing 2 s publication leaves a 4 s segment either side of
+    # a real peak. Integrate both sides, marking only the longer one.
+    peak = 4000 if gap == "start" else 2000
+    trace = [(T, 100), (T + peak, 200), (T + 6000, 100)]
+    tick(
+        h,
+        point(0),
+        point(6000, cpuTrace = trace),
+        [request(0, 1000)],
+        dict(PLAN, mode = mode),
+    )
+    assert today(h)["cpu"] * J == pytest.approx(900)
+    assert today(h)["seconds"] == 6 and today(h)["missing"] == 0
+    assert bool(today(h).get("estimated")) == (mode != "gpu")
+    assert bool(h["generation"].get("estimated")) == (gap == "start" and mode != "gpu")
+
+
+@pytest.mark.parametrize("trace", [[], [(T, 100), (T + 3000, 100), (T + 6000, 100)]])
+def test_endpoint_only_and_regular_cpu_publications_have_no_trace_gap(trace):
+    h = new_book()
+    tick(h, point(0), point(6000, cpuTrace = trace), [request(1000, 5500)])
+    assert today(h)["cpu"] * J == pytest.approx(600)
+    assert not today(h).get("estimated") and not h["generation"].get("estimated")
+
+
+def test_delayed_gpu_keeps_the_unsettled_cpu_estimate():
+    h = new_book()
+    mid = point(6000, gpuStamp = T + 2000, cpuTrace = [(T, 100), (T + 2000, 100), (T + 6000, 100)])
+    tick(h, point(0), mid, [request(3500, 4000)])
+    assert not today(h).get("estimated")
+    tick(h, mid, point(9000))
+    assert today(h)["estimated"] and h["generation"]["estimated"]
+    assert today(h)["cpu"] * J == pytest.approx(900)
 
 
 @pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
