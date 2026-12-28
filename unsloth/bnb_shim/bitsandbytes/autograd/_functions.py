@@ -405,7 +405,7 @@ def _radeon_rows(A, B, quant_state, bias):
 
 
 def _decode_rows(A, B, quant_state, bias):
-    """Inference with up to 16 rows on Unsloth's NF4 kernels; None = dequantize the whole weight."""
+    """Inference with few rows on Unsloth's NF4 kernels; None = dequantize the whole weight."""
     if _is_rocm_torch(torch):
         return _radeon_rows(A, B, quant_state, bias)
     if (
@@ -419,14 +419,19 @@ def _decode_rows(A, B, quant_state, bias):
         return None
     N, K = (int(x) for x in quant_state.shape)
     rows = A.numel() // K if A.shape[-1] == K else 0
-    if not 1 <= rows <= 16 or K % quant_state.blocksize:
+    if rows < 1 or K % quant_state.blocksize:
         return None
     U = _unsloth_kernels()
-    if U is None or not U._SHIM_ROWS or not U._USE_NF4_KERNELS:
+    if U is None or not U._SHIM_ROWS or not U._USE_NF4_KERNELS or rows > U.shim_most_rows(A):
         return None
     # The kernels read the packed rows in memory order, as the dense path's reshape would.
     if B.numel() * 2 != N * K or not (B.is_contiguous() or B.t().is_contiguous()):
         return None
+    result = U._shim_one_launch(
+        A.reshape(rows, K), B, quant_state, None if bias is None else bias.to(A.dtype)
+    )
+    if result is not None:
+        return result.reshape(*A.shape[:-1], N)
     if rows == 1:
         compiling = torch.compiler.is_compiling()
         if (
@@ -456,6 +461,10 @@ def matmul_4bit(
 ):
     if quant_state is None:
         raise ValueError("quant_state is required")
+    if out is None and _KERNELS and _KERNELS[0] is not None and not torch.compiler.is_compiling():
+        result = _KERNELS[0].shim_one_launch_again(A, B, quant_state, bias)
+        if result is not None:
+            return result
     if A.numel() == 0:
         # Empty batch: stay connected to autograd (bitsandbytes returns an empty result too).
         N, K = quant_state.shape

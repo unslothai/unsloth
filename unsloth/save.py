@@ -109,7 +109,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .models.nemochonk import raise_if_merging_nemochonk
+from .models.nemochonk import is_nemochonk, nemochonk_merge_base, raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1898,7 +1898,9 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     raise_if_merging_nemochonk(model, save_method)
-    if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    if save_method == "merged_16bit" and (
+        is_nemochonk(model) or is_inkling2_config(getattr(model, "config", None))
+    ):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
                 model,
@@ -9571,7 +9573,8 @@ def unsloth_generic_save(
                     )
                 )
             )
-            if _gguf_resolver is None:
+            _converted_base = None if in_place else nemochonk_merge_base(model, token)
+            if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
                     save_method = save_method,
@@ -9603,7 +9606,7 @@ def unsloth_generic_save(
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
-                    _gguf_resolver or _merge_base_resolver(in_place),
+                    _gguf_resolver or _converted_base or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
                     save_directory = merge_directory,
@@ -11014,6 +11017,8 @@ def _unsloth_save_compressed_tensors(
     """Export an FP8/FP4 compressed-tensors checkpoint; the 16-bit merge in `save_directory` is kept."""
     import tempfile
 
+    raise_if_merging_nemochonk(model, suffix)
+
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)
     token = _clean_save_token(token)
@@ -11241,13 +11246,12 @@ def _unsloth_save_compressed_tensors(
             f"{'(llm-compressor-main shadow) ' if _shadow_pythonpath is not None else ''}"
             "(in a separate process)..."
         )
+        error_file = os.path.join(lora_tmp, "error.txt")
+        env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
             _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
-            raise RuntimeError(
-                f"Unsloth: {scheme} quantization failed (llm-compressor subprocess exit "
-                f"{e.returncode}). See the output above for details."
-            )
+            raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
         if tokenizer is not None:
             _restore_source_tokenizer_class(
@@ -11313,6 +11317,22 @@ def _enough_ram_to_quantize(folder):
         return False
 
 
+def _compressed_quantize_error(scheme, returncode, error_file):
+    try:
+        with open(error_file, encoding = "utf-8") as file:
+            why = file.read().strip()
+    except OSError:
+        why = ""
+    if why:
+        return f"Unsloth: the {scheme} export failed: {why.removeprefix('Unsloth: ')}"
+    if returncode < 0:
+        ram = " The usual reason is too little free RAM." if returncode == -9 else ""
+        return (
+            f"Unsloth: the {scheme} export was stopped by the system (signal {-returncode}).{ram}"
+        )
+    return f"Unsloth: the {scheme} export failed (exit code {returncode}). See the output above for details."
+
+
 def _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration):
     """If the card is too full, retry once on the CPU given enough RAM; never with calibration, too slow there."""
     from unsloth._compressed_quantize import NO_ROOM_ON_THE_CARD
@@ -11349,6 +11369,8 @@ def _unsloth_save_torchao(
 ):
     """Export a torchao FP8 (safetensors) or INT8 (.bin) checkpoint to `save_directory + "-" + suffix`."""
     import tempfile
+
+    raise_if_merging_nemochonk(model, suffix)
 
     from .import_fixes import require_torchao
 

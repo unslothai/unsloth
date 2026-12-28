@@ -132,6 +132,7 @@ def convert_checkpoint(
     fp8_grid = True,
     shard_bytes = 5 * 10**9,
     source = None,
+    commit = None,
 ):
     from safetensors.torch import save_file
 
@@ -159,8 +160,6 @@ def convert_checkpoint(
             if target is not None:
                 plain[target] = name
     config = config_from_params(params, **({"unsloth_experts_format": "mxfp4"} if experts else {}))
-    if source is not None:
-        config.unsloth_source = str(source)
     os.makedirs(output, exist_ok = True)
     shard, size, files, total = {}, 0, [], 0
 
@@ -210,6 +209,16 @@ def convert_checkpoint(
     with open(os.path.join(output, "model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump({"metadata": {"total_size": total}, "weight_map": weight_map}, f, indent = 1)
     config.save_pretrained(output)
+    if source is not None:
+        written = os.path.join(output, "config.json")
+        with open(written, encoding = "utf-8") as f:
+            saved = json.load(f)
+        with open(written, "w", encoding = "utf-8") as f:
+            json.dump(
+                {**saved, "unsloth_source": str(source), "unsloth_source_commit": commit},
+                f,
+                indent = 2,
+            )
     if os.path.isfile(os.path.join(path, "tekken.json")):
         from .chat_template import CHAT_TEMPLATE
         from .tokenizer import write_tokenizer
@@ -323,7 +332,9 @@ def ensure_converted(name, **hub):
                 "are free. Set UNSLOTH_NEMOCHONK_CACHE to a folder on a larger disk."
             )
         print(f"Unsloth: converting the NemoChonk checkpoint once to {output}")
-        source = os.path.abspath(path) if os.path.isdir(str(name)) else str(name)
-        convert_checkpoint(path, folder, source = source)
+        source, commit = os.path.abspath(path), None
+        if not os.path.isdir(str(name)):
+            source, commit = str(name), os.path.basename(path)
+        convert_checkpoint(path, folder, source = source, commit = commit)
 
     return _write_once(output, "config.json", write)

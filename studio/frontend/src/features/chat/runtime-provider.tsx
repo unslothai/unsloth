@@ -3,7 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { readGenerationProgress } from "./lib/generation-progress";
-import { NewChatNonceContext } from "./query-draft";
+import { NewChatNonceContext, takeServerForNewChat } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
@@ -3702,6 +3702,8 @@ function ThreadNewChatSwitch({
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
+      const server = takeServerForNewChat();
+      if (server) useChatRuntimeStore.getState().includeMcpServer(server);
     }
     const lastDraft = savesFiles && sameProject && switchState.plainDraft === plainDraft();
     const afterSaved = switchState.savedShown === true;

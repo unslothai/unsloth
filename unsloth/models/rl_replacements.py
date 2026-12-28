@@ -3704,6 +3704,12 @@ def grpo_trainer__generate_single_turn(function_name, function):
 
     function = _guard_vllm_sync_reload_for_shared_weights(function)
 
+    # Without add_special_tokens = False, taken out below, a rendered prompt would get a second BOS.
+    function = re.sub(
+        r"self\.processing_class\((\s*)text=(prompts_text(?=,\s*return_tensors=)|prompts(?=, \*\*processor_kwargs\)))",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, \2",
+        function,
+    )
     # TRL 0.24.0-0.25.1 passes these to the tokenizer, whose truncation does not protect vision tokens.
     for pattern in [
         r'["\']?max_length["\']?\s*[:=]\s*self\.max_prompt_length\s*,\s*\n?',
@@ -3939,6 +3945,12 @@ def rl_trainer_align_vision_prompts(function_name, function):
         layout = 'padding_side="left", '
         if "add_special_tokens=False" in function:
             layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+        elif "_unsloth_tokenize_prompts(" in function:
+            function = function.replace(
+                "prompt_inputs = self.processing_class(text=prompts_text, padding=True, ",
+                "prompt_inputs = _unsloth_tokenize_prompts(self.processing_class, prompts_text, padding=True, "
+                'padding_side="left", add_special_tokens=self.use_vllm or self.use_transformers_paged or None, ',
+            )
     elif function_name == "_generate_and_score_completions":
         layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
     else:

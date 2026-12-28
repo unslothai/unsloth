@@ -26,6 +26,7 @@ export interface LibrarySettings {
   showFineTunes: boolean;
   confirmDelete: boolean;
   imageInfoStamp: boolean;
+  plainAudioArt: boolean;
 }
 
 export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
@@ -53,6 +54,7 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   showFineTunes: true,
   confirmDelete: true,
   imageInfoStamp: false,
+  plainAudioArt: false,
 };
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
@@ -186,10 +188,13 @@ export function activityBeforeVisit(
   return lastActivity({ updatedAt: item.updatedAt, openedAt });
 }
 
-export function compareBySort({ key, desc }: LibrarySortState): (a: Sortable, b: Sortable) => number {
+export function compareBySort<T extends Sortable>(
+  { key, desc }: LibrarySortState,
+  nameOf: (entry: T) => string = ({ name }) => name,
+): (a: T, b: T) => number {
   const ascending =
     key === "name"
-      ? (a: Sortable, b: Sortable) => a.name.localeCompare(b.name, undefined, { numeric: true })
+      ? (a: T, b: T) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })
       : key === "size"
         ? (a: Sortable, b: Sortable) => (a.sizeBytes ?? -1) - (b.sizeBytes ?? -1)
         : (a: Sortable, b: Sortable) => a.updatedAt - b.updatedAt;
