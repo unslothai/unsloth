@@ -167,6 +167,7 @@ from .diffusion_multigpu import (
     mirror_cfg_replica_adapter_scales,
     note_default_request,
     set_cfg_parallel_fallback,
+    shares_steps_with_second_card,
     placement_status as multigpu_placement_status,
     refine_plan_for_multigpu,
     replica_scales_enabled,
@@ -2257,7 +2258,9 @@ def _assert_base_repo_accessible(
             return other_root_snapshot
         raise ValueError(_repo_access_message(repo, gated = False)) from None
     except Exception:  # noqa: BLE001 - offline / transient: the download surfaces any real error
-        return None
+        if hub_reachability.hub_unreachable():
+            _already_downloaded()
+        return other_root_snapshot
     # Nothing to carry: model_info answered, so each base file resolves via whichever root holds it.
     if not gated or _already_downloaded():
         return None
@@ -2594,6 +2597,7 @@ class _LoadState:
     generation_count: int = 0
     compile_cache_ctx: Any = None
     bg_compile: Any = None
+    picture_sizes: Any = None
     # Holds the DiTs until the first inline compile has kept its float seeds.
     inline_float_seeds: Any = None
     cuda_graphs: tuple = ()
@@ -9689,6 +9693,17 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
                 known_gated = listed_gated.get(fetch_base.lower()),
             )
+            if local_files_only or hub_reachability.hub_unreachable():
+                from .diffusion_offline_source import offline_base_snapshot
+                own_denoiser = kind != "pipeline" and not fam.single_file_is_pipeline
+                if kind == "pipeline" or own_denoiser:
+                    base_snapshot = (
+                        offline_base_snapshot(
+                            (fetch_base,),
+                            denoisers = (fam.denoiser_attr,) if own_denoiser else (),
+                        )
+                        or base_snapshot
+                    )
             # A direct begin_load skips the route preflights; keep this before _prefetch_files and the unload.
             assert_flux2_pick_compatible(
                 fam, kwargs["repo_id"], kwargs.get("gguf_filename"), base, kwargs.get("hf_token")
@@ -9862,7 +9877,13 @@ class DiffusionBackend:
             # Download outside the lock so unload can preempt it.
             forced_offline = False
             if not local_files_only and _pick_cached_while_hub_unreachable(
-                fam, kind, kwargs["repo_id"], kwargs.get("gguf_filename"), base, fetch_base
+                fam,
+                kind,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                base,
+                fetch_base,
+                base_snapshot,
             ):
                 logger.info(
                     "diffusion.hub_unreachable: %s is cached and the Hub did not connect moments ago; loading "
@@ -15315,11 +15336,18 @@ class DiffusionBackend:
                                         pipe, hosted_auto_ram_note, picked = False
                                     )
                         elif kind in ("single_file", "gguf") and fam.single_file_is_pipeline:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_pipe_kwargs: dict[str, Any] = {
                                 "local_files_only": local_files_only,
                                 "torch_dtype": dtype,
                                 # A gated base id would 401 here, before the mirrored load.
-                                "config": fetch_base,
+                                "config": offline_config_source(
+                                    fetch_base,
+                                    _base_local_dir,
+                                    local_files_only = local_files_only,
+                                    subfolder = fam.denoiser_attr,
+                                ),
                                 "cache_dir": hub_cache_dir(),
                             }
                             if hf_token:
@@ -15349,12 +15377,16 @@ class DiffusionBackend:
                                 # The base repo's scheduler is epsilon; a v-pred checkpoint says so only in its header.
                                 apply_checkpoint_prediction_type(pipe, single_file_path, logger)
                         else:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_kwargs: dict[str, Any] = {
                                 "torch_dtype": dtype,
                                 # FLUX.3 reads the staged config: fetch_base would re-resolve it.
                                 "config": (_base_local_dir or fetch_base)
                                 if is_flux3_family(fam)
-                                else fetch_base,
+                                else offline_config_source(
+                                    fetch_base, _base_local_dir, local_files_only = local_files_only
+                                ),
                                 "subfolder": "transformer",
                                 "token": hf_token,
                                 "cache_dir": hub_cache_dir(),
@@ -15568,6 +15600,8 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                             elif fam.name == KREA2_FAMILY_NAME:
+                                # Offline the files may lie in an earlier cache folder.
+                                krea_dir = _base_local_dir if local_files_only else None
                                 krea_components = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -15577,11 +15611,13 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = krea_dir
+                                    or (fetch_base if local_files_only else None),
+                                    config_source = krea_dir,
                                 )
                                 with _custom_pipeline_pread(dtype, None, _load_device(target)):
                                     pipe = load_krea2_pipeline(
-                                        fetch_base,
+                                        krea_dir or fetch_base,
                                         dtype,
                                         hf_token = hf_token,
                                         check_cancelled = lambda: self._raise_if_load_cancelled(
@@ -21158,6 +21194,21 @@ class DiffusionBackend:
                     waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
+        if speed_applied.get("compiled"):
+            object.__setattr__(
+                state,
+                "picture_sizes",
+                bg_compile.picture_sizes(
+                    getattr(state.pipe, "unet", None),
+                    state.bg_compile,
+                    getattr(target, "backend", None),
+                    logger,
+                    seed_dir = getattr(state.compile_cache_ctx, "dir", None),
+                    resident = state.offload_policy == OFFLOAD_NONE,
+                ),
+            )
+            if state.picture_sizes is not None and isinstance(entry, dict):
+                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
         logger.info(
             "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
             ",".join(state.speed_optims) or "none",
@@ -21448,6 +21499,7 @@ class DiffusionBackend:
             kick_bg = False
             bg_eager = False
             bg_token = None
+            size_render = None
             float_seeds = None
             aux_pass = bg_compile.auxiliary()
             restore_eager_gate: Optional[Callable[[], None]] = None
@@ -21506,9 +21558,15 @@ class DiffusionBackend:
                         )
 
                 bg = state.bg_compile
-                bg_eager = bg is not None and bg.pending()
+                bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
                 if bg_eager:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
+                elif (
+                    getattr(state, "picture_sizes", None) is not None
+                    and not aux_pass
+                    and not shares_steps_with_second_card(state.pipe)
+                ):
+                    size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
                 if aux_pass:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
@@ -23461,6 +23519,8 @@ class DiffusionBackend:
                     bg.note_eager_generation()
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
+                elif size_render is not None and size_render.eager:
+                    pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
                         # A static compile makes one artifact per batch size.
@@ -23485,6 +23545,12 @@ class DiffusionBackend:
                         compile_cache.save_async(state.compile_cache_ctx, logger = logger)
                     except Exception:  # noqa: BLE001 - cache persistence is best-effort
                         pass
+                if size_render is not None:
+                    later = size_render.finished()
+                    if later is not None:
+                        bg = later
+                        object.__setattr__(state, "bg_compile", later)
+                        kick_bg = _hires_pass is None or not _hires_pass.defer_bg_kick
                 report_attention_run(state)
                 # Check and deregister under the lock cancel_generate takes, so a late Stop is never contradicted.
                 with self._generation_cancel_lock:
@@ -23503,7 +23569,11 @@ class DiffusionBackend:
                     _note_deferred_eager_peak(state)
                 result = _result_so_far()
                 if not aux_pass and _hires_pass is None:
-                    _note_eager_render(state, bg_eager, time.perf_counter() - render_t0)
+                    _note_eager_render(
+                        state,
+                        bg_eager or (size_render is not None and size_render.eager),
+                        time.perf_counter() - render_t0,
+                    )
                 logger.info(
                     "diffusion.generated: %s",
                     format_generation_for_log(
@@ -23523,6 +23593,8 @@ class DiffusionBackend:
                     applied_embeddings.restore()
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
+                if size_render is not None:
+                    size_render.close()
                 if restore_eager_gate is not None:
                     restore_eager_gate()
                 if static_skip_pipe is not None:
@@ -25228,6 +25300,7 @@ def _pick_cached_while_hub_unreachable(
     gguf_filename: Optional[str],
     base: Optional[str],
     fetch_base: Optional[str],
+    base_snapshot: Optional[str] = None,
 ) -> bool:
     if not hub_reachability.hub_unreachable():
         return False
@@ -25235,6 +25308,7 @@ def _pick_cached_while_hub_unreachable(
         manifest = _base_manifest_name(fam)
         if not (
             (bool(base) and _is_local_path(base))
+            or bool(base_snapshot)
             or any(
                 _cached_while_hub_unreachable(repo, manifest)
                 for repo in dict.fromkeys(r for r in (fetch_base, base) if r)

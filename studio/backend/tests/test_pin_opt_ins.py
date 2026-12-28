@@ -48,7 +48,9 @@ ALL = (
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
     "LLAMA_Q35_ORDER",
-    *("GGML_ALLOC_PLANS",) * 5,
+    *("GGML_ALLOC_PLANS",) * 4,
+    "LLAMA_KV_ROW_PACK",
+    "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_KV_LEND",
@@ -68,6 +70,7 @@ ALL = (
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -211,6 +214,9 @@ ALL = (
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -225,7 +231,7 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
-    *("LLAMA_DFLASH2_P_CUM",) * 2,
+    *("LLAMA_DFLASH2_P_CUM",) * 3,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -2119,6 +2125,38 @@ def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, mo
     assert _run(binary, args, **card) == ([], {})
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setenv("UNSLOTH_MOE_BORROW_VISITS", "off")
+    assert _run(binary, args, **card) == ([], {})
+
+
+def test_gemma4_26b_packs_the_rows_of_shared_caches_on_a_4090(tmp_path, monkeypatch, x86):
+    key = "LLAMA_KV_ROW_PACK"
+    binary = _build(tmp_path, {"libllama.so": (key,)})
+    args = [
+        "-m", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "--parallel", "2", "--kv-unified",
+        "--flash-attn", "on", "-ngl", "-1", "--fit", "off", *MTP,
+    ]  # fmt: skip
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    card = dict(cuda_sm = 89, gpu_free_mib = [24065])
+    want = ([key], {key: "1"})
+    assert _run(binary, args, **card) == want
+    assert _run(binary, args + ["--parallel", "4", *q8], **card) == want
+    for change in (
+        dict(cuda_sm = 86), dict(cuda_sm = 120), dict(gpu_free_mib = [16000]),
+        dict(gpu_free_mib = [32000]), dict(backend = "rocm"), dict(arch = "qwen4exp"),
+        dict(n_gpus = 2), dict(weights_on_cpu = True),
+    ):  # fmt: skip
+        assert _run(binary, args, **{**card, **change}) == ([], {})
+    for extra in (
+        ["--parallel", "1"], ["--parallel", "4"], q8, ["--no-kv-unified"], ["--fit", "on"], CACHE,
+        ["--flash-attn", "off"], ["-m", "other.gguf"], ["-ngl", "20"],
+    ):  # fmt: skip
+        assert _run(binary, args + extra, **card) == ([], {})
+    assert _run(binary, args[: -len(MTP)], **card) == ([], {})
+    assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libllama.so": ()}), args, **card) == ([], {})
+    monkeypatch.setenv("UNSLOTH_KV_ROW_PACK", "off")
     assert _run(binary, args, **card) == ([], {})
 
 
@@ -4330,6 +4368,34 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
         assert _step(binary, CACHED) == set()
 
 
+def test_qwen4_block_selection_on_one_24gb_rtx40(tmp_path, x86, monkeypatch):
+    libs = {**STEP_LIBS, "libggml-cuda.so": (*STEP_CUDA, *QSA)}
+    binary, both = _build(tmp_path, libs), {*STEP, *QSA}
+    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-c", "157184"]
+    dflash, q8 = [*file, *DFLASH], ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    for args in (dflash, [*dflash, *CACHE], [*file, *MTP], [*dflash, *q8]):
+        assert _step(binary, args) == both, args
+    long = [*dflash, "-c", "520960"]
+    assert _step(binary, long) == both - {"GGML_CUDA_MIXER_STREAM_PAD"}
+    assert _step(binary, [*long, *q8]) == both
+    for quant in ("UD-IQ3_XXS", "UD-Q4_K_M", "UD-Q5_K_XL"):
+        other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *DFLASH]
+        assert _step(binary, other) == STEP, quant
+    for other in (dict(sm = 86), dict(free = (16000,)), dict(arch = "gemma4"), dict(n_gpus = 2)):
+        assert not _step(binary, dflash, **other) & {*QSA}, other
+    with monkeypatch.context() as m:
+        m.setenv(STEP_SWITCH, "off")
+        assert _step(binary, dflash) == set()
+        m.delenv(STEP_SWITCH)
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert not _step(binary, dflash) & {*QSA}
+        m.setattr(lc, "_is_wsl", lambda: False)
+        m.setattr(lc.sys, "platform", "win32")
+        assert _step(binary, dflash) == set()
+    for name in QSA:
+        assert _step(binary, dflash, env = {name: "0"}) == both - {name}
+
+
 RTX50 = {
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
@@ -4413,6 +4479,7 @@ QWEN4_FILES = {
 # Rows using QWEN4_FILES predate per-file timing; a new row lists the files it was timed with.
 STEP_FILES = (
     (STEP, {89}, lc._KV_LEND_FREE_MIB_24, QWEN4_FILES),
+    ({*QSA}, {89}, lc._KV_LEND_FREE_MIB_24, {QWEN4_Q4}),
     (STEP, {89}, lc._QWEN4_4090_FREE_MIB, {QWEN4_Q4}),
     (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
     (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),

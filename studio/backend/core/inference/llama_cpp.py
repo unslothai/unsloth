@@ -16696,6 +16696,10 @@ _CARD24_DFLASH_FIT_TARGET_MIB = 1344
 _CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
+_CARD24_SM86_DESKTOP = (
+    ((20992, 23000), "2048", 1376),
+    ((22 * 1024, 23552), "1536", 1216),
+)
 
 
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
@@ -16739,6 +16743,7 @@ def _card24_fit_target_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
+    sm86: bool = False,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -16746,19 +16751,25 @@ def _card24_fit_target_argv(
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
         return None
-    # Below 22 GiB only with the RTX 40 step kernels: an RTX 3090 there was not timed.
+    # Below 22 GiB only the cards timed there apply: RTX 4090 (has step kernels) or RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
-    low = (_QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24)[0]
+    free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
+    want = _CARD24_DFLASH_FIT_TARGET_MIB
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    have_free = free_mib[0] if len(free_mib or ()) == 1 else 0
+    if ubatch != _CARD24_DFLASH_UBATCH:
+        free = (0, 0)
+    if sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
+        for room, size, target in _CARD24_SM86_DESKTOP:
+            if ubatch == size and room[0] < have_free <= room[1]:
+                free, want = room, target
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if (
         arch not in _QWEN4_ARCHS
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or not 0 < have < _CARD24_DFLASH_FIT_TARGET_MIB
+        or not 0 < have < want
         or ctx <= _CARD24_DFLASH_MIN_CTX
-        or free_mib is None
-        or len(free_mib) != 1
-        or not low < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != _CARD24_DFLASH_UBATCH
+        or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
         or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
         or not _moe_cache_on(cmd, env)
@@ -16767,7 +16778,7 @@ def _card24_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_CARD24_DFLASH_FIT_TARGET_MIB)
+    out[at] = str(want)
     return out
 
 
@@ -17500,6 +17511,20 @@ def _gemma4_26b_mtp_four_chats(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _gemma4_26b_mtp_shared_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "")
+    kv = {2: ("f16", "f16"), 4: ("q8_0", "q8_0")}.get(_extra_args_n_parallel(cmd, env))
+    return (
+        model == "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+        and kv is not None
+        and _effective_main_cache_types(cmd, env) == kv
+        and _kv_unified_from_args(cmd, env = env)
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _argv_fully_gpu_resident(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+    )
+
+
 def _inkling2_small_steps_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _inkling2_small_steps([*cmd, "--fit", "off"], env)
 
@@ -17677,7 +17702,6 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-# An RTX 4090 whose desktop holds up to 3 GB keeps the launch of a free one. Above any 20 GB card.
 _QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
@@ -18084,6 +18108,14 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
         > _CARD24_DFLASH_MIN_CTX
     )
+
+
+def _qwen4_prompts_24gb_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_prompts_24gb_sm86(cmd, env)
+
+
+def _qwen4_copy_drafts_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_prompts_24gb_desktop_sm86(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19258,14 +19290,18 @@ _QWEN4_STEP_CARDS = (
 )
 
 
+# The block selection past 2,048 tokens of chat, and the projections beside it.
+_QWEN4_BLOCK_SELECTION = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 # Timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
 _QWEN4_STEP_RTX50_KERNELS = (
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
-    "GGML_CUDA_QSA_INDEX_STEP",
-    "GGML_CUDA_QSA_STEP_SELECT",
-    "GGML_CUDA_MIXER_STREAM_PAD",
+    *_QWEN4_BLOCK_SELECTION,
 )
 _QWEN4_PROJECTIONS_CTX = 300_000
 _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
@@ -19290,13 +19326,31 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
-def _qwen4_projections_beside_selection(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with UD-Q4_K_XL only; WSL2 has no run.
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and not _is_wsl()
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+def _qwen4_projections_beside_selection(
+    selection: Callable, cmd: Sequence[str], env: Mapping[str, str]
+) -> bool:
     # With 16-bit K/V it holds 0.8 MiB per 1,024 tokens of context: UD-IQ3_XXS at 520,960 fell to 137 MiB free.
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
-    return _qwen4_step_kernels_whole(cmd, env) and (
+    return selection(cmd, env) and (
         not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
         or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
     )
+
+
+def _qwen4_block_selection(name: str, when: Callable) -> Callable:
+    if name != "GGML_CUDA_MIXER_STREAM_PAD":
+        return when
+    return functools.partial(_qwen4_projections_beside_selection, when)
 
 
 def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19588,6 +19642,17 @@ _PIN_OPT_INS = (
     ),
     *_QWEN4_VULKAN_ROOM_PINS,
     _PinOptIn(
+        "LLAMA_KV_ROW_PACK",
+        "UNSLOTH_KV_ROW_PACK",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _gemma4_26b_mtp_shared_cache,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
         _GGML_BASE_LIB_GLOBS,
@@ -19851,22 +19916,14 @@ _PIN_OPT_INS = (
             when = when,
             host = _x86_64_linux,
             free_mib = free,
-            cuda_sms = frozenset({89}),
+            cuda_sms = frozenset({sm}),
         )
-        for free, when in (
-            (_KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
-            (_QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
+        for sm, free, when in (
+            (89, _KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
+            (89, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
+            (86, _KV_LEND_FREE_MIB_24, _qwen4_prompts_24gb_sm86),
+            (86, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop_sm86),
         )
-    ),
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_CHAIN",
-        "UNSLOTH_MOE_PROMPT_CHAIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_prompts_24gb_sm86,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_24,
-        cuda_sms = frozenset({86}),
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
@@ -20879,6 +20936,17 @@ _PIN_OPT_INS = (
             *(
                 (
                     name,
+                    _GGML_CUDA_LIB_GLOBS,
+                    (),
+                    _qwen4_block_selection(name, _qwen4_block_selection_24gb),
+                    frozenset({89}),
+                    _KV_LEND_FREE_MIB_24,
+                )
+                for name in _QWEN4_BLOCK_SELECTION
+            ),
+            *(
+                (
+                    name,
                     globs,
                     requires,
                     when,
@@ -20891,9 +20959,7 @@ _PIN_OPT_INS = (
                             n,
                             _GGML_CUDA_LIB_GLOBS,
                             (),
-                            _qwen4_projections_beside_selection
-                            if n == "GGML_CUDA_MIXER_STREAM_PAD"
-                            else _qwen4_step_kernels_whole,
+                            _qwen4_block_selection(n, _qwen4_step_kernels_whole),
                         )
                         for n in _QWEN4_STEP_RTX50_KERNELS
                     ),
@@ -20994,6 +21060,7 @@ _PIN_OPT_INS = (
         for sms, free, when in (
             (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
+            (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
     ),
 )
@@ -45789,6 +45856,19 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
+        self._card24_sm86 = (
+            _arch in _QWEN4_ARCHS
+            and margin is None
+            and _x86_64_linux()
+            and not _is_wsl()
+            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and _pin_backend() == "cuda"
+            and _pin_cuda_sm() == 86
+        )
+        if not self._card24_sm86:
+            # Without the reserve the longer drafts do not fit beside a desktop.
+            alone = (_qwen4_prompts_24gb_desktop_sm86, _qwen4_copy_drafts_desktop_sm86)
+            rows = tuple(r for r in rows if r.when not in alone)
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -45851,7 +45931,11 @@ class LlamaCppBackend:
             and _x86_64_linux()
             and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and _card24_fit_target_argv(
-                cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+                cmd,
+                _env,
+                _arch,
+                getattr(self, "_detected_gpu_free_mib", None),
+                self._card24_sm86,
             )
         ):
             floor = _CARD24_DFLASH_GROW_FLOOR_MIB
@@ -46024,7 +46108,9 @@ class LlamaCppBackend:
             raised = (
                 _qwen4_16gb_lend_argv(cmd, env, arch)
                 or _measured_reserve_argv(cmd, env, arch, total_mib)
-                or _card24_fit_target_argv(cmd, env, arch, free_mib)
+                or _card24_fit_target_argv(
+                    cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
+                )
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
@@ -77473,6 +77559,7 @@ class LlamaCppBackend:
 
                                 _result_budget = _room(_result_max_tokens, _spent)
                                 _fit_frees_room = False
+                                _crosses = None
                                 if context_overflow == "truncate_oldest":
                                     _window_room = _result_budget
                                     _result_max_tokens = _iteration_max_tokens
@@ -77480,34 +77567,53 @@ class LlamaCppBackend:
                                     _share = int(
                                         self._effective_context_length * _PAGE_CONTEXT_SHARE
                                     )
+                                    # Trying out the next fit takes seconds in a large window: only for a result that would be cut.
+                                    _room_later = (
+                                        _result_budget >= ROOM_FOR_MOST
+                                        and decision.tool_name
+                                        not in ("search_conversation", "search_knowledge_base")
+                                    )
                                     # A result may cross the compaction threshold, up to the next fit's room or half what's left (#25533).
                                     if _result_budget < _share and (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         or _next_fit_drops()
                                     ):
-                                        _price = _after_next_fit(_size_probe, any_tool = True)
-                                        _kept = 0
-                                        if _price is not None:
-                                            _price = min(_spent, _price)
-                                            _kept = _room(_iteration_max_tokens, _price)
-                                            if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
+
+                                        @functools.cache
+                                        def _past_the_line(spent = _spent, window = _window_room):
+                                            """(room after the next fit, room of a result that crosses, its price)"""
+                                            price = _after_next_fit(_size_probe, any_tool = True)
+                                            kept = 0
+                                            if price is not None:
+                                                price = min(spent, price)
+                                                kept = _room(_iteration_max_tokens, price)
+                                                page = (
+                                                    _share
+                                                    if window < _MIN_USEFUL_RESULT_TOKENS
+                                                    else min(window, _share)
+                                                )
+                                                if kept < page:
+                                                    # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                    larger = _after_larger_fit(_size_probe)
+                                                    if larger is not None:
+                                                        paged = _room(_iteration_max_tokens, larger)
+                                                        kept = max(kept, min(page, paged))
+                                            crossing = min(window, max(kept, window // 2))
+                                            if crossing < _MIN_USEFUL_RESULT_TOKENS:
+                                                crossing = min(kept, _share)
+                                            return kept, crossing, price
+
+                                        if _room_later and _turn_rescued[0] is None:
+                                            _crosses = _past_the_line
+                                        else:
+                                            _kept, _crossing, _price = _past_the_line()
+                                            if (
+                                                _price is not None
+                                                and _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                            ):
                                                 _spent = _price
-                                            _page = (
-                                                _share
-                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
-                                                else min(_window_room, _share)
-                                            )
-                                            if _kept < _page:
-                                                # The next fit drops more for a larger result: half the prompt leaves a page.
-                                                _larger = _after_larger_fit(_size_probe)
-                                                if _larger is not None:
-                                                    _paged = _room(_iteration_max_tokens, _larger)
-                                                    _kept = max(_kept, min(_page, _paged))
-                                        _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
-                                        _crossing = min(_window_room, max(_kept, _window_room // 2))
-                                        if _crossing < _MIN_USEFUL_RESULT_TOKENS:
-                                            _crossing = min(_kept, _share)
-                                        _result_budget = max(_result_budget, _crossing)
+                                            _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
+                                            _result_budget = max(_result_budget, _crossing)
                                 _prompt_beside = _exact_prompt_tokens
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted (#21522).
                                 if (
@@ -77583,7 +77689,13 @@ class LlamaCppBackend:
                                         price = _after_next_fit(_size_probe)
                                         return spent if price is None else min(spent, price)
 
-                                    def _grown(budget = _result_budget):
+                                    def _grown(budget = _result_budget, crosses = _crosses):
+                                        if crosses is not None:
+                                            budget = max(budget, crosses()[1])
+                                            if budget >= int(
+                                                self._effective_context_length * _PAGE_CONTEXT_SHARE
+                                            ):
+                                                return budget
                                         return max(
                                             budget, _room(_iteration_max_tokens, _price_after())
                                         )
