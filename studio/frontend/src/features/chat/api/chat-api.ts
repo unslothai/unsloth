@@ -1637,7 +1637,7 @@ export async function getProjectFileDiff(
 export async function getNetChanges(
   threadId: string,
   files: readonly EditedFile[],
-  latestReply: { turn_id: string; id: string },
+  latestReply: { turn_id: string; ids: string[] },
 ): Promise<{ files: NetChange[]; latest: NetChange[] }> {
   const edits = files.flatMap(({ path, edits }) =>
     edits.map((edit) => ({ turn_id: edit.turnId, path })),

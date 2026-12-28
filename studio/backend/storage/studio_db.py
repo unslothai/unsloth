@@ -3132,17 +3132,20 @@ def get_chat_thread(id: str) -> Optional[dict]:
         conn.close()
 
 
-def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_id: str) -> bool:
-    """Whether the chat has, or had before it was deleted, a reply to ``turn_id`` besides this one."""
+def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_ids: list[str]) -> bool:
+    """Whether the chat has, or had before it was deleted, a message answering ``turn_id`` besides
+    these. An answer can go on in further messages, each a child of the last."""
     conn = get_connection()
     try:
         found = conn.execute(
-            "SELECT 1 FROM chat_messages"
-            " WHERE thread_id = ?1 AND parent_id = ?2 AND id <> ?3 AND role = 'assistant'"
-            " UNION ALL SELECT 1 FROM chat_message_tombstones"
-            " WHERE thread_id = ?1 AND parent_id = ?2 AND message_id <> ?3 AND role = 'assistant'"
-            " LIMIT 1",
-            (thread_id, turn_id, reply_id),
+            "WITH RECURSIVE replies(id, parent_id) AS ("
+            " SELECT id, parent_id FROM chat_messages WHERE thread_id = ?1 AND role = 'assistant'"
+            " UNION SELECT message_id, parent_id FROM chat_message_tombstones"
+            " WHERE thread_id = ?1 AND role = 'assistant'),"
+            " answer(id) AS (SELECT id FROM replies WHERE parent_id = ?2"
+            " UNION SELECT replies.id FROM answer JOIN replies ON replies.parent_id = answer.id)"
+            " SELECT 1 FROM answer WHERE id NOT IN (SELECT value FROM json_each(?3)) LIMIT 1",
+            (thread_id, turn_id, json.dumps(reply_ids)),
         ).fetchone()
         return found is not None
     finally:

@@ -79,8 +79,10 @@ export function EditsBridge() {
     if (!last) return;
     let current = true;
     const { messages } = aui.thread().getState();
-    const reply = messages[messages.findIndex(({ id }) => id === last.turnId) + 1];
-    const latestReply = { turn_id: last.turnId, id: reply?.id ?? "" };
+    const after = messages.slice(messages.findIndex(({ id }) => id === last.turnId) + 1);
+    const next = after.findIndex(({ role }) => role === "user");
+    const reply = next < 0 ? after : after.slice(0, next);
+    const latestReply = { turn_id: last.turnId, ids: reply.map(({ id }) => id) };
     const compare = async () => {
       if (!current) return;
       const net = await getNetChanges(threadId, files, latestReply).catch(() => null);

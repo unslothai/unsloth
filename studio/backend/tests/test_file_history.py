@@ -2295,7 +2295,7 @@ def _net_answer(
     monkeypatch.setattr(chat_history, "chat_turn_had_another_reply", lambda *_reply: others)
     request = chat_history.ChatNetChangesRequest(
         edits = [{"turn_id": turn, "path": path} for turn, path in edits],
-        latest_reply = turn_id and {"turn_id": turn_id, "id": "reply"},
+        latest_reply = turn_id and {"turn_id": turn_id, "ids": ["reply"]},
     )
     return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
 

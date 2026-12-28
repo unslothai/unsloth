@@ -8,7 +8,7 @@ import * as chatEdits from "../src/features/chat/lib/chat-edits.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 type Message = { id: string; role: string; content: unknown[] };
-type Reply = { turn_id: string; id: string };
+type Reply = { turn_id: string; ids: string[] };
 
 const reply = (id: string, path: string): Message => ({
   id,
@@ -93,7 +93,7 @@ test("the latest reply is the last that edited a file, compared like the whole c
     files: [change("a.py", "unchanged")],
     latest: [change("a.py", "modified")],
   }));
-  assert.deepEqual(asked, [{ reply: { turn_id: "u2", id: "a2" }, paths: ["a.py"] }]);
+  assert.deepEqual(asked, [{ reply: { turn_id: "u2", ids: ["a2"] }, paths: ["a.py"] }]);
   assert.deepEqual(files, [["a.py", "unchanged", 2]]);
   assert.deepEqual(latest, [["a.py", "modified", 1]]);
 });
@@ -101,7 +101,7 @@ test("the latest reply is the last that edited a file, compared like the whole c
 test("a file with no answer for the reply alone lists the edits shown, also when the reply goes on in another message", async () => {
   const messages = [prompt("u1"), reply("a1", "a.py"), prompt("u2"), { ...prompt("a2"), role: "assistant" }, reply("a3", "b.py")];
   const { asked, files, latest } = await bridge(messages, async () => ({ files: [change("b.py", "modified")], latest: [] }));
-  assert.deepEqual(asked[0]?.reply, { turn_id: "u2", id: "a2" });
+  assert.deepEqual(asked[0]?.reply, { turn_id: "u2", ids: ["a2", "a3"] });
   assert.deepEqual(files, [["b.py", "modified", 1], ["a.py", "listed", 1]]);
   assert.deepEqual(latest, [["b.py", "listed", 1]]);
 });

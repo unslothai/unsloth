@@ -626,13 +626,20 @@ def test_a_turn_had_another_reply_even_once_that_is_deleted(tmp_path, monkeypatc
         _turn("a3", "u3", 7),
     ]
     studio_db.sync_chat_messages("thread-1", [*kept, _turn("a3b", "u3", 8)])
-    assert not another("thread-1", "u1", "a1") and not another("thread-1", "u2", "a2")
-    assert another("thread-1", "u3", "a3") and another("thread-1", "u3", "a3b")
+    assert not another("thread-1", "u1", ["a1"]) and not another("thread-1", "u2", ["a2", "a2b"])
+    assert another("thread-1", "u3", ["a3"]) and another("thread-1", "u3", ["a3b"])
     # A new reply that is not saved yet has the saved one beside it.
-    assert another("thread-1", "u1", "unsaved") and not another("thread-1", "u4", "unsaved")
+    assert another("thread-1", "u1", ["unsaved"]) and not another("thread-1", "u4", ["unsaved"])
 
     studio_db.sync_chat_messages("thread-1", kept, prune_missing = True, deleted_message_ids = ["a3b"])
-    assert another("thread-1", "u3", "a3") and not another("thread-1", "u1", "a1")
+    assert another("thread-1", "u3", ["a3"]) and not another("thread-1", "u1", ["a1"])
+
+    # The second message of the answer to u2 made again, and that one deleted.
+    again = _turn("a2c", "a2", 9)
+    studio_db.sync_chat_messages("thread-1", [*kept, again])
+    assert another("thread-1", "u2", ["a2", "a2b"]) and another("thread-1", "u2", ["a2", "a2c"])
+    studio_db.sync_chat_messages("thread-1", kept, prune_missing = True, deleted_message_ids = ["a2c"])
+    assert another("thread-1", "u2", ["a2", "a2b"]) and not another("thread-1", "u1", ["a1"])
 
 
 def test_a_stale_full_save_does_not_restore_deleted_turns(tmp_path, monkeypatch):

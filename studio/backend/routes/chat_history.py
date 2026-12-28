@@ -3107,7 +3107,8 @@ class ChatEditRef(BaseModel):
 
 class ChatReplyRef(BaseModel):
     turn_id: str = Field(max_length = 256)
-    id: str = Field(max_length = 256)
+    # Every message shown for it.
+    ids: list[str] = Field(max_length = 5000)
 
 
 class ChatNetChangesRequest(BaseModel):
@@ -3163,7 +3164,7 @@ def get_thread_net_changes(
     reply = payload.latest_reply
     latest: list[dict] = []
     # The history does not tell the replies to one prompt apart.
-    if reply and not chat_turn_had_another_reply(thread_id, reply.turn_id, reply.id):
+    if reply and not chat_turn_had_another_reply(thread_id, reply.turn_id, reply.ids):
         latest = changes([edit for edit in edits if edit[0] == reply.turn_id], reply.turn_id)
     return {"files": changes(edits), "latest": latest}
 
