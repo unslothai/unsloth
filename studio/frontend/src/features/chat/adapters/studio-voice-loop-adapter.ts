@@ -571,6 +571,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       cancel: () => {
         teardown();
         early.clear();
+        // A clip already taken out of the speculation cache is out of early.clear()'s reach.
+        activeAnalysis?.cancel();
         finish("cancelled");
       },
       onSpeechStart: (cb) => {
@@ -789,6 +791,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       return { modelId, ggufVariant, vad, text, cancel: () => abort.abort() };
     };
     const early = createClipSpeculation<ClipAnalysis>();
+    let activeAnalysis: ClipAnalysis | null = null;
 
     const endWithoutSpeech = () => {
       voiceTrace("session.noSpeech", { bargedIn });
@@ -843,6 +846,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       const ready = early.take(key);
       const analysis = ready ?? analyseClip(span);
+      activeAnalysis = analysis;
       voiceTrace("stt.clip", { early: ready !== null });
       if (publishVad(await analysis.vad) === false) {
         if (ended) return;

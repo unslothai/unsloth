@@ -82,8 +82,17 @@ export async function setVoiceDecision(
 }
 
 // Voice mode ended: the backend keeps the model when another account is still talking to it.
+// One id per voice mode: a decision request still in flight when it ends carries the released id and is refused.
+let voiceSession = crypto.randomUUID();
+
+export function voiceSessionHeaders(): Record<string, string> {
+  return { "X-Voice-Session": voiceSession };
+}
+
 export async function releaseVoiceDecision(): Promise<void> {
-  await authFetch(`${URL}/release`, { method: "POST" }).catch(() => {});
+  const headers = voiceSessionHeaders();
+  voiceSession = crypto.randomUUID();
+  await authFetch(`${URL}/release`, { method: "POST", headers }).catch(() => {});
 }
 
 const POLL_MS = 1500;

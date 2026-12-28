@@ -6,6 +6,7 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { isThreadIncognito } from "@/features/chat/utils/chat-history-storage";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import type { FillerDecision } from "./thinking-filler";
+import { voiceSessionHeaders } from "./voice-decide-model";
 import {
   publishFillerDecision,
   publishInterjectDecision,
@@ -29,7 +30,7 @@ async function post<T>(
     try {
       const res = await authFetch(`/api/inference/voice/${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...voiceSessionHeaders() },
         body: JSON.stringify(body),
         signal: ctl.signal,
       });
@@ -97,7 +98,7 @@ export async function warmTurnModel(
     try {
       res = await authFetch("/api/inference/voice/judge", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...voiceSessionHeaders() },
         body: JSON.stringify({ text: "hello" }),
         signal: abort.signal,
       });

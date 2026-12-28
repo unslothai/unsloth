@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from typing import Any, Optional
 
 ENV_CHECKPOINT = "UNSLOTH_VOICE_DECISION_CHECKPOINT"
@@ -124,6 +125,19 @@ class DecisionUnavailable(RuntimeError):
         self.retry_after = retry_after
 
 
+# The checkpoints decisions on this thread asked for, so a fenced call unloads the one it really used.
+_used = threading.local()
+
+
+def track_used() -> set:
+    _used.names = set()
+    return _used.names
+
+
+def stop_tracking() -> None:
+    _used.names = None
+
+
 class DecisionVoice:
     """One resident Decision checkpoint answering all three voice questions."""
 
@@ -147,6 +161,8 @@ class DecisionVoice:
         from core.systemone.laya_runtime import Unavailable
 
         name = next(iter(question))
+        if (used := getattr(_used, "names", None)) is not None:
+            used.add(self.checkpoint.name)
         try:
             result = self._decide(self.checkpoint, state, question)
         except Unavailable as exc:
