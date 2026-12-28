@@ -232,6 +232,8 @@ from .diffusion_memory import (
     snapshot_device_memory,
     start_background_pins,
     stop_background_pins,
+    trim_host_heap_after_pins,
+    trim_host_heap_after_video_load,
 )
 from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
@@ -17382,6 +17384,8 @@ class VideoBackend:
         )
         if fam.is_moe:
             defer_late_expert_pins(pipe, (getattr(pipe, "transformer_2", None),), logger)
+        # before the pins: they size themselves by the free RAM
+        trim_host_heap_after_video_load(logger)
         start_background_pins(pipe)
         if baked_loras:
             # Built from merged weights: never written back as a cache of the base model.
@@ -19229,10 +19233,13 @@ class VideoBackend:
                 if block_pinner is not None:
                     while not block_pinner.join(0.25):
                         stop_check()
+                # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
+                freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
                     getattr(pipe, "text_encoder", None),
                     logger = logger,
                     denoiser = getattr(pipe, denoiser_component, None),
+                    freed_heap_mib = freed_mib,
                 )
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
@@ -19413,6 +19420,7 @@ class VideoBackend:
             transformer_quant_engaged or "off",
             text_encoder_quant_engaged or "off",
         )
+        trim_host_heap_after_video_load(logger)
         return self.status()
 
     @staticmethod
@@ -20798,6 +20806,7 @@ class VideoBackend:
                 waited = finish_background_pins(
                     getattr(state, "pipe", None), cancel, include_late = False
                 )
+                trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
