@@ -478,8 +478,10 @@ def joins_resident_runtime(modality: str, reference: str | None = None) -> bool:
 HIDDEN_RESIDENT = {"loaded": True, "yours": False}
 
 
-def hidden_resident_response():
-    return JSONResponse(content = HIDDEN_RESIDENT)
+def hidden_resident_response(own_load_id: str | None = None):
+    """``own_load_id``: the caller's own load in flight, which it can still unload by id."""
+    own = {"load_id": own_load_id} if own_load_id else {}
+    return JSONResponse(content = {**HIDDEN_RESIDENT, **own})
 
 
 def hidden_load_response(answer):

@@ -34,14 +34,20 @@ class _Slow:
 
     _state = None
     _load_token = 0
+    _loading = None
     loading: tuple = ()
+
+    def loading_repo_ids(self):
+        return self.loading
 
     def begin_load(self, model_path, **_kwargs):
         self._load_token += 1
+        self._loading = types.SimpleNamespace(error = None)
         self.loading = (model_path,)
         return self.status()
 
     def finish(self, failed = False):
+        self._loading = types.SimpleNamespace(error = "no space") if failed else None
         if not failed:
             self._state = types.SimpleNamespace(repo_id = self.loading[0], engine = "diffusers")
         self.loading = ()
@@ -68,11 +74,7 @@ class _Video(_Slow, _VideoFake):
     nothing = {**_no_video()}
 
 
-@pytest.fixture(params = ["images", "video"])
-def studio(request, monkeypatch, tmp_path):
-    kind = request.param
-    slot = "diffusion" if kind == "images" else "video"
-    backend = _Image() if kind == "images" else _Video()
+def _several_accounts(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
     for name in (
@@ -90,6 +92,14 @@ def studio(request, monkeypatch, tmp_path):
         monkeypatch.setattr(gpu_arbiter, name, {})
     for name in ("_owner", "_owner_account", "_prior_account"):
         monkeypatch.setattr(gpu_arbiter, name, None)
+
+
+@pytest.fixture(params = ["images", "video"])
+def studio(request, monkeypatch, tmp_path):
+    kind = request.param
+    slot = "diffusion" if kind == "images" else "video"
+    backend = _Image() if kind == "images" else _Video()
+    _several_accounts(monkeypatch, tmp_path)
     monkeypatch.setattr(router, "select_and_activate_engine", lambda *_a, **_k: backend)
     monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: backend)
     monkeypatch.setattr(router, "predict_engine", lambda *_a, **_k: "diffusers")
@@ -106,11 +116,12 @@ def studio(request, monkeypatch, tmp_path):
         account,
         path,
         model = None,
+        body = None,
     ):
         with client_for(account) as c:
             url = f"/api/inference/{kind}/{path}"
-            body = {"model_path": model, "gguf_filename": "q.gguf"}
-            r = c.post(url, json = body) if model else c.get(url)
+            body = {"model_path": model, "gguf_filename": "q.gguf"} if model else body
+            r = c.post(url, json = body) if body else c.get(url)
         assert r.status_code == 200, r.text
         return r.json()
 
@@ -135,7 +146,9 @@ def test_a_load_does_not_name_the_model_it_replaces(studio):
     # what the load unloads is told without a name, as before
     kind = "image" if studio.slot == "diffusion" else "video"
     assert answer == {**HIDDEN, "evicted": [], "evicted_slots": [{"kind": kind, "model": ""}]}
-    assert ask(BOB, "status") == HIDDEN
+    # no token was sent: the id of his own load is how he can still end it
+    status = ask(BOB, "status")
+    assert status.pop("load_id") and status == HIDDEN
     task = "text-to-image" if studio.slot == "diffusion" else "text-to-video"
     assert run_as(BOB, inference._resident_media_status, task) is None
     # his progress stays, and nothing changes for the others
@@ -151,19 +164,57 @@ def test_a_load_does_not_name_the_model_it_replaces(studio):
     assert _identity(ask(BOB, "status")) == _shown(new)
 
 
+def _fail(studio):
+    studio.backend.finish(failed = True)
+    # as the engines do it after a failed load
+    assert run_as(BOB, gpu_arbiter.restore_owner_account, studio.slot) is True
+    assert run_as(BOB, access.restore_resident_metadata, studio.slot) is True
+
+
 def test_a_failed_load_gives_the_model_back_to_its_account(studio):
     ask, (old, new) = studio.ask, studio.names
     ask(ALICE, "load", old)
     studio.backend.finish()
     ask(BOB, "load", new)
-    studio.backend.finish(failed = True)
-    # as the engines do it after a failed load
-    assert run_as(BOB, gpu_arbiter.restore_owner_account, studio.slot) is True
-    assert run_as(BOB, access.restore_resident_metadata, studio.slot) is True
+    _fail(studio)
     assert ask(BOB, "status") == HIDDEN
     assert _identity(ask(ALICE, "status")) == _shown(old)
     # and her next load is again one over her own model
     assert _identity(ask(ALICE, "load", new)) == _shown(old)
+
+
+def test_a_model_that_the_engine_moves_after_a_failed_load_stays_with_its_account(studio):
+    """sd.cpp publishes a new state when a render moves the model to RAM."""
+    ask, (old, new) = studio.ask, studio.names
+    ask(ALICE, "load", old)
+    studio.backend.finish()
+    ask(BOB, "load", new)
+    _fail(studio)
+    studio.backend._state = types.SimpleNamespace(**vars(studio.backend._state))
+    ask(BOB, "load", new)
+    status = ask(BOB, "status")
+    assert status.pop("load_id") and status == HIDDEN
+    _fail(studio)
+    assert _identity(ask(ALICE, "load", new)) == _shown(old)
+
+
+def test_a_load_without_a_token_can_be_stopped_by_the_id_in_the_status(studio):
+    ask, (old, new) = studio.ask, studio.names
+    ask(ALICE, "load", old)
+    studio.backend.finish()
+    ask(BOB, "load", new)
+    load_id = ask(BOB, "status")["load_id"]
+
+    def unload(only_if = None, **_kwargs):
+        assert only_if()
+        studio.backend._state, studio.backend.loading = None, ()
+        return studio.backend.status()
+
+    studio.backend.unload = unload
+    assert ask(BOB, "unload", body = {"expected_load_id": load_id})["outcome"] == "unloaded"
+    # a stop ends both models, so nothing is left to show or to hide
+    for account in (ALICE, BOB):
+        assert _identity(ask(account, "status")) == {**_shown(None), "loaded": False}
 
 
 def test_the_owner_and_a_single_account_see_what_is_loaded(studio, monkeypatch):

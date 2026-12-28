@@ -1698,7 +1698,7 @@ async def video_status(
         or media_load_ids.holds_anothers_model("video", backend)
         or account_access.resident_hidden("video", status_dict.get("repo_id"))
     ):
-        return account_access.hidden_resident_response()
+        return account_access.hidden_resident_response(media_load_ids.own_load_id("video", backend))
     # Step-skip counters are shown only to the clip's own account.
     if (
         status_dict.get("transformer_cache_stats") is not None

@@ -50,7 +50,7 @@ def _weak(state: Any) -> Callable[[], Any]:
 _lock = threading.Lock()
 _current: dict[str, _Record] = {}
 # Previous publisher (token, engine, state, accounts) of the resident state; a failed load keeps it.
-_published: dict[str, tuple[str, Any, Any, frozenset]] = {}
+_published: dict[str, tuple[str, Any, Any, Optional[frozenset]]] = {}
 _seen: dict[tuple[str, str], "OrderedDict[str, None]"] = {}
 _cancelled: dict[tuple[str, str], "OrderedDict[str, float]"] = {}
 
@@ -109,7 +109,10 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
             and not in_flight
             and _describes(record, engine)
         ):
-            _published[modality] = (record.token, engine, _weak(state), record.accounts)
+            # After a failed load the engine can still swap the state of the model that stayed.
+            failed = getattr(getattr(engine, "_loading", None), "error", None) is not None
+            accounts = record.prior_accounts if failed else record.accounts
+            _published[modality] = (record.token, engine, _weak(state), accounts)
     # A cached load can publish its state before begin_load returns.
     return state
 
@@ -180,26 +183,37 @@ def _describes(record: _Record, engine: Any) -> bool:
     return state is not None and state is not record.prior()
 
 
-def replaces_anothers_model(modality: str, engine: Any) -> bool:
-    """The newest load runs over a model that this managed account neither loaded nor rejoined."""
+def _anothers_model(modality: str, engine: Any) -> Any:
+    """The state that the newest load replaces, if this managed account neither loaded nor rejoined it."""
     from hub.services.models.account_access import managed_account
 
     if not managed_account():
-        return False
+        return None
     with _lock:
         record = _current.get(modality)
-        if record is None or record.engine is not engine or record.prior() is None:
-            return False
-        return record.prior_accounts is None or _account() not in record.prior_accounts
+        if record is None or record.engine is not engine:
+            return None
+        if record.prior_accounts is not None and _account() in record.prior_accounts:
+            return None
+        return record.prior()
+
+
+def replaces_anothers_model(modality: str, engine: Any) -> bool:
+    return _anothers_model(modality, engine) is not None
 
 
 def holds_anothers_model(modality: str, engine: Any) -> bool:
     """That model is still in the engine, so its status describes it although this account holds the card."""
-    if engine is None or not replaces_anothers_model(modality, engine):
-        return False
+    state = _anothers_model(modality, engine)
+    return state is not None and getattr(engine, "_state", None) is state
+
+
+def own_load_id(modality: str, engine: Any) -> Optional[str]:
     with _lock:
         record = _current.get(modality)
-        return record is not None and getattr(engine, "_state", None) is record.prior()
+        if record is None or _account() not in record.accounts or not _describes(record, engine):
+            return None
+        return record.token
 
 
 def _slot_token(modality: str, engine: Any) -> Optional[str]:

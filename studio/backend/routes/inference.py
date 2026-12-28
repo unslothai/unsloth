@@ -62073,7 +62073,9 @@ async def diffusion_status(
         or media_load_ids.holds_anothers_model("diffusion", engine)
         or account_access.resident_hidden("diffusion", status_dict.get("repo_id"))
     ):
-        return account_access.hidden_resident_response()
+        return account_access.hidden_resident_response(
+            media_load_ids.own_load_id("diffusion", engine)
+        )
     # Step-skip counters show only to the generating account, from one owner-then-stats read
     if (
         status_dict.get("transformer_cache_stats") is not None
