@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where Auto drafts on an NVIDIA card, an AMD card with the same model, VRAM and RAM drafts with the same kind of
-drafter, unless ALLOWED says why not. Reads the golden launch plans, which test_launch_plan_guard.py keeps true."""
-
+import datetime
 import re
 from pathlib import Path
 
@@ -16,14 +14,10 @@ AMD_GROUPS = {
     "rocm-win": "cuda-win",
     "vulkan-linux": "cuda-linux",
 }
-# (AMD group, model, VRAM GB, RAM GB) -> the reason. Delete an entry once its plan matches.
+# (AMD group, model, VRAM GB, RAM GB) -> reason; delete an entry once its plan matches.
 ALLOWED: dict[tuple[str, str, int, int], str] = {
-    # The rule is NVIDIA's: under 65,536 context a drafter may take 15% of it. Without a banded attention kernel
-    # Vulkan needs more memory, and DSpark would take 21% here (42,496 to 33,536). At 32 GB it drafts.
     ("vulkan-linux", "inkling2_mini_q4kxl_dspark", 24, 32): "DSpark costs too much context",
-    # Only 0.197 of the experts would stay on this card, under the 0.30 floor for MTP; the context is 137,216, not 32,768.
-    ("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 32): "too many experts in RAM for MTP",
-    # These draft with MTP. Whether DFlash2 beats it when a few experts sit in RAM is measured on NVIDIA only.
+    ("rocm-win", "qwen4_35b_a3b_q4kxl", 12, 32): "too many experts in RAM for MTP",
     **{
         (group, model, vram, ram): "MTP, DFlash2 not measured with experts in RAM"
         for group in AMD_GROUPS
@@ -58,6 +52,24 @@ def _mismatches(plans):
     return out
 
 
+def _overdue(allowed, today):
+    due = {c: re.search(r"due (\d{4}-\d\d-\d\d)", why) for c, why in allowed.items()}
+    return [c for c, m in due.items() if m and today.isoformat() > m[1]]
+
+
+def test_no_allowed_plan_is_overdue():
+    late = _overdue(ALLOWED, datetime.date.today())
+    assert (
+        not late
+    ), f"the date in ALLOWED has passed, let these draft or give the measured reason: {late}"
+
+
+def test_an_overdue_plan_is_seen():
+    allowed = {"dated": "Radeon run due 2026-12-31", "measured": "MTP is slower"}
+    assert _overdue(allowed, datetime.date(2026, 12, 31)) == []
+    assert _overdue(allowed, datetime.date(2027, 1, 1)) == ["dated"]
+
+
 def test_amd_auto_drafts_like_nvidia():
     plans = _auto_plans(GOLDEN.read_text(encoding = "utf-8"))
     compared = [c for c in plans if (AMD_GROUPS.get(c[0]), *c[1:]) in plans]
@@ -71,7 +83,12 @@ def test_amd_auto_drafts_like_nvidia():
 
 @pytest.mark.parametrize(
     "amd, ok",
-    [("dflash:3+md", True), ("ngram-mod,dflash:7+md", True), ("mtp:2", False), ("none", False)],
+    [
+        ("dflash:3+md", True),
+        ("ngram-mod:24/48/64,dflash:7+md", True),
+        ("mtp:2", False),
+        ("none", False),
+    ],
 )
 def test_the_check_sees_a_lost_drafter(amd, ok):
     text = (

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Carry both NSISPLUGINS and signed_plugins_path: a missing plugin dir silently ships unsigned DLLs."""
-
 from pathlib import Path
 
 import pytest
@@ -26,7 +24,7 @@ def test_both_signed_plugin_directory_forms_are_present(template: str) -> None:
 
 
 def test_the_template_form_is_guarded(template: str) -> None:
-    # Unsigned builds omit signed_plugins_path; unguarded, !addplugindir gets an empty path.
+    # Unguarded, unsigned builds give !addplugindir an empty path.
     guard = template.index("{{#if signed_plugins_path}}")
     assert guard < template.index(TEMPLATE_FORM) < template.index("{{/if}}", guard)
 
@@ -45,7 +43,6 @@ def _signed_dir_lines(template: str) -> dict[str, int]:
 
 @pytest.mark.parametrize("form", ["env var", "template var"])
 def test_signed_plugin_dir_precedes_every_plugin_use(template: str, form: str) -> None:
-    # !addplugindir after a plugin call conflicts at compile time or loses to a packed default.
     lines = template.splitlines()
     plugin_calls = [
         i
@@ -65,3 +62,18 @@ def test_signed_plugin_dir_precedes_every_plugin_use(template: str, form: str) -
 def test_includes_come_after_the_signed_plugin_dir(template: str, form: str) -> None:
     mui = _line_of(template, "!include MUI2.nsh")
     assert _signed_dir_lines(template)[form] < mui
+
+
+def test_the_unsigned_language_plugin_is_packed_only_with_the_language_question(
+    template: str,
+) -> None:
+    lines = [line.strip() for line in template.splitlines()]
+    guard = '!if "${DISPLAYLANGUAGESELECTOR}" == "true"'
+    for macro in (
+        "!insertmacro MUI_RESERVEFILE_LANGDLL",
+        "!insertmacro MUI_LANGDLL_DISPLAY",
+        "!insertmacro MUI_UNGETLANGUAGE",
+    ):
+        assert lines.count(macro) == 1
+        at = lines.index(macro)
+        assert (lines[at - 1], lines[at + 1]) == (guard, "!endif"), macro

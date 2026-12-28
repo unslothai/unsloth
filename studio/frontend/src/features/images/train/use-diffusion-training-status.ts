@@ -11,7 +11,6 @@ import {
 const POLL_INTERVAL_MS = 1500;
 const SETTLED_STATUSES = new Set(["idle", "completed", "stopped", "error"]);
 
-/** No live worker and an idle or finished status: nothing changes until the next start. */
 export function isDiffusionTrainingSettled(
   status: DiffusionTrainingStatus | null,
 ): boolean {
@@ -31,14 +30,13 @@ export function useDiffusionTrainingStatus(active: boolean): {
   const poll = useCallback(async () => {
     try {
       const text = await getDiffusionTrainingStatusText();
-      // A finished run's status is kept until the next start; skip unchanged replies to avoid re-renders.
       if (text === lastText.current) return;
       const next = JSON.parse(text) as DiffusionTrainingStatus;
       lastText.current = text;
       settled.current = isDiffusionTrainingSettled(next);
       setStatus(next);
     } catch {
-      /* best-effort; a failed poll should not surface an error while the tab is open */
+      /* best-effort */
     }
   }, []);
 
@@ -47,7 +45,7 @@ export function useDiffusionTrainingStatus(active: boolean): {
     void poll();
     let skippedHidden = false;
     const id = window.setInterval(() => {
-      // A live run keeps polling while hidden so onTrainingComplete fires on time.
+      // Live runs keep polling while hidden so onTrainingComplete fires on time.
       if (document.hidden && settled.current) {
         skippedHidden = true;
         return;

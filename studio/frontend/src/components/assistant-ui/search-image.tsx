@@ -3,7 +3,8 @@
 
 "use client";
 
-import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { authFetch } from "@/features/auth";
 import { type SearchImageEntry, searchImagePath } from "@/features/chat";
 import { openLink } from "@/lib/open-link";
@@ -13,6 +14,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -29,7 +31,7 @@ type LoadState =
 const IDLE: LoadState = { status: "idle" };
 
 function useSearchThumbnail(id: string, nearViewport: boolean): LoadState {
-  // Keyed by id so a reused element reads idle for a new image without resetting state in the effect.
+  // Keyed by id so a reused element reads idle for a new image.
   const [state, setState] = useState<{ id: string; load: LoadState }>({
     id,
     load: IDLE,
@@ -43,7 +45,7 @@ function useSearchThumbnail(id: string, nearViewport: boolean): LoadState {
     authFetch(searchImagePath(id), { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
-          // Guard like the success path, or a stale id's state is written back and the skeleton never resolves.
+          // Without this abort guard, a stale id's state is written and the skeleton never resolves.
           if (controller.signal.aborted) return;
           setState({ id, load: { status: "failed" } });
           return;
@@ -127,6 +129,9 @@ export function SearchImageThumb({
   const href = image.status === "loaded" ? entry.source : undefined;
   const label = entry.title || entry.domain || "Image";
 
+  const listed = useMemo(() => (image.status === "failed" ? [] : [viewerImage(entry)]), [entry, image.status]);
+  useSessionImages(ref, listed);
+
   if (image.status === "failed") return null;
 
   return (
@@ -150,7 +155,8 @@ export function SearchImageThumb({
         ];
         const images =
           entries.length > 0 ? entries.map(viewerImage) : [viewerImage(entry)];
-        openImageViewer(
+        openSessionImage(
+          event.currentTarget,
           images,
           Math.max(
             0,
@@ -200,14 +206,14 @@ export function SearchImageThumb({
   );
 }
 
-// A token the message cannot resolve renders nothing, so an invented one never shows.
+// An unresolved token renders nothing, so an invented one never shows.
 export const SearchImageElement = memo(function SearchImageElement(props: {
   token?: string;
 }) {
   const images = useContext(SearchImagesContext);
   const entry = props.token ? images.get(props.token) : undefined;
   if (!entry) return null;
-  // Explicitly block: list items make paragraphs inline, so text would wrap around the card.
+  // Block: list items make paragraphs inline, so text would wrap around the card.
   return (
     <span
       className="my-2 flex flex-wrap gap-2 empty:hidden"

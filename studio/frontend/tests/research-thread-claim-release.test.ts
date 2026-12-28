@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Only a finished run claims the thread; running and stopped runs keep research available.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -42,7 +40,7 @@ function run(overrides: AnyRecord = {}): AnyRecord {
   };
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: the store's run shape is exercised structurally
+// biome-ignore lint/suspicious/noExplicitAny: run shape only
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ingest = ingestResearchUpdate as any;
 

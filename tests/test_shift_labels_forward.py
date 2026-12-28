@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallel hands the forward pre-shifted, globally boundary-masked shift_labels."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -67,7 +65,7 @@ def _forward(module_name):
 @pytest.mark.parametrize("with_labels", [True, False], ids = ["labels", "shift_only"])
 @pytest.mark.parametrize("module_name", ["llama", "mistral"])
 def test_cp_shard_keeps_its_boundary_target(monkeypatch, module_name, with_labels, return_logits):
-    # Rank 0 of CP2 over 8 tokens where only labels[4] is a target: its last slot predicts token 4.
+    # Rank 0 of CP2 over 8 tokens: only labels[4] is a target, and the last slot predicts it.
     monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", return_logits)
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     if DEVICE == "cpu":

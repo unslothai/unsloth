@@ -13,7 +13,7 @@ test("the sidebar and account menu editors share one box and row geometry", () =
   ]) {
     const src = readSrc(file);
     assert.match(src, /className="flex flex-col rounded-\[22px\] border border-border\/70 p-2\.5"/, file);
-    // Fixed and movable rows step their icon in by the same amount, so every icon sits on one edge.
+    // Every icon must sit on one edge.
     assert.match(src, /<HugeiconsIcon icon=\{icon\} strokeWidth=\{1\.75\} className="ml-2 size-4" \/>/, file);
     assert.match(src, /className="ml-2 size-4 text-foreground\/80"/, file);
   }

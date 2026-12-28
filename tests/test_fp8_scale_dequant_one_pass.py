@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Per-tensor / rowwise e4m3fn dequant on CUDA runs as one Triton pass with the torch expression's bits."""
 
 import os
 
@@ -28,13 +27,11 @@ def fp8():
 
 @pytest.fixture
 def F(fp8, monkeypatch):
-    # Small test matrices: take the kernel at any size.
     monkeypatch.setattr(fp8, "_SCALE_DEQUANT_MIN_NUMEL", 0)
     return fp8
 
 
 def _reference(x, s, dtype):
-    # main before the one-pass kernel: fp16 multiplies by the fp32 scale, other dtypes natively.
     if dtype == torch.float16:
         return (x.to(torch.float32) * s.to(torch.float32)).to(dtype)
     return x.to(dtype) * s.to(dtype)
@@ -80,7 +77,6 @@ def test_one_pass_matches_torch_expression(F, monkeypatch, dtype, scale_dtype, l
     if layout == "row":
         x, xs, ref = q, s, _reference(q, s, dtype)
     elif layout == "row_t":
-        # weight_dequant(W.t(), s): scale per column of the view.
         x, xs, ref = q.t(), s, _reference(q, s, dtype).t()
     elif layout == "tensor":
         t = s[17:18]
@@ -89,7 +85,6 @@ def test_one_pass_matches_torch_expression(F, monkeypatch, dtype, scale_dtype, l
         t = s[17:18].view(1)
         x, xs, ref = q.t(), t, _reference(q.t(), t.view(1, 1), dtype)
     else:
-        # Transposed view whose rows carry the scales.
         qt = q.t().contiguous().t()
         x, xs, ref = qt, s, _reference(qt, s, dtype)
     calls = _count_launches(F, monkeypatch)
@@ -130,7 +125,6 @@ def test_trainable_fp8_input_keeps_autograd(F, monkeypatch):
 def test_strided_transposed_view_keeps_the_torch_path(F, monkeypatch):
     calls = _count_launches(F, monkeypatch)
     q, s = _weight(96, 160)
-    # 48 rows of a transposed (160, 96) weight: the transpose of q[:, 95:143] is not dense.
     x = q.t()[95:143]
     assert F._is_transposed_view(x) and not x.t().is_contiguous()
     sx = torch.rand(48, 1, device = DEVICE)
@@ -176,7 +170,7 @@ def test_compiled_dequant_below_sm89_is_one_opaque_op(F, monkeypatch, dtype, lay
     else:
         x, xs, ref = q, s[5:6], _reference(q, s[5:6].view(1, 1), dtype)
     out, ops = _compiled_graph_ops(lambda a, b: F.weight_dequant(a, b, dtype), x, xs)
-    # bf16 on a card without native bf16 (T4): Inductor skips the graph, so the torch expression stays.
+    # Without native bf16 (T4), Inductor skips bf16 graphs, so the torch expression stays.
     opaque = not F._bf16_skipped_by_inductor(x, dtype)
     assert any("fp8_scale_dequant" in op for op in ops) == opaque, ops
     assert out.stride() == ref.stride()
@@ -194,7 +188,6 @@ def test_small_weights_keep_the_torch_path(fp8, monkeypatch):
 
 
 def test_compiled_dequant_reads_no_device_capability(F, monkeypatch):
-    # The compiled gate reads capabilities cached at import, never the device.
     def no_query(*args, **kwargs):
         raise AssertionError("device capability queried while tracing")
 
@@ -211,8 +204,7 @@ def test_compiled_dequant_reads_no_device_capability(F, monkeypatch):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("layout", ["row", "tensor"])
 def test_inductor_fullgraph_dequant_matches_eager(F, dtype, layout):
-    # Real Inductor, no forced gate. On T4, bf16 graphs are skipped by Inductor, so routing them to the
-    # opaque op made Dynamo trace its body and fail fullgraph (device_count()); fp16 must stay one graph.
+    # Inductor skips bf16 graphs on T4; an opaque op there would fail fullgraph.
     q, s = _weight(96, 160)
     if layout == "tensor":
         s = s[5:6]
@@ -222,6 +214,6 @@ def test_inductor_fullgraph_dequant_matches_eager(F, dtype, layout):
     if F._fp8_e4m3fn_unsupported_in_trace(q):
         _assert_same_bits(out, ref)
     else:
-        # sm89+: Inductor fuses the torch expression itself and may round bf16 one ulp from eager.
+        # sm89+ Inductor fuses the expression and may round bf16 one ulp from eager.
         ulp = 2.0**-7 if dtype == torch.bfloat16 else 2.0**-10
         torch.testing.assert_close(out, ref, rtol = ulp, atol = 0, equal_nan = True)

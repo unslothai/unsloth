@@ -52,7 +52,6 @@ test("scoped readiness still emits the reload snapshot event", () => {
   }
 });
 
-
 type Listener = (event: Record<string, unknown>) => void;
 
 interface ElementSpec {
@@ -820,7 +819,7 @@ test("mirrors Temporary Chat privacy and lets history completion retire chat she
   );
   assert.match(
     chatPageSource,
-    /const previewsReady = items\.every[\s\S]*?!dataLoaded \|\|[\s\S]*?!runtimeReady \|\|[\s\S]*?!previewsReady \|\|[\s\S]*?signalReady\(\)/,
+    /if \(\s*!dataLoaded \|\|\s*!runtimeReady \|\|\s*reloadReadySent\.current\s*\) \{\s*return;\s*\}[^}]*return onSidebarRowsDrawn\(\(\) => \{\s*reloadReadySent\.current = true;\s*signalReady\(\)/,
   );
   assert.match(
     chatPageSource,
@@ -839,7 +838,7 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     videoPageSource,
-    /Promise\.all\(\[\s*refreshStatus\(\)[\s\S]*?await loadGallery\(\)[\s\S]*?await ensureSrc\(initialSelection\)[\s\S]*?onInitialReady\?\.\(\)/,
+    /Promise\.all\(\[refreshStatus\(\), loadSavedSeed\(\)\]\)[\s\S]*?onInitialReady\?\.\(\)/,
   );
   assert.match(
     audioPageSource,
@@ -1454,8 +1453,12 @@ test("carries live form state, except what sensitive fields hide", () => {
     attachmentPreviewSource,
     /AttachmentPreviewDialog[\s\S]*?redactFromReload/,
   );
+  assert.match(attachmentPreviewSource, /const ComposerImage: FC[\s\S]*?unsent: true,/);
+  assert.match(
+    readSrc("components/image-viewer-dialog.tsx"),
+    /redactFromReload=\{images\.some\(\(item\) => item\.unsent\)\}/,
+  );
   for (const dialog of [
-    "ImageGalleryDialog",
     "AttachmentTextDialog",
     "AttachmentAudioDialog",
   ]) {

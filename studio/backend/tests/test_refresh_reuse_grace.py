@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spent refresh token rotates again within REFRESH_REUSE_GRACE_SECONDS, so a lost rotation answer
-no longer signs every tab out; logout and password changes still end it at once."""
-
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -69,7 +66,6 @@ def test_a_lost_rotation_answer_does_not_strand_the_session(client, owner):
     assert retry.status_code == 200, retry.text
     pair = retry.json()
     assert pair["refresh_token"] not in (spent, first.json()["refresh_token"])
-    # The pair handed out on the retry is a normal, live session.
     assert _refresh(client, pair["refresh_token"]).status_code == 200
 
 
@@ -107,7 +103,7 @@ def test_an_unknown_token_is_still_rejected(client, owner):
 
 
 def test_a_spent_token_is_gone_from_the_table_older_builds_read(client, owner):
-    # Downgrade safety: an older build only reads refresh_tokens, so it must not find the spent token.
+    # Downgrade safety: an older build only reads refresh_tokens.
     spent = _issue(owner)
     assert _refresh(client, spent).status_code == 200
     assert storage.verify_refresh_token(spent) is None
@@ -129,7 +125,7 @@ def _raw(sql, *args):
 
 
 def test_a_cli_reset_inside_the_window_still_ends_the_session(client, owner):
-    # The CLI reset rotates the secret and deletes refresh_tokens with its own SQL, never this table.
+    # The CLI reset uses its own SQL on refresh_tokens and never touches this table.
     spent = _issue(owner)
     assert _refresh(client, spent).status_code == 200
     _raw("UPDATE auth_user SET jwt_secret = ? WHERE username = ?", secrets.token_urlsafe(64), owner)

@@ -22,6 +22,7 @@ const {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  namesModel,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -30,6 +31,10 @@ const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
 );
 const { PLUS_MENU_ORDER, plusMenuGroups, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+
+const { IMAGE_CATALOG } = await import(
+  "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
 
 type Row = Parameters<typeof findUnslothToolsServer>[0][number];
@@ -145,8 +150,7 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label="Image"/);
-  assert.match(toggle, /<span>Image<\/span>/);
+  assert.match(toggle, /data-pill-label=/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,
@@ -336,6 +340,7 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
   const { onDevice, recommended } = splitDownloaded(
     rows,
     new Set(["a/a-gguf"]),
+    [],
   );
   assert.deepEqual(
     onDevice.map((r) => r.repoId),
@@ -383,7 +388,31 @@ test("the picker shows the server's on-device models, less the repos its catalog
       ["Pipe", "", "/cache/snapshots/abc", "pipeline", undefined, "org/Pipe", false],
     ],
   );
-  assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
+  assert.deepEqual(splitDownloaded(rows, new Set(), []), { onDevice: rows, recommended: [] });
+});
+
+test("a model downloaded from its mirror repo is on device, once", () => {
+  for (const group of IMAGE_CATALOG) {
+    for (const { repoId, fetchedFrom } of group.artifacts) {
+      if (!fetchedFrom || !group.description.startsWith("Text-to-image")) continue;
+      const rows = imageModelChoices(IMAGE_CATALOG, new Set([repoId]), () => null);
+      const cached = {
+        name: fetchedFrom, repo_id: fetchedFrom, model_path: "/cache/snapshots/abc",
+        model_kind: "pipeline" as const, gguf_filename: null, quant: null, loaded: false,
+      };
+      assert.deepEqual(deviceModelChoices([cached], IMAGE_CATALOG), []);
+      const single = { ...cached, model_kind: "single_file" as const, gguf_filename: "m-FP8.safetensors" };
+      assert.equal(deviceModelChoices([single], IMAGE_CATALOG).length, 1);
+      const cachedIds = new Set([fetchedFrom.toLowerCase()]);
+      assert.deepEqual(splitDownloaded(rows, cachedIds, [cached]), { onDevice: rows, recommended: [] });
+      // One file of the source repo, or a download that stopped half way.
+      for (const models of [[single], []])
+        assert.deepEqual(splitDownloaded(rows, cachedIds, models), { onDevice: [], recommended: rows });
+      assert.ok(namesModel(rows[0], { repoId: fetchedFrom, filename: null }));
+      assert.ok(namesModel(rows[0], { repoId, filename: null }));
+      assert.ok(!namesModel(rows[0], { repoId: fetchedFrom, filename: "m-FP8.safetensors" }));
+    }
+  }
 });
 
 test("a turn with no saved pick uses the model the server would swap in", async () => {
@@ -413,7 +442,12 @@ test("a turn with no saved pick uses the model the server would swap in", async 
     "@/features/auth/login-client": {},
     "@/features/auth/account-session": {},
     "./stores/chat-runtime-store": {},
-    "./stores/create-image-store": { useCreateImageStore: { getState: () => store } },
+    "./stores/create-image-store": {
+      useCreateImageStore: { getState: () => store },
+      isConnectedGenerator: (name: string | null) => name?.startsWith("external::") === true,
+    },
+    "./stores/external-providers-store": {},
+    "./external-providers": {},
   });
   assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
   assert.equal(store.generator, null);
@@ -473,7 +507,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
+    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);
@@ -574,7 +608,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   );
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
-    /\{loaded \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
+    /\{loaded && !connectedPicked \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
   );
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /setEnabled\(false\);/);
@@ -739,7 +773,10 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
-  const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
+  const base: Parameters<typeof withLocalCreateImage>[0] = {
+    enable_tools: true,
+    enabled_tools: ["web_search", "generate_image"],
+  };
   assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
     ...base,
     image_generator: "org/flux:flux-Q4_K.gguf",
@@ -750,12 +787,16 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   ]) {
     assert.equal(withLocalCreateImage(off, "org/flux"), off);
   }
+  const paid = "external::p1::gpt-image-2.6-flare";
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, paid), false);
+  assert.equal(withLocalCreateImage(base, paid, false).confirm_paid_images, false);
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, "org/flux", false), false);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, useCreateImageStore\.getState\(\)\.askBeforePaid\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);

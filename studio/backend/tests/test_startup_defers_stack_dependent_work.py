@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Startup must never warm the RAG embedder, and MLX repair waits until after the coordinated warm."""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +31,6 @@ def _post_warm_body() -> ast.FunctionDef:
 
 
 def _names_called(node: ast.AST) -> set[str]:
-    """Every bare name and attribute tail invoked or referenced under `node`."""
     found: set[str] = set()
     for sub in ast.walk(node):
         if isinstance(sub, ast.Name):
@@ -79,7 +76,6 @@ def test_post_warm_thread_joins_before_platform_repair_and_folder_scheduling():
 
 
 def test_post_warm_work_has_no_rag_warm_kill_switch_branch():
-    """With no eager torch/RAG work, the post-warm worker needs no torch kill-switch gate."""
     body = _post_warm_body()
     guards = [
         node
@@ -91,8 +87,7 @@ def test_post_warm_work_has_no_rag_warm_kill_switch_branch():
 
 
 def test_post_warm_thread_is_started_by_the_lifespan():
-    """The lifespan must start the post-warm thread through a helper: an inline untracked Thread
-    could not be stopped at shutdown, and a second lifespan stacked another."""
+    """An inline untracked Thread could not be stopped at shutdown and would stack per lifespan."""
     referenced = _names_called(_lifespan_body())
     assert "_start_post_warm_thread" in referenced or (
         "_post_warm_background_work" in referenced
@@ -101,7 +96,7 @@ def test_post_warm_thread_is_started_by_the_lifespan():
         "lifecycle management would never run"
     )
 
-    # ...and the helper must target the real work, or a do-nothing thread passes.
+    # The helper must target the real work, or a do-nothing thread passes.
     tree = ast.parse(_MAIN.read_text(encoding = "utf-8"))
     starter = next(
         node

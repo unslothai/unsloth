@@ -294,8 +294,7 @@ function setup(
       isLocalePreference: (value: unknown) => typeof value === "string",
       setLocale: async (value: unknown, options?: { timeoutMs?: number }) => {
         localeCalls.push(value);
-        // A catalog request the network accepted but never completed; it rejects nothing, so only
-        // the caller asking the store to bound it can end the wait.
+        // A stalled request never rejects; only a caller-passed timeoutMs ends it.
         if (localeResult === "stalled") {
           if (typeof options?.timeoutMs !== "number") {
             return new Promise<string>(() => {});
@@ -419,7 +418,7 @@ function widthRemote(chatWidthSaved?: boolean, chatWidth?: string) {
   const remote = remotePersonalization("auto");
   return {
     ...remote,
-    version: 6,
+    version: 7,
     chatWidthSaved,
     appearance: {
       ...remote.appearance,
@@ -490,7 +489,7 @@ function attachmentsRemote(saved: boolean | undefined, customization: Record<str
   const remote = remotePersonalization("auto");
   return {
     ...remote,
-    version: 6,
+    version: 7,
     chatWidthSaved: true,
     sentAttachmentsSaved: saved,
     appearance: {
@@ -546,15 +545,13 @@ test("an older server without attachment display keys preserves the local choice
 });
 
 test("an edit made while the personalization request is in flight is not overwritten by it", async () => {
-  // The server still holds an older size (a save cut short by a reload); the user changes it
-  // before that answer arrives.
   let releaseRemote!: () => void;
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
     localCustomization: { uiFontSize: 12 },
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, customization: { uiFontSize: 20 } },
     },
     remoteGate: new Promise<void>((resolve) => {
@@ -584,7 +581,7 @@ test("without an edit in flight the saved server customization still wins", asyn
     localCustomization: { uiFontSize: 12 },
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, customization: { uiFontSize: 20 } },
     },
   });
@@ -623,7 +620,7 @@ test("a saved server greeting wins over the local one", async () => {
     localProfile: { greetingText: "Local" },
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       greetingCustomSaved: true,
       profile: {
         ...remote.profile,
@@ -650,7 +647,7 @@ test("an appearance edit uploads only that change, keeping newer values from oth
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
     },
   });
@@ -665,7 +662,7 @@ test("an appearance edit uploads only that change, keeping newer values from oth
 
   assert.equal(app.saves.length, 1);
   assert.deepEqual(app.saves[0], {
-    version: 6,
+    version: 7,
     appearance: {
       customization: { uiFont: "Arial", headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
     },
@@ -678,7 +675,7 @@ test("an edit queued behind a pending save is diffed against what that save stor
   let releaseSave!: () => void;
   let gated = true;
   const app = setup("stalled", {
-    remote: { ...remote, version: 6 },
+    remote: { ...remote, version: 7 },
     saveGate: () =>
       gated
         ? new Promise<void>((resolve) => {
@@ -708,7 +705,7 @@ test("an edit queued behind a pending save is diffed against what that save stor
 
   assert.equal(app.saves.length, 2);
   assert.deepEqual(app.saves[1], {
-    version: 6,
+    version: 7,
     appearance: {
       customization: { uiFont: null, codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
     },
@@ -722,7 +719,7 @@ test("a failed save is re-sent as a delta with the next edit, not as a full snap
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
     },
     saveGate: () => {
@@ -747,7 +744,7 @@ test("a failed save is re-sent as a delta with the next edit, not as a full snap
 
   assert.equal(app.saves.length, 2);
   assert.deepEqual(app.saves[1], {
-    version: 6,
+    version: 7,
     appearance: {
       customization: { uiFont: "Arial", codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
     },
@@ -759,7 +756,7 @@ test("a failed save that may have committed is re-sent even when the edit restor
   const remote = remotePersonalization("auto");
   let failNext = true;
   const app = setup("stalled", {
-    remote: { ...remote, version: 6 },
+    remote: { ...remote, version: 7 },
     saveGate: () => {
       if (!failNext) return Promise.resolve();
       failNext = false;
@@ -782,7 +779,7 @@ test("a failed save that may have committed is re-sent even when the edit restor
 
   assert.equal(app.saves.length, 2);
   assert.deepEqual(app.saves[1], {
-    version: 6,
+    version: 7,
     appearance: {
       customization: { uiFont: null, codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
     },
@@ -793,7 +790,7 @@ test("a failed save that may have committed is re-sent even when the edit restor
 test("the first save of a never-saved record uploads every field", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, saved: false },
+    remote: { ...remote, version: 7, saved: false },
   });
   app.render();
   await settle();
@@ -818,7 +815,7 @@ test("the first save of a never-saved record uploads every field", async () => {
 test("the first save over a legacy record uploads every field so its saved markers persist", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, greetingCustomSaved: false },
+    remote: { ...remote, version: 7, greetingCustomSaved: false },
   });
   app.render();
   await settle();
@@ -840,7 +837,7 @@ test("the first save over a legacy record uploads every field so its saved marke
     greeting.DEFAULT_GREETING.greetingStyle,
   );
   assert.deepEqual(app.saves[1], {
-    version: 6,
+    version: 7,
     profile: { displayName: "Ada L" },
   });
   app.host.unmount();
@@ -852,7 +849,7 @@ test("a font choice also uploads the imported font list it depends on", async ()
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, customization: { importedFonts: [font] } },
     },
   });
@@ -879,7 +876,7 @@ test("resetting customization uploads every default so another device's edits ar
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
     },
   });
@@ -903,7 +900,7 @@ test("resetting customization uploads every default so another device's edits ar
 test("choosing a greeting mode also uploads the visibility flag it sets", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, greetingCustomSaved: true },
+    remote: { ...remote, version: 7, greetingCustomSaved: true },
   });
   app.render();
   await settle();
@@ -924,7 +921,7 @@ test("choosing a greeting mode also uploads the visibility flag it sets", async 
 test("turning the greeting off also uploads the custom greeting it hides", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, greetingCustomSaved: true },
+    remote: { ...remote, version: 7, greetingCustomSaved: true },
   });
   app.render();
   await settle();
@@ -947,7 +944,7 @@ test("turning the greeting off also uploads the custom greeting it hides", async
 test("importing a theme uploads its whole look, including values equal to the baseline", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, greetingCustomSaved: true },
+    remote: { ...remote, version: 7, greetingCustomSaved: true },
   });
   app.render();
   await settle();
@@ -980,7 +977,7 @@ test("importing a theme uploads its whole look, including values equal to the ba
 test("importing a theme identical to the baseline still uploads it", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
-    remote: { ...remote, version: 6, greetingCustomSaved: true },
+    remote: { ...remote, version: 7, greetingCustomSaved: true },
   });
   app.render();
   await settle();
@@ -1006,7 +1003,7 @@ test("hydrating the server customization is not treated as a theme import", asyn
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       greetingCustomSaved: true,
       appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
     },
@@ -1022,7 +1019,7 @@ test("hydrating the server customization is not treated as a theme import", asyn
   app.render();
   app.runTimers();
   await settle();
-  assert.deepEqual(app.saves[0], { version: 6, profile: { displayName: "Ada" } });
+  assert.deepEqual(app.saves[0], { version: 7, profile: { displayName: "Ada" } });
   app.host.unmount();
 });
 
@@ -1034,7 +1031,7 @@ test("signing in adopts the account's holiday restore target, never this browser
     localRemovedSeason: "2026",
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, palette: "evergreen", restorePalette: "espresso" },
     } as never,
   });
@@ -1055,7 +1052,7 @@ test("a holiday palette change uploads its restore target with it", async () => 
   const app = setup("stalled", {
     remote: {
       ...remote,
-      version: 6,
+      version: 7,
       appearance: { ...remote.appearance, palette: "evergreen", restorePalette: "matcha" },
     } as never,
   });
@@ -1070,7 +1067,7 @@ test("a holiday palette change uploads its restore target with it", async () => 
 
   assert.equal(app.saves.length, 1);
   assert.deepEqual(app.saves[0], {
-    version: 6,
+    version: 7,
     appearance: { palette: "candy-cane", restorePalette: "matcha" },
   });
   app.host.unmount();

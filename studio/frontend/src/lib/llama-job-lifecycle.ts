@@ -35,7 +35,7 @@ export function ownedLlamaSwitchOutcome(
   return job.state === "idle" ? "interrupted" : job.state;
 }
 
-/** A backend switch shares the update job, so adopting it would mark a pending update applied. */
+/** Adopting a backend switch job would mark a pending update applied. */
 export function llamaUpdateAdoptsRunningJob(
   reason: string | null | undefined,
   job: LlamaJob,
@@ -72,7 +72,7 @@ export interface UpdateComponentFlags {
   audio: boolean;
 }
 
-// backend naming order matches the job installation order.
+// Key order matches the job installation order.
 const UPDATE_COMPONENT_KEYS: Record<
   UpdateComponent,
   keyof UpdateComponentFlags
@@ -88,7 +88,6 @@ export function updateComponentKey(
   return UPDATE_COMPONENT_KEYS[component];
 }
 
-/** pending components remain listed even when their notifications are muted. */
 export function updateBannerComponents(
   pending: UpdateComponentFlags,
 ): UpdateComponent[] {
@@ -104,7 +103,6 @@ export function audibleComponents(
   return listed.filter((component) => !muted[UPDATE_COMPONENT_KEYS[component]]);
 }
 
-/** an audible due component opens the card; it stays open until every listed component is muted. */
 export function updateBannerAllowed(
   listed: readonly UpdateComponent[],
   due: UpdateComponentFlags,
@@ -118,7 +116,6 @@ export function updateBannerAllowed(
   );
 }
 
-/** holds initial rows as phases leave status; releasing the hold lets retries use remaining rows. */
 export function heldJobRows<T>(
   held: T[] | null,
   applying: boolean,
@@ -144,7 +141,7 @@ export function updateComponentsLabel(
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** non-llama offers use their advertised tag because job `to_tag` always identifies llama.cpp. */
+/** Job `to_tag` is always llama.cpp's. */
 export function updateToastTag(
   component: UpdateComponent,
   jobTag: string | null | undefined,
@@ -154,7 +151,6 @@ export function updateToastTag(
   return preferred ?? offerTag ?? jobTag ?? null;
 }
 
-/** holds the opening preference because completed phases disappear during a chained job. */
 export function heldUpdateBannerPref(
   held: boolean | null,
   inFlight: boolean,
@@ -163,7 +159,7 @@ export function heldUpdateBannerPref(
   return inFlight ? (held ?? live) : null;
 }
 
-/** trust `updateAvailable` because installed tags are normalized but fork identities are not. */
+/** Installed tags are normalized but fork identities are not, so trust `updateAvailable`. */
 export function llamaReleaseChanged(
   updateAvailable: boolean,
   installedTag: string | null,
@@ -174,7 +170,6 @@ export function llamaReleaseChanged(
   );
 }
 
-/** migration messages avoid misleading tags; null tags omit versions for bundled updates. */
 export function llamaUpdateToastMessage({
   component,
   migrating,
@@ -198,7 +193,6 @@ export function llamaUpdateToastMessage({
     const toTag = updatedTag === null ? "" : ` to ${updatedTag}`;
     return `${component} updated${toTag}.${reloadHint}`;
   }
-  // avoid duplicating a reload hint already supplied by the phase.
   return migrationMessage.includes("Reload")
     ? migrationMessage
     : `${migrationMessage}${reloadHint}`;

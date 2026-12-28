@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fault injection over the VAE OOM ladder: an OOM or a generic error at EVERY mutation point of the recovery and of
-its restore, on a fake pipeline (a resident component, resident offload groups, CUDA graphs, a VAE with an
-instance-bound ``_decode`` override and a later ``decode`` wrapper, a sliced batch decode). After each decode
-(returned or raised) the system must be consistent: every module on its card or with a working deferred return that
-resolves the card; resident groups all re-pinned or all streamed with a deferred re-pin; the wrapper stack exact after
-uninstall; later slices on the recovered path; the surfaced error the decode's own OOM when nothing recovered.
-
-CPU only: a float64 tensor stands in for one on the card, float32 for one on the host."""
+"""A float64 tensor stands in for one on the card, float32 for one on the host."""
 
 import itertools
 import types
@@ -42,8 +35,6 @@ DEV = Device()
 
 
 class World:
-    """The injector: counts mutation points; raises at the ``at``-th one (``kind`` "oom" or "error")."""
-
     def __init__(
         self,
         at = None,
@@ -62,7 +53,6 @@ class World:
 
 
 def _move(module, dtype, world, tag):
-    """Parameter by parameter, a mutation point before each: a fault leaves the module part moved."""
     for i, p in enumerate(list(module.parameters())):
         world(f"{tag}:param{i}")
         p.data = p.data.to(dtype)
@@ -121,7 +111,7 @@ class Pipe:
 
 
 class Budget:
-    """Units of card memory: the transformer 4, each resident group 1, the VAE weights 3, plus the decode's need."""
+    """Card memory units: transformer 4, each resident group 1, VAE weights 3, plus the decode's need."""
 
     def __init__(self, cap, world):
         self.cap, self.world, self.slice = cap, world, 0
@@ -164,9 +154,7 @@ def build(
         logger = None,
         reason = "",
     ):
-        # diffusion_memory.release_resident_groups's contract: bookkeeping before each demotion; a failure part way
-        # is caught and the restore for what was released is returned. Its re-pin swallows its own failures (as
-        # _keep_groups_resident does); ``strict`` reports groups still streamed.
+        # Mirrors release_resident_groups: a partial failure still returns the restore for released groups.
         released = []
 
         def restore(strict = False):
@@ -304,20 +292,17 @@ def check(pipe, budget, before, override, later, world, outcome):
         pipe.components["text_encoder"],
     )
     ctx = f"fault {world.kind} at {world.fired!r}, cap {budget.cap}, outcome {outcome!r}"
-    # surfaced error: the decode's own OOM when nothing recovered; an injected error only from a decode attempt
     if isinstance(outcome, BaseException):
         if isinstance(outcome, Injected):
             assert world.fired and world.fired.startswith("decode:"), ctx
         else:
             assert isinstance(outcome, FakeOOM), ctx
-    # later slices stay on the recovered path (never back to a cheaper mode than an earlier slice used)
     modes = [STEPS[(t, s)] for _, t, s in vae.slices]
     assert modes == sorted(modes), (ctx, vae.slices)
-    # a VAE left split (its repair is REQUIRED) never decodes before it is repaired: while the repair still fails,
-    # the next decode raises that clear error instead of decoding with the inconsistent VAE
+    # A VAE whose repair is required must never decode before it is repaired.
     vdef = vae.__dict__.get(O._DEFERRED_ATTR)
     if vdef is not None:
-        # optional only when it is checked to stream whole from the host; anything else is a required repair
+        # Repair is optional only when the VAE is checked to stream whole from the host.
         streams = vae.fake_hooks and all(p.dtype == HOST for p in vae.parameters())
         assert vdef.required == (not streams), (ctx, vdef.required, streams)
     if vdef is not None and vdef.required:
@@ -326,7 +311,7 @@ def check(pipe, budget, before, override, later, world, outcome):
         with pytest.raises(RuntimeError, match = "cannot return"):
             vae.decode(torch.zeros(1, 4, 1, 2, 2))
         assert vae.slices == [], ctx
-    world.at = None  # memory frees up: everything deferred must now find its way back
+    world.at = None
     budget.cap = 10**6
     deferred = transformer.__dict__.get(O._DEFERRED_ATTR)
     if getattr(transformer, "_fake_groups", None) is not None and deferred is None:
@@ -357,7 +342,6 @@ def check(pipe, budget, before, override, later, world, outcome):
         assert O.settle_deferred(vae), ctx
         assert not vae.fake_hooks and all(p.dtype == CARD for p in vae.parameters()), ctx
     assert O._SESSION_ATTR not in vae.__dict__, ctx
-    # the wrapper stack: uninstall leaves exactly what was there plus the later wrapper (a pass-through below it)
     O.uninstall(vae)
     assert vae.__dict__.get("_decode") is override and vae.__dict__.get("decode") is later, ctx
     assert L.LAYERS_ATTR not in vae.__dict__ and O._RECORD_ATTR not in vae.__dict__, ctx
@@ -466,9 +450,7 @@ def test_unfaulted_ladder_reaches_its_step(cap, variant, monkeypatch):
 
 
 def _torchao_double_cases():
-    """Item 4285966491: the torchao hook conversion fails (first fault, inside hook_resident_denoiser) AND its own
-    return to the card fails (second fault, any later point): the transformer is left split between host and card
-    with no hooks, and the session must still leave it on the card, streamed under hooks, or with a deferred return."""
+    """Double fault: the torchao hook conversion fails, then its own return to the card fails."""
     mp = pytest.MonkeyPatch()
     cases = []
     try:
@@ -513,8 +495,7 @@ _RESTORE_POINTS = (":undo", ":settle", "back:", "vae_back:", "vae_park:", "vae_h
 
 
 def _restore_double_cases():
-    """Item 4287727812: a restore (undo) that fails, then a second fault anywhere after it (in the settle / park /
-    deferred path): every Change's settle + defer pairing must leave a coherent module or a REQUIRED repair."""
+    """Double fault: a restore (undo) fails, then a second fault follows."""
     mp = pytest.MonkeyPatch()
     cases = []
     try:

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 test("no query container wraps the browser tab strip, so it stays above the macOS titlebar drag strip", () => {
-  // Before Safari 18.5 container-type adds layout containment, a stacking context that traps the strip's z-40 (#14314).
+  // Before Safari 18.5, container-type traps the strip's z-40 (#14314).
   const panel = readSrc("features/browser/browser-panel.tsx");
   const root = panel.indexOf("export const BrowserPanel = memo(");
   const section = panel.indexOf("<section", root);
@@ -20,7 +20,7 @@ test("no query container wraps the browser tab strip, so it stays above the macO
   );
 });
 
-// Not the section (a stacking context) nor a pseudo-element (macOS native pages cut holes only through elements).
+// macOS native pages cut no holes for pseudo-elements.
 test("the browser's glass frosts the tab strip and panel body, never the section", () => {
   const css = readSrc("index.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/(?<![^{}])([^{}]*\[data-slot="browser-panel"\][^{}]*)\{([^}]*)\}/g)];

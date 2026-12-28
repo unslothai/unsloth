@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Single-token decode RoPE (llama path) and q/k norm + RoPE (qwen3 path) in one launch vs the
-unfused decode op sequence they replace, both against an fp64 reference, plus the fallbacks."""
-
 import pytest
 import torch
 from real_accelerator import accel, has_real_unsloth_accelerator, unsloth_device_type
@@ -53,7 +50,7 @@ def _unfused_norm(norm, X):
 
 
 def _unfused_rope(Qn, Kn, cos, sin, pos):
-    # The decode block of LlamaAttention_fast_forward_inference, in place.
+    # Mirrors the decode block of LlamaAttention_fast_forward_inference.
     cos = cos[pos].unsqueeze(1).to(Qn.dtype)
     sin = sin[pos].unsqueeze(1).to(Qn.dtype)
     h = Qn.shape[-1] // 2
@@ -106,7 +103,6 @@ def test_decode_rope_inplace_matches_unfused(dtype, shape):
     Qf, Kf = view(qf, nq), view(kf, nkv)
     ulp = torch.finfo(dtype).eps * max(Qo.abs().max().item(), Ko.abs().max().item())
     assert (Qf - Qu).abs().max().item() <= 2 * ulp and (Kf - Ku).abs().max().item() <= 2 * ulp
-    # mean error vs fp64 does not grow (fewer roundings, not more)
     assert _err(Qf, Qo) <= _err(Qu, Qo) * 1.05 and _err(Kf, Ko) <= _err(Ku, Ko) * 1.05
 
 
@@ -203,7 +199,6 @@ def test_decode_strided_int32_positions():
 
 
 def test_decode_split_sync_and_mixed_devices(monkeypatch):
-    # Split models: the decode helpers never drain the stream on the host.
     cos, sin = _table(64, 128, torch.bfloat16)
     q = torch.randn(2, 4, 1, 128, device = DEVICE, dtype = torch.bfloat16)
     k = torch.randn(2, 2, 1, 128, device = DEVICE, dtype = torch.bfloat16)
@@ -217,7 +212,6 @@ def test_decode_split_sync_and_mixed_devices(monkeypatch):
         QK.decode_qk_norm_rope(n, n, q.transpose(1, 2), k.transpose(1, 2), cos, sin, p) is not None
     )
     assert len(calls) == 0
-    # any operand off Q's device keeps the unfused path, with nothing written
     before_q, before_k = q.clone(), k.clone()
     assert not RE.decode_rope_inplace(q, k, cos, sin.cpu(), p)
     assert torch.equal(q, before_q) and torch.equal(k, before_k)
@@ -234,7 +228,7 @@ def test_decode_split_sync_and_mixed_devices(monkeypatch):
     not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two real GPUs"
 )
 def test_decode_rope_on_another_device_orders_with_the_copy():
-    # Rotate on GPU 1 with GPU 0 current, then copy to GPU 0: the copy must see rotated values.
+    # The copy to GPU 0 must see the values rotated on GPU 1.
     cos, sin = _table(4096, 128, torch.bfloat16)
     cos, sin = cos.to(f"{DEVICE}:1"), sin.to(f"{DEVICE}:1")
     p = torch.randint(0, 4000, (4, 1), device = f"{DEVICE}:1")

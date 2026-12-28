@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A lookup table larger than the RAM must not be allocated while a model is built on meta."""
-
 import pytest
 import torch
 from torch import nn
@@ -14,7 +12,7 @@ ROWS, DIM = 1 << 24, 64  # 4 GiB in float32
 
 
 class _NoLargeHostTensors(TorchFunctionMode):
-    """Stands in for a PC with little RAM: a large tensor on the CPU is refused, as its OS would."""
+    """Refuses large CPU tensors, as the OS of a low-RAM PC would."""
 
     def __torch_function__(
         self,
@@ -77,3 +75,15 @@ def test_the_table_stays_off_the_device_map_on_a_small_pc():
     assert (
         "table" not in device_map and "" not in device_map and device_map["layer"] == 0
     ), device_map
+
+
+def test_the_fp8_block_width_check_does_not_allocate_the_table():
+    class Auto:
+        @staticmethod
+        def from_config(config, trust_remote_code):
+            model = _Model()
+            model.layer = nn.Linear(128, 128)
+            return model
+
+    with _NoLargeHostTensors():
+        assert loader_utils._fp8_block_skips(Auto, None, "m", False) is None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video family registry: detection, shape snapping, generation defaults.
-Pure-module tests: no torch, no network."""
-
 import pytest
 
 from core.inference.video_families import (
@@ -32,8 +29,7 @@ def test_h3_measured_diffusers_memory_estimates():
 
 
 def test_the_host_floor_tracks_the_components_the_load_holds():
-    """Host floor must track engaged components like the VRAM floor; else an 80 GB card running int8
-    parts passes VRAM at 55 GB, then needs 150 GB RAM for 47.5 GB of weights."""
+    """Host floor must track engaged components, like the VRAM floor."""
     from core.inference.video_minimax_h3 import (
         H3_TEXT_ENCODER_BF16_GB,
         H3_TRANSFORMER_BF16_GB,
@@ -283,7 +279,7 @@ def test_generation_defaults_wan_is_segment_not_substring():
     assert default_video_generation_params("wan2.2-ti2v-5b-Q4_K_M.gguf") == (20, 5.0)
     assert default_video_generation_params(None, "Wan-AI/Wan2.2-T2V-A14B") == (20, 3.5)
     assert default_video_generation_params("ltxv-2.3-distilled") == (8, 1.0)
-    assert default_video_generation_params("Lightricks/LTXV-2.3") == (40, 4.0)
+    assert default_video_generation_params("Lightricks/LTXV-2.3") == (30, 4.0)
 
 
 def test_wan_size_tables_present():

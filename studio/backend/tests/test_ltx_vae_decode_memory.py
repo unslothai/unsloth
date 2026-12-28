@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2 / 2.5 decode memory: shorter tensor lifetimes with the same bytes out (each lever's "0" restores the old path)."""
+"""Each lever's "0" restores the old path."""
 
 from __future__ import annotations
 
@@ -67,8 +67,6 @@ def _tiles(vae, z, fp32_accum):
 
 
 def test_device_strips_no_full_clip_fp32_accumulator_and_same_bytes(monkeypatch):
-    """Budgeted multi-row tiles without host staging: only the open tile rows stay fp32, done rows drop to the tile
-    dtype. No full-clip fp32 accumulator; the output is byte-identical."""
     vae = _ltx_vae()
     z = torch.randn(1, 8, 2, 40, 22, generator = torch.Generator().manual_seed(1)).to(torch.bfloat16)
     full_rows = 40 * 32

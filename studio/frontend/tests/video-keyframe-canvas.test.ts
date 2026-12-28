@@ -11,8 +11,10 @@ import {
   keyframeSelectsMatchSource,
   keyframeSupport,
   matchedCanvas,
+  matchedCanvasAtSize,
   nearestPresetCanvas,
   requestCanvas,
+  stretchFactor,
 } from "../src/features/video/keyframe-canvas.ts";
 
 const h3: VideoGenerationDefaults = {
@@ -42,7 +44,6 @@ test("reads the ratio only, so the source's own scale never matters", () => {
 });
 
 test("previews nothing where the backend would refuse or has no rule", () => {
-  // Outside the trained 1:4 - 4:1 band the backend raises.
   assert.equal(matchedCanvas(2000, 400, h3), null);
   assert.equal(matchedCanvas(400, 2000, h3), null);
   assert.equal(matchedCanvas(0, 100, h3), null);
@@ -53,8 +54,7 @@ test("previews nothing where the backend would refuse or has no rule", () => {
   assert.equal(matchedCanvas(1920, 1080, null), null);
 });
 
-// What /video/status reports for an image-to-video pipeline family (Wan2.2 TI2V 5B, LTX-2): no
-// aspect rule, the preset nearest the start frame instead.
+// Image-to-video pipeline families have no aspect rule; the nearest preset is used.
 const ti2v: VideoGenerationDefaults = {
   ...h3,
   resolution_presets: [
@@ -83,7 +83,6 @@ test("an image-to-video family previews the preset nearest the start frame", () 
   assert.deepEqual(matchedCanvas(3, 2, ltx2), [768, 512]);
   assert.deepEqual(matchedCanvas(2, 3, ltx2), [512, 768]);
   assert.deepEqual(matchedCanvas(9, 16, ltx2), [704, 1216]);
-  // Extreme ratios still land on a preset: the picture is cropped, never refused.
   assert.deepEqual(matchedCanvas(2000, 400, ti2v), [1280, 704]);
   assert.equal(matchedCanvas(0, 100, ti2v), null);
 });
@@ -93,7 +92,6 @@ test("nearestPresetCanvas ignores an empty list", () => {
 });
 
 test("keyframe support: per-frame fields win, the legacy flag covers old backends", () => {
-  // Wan2.2 TI2V 5B / LTX-2 on a new backend: the start frame only.
   assert.deepEqual(
     keyframeSupport({
       supports_keyframes: false,
@@ -106,7 +104,6 @@ test("keyframe support: per-frame fields win, the legacy flag covers old backend
     keyframeSupport({ supports_keyframes: true, supports_first_frame: true, supports_last_frame: true }),
     { first: true, last: true },
   );
-  // An older backend only reports supports_keyframes (MiniMax-H3's pair).
   assert.deepEqual(keyframeSupport({ supports_keyframes: true }), { first: true, last: true });
   assert.deepEqual(keyframeSupport({ supports_keyframes: false }), { first: false, last: false });
   assert.deepEqual(
@@ -126,7 +123,7 @@ const ltx25: VideoGenerationDefaults = {
 };
 
 test("snapping never leaves the pixel cap, and matches the backend at its edges", () => {
-  // Rounding both sides up used to give 576x1664 here, 6% past LTX-2.5's cap.
+  // Rounding both sides up would exceed LTX-2.5's pixel cap.
   assert.deepEqual(matchedCanvas(0.32841, 1, ltx25), [512, 1664]);
   assert.deepEqual(matchedCanvas(0.32841, 1, h3), [576, 1760]);
   assert.deepEqual(matchedCanvas(0.25, 1, ltx25), [448, 1920]);
@@ -144,10 +141,54 @@ test("snapping never leaves the pixel cap, and matches the backend at its edges"
   }
 });
 
+const h3Page: VideoGenerationDefaults = {
+  ...h3,
+  keyframe_keeps_canvas: true,
+  keyframe_match_source: true,
+  custom_size_min_pixels: 864 * 480,
+  custom_size_max_pixels: 1024 * 1024,
+  custom_size_max_aspect: 4,
+};
+
+test("MiniMax-H3 takes the picture's shape at the pixel count of the chosen size", () => {
+  const at480 = (w: number, h: number) => matchedCanvasAtSize(w, h, h3Page, [864, 480]);
+  assert.deepEqual(at480(3024, 4032), [576, 768]); // phone, 3:4
+  assert.deepEqual(at480(4032, 3024), [768, 576]);
+  assert.deepEqual(at480(1080, 1920), [480, 864]);
+  assert.deepEqual(at480(1000, 1000), [672, 672]);
+  assert.deepEqual(at480(1920, 1080), [864, 480]);
+  // The makers' canvas where the chosen size has room for it.
+  assert.deepEqual(matchedCanvasAtSize(3024, 4032, h3Page, [1344, 768]), [768, 1024]);
+  // Other families keep their rule.
+  assert.deepEqual(matchedCanvasAtSize(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }, [864, 480]), matchedCanvas(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }));
+  assert.equal(matchedCanvasAtSize(400, 2000, h3Page, [864, 480]), null);
+});
+
+test("every shape and preset gives a size the backend takes, close to the shape and the pixel count", () => {
+  for (const chosen of [[864, 480], [480, 864], [960, 544], [1024, 768], [1344, 768], [1024, 1024]] as [number, number][]) {
+    for (let i = 250; i <= 4000; i += 3) {
+      const size = matchedCanvasAtSize(i, 1000, h3Page, chosen);
+      assert.ok(size);
+      const [w, h] = size;
+      const area = w * h;
+      assert.ok(w % 32 === 0 && h % 32 === 0 && area >= 864 * 480 && area <= 1024 * 1024, `${i} ${size}`);
+      assert.ok(Math.max(w, h) / Math.min(w, h) <= 4, `${i} ${size}`);
+      assert.ok(stretchFactor([i, 1000], size) < 1.09, `${i} ${size}`);
+      assert.ok(area <= chosen[0] * chosen[1] * 1.12, `${i} ${size}`);
+      // Adding the picture again to a restored clip changes nothing.
+      if (stretchFactor([i, 1000], size) <= 1.03) assert.deepEqual(matchedCanvasAtSize(i, 1000, h3Page, size), size);
+    }
+  }
+});
+
+test("a picked picture selects Match source where the backend asks for it", () => {
+  assert.equal(keyframeSelectsMatchSource(h3Page), true);
+  assert.equal(keyframeSelectsMatchSource({ ...h3Page, keyframe_match_source: false }), false);
+});
+
 test("a family whose keyframes keep the canvas does not switch to Match source on its own", () => {
   assert.equal(keyframeSelectsMatchSource({ ...h3, keyframe_keeps_canvas: true }), false);
   assert.equal(keyframeSelectsMatchSource({ ...h3, keyframe_keeps_canvas: false }), true);
-  // older backends never sent the flag: the old behaviour
   assert.equal(keyframeSelectsMatchSource(h3), true);
   assert.equal(keyframeSelectsMatchSource(null), true);
 });
@@ -180,22 +221,19 @@ test("a family's declared first-render size is used only when declared and a pre
   ];
   assert.deepEqual(familyFirstRenderResolution({ default_resolution: [864, 480] }, presets), [864, 480]);
   assert.equal(familyFirstRenderResolution({ default_resolution: [640, 640] }, presets), null);
-  // a family that declares none keeps the size the page holds (no fallback to presets[0])
   assert.equal(familyFirstRenderResolution({}, presets), null);
   assert.equal(familyFirstRenderResolution(null, presets), null);
 });
 
 test("a family that declares no first size starts at its first preset when the held size is untrained", () => {
-  // Wan2.1 1.3B's presets: the page's 768x512 fallback would otherwise stay (or be fitted to an untrained size).
+  // Wan2.1 1.3B presets, where the page's 768x512 fallback is untrained.
   const presets: Array<[number, number]> = [
     [832, 480],
     [480, 832],
   ];
   assert.deepEqual(familyFirstRenderResolution({}, presets, [768, 512]), [832, 480]);
   assert.deepEqual(familyFirstRenderResolution(null, presets, [864, 480]), [832, 480]);
-  // a held trained size stays
   assert.equal(familyFirstRenderResolution({}, presets, [480, 832]), null);
-  // a declared size still wins over the held one
   assert.deepEqual(
     familyFirstRenderResolution({ default_resolution: [480, 832] }, presets, [768, 512]),
     [480, 832],
@@ -215,12 +253,11 @@ test("the page applies the first-render size when the family loads, behind the m
   const apply = effect.slice(gate);
   assert.match(
     apply,
-    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,\s*\)/,
+    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,?\s*\)/,
   );
-  assert.match(apply, /setResolutionIntent\(firstSize\)/);
+  assert.match(apply, /showResolution\(firstSize\)/);
   // before the clip-length branch, which returns early
   assert.ok(gate < effect.indexOf("familyDefaultFrames && applyFamilyDefault"));
-  // a picked size and a restored clip's size both count as chosen, so a reload or family switch keeps them
   const applySize = page.slice(page.indexOf("const applySize = ("), page.indexOf("const applySize = (") + 400);
   assert.match(applySize, /resolutionChosen\.current = true;/);
   const restore = page.slice(page.indexOf("const restoreSettings = useCallback("));

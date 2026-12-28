@@ -7,7 +7,7 @@ import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
-import { MediaViewer, ScaleMenu } from "@/components/media-viewer";
+import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
@@ -27,6 +27,7 @@ import {
   addLibraryItemToProject,
   errorMessage,
   fetchLibraryText,
+  fetchLibraryThumbnail,
   writeLibraryText,
 } from "../api";
 import { audioDetail, audioWorkflow } from "../audio-items";
@@ -318,6 +319,7 @@ function PreviewBody({
   draft,
   onDraftChange,
   showCode,
+  startWriting,
   pageScale,
   mediaFailed,
   onMediaError,
@@ -331,6 +333,7 @@ function PreviewBody({
   draft: string | null;
   onDraftChange: (value: string) => void;
   showCode: boolean;
+  startWriting: boolean;
   pageScale: number;
   mediaFailed: boolean;
   onMediaError: () => void;
@@ -399,7 +402,7 @@ function PreviewBody({
       );
     case "audio":
       return (
-        <div className="m-auto flex w-full max-w-2xl flex-col gap-6 px-6">
+        <div className="flex w-full flex-col gap-6 px-6 pb-7 pt-3">
           <Waveform
             peaks={peaks}
             durationS={item.audio?.durationS ?? null}
@@ -453,6 +456,7 @@ function PreviewBody({
             <textarea
               value={draft ?? text!}
               onChange={(event) => onDraftChange(event.target.value)}
+              autoFocus={startWriting}
               spellCheck={false}
               placeholder={t("library.preview.startWriting")}
               className="size-full resize-none bg-transparent px-6 pb-6 font-mono text-sm leading-relaxed outline-none"
@@ -486,37 +490,62 @@ function PreviewBody({
   }
 }
 
+const NO_PICTURES: readonly LibraryItem[] = [];
+
 export function LibraryPreview({
   item,
   onOpenChange,
   onChat,
   onDownload,
   onToggleFavorite,
+  onEdit,
+  editor,
   onDelete,
   onSaved,
   run = [],
+  pictures = NO_PICTURES,
   onOpenItem,
+  onRename,
   onDownloadRun,
+  tools,
+  extra,
+  moreItems,
+  atHome = false,
 }: {
   item: LibraryItem | null;
   onOpenChange: (open: boolean) => void;
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
+  onEdit: (item: LibraryItem) => void;
+  editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
   run?: LibraryItem[];
+  pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
+  onRename: (item: LibraryItem, name: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
+  tools?: ReactNode;
+  extra?: ReactNode;
+  moreItems?: ReactNode;
+  atHome?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
   useTimeFormat();
   const [codeFor, setCodeFor] = useState<string | null>(null);
-  const showCode = item !== null && codeFor === item.id;
+  // Decided once per opening, so that a save never changes the view under the writer.
+  const [opened, setOpened] = useState<{ itemId: string; empty: boolean } | null>(null);
+  const openedEmpty = item !== null && opened?.itemId === item.id && opened.empty;
+  const showCode = item !== null && (openedEmpty || codeFor === item.id);
   const body = item ? bodyFor(item) : "none";
   const view = item ? viewFor(item, showCode) : "none";
   const itemText = useItemText(item, view === "text" || view === "web" || view === "markdown");
+  if (item && itemText.text !== null && opened?.itemId !== item.id) {
+    const empty = body === "markdown" && isEditable(item) && !itemText.truncated && !itemText.text.trim();
+    setOpened({ itemId: item.id, empty });
+  }
   const version = item && itemVersion(item);
   // Tagged with its item, so a draft never follows the preview to another file.
   const [edit, setEdit] = useState<{ itemId: string; text: string; savedAt?: number } | null>(
@@ -538,20 +567,22 @@ export function LibraryPreview({
     const next = item && text !== null ? { itemId: item.id, text } : null;
     latestEdit.current = next;
     setEdit(next);
+    if (next && openedEmpty) setCodeFor(next.itemId);
   };
   const [saving, setSaving] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [brokenMedia, setBrokenMedia] = useState<string | null>(null);
   const mediaFailed = version !== null && brokenMedia === version;
   const [zoom, setZoom] = useState<{ itemId: string; scale: number } | null>(null);
-  if (item === null && (codeFor !== null || zoom !== null)) {
+  if (item === null && (opened !== null || codeFor !== null || zoom !== null)) {
+    setOpened(null);
     setCodeFor(null);
     setZoom(null);
   }
   const pageScale = item !== null && zoom?.itemId === item.id ? zoom.scale : 1;
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
-  const origin = item ? originOf(item) : null;
+  const origin = item && !atHome ? originOf(item) : null;
   // The preview has its own player: a card left playing would talk over it.
   const open = item !== null;
   useEffect(() => {
@@ -648,16 +679,50 @@ export function LibraryPreview({
     : [];
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
+  const [variant, setVariant] = useState<"card" | "lightbox">("card");
+  const wanted = item ? (media ? "lightbox" : "card") : variant;
+  if (wanted !== variant) setVariant(wanted);
+  const at = item && (body === "image" || body === "video") ? pictures.findIndex((picture) => picture.id === item.id) : -1;
+  const thumbnails = useMemo(
+    () =>
+      pictures.map((picture) => ({
+        id: picture.id,
+        label: picture.name,
+        load: () => fetchLibraryThumbnail(picture),
+      })),
+    [pictures],
+  );
+  const gallery =
+    at >= 0 && pictures.length > 1
+      ? {
+          onPrevious: at > 0 ? () => onOpenItem(pictures[at - 1].id) : undefined,
+          onNext: at < pictures.length - 1 ? () => onOpenItem(pictures[at + 1].id) : undefined,
+          items: thumbnails,
+          onPick: onOpenItem,
+        }
+      : undefined;
 
   return (
     <MediaViewer
       open={item !== null}
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
+      onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
+      mark={
+        item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
+      }
       media={media}
+      variant={wanted}
+      itemKey={item?.id}
+      gallery={gallery}
       flush={true}
+      editor={item && body === "image" ? editor(item) : undefined}
+      focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
+      tools={tools}
+      moreItems={moreItems}
+      compact={body === "audio"}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
         if ((event.metaKey || event.ctrlKey) && saveKey) {
@@ -667,6 +732,7 @@ export function LibraryPreview({
       }}
       extra={
         <>
+          {extra}
           {item && ZOOMABLE.has(body) && (
             <ScaleMenu
               value={pageScale}
@@ -686,7 +752,10 @@ export function LibraryPreview({
               <ViewButton
                 label={t("library.preview.preview")}
                 active={!showCode}
-                onClick={() => setCodeFor(null)}
+                onClick={() => {
+                  setCodeFor(null);
+                  setOpened({ itemId: item.id, empty: false });
+                }}
               >
                 <PlayIcon strokeWidth={1.75} className="size-5" />
               </ViewButton>
@@ -709,6 +778,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
+              onEdit: body === "image" && !mediaFailed ? () => onEdit(item) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,
@@ -739,6 +809,7 @@ export function LibraryPreview({
           draft={draft}
           onDraftChange={setDraft}
           showCode={showCode}
+          startWriting={openedEmpty}
           pageScale={pageScale}
           mediaFailed={mediaFailed}
           onMediaError={() => setBrokenMedia(version)}

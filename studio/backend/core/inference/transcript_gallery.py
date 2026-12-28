@@ -17,7 +17,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.inference import gallery_flags
+from core.inference import gallery_flags, temporary_media
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.storage_roots import account_path
@@ -156,7 +156,9 @@ def save(result: dict, title: str) -> dict:
     }
     if details:
         record = _sanitize_details({**record, **details})
-    _write(gallery_dir(), record)
+    directory = gallery_dir()
+    temporary_media.hold(directory, transcript_id)
+    _write(directory, record)
     return record
 
 
@@ -274,11 +276,13 @@ def list_transcripts(
     archived: bool = False,
 ) -> dict:
     directory = gallery_dir()
+    # Listed before the flags are read: a save in between must not show up without its hold.
+    paths = list(directory.glob("*.json"))
     flags = gallery_flags.read(directory)
     rows = []
-    for path in directory.glob("*.json"):
+    for path in paths:
         # Archive state comes from the flags store, never from a cached row.
-        if gallery_flags.is_archived(flags, path.stem) != archived:
+        if not gallery_flags.on_shelf(flags, path.stem, archived):
             continue
         row = _cached_row(directory, path.stem)
         if row is None:
@@ -361,7 +365,10 @@ def clear() -> int:
         flags = gallery_flags.read_trusted(directory)
         removed = []
         for path in directory.glob("*.json"):
-            if gallery_flags.is_archived(flags, path.stem) or _read(directory, path.stem) is None:
+            if (
+                not gallery_flags.on_shelf(flags, path.stem, False)
+                or _read(directory, path.stem) is None
+            ):
                 continue
             path.unlink()
             removed.append(path.stem)

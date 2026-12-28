@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""video_wan_fused on ROCm: the gate (measured arch, Triton 3.6 / 3.8+, kill switch, NVIDIA unchanged), the per-call
-card / kill-switch guard."""
-
 import os
 import re
 import subprocess
@@ -36,7 +33,6 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """A Linux ROCm build on gfx1151 with Triton 3.6, faked on any host (Windows needs 3.8+)."""
     state = {"arch": "gfx1151", "triton": (3, 6)}
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -62,7 +58,6 @@ def test_rocm_gfx1151_installs(rocm):
     assert wf.install(torch.float16, "cuda:0") is True
 
 
-# R9700, measured: fused == stock bit for bit, Studio render faster
 MEASURED_RDNA = ["gfx1201"]
 
 
@@ -117,7 +112,7 @@ def test_rocm_triton_versions(rocm, version, ok):
 
 @pytest.mark.parametrize("version, ok", [((3, 6), False), ((3, 8), True)])
 def test_rocm_windows_needs_triton_3_8(rocm, monkeypatch, version, ok):
-    # Windows triton 3.6 ships no HIP headers: every JIT would fail, so only 3.8+ fuses there
+    # Windows Triton 3.6 ships no HIP headers, so only 3.8+ fuses there.
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(wf, "_rocm_toolchain_ok", lambda: True)
     rocm["triton"] = version
@@ -147,7 +142,6 @@ def test_rocm_fp32_and_cpu_keep_stock(rocm):
 
 
 def test_rocm_switch_and_arch_do_not_touch_nvidia(monkeypatch):
-    # NVIDIA build: neither the ROCm kill switch nor the arch / Triton gates are consulted
     monkeypatch.setattr(wf, "is_rocm_torch", lambda *_a, **_k: False)
     monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})
     monkeypatch.setattr(wf, "_gfx_arch", lambda *_a: pytest.fail("arch read on NVIDIA"))
@@ -175,8 +169,8 @@ def _x(index):
 def test_per_call_guard_card_and_kill_switch(rocm, monkeypatch):
     monkeypatch.setattr(wf, "_gfx_arch", lambda index = None: "gfx1151" if index == 0 else "gfx1100")
     assert wf._rocm_call_ok(_x(0))
-    assert not wf._rocm_call_ok(_x(1))  # a second, unmeasured card of a mixed host
-    monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")  # set after load
+    assert not wf._rocm_call_ok(_x(1))  # A second, unmeasured card.
+    monkeypatch.setenv(wf.WAN_FUSED_ROCM_ENV, "0")
     assert not wf._rocm_call_ok(_x(0))
 
 
@@ -209,7 +203,7 @@ class _FakeX:
 def _reaches_later_checks(monkeypatch, x):
     reached = []
     monkeypatch.setattr(torch, "is_tensor", lambda t: True)
-    # _traced reads the same per-thread probe first; a plain eager call is not traced, so only the later check counts.
+    # _traced reads the same probe first; stub it so only the later check counts.
     monkeypatch.setattr(wf, "_traced", lambda x: False)
     monkeypatch.setattr(wf, "_thread_compiling", lambda: reached.append(True) or True)
     assert wf._eligible(torch.nn.Module(), x, None, None) is False
@@ -217,7 +211,7 @@ def _reaches_later_checks(monkeypatch, x):
 
 
 def test_rocm_grad_mode_keeps_stock(rocm, monkeypatch):
-    # the kernels' outputs carry no autograd graph: a trainable attn / ffn child would silently lose its gradient
+    # The kernels build no autograd graph, so trainable children would silently lose gradients.
     with torch.no_grad():
         assert _reaches_later_checks(monkeypatch, _FakeX())
     with torch.inference_mode():
@@ -233,7 +227,6 @@ def test_rocm_misaligned_rows_keep_stock(rocm, monkeypatch):
 
 
 def test_nvidia_eligibility_is_unchanged(monkeypatch):
-    # NVIDIA: grad mode with frozen params and an offset view still reach the later checks, exactly as before
     monkeypatch.setattr(wf, "is_rocm_torch", lambda *_a, **_k: False)
     monkeypatch.setattr(wf, "_rocm_call_ok", lambda x: pytest.fail("ROCm guard read on NVIDIA"))
     with torch.enable_grad():
@@ -246,8 +239,7 @@ def _amd_compile(
     monkeypatch,
     arch = "gfx1151",
 ):
-    """Own cache dir (the
-    two _mul_rn variants are closures, which Triton's on-disk cache key does not tell apart)."""
+    """Own cache dir: Triton's cache key does not tell the _mul_rn closures apart."""
     monkeypatch.setenv("TRITON_CACHE_DIR", str(cache_dir))
     triton = pytest.importorskip("triton")
     try:
@@ -255,7 +247,7 @@ def _amd_compile(
         from triton.compiler import ASTSource
         import triton.backends.amd  # noqa: F401
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no Triton AMD backend: {exc}")  # CPU-only Triton builds lack the hip target
+        pytest.skip(f"no Triton AMD backend: {exc}")  # CPU-only Triton builds lack hip.
     sigs = {
         "modnorm": (
             {
@@ -326,7 +318,7 @@ def _amd_compile(
     }
     real_is_rocm = wf.is_rocm_torch
     wf._kernels.cache_clear()
-    # the closure publisher leaves the first build's _mul_rn as a module global; drop it so each build hashes its own
+    # Drop the published _mul_rn global so each build hashes its own.
     wf.__dict__.pop("_mul_rn", None)
     wf.is_rocm_torch = lambda *_a, **_k: rocm_variant
     try:
@@ -334,9 +326,7 @@ def _amd_compile(
     finally:
         wf.is_rocm_torch = real_is_rocm
         wf._kernels.cache_clear()
-        wf.__dict__.pop(
-            "_mul_rn", None
-        )  # the cache is cleared too: the next build republishes its own
+        wf.__dict__.pop("_mul_rn", None)
     out = {}
     for name, (sig, cx) in sigs.items():
         jit = next(
@@ -375,7 +365,7 @@ def test_fma_pattern_covers_gfx12_dual_issue(line, fma):
 
 
 def _skip_without_amd_linker(exc):
-    # Triton wheels without a bundled ld.lld (e.g. 3.2 on Linux) name TRITON_HIP_LLD_PATH when the lookup fails
+    # Triton without ld.lld (e.g. 3.2 Linux) names TRITON_HIP_LLD_PATH.
     if "TRITON_HIP_LLD_PATH" in str(exc):
         pytest.skip(f"no AMD linker for the offline build: {exc}")
 
@@ -387,16 +377,16 @@ def test_rocm_kernels_build_without_fused_multiply_add(tmp_path, monkeypatch, ar
     except Exception as exc:  # noqa: BLE001
         _skip_without_amd_linker(exc)
         raise
-    # stock rounds every multiply and add separately (separate PyTorch ops): no contraction may appear
+    # Stock rounds each multiply and add separately: no fma contraction allowed.
     for name in ("modnorm", "gate_residual", "rope"):
         assert not _F32_FMA.search(asm[name]), name
         assert re.search(r"\bv_(?:pk_)?mul_f32", asm[name]), name
-    # PyTorch's affine layer norm is gamma * y + beta in one fma (hipcc contracts it too): kept explicit
+    # PyTorch's affine layer norm uses one fma, so it is kept explicit here.
     assert _F32_FMA.search(asm["affine_norm"])
 
 
 def test_nvidia_kernels_keep_the_ptx_multiply(tmp_path, monkeypatch):
-    # the CUDA build is unchanged: its inline PTX multiply cannot target AMDGPU, which is why ROCm needs its own
+    # The CUDA build's inline PTX multiply cannot target AMDGPU.
     with pytest.raises(
         Exception, match = "LLD|mul.rn|invalid instruction|assembler rejected"
     ) as info:
@@ -405,7 +395,7 @@ def test_nvidia_kernels_keep_the_ptx_multiply(tmp_path, monkeypatch):
 
 
 def test_nvidia_and_rocm_kernels_hash_apart():
-    # distinct Triton cache keys per variant (fresh processes: one variant per build, as in Studio)
+    # Fresh processes: one variant per build, as in Studio.
     script = r"""
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -490,9 +480,7 @@ print("FAILS", fails) if fails else print("OK")
 """
 
 
-# The kernels' own rounding (every multiply and add separately, one final store) against the same op chain in PyTorch;
-# fp16, as the interpreter's bf16 store rounds differently from a device's (numpy has no bf16). The device-level match
-# against the stock block is the per-device self-check (_verify) on the card.
+# fp16 only: the interpreter's bf16 store rounds differently from a device's.
 def test_rocm_kernels_match_the_stock_chain_in_the_interpreter(tmp_path):
     pytest.importorskip("triton")
     script = tmp_path / "child.py"
@@ -511,14 +499,13 @@ def test_rocm_kernels_match_the_stock_chain_in_the_interpreter(tmp_path):
         timeout = 600,
     )
     if "TRITON_INTERPRET" in r.stderr and "not supported" in r.stderr:
-        pytest.skip("Triton interpreter unavailable")  # Triton < 3.x ships no interpreter
+        pytest.skip("Triton interpreter unavailable")
     assert r.returncode == 0 and "OK" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
 
 
 @pytest.mark.parametrize("rocm_build, want", [(True, "stock"), (False, "lean")])
 @pytest.mark.parametrize("kill_switch", [True, False])
 def test_rocm_fallback_is_the_diffusers_forward(monkeypatch, rocm_build, want, kill_switch):
-    # ROCm never takes the lean variant: every fallback is the forward ROCm ran before; NVIDIA keeps lean
     monkeypatch.setattr(wf, "_is_rocm", lambda: rocm_build)
     monkeypatch.setattr(wf, "_lean_ok", lambda *_a: True)
     monkeypatch.setattr(wf, "_lean_block", lambda *_a: "lean")
@@ -556,7 +543,6 @@ def test_rocm_self_check_verdict_is_per_width(monkeypatch, rocm_build, checks):
 
 
 def test_rocm_affine_norm_guard():
-    # gamma / beta must sit on x's card, 16-byte aligned, and not behind an offload hook (the kernel reads them directly)
     x = types.SimpleNamespace(device = torch.device("cpu"))
     norm = torch.nn.LayerNorm(64)
     assert wf._rocm_affine_ok(norm, x)
@@ -574,8 +560,6 @@ def test_rocm_affine_norm_guard():
 
 def test_eligible_consults_the_affine_guard_on_rocm_only():
     import inspect
-
-    # whitespace-collapsed: the formatter may wrap the condition
     src = " ".join(inspect.getsource(wf._eligible).split())
     assert (
         "is_rocm_torch(torch) and not isinstance(norm2, torch.nn.Identity) and not _rocm_affine_ok(norm2, x)"
@@ -584,7 +568,6 @@ def test_eligible_consults_the_affine_guard_on_rocm_only():
 
 
 def test_gfx_arch_reads_the_fallback_property_names(monkeypatch):
-    # AMD SDK / Radeon wheels can leave gcnArchName empty and report the arch under another name
     props = types.SimpleNamespace(gcnArchName = "", gcn_arch_name = "gfx1151:sramecc-:xnack-")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -594,7 +577,7 @@ def test_gfx_arch_reads_the_fallback_property_names(monkeypatch):
 
 
 def test_rocm_fake_tensors_keep_stock_without_reading_a_pointer(rocm, monkeypatch):
-    # make_fx / export hand fake tensors: no data_ptr() read, no self-check verdict cached from a fake call
+    # Fake tensors: no data_ptr() read and no cached self-check verdict.
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     with FakeTensorMode():
@@ -615,15 +598,12 @@ def test_rocm_vmap_tensors_keep_stock(rocm):
 
     torch.func.vmap(probe)(torch.zeros(2, 4, 8))
     plain = torch.zeros(4, 8)
-    torch.func.vmap(lambda t: seen.append(wf._traced(plain)) or t)(
-        torch.zeros(2, 3)
-    )  # only another input batched
+    torch.func.vmap(lambda t: seen.append(wf._traced(plain)) or t)(torch.zeros(2, 3))
     assert seen == [True, True]
     assert not wf._traced(torch.zeros(4, 8))
 
 
 def test_rocm_hooked_attention_keeps_stock():
-    # a diffusers attention-cache hook (pyramid attention broadcast) must see every block call: stock path
     blk = types.SimpleNamespace(attn1 = torch.nn.Module(), attn2 = torch.nn.Module())
     assert not wf._hooked_attention(blk)
     blk.attn2._diffusers_hook = types.SimpleNamespace(hooks = {})
@@ -665,7 +645,7 @@ def test_rocm_hooked_children_keep_stock(child):
     getattr(blk, child).register_forward_pre_hook(lambda *a: None)
     assert wf._hooked_attention(blk)
     blk = types.SimpleNamespace(**{n: torch.nn.Module() for n in names})
-    getattr(blk, child)._hf_hook = object()  # accelerate add_hook_to_module
+    getattr(blk, child)._hf_hook = object()
     assert wf._hooked_attention(blk)
 
 
@@ -674,7 +654,7 @@ def test_rocm_global_and_nested_hooks_keep_stock():
     blk.ffn = torch.nn.Sequential(torch.nn.Linear(4, 4))
     blk.register_forward_hook(
         lambda *a: None
-    )  # the block's own hooks run around the patched forward: fine
+    )  # The block's own hooks run around the patched forward.
     assert not wf._hooked_attention(blk)
     h = blk.ffn[0].register_forward_hook(lambda *a: None)
     assert wf._hooked_attention(blk)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each test targets a failure that would render as a plausible number; absences are kept distinct."""
-
 from __future__ import annotations
 
 import json
@@ -83,7 +81,6 @@ def test_action_absent_from_scene_is_not_attempted():
 
 
 def test_action_that_did_not_run_is_attempted_and_failed_with_its_reason():
-    """The distinction that matters at 1K: scroll cannot run, and that is not a fast scroll."""
     recs = [
         _cell(),
         _action("c1", "scroll_after", ran = False, reason = "the thread is shorter than the viewport"),
@@ -110,7 +107,6 @@ def test_a_real_reading_carries_the_key_it_came_from():
 
 
 def test_scroll_settle_says_it_is_gesture_time_not_settle_time():
-    """The one anchor whose recorded quantity is not what its name says. Never silent."""
     recs = [_cell(), _action("c1", "scroll_after", timings = {"gesture_ms": 466.5})]
     scroll = measures_from_records(recs)[10_000]["scroll_settle_ms"]
     assert scroll.value == pytest.approx(466.5)
@@ -141,7 +137,6 @@ def test_recorder_never_installed_reads_not_attempted():
 
 
 def test_a_window_that_recorded_no_frames_fails_the_pool_instead_of_dropping_out():
-    """A frameless window fails the cell's pool instead of being skipped, so a freeze is not hidden."""
     normal = _window("c1", [16.0] * 50 + [40.0], duration_ms = 1000.0)
     frozen = _window("c1", [], duration_ms = 4000.0)
     m = measures_from_records([_cell(), normal, frozen])[10_000]
@@ -154,7 +149,6 @@ def test_a_window_that_recorded_no_frames_fails_the_pool_instead_of_dropping_out
 
 
 def test_a_window_the_recorder_was_never_installed_in_is_still_only_skipped():
-    """The control. Not-attempted is an absent instrument, not an unmeasured window."""
     normal = _window("c1", [16.0] * 50 + [40.0], duration_ms = 1000.0)
     never = _window("c1", [], duration_ms = 4000.0, attempted = False)
     m = measures_from_records([_cell(), normal, never])[10_000]
@@ -164,7 +158,6 @@ def test_a_window_the_recorder_was_never_installed_in_is_still_only_skipped():
 
 
 def test_a_pool_where_every_window_has_frames_is_unaffected():
-    """The other control: the ordinary multi-window cell still pools as before."""
     a = _window("c1", [16.0] * 50 + [40.0], duration_ms = 1000.0)
     b = _window("c1", [16.0] * 20 + [900.0], duration_ms = 2000.0)
     m = measures_from_records([_cell(), a, b])[10_000]
@@ -174,7 +167,6 @@ def test_a_pool_where_every_window_has_frames_is_unaffected():
 
 
 def test_truncated_window_refuses_a_number_rather_than_scoring_the_fast_frames():
-    """A capped window exports no deltas at all, and must not become a clean reading."""
     w = _window("c1", [16.0], duration_ms = 1000.0)
     w["instruments"]["frames"]["frame_gaps_truncated"] = True
     w["instruments"]["frames"]["frame_gaps_ms"] = None
@@ -185,13 +177,11 @@ def test_truncated_window_refuses_a_number_rather_than_scoring_the_fast_frames()
 
 
 def test_an_incomplete_cell_still_contributes_its_rung():
-    """A build that died at a rung must not make that rung disappear from the ladder."""
     recs = [_cell(completed = False), _action("c1", "keystroke", timings = {"p95_ms": 900.0})]
     assert 10_000 in measures_from_records(recs)
 
 
 def test_names_come_from_action_rows_not_the_lossy_embedded_copy():
-    """The `actions` list inside a cell row drops names; using it would decode positionally."""
     cell = _cell()
     cell["actions"] = [{"name": None, "ran": True, "timings": {"p95_ms": 1.0}}]
     recs = [cell, _action("c1", "keystroke", timings = {"p95_ms": 31.5})]
@@ -204,7 +194,6 @@ def test_bare_zero_outside_an_attested_block_still_fails():
 
 
 def test_zero_under_a_false_attestation_still_fails():
-    """`attempted: false` plus a zero is the exact conflation the ban exists to catch."""
     with pytest.raises(PayloadSchemaError):
         validate_payload({"excluded_cells": [], "blk": {"thing_attempted": False, "cost_ms": 0}})
 
@@ -221,7 +210,6 @@ def test_attestation_does_not_leak_into_nested_blocks():
 
 
 def test_real_payload_shape_round_trips(tmp_path):
-    """One end-to-end pass over rows shaped exactly as the session layer writes them."""
     rows = [
         {"row_type": "run_meta", "tier": "quick"},
         _cell("c1", 1_000),
@@ -243,7 +231,6 @@ def test_real_payload_shape_round_trips(tmp_path):
 
 
 def test_measures_by_cell_keeps_every_repetition():
-    """Collapsing reps leaves the bootstrap with one pair per metric and nothing to resample."""
     from studiobench.scoring.from_payload import measures_by_cell
 
     rows = []
@@ -261,7 +248,6 @@ def test_measures_by_cell_keeps_every_repetition():
 
 
 def test_measures_by_cell_does_not_mix_readings_between_cells():
-    """Each cell must see only its own action rows, or rep 0 inherits rep 1's timings."""
     from studiobench.scoring.from_payload import measures_by_cell
 
     a, b = _cell("cA"), _cell("cB")
@@ -278,7 +264,6 @@ def test_measures_by_cell_does_not_mix_readings_between_cells():
 
 
 def test_the_wire_integrity_counters_may_be_zero():
-    """Zero wire-integrity counters are the good outcome; a clean run must not trip the bare-zero ban."""
     validate_payload(
         {
             "excluded_cells": [],
@@ -293,14 +278,12 @@ def test_the_wire_integrity_counters_may_be_zero():
 
 
 def test_a_wire_character_count_of_zero_is_still_a_failure():
-    """Exempt counters only, not the count: wireChars at zero means nothing was counted, a broken
-    instrument that must stay loud."""
+    """A zero `wireChars` means a broken instrument, so only the counters are exempt."""
     with pytest.raises(PayloadSchemaError):
         validate_payload({"excluded_cells": [], "blk": {"wire_chars": 0}})
 
 
 def test_a_thread_that_was_not_yanked_back_can_still_be_reported():
-    """A thread the user scrolled away from (yanked_back_samples 0) is a good outcome and must validate."""
     validate_payload(
         {
             "excluded_cells": [],
@@ -322,8 +305,7 @@ def test_a_thread_that_was_not_yanked_back_can_still_be_reported():
 
 
 def test_the_scroll_intent_block_still_attests_in_the_session_layer():
-    """The scroll_intent block in runtime/session.py must carry follow_attempted, or a live run is
-    refused."""
+    """The scroll_intent block in runtime/session.py must carry follow_attempted, or live runs are refused."""
     session = (Path(__file__).resolve().parents[2] / "runtime" / "session.py").read_text(
         encoding = "utf-8"
     )
@@ -332,12 +314,6 @@ def test_the_scroll_intent_block_still_attests_in_the_session_layer():
 
 
 def test_an_action_whose_own_assertion_failed_is_not_a_reading():
-    """`report/payload.py` lists this cell under EXCLUDED CELLS with "must not be quoted".
-
-    Before this, the same action was excluded in the report and load-bearing in the headline: the
-    keystroke row reported `ran: true, expect_ok: false` because the composer never accepted the
-    commanded characters, and its p95 still set the rung's highest-weight metric.
-    """
     recs = [
         _cell(),
         {
@@ -362,9 +338,7 @@ def test_an_action_whose_assertion_passed_is_still_a_reading():
 
 
 def test_setup_windows_are_excluded_so_the_click_does_not_become_the_worst_frame():
-    """`setup:composer_click` is mostly Playwright's injected actionability script, which blocks
-    the page's main thread exactly as app work would. Pooled into the film it would peg
-    `max_frame_ms` against a 2,000 ms anchor on every run, probe or no probe."""
+    """`setup:composer_click` is mostly Playwright's actionability script, not app work."""
     film = _window("c1", [200.0] * 10, duration_ms = 2000.0, kind = "action")
     click = _window("c1", [11_000.0], duration_ms = 11_000.0, kind = "setup")
 
@@ -383,7 +357,7 @@ def test_setup_is_a_declared_window_kind():
 
 
 def test_a_probe_payload_with_legitimate_zeros_still_validates():
-    """Unseeded rungs can have true zeros from the coarsened clock, which validation must accept."""
+    """Unseeded rungs can have true zeros from the coarsened clock."""
     cell = _cell()
     cell["composer_click_ms"] = 120.0
     cell["click_attribution"] = {
@@ -398,7 +372,7 @@ def test_a_probe_payload_with_legitimate_zeros_still_validates():
 
 
 def test_the_same_probe_payload_without_the_attestation_is_still_refused():
-    """Exemption comes from the flag, not the key names: an unattested zero is still refused."""
+    """The exemption comes from the flag, not the key names."""
     cell = _cell()
     cell["click_attribution"] = {"code_token_spans": 0}
     with pytest.raises(PayloadSchemaError, match = "code_token_spans"):
@@ -427,7 +401,7 @@ def _payload_with(cell):
     }
 
 
-# The latest attempt is the last that wrote anything: a killed cell never writes its cell row.
+# A killed cell never writes its cell row, so any row marks an attempt.
 
 
 def _stamped(row, session):
@@ -461,8 +435,6 @@ def test_a_window_row_alone_is_enough_to_prove_a_newer_attempt():
 
 
 def test_a_completed_retry_still_supersedes_the_attempt_that_died():
-    """The control this rule already existed for, unchanged: the retry that FINISHED wins."""
-
     records = [
         _stamped(_cell("c1", completed = False), "sess-1"),
         _stamped(_action("c1", "keystroke", timings = {"p95_ms": 900.0}), "sess-1"),
@@ -477,8 +449,6 @@ def test_a_completed_retry_still_supersedes_the_attempt_that_died():
 
 
 def test_a_payload_with_no_session_ids_is_kept_whole():
-    """Payloads without session ids cannot be split into attempts, so they are kept whole."""
-
     records = [_cell("c1"), _action("c1", "keystroke", timings = {"p95_ms": 40.0})]
 
     assert latest_attempt_rows(records) == records

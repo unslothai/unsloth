@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows checks must stay on the image under test; the VC++ phase must run last on any shared box."""
+"""The VC++ phase must run last on any shared box."""
 
 import re
 from pathlib import Path
@@ -14,7 +14,7 @@ WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-installer-smoke.yml"
 INFERENCE_WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-inference-smoke.yml"
 JOB = "small-checks"
 
-# Kept here deliberately: a test reading this from the workflow could not catch it being wrong.
+# Hardcoded on purpose: reading these from the workflow could not catch it being wrong.
 EXPECTED_IMAGES = {
     "pester": {"windows-latest"},
     "no-vs-gpu": {"windows-latest"},
@@ -85,7 +85,6 @@ def test_every_step_is_gated_so_a_cell_runs_only_its_own_phases():
 
 
 def test_the_vcredist_round_trip_is_the_last_phase_on_any_box_it_shares():
-    """It uninstalls the VC++ runtime and restores the registry in a `finally`."""
     steps = _job()["steps"]
     last_vcredist = max(
         i for i, s in enumerate(steps) if "vcredist" in _tokens_in(str(s.get("if", "")))
@@ -102,7 +101,6 @@ def test_the_vcredist_round_trip_is_the_last_phase_on_any_box_it_shares():
 
 
 def test_a_failing_phase_still_lets_the_others_on_that_box_report():
-    """Each phase's run: step must let the other phases on its box still report; setup-python is exempt."""
     offenders = [
         s.get("name") or s.get("uses")
         for s in _job()["steps"]
@@ -117,7 +115,6 @@ def test_a_failing_phase_still_lets_the_others_on_that_box_report():
 
 
 def test_the_merged_job_did_not_absorb_the_two_long_jobs():
-    """inference-smoke and no-vs-cpu stay separate; merged, they would queue behind seconds-long checks."""
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
     assert set(jobs) == {JOB}, sorted(jobs)
     inference = yaml.safe_load(INFERENCE_WORKFLOW.read_text(encoding = "utf-8"))["jobs"]

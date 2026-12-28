@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 on a card that holds part of the denoiser: only the blocks that stay streamed are pinned
-(UNSLOTH_H3_DEFER_PARTIAL_PIN), and pin-deferred blocks upload through the pinned ring (UNSLOTH_H3_STAGED_PROMOTE).
-CPU only: the ring's device copy is a host clone, so this checks routing and bytes, not speed."""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,7 +29,7 @@ class _Stream:
 
 
 class _Group(go.ModuleGroup):
-    """diffusers' own block group, lazily streamed; its pinned host copy is counted instead of taken from CUDA."""
+    """diffusers' lazily streamed block group; the pinned copy is counted, not taken from CUDA."""
 
     def __init__(
         self,
@@ -146,7 +142,7 @@ def test_a_partial_fit_pins_only_the_streamed_blocks(monkeypatch, ring):
     r = _residency(monkeypatch, 5)
     assert _place(r, sum(r.block_bytes[:3])) == (2, 2)
     assert r.resident_blocks() == 3
-    assert [g.pins for g in r.blocks] == [0, 0, 0, 1, 1]  # main pins all five, then drops three
+    assert [g.pins for g in r.blocks] == [0, 0, 0, 1, 1]
     assert not any(g.low_cpu_mem_usage for g in r.blocks)  # the stream prefetch can engage
     assert r.released_bytes == sum(r.block_bytes[:3])
     for g in r.blocks:
@@ -159,9 +155,9 @@ def test_deferred_blocks_upload_through_the_ring_byte_for_byte(monkeypatch, ring
         pytest.importorskip("torchao")
     r = _residency(monkeypatch, 3, int8 = int8)
     hosts = {leaf.data_ptr() for g in r.blocks for leaf in _leaves(g.lin)}
-    # this host has no CUDA: a weight the ring did not stage would fail its own .to("cuda")
+    # No CUDA here: a weight the ring did not stage would fail its own .to("cuda").
     _place(r, sum(r.block_bytes))
-    assert len(ring) == 1 and ring[0] >= len(hosts)  # one ring for all blocks
+    assert len(ring) == 1 and ring[0] >= len(hosts)
     for g in r.blocks:
         assert res.is_resident(g) and g.pins == 0
         assert all(torch.equal(a, b) for a, b in zip(_leaves(g.lin), g.want))
@@ -184,7 +180,7 @@ def test_small_prefixes_and_the_kill_switch_keep_the_up_front_pin(monkeypatch):
     assert res.h3_deferred_prefix(int(0.8 * gb), blocks, int(13.37 * gb))[0] == 32  # RTX 3090
     assert res.h3_deferred_prefix(int(0.8 * gb), blocks, int(4.65 * gb)) is None  # 16 GB card
     assert res.h3_deferred_prefix(int(0.8 * gb), blocks, int(0.36 * gb)) is None  # 12 GB card
-    assert res.h3_deferred_prefix(int(0.8 * gb), blocks, 38 * gb)[0] == 50  # whole fit, as before
+    assert res.h3_deferred_prefix(int(0.8 * gb), blocks, 38 * gb)[0] == 50
     monkeypatch.setenv(PARTIAL_ENV, "0")
     assert res.h3_deferred_prefix(int(0.8 * gb), blocks, int(13.37 * gb)) is None
     assert res.h3_deferred_prefix(int(0.8 * gb), blocks, 38 * gb)[0] == 50
@@ -228,7 +224,6 @@ def test_the_rest_pins_up_front_only_with_room(monkeypatch, ring, budget_mib, up
 @pytest.mark.parametrize("int8", [False, True])
 @pytest.mark.parametrize("moved", [False, True])
 def test_a_failed_promotion_leaves_every_block_streamed_and_pinned(monkeypatch, ring, moved, int8):
-    """The loader's own recovery: release_all, then pin what was deferred; also when the block's weights had moved."""
     if int8:
         pytest.importorskip("torchao")
     r = _residency(monkeypatch, 5, int8 = int8)
@@ -296,7 +291,7 @@ def test_amd_keeps_the_up_front_pin_and_the_per_tensor_copies(monkeypatch, ring)
 
     monkeypatch.setattr(rocm, "is_rocm_torch", lambda _torch: True)
     assert res.h3_deferred_prefix(0, [4, 4], 4) is None
-    assert res.h3_deferred_prefix(0, [4, 4], 8) == (2, 8)  # a whole fit was deferred before too
+    assert res.h3_deferred_prefix(0, [4, 4], 8) == (2, 8)
     r = _residency(monkeypatch, 2)
     assert res.defer_resident_block_pins(r, sum(r.block_bytes))
     with res._staged_promote(r.blocks, "cuda") as staged:

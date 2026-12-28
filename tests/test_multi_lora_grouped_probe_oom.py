@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The grouped multi-LoRA MoE probe never latches an out-of-memory as "grouped unsupported" (CPU stubs)."""
-
 import os
 import sys
 
@@ -14,7 +12,6 @@ from test_multi_lora_experts import ALPHAS, RANKS, _Experts, _routes, _wrapped, 
 
 
 def _stub_grouped(monkeypatch, parity):
-    """CPU stub: grouped support and the grouped pass are faked, the probe outcome is `parity`."""
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
     monkeypatch.setattr(ml, "_grouped_disabled", lambda: False)
     monkeypatch.setattr(ml.MultiLoraExperts, "_grouped_unsupported", lambda self, *a: None)
@@ -28,8 +25,6 @@ def _stub_grouped(monkeypatch, parity):
 
 
 def test_grouped_probe_out_of_memory_is_not_latched(monkeypatch):
-    """An OOM in the grouped parity probe is no verdict: that call runs one adapter at a time, the next probes again
-    and goes grouped (before, the OOM latched the per-adapter path for the rest of the process)."""
     calls = []
 
     def oom_once(self, *args):
@@ -41,7 +36,7 @@ def test_grouped_probe_out_of_memory_is_not_latched(monkeypatch):
     experts, args = _stub_grouped(monkeypatch, oom_once)
     before = dict(ml.MULTI_LORA_MOE_STATS)
     first = experts(*args)
-    first.sum().backward()  # a training step: its backward finishes before the next forward
+    first.sum().backward()
     assert experts.mode in ("stash", "fold") and not torch.equal(first, args[0] * 7.0)
     assert ml.MULTI_LORA_MOE_STATS["per_adapter_calls"] == before["per_adapter_calls"] + 1
     assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"]
@@ -49,7 +44,7 @@ def test_grouped_probe_out_of_memory_is_not_latched(monkeypatch):
     assert len(calls) == 2 and experts.mode == "grouped" and torch.equal(second, args[0] * 7.0)
     assert ml.MULTI_LORA_MOE_STATS["grouped_calls"] == before["grouped_calls"] + 1
     experts(*args)
-    assert len(calls) == 2  # a verdict is kept: no third probe
+    assert len(calls) == 2
 
 
 def test_grouped_probe_other_errors_still_fall_back(monkeypatch):
@@ -79,17 +74,16 @@ def _oom_once(calls):
 
 @pytest.mark.parametrize("reentrant", [False, True])
 def test_checkpoint_recompute_keeps_the_forward_mode(monkeypatch, reentrant):
-    """The re-probe never runs inside backward: a checkpoint recomputation must take its forward's path."""
     from torch.utils.checkpoint import checkpoint
 
     calls = []
     experts, (hidden, index, weights) = _stub_grouped(monkeypatch, _oom_once(calls))
     hidden = hidden.clone().requires_grad_()
     out = checkpoint(experts, hidden, index, weights, use_reentrant = reentrant)
-    out.sum().backward()  # recomputation inside backward: same per-adapter path
+    out.sum().backward()
     assert len(calls) == 1 and experts.mode in ("stash", "fold")
     assert hidden.grad is not None
-    experts(hidden, index, weights)  # the next forward probes again
+    experts(hidden, index, weights)
     assert len(calls) == 2 and experts.mode == "grouped"
 
 
@@ -101,7 +95,7 @@ def test_base_only_batch_keeps_the_pending_reprobe(monkeypatch):
     assert len(calls) == 1
     ml.set_multi_lora_batch(experts, torch.full((args[0].shape[0],), -1))
     with torch.no_grad():
-        experts(*args)  # no adapter rows: nothing to probe
+        experts(*args)
     ml.set_multi_lora_batch(experts, torch.tensor([0, 1, 2, -1] * 6))
     experts(*args)
     assert len(calls) == 2 and experts.mode == "grouped"
@@ -119,8 +113,6 @@ def test_capability_check_out_of_memory_is_raised_not_cached(monkeypatch):
 
 
 def test_second_forward_waits_for_the_pending_checkpoint(monkeypatch):
-    """Two checkpointed forwards before one backward (DPO / RL): the second must not switch the mode the first's
-    recomputation will take."""
     from torch.utils.checkpoint import checkpoint
 
     calls = []
@@ -138,7 +130,7 @@ def test_second_forward_waits_for_the_pending_checkpoint(monkeypatch):
 def test_unfinished_forward_holds_the_reprobe(monkeypatch):
     calls = []
     experts, args = _stub_grouped(monkeypatch, _oom_once(calls))
-    out = experts(*args)  # grad enabled, backward not run yet
+    out = experts(*args)
     experts(*args)
     assert len(calls) == 1
     out.sum().backward()
@@ -163,7 +155,7 @@ def test_grouped_out_of_memory_on_a_later_batch_falls_back(monkeypatch):
 
 @pytest.mark.parametrize("reentrant", [False, True])
 def test_grouped_out_of_memory_under_checkpoint(monkeypatch, reentrant):
-    """Non-reentrant checkpoints re-raise OOM (failed saves would skew their recompute); reentrant ones fall back."""
+    """Non-reentrant checkpoints re-raise OOM, as failed saves would skew recompute."""
     from torch.utils.checkpoint import checkpoint
 
     experts, (hidden, index, weights) = _stub_grouped(monkeypatch, lambda self, *a: None)

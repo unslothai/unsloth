@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""CPU float32 Muon runs Newton-Schulz of rectangular matrices in Gram space; same iterate as the direct form."""
 
 import pytest
 import torch
@@ -63,7 +62,6 @@ def test_gram_2d_matches_direct(shape, monkeypatch):
     ref = _reference(G)
     assert _rel(out, ref) < 1e-4
     assert _rel(direct, ref) < 1e-5
-    # Unchanged input (the direct path clones before normalizing).
     assert torch.equal(G, torch.randn(*shape, generator = torch.Generator().manual_seed(0)))
 
 
@@ -118,9 +116,7 @@ def test_cpu_ns_dtype_is_float32_unless_opted_in(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "0")
     assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
-    # The opt-in keeps float32 tensors and only lowers matmul internals (see test_cpu_bf16_opt_in_*).
     assert muon._ns_dtype(cpu, None) == torch.float32
-    # An explicit ns_dtype always wins.
     assert muon._ns_dtype(cpu, torch.float32) == torch.float32
 
 
@@ -171,7 +167,7 @@ def test_compiled_callers_take_the_direct_form(monkeypatch):
 
 @pytest.mark.parametrize("steps", [10, 15, 30])
 def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
-    # Without restarts the Gram recurrence went inf / nan by step 10 on rank-deficient gradients.
+    # Without restarts the Gram recurrence diverged on rank-deficient gradients.
     g = torch.Generator().manual_seed(0)
     G = torch.randn(64, 4, generator = g) @ torch.randn(4, 160, generator = g)
     calls = _count_gram(monkeypatch)
@@ -192,7 +188,6 @@ def _set_precision(how):
 
 @pytest.mark.parametrize("how", ["legacy_medium", "legacy_high", "mkldnn_bf16"])
 def test_reduced_fp32_matmul_precision_keeps_the_direct_form(how, monkeypatch):
-    """Reduced internal float32 matmul precision keeps tensors float32; the Gram recurrence would amplify it."""
     mkldnn = torch.backends.mkldnn
     if how == "mkldnn_bf16" and not hasattr(getattr(mkldnn, "matmul", None), "fp32_precision"):
         pytest.skip(reason = "torch < 2.9 has no per-backend fp32_precision")
@@ -267,7 +262,7 @@ def _muon_step(G, ns_dtype = None):
 
 @pytest.mark.parametrize("stacked", [False, True])
 def test_cpu_bf16_opt_in_keeps_rank_one_update_norm(stacked, monkeypatch):
-    # Pure bf16 Newton-Schulz lost 84% of the update norm on a rank-1 gradient; the opt-in must stay near float64.
+    # Pure bf16 Newton-Schulz loses most of the update norm on a rank-1 gradient.
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     g = torch.Generator().manual_seed(0)
     G = (torch.randn(256, 1, generator = g) @ torch.randn(1, 1024, generator = g)) * 1e-3
@@ -282,7 +277,6 @@ def test_cpu_bf16_opt_in_keeps_rank_one_update_norm(stacked, monkeypatch):
 
 @pytest.mark.parametrize("stacked", [False, True])
 def test_cpu_bf16_opt_in_never_overrides_explicit_float32(stacked, monkeypatch):
-    # The env only changes the auto choice (ns_dtype=None); an explicit float32 stays full float32 (and Gram).
     X = torch.randn(2, 256, 1024) if stacked else torch.randn(256, 1024)
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
     plain = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
@@ -322,7 +316,6 @@ def test_cpu_bf16_opt_in_runs_direct_form_under_bf16_matmuls(shape, monkeypatch)
     assert gram == []  # Gram amplifies reduced-precision roundoff
     assert seen and set(seen) == {"bf16"}
     assert flags.fp32_precision == before
-    # Default (flag unset) is unchanged: float32 matmuls, Gram where it applies.
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS")
     seen.clear()
     with muon._auto_ns_dtype(True):
@@ -350,7 +343,7 @@ def test_cpu_bf16_opt_in_restores_matmul_precision_on_error(stacked, monkeypatch
 
 @_MIXED
 def test_cpu_bf16_matmuls_overlapping_threads_restore_original(_restore_fp32_precision):
-    # A enters, B enters, A exits, B exits: the last exit must restore the value from before A, not A's "bf16".
+    # The last exit must restore the value from before A, not A's "bf16".
     import threading
 
     flags = torch.backends.mkldnn.matmul
@@ -386,7 +379,7 @@ def test_cpu_bf16_matmuls_overlapping_threads_restore_original(_restore_fp32_pre
 
 @_MIXED
 def test_cpu_bf16_matmuls_keeps_backend_inheritance(_restore_fp32_precision):
-    # mkldnn.matmul unset ("none") inherits the global value; the opt-in must not pin the resolved value onto it.
+    # mkldnn.matmul "none" inherits the global value; the opt-in must not pin the resolved value.
     torch.backends.fp32_precision = "ieee"
     with muon._cpu_bf16_matmuls(True):
         assert torch.backends.mkldnn.matmul.fp32_precision == "bf16"
@@ -406,7 +399,6 @@ def test_cpu_bf16_opt_in_needs_enabled_onednn(monkeypatch):
 
 
 def test_cpu_bf16_opt_in_without_precision_api_is_float32(monkeypatch):
-    # Older torch: no scoped oneDNN precision, so the opt-in falls back to the float32 default, not bf16 tensors.
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     monkeypatch.setattr(muon, "_mixed_ns_flags", lambda: None)
     X = torch.randn(64, 192)
@@ -434,8 +426,7 @@ def test_cpu_bf16_opt_in_stack_matches_per_matrix(shape, monkeypatch):
     if torch.equal(plain_stacked, plain_single):
         assert torch.equal(stacked, single)
     else:
-        # This CPU's float32 bmm and mm kernels already round differently (AVX2-only runners, where oneDNN also
-        # ignores the bf16 request), so bits cannot match; stacked and single still agree to float32 rounding.
+        # Some CPUs round float32 bmm and mm differently, so bits cannot match there.
         torch.testing.assert_close(stacked, single, rtol = 1e-5, atol = 1e-6)
 
 

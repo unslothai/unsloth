@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CI that serves the Studio API in-process must use the fastapi / uvicorn Studio ships, not PyPI's
-newest: fastapi 0.165.1 with opentelemetry-api 1.46.0 answers every request with a 500."""
+"""fastapi 0.165.1 + opentelemetry-api 1.46.0 500s requests; CI uses Studio pins."""
 
 import re
 from pathlib import Path

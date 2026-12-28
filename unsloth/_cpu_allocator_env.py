@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows: keep the CPU memory torch frees during a training step committed for the next step.
-
-torch's Windows wheels allocate CPU tensors with mimalloc (inside c10.dll). mimalloc decommits freed memory 10 ms
-after the free (its purge delay; 100 ms for large arena blocks). A training step frees and reallocates the same
-large buffers every step (weight gradients, the LM head gradient, logit chunks, casts), so each of them comes back
-as fresh pages that Windows faults in and zero fills on first touch: 170-350K page faults per full finetuning step
-on Qwen3-0.6B. A 10 s purge delay keeps them committed from one step to the next, and memory that stays free for
-longer still goes back to the OS. Peak memory is unchanged.
-
-mimalloc reads its options once, when c10.dll loads, so this has to run before the first `import torch`; after that
-it changes nothing (and is skipped). An explicit MIMALLOC_PURGE_DELAY wins; UNSLOTH_CPU_HEAP_REUSE=0 keeps
-mimalloc's defaults, as it keeps glibc's on Linux."""
+"""mimalloc reads its options once, when c10.dll loads, so this must run before the first `import torch`."""
 
 import os
 import sys
@@ -26,7 +15,7 @@ def keep_freed_cpu_memory_committed(
     platform = None,
     modules = None,
 ):
-    """Sets MIMALLOC_PURGE_DELAY on Windows before torch loads. Returns (engaged, reason); idempotent."""
+    """Returns (engaged, reason)."""
     global STATE
     if environ is None and STATE is not None:
         return STATE

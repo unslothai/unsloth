@@ -11,6 +11,7 @@ export interface Citation {
   text: string;
   documentId?: string | null;
   chunkId?: string | null;
+  number?: number | null;
 }
 
 function asNumber(value: unknown): number | null {
@@ -43,8 +44,23 @@ function parseSentinelSources(result: unknown): Citation[] | null {
       text: typeof r.text === "string" ? r.text : "",
       documentId,
       chunkId,
+      number: asNumber(r.citationId),
     };
   });
+}
+
+export function withoutRagSources(result: unknown): unknown {
+  if (typeof result !== "string") return result;
+  const marker = `\n${RAG_SOURCES_SENTINEL}`;
+  const tail = result.lastIndexOf(marker);
+  if (tail < 0) return result;
+  // A message may quote the marker; only a whole trailing list counts.
+  try {
+    const sources: unknown = JSON.parse(result.slice(tail + marker.length));
+    return Array.isArray(sources) ? result.slice(0, tail) : result;
+  } catch {
+    return result;
+  }
 }
 
 export function parseCitations(result: unknown): Citation[] {
@@ -109,7 +125,6 @@ export function parseCitations(result: unknown): Citation[] {
   return citations;
 }
 
-/** One citation per document, its best-scoring passage, in first-seen order. */
 export function topCitationPerDocument(
   citations: readonly Citation[],
 ): Citation[] {
@@ -128,12 +143,10 @@ export function topCitationPerDocument(
   return Array.from(byDoc.values());
 }
 
-/** The key a citation's document goes by: its id, else its filename. */
 export function documentKey(citation: Citation): string {
   return citation.documentId ?? citation.filename;
 }
 
-/** Each document's cited pages, ascending and deduplicated, keyed by documentKey. */
 export function citedPagesPerDocument(
   citations: readonly Citation[],
 ): Map<string, number[]> {
@@ -151,21 +164,61 @@ export function citedPagesPerDocument(
   );
 }
 
-/** An empty chunk would render as a blank card, so it is not a passage. */
+export type MessageParts = readonly {
+  type: string;
+  toolName?: string;
+  result?: unknown;
+}[];
+
+const parsedParts = new WeakMap<object, Citation[]>();
+
+export function numberedCitations(parts: MessageParts): Citation[] {
+  return parts.flatMap((part) => {
+    if (
+      part.type !== "tool-call" ||
+      part.toolName !== "search_knowledge_base" ||
+      part.result == null
+    )
+      return [];
+    let rows = parsedParts.get(part);
+    if (!rows) {
+      rows = parseCitations(part.result).filter(
+        (citation) => citation.number != null,
+      );
+      parsedParts.set(part, rows);
+    }
+    return rows;
+  });
+}
+
+/** Older versions number every search from 1, so a repeat names no single passage. */
+export function citationsByNumber(
+  citations: readonly Citation[],
+): Map<number, Citation> {
+  const byNumber = new Map<number, Citation>();
+  const repeated = new Set<number>();
+  for (const citation of citations) {
+    if (citation.number == null) continue;
+    const held = byNumber.get(citation.number);
+    if (held && held.chunkId !== citation.chunkId)
+      repeated.add(citation.number);
+    byNumber.set(citation.number, citation);
+  }
+  for (const number of repeated) byNumber.delete(number);
+  return byNumber;
+}
+
 export function isPassage(citation: Citation): boolean {
   return citation.text.trim().length > 0;
 }
 
-/** number: 1-based position in the search result, the `<chunk id>` the model was given. */
+/** number: the model's `<chunk id>`; 1-based position in older versions. */
 export interface Passage {
   citation: Citation;
   number: number;
 }
 
-/**
- * The first `limit` passages in the order the model received them. An empty chunk is skipped but keeps its
- * number, so every passage is numbered as the model saw it, merged whole-document and project reads included.
- */
+/** A skipped empty chunk keeps its number. */
 export function orderedPassages(
   citations: readonly Citation[],
   limit = Number.POSITIVE_INFINITY,
@@ -173,7 +226,8 @@ export function orderedPassages(
   const passages: Passage[] = [];
   for (const [i, citation] of citations.entries()) {
     if (passages.length >= limit) break;
-    if (isPassage(citation)) passages.push({ citation, number: i + 1 });
+    if (isPassage(citation))
+      passages.push({ citation, number: citation.number ?? i + 1 });
   }
   return passages;
 }
@@ -183,10 +237,7 @@ const FENCE_WITH_LANGUAGE = /^[ \t]*```\S/;
 const HEADING_MARKER = /^#{1,6}[ \t]+/;
 const PDF_FILENAME = /\.pdf$/i;
 
-/**
- * Which lines sit inside a ``` block. pymupdf4llm puts code on the line after an opening fence and a blank line
- * after a closing one, so a closing fence seen first means the chunk began inside a block.
- */
+/** A closing fence seen first means the chunk began inside a block. */
 function fencedLines(lines: readonly string[]): boolean[] {
   const fenced = lines.map(() => false);
   let inside = false;
@@ -207,10 +258,7 @@ function fencedLines(lines: readonly string[]): boolean[] {
   return fenced;
 }
 
-/**
- * Only PDFs drop `#` markers (added by their Markdown conversion), outside code blocks; code and config keep their
- * `#` comments.
- */
+/** Only PDF Markdown conversion adds `#` markers; keep those in code. */
 export function passageDisplayText(text: string, filename = ""): string {
   let lines = text.trim().split("\n");
   if (PDF_FILENAME.test(filename)) {
@@ -222,7 +270,6 @@ export function passageDisplayText(text: string, filename = ""): string {
   return lines.join("\n").replace(/\n(?:[ \t]*\n)+/g, "\n");
 }
 
-// About four lines of text-xs in the desktop chat column, so shorter passages are not clamped for nothing.
 const PASSAGE_CLAMP_CHARS = 450;
 const PASSAGE_CLAMP_LINES = 4;
 
@@ -233,7 +280,6 @@ export function passageNeedsClamp(text: string): boolean {
   );
 }
 
-/** "p.3", "p.1–5" or "pp.1–3, 7": runs of consecutive pages collapse into ranges. */
 export function pageLabel(pages: readonly number[]): string {
   const runs: string[] = [];
   for (let i = 0; i < pages.length; i++) {
@@ -250,7 +296,6 @@ export function pageLabel(pages: readonly number[]): string {
   return `${runs.length > 1 ? "pp." : "p."}${runs.join(", ")}`;
 }
 
-/** A badge's label: the filename, then the pages it stands for, else the citation's own page. */
 export function citationLabel(
   citation: Citation,
   pages?: readonly number[],

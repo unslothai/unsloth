@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A LoRA that one request puts in place of the load's is not what the next request without ``loras`` gets."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_account_inference_isolation import ALICE, OWNER, client_for  # noqa: E402
+from test_diffusion_gguf_int8_real_load import DIM, _transformer, _write_base  # noqa: E402
+from test_diffusion_routes import client  # noqa: E402,F401
+from test_openai_images_generations_route import _make_client  # noqa: E402
+
+import core.inference.diffusion as d  # noqa: E402
+import core.inference.image_gallery as gallery  # noqa: E402
+import core.inference.prequant_legacy_int8 as i8  # noqa: E402
+from core.inference import diffusion_lora as dl  # noqa: E402
+from core.inference import diffusion_lora_files as lf  # noqa: E402
+from core.inference.diffusion_convrot import quantize_convrot_int8_weight  # noqa: E402
+from core.inference.diffusion_torchao_patches import (  # noqa: E402
+    install_peft_torchao_dispatch_guard,
+)
+
+LAYERS = [f"layers.0.attention.to_{x}" for x in "qkv"]
+ONE, TWO = [("one", 1.0)], [("two", 1.0)]
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    """A tiny Z-Image from the real loader, its attention then INT8 with the LoRA "one" beside it."""
+    from safetensors.torch import save_file
+
+    if i8._int8_tensor_api() is None:
+        pytest.skip(reason = "torchao's INT8 tensor class is missing in this PyTorch build")
+    install_peft_torchao_dispatch_guard()
+    base, model = tmp_path / "base", _transformer()
+    _write_base(base, model)
+    model.save_pretrained(str(base / "transformer"))
+    for seed, name in enumerate(("one", "two")):
+        g = torch.Generator().manual_seed(seed)
+        save_file(
+            {
+                f"transformer.{layer}.lora_{ab}.weight": torch.randn(
+                    *((4, DIM) if ab == "A" else (DIM, 4)), generator = g
+                )
+                * 0.2
+                for layer in LAYERS
+                for ab in "AB"
+            },
+            str(tmp_path / f"{name}.safetensors"),
+        )
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_: [
+            dl.ResolvedLora(i, i, str(tmp_path / f"{i}.safetensors"), "safetensors", w)
+            for i, w in specs
+        ],
+    )
+    backend = d.DiffusionBackend()
+    backend.load_pipeline(str(base), family_override = "z-image", transformer_quant = "off")
+    state = backend._state
+    pipe = state.pipe
+    for layer in LAYERS:
+        m = pipe.transformer.get_submodule(layer)
+        codes, scale = quantize_convrot_int8_weight(m.weight.detach().float(), 16)
+        weight = i8._to_int8_tensor(codes, scale, m.weight.dtype, i8._int8_tensor_api())
+        m.weight = torch.nn.Parameter(weight, requires_grad = False)
+    baked = d.DiffusionBackend._resolve_lora_set(ONE, family = "z-image", hf_token = None)
+    lf.load_adapter(pipe, baked[0][1], baked[0][0], "z-image")
+    lf.set_adapter_weights(pipe, [baked[0][0]], [1.0])
+    pipe._unsloth_loras, pipe._unsloth_loras_baked = baked, True
+    d._record_baked_lora_specs(pipe, ONE)
+    d._record_load_lora_specs(pipe, ONE)
+    assert d._pin_baked_lora_scales(pipe, "cpu") == len(LAYERS)
+    object.__setattr__(state, "transformer_quant", "int8")
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: backend)
+    return backend
+
+
+def _draw(backend, loras, **kw):
+    size = dict(width = 256, height = 256, steps = 2, seed = 0)
+    return np.asarray(backend.generate(prompt = "a cat", loras = loras, **size, **kw)["images"][0])
+
+
+def _used(engine):
+    return d._active_lora_pairs(engine._state.pipe)
+
+
+BODY = {"prompt": "a cat", "seed": 0, "steps": 2}
+
+
+def test_a_page_request_without_loras_keeps_the_loads(client, engine):  # noqa: F811
+    size = {"width": 256, "height": 256}
+
+    def page(**body):
+        r = client.post("/api/inference/images/generate", json = {**BODY, **size, **body})
+        assert r.status_code == 200, r.text
+        return _used(engine), r.json()["images"][0]["loras"]
+
+    assert page() == (ONE, ["one:1"])
+    # a strength for one picture never moved the default; another LoRA must not either
+    assert page(loras = [{"id": "one", "weight": 0.5}]) == ([("one", 0.5)], ["one:0.5"])
+    assert page() == (ONE, ["one:1"])
+    assert page(loras = [{"id": "two", "weight": 1.0}]) == (TWO, ["two:1"])
+    assert page() == (ONE, ["one:1"])
+
+
+def test_an_api_request_without_loras_keeps_the_loads(engine, monkeypatch):
+    api, store, save = _make_client(engine)
+    monkeypatch.setattr(gallery, "save", save)
+    monkeypatch.setattr(gallery, "image_b64", lambda i: "QUJD" if i in store else None)
+
+    def ask(**body):
+        body = {**BODY, "size": "256x256", "response_format": "b64_json", **body}
+        r = api.post("/v1/images/generations", json = body)
+        assert r.status_code == 200, r.text
+        return _used(engine)
+
+    assert ask(loras = [{"id": "two", "weight": 1.0}]) == TWO
+    assert ask() == ONE
+    assert ask(loras = []) == []
+    assert ask() == ONE
+
+
+def test_the_picture_is_the_one_from_before_and_a_waiting_request_is_not_refused(engine):
+    from core.inference.diffusion_families import load_lora_signature
+
+    first = _draw(engine, ONE)
+    pin = load_lora_signature(engine.status()["load_lora_specs"])
+    other = _draw(engine, TWO)
+    assert not np.array_equal(first, other)
+    status = engine.status()
+    assert status["load_lora_specs"] == [{"id": "one", "weight": 1.0}]
+    # the page asks the baked set which LoRA is in the model now
+    assert status["baked_lora_specs"] == [{"id": "two", "weight": 1.0}]
+    assert np.array_equal(_draw(engine, ONE, expected_load_loras = pin), first)
+
+
+def test_the_loads_lora_switched_off_or_out_of_the_model_is_still_the_default(engine):
+    load = [{"id": "one", "weight": 1.0}]
+    for change in ([], [("one", 0.0)], TWO, [("two", 0.3)], []):
+        _draw(engine, change)
+        assert engine.status()["load_lora_specs"] == load
+    assert _used(engine) == []
+    _draw(engine, ONE)
+    assert _used(engine) == ONE
+
+
+def test_the_chat_can_name_the_loads_lora_and_the_one_in_its_place(engine, monkeypatch):
+    from core.inference import generate_image_tool as tool
+
+    monkeypatch.setattr(dl, "list_loras", lambda **_: [])
+    assert [o.id for o in tool.chat_loras(engine.status())] == ["one"]
+    _draw(engine, TWO)
+    assert [o.id for o in tool.chat_loras(engine.status())] == ["one", "two"]
+
+
+def test_another_account_never_gets_the_lora_it_may_not_use(engine, monkeypatch):
+    """The owner's private "two" goes in for one picture; Alice may use the model and "one" only."""
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    def allowed(reference, *_a, **_k):
+        if "two" in Path(str(reference)).name:
+            raise HTTPException(status_code = 404, detail = "Model not found")
+
+    monkeypatch.setattr(dl, "list_loras", lambda **_: [])
+    monkeypatch.setattr(account_access, "require_model_access", allowed)
+    monkeypatch.setattr(account_access, "resident_shared_with", lambda *_a: True)
+    monkeypatch.setattr(gallery, "save", _make_client(engine)[2])
+    monkeypatch.setattr(gallery, "image_b64", lambda i: "QUJD")
+    page = "/api/inference/images/generate"
+    size = {"width": 256, "height": 256}
+    two = {"loras": [{"id": "two", "weight": 1.0}]}
+
+    def owner_draws_with_two():
+        with client_for(OWNER) as c:
+            r = c.post(page, json = {**BODY, **size, **two})
+        assert r.status_code == 200 and _used(engine) == TWO, r.text
+
+    owner_draws_with_two()
+    with client_for(ALICE) as c:
+        offers = c.get("/api/inference/images/loaded-loras").json()["loras"]
+        assert [o["id"] for o in offers] == ["one"]
+        for path, body in (
+            (page, size),
+            (
+                "/api/inference/images/generations",
+                {"size": "256x256", "response_format": "b64_json"},
+            ),
+        ):
+            owner_draws_with_two()
+            assert c.post(path, json = {**BODY, **body, **two}).status_code == 404
+            assert _used(engine) == TWO  # refused before anything changed
+            r = c.post(path, json = {**BODY, **body})
+            assert r.status_code == 200, r.text
+            assert _used(engine) == ONE

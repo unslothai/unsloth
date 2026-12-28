@@ -3,7 +3,6 @@
 
 import { authFetch } from "@/features/auth";
 import { bumpInventoryVersion } from "@/features/hub/stores/inventory-events";
-// Leaf module, not the barrel: tests stub the barrel down to the cache bump.
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
@@ -14,40 +13,27 @@ export type EmbeddingModelSettings = {
   defaultEmbeddingGgufRepo: string;
   isCustom: boolean;
   loaded: boolean;
-  /** ANY embedder is resident; saving a new model does not release the old one. */
   backendLoaded: boolean;
-  /** Where the embedder runs, for every embedding model. */
   embeddingDevice: EmbeddingDevice;
-  /** RAG_EMBED_DEVICE names a device, so the choice is read-only here. */
   embeddingDeviceLocked: boolean;
 };
 
 export type EmbeddingDevice = "auto" | "cpu" | "gpu";
 
 type ApiEmbeddingModelSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_model: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_gguf_repo: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_embedding_model: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_embedding_gguf_repo: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   is_custom: boolean;
   loaded?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   backend_loaded?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_device?: EmbeddingDevice;
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_device_locked?: boolean;
 };
 
-/** 409: not verifiable as an embedding model; retry with force to save anyway. */
 export class EmbeddingModelVerificationError extends Error {}
 
-/** 403: flagged unsafe by HF; force cannot bypass it. */
 export class EmbeddingModelBlockedError extends Error {}
 
 function fromApi(settings: ApiEmbeddingModelSettings): EmbeddingModelSettings {
@@ -58,7 +44,6 @@ function fromApi(settings: ApiEmbeddingModelSettings): EmbeddingModelSettings {
     defaultEmbeddingGgufRepo: settings.default_embedding_gguf_repo,
     isCustom: settings.is_custom,
     loaded: settings.loaded ?? false,
-    // Older backends only report the selected model.
     backendLoaded: settings.backend_loaded ?? settings.loaded ?? false,
     embeddingDevice: settings.embedding_device ?? "auto",
     embeddingDeviceLocked: settings.embedding_device_locked ?? false,
@@ -88,11 +73,8 @@ export async function updateEmbeddingModelSettings(
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
       embedding_model: embeddingModel,
-      // biome-ignore lint/style/useNamingConvention: API schema
       hf_token: options?.hfToken || null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_repo: options?.ggufRepo ?? null,
       backend: options?.backend ?? null,
       force: options?.force ?? false,
@@ -118,7 +100,6 @@ export async function updateEmbeddingModelSettings(
   return settings;
 }
 
-/** Moves the embedder to another device; the next index or search reloads it there. */
 export async function updateEmbeddingDevice(
   device: EmbeddingDevice,
 ): Promise<EmbeddingModelSettings> {
@@ -135,7 +116,6 @@ export async function updateEmbeddingDevice(
   return fromApi(await res.json());
 }
 
-/** What saving a model would need fetched, and whether it is already on disk. */
 export type EmbeddingModelResolution = {
   embeddingModel: string;
   backend: "llama" | "sentence-transformers" | "connection";
@@ -147,14 +127,11 @@ export type EmbeddingModelResolution = {
 };
 
 type ApiEmbeddingModelResolution = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   embedding_model: string;
   backend: "llama" | "sentence-transformers" | "connection";
-  // biome-ignore lint/style/useNamingConvention: API schema
   download_repo: string | null;
   files: string[] | null;
   cached: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   size_bytes: number | null;
   error: string | null;
 };
@@ -166,7 +143,6 @@ export async function resolveEmbeddingModel(
   const params = new URLSearchParams({ model: embeddingModel });
   const res = await authFetch(
     `/api/settings/embedding-model/resolve?${params}`,
-    // Header keeps a gated repo's token out of the URL.
     { headers: hubTokenHeader(options?.hfToken) },
   );
   if (!res.ok) {

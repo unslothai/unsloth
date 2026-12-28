@@ -85,8 +85,7 @@ const blocker = (
   actions: EditBlockerAction[] = [],
 ): EditBlocker => ({ kind, reason, actions });
 
-/** The first missing page input, in rail order. Model blockers come from the host first;
- *  Delivery reads no words, so the transcript steps apply to Words only. */
+/** First missing input in rail order, after the host's model blockers; only Words checks the transcript. */
 export function editBlocker(input: EditBlockerInput): EditBlocker | null {
   if (!input.source && !input.sourceBusy) {
     return blocker("source", input.sourceError || EDIT_NO_SOURCE, [
