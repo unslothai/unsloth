@@ -111,13 +111,10 @@ const SOURCE = {
   description: "Details shown in the hover preview.",
 };
 
-function renderSources(enabled: boolean): string {
+function renderSources(enabled: boolean, url = SOURCE.url): string {
   showLinkPreviews = enabled;
   return renderToStaticMarkup(
-    React.createElement(SourcesGroup, {
-      sources: [SOURCE],
-      allowRemoteIcons: false,
-    }),
+    React.createElement(SourcesGroup, { sources: [{ ...SOURCE, url }] }),
   );
 }
 
@@ -135,4 +132,24 @@ test("enabling previews restores the card around the same source link", () => {
   assert.match(html, /data-preview-root="true"/);
   assert.match(html, /data-preview-content="true"/);
   assert.match(html, /Details shown in the hover preview/);
+});
+
+test("source icons are a letter and ask no outside host", () => {
+  for (const [url, letter] of [
+    ["https://www.example.com/reference", "E"],
+    ["http://192.168.0.7:8080/", "1"],
+    ["#anthropic-doc-0", "#"],
+    ["", ""],
+  ]) {
+    for (const enabled of [true, false]) {
+      const html = renderSources(enabled, url);
+      assert.doesNotMatch(html, /<img|src=|url\(/, url);
+      const icons = [...html.matchAll(/<span data-slot="source-icon"([^>]*)>([^<]*)<\/span>/g)];
+      assert.equal(icons.length, enabled ? 3 : 2, url);
+      for (const [, attributes, text] of icons) {
+        assert.equal(text, letter);
+        assert.match(attributes, /aria-hidden="true"/);
+      }
+    }
+  }
 });

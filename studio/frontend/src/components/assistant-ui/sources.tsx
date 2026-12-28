@@ -39,38 +39,23 @@ function SourceIcon({
   url,
   className,
   size = 3,
-  allowRemoteIcons = true,
   ...props
-}: ComponentProps<"span"> & { url: string; size?: number; allowRemoteIcons?: boolean }) {
-  const [hasError, setHasError] = useState(false);
-  const domain = extractDomain(url);
+}: ComponentProps<"span"> & { url: string; size?: number }) {
   const SIZE_CLASSES: Record<number, string> = { 3: "size-3", 4: "size-4", 5: "size-5" };
   const sizeClass = SIZE_CLASSES[size] ?? "size-3";
 
-  if (hasError || !allowRemoteIcons) {
-    return (
-      <span
-        data-slot="source-icon-fallback"
-        className={cn(
-          `flex ${sizeClass} shrink-0 items-center justify-center rounded-sm bg-muted font-medium text-ui-10`,
-          className,
-        )}
-        {...props}
-      >
-        {getDomainInitial(url)}
-      </span>
-    );
-  }
-
   return (
-    <img
+    <span
       data-slot="source-icon"
-      src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
-      alt=""
-      className={cn(`${sizeClass} shrink-0 rounded-sm`, className)}
-      onError={() => setHasError(true)}
-      {...(props as ComponentProps<"img">)}
-    />
+      aria-hidden={true}
+      className={cn(
+        `flex ${sizeClass} shrink-0 select-none items-center justify-center rounded-sm bg-muted font-medium text-ui-10`,
+        className,
+      )}
+      {...props}
+    >
+      {getDomainInitial(url)}
+    </span>
   );
 }
 
@@ -134,11 +119,9 @@ export interface SourceData {
 
 const SourceBadge: FC<{
   source: SourceData;
-  allowRemoteIcons?: boolean;
   showLinkPreviews: boolean;
 }> = ({
   source,
-  allowRemoteIcons = true,
   showLinkPreviews,
 }) => {
   const domain = extractDomain(source.url);
@@ -146,7 +129,7 @@ const SourceBadge: FC<{
   const badge = (
     <span className="inline-block">
       <Source href={source.url}>
-        <SourceIcon url={source.url} allowRemoteIcons={allowRemoteIcons} />
+        <SourceIcon url={source.url} />
         <SourceTitle>{displayTitle}</SourceTitle>
       </Source>
     </span>
@@ -168,7 +151,6 @@ const SourceBadge: FC<{
             url={source.url}
             size={4}
             className="mt-0.5 shrink-0"
-            allowRemoteIcons={allowRemoteIcons}
           />
           <div className="min-w-0 space-y-1">
             <p className="text-sm font-semibold leading-tight truncate">
@@ -220,9 +202,8 @@ const urlSourcesKey = memoOnArray((content: readonly unknown[]): string => {
   return sources.length === 0 ? "" : JSON.stringify(sources);
 });
 
-const SourcesGroup: FC<{ sources?: SourceData[]; allowRemoteIcons?: boolean }> = ({
+const SourcesGroup: FC<{ sources?: SourceData[] }> = ({
   sources: suppliedSources,
-  allowRemoteIcons = true,
 }) => {
   const key = useAuiState(({ message }) =>
     suppliedSources || !Array.isArray(message.content)
@@ -233,18 +214,12 @@ const SourcesGroup: FC<{ sources?: SourceData[]; allowRemoteIcons?: boolean }> =
     () => (key === "" ? NO_SOURCES : (JSON.parse(key) as SourceData[])),
     [key],
   );
-  return (
-    <SourcesGroupView
-      sources={suppliedSources ?? messageSources}
-      allowRemoteIcons={allowRemoteIcons}
-    />
-  );
+  return <SourcesGroupView sources={suppliedSources ?? messageSources} />;
 };
 
 const SourcesGroupView = memo<{
   sources: readonly SourceData[];
-  allowRemoteIcons: boolean;
-}>(({ sources, allowRemoteIcons }) => {
+}>(({ sources }) => {
   const showLinkPreviews = useChatPreferencesStore((s) => s.showLinkPreviews);
   const containerRef = useRef<HTMLDivElement>(null);
   const [visibleCount, setVisibleCount] = useState<number | null>(null);
@@ -310,7 +285,7 @@ const SourcesGroupView = memo<{
           {sources.map((source) => (
             <span key={source.id} className="inline-block">
               <Source href={source.url}>
-                <SourceIcon url={source.url} allowRemoteIcons={allowRemoteIcons} />
+                <SourceIcon url={source.url} />
                 <SourceTitle>{source.title || extractDomain(source.url)}</SourceTitle>
               </Source>
             </span>
@@ -323,7 +298,6 @@ const SourcesGroupView = memo<{
           <SourceBadge
             key={source.id}
             source={source}
-            allowRemoteIcons={allowRemoteIcons}
             showLinkPreviews={showLinkPreviews}
           />
         ))}

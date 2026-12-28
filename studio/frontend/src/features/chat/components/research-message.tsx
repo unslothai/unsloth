@@ -133,7 +133,7 @@ export function ResearchMessage(): ReactElement | null {
           defer={true}
           remarkPlugins={REPLY_REMARK_PLUGINS}
         />
-        <SourcesGroup sources={sources} allowRemoteIcons={false} />
+        <SourcesGroup sources={sources} />
         <DocumentSourcesGroup sources={documentSources} />
         <DocumentSourcesGroup sources={mcpSources} label="MCP Sources" />
       </div>
