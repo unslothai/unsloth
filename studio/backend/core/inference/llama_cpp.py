@@ -3122,11 +3122,15 @@ def _archive_and_recall(
                     if found is None and lent > 0 and count_tokens is not None:
                         # The files' names and the parts in the kept block take no room from a result.
                         from core.inference.checkpoint import without_notes
+
+                        more = left
                         bare = without_notes(conversation)
                         if bare != conversation:
                             size = count_tokens(conversation) - count_tokens(bare)
-                            left += min(size, lent)
-                            found = lookup(left) if left > 0 else None
+                            more += min(size, lent)
+                        # At its line a large window has room for some too, but not in place of kept blocks.
+                        more = max(more, 0 if blocks else lent // 4)
+                        found = lookup(more) if more > max(left, 0) else None
             kept = {}
             updated = conversation
             if found is not None:
