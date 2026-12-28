@@ -1436,19 +1436,78 @@ def _mps_glue_status() -> Optional[dict]:
         return None
 
 
+_LORA_ACCOUNTS_ATTR = "_unsloth_lora_accounts"
+
+
+def _record_lora_accounts(pipe: Any, specs: Any, entries: Any) -> None:
+    ids = [str(i) for (i, weight) in specs or () if i and float(weight)]
+    brought = {e[1]: (i, current_account_id()) for i, e in zip(ids, entries or ()) if len(e) > 1}
+    if brought:
+        setattr(pipe, _LORA_ACCOUNTS_ATTR, {**_lora_accounts(pipe), **brought})
+
+
+def _lora_accounts(pipe: Any) -> dict:
+    return getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) or {}
+
+
+def _names_without(pipe: Any, loras: list, ids: set) -> list:
+    if not ids:
+        return [name for name, _file in loras]
+    from core.inference.diffusion_lora import HIDDEN_LORA
+
+    brought = _lora_accounts(pipe)
+    return [
+        name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
+        for name, file in loras
+    ]
+
+
+def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
+    from core.inference.diffusion_lora import hidden_loras
+
+    brought = _lora_accounts(pipe)
+    now = {spec["id"] for spec in specs} | {brought[f][0] for _name, f in loras if f in brought}
+    return hidden_loras(pair for pair in brought.values() if pair[0] in now)
+
+
+def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
+    from core.inference.diffusion_lora import HIDDEN_LORA
+
+    # one read of each: a request may put other LoRAs in meanwhile
+    loras, specs = _baked_loras(pipe), _baked_lora_specs(pipe)
+    ids = _hidden_baked_loras(pipe, loras, specs)
+    if ids:
+        specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
+    return _names_without(pipe, loras, ids), specs
+
+
+def _recorded_baked_loras(pipe: Any) -> dict:
+    """For the recipe: accounts sharing a batch record only the load's names, which all of them may use."""
+    loras = _baked_loras(pipe)
+    mine = _names_without(pipe, loras, _hidden_baked_loras(pipe, loras, _baked_lora_specs(pipe)))
+    load = {spec["id"] for spec in _default_lora_specs(pipe)}
+    brought = {i for i, _account in _lora_accounts(pipe).values()}
+    shared = _names_without(pipe, loras, brought - load)
+    return {"baked_loras": mine, **({"baked_loras_shared": shared} if shared != mine else {})}
+
+
 def _baked_lora_names(pipe: Any) -> list:
-    """A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
+    return [name for name, _file in _baked_loras(pipe)]
+
+
+def _baked_loras(pipe: Any) -> list:
+    """(name, file) of each baked adapter, even one at scale 0."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
         return []
-    names = []
+    loras = []
     for entry in getattr(pipe, "_unsloth_loras", ()) or ():
         try:
             name = entry[0]
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if name:
-            names.append(lora_slot.shown(pipe, str(name)))
-    return names
+            loras.append((lora_slot.shown(pipe, str(name)), entry[1] if len(entry) > 1 else ""))
+    return loras
 
 
 _BAKED_LORA_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -1489,6 +1548,7 @@ def _record_load_lora_specs(pipe: Any, loras: Any) -> None:
             specs.append((str(lora_id), weight))
     try:
         setattr(pipe, _LOAD_LORA_SPECS_ATTR, tuple(specs))
+        _record_lora_accounts(pipe, specs, getattr(pipe, "_unsloth_loras", ()))
     except Exception:  # noqa: BLE001 - a pipe that refuses attributes just reports none
         pass
 
@@ -20603,7 +20663,8 @@ class DiffusionBackend:
                 return False
             raise
         else:
-            pipe._unsloth_loras = now
+            _record_lora_accounts(pipe, specs, desired)
+            # names first: the status must not show the old name for the new file
             setattr(
                 pipe,
                 lora_slot._SHOWN_ATTR,
@@ -20612,6 +20673,7 @@ class DiffusionBackend:
                     **{slot: names[path] for slot, path in taken.items()},
                 },
             )
+            pipe._unsloth_loras = now
             _record_baked_lora_specs(pipe, specs)
             resign_priced_loras(pipe)
             logger.info(
@@ -20759,6 +20821,7 @@ class DiffusionBackend:
             logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
             return False
         else:
+            _record_lora_accounts(pipe, specs, desired)
             pipe._unsloth_loras = desired
             _record_baked_lora_specs(pipe, specs)
             logger.info(
@@ -22935,7 +22998,7 @@ class DiffusionBackend:
                         "transformer_cache": state.transformer_cache,
                         "cpu_offload": state.cpu_offload,
                         # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                        "baked_loras": _baked_lora_names(state.pipe),
+                        **_recorded_baked_loras(state.pipe),
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
@@ -24727,6 +24790,7 @@ class DiffusionBackend:
         lora_reason = lora_block or diffusion_lora.lora_unavailable_reason(
             compiled = compiled, **lora_gate
         )
+        baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24762,8 +24826,8 @@ class DiffusionBackend:
             "render_engagement": _render_engagement(state.pipe),
             "mps_glue": _mps_glue_status(),
             "digest_gates": _digest_gate_status(),
-            "baked_loras": _baked_lora_names(state.pipe),
-            "baked_lora_specs": _baked_lora_specs(state.pipe),
+            "baked_loras": baked_loras,
+            "baked_lora_specs": baked_lora_specs,
             "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _default_lora_specs(state.pipe),
