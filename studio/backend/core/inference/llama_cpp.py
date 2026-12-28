@@ -833,9 +833,39 @@ class _AsAutoState(threading.local):
     compare = None  # open until the user's own plan was compared
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
+    cards = None  # what the user's own plan read of the cards, for the trials
 
 
 _AS_AUTO_PLAN = _AsAutoState()
+
+
+def _cards_once_for_trials(read: Callable):
+    """Nothing starts between the user's own plan and the trials, and a reading can take a driver tool seconds."""
+    notes = (
+        "_GPU_IDS_ARE_PCI_INDICES",
+        "_MIG_DEVICE_SNAPSHOT",
+        "_SMI_UUID_ROWS",
+        "_SMI_MIG_INDICES",
+        "_NVML_ROWS",
+        "_WINDOWS_COMMIT_FIT_HEADROOM_MIB",
+        "_WINDOWS_COMMIT_FREE_MIB",
+    )
+
+    @functools.wraps(read)
+    def wrapped(binary: Optional[str] = None, *, for_llama_server: bool = False):
+        cards, key = _AS_AUTO_PLAN.cards, (binary, for_llama_server)
+        if cards is not None and _AS_AUTO_PLAN.silent and key in cards:
+            rows, noted = cards[key]
+            for name, value in noted.items():
+                setattr(LlamaCppBackend, name, copy.copy(value))
+            return list(rows)
+        rows = read(binary, for_llama_server = for_llama_server)
+        if cards is not None:
+            noted = {name: copy.copy(getattr(LlamaCppBackend, name, None)) for name in notes}
+            cards[key] = list(rows), noted
+        return rows
+
+    return wrapped
 
 
 class _PlanLogger:
@@ -6926,6 +6956,8 @@ def _trial_backend(backend):
     # The load holds this lock around its own plan.
     twin._lock = threading.Lock()
     twin._kill_process = lambda **_kwargs: None
+    # The user's own plan has already waited for the last server's memory.
+    twin._last_kill_monotonic = 0.0
     twin._llama_log_fh = twin._llama_log_path = None
     twin._cpu_fallback_runtime, twin._pending_cpu_fallback_cleanups = None, []
     # The searches below the comparison start from nothing, as in a load of its own.
@@ -7001,6 +7033,7 @@ def _plan_again_as_auto(load: Callable):
 
         with self._serial_load_lock:
             _AS_AUTO_PLAN.compare = _winner
+            _AS_AUTO_PLAN.cards = {}
             try:
                 try:
                     return load(self, intent, load_cancel_event = load_cancel_event)
@@ -7024,7 +7057,7 @@ def _plan_again_as_auto(load: Callable):
                 return load(self, intent, load_cancel_event = load_cancel_event)
             finally:
                 _say_held_lines()
-                _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = None
+                _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = _AS_AUTO_PLAN.cards = None
 
     return wrapped
 
@@ -32081,6 +32114,7 @@ class LlamaCppBackend:
         return set(ids) if ids and len(ids) == 1 and set(ids) <= physical_ids else None
 
     @staticmethod
+    @_cards_once_for_trials
     def _get_gpu_memory(
         binary: Optional[str] = None, *, for_llama_server: bool = False
     ) -> list[tuple[int, int, int]]:
@@ -47501,6 +47535,9 @@ class LlamaCppBackend:
                 since_kill = self._last_kill_monotonic,
                 baseline = getattr(self, "_last_kill_vram_baseline", None),
             )
+            if _AS_AUTO_PLAN.cards and not _AS_AUTO_PLAN.silent:
+                # Read while the last server's memory was still coming back.
+                _AS_AUTO_PLAN.cards.clear()
 
             # ── Phase 3: start llama-server (under lock) ──────────────
             with self._lock:
