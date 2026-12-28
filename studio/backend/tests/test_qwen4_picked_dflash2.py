@@ -41,15 +41,20 @@ def plans(tmp_path_factory):
         "q5_free": {**seen, "spec": "dflash", "kv": "q5_0"},
         "q8_3": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 3},
         "q8_5": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 5},
-        "f16_2": {**seen, "spec": "dflash", "n_parallel": 2},
-        "f16_4": {**seen, "spec": "dflash", "n_parallel": 4},
         "auto4_np3": {**seen, "n_parallel": 4, "extra_args": ["--parallel", "3"]},
         "auto4_np8": {**seen, "n_parallel": 4, "extra_args": ["-np", "8"]},
         "auto3_np4": {**seen, "n_parallel": 3, "extra_args": ["--parallel", "4"]},
         "auto4_ub": {**seen, "n_parallel": 4, "n_ubatch": 512},
         "auto4_text": {**seen, "n_parallel": 4, "disable_vision": True},
         "auto4_q8": {**seen, "n_parallel": 4, "kv": "q8_0"},
+        "q8_2": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 2},
         "q8_4": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 4},
+        "f16_2": {**seen, "spec": "dflash", "n_parallel": 2},
+        "f16_4": {**seen, "spec": "dflash", "n_parallel": 4},
+        "f16_3": {**seen, "spec": "dflash", "n_parallel": 3},
+        "f16_5": {**seen, "spec": "dflash", "n_parallel": 5},
+        "mtp_2": {**seen, "spec": "mtp", "n_parallel": 2},
+        "mtp_4": {**seen, "spec": "mtp", "n_parallel": 4},
     }
     small = {**big, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "free_mib": 24126}
     profiles = {
@@ -95,12 +100,24 @@ def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
     assert 0.92 * ctx[1] <= ctx[0] < ctx[1]
 
 
-@pytest.mark.parametrize("cell,ctx", [("auto2", 190464), ("auto4", 181248), ("q8_4", 309248)])
+@pytest.mark.parametrize(
+    "cell,ctx",
+    [
+        ("auto2", 190464),
+        ("auto4", 181248),
+        ("mtp_2", 190464),
+        ("mtp_4", 181248),
+        ("q8_2", 326144),
+        ("q8_4", 309248),
+        ("f16_2", 205824),
+        ("f16_4", 196608),
+    ],
+)
 def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
     new, old, no_limit = plans[cell]
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == str(ctx)
     more = ["--ubatch-size", "1024"]
-    if cell != "q8_4":
+    if cell.startswith(("auto", "mtp")):
         more += ["--spec-draft-n-ubatch", "512"]
     args = list(new[2])
     for flag, value in zip(more[::2], more[1::2]):
@@ -110,8 +127,8 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
     assert args == old[2]
     assert new[0]["env_added"] == old[0]["env_added"]
     assert new[0]["env_added"]["LLAMA_QSA_ALLFIT_MAX_TOKENS"] == "64"
-    # Without the limit a picture beside a long chat fills the card.
-    assert _ub(no_limit) == "512"
+    # Without the limit a picture beside a long chat fills the card: 512, or less context for 1024.
+    assert _ub(no_limit) == "512" or int(H.flag(no_limit[2], "-c")) < ctx
 
 
 @pytest.mark.parametrize(
@@ -138,7 +155,7 @@ def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
 
 
-@pytest.mark.parametrize("cell,ctx", [("f16_2", 193792), ("f16_4", 184832), ("q8_3", 292352)])
+@pytest.mark.parametrize("cell,ctx", [("f16_3", 189440), ("f16_5", 180480), ("q8_3", 292352)])
 def test_dflash_picked_for_other_launches_stays_as_it_was(plans, cell, ctx):
     new = plans[cell][0]
     assert (_ub(new), H.flag(new[2], "-c")) == ("1024", str(ctx))

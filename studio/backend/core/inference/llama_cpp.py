@@ -13746,7 +13746,14 @@ _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE = 0.92
 # stayed free. Linux and other launches have no run.
 _QWEN4_SEVERAL_CHATS_UBATCH = 1024
 _QWEN4_SEVERAL_CHATS_MEASURED = frozenset(
-    {(2, "draft-mtp", "f16"), (4, "draft-mtp", "f16"), (4, "draft-dflash", "q8_0")}
+    {
+        (2, "draft-mtp", "f16"),
+        (4, "draft-mtp", "f16"),
+        (2, "draft-dflash", "f16"),
+        (4, "draft-dflash", "f16"),
+        (2, "draft-dflash", "q8_0"),
+        (4, "draft-dflash", "q8_0"),
+    }
 )
 _QWEN4_SEVERAL_CHATS_CARD_MIB = (30 * 1024, 34 * 1024)
 _QSA_ALLFIT_LIMIT_ENV = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
@@ -57007,9 +57014,40 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
+                        _res_several_chats = (
+                            _res_grows
+                            and not _res_fits
+                            and _res_ub_switch == "auto"
+                            and _res_arch == "qwen4exp"
+                            and _res_n == 1
+                            and _mtp_will_engage
+                            and mmproj_size
+                            and not _res_by_opt_in
+                            and not explicit_ctx
+                            and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+                            and not any(
+                                str(os.environ.get(name) or "").strip()
+                                for name in _CTX_OVERRIDE_ENVS
+                            )
+                            and int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                            < _QWEN4_SEVERAL_CHATS_UBATCH
+                            and _extra_args_n_parallel(extra_args, {}) in (None, n_parallel)
+                            and self._qwen4_several_chats_ubatch(
+                                binary,
+                                gguf_path or model_path,
+                                _res_on[0][0],
+                                total_by_idx.get(_res_on[0][0]),
+                                (
+                                    int(n_parallel or 1),
+                                    "draft-mtp" if _engaged_is_mtp else f"draft-{_mtp_effective}",
+                                    (_scratch_cache_type_kv or "f16").lower(),
+                                ),
+                            )
+                        )
                         if (
                             _res_grows
                             and not _res_fits
+                            and not _res_several_chats
                             and _res_ub_switch == "auto"
                             and _res_arch == "qwen4exp"
                             and _res_n == 1
@@ -57251,37 +57289,7 @@ class LlamaCppBackend:
                                     _res_env,
                                     _res_from,
                                 )
-                            elif (
-                                _res_grows
-                                and _res_arch == "qwen4exp"
-                                and _res_ub_switch == "auto"
-                                and _res_n == 1
-                                and _mtp_will_engage
-                                and mmproj_size
-                                and not _res_by_opt_in
-                                and not explicit_ctx
-                                and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
-                                and not any(
-                                    str(os.environ.get(name) or "").strip()
-                                    for name in _CTX_OVERRIDE_ENVS
-                                )
-                                and int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
-                                < _QWEN4_SEVERAL_CHATS_UBATCH
-                                and _extra_args_n_parallel(extra_args, {}) in (None, n_parallel)
-                                and self._qwen4_several_chats_ubatch(
-                                    binary,
-                                    gguf_path or model_path,
-                                    _res_on[0][0],
-                                    total_by_idx.get(_res_on[0][0]),
-                                    (
-                                        int(n_parallel or 1),
-                                        "draft-mtp"
-                                        if _engaged_is_mtp
-                                        else f"draft-{_mtp_effective}",
-                                        (_scratch_cache_type_kv or "f16").lower(),
-                                    ),
-                                )
-                            ):
+                            elif _res_grows and _res_several_chats:
                                 # The plan keeps the prices of 512.
                                 n_ubatch = _QWEN4_SEVERAL_CHATS_UBATCH
                                 self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
