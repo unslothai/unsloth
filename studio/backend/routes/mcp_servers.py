@@ -54,6 +54,8 @@ from core.inference.mcp_client import (
     close_mcp_sessions,
     complete_oauth_signin,
     connection_error_detail,
+    connection_headers,
+    may_be_local,
     allowed_tool_names,
     mcp_server_snapshot_guard,
     disabled_tool_names,
@@ -703,7 +705,7 @@ def list_mcp_servers(
     rows = mcp_servers_db.list_servers()
     if via_api_key or no_credential:
         # url/headers hold argv/env secrets; blanking url allows bogus commands on update.
-        rows = [row for row in rows if not is_stdio(row["url"])]
+        rows = [row for row in rows if not may_be_local(row)]
     return [
         _row_to_response(row, include_headers = not (via_api_key or no_credential)) for row in rows
     ]
@@ -980,7 +982,7 @@ def _validated_edits(
     if not changes:
         raise HTTPException(status_code = 400, detail = "No fields to update")
     # Check both directions before any side effect; API keys must not repoint http rows or edit stdio env
-    if is_stdio(old["url"]) or is_stdio(changes.get("url", old["url"])):
+    if may_be_local(old) or is_stdio(changes.get("url", old["url"])):
         require_ui_session_for_local_commands(via_api_key)
     # Repointing either way; plain edits such as is_enabled stay open to API keys, as for any http row.
     if "url" in changes and (is_studio_tools(old["url"]) or is_studio_tools(changes["url"])):
@@ -1015,6 +1017,8 @@ def _validated_edits(
     )
     if moved or (turned_on and (via_api_key or no_credential)):
         changes.setdefault("shared_with_agents", None)
+    if changes.keys() & set(mcp_servers_db.SECRET_COLUMNS):
+        mcp_servers_db.require_readable(old)
     return changes
 
 
@@ -1039,8 +1043,6 @@ async def update_mcp_server(
 async def _apply_server_update(old, payload, via_api_key, no_credential):
     server_id = old["id"]
     changes = _validated_edits(old, payload, via_api_key, no_credential)
-    # Before the old sign-in is cleared below.
-    mcp_servers_db.keep_unreadable_secrets(server_id, changes)
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
     }
@@ -1070,7 +1072,7 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
         # That await hands the loop to other requests.
         current = mcp_servers_db.get_server(server_id)
         if current is not None and (
-            is_stdio(current["url"]) or is_stdio(changes.get("url", current["url"]))
+            may_be_local(current) or is_stdio(changes.get("url", current["url"]))
         ):
             require_ui_session_for_local_commands(via_api_key)
     if old.get("pending_setup"):
@@ -1105,7 +1107,7 @@ async def delete_mcp_server(
             status_code = 400, detail = "Managed integrations cannot be deleted; disable them instead."
         )
     # Same rule as update: an API key cannot touch a stdio row.
-    if is_stdio(old["url"]):
+    if may_be_local(old):
         require_ui_session_for_local_commands(via_api_key)
     mcp_connectors.cancel_server_flows(server_id)
     if old.get("use_oauth"):
@@ -1188,7 +1190,7 @@ def list_mcp_server_tools(
     server = mcp_servers_db.get_server(server_id)
     if not server:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
-    if is_stdio(server["url"]):
+    if may_be_local(server):
         require_ui_session_for_local_commands(via_api_key)
     restore_tools(server)
     tools = get_cached_tools(server_id)
@@ -1234,7 +1236,7 @@ async def refresh_mcp_server_tools(
             detail = f"Use the managed integration Test action to check {server['display_name']} readiness.",
         )
     # Refresh uses the stored address.
-    if is_stdio(server["url"]):
+    if may_be_local(server):
         require_ui_session_for_local_commands(via_api_key)
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
@@ -1266,7 +1268,7 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         with capture_stdio_stderr(server["url"], stderr):
             tools = await list_tools_async(
                 url = server["url"],
-                headers = parse_server_headers(server),
+                headers = connection_headers(server),
                 timeout = probe_timeout(server["url"], use_oauth, server.get("oauth_flow")),
                 use_oauth = use_oauth,
                 **oauth_client_kwargs(server),
@@ -1799,6 +1801,8 @@ async def test_mcp_server(
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
     saved = mcp_servers_db.get_server(payload.server_id) if payload.server_id else None
+    if saved:
+        mcp_servers_db.require_readable(saved)
     restored = _restore_masked_token(saved, url, use_oauth, headers) if saved else None
     if restored is not None:
         headers = restored
@@ -1923,7 +1927,7 @@ def _ui_server_or_404(server_id: str, via_api_key: bool) -> dict:
     if not server.get("is_enabled"):
         raise HTTPException(status_code = 400, detail = "MCP server is disabled")
     # Managed editors run code here over loopback HTTP, so they take the stdio gate too.
-    if is_stdio(server["url"]) or server.get("builtin_id") in editors.EDITORS:
+    if may_be_local(server) or server.get("builtin_id") in editors.EDITORS:
         require_ui_session_for_local_commands(via_api_key)
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
@@ -1965,7 +1969,7 @@ async def _warm_tool_cache(server: dict) -> None:
             try:
                 tools = await list_tools_async(
                     url = url,
-                    headers = parse_server_headers(server),
+                    headers = connection_headers(server),
                     timeout = probe_timeout(url, use_oauth, server.get("oauth_flow")),
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
@@ -1996,7 +2000,7 @@ def _ui_call_kwargs(
     from core.inference.tools import mcp_project_excludes, mcp_session_scope
     return {
         "url": server["url"],
-        "headers": parse_server_headers(server),
+        "headers": connection_headers(server),
         "timeout": _UI_TIMEOUT,
         "use_oauth": bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
@@ -2258,6 +2262,7 @@ async def start_oauth_sign_in(
         )
     converting = bool(payload.edits and payload.edits.use_oauth is True)
     server = _oauth_row_or_404(server_id, converting = converting)
+    mcp_servers_db.require_readable(server)
     original = server
     staged = None
     if payload.edits:

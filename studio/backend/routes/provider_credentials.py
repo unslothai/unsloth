@@ -81,7 +81,7 @@ def resolve_provider_api_key_or_400(
     try:
         saved_provider_id = provider_id if allow_saved_key else None
         if prefer_saved_key and saved_provider_id:
-            saved_key = credential_secrets.get_provider_api_key(saved_provider_id)
+            saved_key = credential_secrets.get_provider_api_key(saved_provider_id, strict = True)
             if saved_key is not None:
                 return saved_key
         return credential_secrets.resolve_provider_api_key(saved_provider_id, encrypted_api_key)

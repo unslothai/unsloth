@@ -139,6 +139,8 @@ from core.inference.mcp_client import (
     note_probe_problem,
     oauth_client_kwargs,
     oauth_storage_kwargs,
+    connection_headers,
+    may_be_local,
     parse_server_headers,
     parse_stdio_command,
     probe_refusal,
@@ -162,6 +164,7 @@ from utils.account_context import (
     is_owner_context,
 )
 from utils.current_date_prompt_settings import strip_current_date_update_note
+from utils.encryption_support import EncryptionUnavailable
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import (
@@ -15585,7 +15588,7 @@ def _mcp_searched_names(messages: list[dict]) -> list[str]:
 
 def _runs_local_mcp(server: dict) -> bool:
     """Managed editors count too: their loopback tools run code here."""
-    return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
+    return may_be_local(server) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
 def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
@@ -16224,7 +16227,7 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
         oauth["oauth_flow"] = OAUTH_FLOW_WEB
     return await list_tools_async(
         url = server["url"],
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         timeout = probe_timeout(
             server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
         ),
@@ -16899,7 +16902,10 @@ def execute_tool(
             )
             return fit_output(_drop_forged_ui_sentinels(result))
         mcp_scope = mcp_session_scope(session_id, thread_id)
-        headers = parse_server_headers(server)
+        try:
+            headers = connection_headers(server)
+        except EncryptionUnavailable as exc:
+            return f"Error: {exc}"
         url = server["url"]
         use_oauth = bool(server.get("use_oauth"))
         mapping = (

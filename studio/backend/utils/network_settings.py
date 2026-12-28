@@ -58,6 +58,8 @@ class NetworkSettings:
     proxy_url: str = ""
     proxy_password: str = field(default = "", repr = False)
     proxy_bypass: tuple[str, ...] = ()
+    # The saved password as stored, while the library that decrypts it does not load.
+    sealed_password: str = field(default = "", repr = False)
 
 
 def _capture_inherited_env() -> dict[str, str | None]:
@@ -183,16 +185,21 @@ def _load() -> NetworkSettings:
     mode = stored.get("proxy_mode")
     if mode not in PROXY_MODES or (mode == CUSTOM and not url):
         mode = SYSTEM
-    password = ""
+    password = sealed = ""
     if value := stored.get("proxy_password"):
         from storage.credential_secrets import is_sealed, unseal
+        from utils.encryption_support import EncryptionUnavailable
         if is_sealed(value):
-            password = unseal(*_PROXY_SECRET, value) or ""
+            try:
+                password = unseal(*_PROXY_SECRET, value) or ""
+            except EncryptionUnavailable:
+                sealed = value
     return NetworkSettings(
         proxy_mode = mode,
         proxy_url = url,
         proxy_password = password,
         proxy_bypass = tuple(h for h in stored.get("proxy_bypass") or () if isinstance(h, str)),
+        sealed_password = sealed,
     )
 
 
@@ -204,30 +211,17 @@ def get_network_settings() -> NetworkSettings:
         return NetworkSettings()
 
 
-def _unreadable_password(proxy_url: str) -> str:
-    """The saved password of the same proxy while its library does not load: nobody saw it, so nobody removed it."""
-    from storage.credential_secrets import is_sealed
-    from utils.encryption_support import encryption_available
-
-    stored = _read_stored()
-    value = stored.get("proxy_password")
-    if is_sealed(value) and stored.get("proxy_url") == proxy_url and not encryption_available():
-        return value
-    return ""
-
-
 def _save(settings: NetworkSettings) -> None:
     from storage.studio_db import upsert_app_settings
     from storage.credential_secrets import seal
 
     password = settings.proxy_password
-    sealed = (
-        seal(*_PROXY_SECRET, password) if password else _unreadable_password(settings.proxy_url)
-    )
     stored = {
         "proxy_mode": settings.proxy_mode,
         "proxy_url": settings.proxy_url,
-        "proxy_password": sealed,
+        "proxy_password": (
+            seal(*_PROXY_SECRET, password) if password else settings.sealed_password
+        ),
         "proxy_bypass": list(settings.proxy_bypass),
     }
     run_as(OWNER, upsert_app_settings, {SETTINGS_KEY: stored}, read_back = False)
@@ -261,6 +255,12 @@ def apply_network_settings(settings: Optional[NetworkSettings] = None) -> None:
         settings = settings or get_network_settings()
         if _write_env(_proxy_env(settings)):
             _refresh_clients(settings.proxy_mode)
+
+
+def apply_again() -> None:
+    """The saved proxy password became readable while Studio runs."""
+    if _inherited_env is not None:
+        threading.Thread(target = apply_network_settings, daemon = True).start()
 
 
 def _refresh_clients(mode: str) -> None:
@@ -376,7 +376,8 @@ def _changed(settings: NetworkSettings, changes: Mapping[str, Any]) -> NetworkSe
         settings = replace(settings, proxy_mode = mode)
     if (value := changes.get("proxy_url")) is not None:
         url, password = _parse_proxy(value, settings)
-        settings = replace(settings, proxy_url = url, proxy_password = password)
+        sealed = settings.sealed_password if url == settings.proxy_url else ""
+        settings = replace(settings, proxy_url = url, proxy_password = password, sealed_password = sealed)
     if (value := changes.get("proxy_bypass")) is not None:
         settings = replace(settings, proxy_bypass = _parse_bypass(value))
     if settings.proxy_mode == CUSTOM and not settings.proxy_url:

@@ -48,7 +48,9 @@ def require_encryption() -> None:
             import cryptography.hazmat.primitives.ciphers.aead  # noqa: F401
         except ImportError as error:
             raise EncryptionUnavailable(_remember(error)) from error
-        _refused = None
+        came_back, _refused = _refused is not None, None
+    if came_back and (network := sys.modules.get("utils.network_settings")) is not None:
+        network.apply_again()
 
 
 def encryption_available() -> bool:

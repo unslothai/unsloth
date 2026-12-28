@@ -15,11 +15,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from auth.storage import get_or_create_credential_encryption_key
-from utils.encryption_support import (
-    EncryptionUnavailable,
-    encryption_available,
-    require_encryption,
-)
+from utils.encryption_support import EncryptionUnavailable, require_encryption
 from utils.paths import ensure_dir, studio_db_path
 
 logger = logging.getLogger(__name__)
@@ -134,6 +130,7 @@ def seal(credential_kind: str, scope_id: str, plaintext: str) -> str:
 
 
 def unseal(credential_kind: str, scope_id: str, value: str) -> Optional[str]:
+    """Raises EncryptionUnavailable: None means lost, and callers replace or drop a lost value."""
     try:
         raw = base64.b64decode(value[len(_SEALED) :], validate = True)
         plaintext = _cipher().decrypt(
@@ -141,7 +138,7 @@ def unseal(credential_kind: str, scope_id: str, value: str) -> Optional[str]:
         )
         return plaintext.decode("utf-8")
     except EncryptionUnavailable:
-        return None
+        raise
     except Exception:
         logger.warning(
             "Saved credential is unreadable; re-entry is required (kind=%s)", credential_kind
@@ -200,8 +197,14 @@ def insert_secret_if_absent(credential_kind: str, scope_id: str, plaintext: str)
         conn.close()
 
 
-def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Optional[str], bool]":
-    """One read gives the secret and presence together; absent authorizes, but unreadable must not."""
+def get_secret_with_presence(
+    credential_kind: str,
+    scope_id: str,
+    *,
+    strict: bool = False,
+) -> "tuple[Optional[str], bool]":
+    """One read gives the secret and presence together; absent authorizes, but unreadable must not.
+    With strict, a saved secret whose library Windows refuses raises EncryptionUnavailable."""
     conn = get_connection()
     try:
         row = conn.execute(
@@ -226,6 +229,8 @@ def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Opti
         )
         return (plaintext.decode("utf-8"), True)
     except EncryptionUnavailable:
+        if strict:
+            raise
         return (None, True)
     except Exception:
         logger.warning(
@@ -235,14 +240,21 @@ def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Opti
         return (None, True)
 
 
-def get_secret(credential_kind: str, scope_id: str) -> Optional[str]:
-    return get_secret_with_presence(credential_kind, scope_id)[0]
+def get_secret(
+    credential_kind: str,
+    scope_id: str,
+    *,
+    strict: bool = False,
+) -> Optional[str]:
+    return get_secret_with_presence(credential_kind, scope_id, strict = strict)[0]
 
 
 def has_secret(credential_kind: str, scope_id: str) -> bool:
     """True also for a key that only waits for its library: whoever moves its connection must know of it."""
-    value, stored = get_secret_with_presence(credential_kind, scope_id)
-    return value is not None or (stored and not encryption_available())
+    try:
+        return get_secret(credential_kind, scope_id, strict = True) is not None
+    except EncryptionUnavailable:
+        return True
 
 
 def secret_row_exists(credential_kind: str, scope_id: str) -> bool:
@@ -321,13 +333,13 @@ def delete_hf_token() -> bool:
     return delete_secret(HF_TOKEN_KIND, HF_TOKEN_SCOPE)
 
 
-def get_provider_api_key(provider_id: str) -> Optional[str]:
-    key = get_secret(PROVIDER_API_KEY_KIND, provider_id)
+def get_provider_api_key(provider_id: str, *, strict: bool = False) -> Optional[str]:
+    key = get_secret(PROVIDER_API_KEY_KIND, provider_id, strict = strict)
     if key is None and _owner_shared_provider(provider_id):
         from utils.account_context import OWNER, run_as
 
         # Server-side only: no route returns a saved key.
-        key = run_as(OWNER, get_secret, PROVIDER_API_KEY_KIND, provider_id)
+        key = run_as(OWNER, get_secret, PROVIDER_API_KEY_KIND, provider_id, strict = strict)
     return key
 
 
@@ -375,8 +387,5 @@ def resolve_provider_api_key(provider_id: Optional[str], encrypted_api_key: Opti
         from core.inference.key_exchange import decrypt_api_key
         return decrypt_api_key(encrypted_api_key)
     if provider_id:
-        key = get_provider_api_key(provider_id)
-        if key is None and provider_api_key_saved(provider_id):
-            require_encryption()
-        return key or ""
+        return get_provider_api_key(provider_id, strict = True) or ""
     return ""

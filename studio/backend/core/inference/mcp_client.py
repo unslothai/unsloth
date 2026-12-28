@@ -860,11 +860,12 @@ def connection_error_detail(
 ) -> str:
     from fastapi import HTTPException
     from utils.code_integrity import refused_library_message
+    from utils.encryption_support import EncryptionUnavailable
     from utils.utils import safe_curated_detail
 
     chain = _error_chain(error)
     for item in chain:
-        if isinstance(item, (McpAccessRefused, McpSignInRequired)):
+        if isinstance(item, (McpAccessRefused, McpSignInRequired, EncryptionUnavailable)):
             return str(item)
         if isinstance(item, HTTPException) and isinstance(item.detail, str):
             return item.detail
@@ -943,6 +944,20 @@ def parse_server_headers(server: dict) -> Optional[dict]:
     except (json.JSONDecodeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def connection_headers(server: dict) -> Optional[dict]:
+    """To connect with: raises instead of leaving out a saved token that Windows keeps unreadable."""
+    from storage.mcp_servers_db import require_readable
+
+    require_readable(server)
+    return parse_server_headers(server)
+
+
+def may_be_local(server: dict) -> bool:
+    """An address that cannot be read can be a command, so it keeps the rules of one."""
+    from storage.mcp_servers_db import UNREADABLE_ADDRESS
+    return is_stdio(server["url"]) or server["url"] == UNREADABLE_ADDRESS
 
 
 def _oauth_store():
