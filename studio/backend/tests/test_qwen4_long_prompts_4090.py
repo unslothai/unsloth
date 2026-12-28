@@ -52,7 +52,6 @@ def test_only_the_timed_switches_are_added(plans, cell, more):
     assert new[2] == old[2]
     before = {k: v for k, v in old[0]["env_added"].items() if k != "UNSLOTH_ROWS_AHEAD"}
     assert new[0]["env_added"] == {**before, **more}
-    # A free card gets the short mask from the compact indexer.
     assert ("LLAMA_QSA_COMPACT_INDEXER" in before) == (cell == "free")
 
 

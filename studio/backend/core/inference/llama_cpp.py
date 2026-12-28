@@ -20931,8 +20931,6 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
-    # The CPU work between two prompt groups is done ahead or not at all. RTX 4090, 32K and 60K prompts: 1.07x and
-    # 1.08x on a free card; with 8-bit K/V beside a desktop 1.08x and 1.13x, both rows together.
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
         "UNSLOTH_ROWS_AHEAD",
