@@ -191,3 +191,33 @@ def test_large_files_only_after_a_refusal(place, load, monkeypatch):
 def test_it_runs_as_a_script_with_the_standard_library_only():
     done = subprocess.run([sys.executable, "-I", "-S", str(MODULE), "."], capture_output = True)
     assert done.returncode == 0 and not done.stderr
+
+
+def test_the_hook_survives_the_libraries_of_its_own_client(tmp_path, monkeypatch):
+    # The client imports _hashlib and _socket, so the hook is called again while it loads the client.
+    hook = tmp_path / "_windows_refused_libraries.py"
+    hook.write_bytes((MODULE.parent / hook.name).read_bytes())
+    (tmp_path / MODULE.name).write_text(
+        "import sys\n"
+        "answer = sys.modules['_hook_under_test']._signed_copy('_socket.pyd')\n"
+        "before_load = lambda file, refused = False: answer is False\n"
+    )
+    spec = importlib.util.spec_from_file_location("_hook_under_test", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "_hook_under_test", module)
+    monkeypatch.setattr(module, "_smart_app_control_is_on", lambda: True)
+    assert module._signed_copy("first.pyd") and module._signed_copy("second.pyd")
+
+
+def test_the_hook_loads_no_client_without_smart_app_control(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "_hook_under_test", MODULE.with_name("_windows_refused_libraries.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "_smart_app_control_is_on", lambda: False)
+    monkeypatch.setattr(
+        module.importlib.util, "spec_from_file_location", lambda *a, **k: pytest.fail("loaded")
+    )
+    assert not module._signed_copy("first.pyd")

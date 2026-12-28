@@ -8,6 +8,7 @@ day. Our copies are the same files with a signature added. They are found by the
 file that is not in the list, or that somebody changed, stays as it is. Stdlib only: Studio and the installers load
 this file by path."""
 
+import encodings.idna  # noqa: F401  a first import during a download could wait for a thread that waits for it
 import hashlib
 import io
 import json

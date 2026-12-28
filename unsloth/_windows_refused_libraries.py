@@ -96,15 +96,19 @@ def _signed_copy(file, refused = False):
     """True when the file, or one of its package, now carries Unsloth's signature. Quiet without Smart App Control."""
     global _signed_files
     if _signed_files is None:
+        _signed_files = False  # its own imports (_hashlib, _socket) come through this hook too
+        if not _smart_app_control_is_on():
+            return False
         try:
             path = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "_windows_signed_files.py"
             )
             spec = importlib.util.spec_from_file_location("_unsloth_windows_signed_files", path)
-            _signed_files = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(_signed_files)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _signed_files = module
         except Exception:
-            _signed_files = False
+            pass
     return bool(_signed_files) and _signed_files.before_load(file, refused)
 
 
