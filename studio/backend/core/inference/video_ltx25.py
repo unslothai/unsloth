@@ -2364,18 +2364,35 @@ def stop_early_pins(client: Any) -> None:
 _SERVER_LOAD_EXTRA_MIB = 10 * 1024
 
 
-def server_weights_mib(plan: Any, te_quant: Optional[str]) -> Optional[int]:
+def server_weights_mib(plan: Any) -> Optional[int]:
     """The plan's weights without the text encoder, which its own process loads."""
+    encoder_mib = encoder_weights_mib(plan)
     try:
-        encoder_gb = LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB
-        rest = int(plan.estimates["model_dense_mib"]) - int(encoder_gb * 1e9 / (1 << 20))
+        rest = int(plan.estimates["model_dense_mib"]) - encoder_mib
         return rest if rest > 0 else None
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
 
+def encoder_weights_mib(plan: Any) -> Optional[int]:
+    """As the plan counts it: at full size when no ready-made INT8 file exists and INT8 is made from the full model."""
+    try:
+        return int(plan.estimates["text_encoder_dense_mib"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def encoder_counts_on_the_server(client: Any, device: str) -> bool:
+    """The encoder process on this PC decides by the server's weights, so a load of other weights starts it again."""
+    if "server_takes_mib" not in (getattr(client, "config", None) or {}):
+        return False
+    from .diffusion_fast_load import _windows_rocm_igpu_ring
+
+    return _windows_rocm_igpu_ring(device)
+
+
 def _windows_memory_beside_worker(
-    weights_mib: Optional[int], te_quant: Optional[str], device: str
+    weights_mib: Optional[int], encoder_mib: Optional[int], device: str
 ) -> dict:
     """What Windows can promise now, and what the server takes of it from now on: each weight as file and as copy.
     Where the GPU's own memory takes both models, each process gives its file view back before it copies."""
@@ -2390,8 +2407,7 @@ def _windows_memory_beside_worker(
         own = rocm_windows_apu_own_free_bytes(device)
     except Exception:  # noqa: BLE001 - no reading: the encoder process keeps the plain copy
         return {}
-    encoder_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9 / (1 << 20))
-    if own is None or int(weights_mib) + encoder_mib > own >> 20:
+    if own is None or not encoder_mib or int(weights_mib) + encoder_mib > own >> 20:
         return {
             "windows_free_mib": free_mib,
             "server_takes_mib": 2 * int(weights_mib) + _SERVER_LOAD_EXTRA_MIB,
@@ -2422,6 +2438,7 @@ def start_text_encoder(
     bind_device: bool = False,
     hosted_only: bool = False,
     server_weights_mib: Optional[int] = None,
+    encoder_weights_mib: Optional[int] = None,
 ) -> Ltx25TextEncoderClient:
     venv_dir = ensure_text_encoder_sidecar()
     te_prequant = None
@@ -2465,7 +2482,9 @@ def start_text_encoder(
     if share > 0:
         client.config["vram_reserve_share"] = share
     if resident:
-        client.config.update(_windows_memory_beside_worker(server_weights_mib, te_quant, device))
+        client.config.update(
+            _windows_memory_beside_worker(server_weights_mib, encoder_weights_mib, device)
+        )
         if client.config.get("wait_for_server"):
             logger.info("video.ltx25_te: the encoder loads after the video model (little RAM)")
     if bind_device:

@@ -149,20 +149,19 @@ _HANDED = ("windows_free_mib", "server_takes_mib")
 
 
 @pytest.mark.parametrize(
-    "free_mib, own, waits",
+    "free_mib, own, encoder_mib, waits",
     [
-        (77_000, 90 << 30, True),  # 32 GB of RAM beside 96 GB for the GPU
-        (
-            90_000,
-            90 << 30,
-            False,
-        ),  # each weight counts once: a file view goes before its copy comes
-        (77_000, 60 << 30, None),  # both models do not fit there: as on a GPU that shares the RAM
-        (77_000, None, None),
+        (77_000, 90 << 30, 12_493, True),  # 32 GB of RAM beside 96 GB for the GPU
+        # each weight counts once: a file view goes before its copy comes
+        (90_000, 90 << 30, 12_493, False),
+        (90_000, 90 << 30, 22_792, True),  # no ready-made INT8 file: the full encoder is read
+        # both models do not fit there: as on a GPU that shares the RAM
+        (77_000, 60 << 30, 12_493, None),
+        (77_000, None, 12_493, None),
     ],
 )
 def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
-    monkeypatch, free_mib, own, waits
+    monkeypatch, free_mib, own, encoder_mib, waits
 ):
     from core.inference import windows_free_pages
 
@@ -181,6 +180,7 @@ def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
         resident = True,
         te_quant = "int8",
         server_weights_mib = 50_000,
+        encoder_weights_mib = encoder_mib,
     )
     assert client.config.get("wait_for_server") == waits
     assert client.config.get("read_only_views") == (None if waits is None else True)
@@ -194,8 +194,18 @@ def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
 
 
 def test_the_servers_share_is_the_plan_without_the_encoder():
-    plan = types.SimpleNamespace(estimates = {"model_dense_mib": 46_000})
-    assert L.server_weights_mib(plan, "int8") == 46_000 - int(13.1e9 / 2**20)
-    assert L.server_weights_mib(plan, None) == 46_000 - int(23.9e9 / 2**20)
-    for estimates in ({}, {"model_dense_mib": None}, {"model_dense_mib": 9_000}, None):
-        assert L.server_weights_mib(types.SimpleNamespace(estimates = estimates), "int8") is None
+    # The plan counts the encoder at full size where INT8 has to be made from it.
+    for encoder in (12_493, 22_792):
+        plan = types.SimpleNamespace(
+            estimates = {"model_dense_mib": 40_000 + encoder, "text_encoder_dense_mib": encoder}
+        )
+        assert L.server_weights_mib(plan) == 40_000
+        assert L.encoder_weights_mib(plan) == encoder
+    for estimates in (
+        {},
+        {"model_dense_mib": None, "text_encoder_dense_mib": 12_493},
+        {"model_dense_mib": 46_000, "text_encoder_dense_mib": None},
+        {"model_dense_mib": 9_000, "text_encoder_dense_mib": 12_493},
+        None,
+    ):
+        assert L.server_weights_mib(types.SimpleNamespace(estimates = estimates)) is None
