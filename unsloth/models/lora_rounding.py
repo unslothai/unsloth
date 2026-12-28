@@ -20,10 +20,12 @@ __all__ = [
     "nearest_keeps_16bit",
     "nearest_keeps_gguf",
     "round_16bit",
+    "chance_16bit",
     "sample_rows",
     "keep_lora_in_torchao",
     "round_merged_on_grid",
     "GGUF_CODE_TYPES",
+    "GGUF_16BIT_TYPES",
 ]
 
 KEEP_LORA_ENV = "UNSLOTH_MERGE_ROUNDING"
@@ -62,6 +64,10 @@ def nearest_keeps_gguf(packed, ggml_type, delta):
     """`_nearest_keeps` for some rows of a GGUF tensor: they stand for the whole tensor."""
     from ..kernels.gguf_reference import GGML_BLOCK
 
+    dtype = GGUF_16BIT_TYPES.get(int(ggml_type))
+    if dtype is not None:
+        base = packed.contiguous().view(dtype).float()
+        return nearest_keeps_16bit(base, base + delta, dtype)
     blocks = packed.reshape(-1, GGML_BLOCK[int(ggml_type)][1])
     return _nearest_keeps(_gguf_steps(blocks, int(ggml_type), tuple(delta.shape))[2], delta)
 
@@ -112,6 +118,17 @@ def _ldexp(x, exponent):
 def round_16bit(merged, before, dtype, key):
     if nearest_keeps_16bit(before, sample_rows(merged), dtype):
         return merged.to(dtype)
+    return chance_16bit(merged, dtype, key)
+
+
+@torch.no_grad()
+def chance_16bit(
+    merged,
+    dtype,
+    key,
+    first_row = 0,
+):
+    """`first_row`: row offset into `key`, so parts round like the whole tensor."""
     out = torch.empty(merged.shape, dtype = dtype, device = merged.device)
     bits, lowest = (8, -133) if dtype == torch.bfloat16 else (11, -24)
     step = max(1, (_CHUNK_ELEMENTS >> 2) // merged.shape[1])
@@ -121,7 +138,7 @@ def round_16bit(merged, before, dtype, key):
         exponent = torch.frexp(part).exponent.sub_(bits).clamp_(min = lowest)
         steps = _ldexp(part.abs(), -exponent)
         steps.add_(
-            _chance(key, start, *part.shape, merged.device).clamp_(max = 1 - 2.0**-12)
+            _chance(key, first_row + start, *part.shape, merged.device).clamp_(max = 1 - 2.0**-12)
         ).floor_()
         out[start : start + step] = _ldexp(steps, exponent).copysign_(part)
     return out
@@ -516,6 +533,8 @@ GGUF_CODE_TYPES = {
     13: (32, 0, 31, _get_q5_k, _set_q5_k),
     14: (16, 0, 63, _get_q6_k, _set_q6_k),
 }
+
+GGUF_16BIT_TYPES = {1: torch.float16, 30: torch.bfloat16}
 
 
 def _gguf_steps(blocks, ggml_type, shape):

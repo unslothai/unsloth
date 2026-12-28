@@ -6604,8 +6604,17 @@ def _packed_gguf_requant_note(
     if not is_gguf_packed_model(model):
         return None
     of_the_base = {"q8_0": 8, "fast_quantized": 8, "q6_k": 14}
-    adapted = [getattr(m, "base_layer", None) for m in model.modules()]
-    base_types = {getattr(m, "ggml_type", None) for m in adapted}
+    base_types = set()
+    for m in model.modules():
+        base = (
+            m.get_base_layer() if hasattr(m, "get_base_layer") else getattr(m, "base_layer", None)
+        )
+        if getattr(base, "ggml_type", None) is not None:
+            base_types.add(base.ggml_type)
+        param = getattr(base, getattr(m, "parameter_name", "") or "", None)
+        if getattr(param, "packed_format", None) == "gguf":
+            from unsloth.models.gguf_packed import _stack_types
+            base_types.update(_stack_types(param.ggml_type))
 
     def loses(method):
         if same_types:
