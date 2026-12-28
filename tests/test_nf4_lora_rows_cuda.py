@@ -81,8 +81,10 @@ def _dtypes():
 def everywhere(monkeypatch):
     monkeypatch.setattr(L, "_ENV", "all")
     monkeypatch.setattr(L, "_TAKES", {})
+    L._least_rows.cache_clear()  # another test file may have asked before
     before = dict(L.STATS)
     yield lambda: {k: L.STATS[k] - before[k] for k in before}
+    L._least_rows.cache_clear()
 
 
 @needs_gpu
