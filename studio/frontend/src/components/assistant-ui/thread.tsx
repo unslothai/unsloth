@@ -409,7 +409,7 @@ import {
   PROMPT_QUEUE_STOP_EVENT,
 } from "@/features/chat/utils/prompt-queue-events";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import { saveMarkdownAsProjectSource } from "@/features/rag";
+import { filesOutsideProject, saveMarkdownAsProjectSource } from "@/features/rag";
 import {
   CONVERSATION_MARKDOWN_LABEL,
   CONVERSATION_HTML_LABEL,
@@ -9904,17 +9904,7 @@ const AssistantActionBar: FC = () => {
               {activeProjectId && (
                 <ActionBarMorePrimitive.Item
                   onSelect={() => {
-                    // Not getCopyText, which drops reasoning, tools and citations.
-                    const text = stripSearchImageTokens(
-                      replySourceMarkdown(
-                        aui.message().getState().content,
-                        toolResultModelText,
-                      ),
-                    );
-                    if (!text.trim()) {
-                      toast.info(translate("messageActions.toast.noContent"));
-                      return;
-                    }
+                    const { content } = aui.message().getState();
                     const state = aui.threadListItem().getState();
                     const title = state.title ? `${state.title} - reply` : "reply";
                     // activeProjectId can lag a thread switch, so resolve the destination from this thread.
@@ -9929,6 +9919,18 @@ const AssistantActionBar: FC = () => {
                           : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
+                        return;
+                      }
+                      // Not getCopyText, which drops reasoning, tools and citations.
+                      const text = stripSearchImageTokens(
+                        replySourceMarkdown(
+                          content,
+                          toolResultModelText,
+                          await filesOutsideProject(thread.projectId),
+                        ),
+                      );
+                      if (!text.trim()) {
+                        toast.info(translate("messageActions.toast.noContent"));
                         return;
                       }
                       await saveMarkdownAsProjectSource(

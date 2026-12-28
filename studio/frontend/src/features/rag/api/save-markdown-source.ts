@@ -2,12 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { toast } from "@/lib/toast";
-import { type IndexJob, terminalJobStatus } from "../types/rag";
+import { type IndexJob, terminalJobStatus, type UploadedDocument } from "../types/rag";
 import {
   announceProjectSourcesUpdated,
   getJob,
   invalidateProjectSources,
   isRagClientError,
+  listAllDocuments,
   uploadProjectDocument,
 } from "./rag-api";
 
@@ -103,6 +104,20 @@ export async function failedIngestions(
     if (job?.status === "failed") failed.push(`${filename}: ${job.error}`);
   }
   return failed;
+}
+
+// A deleted file may have been the project's, so only files that still exist count.
+export async function filesOutsideProject(projectId: string): Promise<Set<string>> {
+  const documents = await listAllDocuments().catch(() => []);
+  const sameFile = (file: UploadedDocument) => `${file.sizeBytes} ${file.filename}`;
+  const held = new Set(
+    documents.filter((file) => file.projectId === projectId).map(sameFile),
+  );
+  return new Set(
+    documents
+      .filter((file) => file.projectId !== projectId && !held.has(sameFile(file)))
+      .map((file) => file.id),
+  );
 }
 
 export async function saveMarkdownAsProjectSource(

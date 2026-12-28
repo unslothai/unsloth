@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
@@ -44,6 +45,9 @@ import {
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
 import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
 import { readSrc } from "./helpers/kit.ts";
+
+register("./bundler-resolver.mjs", import.meta.url);
+const { withoutProjectPassages } = await import("../src/features/chat/utils/reply-source-markdown.ts");
 
 type Exporters = {
   rememberSideChatProject: (
@@ -210,6 +214,8 @@ function loadExporters(
     characterChatTranscript,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
+    withoutProjectPassages,
+    filesOutsideProject: async () => new Set(["kb"]),
     toolCallReplayArguments,
     codexLocalToolRoundId,
     startsNewCodexToolRound,
@@ -537,4 +543,34 @@ test("saving a chat to project sources leaves its system prompt out", async () =
   assert.equal(sources.length, 1);
   assert.ok(!sources[0].includes("## System"));
   assert.ok(sources[0].includes("Where is my refund?"));
+});
+
+test("a chat saved to project sources names the project's files, and only its exports copy them", async () => {
+  const PASSAGE = "Refunds take 14 days.";
+  const search = {
+    type: "tool-call",
+    toolCallId: "call_1",
+    toolName: "search_knowledge_base",
+    args: { query: "refund" },
+    result: `<chunk id="1" source="policy.md">\n${PASSAGE}\n</chunk>\n__RAG_SOURCES__:${JSON.stringify([
+      { citationId: 1, documentId: "own", filename: "policy.md", text: PASSAGE },
+      { citationId: 2, documentId: "kb", filename: "tone.md", text: "Stay polite." },
+    ])}`,
+  };
+  const stored = turns("support").map((message) =>
+    message.role === "assistant" ? { ...message, content: [search, ...message.content] } : message,
+  );
+  const sources: string[] = [];
+  const downloads: string[] = [];
+  const exporters = loadExporters(["support"], downloads, sources, {
+    listStoredChatMessages: async () => stored,
+  });
+
+  await exporters.saveConversationAsProjectSource("support", "billing", "Support");
+  assert.match(sources[0], /Ticket closed\./);
+  assert.match(sources[0], /\[1\] policy\.md\n\[2\] tone\.md\nStay polite\./);
+  assert.ok(!sources[0].includes(PASSAGE) && !sources[0].includes("__RAG_SOURCES__"));
+
+  await exporters.exportConversationMarkdown("support");
+  assert.ok(downloads[0].includes(PASSAGE));
 });

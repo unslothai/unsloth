@@ -27,7 +27,7 @@ const {
   invalidateProjectSources,
   subscribeProjectSourcesUpdated,
 } = await import("../src/features/rag/api/rag-api.ts");
-const { failedIngestions, saveMarkdownAsProjectSource } = await import(
+const { failedIngestions, filesOutsideProject, saveMarkdownAsProjectSource } = await import(
   "../src/features/rag/api/save-markdown-source.ts"
 );
 
@@ -257,4 +257,24 @@ test("the panel's list refetches once per change, and does not resurrect a row i
     /invalidateProjectSources\(projectId\);\n\s*await remove\(documentId\);/,
     "the delete path no longer invalidates before its own mutation",
   );
+});
+
+test("files outside a project are those it holds no copy of", async () => {
+  const file = (id: string, projectId: string | null, filename = `${id}.md`) => ({ id, projectId, filename, sizeBytes: 9 });
+  setAuthFetchHandler((input) =>
+    input.endsWith("/api/rag/documents")
+      ? json({
+          documents: [
+            file("own", "p6", "lease.md"),
+            file("same-file-in-chat", null, "lease.md"),
+            file("chat-only", null),
+            file("other-project", "p7"),
+          ],
+        })
+      : json({}, 404),
+  );
+  assert.deepEqual([...(await filesOutsideProject("p6"))], ["chat-only", "other-project"]);
+
+  setAuthFetchHandler(() => json({ detail: "unavailable" }, 503));
+  assert.deepEqual([...(await filesOutsideProject("p6"))], []);
 });
