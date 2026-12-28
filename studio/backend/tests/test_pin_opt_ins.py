@@ -3760,7 +3760,7 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 86) == [*three, WHOLE_MAX]
     assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 89) == [*three, WHOLE_MAX]
     more = {"cuda_sm": 89, "gpu_free_mib": (11137,)}
-    assert _switches_12_gb(tmp_path, reads = reads, **more) == three[:2]  # its own rows
+    assert _switches_12_gb(tmp_path, reads = reads, **more) == three[:2]
     assert _switches_12_gb(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
     for off, left in (
         ("UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX", three),

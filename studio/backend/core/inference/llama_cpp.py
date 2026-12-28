@@ -18152,7 +18152,7 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 _QWEN4_12GB_LEND_SMS = frozenset({86, 120})
-# (free MiB, compute capabilities). RTX 40 only below 11,136 MiB: with more it starts another launch.
+# RTX 40 only up to 11,136 MiB free: above that it starts another launch.
 _QWEN4_12GB_LEND_CARDS = (
     (_KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS),
     ((_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]), frozenset({89})),
@@ -19788,7 +19788,6 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
     ),
     # RTX 5060 Ti. Held to 10,600 / 11,705 MiB free, Q4: 8K prompts 1.38x / 1.25x. 15,900 MiB free, IQ3: 1.30x.
-    # RTX 4060 Ti held to 10,600 MiB free, Q4 with the next two rows: 8K prompts 1.40x, 27K 1.54x, writing 1.07x.
     *(
         _PinOptIn(
             name,
