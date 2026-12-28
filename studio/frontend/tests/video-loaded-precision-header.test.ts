@@ -32,7 +32,7 @@ test("the video ModelSelector passes the loaded precision, as the Images page do
   const selector = VIDEO.slice(VIDEO.indexOf('triggerDataTour="video-model"'));
   assert.match(
     selector.slice(0, selector.indexOf("/>")),
-    /loadedPrecisionOverride=\{busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
+    /loadedPrecisionOverride=\{!hosted && busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
   );
 });
 

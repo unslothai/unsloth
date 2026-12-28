@@ -80,6 +80,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -823,14 +824,19 @@ const ReasoningGroupBlock = ({
   // Layout effect, so folded parts settle before the frame the user sees.
   const roundKey = reasoningRoundKey(messageId, endIndex);
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
+  const toolNetworkRequests = useChatRuntimeStore((s) => s.toolNetworkRequests);
+  const awaitingAnswer = useMemo(
+    () => ({ ...toolConfirmations, ...toolNetworkRequests }),
+    [toolConfirmations, toolNetworkRequests],
+  );
   const foldedToolCount = useMessageMemo(
     (message) =>
       foldLead
         ? countFoldedToolParts(message.parts, endIndex, (start, end) =>
-            toolRunIsExempt(message.parts, start, end, toolConfirmations),
+            toolRunIsExempt(message.parts, start, end, awaitingAnswer),
           )
         : 0,
-    [foldLead, endIndex, toolConfirmations],
+    [foldLead, endIndex, awaitingAnswer],
   );
   // The lead's Copy includes folded rounds, which have none.
   const copyEndIndex = useMessageMemo(

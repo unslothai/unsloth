@@ -520,6 +520,7 @@ function loadDownloads(
     "@/lib/api-base": { isTauri: options.native ?? false },
     "@/lib/image-fit": {},
     "@/stores/image-edit-handoff": {},
+    "@/stores/video-start-handoff": {},
     "@/lib/native-files": {
       downloadFile: options.save ?? (async (f: File | Blob) => saved.push(f)),
       downloadUrlStreaming: async (_url: string, name: string) => {

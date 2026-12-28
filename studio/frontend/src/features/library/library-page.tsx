@@ -43,6 +43,7 @@ import {
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
+  makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
@@ -449,6 +450,10 @@ function LibraryView({
     () => (previewItem ? runSiblings(items, previewItem) : []),
     [items, previewItem],
   );
+  const pictures = useMemo(
+    () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
+    [visibleItems],
+  );
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -531,6 +536,7 @@ function LibraryView({
         ? chatAbout(target.item)
         : void chatAboutItems(navigate, filesInFolder(target.folder.id)),
     editImage: (item) => void editLibraryImage(navigate, item),
+    makeVideo: (item) => void makeVideoFromLibraryImage(navigate, item),
     toggleFavorite: (item) =>
       void patchItem(item.id, { favorite: !item.favorite }).catch(fail(t("library.toast.favoritesFailed"))),
     download: (item) => void downloadLibraryItem(item),
@@ -1233,9 +1239,11 @@ function LibraryView({
         onChat={chatAbout}
         onDownload={(item) => void downloadLibraryItem(item)}
         onToggleFavorite={actions.toggleFavorite}
+        onEdit={actions.editImage}
         onDelete={(item) => actions.remove({ kind: "item", item })}
         onSaved={() => void refresh()}
         run={previewRun}
+        pictures={pictures}
         onOpenItem={switchPreview}
         onDownloadRun={(run) => void downloadLibraryItems(run)}
       />

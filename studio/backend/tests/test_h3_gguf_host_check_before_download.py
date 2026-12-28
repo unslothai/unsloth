@@ -56,6 +56,9 @@ def host(monkeypatch):
     monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
     monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: a)
     monkeypatch.setattr(sd_cpp_backend, "selected_card_identity", lambda ordinal: None)
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_major", lambda: "13")
+    llama = sd_cpp_backend._installer_module()._llama_installer()
+    monkeypatch.setattr(llama, "_glibc_below_arm64_cuda", lambda: None)
     monkeypatch.setattr(h3, "h3_process_held_host_bytes", lambda: GIB)
     monkeypatch.setattr(psutil.Process, "children", lambda self, recursive = False: [])
 
@@ -138,8 +141,7 @@ def test_auto_switch_and_training_plans_are_not_judged(host):
         # Installed but finds no GPU, or cannot say: the loader renders on the CPU.
         (dict(binary = "/m/sd-cli", managed = True, listing = "CPU\tRyzen\n"), None),
         (dict(binary = "/m/sd-cli", managed = True), None),
-        # No CUDA build exists for arm64.
-        (dict(platform = ("Linux", "aarch64")), None),
+        # No CUDA build exists for Windows arm64.
         (dict(platform = ("Windows", "ARM64")), None),
         (dict(backend = "cpu"), None),
         (dict(backend = "xpu"), None),
@@ -164,6 +166,7 @@ def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
         (dict(), None),
         (dict(binary = "/m/sd-cli", managed = True, listing = "CUDA0\tRTX 4070\n"), None),
         (dict(platform = ("Windows", "AMD64")), None),
+        (dict(platform = ("Linux", "aarch64")), None),
         (dict(cards = (48,)), "low_vram"),  # an explicit offload mode never goes resident
         (dict(swap = 4.0), None),
         (dict(loaded = True), None),
@@ -176,6 +179,73 @@ def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
 def test_a_host_that_can_never_hold_it_is_refused(host, setup, memory_mode):
     host(**setup)
     assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = memory_mode)
+
+
+@pytest.fixture
+def no_torch(host, monkeypatch):
+    from core.inference import diffusion_device, video_cpu_host, video_sd_cpp
+    from core.inference import diffusion_engine_router as router
+
+    def _set(
+        device,
+        *cards,
+        ram = 27.0,
+    ):
+        host(available = ram, cards = ())
+        cpu = diffusion_device.DiffusionDeviceTarget("cpu", None, "cpu", None, False, False, False)
+        monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: cpu)
+        monkeypatch.setattr(diffusion_device, "diffusion_target_is_cpu", lambda: True)
+        monkeypatch.setattr(
+            video_cpu_host, "cpu_video_host_capacity_mib", lambda _r = 0.0: int(ram * 1024)
+        )
+        monkeypatch.setattr(video_sd_cpp, "torch_absent", lambda: True)
+        monkeypatch.setattr(video_sd_cpp, "host_device", lambda: device)
+        rows = [{"vendor": "nvidia", "memory_total_gb": gb} for gb in cards]
+        monkeypatch.setattr(router, "_physical_inventory", lambda: {"devices": rows})
+
+    return _set
+
+
+def _refused_for_the_processor():
+    fam = v.detect_video_family(REPO, "minimax-h3")
+    try:
+        v.refuse_video_cpu_host_ram(
+            fam, model_kind = "gguf", checkpoint_repo = REPO, checkpoint_filename = Q3
+        )
+    except RuntimeError as exc:
+        return str(exc)
+
+
+@pytest.mark.parametrize("device, cards", [("cuda", (8,)), ("mps", ())])
+def test_a_card_without_pytorch_is_priced_as_a_card(no_torch, device, cards):
+    no_torch(device, *cards, ram = 3.0)
+    assert _refused_for_the_processor() is None
+    said = v.h3_gguf_host_shortfall(REPO, Q3)
+    assert "RAM" in said and "no GPU" not in said
+    assert _plan()["incompatible_reason"] == said
+
+
+def test_a_radeon_without_pytorch_is_not_refused_as_a_processor(no_torch, monkeypatch):
+    no_torch("vulkan", ram = 3.0)
+    takes = []
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **_k: takes.append(a) or True)
+    assert _refused_for_the_processor() is None and takes == [(REPO, Q3)]
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: False)
+    assert "runs on the CPU" in _refused_for_the_processor()
+
+
+def test_without_pytorch_a_card_that_holds_the_model_or_cannot_be_read_goes_on(no_torch):
+    for cards in ((48,), (16, 16), (None,), ()):
+        no_torch("cuda", *cards)
+        assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    no_torch("cuda", 8)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+
+
+def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch):
+    no_torch("cpu", ram = 3.0)
+    assert "no GPU PyTorch can use" in _refused_for_the_processor()
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
 
 
 def test_the_kill_switch_and_a_failed_reading_let_the_load_go_on(host, monkeypatch):
