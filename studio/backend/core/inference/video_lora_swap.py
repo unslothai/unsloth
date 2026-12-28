@@ -125,6 +125,7 @@ def prepare(
     """Checks all, returns the function that writes; LoRA layers stay off until that one has returned."""
     import torch
 
+    from .diffusion_memory import trim_host_heap_after_load
     from .diffusion_offload_prefetch import module_prefetcher
     from .diffusion_small_host import host_ram_mib
     from .video_minimax_h3_residency import (
@@ -145,8 +146,10 @@ def prepare(
     held, more, grown = _plan(module, deltas, label)
     if getattr(module_prefetcher(module), "slot_of", None):
         raise NoFit("a recorded step holds the streamed blocks at fixed sizes")
-    if more > 0 and fits is not None and not fits(more):
-        raise NoFit(f"it needs {more >> 20} MiB more on the card than the loaded one")
+    if (more > 0 or beside) and fits is not None and not fits(more):
+        raise NoFit(
+            f"with {more >> 20} MiB more than the loaded one it does not fit, or a load places the model better"
+        )
     if grown:
         _compact_headroom_bytes(grown, getattr(residency, "host_yield", None), logger)
         free = host_ram_mib()[1]
@@ -177,6 +180,7 @@ def prepare(
         else:
             _refresh_sizes(module, residency)
         _host_empty_cache()
+        trim_host_heap_after_load(logger)
         setattr(module, video_lora.SIDE_BRANCH_ATTR, len(deltas))
         video_lora.skip_side_branch_(module, off = False)
         return len(deltas)

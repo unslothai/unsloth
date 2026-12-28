@@ -34,6 +34,7 @@ def ram(monkeypatch):
     held = [16_000]
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (32_000, held[0]))
     monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
+    monkeypatch.setenv(diffusion_memory.GROUP_OFFLOAD_PIN_ENV, "0")
     return held
 
 
@@ -253,3 +254,28 @@ def test_the_streamed_blocks_learn_the_new_size(monkeypatch, lora):
     after = prefetch._group_nbytes(streamed)
     assert pf.nbytes == {1: after} and pf.window == 10_000_000 + 3 * (after - before)
     assert resident._unsloth_resident_bytes == diffusion_memory._group_nbytes(resident) > size
+
+
+@pytest.mark.parametrize(
+    "locked, room, more, stays",
+    [
+        (True, 500, 400, True),
+        (True, 300, 400, False),
+        (True, 0, -400, True),
+        (False, 0, 400, True),
+        (False, 900, -100, False),
+        (False, 700, -100, True),
+    ],
+)
+def test_the_model_stays_where_a_load_would_put_it(monkeypatch, locked, room, more, stays):
+    """In locked RAM a larger LoRA needs room there too; out of it, a smaller LoRA can let the model in."""
+    monkeypatch.delenv(diffusion_memory.GROUP_OFFLOAD_PIN_ENV)
+    copies = {"weight": types.SimpleNamespace(is_pinned = lambda: locked)}
+    groups = [types.SimpleNamespace(cpu_param_dict = copies)]
+    monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: groups)
+    monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: room)
+    monkeypatch.setattr(diffusion_memory, "_module_pin_mib", lambda module: 1_000)
+    monkeypatch.setattr(diffusion_memory, "host_pinning_allowed", lambda *a: True)
+    pipe = types.SimpleNamespace(transformer = None)
+    state = types.SimpleNamespace(offload_policy = "streaming", device = "cuda", pipe = pipe)
+    assert vid._gguf_lora_fits(state, more << 20) == stays

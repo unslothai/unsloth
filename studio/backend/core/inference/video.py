@@ -5315,8 +5315,26 @@ def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
 
 
 def _gguf_lora_fits(state: Any, more: int) -> bool:
-    """As ``_h3_lora_fits``. On a Mac the check of free RAM has counted the same memory."""
-    if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP) or state.device == "mps":
+    """As ``_h3_lora_fits``. A streamed model also has to stay in locked RAM, or out of it, as a load would place it."""
+    if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
+        from . import diffusion_memory as memory
+
+        dit, more = state.pipe.transformer, more >> 20
+        locked = [
+            any(t.is_pinned() for t in group.cpu_param_dict.values())
+            for group in memory._offload_groups(dit)
+            if getattr(group, "cpu_param_dict", None)
+        ]
+        if not locked:
+            return True
+        if 2 * sum(locked) > len(locked):
+            return more <= 0 or more <= (memory._pin_budget_mib() or 0)
+        # Twice: the smaller LoRA itself, and the RAM that the larger one gives back.
+        need = memory._module_pin_mib(dit) + 2 * more
+        return more >= 0 or not memory._streamed_pin_plan(need, 0, device = state.device)[0]
+    if (
+        more <= 0 or state.device == "mps"
+    ):  # on a Mac the check of free RAM has counted the same memory
         return True
     free = _h3_free_device_bytes(state.device)
     if free is None:
@@ -17668,13 +17686,13 @@ class VideoBackend:
 
             # A load puts a distill LoRA's sampler on the scheduler.
             if packed and recommended_scheduler(i for i, _w in specs):
-                return False
+                raise video_lora_swap.NoFit("one of them sets the sampler")
             # The full LTX-2.5 model got its upscaler, and so its two passes, at the load.
             two_passes = getattr(state.pipe, "_unsloth_ltx25_upsampler", None) is not None
             if getattr(state.pipe, "_unsloth_ltx25_dev", False) and two_passes != _ltx25_refines(
                 state.family, state.kind, baked
             ):
-                return False
+                raise video_lora_swap.NoFit("the clip takes another number of passes with it")
             source = video_lora.side_branch_source(request, specs, paths)
         except Exception as exc:  # noqa: BLE001
             logger.info("video.lora_swap: loading the model instead: %s", exc)
