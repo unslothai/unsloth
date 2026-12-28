@@ -1031,7 +1031,6 @@ class _StackPackedExperts:
 
 
 def finish_layer_before_spill(model, name, finish) -> None:
-    """`finish(layer)` runs when offload_layers puts a loaded layer on disk (None drops it): later it finds no bytes."""
     hooks = model.__dict__.setdefault("_unsloth_before_spill", {})
     if finish is None:
         hooks.pop(name, None)

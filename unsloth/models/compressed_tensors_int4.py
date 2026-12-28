@@ -270,7 +270,6 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
             module.__dict__.pop("_int4_quant_state", None)
             module._parameters["weight_packed"].__dict__.pop("quant_state", None)
             qs = module.quant_state
-            # offload_layers: words on disk stay in the checkpoint's order, as words in host RAM do.
             if getattr(module._parameters["weight_packed"], "_unsloth_disk", None) is not None:
                 count += 1
                 continue
@@ -287,7 +286,6 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
 
 
 def save_swapped_int4_in_checkpoint_order(layers) -> None:
-    """offload_layers on a loaded model: the swapper saves its host copy, which holds repacked words."""
     if (
         isinstance(layers, nn.Module)
         and _unpack_saved_words not in layers._state_dict_hooks.values()
@@ -301,7 +299,6 @@ def _unpack_saved_words(layers, state_dict, prefix, local_metadata) -> None:
     from ..kernels.int4_packed import Int4QuantState, int4_unpack
 
     swapper = getattr(layers, "_unsloth_block_swap", None)
-    # No handles: swapped back in, each module unpacks its own.
     if not getattr(swapper, "handles", None) or _ADAPTER_ONLY_SAVES[0]:
         return
     names = list(layers._modules)

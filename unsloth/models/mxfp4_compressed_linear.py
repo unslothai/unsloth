@@ -811,7 +811,6 @@ def stack_packed_expert_linears(
                         del linear._parameters["weight_packed"], linear._parameters["weight_scale"]
             for kind, stack in (("blocks", stacked_blocks), ("scales", stacked_scales)):
                 param = nn.Parameter(stack, requires_grad = False)
-                # Mid-load: transformers must not take the stack for a weight the checkpoint lacks.
                 param._is_hf_initialized = True
                 setattr(new, f"{target}_{kind}", param)
         block.experts = new.finalize()

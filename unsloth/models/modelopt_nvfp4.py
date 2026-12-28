@@ -491,7 +491,6 @@ def _loaded(data):
 
 
 def _take(model, attr, layer):
-    """The planned modules under `layer` (None: all that are left), taken off the plan kept on the model."""
     if layer is None:
         return model.__dict__.pop(attr, None) or []
     plan = model.__dict__.get(attr)
@@ -712,7 +711,6 @@ def _before_loading(model, checkpoint_files):
 
 
 def _after_loading(model, layer = None):
-    """Whole model after the load; one `layer` earlier, when offload_layers is about to put its weights on disk."""
     done = model.__dict__.setdefault(_DECODED_ATTR, [0, 0, 0])
     counts = (_scale_fp8_linears(model, layer), *_decode_blocks(model, layer))
     done[:] = [a + b for a, b in zip(done, counts)]

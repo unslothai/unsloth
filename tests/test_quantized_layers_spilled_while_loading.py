@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers with little host RAM puts layers on disk while they load, before a quantizer's last step."""
-
 import json
 import os
 import types
@@ -52,7 +50,6 @@ def _nvfp4(weight):
 
 
 def _write(path, formats):
-    """A two layer Llama in ModelOpt's layout; `formats`: end of a module name -> how it is stored."""
     config = transformers.LlamaConfig(
         vocab_size = 96,
         hidden_size = 64,
@@ -114,7 +111,6 @@ def _same_after_the_spill(model, plain):
             assert (ref.dtype, ref.shape) == (want[name].dtype, tuple(want[name].shape)), name
         assert torch.equal(_bytes(data), _bytes(want[name])), name
     assert on_disk
-    # BlockSwap stops with "only partly spilled to disk" on the first weight without a reference.
     left = [k for k in model.__dict__ if k.startswith("_unsloth_modelopt") or "spill" in k]
     assert not left, left
 
@@ -201,7 +197,6 @@ def test_packed_int4_words_on_disk_are_not_repacked(monkeypatch):
 
 @pytest.mark.parametrize("grown", [False, True], ids = ["attached", "grown"])
 def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch, grown):
-    """The swapper saves its host copy: repacked words must not reach a saved checkpoint."""
     from unsloth.kernels import int4_packed
     from unsloth.models import _utils
     from unsloth.models.compressed_tensors_int4 import adapter_only_state_dict
@@ -223,8 +218,6 @@ def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch, 
     host = {i: layers[i][0]._parameters["weight_packed"].data for i in (1, 2)}
 
     class Swapper:
-        """What BlockSwap does: a swapped layer keeps an empty weight, and its hook puts the host copy in."""
-
         device = "cpu"
 
         def __init__(self, layers, n, *args, **kwargs):
@@ -251,7 +244,6 @@ def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch, 
 
     monkeypatch.setattr(_utils, "BlockSwap", Swapper)
     _utils._new_block_swap(layers, [1], 2, placement = "spread").take([])
-    # The second swapper must not unpack twice.
     swapper = _utils._new_block_swap(layers, [1], 2, placement = "spread")
     layers._unsloth_block_swap = swapper
     if grown:
@@ -264,7 +256,6 @@ def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch, 
     with adapter_only_state_dict():
         model.state_dict()
     assert len(unpacked) == 3
-    # Swapped back in.
     for i in swapper.indices:
         layers[i][0]._parameters["weight_packed"].data = host[i]
     for handle in swapper.handles:
