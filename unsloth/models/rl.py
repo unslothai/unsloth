@@ -257,7 +257,6 @@ def _generate_accepts_use_model_defaults():
 
 
 def _ban_rows_without_token(model, generation_config):
-    # Rows of add_new_tokens(pad_to_multiple_of = ...) that have no token: they decode to nothing.
     config = getattr(model, "config", None)
     config = getattr(config, "get_text_config", lambda: config)()
     padded = getattr(config, "unsloth_vocab_pad_ids", None)
@@ -274,7 +273,6 @@ def _caller_sampling_only(model, kwargs):
     generation_config = kwargs.get("generation_config", None)
     if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
-    # A list from the trainer (TRL bans a processor's image token) replaces the model's own.
     if getattr(generation_config, "suppress_tokens", None) is not None:
         generation_config = _ban_rows_without_token(model, generation_config)
         if generation_config is not kwargs["generation_config"]:
