@@ -147,7 +147,7 @@ KEYED_ROUTES = {tuple(entry.split()) for entry in """
 POST /v1/chat/compact
 GET /metrics|GET /slots|POST /models/load|POST /models/unload
 POST /v1/load|POST /v1/unload|GET /v1/load-progress|POST /v1/validate|GET /v1/status|GET /v1/llama-flags
-POST /v1/estimate-memory|POST /v1/mlx-drafters|POST /v1/int8-prefill-availability|POST /v1/ane-prefill-availability
+POST /v1/estimate-memory|POST /v1/fit-preview|POST /v1/mlx-drafters|POST /v1/int8-prefill-availability|POST /v1/ane-prefill-availability
 POST /v1/fast-verify-availability|POST /v1/generate/stream|GET /v1/unsloth/capabilities
 GET /v1/chat/completions/resume/{stream_id}|POST /v1/chat/completions/resume/{stream_id}|DELETE /v1/chat/completions/resume/{stream_id}
 POST /v1/audio/transcriptions|POST /v1/audio/translations|POST /v1/audio/generate|POST /v1/audio/run|POST /v1/audio/analyze
