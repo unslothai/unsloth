@@ -147,6 +147,7 @@ const h3Page: VideoGenerationDefaults = {
   keyframe_match_source: true,
   custom_size_min_pixels: 864 * 480,
   custom_size_max_pixels: 1024 * 1024,
+  custom_size_max_aspect: 4,
 };
 
 test("MiniMax-H3 takes the picture's shape at the pixel count of the chosen size", () => {
@@ -171,6 +172,7 @@ test("every shape and preset gives a size the backend takes, close to the shape 
       const [w, h] = size;
       const area = w * h;
       assert.ok(w % 32 === 0 && h % 32 === 0 && area >= 864 * 480 && area <= 1024 * 1024, `${i} ${size}`);
+      assert.ok(Math.max(w, h) / Math.min(w, h) <= 4, `${i} ${size}`);
       assert.ok(stretchFactor([i, 1000], size) < 1.09, `${i} ${size}`);
       assert.ok(area <= chosen[0] * chosen[1] * 1.12, `${i} ${size}`);
       // Adding the picture again to a restored clip changes nothing.

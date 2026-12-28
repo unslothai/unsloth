@@ -78,12 +78,13 @@ export function matchedCanvasAtSize(
   const steps = (value: number) => [Math.floor(value / multiple), Math.ceil(value / multiple)].map((n) => n * multiple);
   const min = defaults.custom_size_min_pixels ?? 0;
   const max = defaults.custom_size_max_pixels ?? full[0] * full[1];
+  const maxAspect = defaults.custom_size_max_aspect ?? 4;
   let best = full;
   let bestStretch = Number.POSITIVE_INFINITY;
   for (const w of steps(width)) {
     for (const h of steps(pixels / width)) {
       const stretch = stretchFactor(aspect, [w, h]);
-      if (w * h < min || w * h > max || stretch >= bestStretch) continue;
+      if (w * h < min || w * h > max || Math.max(w / h, h / w) > maxAspect || stretch >= bestStretch) continue;
       best = [w, h];
       bestStretch = stretch;
     }
