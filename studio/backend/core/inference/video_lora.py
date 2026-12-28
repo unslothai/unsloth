@@ -1574,6 +1574,7 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
     me = current_account_id()
+    # Added to the earlier ones: a change in place leaves another account's LoRA in the model, switched off.
     brought = {i: me for (i, _w) in normalize_specs(specs)}
     setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
 

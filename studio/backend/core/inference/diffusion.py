@@ -1464,6 +1464,7 @@ def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
     from core.inference.diffusion_lora import hidden_loras
 
     brought = _lora_accounts(pipe)
+    # not those that left the model: each check scans the LoRA folders
     now = {spec["id"] for spec in specs} | {brought[f][0] for _name, f in loras if f in brought}
     return hidden_loras(pair for pair in brought.values() if pair[0] in now)
 
