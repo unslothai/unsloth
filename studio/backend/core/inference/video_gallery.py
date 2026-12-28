@@ -274,6 +274,7 @@ def first_frame_webp(
             or "Thumbnail generation needs the 'av' and 'Pillow' packages."
         ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+    from utils.media_tracks import picture_track
 
     if isinstance(source, Path):
         target, protocols = str(source), "file"
@@ -284,7 +285,7 @@ def first_frame_webp(
         with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
-            stream = src.streams.video[0]
+            stream = src.streams.video[picture_track(src)]
             if max_pixels is not None:
                 if stream.width * stream.height > max_pixels:
                     raise RuntimeError(f"{stream.width}x{stream.height} is too large to thumbnail.")
