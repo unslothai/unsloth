@@ -6,7 +6,16 @@ import { isMcpToolName } from "./mcp-tool-name";
 
 type Grants = Map<string, Map<string, string>>;
 export const ALWAYS_ALLOW_PREFIX = "unsloth_chat_always_allow:";
+const REVISION_KEY = "unsloth_chat_tool_choice_revision";
 const MAX_GRANTS = 500;
+
+export function toolChoiceRevision(): string | null | undefined {
+  try {
+    return localStorage.getItem(REVISION_KEY);
+  } catch {
+    return undefined;
+  }
+}
 
 function threadOf(scope: string): string {
   const colon = scope.indexOf(":");
@@ -111,6 +120,8 @@ export function forgetAlwaysAllowed(current: Grants = new Map(), threads?: (stri
     for (const key of grantKeys()) {
       if (forget(parseKey(key)?.[0] ?? "")) localStorage.removeItem(key);
     }
+    // The first approval can still be in flight, with no key to remove.
+    localStorage.setItem(REVISION_KEY, `${Date.now()}.${Math.random()}`);
   } catch { /* storage unavailable */ }
   return new Map([...current].filter(([scope]) => !forget(scope)));
 }

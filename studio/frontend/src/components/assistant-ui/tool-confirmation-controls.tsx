@@ -17,6 +17,7 @@ import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { formatBytes } from "@/features/hub";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
 import { hasChatFullAccess, withChatFullAccess } from "@/features/chat/utils/chat-full-access";
+import { toolChoiceRevision } from "@/features/chat/utils/always-allow-storage";
 import {
   resolveToolConfirmation,
   ToolApprovalGoneError,
@@ -114,6 +115,7 @@ export function ToolConfirmationControls({
       if (!toolCallId || !confirmation) return;
       const epoch = getAuthSessionEpoch();
       const choiceVersion = useChatRuntimeStore.getState().chatPermissionChoiceVersion;
+      const revision = alsoAlways && toolChoiceRevision();
       setPending(decision);
       setFailure(null);
       try {
@@ -124,7 +126,8 @@ export function ToolConfirmationControls({
           fullAccess,
         );
         if (ok && getAuthSessionEpoch() === epoch) {
-          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion;
+          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion &&
+            (!alsoAlways || revision === toolChoiceRevision());
           if (fullAccess && confirmation.runId && sameChoice) {
             // Autosave may adopt the first turn while the POST is in flight.
             const current = useChatRuntimeStore.getState().toolConfirmations[toolCallId];
@@ -137,7 +140,7 @@ export function ToolConfirmationControls({
           }
           // Only after the backend accepted, or a failed press auto-approves.
           if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
-          if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
+          if (alsoAlways && sameChoice) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           setDecided(true);
           clearToolConfirmation(toolCallId);
