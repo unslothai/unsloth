@@ -318,6 +318,8 @@ function hookHarness(
         Boolean(left) && left === right,
     },
     "@/lib/toast": { toast: { error: () => undefined } },
+    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/lib/open-link": { openExternalUrl: async () => undefined },
     "@tauri-apps/api/core": {
       invoke: async (command: string) => {
         if (command === "desktop_update_policy") {

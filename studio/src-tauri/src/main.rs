@@ -53,6 +53,8 @@ mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
 mod nvidia_video_memory;
+#[cfg(target_os = "linux")]
+mod portal_open;
 mod preflight;
 mod process;
 mod process_identity;
@@ -2565,6 +2567,8 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            #[cfg(target_os = "linux")]
+            portal_open::open_url_portal,
             appimage_webkit::missing_media_codec_packages,
             #[cfg(windows)]
             window_visibility::main_window_covered,

@@ -10,15 +10,36 @@ export function setInAppLinkHandler(handler: InAppLinkHandler | null): void {
 
 const EXTERNAL_SCHEMES = /^(https?|mailto):/i;
 
+function isLinuxDesktop(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return `${navigator.platform} ${navigator.userAgent}`.toLowerCase().includes("linux");
+}
+
+/** Rejects when nothing could open it. Linux only: a failed xdg-open falls back to the desktop portal,
+ * which reaches the host browser from a distrobox, where xdg-open finds no display. */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!EXTERNAL_SCHEMES.test(url.trim())) throw new Error(`Not a web link: ${url}`);
+  if (!isTauri) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const { openUrl } = await import("@tauri-apps/plugin-opener");
+  try {
+    await openUrl(url);
+  } catch (launchError) {
+    if (!isLinuxDesktop()) throw new Error(String(launchError));
+    const { invoke } = await import("@tauri-apps/api/core");
+    try {
+      await invoke("open_url_portal", { url });
+    } catch (portalError) {
+      throw new Error(`${String(launchError)}; ${String(portalError)}`);
+    }
+  }
+}
+
 export function openExternalLink(url: string): void {
   if (!EXTERNAL_SCHEMES.test(url.trim())) return;
-  if (isTauri) {
-    import("@tauri-apps/plugin-opener").then(({ openUrl }) => {
-      openUrl(url).catch(console.error);
-    });
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
+  openExternalUrl(url).catch(console.error);
 }
 
 export function openLink(url: string): boolean {

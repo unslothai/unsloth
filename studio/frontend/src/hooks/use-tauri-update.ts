@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@/lib/api-base";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
 import { BACKEND_NOT_STARTED, advanceBackend } from "@/lib/desktop-update-progress";
 import {
@@ -18,6 +19,7 @@ import {
   sameUpdateVersion,
   type DesktopUpdateMetadata,
 } from "@/lib/tauri-updater";
+import { openExternalUrl } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 
 export type UpdateStatus =
@@ -106,6 +108,33 @@ function manualReleasePageUrl(
   const normalized = normalizeUpdateVersion(version);
   if (!normalized) return null;
   return `${policy.releasePageBaseUrl}${policy.releaseTagPrefix}${normalized}`;
+}
+
+/** The error when the page did not open; its toast then carries the link and a Copy action, since
+ * the Linux package is only on that page. */
+export async function openReleasePage(url: string): Promise<string | null> {
+  try {
+    await openExternalUrl(url);
+    return null;
+  } catch (error) {
+    const failure = toast.error("Could not open release page", {
+      description: `Copy the link and open it in your browser: ${url}`,
+      duration: Infinity,
+      action: {
+        label: "Copy link",
+        onClick: (event) => {
+          // Kept up, with the link in it, until the copy lands.
+          event.preventDefault();
+          void copyToClipboard(url).then((copied) => {
+            if (!copied) return;
+            toast.dismiss(failure);
+            toast.success("Release page link copied");
+          });
+        },
+      },
+    });
+    return String(error);
+  }
 }
 
 export function useTauriUpdate(externalServerPort: number | null = null) {
@@ -251,15 +280,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     return true;
   }
 
-  async function openManualUpdatePage(policy: DesktopUpdatePolicy, version: string) {
-    const url = manualReleasePageUrl(policy, version);
-    if (!url) {
-      throw new Error(`Invalid desktop update version: ${version}`);
-    }
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  }
-
   async function checkForUpdate() {
     if (checkingRef.current || updatingRef.current) return;
     checkedRef.current = true;
@@ -392,15 +412,16 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       if (policy.mode === "manual_linux_package") {
         const version = info?.version ?? updateRef.current?.version;
         if (!version) return;
-        try {
-          await openManualUpdatePage(policy, version);
-          setDismissed(true);
-          setError(null);
-        } catch (manualError) {
-          const msg = String(manualError);
+        const url = manualReleasePageUrl(policy, version);
+        if (!url) {
+          const msg = `Invalid desktop update version: ${version}`;
           setError(msg);
           toast.error("Could not open release page", { description: msg });
+          return;
         }
+        const failure = await openReleasePage(url);
+        setError(failure);
+        if (!failure) setDismissed(true);
         return;
       }
 
