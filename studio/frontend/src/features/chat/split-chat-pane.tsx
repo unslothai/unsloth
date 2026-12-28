@@ -28,7 +28,7 @@ import {
 } from "./stores/chat-split-store";
 import { trackThreadScroll } from "./thread-scroll-flag";
 import { getStoredChatThreadReadResult } from "./utils/chat-history-storage";
-import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
+import { isChatThreadDeleted, onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
 function SplitPaneStatusChip({
   status,
@@ -118,6 +118,7 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
         const result = await getStoredChatThreadReadResult(threadId, { bounded: true }).catch(() => null);
         if (!result || result.unread || revision !== current) return;
         thread = result.thread;
+        if (!thread && isChatThreadDeleted(threadId)) return;
       }
       if (!thread || thread.archived || isAsleep(thread, Date.now())) {
         close();

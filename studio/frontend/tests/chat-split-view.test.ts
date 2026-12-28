@@ -427,15 +427,19 @@ test("bulk history updates close an archived pane but stale reads cannot replace
   const pane = readSrc("features/chat/split-chat-pane.tsx");
   const body = pane.slice(pane.indexOf("const close ="), pane.indexOf("const unwatch ="));
   let reads = 0;
+  let provisional = true;
   const update = new Function(
-    "isAsleep", "split", "useChatSplitStore", "useChatRuntimeStore", "changeSplit", "getStoredChatThreadReadResult",
+    "isChatThreadDeleted", "isAsleep", "split", "useChatSplitStore", "useChatRuntimeStore", "changeSplit", "getStoredChatThreadReadResult",
     `const setPendingClose = () => {}; const {threadId, title} = split; const subscribeChatHistoryUpdated = fn => fn; ${body} return stop;`,
-  )(isAsleep, split, useChatSplitStore, { getState: () => store }, changeSplit, async () => {
+  )(() => provisional, isAsleep, split, useChatSplitStore, { getState: () => store }, changeSplit, async () => {
     reads++;
-    return { thread: { id: "B", archived: true } };
+    return { thread: provisional ? undefined : { id: "B", archived: true } };
   });
   await update({ coalesce: true });
   assert.equal(reads, 0);
+  await update({});
+  assert.equal(useChatSplitStore.getState().split?.threadId, "B");
+  provisional = false;
   const stale = update({});
   await update({ thread: { id: "B", title: "Renamed" } });
   await stale;
