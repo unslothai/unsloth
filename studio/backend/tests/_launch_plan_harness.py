@@ -2736,7 +2736,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     npar = RI._resolve_parallel_slots(request, None)
     if request.n_parallel is None:
-        npar = 4  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
+        npar = prof.get("server_slots", 4)  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
     sig = inspect.signature(RI._resolve_gguf_load_intent).parameters
     kw = dict(
         native_grant_backed = False,
