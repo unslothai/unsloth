@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 # Any one locates the snapshot.
 _PROBE_FILES = (
@@ -65,6 +65,65 @@ def offline_snapshot_source(
     return repo_id
 
 
+def offline_base_snapshot(
+    repos: Sequence[Optional[str]],
+    *,
+    denoisers: Sequence[str] = (),
+    skip: Sequence[str] = (),
+    revision: Optional[str] = None,
+) -> Optional[str]:
+    """Offline, the folder of a base the Hub cache cannot name itself; None keeps the repo id. A complete copy wins, the
+    current cache folder before the one Studio started with. ``denoisers`` come from the user's file: config only."""
+    from .diffusion import hub_cache_dir
+    from .diffusion_families import (
+        _cached_revisions,
+        _is_local_path,
+        local_pipeline_components_are_complete,
+    )
+
+    indexes = ("model_index.json", "modular_model_index.json")
+
+    def complete(folder: Path) -> bool:
+        return all((folder / name / "config.json").is_file() for name in denoisers) and any(
+            local_pipeline_components_are_complete(
+                folder, name, excluded_components = (*denoisers, *skip)
+            )
+            for name in indexes
+        )
+
+    try:
+        from huggingface_hub import constants
+
+        names = [repo for repo in dict.fromkeys(repos) if repo]
+        if any(_is_local_path(repo) for repo in names):
+            return None
+        active = Path(hub_cache_dir())
+        partial: list[tuple[Path, Path]] = []
+        for root in dict.fromkeys((active, Path(constants.HF_HUB_CACHE))):
+            for repo in names:
+                folder = root / f"models--{repo.replace('/', '--')}"
+                found = [
+                    rev
+                    for rev in (
+                        [folder / "snapshots" / revision]
+                        if revision
+                        else _cached_revisions(root, repo)
+                    )
+                    if any((rev / name).is_file() for name in indexes)
+                ]
+                whole = [rev for rev in found if complete(rev)]
+                if len(whole) == 1:
+                    # refs/main or the revision already leads there.
+                    named = root == active and (revision or (folder / "refs" / "main").is_file())
+                    return None if named else str(whole[0])
+                partial += [(root, rev) for rev in found]
+        if partial and partial[0][0] != active:
+            return str(partial[0][1])
+    except Exception:  # noqa: BLE001 -- an unreadable cache: keep the repo id
+        pass
+    return None
+
+
 def offline_config_source(
     base: str,
     local_dir: Optional[str] = None,
@@ -76,9 +135,10 @@ def offline_config_source(
     """Offline, the folder with the base's denoiser config, else ``base``. After a cache folder change diffusers'
     ``from_single_file``, which ignores ``cache_dir``, looks in the old folder only and our own loaders in the new one."""
     from .diffusion import hub_cache_dir
+    from .diffusion_families import _is_local_path
     from .hub_reachability import hub_unreachable
 
-    if not (local_files_only or hub_unreachable()):
+    if not (local_files_only or hub_unreachable()) or _is_local_path(base):
         return base
     if local_dir and Path(local_dir, subfolder, "config.json").is_file():
         return str(local_dir)

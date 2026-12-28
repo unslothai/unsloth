@@ -4329,29 +4329,6 @@ def _video_offline_pinned_snapshot(
     return found[0] if len(found) == 1 else None
 
 
-def _video_base_in_earlier_cache(base: Optional[str]) -> Optional[str]:
-    """The base's snapshot in the cache folder the server started with, if the current folder has none."""
-    from .diffusion_families import _is_local_path, mirror_repo
-
-    try:
-        from huggingface_hub import constants, try_to_load_from_cache
-
-        if not base or _is_local_path(base):
-            return None
-        roots = (hub_cache_dir(), constants.HF_HUB_CACHE)
-        if Path(roots[0]) == Path(roots[1]):
-            return None
-        for root in roots:
-            for repo in filter(None, (base, None if _video_no_mirror() else mirror_repo(base))):
-                for name in ("model_index.json", "modular_model_index.json"):
-                    hit = try_to_load_from_cache(repo, name, cache_dir = root)
-                    if isinstance(hit, str):
-                        return None if root is roots[0] else str(Path(hit).parent)
-    except Exception:  # noqa: BLE001 -- an unreadable cache: keep the repo id
-        pass
-    return None
-
-
 def _video_offline_cache_miss(exc: BaseException) -> bool:
     return isinstance(exc, OSError) or bool(getattr(exc, "cache_miss", False))
 
@@ -4365,7 +4342,7 @@ def _video_cached_while_hub_unreachable(
     revision: Optional[str] = None,
     family: Any = None,
 ) -> bool:
-    if base_local or not base_repo or not hub_reachability.hub_unreachable():
+    if not base_repo or not hub_reachability.hub_unreachable():
         return False
     try:
         if Path(base_repo).expanduser().exists():
@@ -4383,10 +4360,13 @@ def _video_cached_while_hub_unreachable(
             else ("model_index.json", "modular_model_index.json")
         )
         for name in manifests:
-            hit = try_to_load_from_cache(
-                base_repo, name, cache_dir = hub_cache_dir(), revision = revision
-            )
-            if isinstance(hit, str):
+            if base_local:
+                hit = str(Path(base_local, name))
+            else:
+                hit = try_to_load_from_cache(
+                    base_repo, name, cache_dir = hub_cache_dir(), revision = revision
+                )
+            if isinstance(hit, str) and Path(hit).is_file():
                 manifest = Path(hit)
                 break
         if manifest is None:
@@ -4418,12 +4398,16 @@ def _video_cached_while_hub_unreachable(
             same_base = canonical_base(repo) == canonical_base(base_repo)
             repo = base_repo if same_base else repo
             subfolder = source.get("subfolder", "" if source_repo else name) or ""
-            root = offline_snapshot_source(
-                repo,
-                subfolder,
-                local_files_only = True,
-                cache_dir = hub_cache_dir(),
-                revision = source.get("revision") or (revision if same_base else None),
+            root = (
+                base_local
+                if base_local and same_base
+                else offline_snapshot_source(
+                    repo,
+                    subfolder,
+                    local_files_only = True,
+                    cache_dir = hub_cache_dir(),
+                    revision = source.get("revision") or (revision if same_base else None),
+                )
             )
             if not _local_pipeline_component_is_complete(
                 Path(root) / subfolder, library, cls, False
@@ -13999,9 +13983,26 @@ class VideoBackend:
         """None makes the caller keep the hub id for from_pretrained."""
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         if local_files_only or hub_reachability.hub_unreachable():
-            earlier = _video_base_in_earlier_cache(base)
-            if earlier or local_files_only:
-                return earlier
+            from .diffusion_families import mirror_repo
+            from .diffusion_offline_source import offline_base_snapshot
+
+            own_denoiser = kind != "pipeline" or skip_transformer_weights
+            cached = offline_base_snapshot(
+                # A pinned commit belongs to one repo.
+                (fetch_repo,)
+                if revision and fetch_repo
+                else (base, None if _video_no_mirror() else mirror_repo(base)),
+                denoisers = ("transformer",) if own_denoiser else (),
+                skip = (
+                    *skip_te_components,
+                    *skip_transformer_components,
+                    *(("transformer_2",) if own_denoiser else ()),
+                    *(("vae", "audio_vae", "vocoder", "connectors") if ltx23 else ()),
+                ),
+                revision = revision,
+            )
+            if cached or local_files_only:
+                return cached
         try:
             if not base or Path(base).expanduser().exists():
                 return None

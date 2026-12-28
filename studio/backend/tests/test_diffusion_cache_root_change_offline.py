@@ -646,6 +646,117 @@ def test_a_wan_model_finds_its_companions_after_a_cache_change(
     assert progress["phase"] == "ready", progress.get("error")
 
 
+def _base_copy(
+    source,
+    root: Path,
+    repo: str,
+    revision: str,
+    marker: float,
+    state: str = "whole",
+):
+    """``no_ref``: as a download pinned to a commit leaves it. ``partial``: an interrupted one."""
+    import shutil
+
+    with torch.no_grad():
+        source.vae.post_quant_conv.weight.fill_(marker)
+    path = _snapshot(root, repo, revision)
+    source.save_pretrained(path)
+    if state == "no_ref":
+        shutil.rmtree(path.parents[1] / "refs")
+    if state == "partial":
+        shutil.rmtree(path / "vae")
+    return path
+
+
+@pytest.mark.parametrize("hub_down", [False, True])
+@pytest.mark.parametrize("kind", ["pipeline", "single_file"])
+@pytest.mark.parametrize("family", ["qwen-image-2.1", "wan2.2-ti2v-5b"])
+@pytest.mark.parametrize(
+    "original, active, loads",
+    [
+        ("whole", "partial", 1.0),
+        ("no_ref", None, 1.0),
+        ("whole", "no_ref", 2.0),
+        ("whole", "whole", 2.0),
+        ("partial", "whole", 2.0),
+        ("partial", "partial", None),
+    ],
+)
+def test_the_complete_copy_of_a_base_loads(
+    two_roots, video_backend, monkeypatch, tmp_path, original, active, loads, family, kind, hub_down
+):
+    from core.inference.diffusion_families import prefer_ungated_mirror
+
+    if hub_down:
+        _hub_does_not_connect(monkeypatch)
+    video = family.startswith("wan")
+    base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers" if video else QWEN21_BASE
+    source = _tiny_wan() if video else _tiny_qwen21()
+    repo = prefer_ungated_mirror(base_repo, None)
+    for root, state, revision, marker in zip(two_roots, (original, active), "ab", (1.0, 2.0)):
+        if state:
+            _base_copy(source, root, repo, revision * 40, marker, state)
+    options = {"speed_mode": "off", "text_encoder_quant": "off", "local_files_only": not hub_down}
+    if video:
+        options["transformer_quant"] = "off"
+    if kind != "pipeline":
+        folder = tmp_path / "files"
+        folder.mkdir()
+        _write_model(source.transformer, folder / "model.safetensors")
+        base_repo = str(folder)
+        options |= {"gguf_filename": "model.safetensors", "family_override": family}
+    opened = []
+    cls = type(source.vae)
+    load = cls.from_pretrained.__func__
+
+    def spy(owner, *args, **kwargs):
+        vae = load(owner, *args, **kwargs)
+        opened.append(float(vae.post_quant_conv.weight.flatten()[0]))
+        return vae
+
+    monkeypatch.setattr(cls, "from_pretrained", classmethod(spy))
+    progress, _ = _load_offline(
+        base_repo, kind, backend = video_backend if video else None, **options
+    )
+    if loads is None:
+        assert progress["phase"] == "error"
+        assert "Error no file named" in progress["error"]
+    else:
+        assert progress["phase"] == "ready", progress.get("error")
+        assert set(opened) == {loads}
+
+
+def test_a_pinned_base_is_never_swapped_for_another_commit(two_roots):
+    from core.inference.diffusion_offline_source import offline_base_snapshot, offline_config_source
+
+    original, active = two_roots
+    source = _tiny_wan()
+    first = _base_copy(source, original, "org/base", "a" * 40, 1.0)
+    second = _base_copy(source, original, "org/base", "b" * 40, 2.0)
+    third = _base_copy(source, active, "org/base", "c" * 40, 3.0)
+    assert offline_base_snapshot(("org/base",), revision = "a" * 40) == str(first)
+    assert offline_base_snapshot(("org/base",), revision = "b" * 40) == str(second)
+    assert offline_base_snapshot(("org/base",), revision = "c" * 40) is None
+    assert offline_base_snapshot(("org/base",), revision = "d" * 40) is None
+    config = {"local_files_only": True}
+    assert offline_config_source("org/base", revision = "c" * 40, **config) == str(third)
+    assert offline_config_source("org/base", revision = "d" * 40, **config) == "org/base"
+
+
+def test_online_and_local_bases_are_passed_on_unchanged(two_roots, monkeypatch, tmp_path):
+    from core.inference.diffusion_offline_source import offline_base_snapshot, offline_config_source
+
+    source = _tiny_wan()
+    cached = _base_copy(source, two_roots[1], "org/base", "a" * 40, 1.0)
+    assert offline_config_source("org/base", str(cached), local_files_only = False) == "org/base"
+    assert offline_config_source("org/base", local_files_only = True) == str(cached)
+    # A folder of the user's that is named like a cached repo.
+    source.save_pretrained(tmp_path / "work" / "org" / "base")
+    monkeypatch.chdir(tmp_path / "work")
+    assert offline_config_source("org/base", local_files_only = True) == "org/base"
+    assert offline_base_snapshot(("org/base",)) is None
+
+
 @pytest.mark.parametrize("companions_in", ["original", "active"])
 @pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
 def test_an_ltx23_file_finds_its_companions_after_a_cache_change(

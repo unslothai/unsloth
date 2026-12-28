@@ -9616,6 +9616,17 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
                 known_gated = listed_gated.get(fetch_base.lower()),
             )
+            if local_files_only or hub_reachability.hub_unreachable():
+                from .diffusion_offline_source import offline_base_snapshot
+                own_denoiser = kind != "pipeline" and not fam.single_file_is_pipeline
+                if kind == "pipeline" or own_denoiser:
+                    base_snapshot = (
+                        offline_base_snapshot(
+                            (fetch_base,),
+                            denoisers = (fam.denoiser_attr,) if own_denoiser else (),
+                        )
+                        or base_snapshot
+                    )
             # A direct begin_load skips the route preflights; keep this before _prefetch_files and the unload.
             assert_flux2_pick_compatible(
                 fam, kwargs["repo_id"], kwargs.get("gguf_filename"), base, kwargs.get("hf_token")
