@@ -48,6 +48,7 @@ def plans(tmp_path_factory):
     profiles["3090_typed"] = card("3090", 23200, extra_args = ["--fit-target", "1100"])
     profiles["3090_low_typed"] = card("3090", 22200, extra_args = ["--fit-target", "1100"])
     profiles["3090_64k"] = card("3090", 21000)
+    profiles["3090_free_64k"] = card("3090", 24080, extra_args = ["-c", "65536"])
     profiles["4090_64k"] = card("4090", 21000)
     profiles["4090_wsl"] = card("4090", 22200, wsl = True)
     profiles["3090_wsl"] = card("3090", 22200, wsl = True)
@@ -103,6 +104,13 @@ def test_a_context_of_65536_gets_the_reserve_too(plans):
     assert H.flag(row[2], "-c") == "65536" and H.flag(row[2], "--fit-target") == "1344"
     assert "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB" in _env(row)
     assert "LLAMA_DFLASH2_P_CUM" in _env(row) and all(k in _env(row) for k in STEP)
+
+
+def test_a_free_3090_gets_the_reserve_with_65536_tokens(plans):
+    row = plans["3090_free_64k"]
+    assert H.flag(row[2], "-c") == "65536" and H.flag(row[2], "--fit-target") == "1344"
+    assert _env(row)["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "448"
+    assert "LLAMA_DFLASH2_P_CUM" in _env(row)
 
 
 def test_what_the_user_set_stays(plans):
@@ -254,10 +262,7 @@ def test_longer_drafts_only_where_the_reserve_applies(plans, card, quant, ctx, m
     argv[argv.index("-c") + 1] = str(ctx)
     argv[argv.index("--fit-target") + 1] = "1024"
     sm = {"4090": 89, "3090": 86}[card]
-    # An RTX 3090 was not measured with a context of 65,536 tokens or less.
-    timed = (card == "4090" or ctx > 65536) and (
-        quant == "UD-Q4_K_XL" or (quant, card) == ("UD-Q4_K_M", "4090")
-    )
+    timed = quant == "UD-Q4_K_XL" or (quant, card) == ("UD-Q4_K_M", "4090")
     for free in (21504, 22200, 22600, 23200, 24082):
         for kv in ("f16", "q8_0"):
             cmd = [*argv, "--cache-type-k", kv, "--cache-type-v", kv]
@@ -272,6 +277,8 @@ def test_longer_drafts_only_where_the_reserve_applies(plans, card, quant, ctx, m
             assert got or not drafts, (free, kv)
             if free > 22528:
                 assert drafts == bool(got) == timed, (free, kv)
+            elif card == "3090" and ctx <= 65536:
+                assert not got, (free, kv)  # not timed beside a desktop
 
 
 def test_a_short_context_needs_only_the_usual_target(plans):

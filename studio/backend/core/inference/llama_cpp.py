@@ -16769,6 +16769,7 @@ def _card24_reserve_mib(
         free = (0, 0)
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     timed = model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+    short = have_free > _KV_LEND_FREE_MIB_24[0] if sm86 else fused
     if timed and sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
         for room, size, target in _CARD24_SM86_DESKTOP:
             if ubatch == size and room[0] < have_free <= room[1]:
@@ -16780,8 +16781,8 @@ def _card24_reserve_mib(
     if (
         arch not in _QWEN4_ARCHS
         or not (timed or fused and model.startswith(_QWEN4_Q4_K_M))
-        # A shorter context was timed with this reserve on an RTX 4090 only.
-        or ctx <= (0 if fused and not sm86 else _CARD24_DFLASH_MIN_CTX)
+        # A shorter context was timed on an RTX 4090 and on an RTX 3090 with at least 22 GiB free.
+        or ctx <= (0 if short else _CARD24_DFLASH_MIN_CTX)
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
         or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
@@ -18123,11 +18124,6 @@ def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Other files have no measured reserve, and the longer drafts need up to 80 MiB of a nearly full card.
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
-
-
-def _qwen4_copy_drafts_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # Up to 65,536 tokens an RTX 3090 gets no larger reserve, and the longer drafts need one.
-    return not _card24_short_context(cmd) and _qwen4_copy_drafts(cmd, env)
 
 
 def _qwen4_copy_drafts_q4_k_m(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21191,8 +21187,7 @@ _PIN_OPT_INS = (
             cuda_sms = sms,
         )
         for sms, free, when in (
-            (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
-            (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_sm86),
+            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
             (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_q4_k_m),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
