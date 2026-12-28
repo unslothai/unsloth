@@ -317,13 +317,14 @@ def MistralForCausalLM_fast_forward(
         )
 
     if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
-        outputs = LlamaModel_fast_forward_inference(
-            self,
-            input_ids,
-            past_key_values,
-            position_ids = position_ids,
-            attention_mask = attention_mask,
-        )
+        with _decode_graphs.eager_kernels(self):
+            outputs = LlamaModel_fast_forward_inference(
+                self,
+                input_ids,
+                past_key_values,
+                position_ids = position_ids,
+                attention_mask = attention_mask,
+            )
     else:
         outputs = _run_backbone(
             self,

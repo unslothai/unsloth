@@ -887,6 +887,7 @@ class _State:
         self.replays = 0
         self.validations = 0
         self.eager_steps = 0
+        self.between = False
         self.refusals = collections.Counter()
         # keep(): the StaticCache the kept graphs address, its batch, and the training-forward hook.
         self.kept = None
@@ -1375,10 +1376,29 @@ def _where(error):
     return None
 
 
+# Reasons that hold for one step between recorded ones.
+_PASSING = frozenset((
+    "kv cache grows",
+    "kv cache fills its bucket",
+    "cache moved",
+    "sliding window filling",
+    "sliding window fills in this step",
+    "sliding window becomes a ring in this step",
+))  # fmt: skip
+
+
 def _refusal(state, reason):
     state.refusals[reason] += 1
     state.eager_steps += 1
+    state.between = reason in _PASSING
     return None
+
+
+def eager_kernels(model):
+    """An eager step between recorded ones takes their kernels, so that a repeated question gets the same tokens."""
+    if torch.compiler.is_compiling() or not _state(model).between:
+        return contextlib.nullcontext()
+    return G.as_recorded()
 
 
 def _self_attention_cache(cache):
@@ -2556,6 +2576,7 @@ def decode_step(
     state.forwards += 1
     if state.forwards == 1:
         # The first forward is the prefill, even for a one-token prompt (Qwen3-VL sets rope_deltas there).
+        state.between = False
         return None
     ids = _step_ids(kwargs)
     if (

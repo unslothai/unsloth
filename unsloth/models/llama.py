@@ -2430,14 +2430,15 @@ def CausalLM_fast_forward(fast_forward_inference):
                         loss = None, logits = graphed[0], past_key_values = graphed[1],
                         hidden_states = [], attentions = [],
                     )  # fmt: skip
-            outputs = fast_forward_inference(
-                self,
-                input_ids,
-                past_key_values,
-                position_ids = position_ids,
-                attention_mask = attention_mask,
-                **kwargs,
-            )
+            with _decode_graphs.eager_kernels(self):
+                outputs = fast_forward_inference(
+                    self,
+                    input_ids,
+                    past_key_values,
+                    position_ids = position_ids,
+                    attention_mask = attention_mask,
+                    **kwargs,
+                )
         else:
             causal_mask = None
             if past_key_values is not None:

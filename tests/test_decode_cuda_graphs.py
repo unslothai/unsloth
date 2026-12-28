@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import types
 
 import pytest
@@ -129,7 +130,9 @@ def test_graph_decode_is_bitwise_eager(name, load_in_4bit, batch, monkeypatch):
         monkeypatch.setattr(G, "PADDED_GRAPH", False)
     else:
         enc = same_length(enc)
-    eager = _generate(model, tok, enc, False, monkeypatch)
+    # Small 4-bit layers take another kernel in a step without graphs.
+    with G.as_recorded() if load_in_4bit else contextlib.nullcontext():
+        eager = _generate(model, tok, enc, False, monkeypatch)
     before = G.stats(_causal(model)).get("replays", 0)
     graph = _generate(model, tok, enc, True, monkeypatch)
     stats = G.stats(_causal(model))

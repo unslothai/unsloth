@@ -2103,6 +2103,16 @@ def as_recorded():
         _tell_kernels(False)
 
 
+def eager_kernels(model):
+    """The few eager steps around a recording take its kernels, so that a repeated question gets the same tokens."""
+    if torch.compiler.is_compiling() or not enabled():
+        return contextlib.nullcontext()
+    state = _state(model)
+    if state.disabled is not None or state.ineligible_epoch == GENERATION_EPOCH:
+        return contextlib.nullcontext()
+    return as_recorded()
+
+
 def _end(graph):
     _tell_kernels(False)
     with torch.inference_mode(False):

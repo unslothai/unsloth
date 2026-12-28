@@ -487,7 +487,7 @@ def test_validation_mismatch_refuses_the_key(host, llama):
     assert GG.stats(llama)["captures"] == 1
 
 
-def test_the_steps_a_recording_is_held_against_take_its_kernels(host, llama):
+def test_the_steps_a_recording_is_held_against_take_its_kernels(host, llama, monkeypatch):
     """4-bit layers may take another kernel in a recording; an eager step with bitsandbytes' would refuse it."""
     from unsloth.kernels import utils as kernels
 
@@ -502,6 +502,18 @@ def test_the_steps_a_recording_is_held_against_take_its_kernels(host, llama):
         seen.clear()
         _generate(llama, ids, mask, False)
         assert not any(seen)
+        # So does an eager step between recorded ones, and no step of a call that records nothing.
+        grows = iter([True] + [False] * 40)
+        monkeypatch.setattr(GG.KV, "needs_growth", lambda *args: next(grows))
+        seen.clear()
+        _fresh(llama)
+        _generate(llama, ids, mask, True)
+        assert GG.stats(llama)["refusals"] == {"kv cache grows": 1} and seen[:2] == [False, True]
+        assert seen.count(True) == 3 and not kernels._RECORDING, seen
+        monkeypatch.setattr(GG, "MAX_BSZ", 0)
+        seen.clear()
+        _generate(llama, ids, mask, True)
+        assert len(seen) == 10 and not any(seen)
     finally:
         hook.remove()
 

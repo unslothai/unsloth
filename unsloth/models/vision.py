@@ -1939,9 +1939,10 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             )
             if out is not None:
                 return out
-        if self.eager_decodes:
-            return super()._forward(*args, **kwargs)
-        return self.forward(*args, **kwargs)
+        with _generic_decode_graphs.eager_kernels(self.model):
+            if self.eager_decodes:
+                return super()._forward(*args, **kwargs)
+            return self.forward(*args, **kwargs)
 
     def __enter__(self):
         gguf_generic_decode.prepare(self.model)
