@@ -1633,14 +1633,13 @@ export async function getProjectFileDiff(
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
-/** What the chat did to each of `files` as a whole, and what the last of `turnIds` to change one did. */
+/** What the chat did to each of `files` as a whole, and what its turn `latestTurnId` alone did. */
 export async function getNetChanges(
   threadId: string,
   files: readonly EditedFile[],
-  turnIds: readonly string[],
-  retriedTurnIds: readonly string[],
+  latestTurnId: string | null,
   signal: AbortSignal,
-): Promise<{ files: NetChange[]; latest_turn_id: string | null; latest: NetChange[] }> {
+): Promise<{ files: NetChange[]; latest: NetChange[] }> {
   const edits = files.flatMap(({ path, edits }) =>
     edits.map((edit) => ({ turn_id: edit.turnId, path })),
   );
@@ -1649,7 +1648,7 @@ export async function getNetChanges(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ edits, turn_ids: turnIds, retried_turn_ids: retriedTurnIds }),
+      body: JSON.stringify({ edits, latest_turn_id: latestTurnId }),
       signal,
     },
   );

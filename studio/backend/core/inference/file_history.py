@@ -1265,15 +1265,11 @@ class FileHistory:
         self,
         chat_id,
         edits,
-        turn_ids = (),
-        retried = (),
-    ) -> tuple:
-        """What the chat did to each file in ``edits``, the (turn, rel) of every edit shown, as
-        rel -> (before, after) contents, None for no file; then the last of ``turn_ids`` that changed
-        one of them, and what that turn alone did. Equal contents: the file is back where it started.
-        A file is left out when this chat's part in it cannot be told. Last, the status of every file
-        that turn is known to have changed, those left out too. Turns in ``retried`` have several
-        replies, which are not told apart here: only the edits shown say what the reply shown did."""
+        turn_id = None,
+    ) -> dict:
+        """What the chat, or its turn ``turn_id`` alone, did to each file in ``edits``, the (turn, rel)
+        of every edit shown, as rel -> (before, after) contents, None for no file. Equal contents: the
+        file is back where it started. A file is left out when their part in it cannot be told."""
         shown = Counter(edits)
         rels = json.dumps(sorted({rel for _turn, rel in shown}))
         steps: dict = {}
@@ -1282,8 +1278,9 @@ class FileHistory:
                 "SELECT c.workdir, c.turn_id, c.ambiguous, fv.rel_path,"
                 " fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
                 " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
-                " WHERE c.chat_id=? AND fv.rel_path IN (SELECT value FROM json_each(?)) ORDER BY c.id",
-                (chat_id, rels),
+                " WHERE c.chat_id=? AND c.turn_id IS COALESCE(?, c.turn_id)"
+                " AND fv.rel_path IN (SELECT value FROM json_each(?)) ORDER BY c.id",
+                (chat_id, turn_id, rels),
             ):
                 steps.setdefault(rel, []).append(
                     (workdir, turn, unsure, tuple(versions[:2]), tuple(versions[2:]))
@@ -1296,50 +1293,12 @@ class FileHistory:
                     (chat_id, chat_id),
                 )
             }
-            oldest = self._db.execute(
-                "SELECT turn_id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT 1", (chat_id,)
-            ).fetchone()
-        steps = {rel: own for rel, own in steps.items() if len({step[0] for step in own}) == 1}
-        found = self._net(steps, shown, trimmed)
-        changed = {turn for turn, _rel in shown}
-        changed.update(
-            step[1]
-            for own in steps.values()
-            for step in own
-            if not step[2] and step[1] not in retried
-        )
-        latest = next((turn for turn in reversed(turn_ids) if turn in changed), None)
-        if latest is None or latest in retried:
-            return found, latest, {}, {}
-        # The oldest checkpoints go first, so only the oldest turn left can have lost some.
-        lost = trimmed if oldest and oldest[0] == latest else ()
-        last = {rel: [step for step in own if step[1] == latest] for rel, own in steps.items()}
-        shown = {(turn, rel): count for (turn, rel), count in shown.items() if turn == latest}
-        touched = {
-            rel: "deleted"
-            if own[-1][4][0] == "absent"
-            else "added"
-            if own[0][3][0] == "absent"
-            else "modified"
-            for rel, own in last.items()
-            if not all(step[2] for step in own)
-        }
-        return found, latest, self._net(last, shown, lost, past = True), touched
-
-    def _net(
-        self,
-        steps,
-        shown,
-        trimmed,
-        past = False,
-    ) -> dict:
-        """``past``: what the steps did then, whatever the folder holds now."""
         found: dict = {}
         for rel, own in steps.items():
             recorded = Counter(step[1] for step in own)
             if (
-                not own
-                or rel in trimmed
+                rel in trimmed
+                or len({step[0] for step in own}) > 1
                 or any(recorded[turn] < count for (turn, of), count in shown.items() if of == rel)
             ):
                 continue
@@ -1353,7 +1312,7 @@ class FileHistory:
                 )
             except OSError:
                 continue
-            if not past and _holds(own[0][0], rel, before):
+            if _holds(own[0][0], rel, before):
                 after = before
             elif any(step[2] for step in own) or any(
                 # Two untracked versions look alike, whatever they hold.

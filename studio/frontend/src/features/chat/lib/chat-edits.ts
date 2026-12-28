@@ -349,15 +349,13 @@ function messageEdits(message: MessageLike, turnId: string): FoundEdit[] {
   return found;
 }
 
-/** `changes` adds the files a command changed in that turn, which has no edits of them to show. */
 export function editsOfTurn(
   files: readonly EditedFile[],
   turnId: string,
-  changes: readonly NetChange[] = [],
 ): EditedFile[] {
   return files.flatMap((file) => {
     const edits = file.edits.filter((edit) => edit.turnId === turnId);
-    if (!edits.length && !changes.some(({ path }) => path === file.path)) return [];
+    if (!edits.length) return [];
     return [
       {
         ...file,
@@ -368,20 +366,6 @@ export function editsOfTurn(
       },
     ];
   });
-}
-
-/** The prompts of `versions`, every message of a chat, with more than one reply. */
-export function retriedTurns(
-  versions: readonly { parentId: string | null; message: { role: string } }[],
-): string[] {
-  const seen = new Set<string>();
-  const retried = new Set<string>();
-  for (const { parentId, message } of versions) {
-    if (message.role !== "assistant" || parentId === null) continue;
-    if (seen.has(parentId)) retried.add(parentId);
-    seen.add(parentId);
-  }
-  return [...retried];
 }
 
 export function foundEdits(
@@ -459,13 +443,6 @@ export function withNetChanges(
 /** Without the files known to be back where they started. */
 export function stillChanged(files: readonly EditedFile[]): EditedFile[] {
   return files.filter((file) => file.net?.status !== "unchanged");
-}
-
-/** Whether both lists come to the same diffs. */
-export function sameChanges(one: readonly EditedFile[], two: readonly EditedFile[]): boolean {
-  const shown = (files: readonly EditedFile[]) =>
-    JSON.stringify(stillChanged(files).map((file) => [file.madeIn, file.path, file.net?.diff === null, unifiedDiff(file)]));
-  return shown(one) === shown(two);
 }
 
 export function unifiedDiff(file: EditedFile): string {

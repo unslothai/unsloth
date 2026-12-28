@@ -789,8 +789,8 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
 
 def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> dict:
     """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
-    None when there is no line to show, as in a binary file or when only line endings changed, or when
-    too much changed to count it exactly."""
+    None when there is no line to show, as in a binary or empty file or when only line endings changed,
+    or when too much changed to count it exactly."""
     if before == after:
         return {"path": path, "status": "unchanged"}
     status = "added" if before is None else "deleted" if after is None else "modified"
@@ -821,7 +821,7 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
             rows += [f"+{line}" for line in new[c:d]]
             removed += b - a
             added += d - c
-    if not rows and status == "modified":
+    if not rows:
         return unclear
     text, truncated = _capped_text("".join(f"{row}\n" for row in rows).encode())
     return {

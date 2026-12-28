@@ -22,7 +22,6 @@ import {
   editsByFile,
   editsOfTurn,
   foundEdits,
-  retriedTurns,
   withNetChanges,
 } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
@@ -51,10 +50,6 @@ export function EditsBridge() {
   const shown = useChatActive();
   const { projects } = useChatProjects();
   const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
-  const prompts = useAuiState(({ thread }) =>
-    thread.messages.flatMap(({ id, role }) => (role === "user" ? [id] : [])).join("\n"),
-  );
-  const reply = useAuiState(({ thread }) => thread.messages.at(-1)?.id);
   // A command can change an edited file too, so ask again after every finished call.
   const finished = useAuiState(({ thread }) =>
     thread.isRunning
@@ -64,13 +59,13 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reply, finished and turns only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
   useEffect(() => {
     const files = shown ? editsByFile(found, session, folder, unmarkedFolder) : [];
-    const latestTurn = files[0]?.edits.at(-1)?.turnId;
+    const last = files[0]?.edits.at(-1);
     const listed = {
       files,
-      latest: latestTurn === undefined ? [] : editsOfTurn(files, latestTurn),
+      latest: last ? editsOfTurn(files, last.turnId) : [],
       session,
       folder,
       threadId,
@@ -78,18 +73,18 @@ export function EditsBridge() {
     // This chat keeps its last answer until the next one, so an undone edit does not flash up.
     if (!files.length || useEditsStore.getState().threadId !== threadId)
       useEditsStore.setState(listed);
-    if (!files.length) return;
+    if (!last) return;
     const controller = new AbortController();
-    const retried = retriedTurns(aui.thread().export().messages);
-    getNetChanges(threadId, files, prompts.split("\n"), retried, controller.signal).then(
+    // The history does not tell the replies to one prompt apart, so then the edits shown are listed.
+    const replies = aui.thread().getState().messages.find(({ id }) => id === last.messageId);
+    const turn = (replies?.branchCount ?? 1) > 1 ? null : last.turnId;
+    getNetChanges(threadId, files, turn, controller.signal).then(
       (net) => {
         if (controller.signal.aborted) return;
-        const changes = net.latest.map(withCutOffNote);
-        const turn = net.latest_turn_id ?? latestTurn;
         useEditsStore.setState({
           ...listed,
           files: withNetChanges(files, net.files.map(withCutOffNote)),
-          latest: turn === undefined ? [] : withNetChanges(editsOfTurn(files, turn, changes), changes),
+          latest: withNetChanges(listed.latest, net.latest.map(withCutOffNote)),
         });
       },
       () => {
@@ -97,7 +92,7 @@ export function EditsBridge() {
       },
     );
     return () => controller.abort();
-  }, [aui, found, session, threadId, shown, folder, unmarkedFolder, prompts, reply, finished, turns]);
+  }, [aui, found, session, threadId, shown, folder, unmarkedFolder, finished, turns]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }

@@ -61,7 +61,6 @@ import {
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   type EditedFile,
-  sameChanges,
   stillChanged,
   unifiedDiff,
 } from "../lib/chat-edits";
@@ -470,7 +469,7 @@ function FileSection({
           onClick={onOpen}
         />
         <MoreMenu>
-          {file.edited?.edits.length ? (
+          {file.edited ? (
             <DropdownMenuItem onSelect={show}>
               <MenuIcon icon={BubbleChatIcon} />
               {t("chatExtras.edits.showInChat")}
@@ -756,7 +755,10 @@ export function EditsPanel() {
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
-  const several = useMemo(() => !sameChanges(edits, latest), [edits, latest]);
+  const latestTurn = edits[0]?.edits.at(-1)?.turnId;
+  const several = edits.some((file) =>
+    file.edits.some((edit) => edit.turnId !== latestTurn),
+  );
   const offered = (wish: Scope): boolean => {
     if (wish === "chat") return edits.length > 0;
     if (wish === "latest") return several;

@@ -1272,16 +1272,7 @@ export async function openProjectChange(
     },
     {
       view: "changes",
-      load: async () => {
-        // The file as it is now says nothing about a commit.
-        if (scope?.startsWith("commit:")) return null;
-        try {
-          return await readProjectFile(projectId, path, folder);
-        } catch (error) {
-          if (deleted && isMissing(error)) return null;
-          throw error;
-        }
-      },
+      load: () => (deleted ? Promise.resolve(null) : readProjectFile(projectId, path, folder)),
     },
   );
 }

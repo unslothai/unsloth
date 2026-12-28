@@ -2286,16 +2286,13 @@ def test_zstd_objects_are_not_shared_between_threads(tmp_path, monkeypatch):
 def _net_answer(
     monkeypatch,
     edits,
-    turn_ids = (),
-    retried = (),
+    turn_id = None,
 ):
     from routes import chat_history
 
     monkeypatch.setattr(chat_history, "get_chat_thread", lambda thread_id: {"id": thread_id})
     request = chat_history.ChatNetChangesRequest(
-        edits = [{"turn_id": turn, "path": path} for turn, path in edits],
-        turn_ids = turn_ids,
-        retried_turn_ids = retried,
+        edits = [{"turn_id": turn, "path": path} for turn, path in edits], latest_turn_id = turn_id
     )
     return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
 
@@ -2305,15 +2302,10 @@ def _net(monkeypatch, *edits):
     return {change["path"]: change for change in _net_answer(monkeypatch, edits)["files"]}
 
 
-def _latest(
-    monkeypatch,
-    *edits,
-    turn_ids,
-    retried = (),
-):
-    """The last of ``turn_ids`` to change one of the files, and what it did."""
-    answer = _net_answer(monkeypatch, edits, turn_ids, retried)
-    return answer["latest_turn_id"], {change["path"]: change for change in answer["latest"]}
+def _latest(monkeypatch, *edits):
+    """What the turn of the last of ``edits`` did to each file it edited."""
+    answer = _net_answer(monkeypatch, edits, edits[-1][0])
+    return {change["path"]: change for change in answer["latest"]}
 
 
 def _drop_oldest(history):
@@ -2346,10 +2338,8 @@ def test_a_file_the_chat_put_back_has_no_net_change(chat, monkeypatch, steps):
     edits = _turns("a.txt", *steps)
     assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
     # The last reply still did something.
-    turn_ids = [turn for turn, _path in edits]
-    turn, last = _latest(monkeypatch, *edits, turn_ids = turn_ids)
-    assert turn == turn_ids[-1] and last["a.txt"]["status"] == "modified"
-    assert last["a.txt"]["added"] and last["a.txt"]["removed"]
+    last = _latest(monkeypatch, *edits)["a.txt"]
+    assert last["status"] == "modified" and last["added"] and last["removed"]
 
 
 def test_a_line_changed_twice_shows_its_last_text_and_place(chat, monkeypatch):
@@ -2479,17 +2469,7 @@ def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkey
     assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
     _drop_oldest(history)
     assert _net(monkeypatch, ("u1", "a.txt")) == {}
-    assert _latest(monkeypatch, ("u1", "a.txt"), turn_ids = ["u1"]) == ("u1", {})
-    # A turn recorded in full is still known.
-    file_history.set_turn("chat-1", "u2")
-    _edit("a.txt", "one", "three")
-    _drop_oldest(history)
-    edits = [("u1", "a.txt"), ("u2", "a.txt")]
-    assert _net(monkeypatch, *edits) == {}
-    file_history.set_turn("chat-1", "u3")
-    _edit("a.txt", "three", "four")
-    turn, last = _latest(monkeypatch, *edits, ("u3", "a.txt"), turn_ids = ["u1", "u2", "u3"])
-    assert turn == "u3" and last["a.txt"]["diff"].endswith("-three\n+four\n")
+    assert _latest(monkeypatch, ("u1", "a.txt")) == {}
 
 
 def test_an_edit_by_someone_else_to_a_file_too_large_to_record_is_not_shown(chat, monkeypatch):
@@ -2504,21 +2484,42 @@ def test_an_edit_by_someone_else_to_a_file_too_large_to_record_is_not_shown(chat
     assert _net(monkeypatch, ("u1", "a.txt"), ("u2", "a.txt")) == {}
 
 
-def test_the_latest_reply_shows_what_it_did_after_its_files_are_rewound(chat, monkeypatch):
+@pytest.mark.parametrize("how", ["one edit after another", "a later command", "a rewind"])
+def test_the_latest_reply_does_not_show_what_was_undone_since(chat, monkeypatch, how):
     workdir, history = chat
-    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
-    edits = _turns("a.txt", ("A", "B"), ("B", "C"))
-    assert _rewind(history, ["u2"]).restored == ["a.txt"]
+    for name in ("a.txt", "b.txt"):
+        (workdir / name).write_text("A\n", encoding = "utf-8")
+    edits = [*_turns("a.txt", ("A", "B"), ("B", "C")), ("u2", "b.txt")]
+    _edit("b.txt", "A", "B")
+    if how == "one edit after another":
+        _edit("a.txt", "C", "B")
+        edits.append(("u2", "a.txt"))
+    elif how == "a later command":
+        file_history.set_turn("chat-1", "u3")
+        execute_tool("python", {"code": "open('a.txt', 'w').write('B\\n')"}, session_id = "s")
+    else:
+        assert _rewind(history, ["u2"]).restored == ["a.txt", "b.txt"]
+    last = _latest(monkeypatch, *edits)
+    assert last["a.txt"]["status"] == "unchanged"
+    assert last["b.txt"]["status"] == ("unchanged" if how == "a rewind" else "modified")
     assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("-A\n+B\n")
-    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2"])
-    assert turn == "u2" and last["a.txt"]["diff"].endswith("-B\n+C\n")
+
+
+def test_an_empty_file_is_listed_with_no_lines_to_show_until_it_is_filled(chat, monkeypatch):
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('b.txt', 'w').close()"}, session_id = "s")
+    change = _net(monkeypatch, ("u1", "b.txt"))["b.txt"]
+    assert (change["status"], change["diff"]) == ("added", None)
+    file_history.set_turn("chat-1", "u2")
+    execute_tool("python", {"code": "open('b.txt', 'w').write('one\\n')"}, session_id = "s")
+    edits = [("u1", "b.txt"), ("u2", "b.txt")]
+    assert _net(monkeypatch, *edits)["b.txt"]["status"] == "added"
+    assert _latest(monkeypatch, *edits)["b.txt"]["status"] == "modified"
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
 @pytest.mark.parametrize("why", ["too many changes", "binary", "too large to record"])
-def test_a_change_by_a_command_with_no_lines_to_show_is_still_the_latest_reply(
-    chat, monkeypatch, why
-):
+def test_a_change_with_no_lines_to_show_is_still_listed(chat, monkeypatch, why):
     from core import project_files
 
     workdir, _history = chat
@@ -2534,12 +2535,12 @@ def test_a_change_by_a_command_with_no_lines_to_show_is_still_the_latest_reply(
         monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1000)
         command = "seq 1000 > a.txt"
     tools.execute_tool("terminal", {"command": command}, session_id = "s")
-    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2"])
-    assert turn == "u2" and last["a.txt"]["status"] == "modified"
-    assert last["a.txt"]["diff"] is None
-    # Known contents say so for the whole chat too. Else its edits are listed.
-    whole = _net(monkeypatch, *edits)
-    assert "a.txt" not in whole if why == "too large to record" else whole["a.txt"]["diff"] is None
+    # Known contents say so. Else its edits are listed.
+    change = _net(monkeypatch, *edits).get("a.txt")
+    if why == "too large to record":
+        assert change is None
+    else:
+        assert (change["status"], change["diff"]) == ("modified", None)
 
 
 def test_an_undo_that_loses_the_final_newline_is_not_a_list_of_edits(chat, monkeypatch):
@@ -2551,25 +2552,7 @@ def test_an_undo_that_loses_the_final_newline_is_not_a_list_of_edits(chat, monke
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
-def test_a_reply_is_not_shown_what_the_one_it_replaced_did(chat, monkeypatch):
-    workdir, _history = chat
-    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
-    first = _turns("a.txt", ("one", "ONE"))
-    file_history.set_turn("chat-1", "u2")
-    tools.execute_tool("terminal", {"command": "echo replaced >> a.txt"}, session_id = "s")
-    turn_ids = ["u1", "u2"]
-    # The reply shown edited nothing.
-    turn, last = _latest(monkeypatch, *first, turn_ids = turn_ids, retried = ["u2"])
-    assert turn == "u1" and last["a.txt"]["diff"].endswith("-one\n+ONE\n two\n")
-    _edit("a.txt", "two", "TWO")
-    edits = [*first, ("u2", "a.txt")]
-    assert _latest(monkeypatch, *edits, turn_ids = turn_ids, retried = ["u2"]) == ("u2", {})
-    # What is on disk is still the whole chat's doing.
-    assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("+ONE\n+TWO\n+replaced\n")
-
-
-@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
-def test_an_edit_that_restores_what_a_command_changed_is_the_latest_reply(chat, monkeypatch):
+def test_an_edit_that_restores_what_a_command_changed_is_no_change_of_the_chat(chat, monkeypatch):
     workdir, _history = chat
     (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
     file_history.set_turn("chat-1", "u1")
@@ -2578,8 +2561,7 @@ def test_an_edit_that_restores_what_a_command_changed_is_the_latest_reply(chat, 
     _edit("a.txt", "B", "A")
     edit = ("u2", "a.txt")
     assert _net(monkeypatch, edit)["a.txt"]["status"] == "unchanged"
-    turn, last = _latest(monkeypatch, edit, turn_ids = ["u1", "u2"])
-    assert turn == "u2" and last["a.txt"]["diff"].endswith("-B\n+A\n")
+    assert _latest(monkeypatch, edit)["a.txt"]["diff"].endswith("-B\n+A\n")
 
 
 def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat, monkeypatch):
@@ -2607,28 +2589,6 @@ def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat
     # Back at the start, it does not matter who wrote what.
     (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
     assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
-
-
-def test_the_latest_reply_is_the_last_that_changed_an_edited_file_even_by_a_command(
-    chat, monkeypatch
-):
-    workdir, _history = chat
-    for name in ("a.txt", "b.txt"):
-        (workdir / name).write_text("one\n", encoding = "utf-8")
-    file_history.set_turn("chat-1", "u1")
-    _edit("a.txt", "one", "two")
-    _edit("b.txt", "one", "two")
-    file_history.set_turn("chat-1", "u2")
-    execute_tool("python", {"code": "open('a.txt', 'w').write('one\\n')"}, session_id = "s")
-    file_history.set_turn("chat-1", "u3")
-    execute_tool("python", {"code": "open('other.txt', 'w').write('x')"}, session_id = "s")
-    edits = [("u1", "a.txt"), ("u1", "b.txt")]
-    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2", "u3"])
-    assert turn == "u2" and list(last) == ["a.txt"]
-    assert last["a.txt"]["diff"] == "@@ -1,1 +1,1 @@\n-two\n+one\n"
-    # u2 is not on the branch shown.
-    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u3"])
-    assert turn == "u1" and sorted(last) == ["a.txt", "b.txt"]
 
 
 def test_a_diff_counts_only_changed_lines_among_many_identical_ones():

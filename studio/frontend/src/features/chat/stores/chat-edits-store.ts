@@ -6,7 +6,7 @@ import type { EditedFile } from "../lib/chat-edits";
 
 export const useEditsStore = create<{
   files: EditedFile[];
-  /** What the last reply that changed one of `files` did. */
+  /** What the last reply that edited one of `files` did. */
   latest: EditedFile[];
   session: string;
   folder?: number;

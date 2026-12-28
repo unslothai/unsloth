@@ -3105,13 +3105,10 @@ class ChatEditRef(BaseModel):
 
 
 class ChatNetChangesRequest(BaseModel):
-    # Every edit the chat shows, and its user messages in order.
+    # Every edit the chat shows.
     edits: list[ChatEditRef] = Field(max_length = 5000)
-    turn_ids: list[Annotated[str, Field(max_length = 256)]] = Field(default = [], max_length = 5000)
-    # Those with more than one reply, of which the chat shows one.
-    retried_turn_ids: list[Annotated[str, Field(max_length = 256)]] = Field(
-        default = [], max_length = 5000
-    )
+    # The turn to also tell about alone.
+    latest_turn_id: Optional[str] = Field(default = None, max_length = 256)
 
 
 class ChatNetChange(BaseModel):
@@ -3126,8 +3123,6 @@ class ChatNetChange(BaseModel):
 
 class ChatNetChanges(BaseModel):
     files: list[ChatNetChange]
-    # The last turn that changed one of the files, by an edit or a command, and what it did.
-    latest_turn_id: Optional[str]
     latest: list[ChatNetChange]
 
 
@@ -3144,26 +3139,15 @@ def get_thread_net_changes(
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    whole, turn_id, latest, touched = file_history.store().net_changes(
-        thread_id,
-        [(edit.turn_id, edit.path) for edit in payload.edits],
-        payload.turn_ids,
-        set(payload.retried_turn_ids),
-    )
+    edits = [(edit.turn_id, edit.path) for edit in payload.edits]
 
-    def diffs(found: dict) -> list[dict]:
+    def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
+        found = file_history.store().net_changes(thread_id, edits, turn_id)
         return [net_file_diff(path, *contents) for path, contents in found.items()]
 
-    last = diffs(latest)
-    # The panel lists that turn's edits of a file it gets no diff for. A command's change has none.
-    told = {change["path"] for change in last}
-    told.update(edit.path for edit in payload.edits if edit.turn_id == turn_id)
-    last += [
-        {"path": path, "status": status, "diff": None}
-        for path, status in touched.items()
-        if path not in told
-    ]
-    return {"files": diffs(whole), "latest_turn_id": turn_id, "latest": last}
+    turn_id = payload.latest_turn_id
+    latest = [edit for edit in edits if edit[0] == turn_id]
+    return {"files": changes(edits), "latest": changes(latest, turn_id) if latest else []}
 
 
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)

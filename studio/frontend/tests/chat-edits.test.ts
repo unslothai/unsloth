@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, retriedTurns, sameChanges, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -142,30 +142,8 @@ test("each edit names the prompt it answered", () => {
   assert.deepEqual(foundEdits(messages).map(({ edit }) => edit.turnId), ["u1", "u2", "u2"]);
 });
 
-test("the latest reply lists what it edited, and what a command of it changed", () => {
-  const files = editsIn([call(edit("back.py", "a", "b")), call(edit("other.py", "a", "b"))], [call(edit("new.py", "a", "b"))]);
-  const undone = { path: "back.py", status: "modified" as const, added: 1, removed: 1, diff: "@@ -1,1 +1,1 @@\n-b\n+a\n", truncated: false };
-  const latest = withNetChanges(editsOfTurn(files, "u2", [undone]), [undone]);
-  assert.deepEqual(latest.map((file) => [file.path, file.edits.length, file.added, file.removed]), [["new.py", 1, 1, 1], ["back.py", 0, 1, 1]]);
-  assert.equal(latest[1] && unifiedDiff(latest[1]), undone.diff);
-  const unclear = { ...undone, added: 0, removed: 0, diff: null };
-  const [file] = stillChanged(withNetChanges(editsOfTurn(files.slice(1), "u2", [unclear]), [unclear]));
-  assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["back.py", null, 0], "a change with no lines to show is still listed");
-});
-
-test("a prompt is retried when it has two replies, not when a reply goes on in another message", () => {
-  const at = (role: string, parentId: string | null) => ({ parentId, message: { role } });
-  const versions = [at("user", null), at("assistant", "u1"), at("assistant", "u1"), at("user", "a2"), at("assistant", "u2"), at("assistant", "a3"), at("user", "a4"), at("user", "a4")];
-  assert.deepEqual(retriedTurns(versions), ["u1"]);
-});
-
-test("the latest reply is offered whenever it comes to something else than the whole chat", () => {
-  const files = editsIn([call(edit("a.py", "b", "a"))]);
-  const whole = { path: "a.py", status: "modified" as const, added: 1, removed: 1, diff: "-b\n+a", truncated: false };
-  const all = (change: object) => withNetChanges(files, [{ ...whole, ...change }]);
-  assert.equal(sameChanges(files, files), true);
-  assert.equal(sameChanges(all({}), all({})), true);
-  // A command of an earlier reply changed what this one edited back.
-  assert.equal(sameChanges(all({ status: "unchanged", diff: "" }), all({})), false);
-  assert.equal(sameChanges(all({ status: "unchanged", diff: "" }), all({ diff: null })), false);
+test("a change with no lines to show is still listed", () => {
+  const files = editsIn([call(edit("a.bin", "a", "b"))]);
+  const [file] = stillChanged(withNetChanges(files, [{ path: "a.bin", status: "modified", added: 0, removed: 0, diff: null, truncated: false }]));
+  assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["a.bin", null, 0]);
 });
