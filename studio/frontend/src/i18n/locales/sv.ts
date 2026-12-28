@@ -1355,6 +1355,7 @@ export const sv = {
     cancel: "Avbryt",
     close: "Stäng",
     delete: "Ta bort",
+    discard: "Kassera",
     done: "Klar",
     error: "Fel",
     export: "Exportera",

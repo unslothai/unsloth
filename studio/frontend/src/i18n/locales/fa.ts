@@ -1395,6 +1395,7 @@ export const fa = {
     cancel: "لغو",
     close: "بستن",
     delete: "حذف",
+    discard: "دور ریختن",
     done: "انجام شد",
     error: "خطا",
     export: "خروجی گرفتن",

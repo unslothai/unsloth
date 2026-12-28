@@ -1305,6 +1305,7 @@ export const ptBR = {
     cancel: "Cancelar",
     close: "Fechar",
     delete: "Excluir",
+    discard: "Descartar",
     done: "Concluir",
     error: "Erro",
     export: "Exportar",

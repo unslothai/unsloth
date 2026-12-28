@@ -1403,6 +1403,7 @@ export const cs = {
     cancel: "Zrušit",
     close: "Zavřít",
     delete: "Smazat",
+    discard: "Zahodit",
     done: "Hotovo",
     error: "Chyba",
     export: "Exportovat",

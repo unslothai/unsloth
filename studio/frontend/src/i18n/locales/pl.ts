@@ -1410,6 +1410,7 @@ export const pl = {
     cancel: "Anuluj",
     close: "Zamknij",
     delete: "Usuń",
+    discard: "Odrzuć",
     done: "Gotowe",
     error: "Błąd",
     export: "Eksportuj",

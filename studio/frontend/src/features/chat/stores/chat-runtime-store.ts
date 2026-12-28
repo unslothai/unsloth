@@ -663,6 +663,11 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
+/** False for settings Chat filed by itself when it left the model. */
+export function pickedForModel(modelId: string, key: PersistedInferenceParamKey): boolean {
+  return lastEditByKey.has(`model:${modelId}:${key}`);
+}
+
 function observeEditClock(): void {
   try {
     const previous = JSON.parse(readStorageValue(CROSS_WINDOW_EDIT_KEY) ?? "null");

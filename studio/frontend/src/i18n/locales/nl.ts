@@ -1414,6 +1414,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
     export: "Exporteren",

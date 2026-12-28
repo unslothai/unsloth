@@ -1397,6 +1397,7 @@ export const tr = {
     cancel: "İptal",
     close: "Kapat",
     delete: "Sil",
+    discard: "At",
     done: "Bitti",
     error: "Hata",
     export: "Dışa aktar",

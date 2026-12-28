@@ -1346,6 +1346,7 @@ export const zhTW = {
     cancel: "取消",
     close: "關閉",
     delete: "刪除",
+    discard: "捨棄",
     done: "完成",
     error: "錯誤",
     export: "匯出",

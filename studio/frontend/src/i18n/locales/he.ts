@@ -1336,6 +1336,7 @@ export const he = {
     cancel: "ביטול",
     close: "סגירה",
     delete: "מחיקה",
+    discard: "ביטול שינויים",
     done: "סיום",
     error: "שגיאה",
     export: "ייצוא",

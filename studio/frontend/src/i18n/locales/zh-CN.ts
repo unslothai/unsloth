@@ -1298,6 +1298,7 @@ export const zhCN = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
+    discard: "放弃",
     done: "完成",
     error: "错误",
     export: "导出",

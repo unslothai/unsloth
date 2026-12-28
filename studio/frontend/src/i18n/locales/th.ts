@@ -1350,6 +1350,7 @@ export const th = {
     cancel: "ยกเลิก",
     close: "ปิด",
     delete: "ลบ",
+    discard: "ละทิ้ง",
     done: "เสร็จสิ้น",
     error: "ข้อผิดพลาด",
     export: "ส่งออก",

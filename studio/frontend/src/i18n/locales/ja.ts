@@ -1302,6 +1302,7 @@ export const ja = {
     cancel: "キャンセル",
     close: "閉じる",
     delete: "削除",
+    discard: "破棄",
     done: "完了",
     error: "エラー",
     export: "エクスポート",

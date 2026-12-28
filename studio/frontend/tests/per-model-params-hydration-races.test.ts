@@ -14,7 +14,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore } = await import(
+const { pickedForModel, useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const { mergeBackendRecommendedInference } = await import(
@@ -221,4 +221,19 @@ test("a model left before hydration on Max inherits Max, not its window", async 
     useChatRuntimeStore.getState().paramsByModel[A]?.maxTokens,
     REMEMBERED_MAX_TOKENS_MAX,
   );
+});
+
+test("what Chat files for a model it leaves does not count as picked for that model", () => {
+  const [left, next] = ["unsloth/left", "unsloth/next"];
+  reset({ checkpoint: left, systemPrompt: "for all chats" }, { settingsHydrated: true });
+  const chat = () => useChatRuntimeStore.getState();
+  chat().setCheckpoint(next, null);
+  assert.equal(chat().paramsByModel[left].systemPrompt, "for all chats");
+  assert.equal(pickedForModel(left, "systemPrompt"), false);
+
+  chat().setCheckpoint(left, null);
+  chat().setParams({ ...chat().params, systemPrompt: "for this model" });
+  assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
+  assert.equal(pickedForModel(left, "systemPrompt"), true);
+  assert.equal(pickedForModel(left, "maxTokens"), false);
 });
