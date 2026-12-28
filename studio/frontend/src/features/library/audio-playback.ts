@@ -34,7 +34,6 @@ export const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 export const SKIP_S = 10;
 
 const NONE: ReadonlySet<string> = new Set();
-/** Closer parts are left alone: every seek is a gap in the sound. */
 const LOST_S = 0.3;
 const READY_WITHIN_MS = 4000;
 let player: HTMLAudioElement | null = null;

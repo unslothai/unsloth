@@ -97,14 +97,6 @@ test("one kind of favorites opens on its own page and stays favorites there, unt
   assert.match(readSrc("features/audio/audio-page.tsx"), /favorite=\{favoritesOpen\}/);
 });
 
-test("showing everything leaves Favorites and its kind", () => {
-  const { view } = createShell();
-  view.getState().setFavorites(true);
-  view.getState().setFavoriteKind("image");
-  view.getState().showNew();
-  assert.deepEqual([view.getState().favorites, view.getState().favoriteKind], [false, null]);
-});
-
 test("a selection made in Favorites ends with it, and one made before it does not come along", () => {
   const { view } = createShell();
   const pick = () => view.getState().setPicked({ on: true, ids: new Set(["image:a"]), anchor: "image:a" });

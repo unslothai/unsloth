@@ -39,12 +39,10 @@ const CAPS_ALONE = new RegExp(`^\\s*(\\p{Lu}[\\p{Lu}\\p{M}\\d .'’-]{1,30}?)${A
 /** "小明说：" and "第一章：" are not names. */
 const NO_NAME = /\p{Lo}[说說问問道答喊叫]$|\p{Lo}{2}想$|^第.{1,6}[章节節回话話幕部集]$|^제\s?\d+[장화부막]$/u;
 
-/** Also a name, unless a quote follows. */
 const MAYBE_NAME = /\p{Lo}道$|^ورد(?:\s|$)/u;
 
 const SMALL = /^(?:of|the|de|van|von|der|and|&|la|le|da|di)$/;
 
-/** Arabic and Hebrew write "and" onto the verb. */
 const isTold = (word: string) =>
   /^\p{Lo}/u.test(word) &&
   (NOT_LABELS.has(word) || (/^[وفו]/u.test(word) && NOT_LABELS.has(word.slice(1))));

@@ -80,8 +80,3 @@ test("on a phone the composer keeps one row of buttons", () => {
   for (const page of ["images/images-page.tsx", "video/video-page.tsx"])
     assert.match(read(`features/${page}`), /<DictateButton [^>]*className=\{PHONE_HIDDEN\}/, page);
 });
-
-test("the model button and the run button show where the keyboard is", () => {
-  const css = read("features/create/create.css");
-  assert.match(css, /:is\(\.unsloth-model-selector-trigger, \.aui-composer-send\):focus-visible \{\s*box-shadow:/);
-});

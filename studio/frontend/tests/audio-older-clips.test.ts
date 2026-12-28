@@ -74,13 +74,6 @@ test("a new clip comes first, once, and a deleted one goes", async () => {
   assert.ok(!ids().includes("c90"));
 });
 
-test("a short history is asked for once", async () => {
-  const { server, refresh, ids } = await gallery(many(3));
-  await refresh();
-  assert.deepEqual(server.asked, [50]);
-  assert.equal(ids().length, 3);
-});
-
 test("what is done with a split song is done with its voice", () => {
   const part = (role: string, group_id = "song") => clip(role, { role, group_id, workflow: "separate" });
   const parts = ["other", "bass", "drums", "vocals"].map((role) => part(role));

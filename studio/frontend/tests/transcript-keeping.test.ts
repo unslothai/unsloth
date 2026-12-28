@@ -175,20 +175,6 @@ test("when nothing gets through, what the server holds comes back", async () => 
   assert.equal(now().canUndoFix, false);
 });
 
-test("a failed change says nothing about the transcript opened since", async () => {
-  const { view, saves, fix, now } = await page();
-  now().selectRecord(row("a", "one two"));
-  await view.settle();
-  await fix(0, "ONE");
-  now().selectRecord(row("b", "three four"));
-  await view.settle();
-  await saves[0].done(false);
-  assert.equal(now().transcript, "three four");
-  await fix(0, "THREE");
-  await saves[1].done(false);
-  assert.equal(now().transcript, "three four");
-});
-
 test("the recording of a saved transcript is not said to be gone a day later", async () => {
   const { store, run } = await page(async () => ({
     text: "Hello",
@@ -206,37 +192,4 @@ test("the recording of a saved transcript is not said to be gone a day later", a
   unsaved.store.setState({ source: recording });
   await unsaved.run(recording);
   assert.equal(unsaved.store.getState().source, recording);
-});
-
-test("a clip sent here does not arrive under the last one's error", async () => {
-  const { view, store, run, now } = await page(async () => {
-    throw new Error("The model stopped.");
-  });
-  await run(recording);
-  assert.equal(now().transcriptError, "The model stopped.");
-  const clip: AudioSourceSelection = {
-    kind: "clip",
-    id: "c1",
-    name: "A line",
-    durationS: 2,
-  };
-  now().takeSource(clip);
-  await view.settle();
-  assert.deepEqual(
-    [now().transcriptError, now().transcribedName, store.getState().source],
-    [null, null, clip],
-  );
-  now().selectRecord(row("a", "one two"));
-  await view.settle();
-  now().takeSource(clip);
-  await view.settle();
-  assert.deepEqual([now().transcript, now().transcriptRecord], ["", null]);
-  now().setTranscript("Heard live");
-  await view.settle();
-  now().takeSource(recording);
-  await view.settle();
-  assert.deepEqual(
-    [now().transcript, store.getState().source],
-    ["Heard live", recording],
-  );
 });

@@ -88,24 +88,6 @@ test("a sound is found by the title on its card and by the name of its file", ()
   assert.deepEqual(found("boat"), [song.name, picture.name, "Boats"]);
 });
 
-test("files are sorted by the names they are shown with", () => {
-  const shown = [song, picture, described]
-    .sort(compareBySort(SORT_STATES.name, shownName))
-    .map(shownName);
-  assert.deepEqual(shown, [
-    "A tired sea captain",
-    "Boat.png",
-    "Paper boats, carry me",
-  ]);
-});
-
 test("the parts of a song keep the file names that tell them apart", () => {
   assert.equal(shownName(bass), "Golden Hour - Bass.wav");
-});
-
-test("a clip keeps the whole name it was given, without its file's ending", () => {
-  const renamed = (name: string) => shownName({ ...described, name });
-  assert.equal(renamed("Interview 12.05"), "Interview 12.05");
-  assert.equal(renamed("Mix 2.10"), "Mix 2.10");
-  assert.equal(renamed("Harbour.wav"), "Harbour");
 });

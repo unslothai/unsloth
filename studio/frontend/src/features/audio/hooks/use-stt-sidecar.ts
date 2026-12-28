@@ -322,7 +322,6 @@ export function useSttSidecar({
             const download = block?.download;
             // Never load a partial checkpoint.
             if (download?.cancelled) {
-              // The next one is refused until this one has let go.
               if (download.downloading) continue;
               if (stillPicked()) {
                 setPick("transcribe", null);

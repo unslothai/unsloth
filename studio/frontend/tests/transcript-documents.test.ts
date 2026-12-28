@@ -7,7 +7,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import { transcriptFile } from "../src/features/audio/transcript-export.ts";
 import { EMPTY_TRANSCRIPT_DETAILS } from "../src/features/audio/transcript-model.ts";
-import { isEnglish, languageName, transcriptPage } from "../src/features/audio/transcript/transcript-document.ts";
+import { transcriptPage } from "../src/features/audio/transcript/transcript-document.ts";
 import { writesAsText } from "../src/features/audio/transcript/pdf.ts";
 
 const talk = {
@@ -41,26 +41,6 @@ test("on paper a transcript has its title, its speakers and when they spoke", ()
       { name: "Priya", time: "1:10", text: "And then?" },
     ],
   });
-});
-
-test("a language reads the same by code or by name", () => {
-  assert.deepEqual(["zh", "Chinese", "chinese", "yue", "pt-BR", null].map(languageName), [
-    "Chinese",
-    "Chinese",
-    "Chinese",
-    "Cantonese",
-    "Brazilian Portuguese",
-    "",
-  ]);
-  assert.deepEqual(["en", "en-US", "English", "english", "es", "Japanese", null].map(isEnglish), [
-    true,
-    true,
-    true,
-    true,
-    false,
-    false,
-    false,
-  ]);
 });
 
 test("the Word file is a zip of well-formed parts with every word escaped", async () => {

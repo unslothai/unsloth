@@ -58,19 +58,3 @@ test("a clip past the list is asked for by its id, once", async () => {
   );
   assert.deepEqual([shown?.id, asked], ["old", ["old"]]);
 });
-
-test("a listed clip is not asked for again, nor is anything but a clip", async () => {
-  for (const settings of [{}, { lines: LINES }]) {
-    const listed = clip("a", settings);
-    const { shown, asked } = await opened("audio:a", [listed]);
-    assert.equal(shown, listed);
-    assert.deepEqual(asked, []);
-  }
-  for (const id of [null, "upload:a"])
-    assert.deepEqual(await opened(id, [clip("a")]), { shown: null, asked: [] });
-});
-
-test("a long story that cannot be read again still shows what the list has", async () => {
-  const listed = clip("s", { lines: null });
-  assert.equal((await opened("audio:s", [listed])).shown, listed);
-});

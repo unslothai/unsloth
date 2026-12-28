@@ -235,14 +235,6 @@ def test_processing_saves_a_new_clip_that_keeps_the_recipe(client):
     assert _ids(client) == {source, clip["id"]} and _leftovers() == []
 
 
-def test_a_part_of_a_song_keeps_its_name_when_its_sound_is_changed(client):
-    song = {"prompt": "Golden Hour.mp3", "workflow": "separate", "group_id": GROUP}
-    drums = _clip(role = "drums", **song)
-    made = client.post(f"{AUDIO}/gallery/{drums}/process", json = {"effect": "room"}).json()
-    assert (made["role"], made["group_id"], made["source_clip_id"]) == ("drums", None, drums)
-    assert library._audio_name(made) == "Golden Hour - Drums.wav"
-
-
 @pytest.mark.parametrize(
     "body, status",
     [

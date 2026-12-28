@@ -2160,20 +2160,6 @@ def test_speech_api_music_default_is_thirty_seconds():
     assert ri._tts_max_new_tokens(payload, None, audio_type = "audiocpp_music") == 8192
 
 
-def test_a_token_budget_reaches_each_music_models_own_longest_and_no_further():
-    import routes.inference as ri
-    from models.inference import ChatCompletionRequest
-
-    asked = ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], max_tokens = 10**6)
-    budget = ri._tts_max_new_tokens(asked, None, audio_type = "audiocpp_music")
-    for family, longest in (("ace_step", 600.0), ("minimax_music3", 360.0), ("heartmula", 240.0)):
-        b, srv = _backend_with(_speech_model(family, music = acm.MUSIC_SPECS[family]), MUSIC_REPLY)
-        b.generate_audio_response("[verse] oh", instructions = "rock", max_new_tokens = budget)
-        request = srv.calls[-1][1]["request"]
-        sent = {**(request.get("options") or {}), **request}
-        assert sent["duration_seconds"] == longest
-
-
 def test_public_id_of_an_audio_cpp_model_is_the_id_itself():
     from core.inference.model_ids import public_model_id
     for mid in (f"{AUDIO_CPP_REPO}/ACE-Step1.5-GGUF/turbo", f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF"):

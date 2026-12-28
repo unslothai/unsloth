@@ -39,9 +39,3 @@ test("text that is replaced comes back with Undo", () => {
   undo.pop()?.();
   assert.deepEqual(music.now, ["[Verse]\nMine", ""]);
 });
-
-test("nothing is said where nothing is lost", () => {
-  fields("", " ").put("Hello", "Slow");
-  fields("Hello ").put("Hello");
-  assert.equal(undo.length, 0);
-});

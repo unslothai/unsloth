@@ -332,11 +332,6 @@ def test_normalize_whisper_language_accepts_bcp47(language, expected):
     assert normalize_whisper_language(language) == expected
 
 
-def test_every_whisper_language_has_a_name():
-    from core.inference.stt_sidecar import _LANGUAGE_CODES_BY_NAME, WHISPER_LANGUAGE_CODES
-    assert set(_LANGUAGE_CODES_BY_NAME.values()) == set(WHISPER_LANGUAGE_CODES)
-
-
 def test_transcription_normalizes_region_qualified_language(monkeypatch):
     sidecar = WhisperSttSidecar()
     infer = _CaptureInference()

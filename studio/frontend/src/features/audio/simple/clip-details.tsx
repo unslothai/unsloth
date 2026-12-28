@@ -230,7 +230,6 @@ export function ClipDetails({
               maxLength={200}
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
-                // In Japanese or Chinese, Enter first settles the word.
                 if (event.key === "Enter" && !event.nativeEvent.isComposing)
                   event.currentTarget.blur();
                 if (event.key !== "Escape") return;

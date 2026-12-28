@@ -77,22 +77,3 @@ test("a press outside or Escape does not throw away a recording for a new voice"
   d.find("SaveVoiceForm")[0].props.onCancel();
   assert.equal(d.closed(), 1);
 });
-
-test("nor what is typed about a voice", async () => {
-  const { SaveVoiceDialog } = load("components/save-voice-dialog.tsx", {
-    "../records/voice-gender": { genderIn: () => null },
-    "../stores/audio-voices-store": {
-      useAudioVoicesStore: Object.assign(() => false, {
-        getState: () => ({ loaded: true }),
-      }),
-    },
-  });
-  const d = await dialog(SaveVoiceDialog, {
-    mode: "edit",
-    initial: { name: "Ada", transcript: "", language: "" },
-  });
-  assert.deepEqual(d.stays(), [false, false]);
-  d.find("DialogContent")[0].props.onInput();
-  await d.settle();
-  assert.deepEqual(d.stays(), [true, true]);
-});

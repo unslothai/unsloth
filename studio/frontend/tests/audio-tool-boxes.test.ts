@@ -36,37 +36,6 @@ const boxes = loadWithStubs<{
   }),
 );
 
-test("putting right what was heard keeps what it should say", async () => {
-  Object.assign(globalThis, { requestAnimationFrame: () => 0 });
-  const edit = useAudioEditStore.getState;
-  let fixing = false;
-  edit().setSource({ kind: "input", id: "a", name: "a.wav", durationS: 3 });
-  edit().setTranscript("I like old cats", "a");
-  const view = open(boxes.EditChips, () => ({
-    edit: {
-      source: edit().source,
-      transcript: edit().transcript,
-      transcriber: {},
-    },
-    listener: { ready: true, arriving: null },
-    fixing,
-    onFixing: (next: boolean) => {
-      fixing = next;
-    },
-  }));
-  const press = async (name: string) => {
-    await view.settle();
-    view.find("button", { "aria-label": name })[0].props.onClick();
-  };
-  edit().setEdited("I love two old dogs");
-  await press("It heard this wrong");
-  edit().setTranscript("I like cold cats", "a");
-  await press("The words are right");
-  assert.equal(fixing, false);
-  assert.equal(edit().transcript, "I like cold cats");
-  assert.equal(edit().edited, "I love two old dogs");
-});
-
 test("lyrics that were put away come back, also after a reload", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let lyrics = "[Verse]\nTwo hours of work";

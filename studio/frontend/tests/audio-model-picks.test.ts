@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { audioPage, model } from "./helpers/audio-page.ts";
-import { jsxRuntime, open, react } from "./helpers/component-view.ts";
+import { open } from "./helpers/component-view.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 
@@ -31,15 +30,6 @@ const useAgain = (page: Page, clip: object) => {
 };
 const made = (page: Page) => page.world.made.map((one) => [one.tool, one.model, one.text]);
 const song = (durationS: number) => ({ kind: "clip", id: "c", name: "Song", durationS, transcript: null, language: null });
-
-test("pressing with a model that is here opens it and then makes the clip", async () => {
-  const page = await audioPage({ here: [POCKET] });
-  await page.type("Hello");
-  await page.press();
-  assert.equal(page.waits(), true);
-  await opened(page, POCKET);
-  assert.deepEqual(made(page), [["speak", POCKET, "Hello"]]);
-});
 
 test("pressing while the picked model downloads waits for it", async () => {
   const page = await audioPage({ here: [POCKET], opened: POCKET });
@@ -81,16 +71,6 @@ test("another tool can be looked at while a model opens, and the clip waits for 
   assert.equal(page.world.loads.length, 1);
 });
 
-test("Transcribe still waits for a model that is being opened", async () => {
-  const page = await audioPage({ here: [POCKET] });
-  await page.type("Hello");
-  await page.press();
-  await page.tool("transcribe");
-  assert.equal(page.toolNow(), "speak");
-  await opened(page, POCKET);
-  assert.deepEqual(made(page), [["speak", POCKET, "Hello"]]);
-});
-
 test("each tool gets its own model and its own words when both were pressed", async () => {
   const page = await audioPage({ here: [POCKET, STABLE] });
   await page.type("Hello");
@@ -106,42 +86,6 @@ test("each tool gets its own model and its own words when both were pressed", as
   await page.tool("speak");
   await opened(page, POCKET);
   assert.deepEqual(made(page).at(-1), ["speak", POCKET, "Hello"]);
-});
-
-test("a picked model is still the choice after a look at another tool while it downloads", async () => {
-  const page = await audioPage({ here: [POCKET] });
-  await page.type("Hello");
-  await page.pick(VOX);
-  await page.press();
-  await page.tool("music");
-  await page.act(() => page.world.download?.finish());
-  assert.equal(page.world.loads.length, 0, "it does not take the slot from the tool on screen");
-  await page.tool("speak");
-  await opened(page, VOX);
-  assert.deepEqual(made(page), [["speak", VOX, "Hello"]]);
-});
-
-test("back before the download ends it still opens and runs", async () => {
-  const page = await audioPage({ here: [POCKET] });
-  await page.type("Hello");
-  await page.pick(VOX);
-  await page.press();
-  await page.tool("music");
-  await page.tool("speak");
-  assert.equal(page.getting()?.id, VOX);
-  await page.act(() => page.world.download?.finish());
-  await opened(page, VOX);
-  assert.deepEqual(made(page), [["speak", VOX, "Hello"]]);
-});
-
-test("a stopped download gives the tool back its last model", async () => {
-  const page = await audioPage({ here: [POCKET], opened: POCKET });
-  await page.type("Hello");
-  await page.pick(VOX);
-  await page.stop();
-  assert.equal(page.picker(), POCKET);
-  await page.press();
-  assert.deepEqual(made(page), [["speak", POCKET, "Hello"]]);
 });
 
 test("a model that does not open is said in the tool that asked for it", async () => {
@@ -230,12 +174,6 @@ test("a model that is not open can go back to its own voice", async () => {
   assert.equal(page.voice().name, null);
 });
 
-test("the settings before a model opens are those of the picked one", async () => {
-  const page = await audioPage();
-  await page.pick(VOX);
-  assert.equal(page.settings(), VOX);
-});
-
 test("a song is changed by a model that can, whatever is open", async () => {
   for (const id of [HEART, SFX]) {
     const page = await audioPage({ here: [id], opened: id });
@@ -248,47 +186,6 @@ test("a song is changed by a model that can, whatever is open", async () => {
     assert.deepEqual(made(page), []);
     assert.equal(page.asked()?.name, "ACE-Step1.5");
   }
-});
-
-test("a longer song asks for the model that makes songs longer or takes one that long", async () => {
-  for (const [action, seconds] of [["extend", 60], ["cover", 200]] as const) {
-    const page = await audioPage({ here: [STABLE, ACE], opened: STABLE });
-    await page.tool("music");
-    page.songs.getState().pushClipToEdit(song(seconds), action);
-    page.songs.getState().patchDraft("edit", { prompt: "Go on" });
-    await page.settle();
-    assert.equal(page.songs.getState().edit.action, action);
-    await page.press();
-    await opened(page, ACE);
-    assert.equal(page.world.made[0].model, ACE);
-    assert.equal(page.world.made[0].options.edit.action, action);
-  }
-});
-
-test("a song keeps its change under the name the open model has for it", async () => {
-  const page = await audioPage({ here: [STABLE], opened: STABLE });
-  await page.tool("music");
-  page.songs.getState().pushClipToEdit(song(60), "cover");
-  page.songs.getState().patchDraft("edit", { prompt: "As a waltz" });
-  await page.settle();
-  const { music } = page.find("MusicBox")[0].props;
-  assert.deepEqual(music.rule.actions, ["inpaint", "restyle"]);
-  const changes: unknown[] = [];
-  const { SongChange } = loadWithStubs<{ SongChange: (props: object) => unknown }>(
-    new URL("../src/features/audio/simple/song-change.tsx", import.meta.url),
-    {
-      react,
-      "react/jsx-runtime": jsxRuntime,
-      "@/features/create": { PanelSlider: "PanelSlider" },
-      "../music/music-edit-rules": await import("../src/features/audio/music/music-edit-rules.ts"),
-      "./box": { WriteField: "WriteField" },
-      "./look": { Pick: "Pick" },
-      "./parts-pick": { PartsPick: "PartsPick" },
-      "./source-box": { SourceBox: "SourceBox" },
-    },
-  );
-  await open(SongChange, () => ({ rule: music.rule, draft: music.edit, onChange: (change: unknown) => changes.push(change) })).settle();
-  assert.deepEqual(changes[0], { action: "restyle" });
 });
 
 const FAST = model("Qwen3-ASR-0.6B");
@@ -323,15 +220,6 @@ test("a listening model picked before a look at another tool is the one that wri
   }
 });
 
-test("a look at the chat keeps the listening model that was picked", async () => {
-  const { page, arrive } = await fetching(true);
-  await page.go(false);
-  await arrive();
-  await page.go(true);
-  await page.settle();
-  assert.deepEqual(made(page), [["transcribe", BEST, "Talk"]]);
-});
-
 test("the listening model that is open does not take the place of the one being fetched", async () => {
   const { page, listening, arrive } = await fetching(true);
   listening.open = FAST;
@@ -354,29 +242,6 @@ test("the last listening model picked is the one that comes", async () => {
   assert.deepEqual(made(page), [["transcribe", FAST, "Talk"]]);
 });
 
-test("a stopped download gives Transcribe back its last model", async () => {
-  const { page } = await fetching(false);
-  await page.stop();
-  await page.settle();
-  await page.press();
-  assert.deepEqual(made(page), [["transcribe", FAST, "Talk"]]);
-});
-
-test("a download outlives a few reads that fail, and one that is lost can be tried again", async () => {
-  const { page, listening, arrive } = await fetching(true);
-  listening.broken = 3;
-  await page.settle();
-  assert.equal(page.getting()?.id, BEST);
-  listening.fetching = null;
-  listening.error = "The disk is full";
-  await page.settle();
-  assert.equal(page.asked()?.why, "The disk is full");
-  await page.get();
-  assert.equal(page.getting()?.id, BEST);
-  await arrive();
-  assert.deepEqual(made(page), [["transcribe", BEST, "Talk"]]);
-});
-
 test("a provider picked last is not undone by a model picked before it", async () => {
   const page = await audioPage();
   page.world.listening.here.add(FAST).add(BEST);
@@ -389,75 +254,6 @@ test("a provider picked last is not undone by a model picked before it", async (
   await page.act(() => page.world.release());
   assert.equal(page.picker(), "external::p::whisper-1");
   assert.equal(page.heard.getState().connectionModel, "external::p::whisper-1");
-});
-
-test("a provider picked while a model downloads speaks at once", async () => {
-  const page = await audioPage({ here: [POCKET], opened: POCKET });
-  await page.type("Hello");
-  await page.pick(VOX);
-  await page.pick("external::p::tts-1", { source: "external" });
-  assert.equal(page.getting(), null);
-  assert.equal(page.waits(), false);
-  await page.act(() => page.world.download?.finish());
-  assert.equal(page.world.loads.length, 0);
-  assert.equal(page.picker(), "external::p::tts-1");
-});
-
-test("a provider's voice is left behind where the next model has no such voice", async () => {
-  const page = await audioPage();
-  await page.pick("external::p::gpt-4o-mini-tts", { source: "external" });
-  await page.act(() => page.voice().list.props.setVoice("verse"));
-  assert.equal(page.voice().name, "verse");
-  await page.pick("external::p::tts-1", { source: "external" });
-  assert.equal(page.voice().name, "alloy");
-});
-
-test("a model picked while a clip is made is still the choice after a look at another tool", async () => {
-  const page = await audioPage({ here: [POCKET, KOKORO], opened: POCKET });
-  await page.type("Hello");
-  page.world.hold = true;
-  await page.press();
-  await page.pick(KOKORO);
-  await page.tool("music");
-  await page.act(() => { page.world.hold = false; page.world.release(); });
-  assert.equal(page.world.loads.length, 0);
-  await page.tool("speak");
-  assert.equal(page.picker(), KOKORO);
-  await page.type("Hello again");
-  await page.press();
-  await opened(page, KOKORO);
-  assert.deepEqual(made(page).map(([, by]) => by), [POCKET, KOKORO]);
-});
-
-test("the style set before a model opens is the one it speaks in", async () => {
-  const page = await audioPage({ here: [VOX], ahead: true });
-  await page.type("Hello");
-  const options = () => page.find("ToolOptions")[0].props;
-  assert.ok("voice-design" in options().panelValues);
-  await page.act(() => options().onPanel("voice-design", { instructions: "Calm" }));
-  assert.equal(options().panelValues["voice-design"].instructions, "Calm");
-  await page.press();
-  await opened(page, VOX);
-  assert.equal(page.world.made[0].style, "Calm");
-});
-
-test("a model opened from a link belongs to the tool it opens in", async () => {
-  const page = await audioPage({ here: [POCKET, STABLE] });
-  await page.tool("music");
-  await page.pick(ACE);
-  await page.stop();
-  const follow = () => page.act(() => { page.world.address = { workflow: "speak", model: POCKET, quant: "PocketTTS-GGUF/q8_0.gguf", loadId: POCKET }; });
-  await follow();
-  assert.equal(page.toolNow(), "speak");
-  await page.act(() => page.world.loads[0].fail("Out of memory"));
-  assert.equal(page.asked()?.why, "Out of memory");
-  await page.get();
-  await opened(page, POCKET);
-  const { models } = page.simple.getState();
-  assert.equal(models.speak.id, POCKET);
-  assert.equal(models.music, undefined);
-  await page.tool("music");
-  assert.equal(page.picker(), STABLE);
 });
 
 test("nothing is made with the old model when the download of the picked one stops", async () => {

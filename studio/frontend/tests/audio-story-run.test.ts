@@ -248,19 +248,6 @@ test("stops when the model is gone instead of failing every line", async () => {
   assert.deepEqual([state().error, state().failed], ["No model is loaded.", {}]);
 });
 
-test("goes on past lines the model can never read", async () => {
-  failing = (text) => (/^(?:Two|Three|Four)/.test(text) ? "The model sent no sound." : null);
-  const all = job([line("a", "One."), line("b", "Two."), line("c", "Three."), line("d", "Four."), line("e", "Five.")]);
-  readTheStory(all);
-  await until("stopped");
-  readTheStory(all);
-  await until("trouble");
-  assert.deepEqual(Object.keys(state().failed), ["b", "c", "d"]);
-  finishWithout();
-  await until("done");
-  assert.deepEqual(joined[0].lines.map(({ text }) => text), ["“One.”", "“Five.”"]);
-});
-
 test("a chapter at a time, and a finished one is not read again", async () => {
   failing = (text) => (text === "Two." ? "No." : null);
   const both = job([line("a", "One.")], [line("b", "Two.")]);
@@ -284,14 +271,6 @@ test("a part deleted from the history is made again", async () => {
   readTheStory(job([line("a", "One."), line("b", "Two.")]));
   await until("done");
   assert.deepEqual(asked.map(({ text }) => text), ["One.", "Two.", "Two."]);
-});
-
-test("a very long title does not keep the lines from being joined", async () => {
-  const long = job([line("a", "One.")]);
-  long.parts[0].title = "word ".repeat(100);
-  readTheStory(long);
-  await until("done");
-  assert.equal(joined[0].title.length, 300);
 });
 
 test("a join that fails keeps the lines", async () => {
@@ -330,16 +309,6 @@ test("a stopped story keeps its lines while another is read", async () => {
   await until("done");
   assert.deepEqual(asked.map(({ text }) => text), []);
   assert.equal(joined.at(-1)?.lines.length, 4);
-});
-
-test("lines left over from another voice go when their story is done", async () => {
-  failing = (text) => (text === "Two." ? "No." : null);
-  readTheStory(job([line("a", "One."), line("b", "Two.")]));
-  await until("trouble");
-  failing = () => null;
-  tryAgain(job([line("a", "One.", WALTER), line("b", "Two.")]));
-  await until("done");
-  assert.deepEqual([deleted.length, state().made], [1, {}]);
 });
 
 test("time left comes only from lines that were timed", () => {

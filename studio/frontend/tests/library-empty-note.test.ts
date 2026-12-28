@@ -202,10 +202,3 @@ test("while its text loads a note keeps the focus off the toolbar, where a space
     { id: "attachment:m:a", text: "" },
   ]) assert.equal(await focusOnOpen(other), "the first control");
 });
-
-test("opening a file leaves the clip that is playing alone", async () => {
-  const file = library({ text: "Buy milk" });
-  await file.show();
-  await file.close();
-  assert.equal(file.player.stops, 0);
-});

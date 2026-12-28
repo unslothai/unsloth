@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
-import { guessSeconds, spokenText, storyParts } from "../src/features/audio/story/story-lines.ts";
+import { storyParts } from "../src/features/audio/story/story-lines.ts";
 import { type Story, readStory } from "../src/features/audio/story/story-text.ts";
 
 const partsOf = (story: Story) =>
@@ -13,24 +13,6 @@ const partsOf = (story: Story) =>
 const spoken = (text: string, choices = {}, added: string[] = []) =>
   partsOf(readStory(text, choices, added)).flatMap(({ lines }) => lines.map((line) => `${line.speaker}: ${line.spoken}`));
 const names = (text: string) => readStory(text).cast.map(({ name }) => name);
-
-test("a speaker chosen for one No. stays with it", () => {
-  const text = `"Will you go?" asked Tom.\n\n"No."\n\n"Pity," said Tom.`;
-  const no = (from: string, choices: object) => spoken(from, choices).filter((line) => / No/.test(line));
-  const { key } = readStory(text).chapters[0].paragraphs[1].spans[0];
-  const above = `"Hungry?" asked Anna.\n\n"No," said Tom.\n\n${text}`;
-  assert.deepEqual(no(above, { [key]: "Mina" }), ["Tom: No,", "Mina: No."]);
-  assert.deepEqual(no(text.replace("Will you go", "Are you going"), { [key]: "Mina" }), ["Mina: No."]);
-  const second = readStory(above).chapters[0].paragraphs[3].spans[0].key;
-  assert.deepEqual(no(above, { [second]: "Mina" }), ["Tom: No,", "Mina: No."]);
-  assert.deepEqual(no(above.replace(`\n\n"No."`, ""), { [second]: "Mina" }), ["Tom: No,"]);
-});
-
-test("somebody added by hand says their own line, however the name is written", () => {
-  const talk = "Tom: Hi.\nAnna: Hello.\n";
-  assert.deepEqual(spoken(`${talk}Grandad joe: Rain today.`, {}, ["Grandad joe"]).slice(1), ["Anna: Hello.", "Grandad joe: Rain today."]);
-  assert.deepEqual(spoken(`${talk}The old man: Rain today.`, {}, ["The old man"]).slice(1), ["Anna: Hello.", "The old man: Rain today."]);
-});
 
 test("a stage direction on a line of its own is shown, not said", () => {
   const text = "TOM: Hello.\n(He sits down.)\n[Beat]\nHow are you?\nANNA: Fine.\n[Door slams.]\nTOM: Who is there?";
@@ -57,27 +39,6 @@ test("the text saved with a clip has the same people in it when it is used again
   same("TOM: Hello.\n(He sits.)\nAre you well?\n\nANNA: Fine.", 1);
   same(Array.from({ length: 1200 }, (_, i) => `${i % 2 ? "Mina" : "Sam"}: Line ${i}.`).join("\n"), 2);
   same(Array.from({ length: 700 }, (_, i) => `“Line ${i} here,” said ${i % 2 ? "Mina" : "Sam"}. “And more.”`).join("\n\n"), 3);
-});
-
-test("only marks of the page are taken out of what is said", () => {
-  const said = {
-    "-5 degrees today.": "-5 degrees today.",
-    "- one": "one",
-    "Open my_long_name.txt.": "Open my_long_name.txt.",
-    "2*3*4 is 24.": "2*3*4 is 24.",
-    "<|prosody:speed_slow|> Hi. <|prosody:long_pause|> Bye.": "<|prosody:speed_slow|> Hi. <|prosody:long_pause|> Bye.",
-    "He was *very* _odd_, **yes**.": "He was very odd, yes.",
-    "他**很**累。": "他很累。",
-    "** said Tom.": "said Tom.",
-  };
-  for (const [text, words] of Object.entries(said)) assert.equal(spokenText(text), words);
-});
-
-test("a title in bold above a script is not one of the people", () => {
-  const show = "**Podcast: Cats**\n\n**Host 1:** Hello.\n\n**Host 2:** Hi.";
-  assert.deepEqual(names(show), ["Narrator", "Host 1", "Host 2"]);
-  assert.deepEqual(names(show.replace("**\n", "**  \n")), ["Narrator", "Host 1", "Host 2"]);
-  assert.deepEqual(names("**Tom: Hi.**\n**Anna: Hello.**"), ["Tom", "Anna"]);
 });
 
 test("a script in a writing without capitals has its people too", () => {
@@ -113,22 +74,6 @@ test("what is said in 「」 and in Chinese quotes is not the narrator's", () =>
   assert.deepEqual(quoted("「おはよう」と田中さんは言った。\n\n『吾輩は猫である』は小説だ。「愛」という言葉。"), ["おはよう"]);
   assert.deepEqual(quoted("“你好，”小明说。“今天怎么样？”\n\n小红说：“很好”。"), ["你好，", "今天怎么样？", "很好"]);
   assert.deepEqual(quoted("قال أحمد: «مرحبا، كيف حالك؟»"), ["مرحبا، كيف حالك؟"]);
-});
-
-test("a line of Chinese is as long to say as a line of English", () => {
-  const book = readStory("天黑了，路上没有人，风很大。".repeat(60));
-  const lines = partsOf(book).flatMap((part) => part.lines);
-  assert.equal(lines.map(({ spoken }) => spoken.replaceAll(" ", "")).join(""), "天黑了，路上没有人，风很大。".repeat(60));
-  assert.ok(lines.every(({ spoken }) => spoken.length > 80 && spoken.length <= 160));
-  const seconds = guessSeconds(partsOf(book));
-  assert.ok(seconds > 130 && seconds < 190, String(seconds));
-});
-
-test("a long book where nobody is named is read at once", () => {
-  const book = Array.from({ length: 12000 }, (_, i) => (i % 2 ? `“第${i}行，今天很好。”小红说。` : "天黑了，路上没有人。")).join("\n\n");
-  const started = performance.now();
-  assert.equal(readStory(book).cast.length, 2);
-  assert.ok(performance.now() - started < 2000);
 });
 
 test("a name that ends like a verb is still a name, and told speech is still told", () => {

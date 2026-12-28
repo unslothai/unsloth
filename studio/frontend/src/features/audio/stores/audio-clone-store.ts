@@ -45,7 +45,6 @@ export const withoutCopiedVoices = (values: Record<string, unknown>) =>
     ),
   );
 
-/** Text left on the old Clone page goes to Create. */
 const withoutOldPage = (stored: unknown): Partial<AudioCloneState> => {
   const kept = (stored ?? {}) as Partial<AudioCloneState>;
   if (!kept.text?.trim() || readLastPrompt("audio").trim()) return kept;

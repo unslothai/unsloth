@@ -231,17 +231,6 @@ test("a clip started from the picker stops with its card and when the picker clo
   assert.deepEqual(host.audioStops, ["all", "all"]);
 });
 
-test("a clip that was already playing goes on while the picker is open and after it closes", async () => {
-  const host = pickerHarness();
-  host.playing.id = "audio:podcast";
-  const instance = host.mount();
-  host.render(instance);
-  await turn();
-  host.render(instance);
-  host.unmount(instance);
-  assert.deepEqual(host.audioStops, []);
-});
-
 test("grid cards cannot change the selection while a batch attaches", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(

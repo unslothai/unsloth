@@ -624,7 +624,6 @@ export function useAudioModelSlot({
           }
         }
       } finally {
-        // Given up for a look at another page, it is still the choice.
         if (isCurrent()) setPick(tool, null);
         if (pendingTtsLoad.current?.generation === generation)
           pendingTtsLoad.current = null;

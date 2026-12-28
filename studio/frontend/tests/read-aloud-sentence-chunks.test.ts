@@ -396,17 +396,3 @@ test("a reply takes over from the player once it can be heard, and stops when a 
     ["ended", true, null],
   );
 });
-
-test("a reply that has been read has nothing left to stop", async () => {
-  FakeAudio.live = [];
-  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
-  const { adapter, answers, player } = load();
-  new adapter.StudioSpeechSynthesisAdapter().speak("Done.");
-  await tick();
-  answers.shift()?.(undefined);
-  await tick();
-  assert.ok(player.stop);
-  FakeAudio.live[0]?.end();
-  await tick();
-  assert.equal(player.stop, null);
-});

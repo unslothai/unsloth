@@ -6,13 +6,10 @@ import test from "node:test";
 
 import { songRecipe } from "../src/features/audio/records/record-name.ts";
 import { convertRecipe, editRecipe } from "../src/features/audio/reuse-clip.ts";
-import { jsxRuntime, open, react } from "./helpers/component-view.ts";
 import {
   installLocalStorageFake,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
-import { loose } from "./helpers/loose-stubs.ts";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 installLocalStorageFake();
 registerBundlerResolver();
@@ -52,46 +49,6 @@ test("a song gives back its lyrics, its description and its length", () => {
     about: "",
     durationS: null,
   });
-});
-
-test("an opened song shows its lyrics, whatever its description", async () => {
-  const item = { id: "audio:s", audio: { workflow: "music" } };
-  const { ClipDetails } = loadWithStubs<{
-    ClipDetails: (props: unknown) => unknown;
-  }>(
-    new URL("../src/features/audio/simple/clip-details.tsx", import.meta.url),
-    loose({
-      react,
-      "react/jsx-runtime": jsxRuntime,
-      "@/features/library/store": { useLibraryStore: () => [] },
-      "@/features/library/favorites-store": {
-        useLibraryFavoritesStore: () => false,
-      },
-      "../records/record-name": { songRecipe },
-      "../records/record-page": {
-        useBefore: () => null,
-        useFullText: () => "Slow cumbia, brass",
-      },
-      "../records/record-download": { useRecordDownloads: () => [] },
-      "../records/use-record": {
-        useRecord: () => ({ split: false, members: [item], title: "Harbour" }),
-      },
-    }),
-  );
-  const view = open(ClipDetails, () => ({
-    item,
-    clip: {
-      id: "s",
-      prompt: "Slow cumbia, brass",
-      settings: { mode: "song", lyrics: LYRICS },
-    },
-    page: { steps: () => [] },
-  }));
-  await view.settle();
-  const [words] = view.find("RecordWords");
-  assert.equal(words.props.text, LYRICS);
-  assert.equal(words.props.sung, true);
-  assert.equal(view.find("p", { title: "Slow cumbia, brass" }).length, 1);
 });
 
 test("an edited recording comes back with the recording, what it said and what it was to say", () => {

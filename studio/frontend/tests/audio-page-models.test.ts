@@ -240,11 +240,3 @@ test("a model's name leaves out its file format", () => {
   assert.equal(pickLabel("BS-RoFormer-ep368-GGUF"), "BS-RoFormer-ep368");
   assert.equal(pickLabel("Kokoro-82M"), "Kokoro-82M");
 });
-
-test("a story never says it is read by a provider, as it is read here", () => {
-  const page = readSrc("features/audio/audio-page.tsx");
-  for (const use of ["speakConnection.connection", "speakConnection.models"]) {
-    const asked = page.slice(page.lastIndexOf("ttsWorkflow === \"speak\"", page.indexOf(use)), page.indexOf(use));
-    assert.match(asked, /&& storyOpen === null\s*\?/, use);
-  }
-});

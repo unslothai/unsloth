@@ -308,7 +308,6 @@ QWEN3_ASR_LANGUAGE_NAMES = {
     "zh": "Chinese",
 }
 
-# Qwen3-ASR and Whisper connections name a language, not its code.
 _LANGUAGE_CODES_BY_NAME = {
     name: code
     for code, name in (

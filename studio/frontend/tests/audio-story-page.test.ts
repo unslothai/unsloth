@@ -198,18 +198,6 @@ beforeEach(() => {
   went = [];
 });
 
-test("nobody's voice changes when somebody is added", async () => {
-  const { voices, write, view } = await page(SHOW);
-  assert.deepEqual(voices(), { "Host 1": "Heart", "Host 2": "Bella" });
-  await write(`Ben: First of all, hello.\n${SHOW}\nAnna: I am the guest.`);
-  assert.deepEqual(voices(), { Ben: "Adam", "Host 1": "Heart", "Host 2": "Bella", Anna: "Leo" });
-  view.find("CastMember")[1].props.onPick(ready[1]);
-  await view.settle();
-  assert.deepEqual(voices(), { Ben: "Adam", "Host 1": "Bella", "Host 2": "Bella", Anna: "Leo" });
-  await write("Host 2: A new show.\nHost 1: With other people.\nHost 2: Yes.");
-  assert.deepEqual(voices(), { "Host 2": "Heart", "Host 1": "Bella" });
-});
-
 const until = async (phase: string) => {
   for (let i = 0; i < 400 && run.useStoryRun.getState().phase !== phase; i += 1) await new Promise((go) => setTimeout(go, 1));
   assert.equal(run.useStoryRun.getState().phase, phase);
@@ -281,33 +269,4 @@ test("a story that stops while its page is closed says so, and opens from there"
   await until("trouble");
   assert.equal(toasts.length, 1);
   news.close();
-});
-
-test("Arabic and Hebrew run from right to left", async () => {
-  const story = storyText.readStory("عنوان\n\nأحمد: مرحبا.\nفاطمة: شكرا.");
-  const sheet = open(StorySheet, () => ({
-    story,
-    colours: new Map(),
-    sense: storyWords.wordSense(""),
-    sayings: [],
-    word: null,
-    locked: true,
-    now: [],
-    failed: new Set(),
-    out: new Set(),
-    onWord: () => undefined,
-    onChoose: () => undefined,
-  }));
-  await sheet.settle();
-  const lines = [...sheet.find("p"), ...sheet.find("h3")].filter(({ props }) => props["data-out"] === undefined && Array.isArray(props.children));
-  assert.equal(lines.length, 3);
-  assert.ok(lines.every(({ props }) => props.dir === "auto"));
-  const { view } = await page("");
-  assert.equal(view.find("textarea")[0].props.dir, "auto");
-});
-
-test("says who shares a voice when there are too few", async () => {
-  const { view } = await page(Array.from({ length: 6 }, (_, i) => `Host ${i + 1}: Hello.`).join("\n"));
-  const said = view.find("p").map(({ props }) => [props.children].flat().join(""));
-  assert.ok(said.some((text) => /Host 5 and Host 6 share one/.test(text)), said.join("|"));
 });

@@ -1497,7 +1497,6 @@ export function AudioPage({
     if (wasOpening.current && ttsOpening === null && ttsFor === toolKey) setOpenedOnce(true);
     wasOpening.current = ttsOpening !== null;
   }, [ttsOpening, ttsFor, toolKey]);
-  // Leaving the page gave up the opening; the model did not fail.
   useEffect(() => {
     if (active) setTried(false);
   }, [active]);
@@ -2222,7 +2221,6 @@ export function AudioPage({
   const laterTurn = useRef<() => void>(() => {});
   laterTurn.current = () => later && openPicked(later.id, later.meta);
   useEffect(() => {
-    // Two listening models are not fetched at once.
     if (later && busy === null && (mode !== "transcribe" || sttFetch === null)) laterTurn.current();
   }, [later, busy, mode, sttFetch]);
   const throughConnection =

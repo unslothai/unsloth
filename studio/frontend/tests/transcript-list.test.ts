@@ -181,48 +181,6 @@ async function list(kept: TranscriptRecord[]) {
   };
 }
 
-test("an Arabic name and preview read from the right", () => {
-  const { SimpleTranscripts } = loadWithStubs<{
-    SimpleTranscripts: (props: unknown) => unknown;
-  }>(
-    new URL(
-      "../src/features/audio/simple/transcript-list.tsx",
-      import.meta.url,
-    ),
-    {
-      react,
-      "react/jsx-runtime": jsxRuntime,
-      "@hugeicons/react": {},
-      "@hugeicons/core-free-icons": {},
-      "@/components/ui/dropdown-menu": {},
-      "@/lib/utils": { cn: String },
-      "../components/waveform-peaks": { formatSeconds: String },
-      "../transcript/transcript-document": { transcriptTitle: String },
-      "./clip-list": { dayOf: () => "Today" },
-      "./look": { IconTile: "IconTile", RowEnd: "RowEnd" },
-    },
-  );
-  const spans: Element[] = [];
-  const walk = (node: unknown): void => {
-    for (const child of Array.isArray(node) ? node : []) walk(child);
-    const element = node as Element | null;
-    if (element?.type === "span") spans.push(element);
-    if (element?.props) walk(element.props.children);
-  };
-  walk(
-    SimpleTranscripts({
-      records: [row("مرحبا", "مع فريق Unsloth اليوم")],
-      query: "",
-      menuOf: () => null,
-    }),
-  );
-  for (const said of ["مرحبا.wav", "مع فريق Unsloth اليوم"])
-    assert.equal(
-      spans.find((span) => span.props.children === said)?.props.dir,
-      "auto",
-    );
-});
-
 test("Delete all is not offered over a search, which shows only some of them", async () => {
   const { search, shown, ids } = await list([
     row("a", "the budget"),

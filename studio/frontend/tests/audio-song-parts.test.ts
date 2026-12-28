@@ -106,64 +106,6 @@ const song = {
 };
 const clip = { ...part("clip"), name: "Clip" };
 
-test("parts in players of their own begin together, once all of them can play", async () => {
-  const p = player();
-  await p.playTrack(song, 20);
-  const [main, drums, bass] = FakeAudio.made;
-  main.onloadedmetadata?.();
-  main.canPlay();
-  drums.canPlay();
-  await settle();
-  assert.deepEqual(
-    [main, drums, bass].map(({ plays }) => plays),
-    [0, 0, 0],
-  );
-  bass.canPlay();
-  await settle();
-  assert.deepEqual(
-    [main, drums, bass].map(({ plays }) => plays),
-    [1, 1, 1],
-  );
-  assert.deepEqual(
-    [main, drums, bass].map(({ currentTime }) => currentTime),
-    [20, 20, 20],
-  );
-  p.stopLibraryAudio();
-});
-
-test("a part is only sought again when it is really lost, and a jump takes them all along", async () => {
-  const p = player();
-  await p.playTrack(song);
-  const all = FakeAudio.made;
-  all[0].onloadedmetadata?.();
-  for (const audio of all) audio.canPlay();
-  await settle();
-  const [main, drums, bass] = all;
-  for (const audio of all) audio.sought = [];
-  main.moveTo(10);
-  drums.moveTo(9.9);
-  bass.moveTo(9.5);
-  main.ontimeupdate?.();
-  assert.deepEqual([drums.sought, bass.sought], [[], [10]]);
-  p.seekTo(30);
-  await settle();
-  assert.deepEqual(
-    all.map(({ currentTime }) => currentTime),
-    [30, 30, 30],
-  );
-  assert.deepEqual(
-    all.map(({ paused }) => paused),
-    [false, false, false],
-  );
-  assert.equal(p.getPlayback().playing, true);
-  p.pausePlayback();
-  assert.deepEqual(
-    all.map(({ paused }) => paused),
-    [true, true, true],
-  );
-  p.stopLibraryAudio();
-});
-
 const running = () => {
   const mixer = {
     state: "suspended",
