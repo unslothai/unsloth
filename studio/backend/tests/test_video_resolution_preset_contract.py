@@ -129,7 +129,7 @@ def test_the_size_controls_follow_the_backend_presets_not_a_hardcoded_list():
     assert "status?.defaults?.resolution_presets" in memo
     assert "FALLBACK_RESOLUTION_PRESETS" in memo
     assert "presets && presets.length > 0" in memo
-    assert "{resolutionPresets.map(([w, h]) => (" in src
+    assert "options={resolutionPresets.map(([w, h]) => [" in src
     assert "videoSizeLimits(status?.defaults, resolutionPresets)" in src
     # #19622: handleGenerate must depend on the request size memo, or it sends a stale resolution.
     memo = src[src.index("const generateCanvas = useMemo(") :]

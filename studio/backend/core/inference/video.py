@@ -15264,6 +15264,7 @@ class VideoBackend:
             from .video_ltx25 import (
                 encoder_resident_for_plan,
                 ltx25_te_quant_scheme,
+                server_weights_mib,
                 start_text_encoder,
             )
 
@@ -15299,6 +15300,9 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                server_weights_mib = server_weights_mib(
+                    plan, ltx25_te_quant_scheme(text_encoder_quant)
+                ),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.
@@ -23652,6 +23656,7 @@ class VideoBackend:
                 "model_kind": None,
                 "engine": None,
                 "gguf_variant": None,
+                "gguf_filename": None,
                 "offload_policy": None,
                 "vae_tiling": False,
                 "memory_mode": None,
@@ -23720,6 +23725,7 @@ class VideoBackend:
                 if state.kind == "gguf" and state.gguf_filename
                 else None
             ),
+            "gguf_filename": state.gguf_filename,
             "offload_policy": state.offload_policy,
             "vae_tiling": state.vae_tiling,
             "memory_mode": state.memory_mode,

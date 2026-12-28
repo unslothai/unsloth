@@ -4,20 +4,34 @@
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
+import {
+  COMPOSER_INPUT,
+  ComposerPrompt,
+  ComposerSelect,
+} from "@/features/create";
 import { toast } from "@/lib/toast";
-import { ClosedCaptionIcon, FloppyDiskIcon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import {
+  ClosedCaptionIcon,
+  FloppyDiskIcon,
+  AiTranslateIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useState } from "react";
 import type { AudioGalleryClip } from "../api";
 import type { AudioSourceSelection } from "../audio-run-request";
-import { SPEECH_TEXT_EXAMPLES } from "../audio-workspace-constants";
-import { PromptExamples } from "../components/prompt-examples";
+import {
+  COMPOSER_FIELD_ACTION,
+  COMPOSER_FIELD_INPUT,
+  ComposerChips,
+  ComposerField,
+  TranscriberError,
+} from "../components/composer-parts";
 import {
   AudioHistoryProvider,
   AudioSourceInput,
 } from "../components/audio-source-input";
-import { FieldLabel, FieldTag } from "../components/field";
-import { LanguageSelect } from "../components/language-select";
+import { AUTO_LANGUAGE, languageNames } from "../components/language-select";
 import { SaveVoiceDialog } from "../components/save-voice-dialog";
 import {
   CLONE_REFERENCE_TEXT_FIELD_ID,
@@ -68,7 +82,7 @@ function CloneInputs({
       <div data-tour="audio-clone-reference">
         <AudioSourceInput
           id="clone-reference"
-          label="Reference"
+          label="Voice to clone"
           hint="5 to 15 s of one clear voice works best."
           idealSeconds={[5, 15]}
           value={reference}
@@ -80,99 +94,85 @@ function CloneInputs({
         />
       </div>
 
-      {transcriptField === "hidden" ? null : (
-        <div className="grid gap-2" data-tour="audio-clone-transcript">
-          <div className="flex items-center justify-between gap-2">
-            <FieldLabel
-              htmlFor={CLONE_REFERENCE_TEXT_FIELD_ID}
-              className="text-ui-13 font-medium text-foreground"
-            >
-              What's said in the clip
-              <FieldTag>
-                {transcriptField === "required" ? "Required" : "Optional"}
-              </FieldTag>
-            </FieldLabel>
+      {transcriptField === "hidden" || reference === null ? null : (
+        <ComposerField
+          htmlFor={CLONE_REFERENCE_TEXT_FIELD_ID}
+          label="What's said in it"
+          tag={transcriptField === "required" ? "Required" : "Optional"}
+          action={
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              className="h-auto gap-1 px-0 py-0 text-ui-12 text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
+              className={COMPOSER_FIELD_ACTION}
               disabled={
                 !referenceUsable || transcriber.transcribing || disabled
               }
               onClick={() => void transcriber.transcribe(reference)}
             >
-              <HugeiconsIcon icon={ClosedCaptionIcon} className="size-[1em]" />
+              <HugeiconsIcon icon={ClosedCaptionIcon} />
               {transcriber.transcribing ? "Transcribing…" : "Transcribe"}
             </Button>
-          </div>
+          }
+        >
           <Textarea
             id={CLONE_REFERENCE_TEXT_FIELD_ID}
+            rows={1}
             value={clone.referenceText}
             disabled={transcriber.transcribing}
             aria-busy={transcriber.transcribing}
             onChange={(event) => setReferenceText(event.target.value)}
-            placeholder="Type the words in the clip exactly, or press Transcribe."
-            className="min-h-16"
+            placeholder={
+              transcriptField === "required"
+                ? "The words in the clip, exactly. This model matches the voice by them."
+                : "The words in the clip, exactly. They help the model match the voice."
+            }
+            className={COMPOSER_FIELD_INPUT}
           />
-          {transcriber.error ? (
-            <p
-              role="alert"
-              className="text-ui-11p5 leading-snug text-destructive"
-            >
-              {transcriber.error}{" "}
-              <Button
-                type="button"
-                variant="link"
-                className="h-auto p-0 text-ui-11p5 font-medium text-foreground"
-                onClick={() => void transcriber.transcribe(reference)}
-              >
-                Try again
-              </Button>
-            </p>
-          ) : (
-            <p className="text-ui-12 leading-normal text-muted-foreground">
-              {transcriptField === "required"
-                ? "This model matches the voice using the clip's words."
-                : "Helps the model match the voice."}
-            </p>
-          )}
-        </div>
+          <TranscriberError
+            error={transcriber.error}
+            onRetry={() => void transcriber.transcribe(reference)}
+          />
+        </ComposerField>
       )}
 
-      <div
-        className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5"
-        data-tour="audio-clone-text"
-      >
-        <FieldLabel
-          htmlFor={CLONE_TEXT_FIELD_ID}
-          className="text-ui-13 font-medium text-foreground"
-        >
-          Text to speak
-        </FieldLabel>
-        <Textarea
-          data-type-to-activate="prompt"
-          id={CLONE_TEXT_FIELD_ID}
-          value={clone.text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder="Type what the voice should say…"
-          className="min-h-28"
-        />
-        <PromptExamples
-          label="Example sentences"
-          examples={SPEECH_TEXT_EXAMPLES}
-          empty={!clone.text.trim()}
-          onPick={setText}
-        />
+      <div data-tour="audio-clone-text">
+        <ComposerPrompt save={{ text: clone.text, kind: "audio" }}>
+          <Textarea
+            data-type-to-activate="prompt"
+            id={CLONE_TEXT_FIELD_ID}
+            aria-label="Text to speak"
+            rows={2}
+            value={clone.text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="Type what the voice should say"
+            className={cn(COMPOSER_INPUT, "min-h-16")}
+          />
+        </ComposerPrompt>
       </div>
       {clone.languageShown ? (
-        <LanguageSelect
-          id="clone-language"
-          label="Language"
-          value={clone.language}
-          onChange={setLanguage}
-          hint="The language of the text to speak. Auto lets the model detect it."
-        />
+        <ComposerChips>
+          <ComposerSelect
+            id="clone-language"
+            icon={
+              <HugeiconsIcon
+                icon={AiTranslateIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
+            label="Language of the text to speak"
+            value={clone.language || AUTO_LANGUAGE}
+            onChange={(next) => setLanguage(next === AUTO_LANGUAGE ? "" : next)}
+            options={[
+              { value: AUTO_LANGUAGE, label: "Any language" },
+              ...languageNames(clone.language).map((name) => ({
+                value: name,
+                label: name,
+              })),
+            ]}
+          />
+        </ComposerChips>
       ) : null}
     </AudioHistoryProvider>
   );
@@ -330,8 +330,8 @@ export function CloneOutput({
       emptyTitle="Cloned speech will appear here"
       emptyText={
         modelReady
-          ? "Add a reference recording, type the text, and press Generate."
-          : "Load a model that can clone a voice, add a reference recording, and press Generate."
+          ? "Add a few seconds of the voice, type what it should say, then press Generate."
+          : "A few seconds of a voice, and it says anything you type. Start with a model that can clone."
       }
     />
   );

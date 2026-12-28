@@ -73,6 +73,9 @@ export interface ChatGenerationRunUpdate {
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
+  if ((payload as OpenAIChatChunk | null)?.token_limit === true) {
+    return { token_limit: true };
+  }
   if (payload !== null && typeof payload === "object" && "type" in payload) {
     const frameType = (payload as { type?: unknown }).type;
     if (frameType === "skill_load") {

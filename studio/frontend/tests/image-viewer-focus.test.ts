@@ -39,6 +39,9 @@ function dialogContent(): Props {
       react,
       "react/jsx-runtime": stubJsxRuntime(),
       "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
+      "@/features/images/edit-bar/edit-session": {
+        useEditSession: (select: (state: object) => unknown) => select({ mode: null, shrink: 1 }),
+      },
       "@/lib/utils": { cn: (...classes: unknown[]) => classes.join(" ") },
       "./project-submenu": { useProjectSubmenu: () => ({ submenu: null, dialog: null }) },
     }),
@@ -106,8 +109,10 @@ type Viewer = {
   index: number;
   open: boolean;
   show: (images: Picture[], index?: number) => void;
+  close: () => void;
   step: (delta: 1 | -1) => void;
   pick: (key: string) => void;
+  add: (key: string, image: Picture) => void;
   extend: (images: Picture[]) => void;
   drop: (key: string) => void;
 };
@@ -134,13 +139,21 @@ const shown = (state: Viewer) => [state.images[state.index]?.key, state.images.m
 
 const list = (names: string) => [...names].map((key) => ({ key }));
 
-test("the rest of a long chat joins the list without moving off the open picture", () => {
+test("a long chat and finished edits join the list without moving off the open picture", () => {
   const state = viewerStore();
   state.show(list("cd"));
   const [open] = state.images;
   state.extend(list("abcd"));
   assert.deepEqual(shown(state), ["c", "abcd"]);
   assert.equal(state.images[2], open, "the same object, or it would load again");
+  state.add("a", { key: "A" });
+  assert.deepEqual(shown(state), ["c", "aAbcd"]);
+  state.add("c", { key: "C" });
+  state.extend(list("abcde"));
+  assert.deepEqual(shown(state), ["C", "aAbcCde"]);
+  state.show([{ key: "image:g1", galleryId: "g1" } as Picture]);
+  state.add("g1", { key: "n" });
+  assert.deepEqual(state.images.at(-1), { key: "n", madeFrom: "image:g1" });
 });
 
 test("removing the open picture shows its neighbour, and removing the last closes the viewer", () => {
@@ -150,6 +163,21 @@ test("removing the open picture shows its neighbour, and removing the last close
   assert.deepEqual(shown(state), ["a", "a"]);
   state.drop("a");
   assert.equal(state.open, false);
+});
+
+test("opening a picture again shows the edits made of it, until they are deleted", () => {
+  const state = viewerStore();
+  state.show(list("ab"));
+  state.add("a", { key: "A" });
+  state.add("A", { key: "Z" });
+  state.close();
+  state.show(list("ab"), 1);
+  assert.deepEqual(shown(state), ["b", "aAZb"]);
+  state.drop("Z");
+  state.show(list("ca"), 1);
+  assert.deepEqual(shown(state), ["a", "caA"]);
+  state.show(list("b"));
+  assert.deepEqual(shown(state), ["b", "b"]);
 });
 
 test("a picture opens at its own place among the chat's, once each", () => {
