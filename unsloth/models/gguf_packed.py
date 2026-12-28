@@ -8350,9 +8350,12 @@ def gguf_dense_base_for_merge(
     save_directory,
     dtype = None,
 ):
-    """Yields a merge-base resolver for a temporary dequantized copy, or None when the model is not GGUF-loaded."""
+    """Yields a merge-base resolver for a temporary 16-bit copy, or None when the base's checkpoint holds its weights."""
+    from ..save import base_changed_since_load, write_changed_base
+
     dense = not is_gguf_packed_model(model)
-    if dense and not is_gguf_dense_load(model):
+    changed = dense and not is_gguf_dense_load(model)
+    if changed and not base_changed_since_load(model):
         yield None
         return
     import shutil
@@ -8368,11 +8371,13 @@ def gguf_dense_base_for_merge(
         in_use = _hold_merge_base(root)
         os.mkdir(directory)
         print(
-            "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
+            "Unsloth: the base changed since it was loaded, so its current weights are written for the merge..."
+            if changed
+            else "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
             else "Unsloth: dequantizing the packed GGUF base to 16-bit for the merge..."
         )
-        write_gguf_dense_base(model, directory, dtype = dtype)
+        (write_changed_base if changed else write_gguf_dense_base)(model, directory, dtype = dtype)
 
         def resolver(
             model_name = None,

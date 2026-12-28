@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+import pytest
+import torch
+
+peft = pytest.importorskip("peft")
+transformers = pytest.importorskip("transformers")
+save = pytest.importorskip("unsloth.save", exc_type = ImportError)
+zoo_saving = pytest.importorskip("unsloth_zoo.saving_utils", exc_type = ImportError)
+
+from unsloth.models.fsdp2_save import weights_read_from_the_checkpoint
+
+IDS = torch.arange(3, 27).reshape(2, 12)
+
+
+@pytest.fixture(autouse = True)
+def _no_card(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NoGPU")
+    monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
+
+
+def _logits(model):
+    with torch.no_grad():
+        return model.eval()(input_ids = IDS).logits.float()
+
+
+def _load(folder, bits = 16):
+    config = transformers.LlamaConfig(
+        hidden_size = 64, intermediate_size = 128, num_hidden_layers = 2, num_attention_heads = 4,
+        num_key_value_heads = 2, vocab_size = 96, max_position_embeddings = 64, tie_word_embeddings = False,
+        attention_bias = True,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    transformers.LlamaForCausalLM(config).to(torch.bfloat16).save_pretrained(folder)
+    kwargs = {}
+    if bits != 16:
+        pytest.importorskip("bitsandbytes")
+        kwargs["quantization_config"] = transformers.BitsAndBytesConfig(
+            load_in_4bit = bits == 4,
+            load_in_8bit = bits == 8,
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_compute_dtype = torch.bfloat16,
+        )
+    return transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = torch.bfloat16, **kwargs)
+
+
+def _lora(
+    model,
+    seed,
+    targets = ("q_proj", "v_proj", "up_proj"),
+    **kwargs,
+):
+    config = peft.LoraConfig(
+        r = 4, lora_alpha = 4, target_modules = list(targets), task_type = "CAUSAL_LM", **kwargs
+    )
+    model = peft.get_peft_model(model, config)
+    torch.manual_seed(seed)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if param.requires_grad:
+                param.add_(torch.randn_like(param) * (0.2 if "lora_" in name else 0.05))
+    return model
+
+
+def _saved(model, folder):
+    save.unsloth_generic_save(model, None, folder, save_method = "merged_16bit")
+    return _logits(transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = torch.float32))
+
+
+def _error(got, want):
+    return ((got - want).norm() / want.norm()).item()
+
+
+@pytest.mark.parametrize("bits", [16, 8, 4])
+@pytest.mark.parametrize(
+    "second",
+    [
+        {},
+        {"use_dora": True},
+        {"modules_to_save": ["lm_head"]},
+        {"trainable_token_indices": [5, 6]},
+    ],
+    ids = lambda kwargs: next(iter(kwargs), "lora"),
+)
+def test_the_first_lora_is_in_the_merged_model(bits, second, tmp_path):
+    if bits == 8 and "use_dora" in second:
+        pytest.skip("PEFT cannot run DoRA on 8-bit weights without a card")
+    model = _lora(_load(tmp_path / "base", bits), 1).merge_and_unload()
+    first = _logits(model)
+    model = _lora(model, 2, **second)
+    want = _logits(model)
+    assert _error(first, want) > 0.05
+    assert not weights_read_from_the_checkpoint(model)
+    modules = [type(m) for m in model.modules()]
+    assert _error(_saved(model, str(tmp_path / "out")), want) < 0.03
+    assert [type(m) for m in model.modules()] == modules and torch.equal(_logits(model), want)
+
+
+@pytest.mark.parametrize("bits", [16, 4])
+@pytest.mark.parametrize("second", [{}, {"use_dora": True}], ids = ["lora", "dora"])
+def test_a_merged_second_lora_is_added_once_and_the_live_model_stays(bits, second, tmp_path):
+    model = _lora(_lora(_load(tmp_path / "base", bits), 1).merge_and_unload(), 2, **second)
+    model.merge_adapter()
+    want = _logits(model)
+    # The 4-bit merge rounds the live weights, the file does not.
+    assert _error(_saved(model, str(tmp_path / "out")), want) < (0.03 if bits == 16 else 0.25)
+    assert torch.equal(_logits(model), want)
+    model.unmerge_adapter()
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"modules_to_save": ["down_proj"]},
+        {"bias": "all"},
+        {"init_lora_weights": "pissa"},
+        {"merged": True},
+        {},
+    ],
+    ids = lambda kwargs: next(iter(kwargs), "lora"),
+)
+def test_unload_counts_only_when_it_changed_the_base(first, tmp_path):
+    first = dict(first)
+    merged = first.pop("merged", False)
+    model = _lora(_load(tmp_path / "base"), 1, **first)
+    if merged:
+        model.merge_adapter()
+    model = _lora(model.unload(), 2)
+    assert save.base_changed_since_load(model) == bool(first or merged)
+    assert _error(_saved(model, str(tmp_path / "out")), _logits(model)) < 0.03
+
+
+def test_a_lora_after_full_finetuning_keeps_the_finetuning(tmp_path):
+    model = _load(tmp_path / "base")
+    model._unsloth_full_finetuning = True
+    with torch.no_grad():
+        model.model.layers[0].mlp.down_proj.weight.mul_(5)
+    model = _lora(model, 1)
+    assert _error(_saved(model, str(tmp_path / "out")), _logits(model)) < 0.03
+
+
+def test_gpt_oss_gguf_is_made_from_the_changed_base(tmp_path, monkeypatch):
+    config = transformers.GptOssConfig(
+        hidden_size = 64, intermediate_size = 96, num_hidden_layers = 2, num_attention_heads = 4,
+        num_key_value_heads = 2, head_dim = 16, vocab_size = 96, num_local_experts = 3, num_experts_per_tok = 2,
+        layer_types = ["full_attention"] * 2, pad_token_id = 0,
+    )  # fmt: skip
+    torch.manual_seed(0)
+    transformers.GptOssForCausalLM(config).to(torch.bfloat16).save_pretrained(tmp_path / "base")
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        tmp_path / "base", dtype = torch.bfloat16
+    )
+    targets = ["q_proj", "v_proj"]
+    model = _lora(_lora(model, 1, targets).merge_and_unload(), 2, targets)
+    with monkeypatch.context() as m:
+        packed = (None, None, True, "mxfp4")
+        m.setattr(zoo_saving, "determine_base_model_source", lambda *args: packed)
+        assert save._gpt_oss_mxfp4_method(model, "mxfp4") == "merged_16bit"
+
+    tokenizers = pytest.importorskip("tokenizers")
+    words = tokenizers.models.WordLevel({f"t{i}": i for i in range(96)}, unk_token = "t0")
+    tokenizer = transformers.PreTrainedTokenizerFast(
+        tokenizer_object = tokenizers.Tokenizer(words), unk_token = "t0", eos_token = "t1"
+    )
+    folder, errors = str(tmp_path / "gguf"), []
+
+    def convert(*args, **kwargs):
+        merged = transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = torch.float32)
+        errors.append(_error(_logits(merged), _logits(model)))
+        assert not kwargs["is_gpt_oss"] and kwargs["quantization_method"] == ["bf16"]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(save, "save_to_gguf", convert)
+    with pytest.raises(KeyboardInterrupt):
+        save.unsloth_save_pretrained_gguf(model, folder, tokenizer, quantization_method = "bf16")
+    assert errors[0] < 0.03
+
+
+def test_inkling2_is_refused_since_its_writer_reads_the_original(monkeypatch):
+    monkeypatch.setattr(save, "is_inkling2_config", lambda config: True)
+    model = torch.nn.Module()
+    assert save._inkling2_writer_saves(model)
+    model._unsloth_peft_merged = True
+    with pytest.raises(RuntimeError, match = "merge_and_unload"):
+        save._inkling2_writer_saves(model)
