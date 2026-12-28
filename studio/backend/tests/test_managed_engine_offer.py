@@ -352,3 +352,78 @@ def test_amd_is_not_offered_fbgemm_fp8(tmp_path):
         for method in ("fbgemm_fp8",):
             metadata = {"quantization_config": {"quant_method": method}}
             assert route._managed_engine_offer_for(_config(tmp_path, metadata), None) is None
+
+
+EXL3 = {"quantization_config": {"quant_method": "exl3"}}
+_NVIDIA_ONLY = "ExLlamaV3 requires a supported NVIDIA GPU."
+
+
+def test_exl3_is_refused_where_no_engine_can_load_it(tmp_path):
+    # Linux RX 9060 XT: /validate passed it and Default generated noise from the EXL3 weights.
+    with patch("core.inference.engine_install.support_reason", return_value = _NVIDIA_ONLY):
+        assert route._managed_engine_offer_for(_config(tmp_path, EXL3), None) is None
+        assert route._engine_only_format_refusal(_config(tmp_path, EXL3)) == (
+            f"EXL3 models do not run on the Default engine. {_NVIDIA_ONLY}"
+        )
+
+
+def test_exl3_on_default_names_the_engine_where_one_is_supported(tmp_path):
+    with patch("core.inference.engine_install.support_reason", return_value = None):
+        assert route._engine_only_format_refusal(_config(tmp_path, EXL3)) == (
+            "EXL3 models do not run on the Default engine. "
+            "Set Inference engine to ExLlamaV3 in the run settings."
+        )
+
+
+def test_only_engine_only_formats_are_refused(tmp_path):
+    awq = {"quantization_config": {"quant_method": "awq"}}
+    with patch("core.inference.engine_install.support_reason", return_value = _NVIDIA_ONLY):
+        for metadata in (NVFP4, awq, {}):
+            assert route._engine_only_format_refusal(_config(tmp_path, metadata)) is None
+        assert route._engine_only_format_refusal(_config(tmp_path, EXL3, is_gguf = True)) is None
+    missing = SimpleNamespace(is_local = True, path = str(tmp_path / "nope"), identifier = "x")
+    assert route._engine_only_format_refusal(missing) is None
+
+
+@pytest.mark.parametrize("reason, refused", [(_NVIDIA_ONLY, True), (None, False)])
+def test_validate_refuses_exl3_only_when_no_engine_is_offered(tmp_path, reason, refused):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from models.inference import ValidateModelRequest
+
+    config = SimpleNamespace(
+        identifier = "local/model",
+        display_name = "model",
+        path = str(tmp_path),
+        is_local = True,
+        is_gguf = False,
+        is_lora = False,
+        is_vision = False,
+        is_audio = False,
+        gguf_file = None,
+    )
+    (tmp_path / "config.json").write_text(json.dumps(EXL3), encoding = "utf-8")
+    request = ValidateModelRequest(model_path = "local/model")
+    with (
+        patch("core.inference.engine_install.support_reason", return_value = reason),
+        patch.object(
+            route,
+            "_resolve_model_identifier_for_request",
+            return_value = ("local/model", "local/model", False),
+        ),
+        patch.object(route.ModelConfig, "from_identifier", return_value = config),
+        patch.object(route, "_resolve_inherited_extra_args", return_value = None),
+        patch.object(route, "_effective_load_in_4bit", return_value = True),
+    ):
+        if refused:
+            with pytest.raises(HTTPException) as caught:
+                asyncio.run(route.validate_model(request, current_subject = "test-user"))
+            assert caught.value.status_code == 400
+            assert caught.value.detail == (
+                f"EXL3 models do not run on the Default engine. {_NVIDIA_ONLY}"
+            )
+        else:
+            response = asyncio.run(route.validate_model(request, current_subject = "test-user"))
+            assert response.managed_engine_offer.engines == ["tabbyapi"]

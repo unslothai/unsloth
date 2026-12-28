@@ -20707,6 +20707,56 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
         return None
 
 
+def _engine_only_format_refusal(config) -> Optional[str]:
+    """Refusal for a format only a managed engine loads (EXL3) when Default would take it; None otherwise."""
+    try:
+        if getattr(config, "is_gguf", False):
+            return None
+        if config.is_local:
+            path = Path(config.path) / "config.json"
+        else:
+            from huggingface_hub import try_to_load_from_cache
+
+            cached = try_to_load_from_cache(config.identifier, "config.json")
+            if not isinstance(cached, str):
+                return None
+            path = Path(cached)
+        metadata = json.loads(path.read_text(encoding = "utf-8"))
+        if not isinstance(metadata, dict):
+            return None
+        text_config = metadata.get("text_config")
+        quant = metadata.get("quantization_config") or (
+            text_config.get("quantization_config") if isinstance(text_config, dict) else None
+        )
+        method = quant.get("quant_method") if isinstance(quant, dict) else None
+        if not isinstance(method, str):
+            return None
+        method = method.strip().lower()
+        if method in ("gguf", "safetensors"):
+            return None
+        from core.inference.engine_install import ENGINE_NAMES, support_reason
+        from core.inference.engine_specs import managed_server_engines
+
+        reasons = {
+            name: support_reason(name)
+            for name, server in managed_server_engines().items()
+            if method in server.formats
+        }
+        if not reasons:
+            return None
+        message = f"{method.upper()} models do not run on the Default engine."
+        usable = [
+            ENGINE_NAMES.get(name, name) for name, reason in reasons.items() if reason is None
+        ]
+        if usable:
+            return f"{message} Set Inference engine to {' or '.join(usable)} in the run settings."
+        # Default reads the weights as plain safetensors and generates noise, so refuse here.
+        return " ".join([message, *dict.fromkeys(reasons.values())])
+    except Exception as exc:
+        logger.debug("Engine-only format check failed for '%s': %s", config.identifier, exc)
+        return None
+
+
 def _diagnosis_text(msg: str) -> str:
     """Cuts untrusted llama-server output and log path; never match phrases past the cut."""
     for marker in ("\n\nllama-server output:", "\n\nFull log: "):
@@ -23570,6 +23620,10 @@ async def _load_model_impl(
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
         gguf_intent: Optional[GgufLoadIntent] = None
         _tensor_intent_overall = False
+        if request.engine == "auto":
+            _engine_only_refusal = await asyncio.to_thread(_engine_only_format_refusal, config)
+            if _engine_only_refusal is not None:
+                raise HTTPException(status_code = 400, detail = _engine_only_refusal)
         if request.engine != "auto":
             _reject_unsupported_managed_kind(request, config)
             if _server_engine_takes_gguf(request, config):
@@ -25029,6 +25083,11 @@ async def validate_model(
                 config,
                 request.hf_token,
             )
+            if managed_engine_offer is None:
+                # No engine to offer: say so now, before the picker unloads the resident model.
+                _engine_only_refusal = await asyncio.to_thread(_engine_only_format_refusal, config)
+                if _engine_only_refusal is not None:
+                    raise HTTPException(status_code = 400, detail = _engine_only_refusal)
 
         return restore_inventory_handles(
             ValidateModelResponse(
