@@ -23,7 +23,10 @@ export function useBoundRun(threadId: string | null | undefined, localId?: strin
   const run = useMemo(() => {
     let snapshot: QueuedChatRunSettings | null = null;
     let registration: number | null = null;
+    let stopWatching: (() => void) | undefined;
     function release() {
+      stopWatching?.();
+      stopWatching = undefined;
       if (registration === null) return;
       const pending = registration;
       registration = null;
@@ -48,6 +51,7 @@ export function useBoundRun(threadId: string | null | undefined, localId?: strin
             modelIntent: persistChatModelSelection.intent(),
           });
           snapshot.interactive = true;
+          snapshot.activeNativePathToken = state.activeNativePathToken;
         }
         if (snapshot && group?.getState().isRunning && !runningGroups.has(key)) {
           runningGroups.set(key, snapshot);
@@ -58,6 +62,16 @@ export function useBoundRun(threadId: string | null | undefined, localId?: strin
           });
         }
       },
+      protectStart() {
+        if (!key || !snapshot || registration !== null || consumeQueuedChatRunSettings(key)) return;
+        stopWatching?.();
+        stopWatching = useChatRuntimeStore.subscribe((state, previous) => {
+          if (previous.activeThreadId !== key || state.activeThreadId === key) return;
+          stopWatching?.();
+          if (findPreStreamRunReservation([key])) this.bind();
+        });
+      },
+      forThread: (id: string | null | undefined) => key === (id ?? localId) ? snapshot : null,
       has: (id: string | null | undefined) => Boolean(snapshot && key === (id ?? localId)),
       bound: () => registration === null ? null : snapshot,
       bind() {

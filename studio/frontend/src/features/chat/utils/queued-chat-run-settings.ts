@@ -75,6 +75,7 @@ export type QueuedChatRunSettings = Pick<
   modelIntent?: number;
   createImageEnabled?: boolean;
   interactive?: boolean;
+  activeNativePathToken?: ChatRuntimeState["activeNativePathToken"];
 };
 
 type PendingSettings = {

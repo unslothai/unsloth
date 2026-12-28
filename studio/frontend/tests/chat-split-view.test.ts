@@ -181,12 +181,19 @@ test("the first send owns its settings until the draft gets a saved ID", () => {
 test("a delayed first send keeps its own settings after the other chat gets focus", () => {
   const store = runtime(null);
   let released = false;
+  let listener: ((state: typeof store, prev: typeof store) => void) | undefined;
   const { useBoundRun } = loadWithStubs<typeof import("../src/features/chat/use-bound-run.ts")>(
     new URL("../src/features/chat/use-bound-run.ts", import.meta.url),
     {
       react: { useMemo: (create: Function) => create(), useEffect: () => {} },
       "./stores/chat-runtime-store": {
-        useChatRuntimeStore: { getState: () => store },
+        useChatRuntimeStore: {
+          getState: () => store,
+          subscribe(fn: typeof listener) {
+            listener = fn;
+            return () => { listener = undefined; };
+          },
+        },
         withChatOwnedSettings: () => ({}),
       },
       "./stores/compare-settings-store": { chatOwnedSamplingKeys: () => [], withChatMaxTokens: () => ({ params: { checkpoint: "draft" } }) },
@@ -213,6 +220,21 @@ test("a delayed first send keeps its own settings after the other chat gets focu
   assert.equal(released, false);
   releasePreStreamRunReservation(token);
   assert.equal(released, true);
+
+  store.activeThreadId = "local";
+  const send = useBoundRun("local");
+  const saving = reservePreStreamRun(["local"])!;
+  send.capture();
+  send.protectStart();
+  const prev = { ...store };
+  store.activeThreadId = "B";
+  listener!(store, prev);
+  assert.equal(listener, undefined);
+  assert.equal(send.bound()?.params.checkpoint, "draft");
+  assert.equal(send.forThread("local"), send.bound());
+  assert.equal(send.forThread("B"), null);
+  releasePreStreamRunReservation(saving);
+  send.release();
 
   let running = true;
   let notify!: () => void;

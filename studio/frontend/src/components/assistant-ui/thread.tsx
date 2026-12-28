@@ -2841,10 +2841,12 @@ export const Thread: FC<{
     const rewrite = usePromptEnhanceRun.getState();
     if (rewrite.owner === runtimeThreadId) rewrite.leave?.();
   }, [runtimeThreadId]);
+  const compare = useInComparePane();
   const replySettings = useBoundRun(threadId);
   useAuiEvent("thread.runEnd", replySettings.release);
   useAuiEvent("thread.runStart", () => {
     replySettings.capture();
+    if (useChatSplitStore.getState().split && !detached && !compare) replySettings.protectStart();
     runStartAtRef.current = performance.now();
     releaseSpacerExcess();
   });
@@ -8815,18 +8817,27 @@ function useContinuation() {
   const researchActive = useThreadResearchActive();
   const status = useAuiState(({ message }) => message.status);
   const metadata = useAuiState(({ message }) => message.metadata);
-  const thoughtResumable = useChatRuntimeStore((s) =>
-    resumesThought({
-      loadedIsGguf: s.loadedIsGguf,
-      loadedIsMlx: s.loadedIsMlx,
-      activeGgufVariant: s.activeGgufVariant,
-      activeNativePathToken: s.activeNativePathToken,
-      checkpoint: s.params.checkpoint,
-    }),
+  const runThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const reply = useContext(ReplySettingsContext);
+  const split = useChatSplitStore((s) => s.split !== null);
+  const saved = useChatRuntimeStore((s) =>
+    split && (s.threadScopedSettingsPending || s.activeThreadId !== runThreadId)
+      ? reply?.forThread(runThreadId) : null,
   );
-  const managedEngine = useChatRuntimeStore(
-    (s) => !isExternalModelId(s.params.checkpoint) && s.loadedEngine !== "auto",
-  );
+  const thoughtResumable = useChatRuntimeStore((s) => {
+    const model = saved ?? s;
+    return resumesThought({
+      loadedIsGguf: model.loadedIsGguf,
+      loadedIsMlx: model.loadedIsMlx,
+      activeGgufVariant: model.activeGgufVariant,
+      activeNativePathToken: model.activeNativePathToken,
+      checkpoint: model.params.checkpoint,
+    });
+  });
+  const managedEngine = useChatRuntimeStore((s) => {
+    const model = saved ?? s;
+    return !isExternalModelId(model.params.checkpoint) && model.loadedEngine !== "auto";
+  });
   const partial = useAuiState(
     ({ message }) => readContinuationSource(message.content).partial,
   );
@@ -8890,7 +8901,7 @@ function useContinuation() {
   );
   // An audio-output model regenerates the whole clip and never reads the request.
   const audioOutputModel = useChatRuntimeStore((s) => {
-    const activeModel = s.models.find((m) => m.id === s.params.checkpoint);
+    const activeModel = s.models.find((m) => m.id === (saved ?? s).params.checkpoint);
     return Boolean(activeModel?.isAudio && !activeModel.hasAudioInput);
   });
   const cancelled =
