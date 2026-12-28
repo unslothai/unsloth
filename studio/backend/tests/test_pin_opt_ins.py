@@ -71,6 +71,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -4302,7 +4303,9 @@ RTX50 = {
 
 
 def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, x86, monkeypatch):
-    binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA, *QSA)})
+    cuda = (*STEP_CUDA, *EXPERTS_CUDA, *QSA)
+    windows = {"llama.dll": EXPERT_LIBS["libllama.so.1.1.1"], "ggml-cuda.dll": cuda}
+    binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": cuda, **windows})
     whole = dict(sm = 120, free = (31900,))
     fixed = ["--fit", "off", "-c", "261888"]
     mtp, dflash = [*fixed, *MTP], [*fixed, *DFLASH]
@@ -4338,7 +4341,13 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
         assert _step(binary, mtp, **whole) == set()
         m.setattr(lc, "_is_wsl", lambda: False)
         m.setattr(lc.sys, "platform", "win32")
-        assert _step(binary, mtp, **whole) == set()
+        q4 = [*mtp, "-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL.gguf"]
+        assert _step(binary, q4, **whole) == _step(binary, [*q4, *q8[:2]], **whole) == set()
+        assert _step(binary, [*q4, *q8], **whole) == RTX50
+        for quant in ("UD-IQ3_XXS", "UD-Q5_K_XL"):
+            other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf"]
+            assert _step(binary, [*mtp, *q8, *other], **whole) == set(), quant
+        assert _step(binary, [*q4, *q8], sm = 89, free = (24100,)) == set()
     for name in RTX50:
         left = RTX50 - (STEP_COPIES if name in STEP_COPIES else {name})
         assert _step(binary, mtp, env = {name: "0"}, **whole) == left

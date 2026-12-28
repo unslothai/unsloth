@@ -7098,26 +7098,105 @@ def _fused_head_backbone_attr(model):
     if prefix and prefix in model._modules:
         return None
     decoder = model._modules.get("model")
-    if decoder is None or decoder is model or not isinstance(decoder, PreTrainedModel):
+    if decoder is None:
+        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`.
+        inner = model._modules.get("language_model")
+        try:
+            if isinstance(inner, PreTrainedModel) and inner.get_output_embeddings() is not None:
+                return _NESTED_CAUSAL_LM
+        except Exception:
+            pass
+        return None
+    if decoder is model or not isinstance(decoder, PreTrainedModel):
         return None
     return "model"
 
 
-def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs):
-    # The prefix changes only during the fused call, so checkpoint key handling keeps the class's own.
+_NESTED_CAUSAL_LM = "_unsloth_nested_causal_lm"
+
+
+class _FusedHeadModel:
+    """The `self` of TRL's fused forward, so that nothing is set on the model."""
+
+    def __init__(
+        self,
+        model,
+        backbone,
+        head = None,
+    ):
+        # Transformers 4: TRL reads `.model` of a vision model.
+        self._model, self.base_model, self.model = model, backbone, backbone
+        if head is not None:
+            self.get_output_embeddings = lambda: head
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_model"], name)
+
+
+def _head_input_forward(head, forward, *args, **kwargs):
+    import torch
+
+    found, caller = [], threading.get_ident()
+
+    def keep(head, inputs):
+        if not torch.compiler.is_compiling() and threading.get_ident() != caller:
+            return None
+        found.append(inputs[0])
+        return (inputs[0][:, -1:], *inputs[1:])  # one row of logits, not one per token
+
+    handle = head.register_forward_pre_hook(keep)
+    try:
+        outputs = forward(*args, **kwargs)
+    finally:
+        handle.remove()
+    outputs["last_hidden_state"] = found[-1]
+    return outputs
+
+
+def _fused_head_router_loss(text_config, router_logits, attention_mask, loss):
+    if not router_logits:
+        return loss.new_zeros(())
+    from transformers.models.mixtral import modeling_mixtral
+
+    experts, top_k = router_logits[0].shape[-1], text_config.num_experts_per_tok
+    return modeling_mixtral.load_balancing_loss_func(
+        router_logits, experts, top_k, attention_mask
+    ).to(loss.device)
+
+
+def _fused_head_backbone_forward(model, fused_forward, backbone, unfused_forward, *args, **kwargs):
     if not kwargs.get("fused_lm_head", False):
         return fused_forward(*args, **kwargs)
-    own = model.__dict__
-    missing = object()
-    before = own.get("base_model_prefix", missing)
-    own["base_model_prefix"] = backbone
-    try:
-        return fused_forward(*args, **kwargs)
-    finally:
-        if before is missing:
-            own.pop("base_model_prefix", None)
-        else:
-            own["base_model_prefix"] = before
+    head = None
+    if backbone == _NESTED_CAUSAL_LM:
+        head = model._modules["language_model"].get_output_embeddings()
+        run = functools.partial(_head_input_forward, head, unfused_forward)
+    else:
+        run = model._modules[backbone]
+    text_config = model.config.get_text_config()
+    if not kwargs.get("output_router_logits", getattr(text_config, "output_router_logits", False)):
+        return fused_forward.__func__(_FusedHeadModel(model, run, head), *args, **kwargs)
+
+    # TRL 1.15 wants `config.num_experts`, later ones `outputs.router_logits`: Llama 4 lacks one or the other.
+    router_logits = None
+
+    def decoder(*args, **kwargs):
+        nonlocal router_logits
+        outputs = run(*args, **{**kwargs, "output_router_logits": True})
+        router_logits = getattr(outputs, "router_logits", None)
+        return outputs
+
+    kwargs["output_router_logits"] = False
+    outputs = fused_forward.__func__(_FusedHeadModel(model, decoder, head), *args, **kwargs)
+    aux_loss = _fused_head_router_loss(
+        text_config, router_logits, kwargs.get("attention_mask"), outputs.loss
+    )
+    coef = kwargs.get("router_aux_loss_coef")
+    if coef is None:
+        coef = getattr(text_config, "router_aux_loss_coef", 0.0)
+    outputs["loss"] = outputs.loss + coef * aux_loss
+    outputs["aux_loss"] = aux_loss
+    return outputs
 
 
 def fix_transformers_trainer_removed_attributes():
@@ -7156,14 +7235,21 @@ def fix_trl_fused_lm_head_backbone():
     @functools.wraps(original)
     def add_fused_lm_head(model, *args, **kwargs):
         previous = model.__dict__.get("forward")
+        unfused_forward = model.forward
         result = original(model, *args, **kwargs)
         backbone = _fused_head_backbone_attr(model)
         fused_forward = model.__dict__.get("forward")
-        if backbone is None or fused_forward is None or fused_forward is previous:
+        if (
+            backbone is None
+            or fused_forward is previous
+            or not isinstance(fused_forward, types.MethodType)
+        ):
             return result
-        # A partial, not a closure: a deepcopy rebinds both the model and fused_forward to the copy.
+        # A partial, not a closure: a deepcopy rebinds the model and both forwards to the copy.
         forward = functools.update_wrapper(
-            functools.partial(_fused_head_backbone_forward, model, fused_forward, backbone),
+            functools.partial(
+                _fused_head_backbone_forward, model, fused_forward, backbone, unfused_forward
+            ),
             fused_forward,
             updated = (),
         )

@@ -17995,6 +17995,16 @@ def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+def _qwen4_prompts_24gb_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A 24 GB card with less than 22 GiB free: timed with UD-Q4_K_XL under Linux; WSL2 has no run."""
+    return not _is_wsl() and _qwen4_prompts_from_ram_24gb(cmd, env)
+
+
+def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Other files get no larger fit target here, and the longer drafts need up to 80 MiB of a nearly full card.
+    return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
+
+
 def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         # With 8-bit K/V little is unused: 8K prompts were 0.98x of the smaller launch with lending, 1.13x without.
@@ -19173,7 +19183,7 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 
 def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _qwen4_prompts_from_ram_24gb(cmd, env) and _qwen4_step_kernels(cmd, env)
+    return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_step_kernels(cmd, env)
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19212,6 +19222,13 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
+    # Windows: timed only with UD-Q4_K_XL, 8-bit K/V (16-bit: 0.64x).
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if sys.platform == "win32" and (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+    ):
+        return False
     return (
         not _is_wsl()
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
@@ -19759,15 +19776,21 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_CHAIN",
-        "UNSLOTH_MOE_PROMPT_CHAIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_prompts_from_ram_24gb,
-        host = _x86_64_linux,
-        free_mib = _QWEN4_4090_FREE_MIB,
-        cuda_sms = frozenset({89}),
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "UNSLOTH_MOE_PROMPT_CHAIN",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = when,
+            host = _x86_64_linux,
+            free_mib = free,
+            cuda_sms = frozenset({89}),
+        )
+        for free, when in (
+            (_KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
+            (_QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
+        )
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
@@ -20745,7 +20768,7 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             requires = requires,
             when = when,
-            host = _x86_64_linux,
+            host = _x86_64_linux_or_windows if sms == frozenset({120}) else _x86_64_linux,
             gpu_only = True,
             free_mib = free,
             cuda_sms = sms,
@@ -20896,14 +20919,17 @@ _PIN_OPT_INS = (
             "UNSLOTH_DFLASH_COPY_DRAFTS",
             _LLAMA_COMMON_LIB_GLOBS,
             _QWEN4_ARCHS,
-            when = _dflash_beside_moe_cache,
+            when = when,
             # On Windows new text was 2% slower.
             host = _x86_64_linux,
             value = _DFLASH_COPY_DRAFTS,
             free_mib = free,
-            cuda_sms = frozenset({sm}),
+            cuda_sms = sms,
         )
-        for sm, free in ((86, _KV_LEND_FREE_MIB_24), (89, _QWEN4_4090_FREE_MIB))
+        for sms, free, when in (
+            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
+            (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
+        )
     ),
 )
 
