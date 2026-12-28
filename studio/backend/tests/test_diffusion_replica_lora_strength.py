@@ -6,7 +6,10 @@ The engine, the router, PEFT and a tiny random Z-Image pipeline are real; both "
 
 from __future__ import annotations
 
+import gc
 import sys
+import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -207,3 +210,26 @@ def test_a_copy_that_cannot_follow_is_built_again(monkeypatch, why):
     got = _sweep(engine, GRID[1:2], batch_size = 2)
     assert router.stats["replica_rebuilds"] == 1, router.stats
     _equal(got, _sweep(alone, GRID[1:2], batch_size = 2))
+
+
+def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkeypatch):
+    """The INT8 kernels point back at their modules, so only a full collection frees a dropped copy."""
+    monkeypatch.setenv(SWITCH, "0")
+    engine, _pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    block = _lora_layers(router.replica)[0]
+    block.kernel = types.MethodType(lambda _self: None, block)
+    first = weakref.ref(block)
+    del block
+    router.automatic_idle_only = True
+    held = lambda: 4_129 if first() is not None else 105  # noqa: E731
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (14_911 - held(), 14_911))
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 0.0)
+    gc.collect()
+    gc.disable()
+    try:
+        _sweep(engine, GRID[1:2], batch_size = 2)
+    finally:
+        gc.enable()
+    assert router.disabled_reason is None, router.disabled_reason
+    assert router.replica is not None and router.stats["replica_rebuilds"] == 1

@@ -4868,6 +4868,7 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
+        self.dropped = False  # a copy whose memory on the card may still be held
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -4984,6 +4985,7 @@ class CfgParallelRouter:
             self.worker.close()
             self.worker = None
         self._drop_pending()
+        self.dropped = self.dropped or self.replica is not None
         self.replica = None
         self.kv_mirrors.clear()
         self.kv_declined.clear()
@@ -4998,6 +5000,17 @@ class CfgParallelRouter:
         self.prev_latent = None
         self.template = None
         self.b0_leaves = {}
+
+    def _free_dropped(self) -> None:
+        """What is left of an earlier copy looks like another program on the card, and the new one is refused."""
+        if not self.dropped:
+            return
+        from .diffusion_cuda_graph import outside_capture
+
+        with outside_capture(), _device_context(self.secondary):
+            gc.collect()  # swapped kernels refer back to their modules
+            _empty_cache_synced()
+        self.dropped = False
 
     def end_render(self) -> None:
         self.short_this_render = None
@@ -5850,6 +5863,7 @@ class CfgParallelRouter:
             tokens = latent_tokens(module, latent)
             need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
+            self._free_dropped()
             # Read utilization before the memory read opens our context, which itself shows as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
