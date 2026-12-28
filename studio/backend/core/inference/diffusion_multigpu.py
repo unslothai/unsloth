@@ -3087,7 +3087,6 @@ def encoder_card_limit_mib(ordinal: int) -> Optional[int]:
 
 
 def _reusable_free_total_mib(card: Any) -> tuple[Optional[int], Optional[int]]:
-    """(free, total) MiB; free counts the allocator's reusable cached blocks, minus CUDA graph pools."""
     free, total = _free_total_mib(card.index)
     if free is not None:
         with contextlib.suppress(Exception):
@@ -6973,7 +6972,6 @@ def release_idle_copy(
 
 
 def lost_card_is_back(pipe: Any) -> bool:
-    """The copy on the second card could not be built since the load, and now it could: a new load gets it."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
         lost = router.lost_copy if router is not None else _LOST_COPIES.get(pipe)
@@ -7211,7 +7209,7 @@ def uninstall_cfg_parallel(pipe: Any) -> None:
         return
     if router is None:
         return
-    if router.lost_copy is not None:  # the end of the picture takes the router off
+    if router.lost_copy is not None:
         _LOST_COPIES[pipe] = router.lost_copy
     if router.disabled_reason is None:
         router.disabled_reason = "uninstalled"

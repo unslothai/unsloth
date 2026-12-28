@@ -692,7 +692,6 @@ class ReplicaPool:
         return None
 
     def lost_a_server(self) -> bool:
-        """A server ended or never started since the load, and a new load could start it."""
         with self._cond:
             if self.closed:
                 return False

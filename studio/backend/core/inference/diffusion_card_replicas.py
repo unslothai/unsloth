@@ -974,7 +974,7 @@ class ImageReplicaPool(ReplicaPool):
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
-        # card -> (MiB the copy missed, MiB free since then with this model's own parts there)
+        # card -> (MiB the copy missed, MiB free after the reserve with the model's own parts back)
         self.short: dict[int, tuple[int, int]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
@@ -1092,7 +1092,6 @@ class ImageReplicaPool(ReplicaPool):
         return isinstance(exc, LoraReloadRequiredError)
 
     def _room_is_back(self, lane: Any) -> bool:
-        """Compared, not summed: the model's own copy or encoder on that card would be there after a new load too."""
         limit = replica_card_limit_mib(lane.ordinal) or 0
         if lane.ordinal in self.started:  # its start moved the model's own parts off the card
             return limit >= (self.plan.need_mib or 0)

@@ -31,7 +31,6 @@ class LoadKey:
     hf_token: Optional[str] = field(default = None, repr = False)
     # Copies on other cards, each with the first loader's token.
     replicas: bool = False
-    # A second card dropped out since the load and could be used again.
     second_card_back: bool = False
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
