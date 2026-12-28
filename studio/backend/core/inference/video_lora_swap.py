@@ -21,7 +21,6 @@ class NoFit(ValueError):
 
 
 def packed(state: Any) -> bool:
-    """LTX and Wan GGUFs keep their LoRAs beside the packed layers, as MiniMax-H3 keeps them beside its own."""
     return video_gguf_lora.supported(getattr(state, "family", None), getattr(state, "kind", None))
 
 

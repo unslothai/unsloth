@@ -239,8 +239,7 @@ def every_copy(module: Any) -> Any:
 
 
 def every_place(module: Any) -> Any:
-    """``put(parameter, value)``: the parameter stays for offloading. RAM that is not pinned takes ``value`` itself: a write
-    would copy the old LoRA file's pages into RAM and keep that file open."""
+    """``put``: the parameter stays for offloading; unpinned RAM takes ``value``, so no copy keeps the old LoRA file open."""
     import torch
 
     from .video_minimax_h3_residency import _pin_host_tensor

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a loaded LTX or Wan GGUF, without loading it again."""
-
 from __future__ import annotations
 
 import os
@@ -69,7 +67,6 @@ def _backend(pipe, family = "ltx-2.5"):
 
 
 def _same(dit, files):
-    """The layers the new LoRAs leave alone are switched off; every other one is as after a load."""
     want = g._factors(_net(files).transformer)
     g._same_bits({k: v for k, v in g._factors(dit).items() if k in want}, want)
     for name, layer in dit.named_modules():
@@ -98,13 +95,11 @@ def test_another_lora_is_what_a_load_with_it_gives(monkeypatch, lora, rank):
         assert [s["id"] for s in video_lora.baked_lora_specs(pipe)] == [
             os.path.basename(p)[:-12] for p, _w in files
         ]
-        # The parameters stay the same objects: offloading and prefetch are keyed on them.
         now = g._factors(pipe.transformer)
         assert all(now[k] is held[k] for k in held)
 
 
 def test_a_lora_at_strength_1_stays_in_its_file(monkeypatch, lora):
-    """As after a load; nothing is written into a file, and the old one is let go."""
     one, two, three = (lora(n, r, dtype = torch.bfloat16) for n, r in zip("abc", (3, 3, 9)))
     files = {}
     for path in (one, two, three):
@@ -122,7 +117,6 @@ def test_a_lora_at_strength_1_stays_in_its_file(monkeypatch, lora):
     pipe = _net([(one, 1.0)])
     backend = _backend(pipe)
     dit = pipe.transformer
-    # What streaming holds in RAM of a model too large to pin.
     host = {p: p.data for p in g._factors(dit).values()}
     group = types.SimpleNamespace(modules = [dit], parameters = [], buffers = [], cpu_param_dict = host)
     monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
@@ -141,7 +135,7 @@ def test_a_lora_at_strength_1_stays_in_its_file(monkeypatch, lora):
         with open(path, "rb") as fh:
             assert fh.read() == data
         if path != two:
-            os.remove(path)  # Windows refuses while a tensor still sits in it
+            os.remove(path)
     _same(dit, [(two, 0.3)])
 
 
@@ -157,7 +151,7 @@ def test_the_card_memory_of_the_old_lora_is_given_back(monkeypatch, lora):
         diffusion_cuda_graph, "empty_cache_synced", lambda *a: seen.append(factors())
     )
     assert g._change(monkeypatch, _backend(pipe), two)
-    assert len(seen) == 1  # once, when the new LoRA is in
+    assert len(seen) == 1
     g._same_bits(seen[0], want)
 
 
@@ -216,7 +210,7 @@ def test_what_still_loads_the_model(monkeypatch, lora, ram):
     ram[0], backend._state.offload_policy = 16_000, "none"
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 2 << 30)
     refused(big)
-    refused(other)  # smaller, but what the old one gives back may not reach the next clip
+    refused(other)
     layer = pipe.transformer.get_submodule(LAYERS[1])
     layer.to(torch.float32)
     before.update({k: v.clone() for k, v in g._factors(pipe.transformer).items()})
@@ -228,7 +222,6 @@ def test_what_still_loads_the_model(monkeypatch, lora, ram):
 
 
 def test_the_full_ltx_model_keeps_the_passes_of_a_load(monkeypatch, lora):
-    """Two passes with the distilled LoRA alone, one with every other selection."""
     fast, fast2 = (lora(f"ltx-2.5-distilled-lora-{r}", r) for r in (3, 5))
     style, style2 = lora("style", 3), lora("style2", 4)
     for held, upscaler, asked, stays in (
@@ -285,7 +278,6 @@ def test_the_streamed_blocks_learn_the_new_size(monkeypatch, lora):
     ],
 )
 def test_the_model_stays_where_a_load_would_put_it(monkeypatch, locked, room, more, stays):
-    """In locked RAM a larger LoRA needs room there too; out of it, a smaller LoRA can let the model in."""
     monkeypatch.delenv(diffusion_memory.GROUP_OFFLOAD_PIN_ENV)
     copies = {"weight": types.SimpleNamespace(is_pinned = lambda: locked)}
     groups = [types.SimpleNamespace(cpu_param_dict = copies)]
@@ -302,7 +294,6 @@ def test_the_model_stays_where_a_load_would_put_it(monkeypatch, locked, room, mo
 @pytest.mark.parametrize("policy", ["none", "model"])
 @pytest.mark.parametrize("more", [-2_300, 0, 400])
 def test_a_nearly_full_card_loads_again(monkeypatch, policy, more):
-    """On a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use after the change to the smaller one."""
     width, height = 768, 512
     family = types.SimpleNamespace(resolution_presets = [(width, height)], default_num_frames = 49)
     pipe = types.SimpleNamespace(transformer = None)
@@ -319,12 +310,10 @@ def test_a_nearly_full_card_loads_again(monkeypatch, policy, more):
 @pytest.mark.parametrize("policy", ["model", "streaming"])
 @pytest.mark.parametrize("ranks", [(3, 64), (64, 3)])
 def test_the_next_clip_is_priced_with_the_new_lora(monkeypatch, lora, policy, ranks):
-    """A floor of the larger LoRA would refuse a clip that fits after a load."""
     one, two = (lora(f"r{rank}", rank) for rank in ranks)
     mib = 1 << 20
     monkeypatch.setattr(diffusion_memory, "_streamed_pin_plan", lambda *a, **k: (False, False))
     monkeypatch.setattr(vid, "_video_group_hooked", lambda module: policy == "streaming")
-    # The stand-in is far below 1 MiB.
     from core.inference import diffusion_prequant
 
     size = diffusion_prequant.tensor_payload_bytes
@@ -358,7 +347,7 @@ def test_the_room_beside_a_staged_model_follows_the_lora(monkeypatch):
     vid._reprice_clips(state, (4_000 << 20, None, None))
     assert state.clip_room_mib == clip + 2_000
     vid._reprice_clips(state, (0, None, None))
-    assert state.clip_room_mib == clip  # a load never goes below the default clip
+    assert state.clip_room_mib == clip
 
 
 @pytest.mark.parametrize("at", [0, 2])

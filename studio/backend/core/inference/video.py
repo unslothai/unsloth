@@ -5320,7 +5320,6 @@ def _default_clip_mib(fam: Any) -> int:
 
 
 def _gguf_lora_weights(state: Any) -> tuple:
-    """(bytes of the LoRA layers, peak floor, decode floor): what a load prices the clips with."""
     placed = types.SimpleNamespace(
         offload_policy = state.offload_policy,
         device_memory = types.SimpleNamespace(backend = str(state.device).split(":")[0]),
@@ -5335,7 +5334,7 @@ def _gguf_lora_weights(state: Any) -> tuple:
 
 
 def _reprice_clips(state: Any, before: tuple) -> None:
-    """The load priced the old LoRA: too high a floor refuses clips that fit, too low a one lets one run out of memory."""
+    """A load priced the old LoRA: a stale floor refuses clips that fit, or lets a clip run out of memory."""
     after = _gguf_lora_weights(state)
     for name, old, new in zip(("vram_floor_mib", "vram_decode_floor_mib"), before[1:], after[1:]):
         held = getattr(state, name, None)
@@ -5348,7 +5347,6 @@ def _reprice_clips(state: Any, before: tuple) -> None:
 
 
 def _gguf_lora_fits(state: Any, more: int) -> bool:
-    """As ``_h3_lora_fits``. A streamed model also has to stay in locked RAM, or out of it, as a load would place it."""
     if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
         from . import diffusion_memory as memory
 
@@ -17713,10 +17711,8 @@ class VideoBackend:
             packed = video_lora_swap.packed(state)
             from .diffusion_lora import recommended_scheduler
 
-            # A load puts a distill LoRA's sampler on the scheduler.
             if packed and recommended_scheduler(i for i, _w in specs):
                 raise video_lora_swap.NoFit("one of them sets the sampler")
-            # The full LTX-2.5 model got its upscaler, and so its two passes, at the load.
             two_passes = getattr(state.pipe, "_unsloth_ltx25_upsampler", None) is not None
             if getattr(state.pipe, "_unsloth_ltx25_dev", False) and two_passes != _ltx25_refines(
                 state.family, state.kind, baked

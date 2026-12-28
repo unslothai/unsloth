@@ -80,13 +80,12 @@ def check(module: Any, deltas: dict, label: str) -> None:
 
 
 def factors(terms: list[tuple], dtype: Any) -> tuple[Any, Any]:
-    """One LoRA at strength 1 stays in its file: these are views of the file's pages, never to be written to."""
+    """A LoRA at strength 1 is a view of its file's pages, never written to; on ROCm they are read-only, so it is copied."""
     import torch
 
     from .rocm_shared_mapping import shared_mapping_wanted
 
     a, b, scale = terms[0]
-    # On ROCm the LoRA file's pages are read-only views, and a new strength writes the factors.
     if len(terms) == 1 and float(scale) == 1.0 and not shared_mapping_wanted():
         return a.to(dtype), b.to(dtype)
     return (
