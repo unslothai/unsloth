@@ -40,8 +40,7 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
 
 function autoReloadConnections(): ExternalProviderConfig[] {
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
-  if (!connectionsEnabled) return [];
+  const { providers } = useExternalProvidersStore.getState();
   return providers.filter(
     (p) => p.providerType === "llama_cpp" && p.autoReloadModels === true && !p.sharedByOwner,
   );

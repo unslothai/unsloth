@@ -461,11 +461,6 @@ export async function generateCustomTtsAudio(
   override?: CustomTtsOverride | null,
 ): Promise<string> {
   const providersState = useExternalProvidersStore.getState();
-  if (!providersState.connectionsEnabled) {
-    throw new Error(
-      "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
-    );
-  }
   const settings = useVoiceSettingsStore.getState();
   const { providerId: ttsProviderId, model } = customTtsTarget(override, settings);
   const ownConnection = ttsProviderId !== settings.ttsProviderId;
@@ -505,11 +500,6 @@ export async function generateCustomTtsAudio(
   // Encryption and auth refresh yield, so recheck before each request.
   const assertConnectionSnapshot = () => {
     const currentProvidersState = useExternalProvidersStore.getState();
-    if (!currentProvidersState.connectionsEnabled) {
-      throw new Error(
-        "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
-      );
-    }
     const currentProvider = currentProvidersState.providers.find(
       (candidate) => candidate.id === ttsProviderId,
     );

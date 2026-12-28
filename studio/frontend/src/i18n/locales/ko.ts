@@ -8572,8 +8572,6 @@ export const ko = {
     toast: {
       chatNotFound: "채팅을 찾을 수 없음",
       chatNotFoundDescription: "해당 채팅이 더 이상 없어 새 채팅을 열었습니다.",
-      connectionsDisabled: "모델 제공업체가 꺼졌습니다",
-      connectionsDisabledDescription: "호스팅 모델에서 다른 모델로 전환했습니다.",
       alreadyLoading: "이 모델은 이미 로드 중입니다",
       alreadyLoadingDescription: "진행 중인 로드의 일부로 다운로드되고 있습니다.",
       downloadingInBackground: "백그라운드에서 다운로드 중",

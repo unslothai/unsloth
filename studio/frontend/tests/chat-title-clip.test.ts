@@ -335,7 +335,6 @@ l+8/fuJc9JDRVzx7HwIDAQAB
 
 test.beforeEach(() => {
   store.clear();
-  useExternalProvidersStore.getState().setConnectionsEnabled(true);
 });
 
 test("a title on a saved connection is routed to it, and streamed", async () => {
@@ -441,13 +440,6 @@ test("a connection that cannot serve the title yields no request at all", async 
     baseUrl: "https://gw.example/v1",
   });
   assert.ok(await buildTitleRequest("external::conn-1::gemini-2.5-pro", "x"));
-
-  stageConnection();
-  useExternalProvidersStore.getState().setConnectionsEnabled(false);
-  assert.equal(
-    await buildTitleRequest("external::conn-1::qwen3-30b", "x"),
-    null,
-  );
   assert.ok(await buildTitleRequest("unsloth/gemma-4-E2B-it-GGUF", "x"));
 });
 

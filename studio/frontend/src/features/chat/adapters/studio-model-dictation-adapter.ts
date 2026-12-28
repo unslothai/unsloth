@@ -155,11 +155,6 @@ export async function transcribeAudioBlob(
 
   if (usesExternalEndpoint) {
     const providersState = useExternalProvidersStore.getState();
-    if (!providersState.connectionsEnabled) {
-      throw new Error(
-        "Model providers are turned off. Enable them before using custom transcription.",
-      );
-    }
     if (!providerId || !model) {
       throw new Error(
         "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",

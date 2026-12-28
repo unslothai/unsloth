@@ -66,8 +66,8 @@ export function ensureServedModelControls(
 ): void {
   const selection = parseExternalModelId(checkpoint);
   if (!selection) return;
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
-  const provider = connectionsEnabled && providers.find((p) => p.id === selection.providerId);
+  const { providers } = useExternalProvidersStore.getState();
+  const provider = providers.find((p) => p.id === selection.providerId);
   if (!provider || !reportsServedControls(provider)) return;
   const answered =
     provider.providerType === "custom"

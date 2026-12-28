@@ -8677,8 +8677,6 @@ export const ptBR = {
     toast: {
       chatNotFound: "Chat não encontrado",
       chatNotFoundDescription: "Esse chat não existe mais, então abrimos um novo.",
-      connectionsDisabled: "Provedores de modelos desativados",
-      connectionsDisabledDescription: "O modelo hospedado deixou de ser usado.",
       alreadyLoading: "Este modelo já está sendo carregado",
       alreadyLoadingDescription: "Ele está sendo baixado como parte do carregamento em andamento.",
       downloadingInBackground: "Baixando em segundo plano",

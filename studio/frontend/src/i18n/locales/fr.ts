@@ -8747,8 +8747,6 @@ export const fr = {
     toast: {
       chatNotFound: "Chat introuvable",
       chatNotFoundDescription: "Ce chat n'existe plus, nous en avons donc ouvert un nouveau.",
-      connectionsDisabled: "Fournisseurs de modèles désactivés",
-      connectionsDisabledDescription: "Le modèle hébergé n'est plus utilisé.",
       alreadyLoading: "Ce modèle est déjà en cours de chargement",
       alreadyLoadingDescription: "Son téléchargement fait partie du chargement en cours.",
       downloadingInBackground: "Téléchargement en arrière-plan",

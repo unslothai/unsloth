@@ -52,9 +52,9 @@ export function localCreateImageSwapAllowed(): boolean {
 export function connectedGeneratorForTurn(): string | null {
   const { generator } = useCreateImageStore.getState();
   if (!isConnectedGenerator(generator) || !isAccountOwner()) return null;
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
+  const { providers } = useExternalProvidersStore.getState();
   const providerId = parseExternalModelId(generator)?.providerId;
-  return connectionsEnabled && providers.some((p) => p.id === providerId) ? generator : null;
+  return providers.some((p) => p.id === providerId) ? generator : null;
 }
 
 export async function createImageGeneratorForTurn(): Promise<string | null> {

@@ -105,9 +105,6 @@ export function useComposerReasoning(
   );
   const preserve = useChatRuntimeStore((s) => s.preserveThinking);
   const setPreserveThinking = useChatRuntimeStore((s) => s.setPreserveThinking);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const providers = useExternalProvidersStore((s) => s.providers);
 
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
@@ -145,7 +142,7 @@ export function useComposerReasoning(
 
   const externalSelection = parseExternalModelId(checkpoint);
   const provider =
-    externalSelection != null && connectionsEnabled
+    externalSelection != null
       ? providers.find((p) => p.id === externalSelection.providerId)
       : undefined;
   const isKimiExternal = kimiSearchExcludesThinking(

@@ -9059,8 +9059,6 @@ export const cs = {
     toast: {
       chatNotFound: "Chat nebyl nalezen",
       chatNotFoundDescription: "Tento chat už neexistuje, proto jsme otevřeli nový.",
-      connectionsDisabled: "Poskytovatelé modelů jsou vypnutí",
-      connectionsDisabledDescription: "Došlo k přepnutí z hostovaného modelu na jiný.",
       alreadyLoading: "Tento model se už načítá",
       alreadyLoadingDescription: "Stahuje se v rámci probíhajícího načítání.",
       downloadingInBackground: "Stahuje se na pozadí",

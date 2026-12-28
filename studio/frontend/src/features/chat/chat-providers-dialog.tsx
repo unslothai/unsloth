@@ -559,12 +559,6 @@ export function ChatProvidersSettings({
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
   const reduceMotion = useReducedMotion();
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const setConnectionsEnabled = useExternalProvidersStore(
-    (s) => s.setConnectionsEnabled,
-  );
   const [newModelCheckDraft, setNewModelCheckDraft] =
     useState<NewModelCheckInterval>("daily");
   const isCustomProvider = isCustomProviderType(providerType);
@@ -749,7 +743,7 @@ export function ChatProvidersSettings({
   const editingProviderHasSavedKey = Boolean(editingProvider?.hasApiKey);
   const copilotModel = editingProvider?.models[0];
   const copilotNeedsSignIn = isCopilotSubscription && editingProvider?.authStatus !== "connected";
-  const copilotChatEnabled = Boolean(copilotModel) && connectionsEnabled &&
+  const copilotChatEnabled = Boolean(copilotModel) &&
     providers.some((provider) => provider.id === editingProviderId);
   const showShareToggle =
     isAccountOwner &&
@@ -884,14 +878,14 @@ export function ChatProvidersSettings({
   }, [page]);
 
   useEffect(() => {
-    if (page !== "list" || !providersReady || !connectionsEnabled) return;
+    if (page !== "list" || !providersReady) return;
     const { checks: known } = useConnectionChecksStore.getState();
     for (const provider of providers) {
       const last = known[provider.id];
       if (last && Date.now() - last.checkedAt < CONNECTION_CHECK_TTL_MS) continue;
       void checkConnection(provider, { interactive: false });
     }
-  }, [page, providersReady, connectionsEnabled, providers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, providersReady, providers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let active = true;
@@ -3688,18 +3682,7 @@ export function ChatProvidersSettings({
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
       <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-1">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pe-8 group-data-stacked/settings:pe-0">
-          <h1 className="text-xl font-semibold font-heading">Model providers</h1>
-          <label className="flex shrink-0 items-center gap-2.5 text-xs font-medium text-foreground">
-            <span>Enable model providers</span>
-            <Switch
-              checked={connectionsEnabled}
-              onCheckedChange={setConnectionsEnabled}
-              aria-label="Enable model providers"
-              title="Turn model providers on or off in chat, Images and Video. API access is managed separately."
-            />
-          </label>
-        </div>
+        <h1 className="text-xl font-semibold font-heading">Model providers</h1>
         <p className="text-xs text-muted-foreground">
           {PROVIDERS_INTRO}{" "}
           {isAccountOwner && (
@@ -3734,7 +3717,7 @@ export function ChatProvidersSettings({
                 variant="ghost"
                 size="sm"
                 className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                disabled={checkingAny || !connectionsEnabled}
+                disabled={checkingAny}
                 onClick={checkAllConnections}
                 title="Check every provider now"
               >
@@ -3780,7 +3763,7 @@ export function ChatProvidersSettings({
                   provider={provider}
                   enabled={enabled}
                   status={connectionStatus(provider, {
-                    enabled: enabled && connectionsEnabled,
+                    enabled,
                     keyOptional:
                       provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
                       (isCustomProviderType(provider.providerType) &&

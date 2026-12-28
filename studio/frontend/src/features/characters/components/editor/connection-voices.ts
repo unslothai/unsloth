@@ -22,10 +22,9 @@ export { useConnectionVoices } from "@/features/audio/hooks/use-connection-voice
 
 export function useSpeechConnections(): ExternalProviderConfig[] {
   const providers = useExternalProvidersStore((s) => s.providers);
-  const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   return useMemo(
-    () => (enabled ? providers.filter((c) => !isDecisionConnection(c)) : []),
-    [enabled, providers],
+    () => providers.filter((c) => !isDecisionConnection(c)),
+    [providers],
   );
 }
 

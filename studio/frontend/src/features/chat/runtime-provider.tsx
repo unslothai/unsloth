@@ -129,7 +129,6 @@ import {
   UndecodableTextError,
 } from "./text-attachment-accept";
 import {
-  loadConnectionsEnabled,
   loadExternalProviders,
   parseExternalModelId,
   externalModelSupportsStudioTools,
@@ -532,7 +531,7 @@ class VisionImageAdapter implements AttachmentAdapter {
     let externalSupportsVision: boolean | null = null;
     let externalModelLabel: string | null = null;
     if (externalSelection !== null) {
-      const providers = loadConnectionsEnabled() ? loadExternalProviders() : [];
+      const providers = loadExternalProviders();
       const provider = providers.find(
         (p) => p.id === externalSelection.providerId,
       );
@@ -1051,9 +1050,7 @@ export function pythonToolRunsInStudio(
   const codeToolsEnabled = codeToolsOn(state);
   const external = parseExternalModelId(state.params.checkpoint);
   if (!external) return state.supportsTools && codeToolsEnabled;
-  const provider = (
-    loadConnectionsEnabled() ? loadExternalProviders() : []
-  ).find((p) => p.id === external.providerId);
+  const provider = loadExternalProviders().find((p) => p.id === external.providerId);
   if (
     !provider ||
     providerModelSupportsStudioTools(
@@ -1088,7 +1085,7 @@ export function selectedToolsRunInStudio(
 ): boolean {
   const external = parseExternalModelId(state.params.checkpoint);
   const provider = external
-    ? (loadConnectionsEnabled() ? loadExternalProviders() : []).find(
+    ? loadExternalProviders().find(
         (p) => p.id === external.providerId,
       )
     : undefined;

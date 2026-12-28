@@ -78,11 +78,9 @@ function usesRecordedAudio(dictationEngine: DictationEngine): boolean {
 
 function customSttConfigured(): boolean {
   const { sttProviderId, sttProviderModel } = useVoiceSettingsStore.getState();
-  const { connectionsEnabled, providers } =
-    useExternalProvidersStore.getState();
+  const { providers } = useExternalProvidersStore.getState();
   const providerId = sttProviderId.trim();
   return Boolean(
-    connectionsEnabled &&
     providerId &&
     sttProviderModel.trim() &&
     providers.some((provider) => provider.id === providerId),

@@ -527,7 +527,7 @@ test("a pinned reasoning effort wins, unless the catalogue withdrew it", () => {
   );
   assert.match(
     chatPage,
-    /\}, \[externalProvidersForChat, inferenceCheckpoint, settingsHydrated\]\);/,
+    /\}, \[externalProviders, inferenceCheckpoint, settingsHydrated\]\);/,
   );
   assert.doesNotMatch(chatPage, /const anthropicTopEffort =/);
 });
