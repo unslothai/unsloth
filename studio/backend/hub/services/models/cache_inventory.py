@@ -362,6 +362,7 @@ def _repo_gguf_blob_map(
     snapshot_hashes = None,
     commit: Optional[str] = None,
 ) -> dict[str, set[str]]:
+    """Keeps a SET of identities per file across revisions, old and new blobs both, unless commit names one."""
     blob_map: dict[str, set[str]] = {}
     repo_path = getattr(repo_info, "repo_path", None)
     for revision in repo_info.revisions:
