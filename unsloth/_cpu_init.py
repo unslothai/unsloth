@@ -243,6 +243,18 @@ def _patch_cpu_rms_norms(model):
         return []
 
 
+def _keep_rope_out_of_cpu_ddp(model):
+    """As loader_utils._exclude_rope_inv_freq_from_ddp on GPU: every rank keeps its own RoPE frequencies."""
+    ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
+    ignored += [
+        name
+        for name, _ in model.named_buffers()
+        if name.endswith("inv_freq") and name not in ignored
+    ]
+    if ignored:
+        model._ddp_params_and_buffers_to_ignore = ignored
+
+
 def _cpu_run_report():
     return _load_by_file("_cpu_run_report", "utils", "run_report.py")
 
@@ -707,6 +719,7 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
+        _keep_rope_out_of_cpu_ddp(model)
         return _attach_cpu_lora_gguf(model)
 
 
@@ -1013,6 +1026,7 @@ def _cpu_from_pretrained(
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
+    _keep_rope_out_of_cpu_ddp(model)
     _report_cpu_memory("load", model)
     tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer

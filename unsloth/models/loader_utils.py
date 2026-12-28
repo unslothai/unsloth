@@ -7444,7 +7444,9 @@ def _get_fp8_mode_and_check_settings(
 
 
 # Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
-_ROTARY_INV_FREQ_BUFFER_NAMES = ("inv_freq", "short_inv_freq", "long_inv_freq")
+# Also "full_attention_inv_freq" and "original_inv_freq". DDP copies rank 0's buffers by position, and transformers 5.0
+# to 5.15 register one per layer type in set order: a rank could get the frequencies of another layer type.
+_ROTARY_INV_FREQ_BUFFER_NAMES = ("inv_freq",)
 
 
 def _is_tensor_subclass_weight(t):
@@ -7515,7 +7517,7 @@ def _exclude_rope_inv_freq_from_ddp(model):
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
     for module_name, module in model.named_modules():
         for buffer_name, _ in module.named_buffers(recurse = False):
-            if buffer_name in _ROTARY_INV_FREQ_BUFFER_NAMES:
+            if buffer_name.endswith(_ROTARY_INV_FREQ_BUFFER_NAMES):
                 fqn = f"{module_name}.{buffer_name}" if module_name else buffer_name
                 if fqn not in ignored:
                     ignored.append(fqn)
