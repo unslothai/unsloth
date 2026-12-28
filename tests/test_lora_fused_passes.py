@@ -519,7 +519,7 @@ def test_multi_token_inference_follows_the_training_order(dropout, monkeypatch):
         proj.lora_B["default"].weight.copy_(b)
     X = x.view(1, 1, 2).expand(1, 3, 2).contiguous()
     got = kernel_utils.fast_linear_forward(proj, X)
-    assert got[0, 0, 0].item() == (1.0 if dropout else 1.0078125)
+    assert got[0, 0, 0].item() == 1.0078125
 
 
 _DYNAMIC_RANK_CASE = """

@@ -302,12 +302,14 @@ def _tiny_peft_model(model_type, num_hidden_layers = 1):
 
 
 def _patch_peft_model(monkeypatch, model):
+    from peft.tuners.lora.layer import Linear as LoraLinear
     from transformers.trainer import Trainer
     from unsloth.models.llama import FastLlamaModel
 
     def _fast_inner_training_loop(*args, **kwargs):
         raise AssertionError("not called")
 
+    monkeypatch.setattr(LoraLinear, "forward", LoraLinear.forward)  # undone after the test
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
     return FastLlamaModel.patch_peft_model(model, use_gradient_checkpointing = False)
 
@@ -340,9 +342,7 @@ def test_layers_without_a_fused_kernel_add_a_small_lora_first(monkeypatch):
     """Qwen2's q, k and v have a bias, so they run PEFT's forward: a small LoRA must survive its rounding."""
     import transformers
     from peft import LoraConfig, get_peft_model
-    from peft.tuners.lora.layer import Linear as LoraLinear
 
-    monkeypatch.setattr(LoraLinear, "forward", LoraLinear.forward)  # undone after the test
     torch.manual_seed(0)
     small = dict(vocab_size = 64, hidden_size = 256, intermediate_size = 64, num_hidden_layers = 1)
     model = transformers.Qwen2ForCausalLM(
@@ -364,3 +364,15 @@ def test_layers_without_a_fused_kernel_add_a_small_lora_first(monkeypatch):
         exact = X.float() @ A.float().t() @ B.float().t()
         share = ((layer(X).float() - base) * exact).sum() / exact.square().sum()
     assert share.item() == pytest.approx(1, abs = 0.1)
+
+
+@pytest.mark.parametrize("width", [32, 4096])
+def test_narrow_fp8_layers_keep_the_old_order(monkeypatch, width):
+    def _float8_tensor_lora_add(x):
+        pass
+
+    model = _tiny_peft_model("llama")
+    layer = model.base_model.model.model.layers[0].self_attn.q_proj.base_layer
+    layer._unsloth_lora_add, layer.in_features = _float8_tensor_lora_add, width
+    _patch_peft_model(monkeypatch, model)
+    assert hasattr(layer, "_unsloth_lora_add") == (width >= 2048)

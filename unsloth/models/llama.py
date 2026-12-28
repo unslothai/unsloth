@@ -192,6 +192,7 @@ from unsloth.models._attn_mask_compat import (
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
+from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -6293,6 +6294,14 @@ class FastLlamaModel:
         # Layers the fused kernels leave out (a bias, only some projections trained) run PEFT's forward, FastModel's
         # version of it: PEFT's own adds the LoRA to a rounded product, which loses small updates.
         patch_lora_forwards({})
+        for module in model.modules():
+            # matmul_lora's rule: narrow FP8 layers train faster in the old order.
+            add = module.__dict__.get("_unsloth_lora_add")
+            if (
+                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                and module.in_features < _FP8_ADD_MIN_WIDTH
+            ):
+                del module._unsloth_lora_add
 
         # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
         float32_base = (
