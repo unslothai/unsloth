@@ -203,8 +203,7 @@ def get_secret_with_presence(
     *,
     strict: bool = False,
 ) -> "tuple[Optional[str], bool]":
-    """One read gives the secret and presence together; absent authorizes, but unreadable must not.
-    With strict, a saved secret whose library Windows refuses raises EncryptionUnavailable."""
+    """One read gives the secret and presence together; absent authorizes, but unreadable must not."""
     conn = get_connection()
     try:
         row = conn.execute(
@@ -250,7 +249,6 @@ def get_secret(
 
 
 def has_secret(credential_kind: str, scope_id: str) -> bool:
-    """True also for a key that only waits for its library: whoever moves its connection must know of it."""
     try:
         return get_secret(credential_kind, scope_id, strict = True) is not None
     except EncryptionUnavailable:

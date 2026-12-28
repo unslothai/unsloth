@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses the library of cffi or cryptography: Studio starts, and no check gets weaker."""
-
 import json
 import os
 import subprocess
@@ -247,7 +245,6 @@ def test_sign_in_works_and_saved_keys_wait_untouched(library, tmp_path):
 
 
 def _expires_between_two_questions(monkeypatch):
-    """Windows accepts the file right after the first question."""
     from storage import credential_secrets
     from utils.encryption_support import EncryptionUnavailable
 

@@ -114,7 +114,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     try:
         _seal_saved_rows(conn)
     except EncryptionUnavailable:
-        pass  # rows of an older version stay as they are until a start that can encrypt them
+        pass
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
     conn.execute(
@@ -223,7 +223,6 @@ def create_server(
 
 
 def require_readable(row: dict) -> None:
-    """Read while Windows refused the library: its secrets are missing here, not on disk."""
     if message := row.get("refused"):
         raise EncryptionUnavailable(message)
 
@@ -398,7 +397,7 @@ def _effective_row(row: dict) -> Optional[dict]:
                 oauth_session = None,
             )
     if row.get("builtin_id"):
-        row.pop("refused", None)  # its address and headers are made anew
+        row.pop("refused", None)
     if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
         return resolve_server(row)

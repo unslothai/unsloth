@@ -947,9 +947,7 @@ def parse_server_headers(server: dict) -> Optional[dict]:
 
 
 def connection_headers(server: dict) -> Optional[dict]:
-    """To connect with: raises instead of leaving out a saved token that Windows keeps unreadable."""
     from storage.mcp_servers_db import require_readable
-
     require_readable(server)
     return parse_server_headers(server)
 

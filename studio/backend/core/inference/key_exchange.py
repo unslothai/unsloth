@@ -25,7 +25,6 @@ _ENVELOPE_AAD = b"unsloth-studio-provider-key-v1"
 _private_key: rsa.RSAPrivateKey | None = None
 _public_key_pem: str | None = None
 _public_key_fingerprint: str | None = None
-# Startup went on without a key pair, so the first request that needs one tries again.
 _waits_for_encryption = False
 _late_key_lock = threading.Lock()
 

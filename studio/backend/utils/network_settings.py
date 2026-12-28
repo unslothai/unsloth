@@ -58,7 +58,6 @@ class NetworkSettings:
     proxy_url: str = ""
     proxy_password: str = field(default = "", repr = False)
     proxy_bypass: tuple[str, ...] = ()
-    # The saved password as stored, while the library that decrypts it does not load.
     sealed_password: str = field(default = "", repr = False)
 
 
@@ -258,7 +257,6 @@ def apply_network_settings(settings: Optional[NetworkSettings] = None) -> None:
 
 
 def apply_again() -> None:
-    """The saved proxy password became readable while Studio runs."""
     if _inherited_env is not None:
         threading.Thread(target = apply_network_settings, daemon = True).start()
 

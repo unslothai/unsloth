@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows can refuse the library of cryptography or cffi: Studio then starts, and only encryption waits for it."""
-
 from __future__ import annotations
 
 import logging
@@ -14,7 +12,6 @@ from utils.code_integrity import refused_library_message
 
 logger = logging.getLogger(__name__)
 
-# Windows can show a notice for every try, and saved keys are read often.
 _SECONDS_OF_THE_SAME_ANSWER = 300.0
 _lock = threading.Lock()
 _refused: tuple[str, float] | None = None
@@ -37,7 +34,6 @@ def _remember(error: ImportError) -> str:
 
 
 def require_encryption() -> None:
-    """Call before importing from cryptography. Raises EncryptionUnavailable when it does not load."""
     global _refused
     if _refused is None and "cryptography.hazmat.primitives.ciphers.aead" in sys.modules:
         return
@@ -62,8 +58,7 @@ def encryption_available() -> bool:
 
 
 def import_jwt():
-    """Sign-in uses HS256, which PyJWT does with hashlib. It goes on without a cryptography that is missing,
-    but not without one that is refused, so a refused one counts as missing while PyJWT loads."""
+    """HS256 needs no cryptography, so a refused one is hidden while PyJWT loads and counts as missing."""
     try:
         import jwt
         return jwt

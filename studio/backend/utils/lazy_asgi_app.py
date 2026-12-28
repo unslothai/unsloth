@@ -84,7 +84,6 @@ class LazyLifespanApp:
             pass
 
     async def _host_once(self, cycle: _Cycle) -> bool:
-        """True after a library that Windows blocked: it can accept the file later, so the next request tries again."""
         await cycle.wanted.wait()
         if cycle.stopping.is_set():
             cycle.error = RuntimeError("The parent app is shutting down")
@@ -130,7 +129,6 @@ class LazyLifespanApp:
             try:
                 await anyio.to_thread.run_sync(self.build)
             except Exception as exc:
-                # Windows blocks a library of this app only: Studio starts, and each request tries again.
                 if (refused := _refused(exc)) is None:
                     raise
                 logger.warning(refused)
