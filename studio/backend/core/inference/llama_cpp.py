@@ -62808,7 +62808,11 @@ class LlamaCppBackend:
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
                     if (
-                        _long_ctx is None
+                        (
+                            _long_ctx is None
+                            or sys.platform.startswith("linux")
+                            and _is_qwen4_iq3_xxs(cmd)
+                        )
                         and not explicit_ctx
                         and not _user_named_batch
                         and n_ubatch
@@ -62819,12 +62823,13 @@ class LlamaCppBackend:
                         )
                     ):
                         _long_ctx_pair = ["--ubatch-size", str(_QWEN4_PROMPT_GROUP_UBATCH)]
-                        _long_ctx = _plan_long_ctx(
+                        _long_ctx_1536 = _plan_long_ctx(
                             [*cmd, *_long_ctx_pair]
                             if n_ubatch is None
                             else _with_flag_value(cmd, *_long_ctx_pair)
                         )
-                        _long_ctx_ubatch = _long_ctx is not None
+                        _long_ctx_ubatch = _long_ctx_1536 is not None
+                        _long_ctx = _long_ctx_1536 or _long_ctx
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
