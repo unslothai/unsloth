@@ -4370,10 +4370,13 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
 def test_qwen4_block_selection_on_one_24gb_rtx40(tmp_path, x86, monkeypatch):
     libs = {**STEP_LIBS, "libggml-cuda.so": (*STEP_CUDA, *QSA)}
     binary, both = _build(tmp_path, libs), {*STEP, *QSA}
-    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-c", "157184"]
     dflash, q8 = [*file, *DFLASH], ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
     for args in (dflash, [*dflash, *CACHE], [*file, *MTP], [*dflash, *q8]):
         assert _step(binary, args) == both, args
+    long = [*dflash, "-c", "520960"]
+    assert _step(binary, long) == both - {"GGML_CUDA_MIXER_STREAM_PAD"}
+    assert _step(binary, [*long, *q8]) == both
     for quant in ("UD-IQ3_XXS", "UD-Q4_K_M", "UD-Q5_K_XL"):
         other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *DFLASH]
         assert _step(binary, other) == STEP, quant

@@ -19318,13 +19318,21 @@ def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> b
     )
 
 
-def _qwen4_projections_beside_selection(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _qwen4_projections_beside_selection(
+    selection: Callable, cmd: Sequence[str], env: Mapping[str, str]
+) -> bool:
     # With 16-bit K/V it holds 0.8 MiB per 1,024 tokens of context: UD-IQ3_XXS at 520,960 fell to 137 MiB free.
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
-    return _qwen4_step_kernels_whole(cmd, env) and (
+    return selection(cmd, env) and (
         not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
         or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
     )
+
+
+def _qwen4_block_selection(name: str, when: Callable) -> Callable:
+    if name != "GGML_CUDA_MIXER_STREAM_PAD":
+        return when
+    return functools.partial(_qwen4_projections_beside_selection, when)
 
 
 def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -20920,7 +20928,7 @@ _PIN_OPT_INS = (
                     name,
                     _GGML_CUDA_LIB_GLOBS,
                     (),
-                    _qwen4_block_selection_24gb,
+                    _qwen4_block_selection(name, _qwen4_block_selection_24gb),
                     frozenset({89}),
                     _KV_LEND_FREE_MIB_24,
                 )
@@ -20941,9 +20949,7 @@ _PIN_OPT_INS = (
                             n,
                             _GGML_CUDA_LIB_GLOBS,
                             (),
-                            _qwen4_projections_beside_selection
-                            if n == "GGML_CUDA_MIXER_STREAM_PAD"
-                            else _qwen4_step_kernels_whole,
+                            _qwen4_block_selection(n, _qwen4_step_kernels_whole),
                         )
                         for n in _QWEN4_STEP_RTX50_KERNELS
                     ),
