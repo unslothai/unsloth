@@ -19,12 +19,16 @@ MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_signed_file
 
 
 def _library(text, signed = False):
-    """The headers of a 64-bit Windows library, with or without a certificate table."""
+    """The headers of a 64-bit Windows library and some text, with or without a certificate behind them."""
     head = bytearray(b"MZ" + bytes(0x3A) + struct.pack("<I", 0x40) + b"PE\0\0" + bytes(20 + 240))
     struct.pack_into("<H", head, 0x40 + 24, 0x20B)
+    raw = bytes(head) + text.encode()
     if signed:
-        struct.pack_into("<II", head, 0x40 + 24 + 112 + 32, 0x400, 0x100)
-    return bytes(head) + text.encode()
+        raw = bytearray(raw + bytes(-len(raw) % 8))
+        struct.pack_into("<I", raw, 0x40 + 24 + 64, 0x1234)  # signing also writes the checksum
+        struct.pack_into("<II", raw, 0x40 + 24 + 112 + 32, len(raw), 0x100)
+        raw = bytes(raw) + b"certificate".ljust(0x100, b"\0")
+    return raw
 
 
 def _sha(raw):
@@ -36,7 +40,7 @@ class _Place:
 
     def __init__(self, folder):
         self.site = folder / "Lib" / "site-packages"
-        self.old = {"pkg/_a.pyd": _library("a"), "pkg.libs/b.dll": _library("b")}
+        self.old = {name: _library(name) for name in ("pkg/_a.pyd", "pkg.libs/b.dll")}
         self.new = {name: _library(name, signed = True) for name in self.old}
         self.pack, self.list = folder / "pkg.zip", folder / "signed_files.json"
         for name, raw in self.old.items():
@@ -110,6 +114,13 @@ def test_a_changed_file_stays(place, load):
     (place.site / "pkg.libs/b.dll").write_bytes(mine)
     assert load().before_load(str(place.site / "pkg/_a.pyd"))
     assert place.now() == {"pkg/_a.pyd": place.new["pkg/_a.pyd"], "pkg.libs/b.dll": mine}
+
+
+def test_a_signed_file_with_other_code_is_refused(place, load):
+    place.new["pkg/_a.pyd"] = _library("Pkg/_a.pyd", signed = True)
+    place.publish()
+    load().before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == {**place.new, "pkg/_a.pyd": place.old["pkg/_a.pyd"]}
 
 
 def test_the_cache_of_uv_stays_as_it_is(place, load, tmp_path):

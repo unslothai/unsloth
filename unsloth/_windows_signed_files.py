@@ -58,22 +58,45 @@ def wanted():
     )
 
 
+def _changed_by_signing(head):
+    """Where a Windows library's header holds its checksum and its certificate table; None for any other file."""
+    if head[:2] != b"MZ" or len(head) < 0x40:
+        return None
+    pe = struct.unpack_from("<I", head, 0x3C)[0]
+    if head[pe : pe + 4] != b"PE\0\0":
+        return None
+    optional = pe + 24
+    tables = optional + (112 if struct.unpack_from("<H", head, optional)[0] == 0x20B else 96)
+    return optional + 64, tables + 32
+
+
 def is_unsigned(path):
     """True only for a Windows library without a certificate table; an unreadable file counts as signed."""
     try:
         with open(path, "rb") as f:
-            if f.read(2) != b"MZ":
-                return False
-            f.seek(0x3C)
-            pe = struct.unpack("<I", f.read(4))[0]
-            f.seek(pe)
-            head = f.read(24 + 112 + 40)
-        if head[:4] != b"PE\0\0":
-            return False
-        tables = 24 + (112 if struct.unpack_from("<H", head, 24)[0] == 0x20B else 96)
-        return struct.unpack_from("<II", head, tables + 32)[1] == 0
+            head = f.read(4096)
+        places = _changed_by_signing(head)
+        return places is not None and struct.unpack_from("<I", head, places[1] + 4)[0] == 0
     except (OSError, struct.error):
         return False
+
+
+def only_signed(old, new):
+    """True when `new` is `old` with a certificate behind it and nothing else, so that a download can never bring code."""
+    places = _changed_by_signing(old)
+    if places is None:
+        return False
+    checksum, entry = places
+    at, size = struct.unpack_from("<II", new, entry)
+    old, new = memoryview(old), memoryview(new)
+    return (
+        at == len(old) + -len(old) % 8
+        and at + size == len(new)
+        and old[:checksum] == new[:checksum]
+        and old[checksum + 4 : entry] == new[checksum + 4 : entry]
+        and old[entry + 8 :] == new[entry + 8 : len(old)]
+        and not any(new[len(old) : at])
+    )
 
 
 def _sha256(path):
@@ -230,8 +253,9 @@ def _put_pack(site, name):
             if zipped is None:
                 break
             raw = zipped.read(member)
-            if hashlib.sha256(raw).hexdigest() != new:
-                continue
+            with open(path, "rb") as f:
+                if hashlib.sha256(raw).hexdigest() != new or not only_signed(f.read(), raw):
+                    continue
             _write(path, raw)
             os.utime(path, ns = (stamp[1], stamp[1]))
             _done[path] = _stamp(path)
