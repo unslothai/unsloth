@@ -314,3 +314,86 @@ def test_a_nearly_full_card_loads_again(monkeypatch, policy, more):
     for free, stays in ((need, True), (need - 1, False)):
         monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device, free = free: free << 20)
         assert vid._gguf_lora_fits(state, more << 20) == stays
+
+
+@pytest.mark.parametrize("policy", ["model", "streaming"])
+@pytest.mark.parametrize("ranks", [(3, 64), (64, 3)])
+def test_the_next_clip_is_priced_with_the_new_lora(monkeypatch, lora, policy, ranks):
+    """A floor of the larger LoRA would refuse a clip that fits after a load."""
+    one, two = (lora(f"r{rank}", rank) for rank in ranks)
+    mib = 1 << 20
+    monkeypatch.setattr(diffusion_memory, "_streamed_pin_plan", lambda *a, **k: (False, False))
+    monkeypatch.setattr(vid, "_video_group_hooked", lambda module: policy == "streaming")
+    # The stand-in is far below 1 MiB.
+    from core.inference import diffusion_prequant
+
+    size = diffusion_prequant.tensor_payload_bytes
+    monkeypatch.setattr(diffusion_prequant, "tensor_payload_bytes", lambda t: size(t) * 1024)
+
+    def loaded(path):
+        pipe = _net([(path, 1.0)])
+        pipe.components = {"transformer": pipe.transformer}
+        backend = _backend(pipe)
+        state = backend._state
+        state.offload_policy = policy
+        held, *floors = vid._gguf_lora_weights(state)
+        state.vram_floor_mib, state.vram_decode_floor_mib = floors
+        state.clip_room_mib = 200_000 - held // mib
+        return backend, state
+
+    monkeypatch.setattr(vid, "_gguf_lora_fits", lambda state, more: True)
+    backend, state = loaded(one)
+    want = loaded(two)[1]
+    assert state.vram_floor_mib != want.vram_floor_mib
+    assert g._change(monkeypatch, backend, [(two, 1.0)])
+    for name in ("vram_floor_mib", "vram_decode_floor_mib"):
+        assert getattr(state, name) == getattr(want, name)
+    assert abs(state.clip_room_mib - want.clip_room_mib) <= 1
+
+
+def test_the_room_beside_a_staged_model_follows_the_lora(monkeypatch):
+    clip = vid._default_clip_mib(g._family("ltx-2.5"))
+    state = types.SimpleNamespace(family = g._family("ltx-2.5"), clip_room_mib = clip + 5_000)
+    monkeypatch.setattr(vid, "_gguf_lora_weights", lambda state: (7_000 << 20, None, None))
+    vid._reprice_clips(state, (4_000 << 20, None, None))
+    assert state.clip_room_mib == clip + 2_000
+    vid._reprice_clips(state, (0, None, None))
+    assert state.clip_room_mib == clip  # a load never goes below the default clip
+
+
+@pytest.mark.parametrize("at", [0, 2])
+def test_an_error_in_the_middle_ends_in_a_load(monkeypatch, lora, at):
+    pipe = _net([(lora("one", 3), 1.0)])
+    backend, read, calls = _backend(pipe), g.video_gguf_lora.factors, []
+
+    def factors(*args):
+        calls.append(1)
+        if len(calls) > at:
+            raise MemoryError("no RAM")
+        return read(*args)
+
+    monkeypatch.setattr(g.video_gguf_lora, "factors", factors)
+    assert not g._change(monkeypatch, backend, [(lora("two", 9), 1.0)])
+    assert len(calls) == at + 1
+    layers = [m for m in pipe.transformer.modules() if hasattr(m, "lora_B")]
+    assert layers and all(m.disable_adapters for m in layers)
+    assert not video_lora.baked_lora_specs(pipe) and not video_lora.strength_in_place(pipe)
+
+
+def test_a_lora_on_the_text_connectors_loads_again(monkeypatch, tmp_path, lora):
+    pipe = _net([(lora("one", 3), 1.0)])
+    name, layer = next(
+        (n, m) for n, m in pipe.connectors.named_modules() if isinstance(m, torch.nn.Linear)
+    )
+    dit = pipe.transformer.get_submodule(LAYERS[0])
+    state = {
+        f"transformer.connectors.{name}.lora_A.weight": torch.randn(2, layer.in_features),
+        f"transformer.connectors.{name}.lora_B.weight": torch.randn(layer.out_features, 2),
+        f"transformer.{LAYERS[0]}.lora_A.weight": torch.randn(2, dit.in_features),
+        f"transformer.{LAYERS[0]}.lora_B.weight": torch.randn(dit.out_features, 2),
+    }
+    path = str(tmp_path / "connectors.safetensors")
+    save_file(state, path)
+    before = {k: v.clone() for k, v in g._factors(pipe.transformer).items()}
+    assert not g._change(monkeypatch, _backend(pipe), [(path, 1.0)])
+    g._same_bits(g._factors(pipe.transformer), before)

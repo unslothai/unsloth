@@ -5314,6 +5314,39 @@ def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
     return free + cuda_reusable_cache_bytes(state.device) >= more + beside
 
 
+def _default_clip_mib(fam: Any) -> int:
+    width, height = fam.resolution_presets[0]
+    return estimate_video_runtime_mib(width = width, height = height, num_frames = fam.default_num_frames)
+
+
+def _gguf_lora_weights(state: Any) -> tuple:
+    """(bytes of the LoRA layers, peak floor, decode floor): what a load prices the clips with."""
+    placed = types.SimpleNamespace(
+        offload_policy = state.offload_policy,
+        device_memory = types.SimpleNamespace(backend = str(state.device).split(":")[0]),
+    )
+    return (
+        video_lora.side_branch_bytes(state.pipe.transformer),
+        *(
+            _video_offload_vram_floor_mib(state.pipe, placed, applied = True, phase = phase)
+            for phase in ("peak", "decode")
+        ),
+    )
+
+
+def _reprice_clips(state: Any, before: tuple) -> None:
+    """The load priced the old LoRA: too high a floor refuses clips that fit, too low a one lets one run out of memory."""
+    after = _gguf_lora_weights(state)
+    for name, old, new in zip(("vram_floor_mib", "vram_decode_floor_mib"), before[1:], after[1:]):
+        held = getattr(state, name, None)
+        if None not in (held, old, new):
+            object.__setattr__(state, name, held + new - old)
+    room = getattr(state, "clip_room_mib", None)
+    if room is not None:
+        room -= (after[0] - before[0]) >> 20
+        object.__setattr__(state, "clip_room_mib", max(room, _default_clip_mib(state.family)))
+
+
 def _gguf_lora_fits(state: Any, more: int) -> bool:
     """As ``_h3_lora_fits``. A streamed model also has to stay in locked RAM, or out of it, as a load would place it."""
     if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
@@ -5339,10 +5372,7 @@ def _gguf_lora_fits(state: Any, more: int) -> bool:
         return more <= 0
     from .diffusion_memory import _module_weight_mib, cuda_reusable_cache_bytes
 
-    width, height = state.family.resolution_presets[0]
-    beside = estimate_video_runtime_mib(
-        width = width, height = height, num_frames = state.family.default_num_frames
-    )
+    beside = _default_clip_mib(state.family)
     if state.offload_policy != OFFLOAD_NONE:
         beside += _module_weight_mib(state.pipe.transformer)  # comes back for the next clip
     # A smaller LoRA is no gain here: on a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use.
@@ -17721,6 +17751,7 @@ class VideoBackend:
                 self._raise_if_video_load_superseded(token)
                 logger.info("video.lora_swap: loading the model instead: %s", exc)
                 return False
+            weights = _gguf_lora_weights(state) if packed else None
             # Off until every tensor is written: after an error in the middle no clip can run half a LoRA.
             video_lora.skip_side_branch_(denoiser, off = True)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
@@ -17735,6 +17766,8 @@ class VideoBackend:
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            if weights is not None:
+                _reprice_clips(state, weights)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),
