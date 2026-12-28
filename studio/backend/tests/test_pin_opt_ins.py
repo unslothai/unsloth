@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 30,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 31,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -86,6 +86,9 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
@@ -3048,7 +3051,12 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         return _run(binary, _qwen4(*launch), **kw)[1]
 
     want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
+    on_rtx_50 = launch[1:3] == (11700, "131072")
     assert {k: v for k, v in env_of(launch).items() if k in want} == want
+    if on_rtx_50:
+        fast, slow = (env_of(launch, cuda_sm = 120, link_gbps = x) for x in (15.752, 7.88))
+        assert {k: v for k, v in fast.items() if k in want} == want
+        assert slow.get(POOL) != "384" and CHAIN not in slow
     for got in (
         *(env_of(launch, cuda_sm = sm) for sm in (86, 120, None)),
         env_of(_but(launch, ubatch = "512")),
@@ -3714,6 +3722,31 @@ def test_a_12_gb_card_keeps_the_prompt_switches_off_where_untimed(tmp_path, linu
         assert _switches_12_gb(tmp_path, **{"cuda_sm": sm, **case}) == []
 
 
+def test_qwen4_iq3_xxs_on_a_12_gb_card_gets_the_prompt_switches(tmp_path, linux):
+    short = {"args": [*_from_ram("1536", IQ3_GGUF), *MTP], "gpu_free_mib": (11774,), "env": ROOM}
+    long = {
+        **short,
+        "args": [*short["args"], "-c", "131072"],
+        "env": {**LENDS, "LLAMA_KV_LEND_KEEP": "2"},
+        "reads": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
+    }
+    three = [CHAIN, EXPERTS_AT, LAYER]
+    for timed in (short, {**short, "cuda_sm": 86}, long):
+        for free in (11521, 11774, 13312):
+            assert _switches_12_gb(tmp_path, **{**timed, "gpu_free_mib": (free,)}) == three
+        for other in (
+            {"args": [*_from_ram("1024", IQ3_GGUF), *timed["args"][len(short["args"]) :]]},
+            {"args": [*timed["args"], "--load-mode", "mmap"]},
+            {"gpu_free_mib": (11520,)},
+            {"gpu_free_mib": (13313,)},
+            {"n_gpus": 2},
+            {"link_gbps": 7.88},
+            {"env": {**timed["env"], "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "0"}},
+            {"env": {**timed["env"], POOL: "192"}},
+        ):
+            assert _switches_12_gb(tmp_path, **{**timed, **other}) == [], other
+
+
 def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     tmp_path, linux, monkeypatch
 ):
@@ -4129,6 +4162,11 @@ def test_a_12_gb_rtx_30_gets_the_step_kernels_with_the_prompt_switches_only(
 
     assert got() == {*prompts, *STEP, *EXPERTS}
     assert got(sm = 120) == {*prompts}
+    iq3 = [*_from_ram("1536", IQ3_GGUF), *MTP]
+    keeps = {**LENDS, "LLAMA_KV_LEND_KEEP": "2"}
+    assert got(iq3, env = ROOM) == {*prompts}
+    assert got([*iq3, "-c", "131072"], env = keeps) == {*prompts}
+    assert got(env = {**ROOM, LAYER: "1"}) == {*STEP, *EXPERTS}
     for other in (
         {"env": ROOM},
         {"link_gbps": 7.88},
