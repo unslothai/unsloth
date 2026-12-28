@@ -1186,7 +1186,8 @@ def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
 
 
 def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]]":
-    """Mends tags between a call's values, never a value; also returns (new, old) offsets and unreadable calls."""
+    """Mends tags between a call's values, never a value. Also (new, old) positions where the text goes on, and
+    the calls that hold markup nobody can read: those must not run."""
     moved: list[tuple[int, int]] = []
     unread: set[int] = set()
     if "<function=" not in content or _DAMAGED_CALL_RE.search(content) is None:
@@ -1384,7 +1385,9 @@ def parse_tool_calls_from_text(
     client_calls: bool = False,
     skip_unread: bool = True,
 ):
-    """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    """skip_unread: the caller asks for an unreadable call again; else it is read as well as it can be.
+
+    Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
     moved, unread = [], ()
     if allow_incomplete or client_calls:
         content, moved, unread = _mend_call_tags(content)

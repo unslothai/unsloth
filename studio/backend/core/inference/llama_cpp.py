@@ -73898,6 +73898,7 @@ class LlamaCppBackend:
             )
 
         def _asks_again(text: str) -> bool:
+            """A call nobody could read is asked for again: its values are neither guessed nor run."""
             nonlocal _unread_calls, _extra, _accumulated_completion_tokens
             words = (
                 auto_heal_tool_calls
