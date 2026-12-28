@@ -3443,14 +3443,17 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
         return {k: v for k, v in env.items() if k in every}
 
     monkeypatch.setattr(sys, "platform", "win32")
-    for free in (11521, 11700, 12288):
+    for free in (10600, 11700, 12288):
         assert run(gpu_free_mib = (free,)) == every, free
     q4 = ("-m", Q4_GGUF, "--fit-target", "1024", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
-    assert run(q4) == every
+    few = (*q4, "--fit-target", "1280", "--spec-draft-n-ubatch", "256")
+    assert run(q4) == run(few) == every
+    assert run(q4, cuda_sm = 89) == {}
+    assert run((*q4, "--fit-target", "1280")) == run((*few, "--fit-target", "1024")) == {}
     for kw in (
         {"env": {}},
         {"env": {"LLAMA_KV_LEND": "0"}},
-        {"gpu_free_mib": (11520,)},
+        {"gpu_free_mib": (10599,)},
         {"gpu_free_mib": (12289,)},
         {"link_gbps": 7.88},
         {"cuda_sm": 89},
