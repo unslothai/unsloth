@@ -54,6 +54,7 @@ def _spilled_moe(
     expert_gib = 20,
     n_ctx = 0,
     kv_per_cell = 25 * 1024,
+    ram_mib = 64 * 1024,
 ):
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = moe
@@ -61,7 +62,7 @@ def _spilled_moe(
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * kv_per_cell
-    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._available_system_memory_mib = lambda: ram_mib
     backend._gguf_tensor_scan = lambda _path: (
         "qwen4exp",
         dict(_TABLE_TENSORS),
@@ -164,6 +165,43 @@ def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
         model_identifier = identifier,
     )
     assert placement._has_moe_cache(cmd) is cached, cmd
+
+
+def test_the_spilled_context_leaves_host_ram_for_the_experts_it_pushes_off(
+    tmp_path, _moe_cache_host
+):
+    _, roomy = _spilled_moe(tmp_path)
+    _, tight = _spilled_moe(tmp_path, ram_mib = 12 * 1024)
+    assert lc._AUTO_OFFLOAD_CTX < _ctx(tight) < _ctx(roomy)
+    _, short = _spilled_moe(tmp_path, ram_mib = 8 * 1024)
+    assert _ctx(short) == lc._AUTO_OFFLOAD_CTX
+
+
+def test_the_host_ram_bound_of_the_spilled_context():
+    b = LlamaCppBackend(manages_processes = False)
+    b._n_experts = 256
+    b._gguf_tensor_scan = lambda _p: ("qwen4exp", {}, 20 * GIB)
+    per_token = 30_000
+    kw = dict(
+        subset_bytes = lambda _n, _s: 24 * GIB,
+        budget_mib = lambda _s: 16 * 1024,
+        kv_bytes = lambda c: c * per_token,
+        mtp_bytes = lambda c: 0,
+        cc_bytes = lambda c, n: 0,
+    )
+    subsets = [(1, [(0, 0)])]
+    free = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, **kw)
+    host_mib = 14 * 1024
+    held = b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, host_mib = host_mib, **kw)
+    room = (
+        host_mib * lc._REASONING_SPILL_HOST_SHARE
+        - lc._LLAMA_SERVER_HOST_MIB
+        - lc._HOST_RAM_HEADROOM_MIB
+    ) * MIB
+    spill = lambda c: 24 * GIB + c * per_token - 16 * GIB
+    assert 8192 < held < free
+    assert spill(held) <= room < spill(held + 256)
+    assert b._spilled_moe_context("m.gguf", 8192, 1 << 22, subsets, host_mib = 8 * 1024, **kw) == 8192
 
 
 def test_every_launch_gpu_holds_its_compute_reserve():

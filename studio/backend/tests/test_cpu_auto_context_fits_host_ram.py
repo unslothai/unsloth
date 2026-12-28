@@ -247,10 +247,9 @@ def test_a_cpu_load_that_cannot_be_priced_keeps_the_default_prompt_cache(monkeyp
     monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 64 * 1024)
     fit = {"model_size": WEIGHTS, "host_only_bytes": 0, "kv_sized": False, "gpus": []}
-    assert backend._sized_cache_ram_mib(fit, 0, cpu_build = True) is None
+    assert backend._sized_cache_ram_mib(fit, 0) is None
     monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 4 * 1024)
-    assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0, cpu_build = True) == 0
-    assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0) is None
+    assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0) == 0
 
 
 # Counts what one plan asks.

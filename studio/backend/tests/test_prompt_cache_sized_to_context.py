@@ -45,6 +45,7 @@ def launch(tmp_path, monkeypatch):
         platform = "linux",
         memory = ((0, 48 * 1024, 48 * 1024),),
         keep_estimator = False,
+        model_mib = 4 * 1024,
         **load_kwargs,
     ):
         monkeypatch.setattr(sys, "platform", platform)
@@ -58,7 +59,7 @@ def launch(tmp_path, monkeypatch):
             **(caps or {}),
         }
         backend._apple_metal_memory_budget_bytes = lambda: 0
-        backend._get_gguf_size_bytes = lambda _path: 4 * 1024 * MIB
+        backend._get_gguf_size_bytes = lambda _path: model_mib * MIB
         backend._can_estimate_kv = lambda: True
         if not keep_estimator:
             backend._estimate_kv_cache_bytes = lambda n_ctx, *args, **kwargs: (
@@ -155,9 +156,12 @@ def test_a_cache_too_small_to_hold_a_state_is_turned_off(launch):
     assert last(launch(avail_mib = 2048 + 1024 + 100), "--cache-ram") == "0"
 
 
-def test_a_load_that_pages_anyway_keeps_the_default(launch):
-    # Not even the server fits: the weights page whatever the cache is, so nothing is lowered.
-    assert "--cache-ram" not in launch(avail_mib = 2048)
+def test_a_load_that_pages_anyway_gets_no_prompt_cache(launch):
+    # Not even the server fits: the weights already page, and a growing cache would page them more.
+    assert cache_ram_flags(launch(avail_mib = 2048)) == ["0"]
+    # 16 GB card, 10.8 GB of RAM free, a 28 GB GGUF.
+    cmd = launch(avail_mib = 10_800, memory = ((0, 14_994, 16_304),), model_mib = 28_467)
+    assert cache_ram_flags(cmd) == ["0"]
 
 
 def test_a_lowered_cache_is_recorded_for_the_retry_rungs_and_other_servers(launch):

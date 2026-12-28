@@ -35687,7 +35687,7 @@ class LlamaCppBackend:
         fit_kwargs: Mapping[str, Any],
         state_bytes: int,
         *,
-        cpu_build: bool = False,
+        remote_weights: bool = False,
         unfit: Optional[int] = None,
         commit_mib: Optional[int] = None,
     ) -> Optional[int]:
@@ -35717,19 +35717,11 @@ class LlamaCppBackend:
 
         low = _LLAMA_CACHE_RAM_DEFAULT_MIB
         if not fits(low):
-            # If even 0 fails, return unfit, but a CPU build gets no cache, which would push its weights out of RAM.
+            # A load RAM cannot hold already pages, and a growing cache only adds to it; unpriced or RPC returns unfit.
             self._last_fit_spill_bytes = None
             if not fits(0):
                 priced = self._last_fit_spill_bytes is not None
-                if cpu_build and priced:
-                    return 0
-                others = self._other_sized_cache_mib()
-                if others and avail is not None:
-                    # It pages only once the prompt caches of the other loaded models are full: no cache here.
-                    pools[0]["avail_mib"] = avail + others
-                    if fits(0):
-                        return 0
-                return unfit
+                return 0 if priced and not remote_weights else unfit
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
@@ -38035,6 +38027,7 @@ class LlamaCppBackend:
         launch_holds: Optional[Callable[[int], bool]] = None,
         lazy_bytes: int = 0,
         others_mib: int = 0,
+        host_mib: Optional[int] = None,
     ) -> int:
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
@@ -38052,17 +38045,30 @@ class LlamaCppBackend:
             if dense <= 0 or budget <= 0:
                 continue
             base = mtp_bytes(floor)
+            ctx_of = lambda c, n = n_gpus: kv_bytes(c) + mtp_bytes(c) + cc_bytes(c, n)
+            holds = launch_holds
+            if host_mib is not None:
+                # Each token of context pushes as many expert bytes off the card; past RAM they page from disk.
+                room = (
+                    host_mib * _REASONING_SPILL_HOST_SHARE
+                    - _LLAMA_SERVER_HOST_MIB
+                    - _HOST_RAM_HEADROOM_MIB
+                ) * 1024 * 1024
+
+                def holds(c, _ctx_of = ctx_of, _l = launch_holds, _b = budget, _d = dense):
+                    return _d + experts + _ctx_of(c) - _b <= room and (_l is None or _l(c))
+
             ctx = _spilled_moe_auto_ctx(
                 floor,
                 ceiling,
                 budget,
                 dense,
-                lambda c, n = n_gpus: kv_bytes(c) + mtp_bytes(c) + cc_bytes(c, n),
+                ctx_of,
                 lambda c, n = n_gpus, base = base: kv_bytes(c)
                 + max(0, mtp_bytes(c) - base)
                 + cc_bytes(c, n),
                 share = _SPILLED_MOE_CTX_SHARE * (1 + others_mib * 1024 * 1024 / budget),
-                holds = launch_holds,
+                holds = holds,
             )
             if ctx > floor:
                 return ctx
@@ -48529,7 +48535,7 @@ class LlamaCppBackend:
                 _unusable_gpus: list[tuple[int, int]] = []
                 _cpu_build = False
                 # The same without --rpc, whose servers may hold the weights and the KV cache.
-                _cpu_ram_only = False
+                _cpu_ram_only = _rpc_load = False
                 _cpu_fit_budget_mib: Optional[int] = None
                 _cpu_other_cache_mib = 0
                 _auto_pool: list[tuple[int, int]] = []
@@ -48806,10 +48812,11 @@ class LlamaCppBackend:
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
                     _cpu_build = not gpu_ids and self._build_cannot_use_gpu(binary)
-                    _cpu_ram_only = _cpu_build and not (
+                    _rpc_load = bool(
                         (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
                         or str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
                     )
+                    _cpu_ram_only = _cpu_build and not _rpc_load
                     _gpu_mem = self._get_gpu_memory(
                         binary, for_llama_server = not gpu_ids and not _cpu_build
                     )
@@ -53010,6 +53017,10 @@ class LlamaCppBackend:
                                             ),
                                             lazy_bytes = _auto_ctx_lazy_bytes(),
                                             others_mib = _ctx_others_mib,
+                                            # An iGPU's "host RAM" is its own pool, already in the budget.
+                                            host_mib = None
+                                            if _ranked_all_shared(ranked)
+                                            else self._host_ram_budget_mib(),
                                             # The launch keeps every GPU, so each must hold its compute reserve.
                                             launch_holds = lambda c, _g = tuple(ranked): (
                                                 self._every_gpu_holds_reserve(
@@ -59499,7 +59510,7 @@ class LlamaCppBackend:
                         _planned_cache_ram = self._sized_cache_ram_mib(
                             _cache_fit,
                             _saved_state + _title_bytes,
-                            cpu_build = _cpu_ram_only,
+                            remote_weights = _rpc_load,
                             unfit = 0 if _size_win_full_cache else None,
                             commit_mib = self._windows_commit_room_mib()
                             if _size_win_full_cache
