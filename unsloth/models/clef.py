@@ -31,6 +31,7 @@ from .._vendor.clef.joint_schema_model import (  # noqa: F401
     systemone_answer,
 )
 from .._vendor.clef.joint_schema_model import JointSchemaHead as ReferenceJointSchemaHead
+from ..kernels.fast_lora import tokens_mm
 
 HEAD_FILES = ("joint_head.safetensors", "joint_head_config.json")
 
@@ -139,8 +140,8 @@ def _norm_pool_backward(
             grad_normalized
             + _span_mask(starts, ends, begin, end, weight.dtype).transpose(1, 2) @ grad_pooled
         )
-        grad_memory_weight += (
-            grad_chunk.flatten(0, 1).t() @ normalized.to(matmul_dtype).flatten(0, 1)
+        grad_memory_weight += tokens_mm(
+            grad_chunk.flatten(0, 1).t(), normalized.to(matmul_dtype).flatten(0, 1)
         ).to(memory_weight.dtype)
         grad_x, grad_w, grad_b = torch.ops.aten.native_layer_norm_backward(
             grad_normalized, x, weight.shape, mean, rstd, weight, bias, [True, True, True]

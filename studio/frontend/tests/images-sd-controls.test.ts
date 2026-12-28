@@ -177,12 +177,9 @@ test("the page gates the controls and Vary on the status capability", () => {
     src,
     /const sdCaps = \(!external && status\?\.loaded \? status\.sd_controls : null\) \?\? null;/,
   );
-  assert.match(src, /\{sdCaps && \(/);
+  assert.match(src, /const sdControls = sdCaps && \(/);
   assert.match(src, /\.\.\.sdControlsRequestFields\(/);
-  assert.match(
-    src,
-    /Boolean\(status\?\.loaded && sdCaps\?\.variation_seed\) && workflow === "create"/,
-  );
+  assert.match(src, /const offersVary = runsHere && Boolean\(status\?\.loaded && sdCaps\?\.variation_seed\);/);
 });
 
 test("AUTOMATIC1111 parameters import the controls", async () => {
@@ -278,10 +275,10 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.equal(canVaryImage({ model: "sdxl", workflow: "controlnet" }, "sdxl"), false);
   const src = readSrc("features/images/images-page.tsx");
   const vary = src.slice(src.indexOf("const handleVary = useCallback("));
-  assert.match(vary, /^[\s\S]*?restoreSettings\(selected, true, "vary"\);\n\s+setVaryQueued\(true\);/);
-  assert.doesNotMatch(vary.slice(0, vary.indexOf("}, [busy")), /void handleGenerate\(\)/);
+  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+setVaryQueued\(true\);/);
+  assert.doesNotMatch(vary.slice(0, vary.indexOf("[busy, lora")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
-  assert.match(src, /canVaryImage\(selected, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
+  assert.match(src, /canVaryImage\(image, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
   assert.match(src, /if \(via === "vary"\) return true;/);
   assert.match(src, /false,\n\s+"import",\n\s+\);/);
 });
@@ -342,9 +339,20 @@ test("Vary is disabled with a reason when the load cannot apply the selected rec
   assert.match(varyBlockedReason({ ...BUILD, clip_skip: 4 }, true, noRescale, BUILD) ?? "", /CLIP skip 4/);
   assert.match(varyBlockedReason({ ...BUILD, prompt_weighting: false }, true, { ...SDXL, prompt_weighting: false }, BUILD) ?? "", /weighting off/);
   const src = readSrc("features/images/images-page.tsx");
-  assert.match(src, /const varyBlocked = canVary && selected \? varyBlockedReason\(selected, loraCapable, sdCaps, status \?\? \{\}\) : null;/);
-  assert.match(src, /disabled=\{busy !== null \|\| varyBlocked !== null\}/);
-  assert.match(src, /\{varyBlocked \?\? \(/);
+  assert.match(src, /\? varyBlockedReason\(image, loraCapable, sdCaps, status \?\? \{\}\)/);
+  assert.match(src, /if \(blocked\) \{\s*toast\.info\(blocked\);\s*return;/);
+});
+
+test("Vary stays on for an image whose LoRA another request has replaced in the model", async () => {
+  const { varyBuildMismatch } = await import("../src/features/images/lib/sd-controls.ts");
+  const BUILD = { schema_version: 1, engine: "diffusers", model_kind: "gguf", transformer_quant: "int8" };
+  const image = { ...BUILD, baked_loras: ["ink"] };
+  const loaded = { ...BUILD, baked_loras: ["clay"], lora_slots: 1 };
+  assert.equal(varyBuildMismatch(image, loaded), null);
+  assert.match(varyBuildMismatch(image, { ...loaded, lora_slots: 0 }) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch({ ...image, baked_loras: ["ink", "mist"] }, loaded) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch({ ...image, baked_loras: [] }, loaded) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch(image, { ...loaded, transformer_quant: "fp8" }) ?? "", /transformer quant/);
 });
 
 test("Vary is disabled unless the selected image came off the exact loaded build", async () => {

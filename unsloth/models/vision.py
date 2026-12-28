@@ -2998,7 +2998,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
     default_pad_token_id = model_eos_token_id
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
-    is_dia = getattr(self.config, "model_type", None) == "dia"
+    model_type = getattr(self.config, "model_type", None)
+    is_dia = model_type == "dia"
     if is_dia:
         # Dia's audio pad fills its delay pattern; EOS there breaks the DAC decode (#2560).
         decoder_pad_token_id = getattr(
@@ -3006,10 +3007,16 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         )
         if decoder_pad_token_id is not None:
             config_pad_token_id = decoder_pad_token_id
+    override_pad = False
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
+        # TRL supplies the tokenizer's pad, not necessarily Dia's audio pad or T5's encoder pad.
+        override_pad = model_type in ("dia", "t5") and _decode_graphs.rl_generating()
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", default_pad_token_id),
+        overwrite = override_pad,
     )
 
     try:

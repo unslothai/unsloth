@@ -214,14 +214,13 @@ test("a slider only shows for a bounded number with a default", () => {
     { name: "flag", type: "bool", default: false },
   ]);
   assert.equal(audioOptionUsesSlider(steps), true);
-  // No default: a number box with "Model default", not a slider resting at its minimum.
   assert.equal(audioOptionUsesSlider(guidance), false);
   assert.equal(audioOptionUsesSlider(free), false);
   assert.equal(audioOptionUsesSlider(flag), false);
   assert.equal(audioOptionDisplayValue(guidance, {}), undefined);
   const fields = readSrc("features/audio/audio-options-fields.tsx");
   assert.match(fields, /audioOptionUsesSlider\(spec\)/);
-  assert.match(fields, /"Model default"/);
+  assert.match(fields, /"Auto"/);
 });
 
 test("Reset model options returns every control to the recommended value", () => {

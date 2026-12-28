@@ -3,6 +3,8 @@
 
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
+// eslint-disable-next-line no-restricted-imports -- the index would load the Create pages with the app shell.
+import { skipNews } from "@/features/create/news-seen";
 import { useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect } from "react";
 import { loadOnboarding, saveOnboarding } from "./api";
@@ -33,6 +35,7 @@ export function OnboardingMount() {
         if (decision.kind === "adopt") {
           void saveOnboarding([...ONBOARDING_PAGES], true).catch(() => {});
         } else if (decision.kind === "show") {
+          if (!record.saved) skipNews();
           useOnboardingStore.getState().show(decision.pages);
         }
       })

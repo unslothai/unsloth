@@ -436,6 +436,8 @@ _ACCOUNT_COLUMNS = (
     ("model_allowlist", "TEXT"),
     # Owner's extra sign-in name; NULL = "unsloth" only.
     ("login_alias", "TEXT"),
+    # NULL preserves existing grants on upgrade.
+    ("denied_permissions", "TEXT"),
 )
 
 
@@ -846,6 +848,41 @@ def normalize_model_allowlist(entries) -> Optional[list[str]]:
     return normalized or None
 
 
+ACCOUNT_PERMISSIONS = ("mcp", "training", "export")
+
+
+def normalize_denied_permissions(permissions) -> Optional[list[str]]:
+    if not isinstance(permissions, dict):
+        raise ValueError("Permissions must be an object of name: true/false")
+    denied: list[str] = []
+    for name, granted in permissions.items():
+        if name not in ACCOUNT_PERMISSIONS:
+            raise ValueError(f"Unknown permission {name!r}")
+        if not isinstance(granted, bool):
+            raise ValueError(f"Permission {name!r} must be true or false")
+        if not granted:
+            denied.append(name)
+    return sorted(denied) or None
+
+
+def _decode_denied_permissions(raw) -> frozenset[str]:
+    if raw is None:
+        return frozenset()
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return frozenset(ACCOUNT_PERMISSIONS)
+    if not isinstance(value, list) or any(entry not in ACCOUNT_PERMISSIONS for entry in value):
+        return frozenset(ACCOUNT_PERMISSIONS)
+    return frozenset(value)
+
+
+def _public_permissions(row) -> dict[str, bool]:
+    raw = row["denied_permissions"] if "denied_permissions" in row.keys() else None
+    denied = frozenset() if row["role"] == "owner" else _decode_denied_permissions(raw)
+    return {name: name not in denied for name in ACCOUNT_PERMISSIONS}
+
+
 def _decode_model_allowlist(raw) -> Optional[list[str]]:
     if raw is None:
         return None
@@ -884,6 +921,7 @@ def _public_account(row) -> dict:
             else None
         ),
         "login_alias": row["login_alias"] if "login_alias" in row.keys() else None,
+        "permissions": _public_permissions(row),
     }
 
 
@@ -1151,6 +1189,40 @@ def set_account_model_allowlist(account_id: str, allowlist: Optional[list[str]])
         finally:
             conn.close()
     return result
+
+
+def set_account_permissions(account_id: str, permissions: dict) -> dict:
+    from auth.policy import account_mutation
+    with account_mutation():
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = _managed_account(conn, account_id)
+                merged = {**_public_permissions(row), **permissions}
+                denied = normalize_denied_permissions(merged)
+                conn.execute(
+                    "UPDATE auth_user SET denied_permissions = ? WHERE account_id = ?",
+                    (None if denied is None else json.dumps(denied), account_id),
+                )
+                result = _public_account(_managed_account(conn, account_id))
+        finally:
+            conn.close()
+    return result
+
+
+def account_denied_permissions(account_id: str) -> frozenset[str]:
+    conn, key = _borrow_auth_reader()
+    healthy = False
+    try:
+        rows = conn.execute(
+            "SELECT denied_permissions FROM auth_user WHERE account_id = ? AND is_active = 1",
+            (account_id,),
+        ).fetchall()
+        healthy = True
+    finally:
+        _return_auth_reader(conn, key, healthy)
+    return _decode_denied_permissions(rows[0][0]) if rows else frozenset(ACCOUNT_PERMISSIONS)
 
 
 def rename_account(account_id: str, username: str) -> dict:

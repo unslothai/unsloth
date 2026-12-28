@@ -13,6 +13,19 @@ from typing import List, Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:  # loaded by its path, without the package
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "STATS",
     "vllm_engine_loaded",
@@ -898,6 +911,76 @@ def nf4_lora_first(X, W, quant_state, XA, Bt, alpha):
 
 def _gguf_bytes(shape, dtype):
     return int(shape[0]) * int(shape[1]) * (torch.finfo(dtype).bits // 8)
+
+
+# Weights unpacked in one layer-major window, kept until the layer ends: its swap slot's address is reused.
+_WINDOW_GGUF = None
+_WINDOW_GGUF_ENABLED = (
+    os.environ.get("UNSLOTH_GGUF_WINDOW_REUSE", "1").strip().lower() not in _OFF
+    and not os.environ.get("UNSLOTH_GGUF_FUSED_MAX_ROWS")
+    and not os.environ.get("UNSLOTH_GGUF_GEMV_ROWS")
+    and _MODE == "auto"
+    and not _GGUF_EXPLICIT
+    and not is_rocm_torch()
+)
+
+
+class _WindowGGUF:
+    def __init__(self, device, room):
+        self.device, self.room = device, min(room, 1 << 30)
+        self.entries = {}
+        self.used = 0
+
+    def begin(self):
+        global _WINDOW_GGUF
+        _WINDOW_GGUF = self
+
+    def forward_end(self, layer):
+        self.entries.clear()
+        self.used = 0
+
+    backward_end = forward_end
+
+    def finish(self):
+        global _WINDOW_GGUF
+        if _WINDOW_GGUF is self:
+            _WINDOW_GGUF = None
+        self.forward_end(None)
+
+    rollback = finish
+
+    def weight(self, x, packed, ggml_type, shape, ops):
+        # Stay on the same dense product. Zoo uses packed kernels up to 128 rows.
+        if (
+            packed.device != self.device
+            or not packed.is_contiguous()
+            or packed.is_inference()
+            or x.dtype not in (torch.float16, torch.bfloat16)
+            or x.numel() <= 128 * x.shape[-1]
+            or torch.is_grad_enabled()
+            or torch.is_inference_mode_enabled()
+        ):
+            return None
+        stream = None
+        if packed.is_cuda:
+            stream = torch.cuda.current_stream(packed.device).cuda_stream
+            if torch.cuda.is_current_stream_capturing() or _graph_pool_stream(
+                packed.device.index, stream
+            ):
+                return None
+        # Hold the source too, so a new allocation cannot be mistaken for its predecessor.
+        key = (packed, packed._version, packed.data_ptr(), ggml_type, tuple(shape), x.dtype, stream)
+        if key in self.entries:
+            STATS["gguf_window_hits"] += 1
+            return self.entries[key]
+        size = _gguf_bytes(shape, x.dtype)
+        if self.used + size > self.room:
+            return None
+        weight = ops.dequantize(packed, ggml_type, shape, x.dtype)
+        self.entries[key] = weight
+        self.used += size
+        STATS["gguf_window_peak"] = max(STATS["gguf_window_peak"], self.used)
+        return weight
 
 
 def _gguf_cacheable(packed, dtype):

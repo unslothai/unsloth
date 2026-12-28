@@ -19,6 +19,7 @@ import {
   useTemperatureUnit,
 } from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
+import { forgetAlwaysAllowed } from "@/features/chat/utils/always-allow-storage";
 // both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
@@ -227,6 +228,7 @@ async function resetAllPrefs() {
     return;
   }
   resetInProgress = true;
+  forgetAlwaysAllowed();
   for (const key of PREFS_KEYS) {
     try {
       localStorage.removeItem(key);

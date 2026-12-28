@@ -19,6 +19,11 @@ RANK = 2
 ALPHA = 2.0
 
 
+@pytest.fixture(autouse = True)
+def _small_layers(monkeypatch):
+    monkeypatch.setattr(dl, "_NATIVE_LORA_WIDTH", {})
+
+
 def _write_safetensors(
     path,
     tensors,
@@ -250,7 +255,7 @@ def test_flux1_missing_split_pieces_completes_partial_groups_only():
     }
 
 
-@pytest.mark.parametrize("family", [None, "z-image", "flux.2-klein"])
+@pytest.mark.parametrize("family", [None, "sd3", "sdxl"])
 def test_other_families_link_the_file_as_is(tmp_path, family):
     rng = np.random.default_rng(2)
     src = tmp_path / "lm-flux_1.safetensors"

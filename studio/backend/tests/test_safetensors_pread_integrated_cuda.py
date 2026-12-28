@@ -489,7 +489,7 @@ def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chi
 def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
     monkeypatch, tmp_path, integrated
 ):
-    from core.inference import diffusion_ideogram4, diffusion_lora_files
+    from core.inference import diffusion_ideogram4, diffusion_lora_files, diffusion_minimax_h3_image
 
     _stub_cuda(monkeypatch, integrated = (integrated,))
     seen = _spy_backends(monkeypatch)
@@ -502,6 +502,13 @@ def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
     with contextlib.ExitStack() as stack:
         diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
     assert (seen.pop()[1] or "mmap") == want
+    stem = "blocks.0.attn.o_proj.lora_"
+    lora = {f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}
+    save_file(lora, str(path))
+    seen.clear()
+    deltas = diffusion_minimax_h3_image.read_lora_deltas([(str(path), 1.0)])
+    assert torch.equal(deltas["blocks.0.attn.o_proj"][0][0], torch.ones(2, 4))
+    assert (seen[0][1] or "mmap") == want
 
 
 @requires_backend

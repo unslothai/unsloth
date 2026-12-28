@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { inPicture } from "@/lib/page-picture";
 import { callNative } from "./native-support";
 import { cropTargets } from "./screenshot-support";
 import { hasNativeView, whenNativeViewShown } from "./native-view";
@@ -91,18 +92,15 @@ async function nativeScreenshot(tab: BrowserTab, element: HTMLElement): Promise<
   return withChromeHidden(async () => {
     const rect = element.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
-    return png(
-      await callNative<ArrayBuffer>("browser_capture", {
-        bounds: {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-          // innerWidth is rounded down, which can push the crop past the window.
-          viewportWidth: window.visualViewport?.width ?? window.innerWidth,
-        },
-      }),
-    );
+    const bounds = {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+      // innerWidth is rounded down, which can push the crop past the window.
+      viewportWidth: window.visualViewport?.width ?? window.innerWidth,
+    };
+    return png(await inPicture(() => callNative<ArrayBuffer>("browser_capture", { bounds })));
   });
 }
 
@@ -177,16 +175,31 @@ async function steadyFrames(video: HTMLVideoElement, track: MediaStreamTrack, el
   return track.readyState !== "ended" && video.videoWidth > 0;
 }
 
+const UNPAINTED_MS = 1000;
+
 const OVERLAY_SELECTOR = '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"]';
 
 function intersects(a: DOMRect, b: DOMRect): boolean {
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 
+function painted(): Promise<void> {
+  return new Promise((resolve) => {
+    if (document.hidden) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, UNPAINTED_MS);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 async function clearOfOverlays(element: HTMLElement, timeoutMs = 1000): Promise<void> {
   const started = performance.now();
-  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  while (performance.now() - started < timeoutMs) {
+  while (!document.hidden && performance.now() - started < timeoutMs) {
     const rect = element.getBoundingClientRect();
     const covered = [...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)].some((overlay) => {
       if (element.contains(overlay)) return false;
@@ -194,10 +207,10 @@ async function clearOfOverlays(element: HTMLElement, timeoutMs = 1000): Promise<
       return box.width > 0 && box.height > 0 && intersects(box, rect);
     });
     if (!covered) break;
-    await frame();
+    await painted();
   }
-  await frame();
-  await frame();
+  await painted();
+  await painted();
 }
 
 const CAPTURE_STYLE =
@@ -208,7 +221,8 @@ async function withChromeHidden<T>(capture: () => Promise<T>): Promise<T> {
   style.textContent = CAPTURE_STYLE;
   document.head.appendChild(style);
   try {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    await painted();
+    await painted();
     return await capture();
   } finally {
     style.remove();

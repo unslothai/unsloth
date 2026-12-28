@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import textwrap
+import threading
 import warnings
 import weakref
 import contextlib
@@ -256,11 +257,27 @@ def _generate_accepts_use_model_defaults():
         return False
 
 
+def _ban_rows_without_token(model, generation_config):
+    config = getattr(model, "config", None)
+    config = getattr(config, "get_text_config", lambda: config)()
+    padded = getattr(config, "unsloth_vocab_pad_ids", None)
+    if not padded:
+        return generation_config
+    generation_config = copy.copy(generation_config)
+    banned = generation_config.suppress_tokens or ()
+    generation_config.suppress_tokens = list(dict.fromkeys([*banned, *padded]))
+    return generation_config
+
+
 def _caller_sampling_only(model, kwargs):
     # transformers 4.50-4.x refills TRL's default-valued fields from the model, skewing rollout logprobs.
     generation_config = kwargs.get("generation_config", None)
     if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
+    if getattr(generation_config, "suppress_tokens", None) is not None:
+        generation_config = _ban_rows_without_token(model, generation_config)
+        if generation_config is not kwargs["generation_config"]:
+            kwargs = {**kwargs, "generation_config": generation_config}
     model_config = getattr(model, "generation_config", None)
     if not _generate_accepts_use_model_defaults():
         # The value at which each field does nothing.
@@ -425,10 +442,25 @@ def PatchRL(FastLanguageModel):
             generate_with_clone._unsloth_caller_sampling_only = True
             generating_model.generate = generate_with_clone
 
+            # Continuous batching reads only the config it is given, never the model's own.
+            original_generate_batch = getattr(generating_model, "generate_batch", None)
+
+            def generate_batch_with_bans(*args, **kwargs):
+                if kwargs.get("generation_config", None) is not None:
+                    kwargs["generation_config"] = _ban_rows_without_token(
+                        generating_model, kwargs["generation_config"]
+                    )
+                return original_generate_batch(*args, **kwargs)
+
+            if original_generate_batch is not None:
+                generating_model.generate_batch = generate_batch_with_bans
+
             try:
                 yield unwrapped_model
             finally:
                 generating_model.generate = original_generate
+                if original_generate_batch is not None:
+                    generating_model.generate_batch = original_generate_batch
                 # Free the decode graphs and their KV cache for the backward pass, unless they fit beside it.
                 _decode_graphs.release_for_training(model)
                 FastLanguageModel.for_training(
@@ -5342,7 +5374,10 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if trainer_ref:
+            self.model._unsloth_trainer_ref = True
         # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
@@ -5391,14 +5426,78 @@ def _rescore_base_reference(trainer):
         trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
+def _flat_pieces(tensor, size = 1 << 22):
+    """tensor.reshape(-1).split(size), without reshape's whole copy of a transposed or expanded tensor."""
+    if tensor.is_contiguous():
+        yield from tensor.reshape(-1).split(size)
+        return
+    rows = size // tensor[0].numel()
+    for part in tensor.split(rows) if rows else tensor:
+        yield from _flat_pieces(part, size) if part.numel() > size else (part.reshape(-1),)
+
+
+def _hash_in_pieces(digest, tensor):
+    """The bytes of TRL's hash_module, 16 MB at a time: TRL holds two whole 32-bit copies of each table in RAM."""
+    digest.update(str(tensor.dtype).encode())
+    widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
+    for piece in _flat_pieces(tensor.detach()):
+        piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+        if piece.numel():
+            digest.update(piece.numpy())
+
+
+def _state_dict_by_layer(module):
+    """state_dict() and its reader, which brings layers kept on disk back to RAM one at a time."""
+    swap = getattr(module, "_unsloth_block_swap", None)
+    if swap is None or os.environ.get("UNSLOTH_STREAM_REF_HASH", "1") == "0":
+        state = module.state_dict()
+        return state, state.__getitem__
+    from .gguf_packed import _deferred_swapped_reads
+
+    with _deferred_swapped_reads():
+        state = module.state_dict()
+    roots = {id(block.modules[0]) for block in swap.blocks if getattr(block, "modules", None)}
+    layers = {
+        name + ".": layer
+        for name, layer in module.named_modules(remove_duplicate = False)
+        if id(layer) in roots
+    }
+    held = {}
+
+    def read(name):
+        if not state[name].is_meta:
+            return state[name]
+        if name not in held:
+            held.clear()
+            prefix = next((p for p in layers if name.startswith(p)), None)
+            held.update(layers[prefix].state_dict(prefix = prefix))
+        if hasattr(held[name], "__tensor_flatten__"):
+            raise KeyError(name)
+        return held[name]
+
+    return state, read
+
+
 def _sharded_reference_hash(original, module):
+    import hashlib
+
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
     if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
+        state, read = _state_dict_by_layer(module)
+        digest = hashlib.sha256()
+        try:
+            # torchao's tensors have no single buffer to cut.
+            if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
+                raise KeyError
+            for name in sorted(state):
+                _hash_in_pieces(digest, read(name))
+            return digest.hexdigest()
+        except KeyError:  # also a layer whose names a hook of the model changed
+            del state, read
         return original(module)
 
-    import hashlib
     import torch.distributed as dist
     from .tp_native import _flag_device, _is_dtensor
 
@@ -5544,6 +5643,33 @@ def _mask_hash_in_strings(source):
     for start, end in reversed(spans):
         source = source[:start] + source[start:end].replace("#", _HASH_IN_STRING) + source[end:]
     return source
+
+
+def _stop_rollouts_on_every_eos(source):
+    if "self.eos_token_ids =" in source:
+        return source
+    owner = r"(self\._tokenizer|tokenizer|self)\.eos_token_id"
+    generated, given = re.subn(
+        rf'"eos_token_id": {owner},',
+        r'"eos_token_id": _unsloth_rollout_stop_ids(self, \1, model),',
+        source,
+    )
+    trimmed, cut = re.subn(
+        rf"is_eos = completion_ids == {owner}",
+        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(_unsloth_rollout_stop_ids(self, \1)))",
+        generated,
+    )
+    if (given, cut) != (1, 1):
+        return source
+    trimmed = re.sub(
+        rf"eos_and_pad = \[{owner},",
+        r"eos_and_pad = [*_unsloth_rollout_stop_ids(self, \1),",
+        trimmed,
+    )
+    return (
+        "from unsloth.models.rl_replacements import rollout_stop_ids as _unsloth_rollout_stop_ids\n"
+        + trimmed
+    )
 
 
 def patch_functions(
@@ -5849,6 +5975,8 @@ def patch_functions(
     RLTrainer_source = RLTrainer_source.replace(
         f"class {RLTrainer_name}", f"class _Unsloth{RLTrainer_name}", 1
     )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
     return RLTrainer_source
 
 
@@ -5988,6 +6116,9 @@ def patch_trl_rl_trainers(when_asked = False):
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from .._kto_row_order import shuffle_rows_of_trl_kto
+
+    shuffle_rows_of_trl_kto()  # used when Unsloth's trainer cannot be built, and through trl.experimental
     from ._lazy_trainers import build_all, lazy_trainers_enabled
 
     lazy = when_asked and lazy_trainers_enabled()
@@ -6077,6 +6208,44 @@ def _first_tensor_device(args, kwargs):
     return None
 
 
+_ROUTER_LOSS = threading.local()
+
+
+def _router_loss_on_head_device():
+    """TRL adds the router loss, computed on the first router's GPU, to a loss on the head's GPU."""
+    from transformers.models.mixtral import modeling_mixtral as mixtral
+
+    router_loss = mixtral.load_balancing_loss_func
+    if getattr(router_loss, "_unsloth_on_head_device", False):
+        return
+
+    @functools.wraps(router_loss)
+    def load_balancing_loss_func(*args, **kwargs):
+        loss = router_loss(*args, **kwargs)
+        device = getattr(_ROUTER_LOSS, "device", None)
+        return loss.to(device) if device is not None and isinstance(loss, torch.Tensor) else loss
+
+    load_balancing_loss_func._unsloth_on_head_device = True
+    mixtral.load_balancing_loss_func = load_balancing_loss_func
+
+
+def _router_loss_device(model, kwargs):
+    try:
+        text_config = model.config.get_text_config()
+        wanted = getattr(text_config, "output_router_logits", False)
+        if not kwargs.get("output_router_logits", wanted):
+            return None
+        head = model.get_output_embeddings()
+        meta = getattr(head, "unsloth_weight_meta", None)  # a packed head would unpack for .weight
+        device = (meta() if callable(meta) else head.weight).device
+        if device.type == "meta" and getattr(head, "_hf_hook", None) is not None:
+            device = head._hf_hook.execution_device
+        _router_loss_on_head_device()
+    except (ImportError, AttributeError):
+        return None
+    return device
+
+
 class _ApplyOnInputDevice:
     # Triton launches on the current device, not the tensors': off it, TRL's log-prob kernel returns inf.
     _unsloth_device_patched = True
@@ -6158,9 +6327,14 @@ def patch_trl_fused_lm_head_devices():
 
         @functools.wraps(fused_forward)
         def forward(*f_args, **f_kwargs):
-            outputs = fused_forward(*f_args, **f_kwargs)
             if not f_kwargs.get("fused_lm_head", False):
-                return outputs
+                return fused_forward(*f_args, **f_kwargs)
+            outer = getattr(_ROUTER_LOSS, "device", None)
+            _ROUTER_LOSS.device = _router_loss_device(model, f_kwargs)
+            try:
+                outputs = fused_forward(*f_args, **f_kwargs)
+            finally:
+                _ROUTER_LOSS.device = outer
             device = _first_tensor_device(f_args, f_kwargs)
             if device is None:
                 return outputs

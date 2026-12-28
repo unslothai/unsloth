@@ -190,6 +190,22 @@ type StreamErrorFrame = {
   metadata?: { retry_after?: string; terminal?: boolean };
 };
 
+export class TokenLimitReachedError extends Error {}
+
+const isTokenLimitError = (error?: { code?: unknown }) =>
+  error?.code === "token_limit_reached";
+
+export async function* endingAtTokenLimit(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): AsyncGenerator<OpenAIChatChunk> {
+  try {
+    yield* chunks;
+  } catch (error) {
+    if (!(error instanceof TokenLimitReachedError)) throw error;
+    yield { token_limit: true };
+  }
+}
+
 const NAMES_RATE_LIMIT =
   /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
 const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
@@ -691,6 +707,20 @@ export async function resolveToolConfirmation(
   // Older servers may ignore the full-access upgrade.
   return getAuthSessionEpoch() === epoch && parsed.resolved === true &&
     (!fullAccess || parsed.full_access_granted === true);
+}
+
+export async function resolveNetworkRequest(
+  sessionId: string,
+  requestId: string,
+  decision: "allow" | "always" | "deny",
+): Promise<boolean> {
+  const response = await authFetch("/api/inference/network-decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
+  });
+  if (response.status === 404) throw new ToolApprovalGoneError();
+  return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
 }
 
 export interface CachedGgufRepo {
@@ -1436,6 +1466,21 @@ export async function getChatAgentsMd(
   const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
   const response = await authFetch(`/api/chat/agents-md${query}`);
   return parseJsonOrThrow<AgentsMdRecord>(response);
+}
+
+export type ProjectInstructionsRecord = {
+  text: string;
+  source: "text" | "file";
+  fileError?: string | null;
+};
+
+export async function getChatProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructionsRecord> {
+  const response = await authFetch(
+    `/api/chat/projects/${encodeURIComponent(projectId)}/instructions`,
+  );
+  return parseJsonOrThrow<ProjectInstructionsRecord>(response);
 }
 
 export type ProjectFileEntry = {
@@ -2313,12 +2358,13 @@ export function createReasoningOnlyLengthCheck({
   let promptTokens: number | null = null;
   let windowCount: number | null = null;
   let providerReportedWindow = false;
-  let repeating = false;
+  let endedByStudio = false;
 
   return {
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
-      repeating ||= (chunk as { repeating?: unknown }).repeating === true;
+      const { repeating, token_limit } = chunk as OpenAIChatChunk;
+      endedByStudio ||= repeating === true || token_limit === true;
       const {
         reasoning_checkpoint,
         usage: parsedUsage,
@@ -2364,7 +2410,7 @@ export function createReasoningOnlyLengthCheck({
       if (
         terminalFinishReason === "length" &&
         !checkpoint &&
-        !repeating &&
+        !endedByStudio &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2465,7 +2511,10 @@ export async function* streamChatCompletions(
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      throw new Error(parseErrorText(response.status, body));
+      const message = parseErrorText(response.status, body);
+      throw isTokenLimitError(body?.error)
+        ? new TokenLimitReachedError(message)
+        : new Error(message);
     }
 
     if (!response.body) {
@@ -2561,7 +2610,10 @@ export async function* streamChatCompletions(
           | OpenAIChatChunk
           | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          throw new ProviderStreamError(parsed.error);
+          const error = new ProviderStreamError(parsed.error);
+          throw isTokenLimitError(parsed.error)
+            ? new TokenLimitReachedError(error.message)
+            : error;
         }
         const chunk = normalizeChatGenerationChunkPayload(parsed);
         if (chunk !== parsed) {
