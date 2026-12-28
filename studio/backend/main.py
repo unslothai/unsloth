@@ -3365,7 +3365,9 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
         pass
     try:
         from core.inference.media_fit_rows import measured_fit_tiers
-        found.update(measured_fit_tiers(nvidia = nvidia))
+        largest = max((d.get("memory_total_gb") or 0 for d in devices), default = 0)
+        for repo, rows in measured_fit_tiers(nvidia = nvidia, card_gib = largest).items():
+            found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass
     try:
