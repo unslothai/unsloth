@@ -33,6 +33,9 @@ class _Record:
     epoch: Any
     prior: Callable[[], Any]
     key: Any = None
+    # The accounts that loaded or rejoined this load, and those of the model it replaces (None: unknown).
+    accounts: frozenset = frozenset()
+    prior_accounts: Optional[frozenset] = None
 
 
 def _weak(state: Any) -> Callable[[], Any]:
@@ -46,8 +49,8 @@ def _weak(state: Any) -> Callable[[], Any]:
 
 _lock = threading.Lock()
 _current: dict[str, _Record] = {}
-# Previous publisher (token, engine, state) of the resident state; a failed load keeps it.
-_published: dict[str, tuple[str, Any, Any]] = {}
+# Previous publisher (token, engine, state, accounts) of the resident state; a failed load keeps it.
+_published: dict[str, tuple[str, Any, Any, frozenset]] = {}
 _seen: dict[tuple[str, str], "OrderedDict[str, None]"] = {}
 _cancelled: dict[tuple[str, str], "OrderedDict[str, float]"] = {}
 
@@ -106,7 +109,7 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
             and not in_flight
             and _describes(record, engine)
         ):
-            _published[modality] = (record.token, engine, _weak(state))
+            _published[modality] = (record.token, engine, _weak(state), record.accounts)
     # A cached load can publish its state before begin_load returns.
     return state
 
@@ -129,7 +132,7 @@ def rejoin(
             return False
         _generation += 1
         token = load_token or f"studio-{uuid.uuid4().hex}"
-        _current[modality] = replace(record, token = token)
+        _current[modality] = replace(record, token = token, accounts = record.accounts | {_account()})
         _remember(_seen, modality, token)
         return True
 
@@ -153,8 +156,16 @@ def admitted(
     with _lock:
         _generation += 1
         token = load_token or f"studio-{uuid.uuid4().hex}"
+        published = _published.get(modality)
+        replaced = published is not None and published[1] is engine and published[2]() is prior
         _current[modality] = _Record(
-            token, engine, getattr(engine, "_load_token", None), _weak(prior), key
+            token,
+            engine,
+            getattr(engine, "_load_token", None),
+            _weak(prior),
+            key,
+            frozenset({_account()}),
+            published[3] if replaced else None,
         )
         _remember(_seen, modality, token)
 
@@ -167,6 +178,28 @@ def _describes(record: _Record, engine: Any) -> bool:
         return True
     state = getattr(engine, "_state", None)
     return state is not None and state is not record.prior()
+
+
+def replaces_anothers_model(modality: str, engine: Any) -> bool:
+    """The newest load runs over a model that this managed account neither loaded nor rejoined."""
+    from hub.services.models.account_access import managed_account
+
+    if not managed_account():
+        return False
+    with _lock:
+        record = _current.get(modality)
+        if record is None or record.engine is not engine or record.prior() is None:
+            return False
+        return record.prior_accounts is None or _account() not in record.prior_accounts
+
+
+def holds_anothers_model(modality: str, engine: Any) -> bool:
+    """That model is still in the engine, so its status describes it although this account holds the card."""
+    if engine is None or not replaces_anothers_model(modality, engine):
+        return False
+    with _lock:
+        record = _current.get(modality)
+        return record is not None and getattr(engine, "_state", None) is record.prior()
 
 
 def _slot_token(modality: str, engine: Any) -> Optional[str]:

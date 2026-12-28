@@ -475,8 +475,23 @@ def joins_resident_runtime(modality: str, reference: str | None = None) -> bool:
     return _resident_loader(modality) != current_account_id()
 
 
+HIDDEN_RESIDENT = {"loaded": True, "yours": False}
+
+
 def hidden_resident_response():
-    return JSONResponse(content = {"loaded": True, "yours": False})
+    return JSONResponse(content = HIDDEN_RESIDENT)
+
+
+def hidden_load_response(answer):
+    """The hidden answer, with what the load unloaded, or None where the load describes this account's own model."""
+    if not (managed_account() and answer.loaded and answer.repo_id is None):
+        return None
+    return JSONResponse(
+        content = {
+            **HIDDEN_RESIDENT,
+            **answer.model_dump(mode = "json", include = {"evicted", "evicted_slots"}),
+        }
+    )
 
 
 def hidden_chat_status_response():
