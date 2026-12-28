@@ -32,7 +32,7 @@ pub async fn open_url_portal(url: String) -> Result<(), String> {
 
 mod platform {
     use gio::prelude::*;
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
@@ -66,8 +66,10 @@ mod platform {
         );
         let expected = super::request_path(&unique_name, &token);
 
-        let response = Rc::new(Cell::new(None::<u32>));
-        let subscription = watch_response(&bus, &expected, &response);
+        // Every Response the portal sends is kept by path, so one sent to a portal-chosen
+        // handle before OpenURI returns (portals that ignore handle_token) is not lost.
+        let responses = Rc::new(RefCell::new(Vec::<(String, Option<u32>)>::new()));
+        let subscription = watch_responses(&bus, &responses);
 
         let options = glib::VariantDict::new(None);
         options.insert("handle_token", token.as_str());
@@ -86,45 +88,53 @@ mod platform {
         );
         let outcome = match reply {
             Err(error) => Err(format!("Desktop portal: {error}")),
-            Ok(reply) => match reply.child_value(0).str().map(str::to_owned) {
-                Some(handle) if handle != expected => {
-                    // Portals older than handle_token pick their own path; an answer already sent there is
-                    // missed and times out as not opened.
-                    let late = watch_response(&bus, &handle, &response);
-                    let outcome = wait_for_response(context, &response);
-                    bus.signal_unsubscribe(late);
-                    outcome
-                }
-                _ => wait_for_response(context, &response),
-            },
+            Ok(reply) => {
+                let handle = reply
+                    .child_value(0)
+                    .str()
+                    .map(str::to_owned)
+                    .unwrap_or(expected);
+                wait_for_response(context, &responses, &handle)
+            }
         };
         bus.signal_unsubscribe(subscription);
         outcome
     }
 
-    fn watch_response(
+    fn watch_responses(
         bus: &gio::DBusConnection,
-        handle: &str,
-        response: &Rc<Cell<Option<u32>>>,
+        responses: &Rc<RefCell<Vec<(String, Option<u32>)>>>,
     ) -> gio::SignalSubscriptionId {
-        let seen = response.clone();
+        let seen = responses.clone();
         bus.signal_subscribe(
             Some(PORTAL),
             Some("org.freedesktop.portal.Request"),
             Some("Response"),
-            Some(handle),
+            None,
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, params| seen.set(params.child_value(0).get::<u32>()),
+            move |_, _, path, _, _, params| {
+                seen.borrow_mut()
+                    .push((path.to_owned(), params.child_value(0).get::<u32>()))
+            },
         )
     }
 
     fn wait_for_response(
         context: &glib::MainContext,
-        response: &Cell<Option<u32>>,
+        responses: &RefCell<Vec<(String, Option<u32>)>>,
+        handle: &str,
     ) -> Result<(), String> {
         let deadline = Instant::now() + RESPONSE_WAIT;
-        while response.get().is_none() {
+        let answer = loop {
+            let found = responses
+                .borrow()
+                .iter()
+                .find(|(path, _)| path == handle)
+                .map(|(_, code)| *code);
+            if let Some(code) = found {
+                break code;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err("Desktop portal did not confirm that the link opened".to_string());
@@ -135,8 +145,8 @@ mod platform {
             wake.attach(Some(context));
             context.iteration(true);
             wake.destroy();
-        }
-        match response.get() {
+        };
+        match answer {
             Some(0) => Ok(()),
             // Not opened either: callers keep what they offered (the update card) instead of dismissing it.
             Some(1) => Err(
