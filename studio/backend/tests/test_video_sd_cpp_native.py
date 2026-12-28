@@ -469,7 +469,7 @@ def engine(monkeypatch, tmp_path):
     cli.write_text(_FAKE_CLI.format(python = sys.executable, log = str(log)))
     cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
     if os.name == "nt":
-        pytest.skip("the stand-in CLI is a POSIX script")
+        pytest.skip(reason = "Windows cannot execute the test CLI via its POSIX shebang")
     monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
     monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)

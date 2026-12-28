@@ -1186,9 +1186,10 @@ async def _generate_with_connection(
 @account_access.gpu_busy_route
 async def generate_video(
     request: VideoGenerateRequest,
-    http_request: Request,
     current_subject: str = Depends(get_current_subject),
     hf_token: Optional[str] = Depends(get_hf_token),
+    *,
+    http_request: Request = None,
 ):
     """Start a generation job and return at once (the begin_load pattern): a clip
     takes minutes, and secure mode's tunnel caps the origin response window near
@@ -1207,9 +1208,6 @@ async def generate_video(
     any local render, and is followed and stopped through the same routes by its ``video_id``."""
     from core.inference import hosted_video_jobs
 
-    video_id = uuid.uuid4().hex
-    if request.generator and request.request_id:
-        video_id = hosted_video_jobs.clip_id(current_account_id(), request.request_id)
     if request.generator:
         from auth.authentication import security
         from core.inference.llama_keepwarm import (
@@ -1217,9 +1215,10 @@ async def generate_video(
             untrack_current_request,
         )
 
-        untrack_current_request(http_request.scope)
-        untrack_current_media_request(http_request.scope)
-        if await authenticated_via_api_key(await security(http_request)):
+        if http_request is not None:
+            untrack_current_request(http_request.scope)
+            untrack_current_media_request(http_request.scope)
+        if http_request is None or await authenticated_via_api_key(await security(http_request)):
             raise HTTPException(
                 status_code = 403,
                 detail = "A connected provider's video models can only be used from the Unsloth UI.",
@@ -1227,8 +1226,13 @@ async def generate_video(
 
     async def start() -> VideoGenerateResponse:
         if request.generator:
+            video_id = (
+                hosted_video_jobs.clip_id(current_account_id(), request.request_id)
+                if request.request_id
+                else uuid.uuid4().hex
+            )
             return await _generate_with_connection(request, video_id)
-        return await _generate_here(request, current_subject, hf_token, video_id)
+        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))

@@ -41,7 +41,11 @@ function rememberedModel(models: readonly ConnectedVideoModel[]): string | null 
 
 function byProvider(models: readonly ConnectedVideoModel[]): ConnectedVideoModel[][] {
   const groups = new Map<string, ConnectedVideoModel[]>();
-  for (const model of models) groups.set(model.provider_id, [...(groups.get(model.provider_id) ?? []), model]);
+  for (const model of models) {
+    const rows = groups.get(model.provider_id);
+    if (rows) rows.push(model);
+    else groups.set(model.provider_id, [model]);
+  }
   return [...groups.values()];
 }
 

@@ -10,25 +10,29 @@ export interface StripStack<T> {
   versions: T[];
 }
 
-function originalOf(image: Sourced, byId: ReadonlyMap<string, Sourced>): string {
-  const seen = new Set([image.id]);
-  let at = image;
-  for (;;) {
-    const source = at.sources?.init?.id;
-    if (!source || seen.has(source)) return at.id;
-    seen.add(source);
-    const next = byId.get(source);
-    if (!next) return source;
-    at = next;
-  }
-}
-
 export function editStacks<T extends Sourced>(images: readonly T[], stacked: boolean): StripStack<T>[] {
   if (!stacked) return images.map((image) => ({ image, versions: [image] }));
-  const byId = new Map(images.map((image) => [image.id, image]));
+  const parents = new Map<string, string>();
+  for (const image of images) {
+    const source = image.sources?.init?.id;
+    if (source) parents.set(image.id, source);
+  }
+  function originalOf(id: string): string {
+    let source = parents.get(id);
+    if (!source || !parents.has(source)) return source ?? id;
+    const path = new Set<string>();
+    while (source) {
+      path.add(id);
+      if (path.has(source)) return id;
+      id = source;
+      source = parents.get(id);
+    }
+    for (const child of path) parents.set(child, id);
+    return id;
+  }
   const stacks = new Map<string, StripStack<T>>();
   for (const image of images) {
-    const original = originalOf(image, byId);
+    const original = originalOf(image.id);
     const stack = stacks.get(original);
     if (stack) stack.versions.push(image);
     else stacks.set(original, { image, versions: [image] });
