@@ -44,6 +44,7 @@ from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from ._compute_device import compute_device
 from ._method_to_wrap import method_to_wrap
+from ._reference_marker import BASE_REFERENCE_MARKER, mark_base_reference, refuse_other_reference
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
@@ -5339,39 +5340,6 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
 
 
-_BASE_REFERENCE_MARKER = "unsloth_base_reference"
-
-
-def _mark_base_reference(trainer, folder):
-    # transformers >= 5.23 calls _save on every rank.
-    if not getattr(trainer.args, "should_save", True):
-        return
-    path = os.path.join(folder, _BASE_REFERENCE_MARKER)
-    if getattr(trainer, "_unsloth_base_reference", False):
-        with open(path, "w", encoding = "utf-8") as f:
-            f.write("1\n")
-    elif os.path.isfile(path):
-        os.remove(path)
-
-
-def _refuse_other_reference(trainer, checkpoint):
-    was_base = getattr(trainer, "_unsloth_base_reference", None)
-    if was_base is None or getattr(trainer, "ref_model", None) is not None:
-        return
-    marked = os.path.isfile(os.path.join(checkpoint, _BASE_REFERENCE_MARKER))
-    saved = os.path.isfile(os.path.join(checkpoint, "ref", "adapter_config.json"))
-    if was_base and saved and not marked:
-        raise ValueError(
-            f"Unsloth: {checkpoint} was trained against the adapter in its ref/ folder, which this kind of parallel "
-            "training cannot restore. Resume on one GPU, with DDP or with UNSLOTH_FSDP2=1."
-        )
-    if marked and not was_base:
-        raise ValueError(
-            f"Unsloth: {checkpoint} was trained against the base model, but this model starts from a trained "
-            "adapter. Load the base model with a new LoRA, then resume."
-        )
-
-
 def _patch_base_reference_resume(cls):
     """Resuming a fresh-LoRA checkpoint loaded as the model must keep the base as reference, not its trained copy."""
     save = method_to_wrap(cls, "_save")
@@ -5390,7 +5358,7 @@ def _patch_base_reference_resume(cls):
         result = save(self, output_dir, *args, **kwargs)
         folder = str(output_dir or self.args.output_dir)
         if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
-            _mark_base_reference(self, folder)
+            mark_base_reference(self, folder)
             if (
                 getattr(self, "_unsloth_base_reference", False)
                 and getattr(self.args, "should_save", True)
@@ -5410,7 +5378,7 @@ def _patch_base_reference_resume(cls):
         **kwargs,
     ):
         if model is not None:
-            _refuse_other_reference(self, resume_from_checkpoint)
+            refuse_other_reference(self, resume_from_checkpoint)
         was_base = getattr(self, "_unsloth_base_reference", None)
         configs = getattr(self.model, "peft_config", None)
         if (
@@ -5424,7 +5392,7 @@ def _patch_base_reference_resume(cls):
         folder = os.path.join(resume_from_checkpoint, "ref")
         saved = os.path.isfile(os.path.join(folder, "adapter_config.json"))
         # With the marker, "ref/" is left from an older run in the same output_dir.
-        base = os.path.isfile(os.path.join(resume_from_checkpoint, _BASE_REFERENCE_MARKER)) or (
+        base = os.path.isfile(os.path.join(resume_from_checkpoint, BASE_REFERENCE_MARKER)) or (
             was_base and not saved
         )
         had_ref = "ref" in configs

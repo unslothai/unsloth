@@ -187,9 +187,11 @@ def test_resume_restores_the_saved_reference(trainer_name, precompute, restart, 
     )
     assert "ref" in again.model.peft_config
     assert len(first.logged) == len(again.logged) == 4
+    # Pre-1.15 TRL: scores made again can differ by float32 rounding.
+    rounded = precompute and not hasattr(first, "_precompute_model_hash")
     for a, b in zip(first.logged, again.logged):
-        assert a == pytest.approx(b, abs = 2e-6)
-    assert _largest_change(whole, resumed) <= 1e-5
+        assert a == pytest.approx(b, abs = 1e-4 if rounded else 2e-6)
+    assert _largest_change(whole, resumed) <= (1e-4 if rounded else 1e-5)
     assert not (tmp_path / "again" / "checkpoint-4" / MARKER).exists()
 
 
