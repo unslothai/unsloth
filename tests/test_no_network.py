@@ -441,14 +441,22 @@ def test_the_gpu_loaders_go_offline_for_one_load(monkeypatch, tmp_path):
 
 
 @loads_models
-def test_the_repo_a_mapper_picks_counts_as_on_disk():
+def test_the_repo_a_mapper_picks_counts_as_on_disk(monkeypatch):
     if sys.platform == "darwin":
         pytest.skip("on a Mac models load through MLX, and these loaders do not import")
-    from unsloth.models.loader_utils import repos_loaded_instead
+    from unsloth.models import loader_utils as L
 
-    repos = [str(name).lower() for name in repos_loaded_instead("unsloth/Qwen3-0.6B")]
-    assert "unsloth/qwen3-0.6b-unsloth-bnb-4bit" in repos
-    assert "unsloth/qwen3-0.6b" in [
-        str(name).lower() for name in repos_loaded_instead("unsloth/Qwen3-0.6B-unsloth-bnb-4bit")
-    ]
-    assert list(repos_loaded_instead(None)) == [None] * 3
+    def probe():
+        pytest.fail("the FP8 probe runs a kernel on the graphics card")
+
+    fp8 = types.SimpleNamespace(resolve_fp8_block_quant_linear = probe)
+    monkeypatch.setitem(sys.modules, "unsloth.kernels.fp8", fp8)
+
+    def repos(name):
+        return [repo.lower() for repo in L.repos_loaded_instead(name)]
+
+    assert "unsloth/qwen3-0.6b-unsloth-bnb-4bit" in repos("unsloth/Qwen3-0.6B")
+    assert "unsloth/qwen3-0.6b" in repos("unsloth/Qwen3-0.6B-unsloth-bnb-4bit")
+    base = next(iter(L.FLOAT_TO_FP8_BLOCK_MAPPER))
+    assert L.FLOAT_TO_FP8_BLOCK_MAPPER[base].lower() in repos(base)
+    assert repos(None) == repos("org/unknown") == []

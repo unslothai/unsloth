@@ -2317,15 +2317,15 @@ def _resolve_with_mappers(
 
 
 def repos_loaded_instead(name):
-    for load_in_4bit, load_in_fp8 in ((True, False), (False, False), (False, True)):
-        yield _resolve_with_mappers(
-            str(name),
-            load_in_4bit,
-            load_in_fp8,
-            INT_TO_FLOAT_MAPPER,
-            FLOAT_TO_INT_MAPPER,
-            MAP_TO_UNSLOTH_16bit,
-        )
+    """Tables only: get_model_name probes the graphics card for FP8 and may import vLLM."""
+    tables = (
+        FLOAT_TO_INT_MAPPER,
+        INT_TO_FLOAT_MAPPER,
+        MAP_TO_UNSLOTH_16bit,
+        FLOAT_TO_FP8_BLOCK_MAPPER,
+        FLOAT_TO_FP8_ROW_MAPPER,
+    )
+    return [table[str(name).lower()] for table in tables if str(name).lower() in table]
 
 
 def _prefer_legacy_lowercase_cache(
