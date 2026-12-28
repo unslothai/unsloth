@@ -301,6 +301,54 @@ def test_plain_and_recorded_steps_take_the_one_launch():
         assert err < 2**-6, (case, err)
 
 
+def test_a_kept_launch_follows_the_stream_and_the_weight():
+    out = run(
+        """
+        from bitsandbytes.nn import Params4bit
+        from torch.func import functional_call
+        from unsloth.kernels import nf4_lora_rows_cuda as L
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        N, K, M = 1024, 1152, 8
+        layer = lambda: bnb.nn.Linear4bit(K, N, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+        lin, other = layer(), layer()
+        X = torch.randn(M, 1, K, dtype = dtype, device = "cuda")
+        res = {}
+
+        def check(name, call, data, state, kept):
+            ref = reference(X, data, state)
+            y = call()
+            again = U.shim_one_launch_again(X, lin.weight, lin.weight.quant_state)
+            torch.cuda.current_stream().synchronize()
+            res[name] = [float((y.reshape(M, N).float() - ref).abs().max() / ref.abs().max()), (again is not None) == kept]
+
+        with torch.no_grad():
+            own = (lin.weight.data, lin.weight.quant_state)
+            lin(X)
+            streams = [torch.cuda.default_stream(), torch.cuda.Stream(), torch.cuda.Stream()]
+            for turn in range(2):
+                for i, stream in enumerate(streams):
+                    stream.wait_stream(torch.cuda.default_stream())
+                    with torch.cuda.stream(stream):
+                        assert L._stream() == torch.cuda.current_stream().cuda_stream == stream.cuda_stream
+                        check(f"stream {turn} {i}", lambda: lin(X), *own, True)
+                    assert L._stream() == torch.cuda.default_stream().cuda_stream
+            assert len({s.cuda_stream for s in streams}) == 3
+
+            # functional_call puts another tensor of the same class into the layer.
+            swap = lambda w: functional_call(lin, {"weight": w}, (X,))
+            check("another weight", lambda: swap(other.weight), other.weight.data, other.weight.quant_state, True)
+            mixed = Params4bit(other.weight.data, requires_grad = False, quant_state = own[1], bnb_quantized = True, module = lin)
+            assert U.shim_one_launch_again(X, mixed, own[1]) is None
+            check("other bytes, same state", lambda: swap(mixed), other.weight.data, own[1], False)
+            check("its own weight again", lambda: lin(X), *own, True)
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for case, (err, as_expected) in out.items():
+        assert err < 2**-6 and as_expected, (case, err, as_expected)
+
+
 def test_kill_switch_dequantizes():
     out = run(
         """
