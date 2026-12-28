@@ -4323,8 +4323,7 @@ def _load_fp8_weight_map(
     single_file = f"model.{variant}.safetensors" if variant else "model.safetensors"
     is_local = os.path.isdir(model_name)
 
-    # Scoped to one from_pretrained (_load_probe_memo_scope), so the next load sees a new upload.
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     memo_key = (
         "fp8_weight_map",
         model_name,
@@ -4334,15 +4333,10 @@ def _load_fp8_weight_map(
         variant,
         bool(local_files_only),
         is_local,
+        token,
     )
-    if memo is not None:
-        try:
-            cached = memo.get(memo_key)
-        except TypeError:
-            memo = None
-            cached = None
-        if cached is not None:
-            return dict(cached)
+    if memo is not None and memo_key in memo:
+        return dict(memo[memo_key])
 
     if is_local and os.path.exists(_local_path(index_file)):
         index_path = _local_path(index_file)
@@ -4358,7 +4352,7 @@ def _load_fp8_weight_map(
 
         with open(index_path, "r", encoding = "utf-8") as f:
             weight_map = json.load(f).get("weight_map", None)
-        # backfill, scale restore and leftover dequant share one from_pretrained: parse once.
+        # Only the index: a single file's keys would answer an `index_only` caller.
         if memo is not None and isinstance(weight_map, dict):
             memo[memo_key] = weight_map
             return dict(weight_map)
@@ -6237,10 +6231,7 @@ def _dequantize_leftover_fp8_params(
         if not scale_by_weight_key:
             return (0, 0)
         module_by_name = dict(model.named_modules())
-        # First name in walk order, as the old identity scan picked; O(1) per scale key.
-        name_by_module = {}
-        for candidate, mod in module_by_name.items():
-            name_by_module.setdefault(id(mod), candidate)
+        name_by_module = {id(mod): name for name, mod in module_by_name.items()}
         # Names only: holding the fp8 Parameter would defeat the OOM fallback.
         params_by_module = {}
         for name in leftover:
