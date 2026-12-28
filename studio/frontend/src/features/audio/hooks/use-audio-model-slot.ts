@@ -532,8 +532,11 @@ export function useAudioModelSlot({
           selectedSpeaker.current =
             res.is_audio && res.gguf_variant ? `${loadedId}:${res.gguf_variant}` : loadedId;
           lastTtsLoad.current = (device) => loadAgain(device);
-          lastTtsLoadRequest.current = request;
-          lastTtsLoadVariant.current = ggufVariant ?? null;
+          lastTtsLoadRequest.current = {
+            ...request,
+            gguf_variant: request.gguf_variant ?? res.gguf_variant ?? null,
+          };
+          lastTtsLoadVariant.current = res.gguf_variant ?? ggufVariant ?? null;
           useSpeechModelLoadsStore.getState().record(request);
           const loadedWorkflow = workflowForLoadedModel({
             current: workflowOfTool(tool),

@@ -708,7 +708,7 @@ export async function describeAudioSlot(
     if (slotId === primaryId) continue;
     const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
     if (slot.is_audio) {
-      if (!selectedSpeaker || isSelected(slot, id)) return view;
+      if (!selectedSpeaker || isSelected(slot)) return view;
       dedicated ??= view;
     } else if (chatModelReadsAloud(slot)) {
       if (isSelected(slot, id)) return view;

@@ -1258,6 +1258,11 @@ test("the Audio page stays on the model just loaded when others are kept", async
     assert.equal((await describeAudioSlot(chat, probe, id)).slotModel, id);
   assert.equal((await describeAudioSlot(chat, probe, "gone/model")).slotModel, kokoro);
 
+  // Unloaded between the two status reads, the picked variant's probe answers with the main model.
+  const twin = { ...slot("sr-48k/F16"), serving: [moss, moss], serving_checkpoints: [`${moss}:sr-48k/F16`, `${moss}:se-48k/F32`] };
+  const raced = await describeAudioSlot(twin, async () => ({ ...twin, model_identifier: moss }), `${moss}:se-48k/F32`);
+  assert.equal(raced.slotModel, null);
+
   // A voice loaded by path answers with the path, but status shows only its short name.
   const path = "/models/tts/orpheus.gguf";
   slots[path] = { ...kokoroSlot, active_model: "orpheus", model_identifier: path, gguf_variant: "Q8_0" };

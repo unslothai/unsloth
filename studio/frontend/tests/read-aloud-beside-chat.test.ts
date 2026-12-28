@@ -29,14 +29,14 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   assert.doesNotMatch(slotHook, /await unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\)/);
   assert.match(
     slotHook,
-    /lastTtsLoadRequest\.current = request;[\s\S]*?\} catch \(error\) \{[\s\S]*?if \(\s*restore &&\s*pending\.requestStarted &&\s*isCurrent\(\) &&\s*shouldRestorePreviousModel\(error\)\s*\) \{[\s\S]*?pendingTtsLoad\.current = rollback;[\s\S]*?await loadModel\(restore\.request, \{\s*signal: rollback\.controller\.signal,[\s\S]*?\} finally \{/,
+    /lastTtsLoadRequest\.current = \{\s*\.\.\.request,\s*gguf_variant: request\.gguf_variant \?\? res\.gguf_variant \?\? null,\s*\};[\s\S]*?\} catch \(error\) \{[\s\S]*?if \(\s*restore &&\s*pending\.requestStarted &&\s*isCurrent\(\) &&\s*shouldRestorePreviousModel\(error\)\s*\) \{[\s\S]*?pendingTtsLoad\.current = rollback;[\s\S]*?await loadModel\(restore\.request, \{\s*signal: rollback\.controller\.signal,[\s\S]*?\} finally \{/,
   );
   assert.match(
     slotHook,
     /restore = \{\s*label: audioModelLabel\(previous\),\s*request: audioRestoreRequest\(\s*statusRef\.current,\s*audioSlotRoutingId\(previous\) \?\? previous,\s*lastTtsLoadRequest\.current,/,
   );
   assert.match(slotHook, /lastTtsLoadVariant\.current,\s*\),\s*\};/);
-  assert.match(slotHook, /lastTtsLoadVariant\.current = ggufVariant \?\? null;/);
+  assert.match(slotHook, /lastTtsLoadVariant\.current = res\.gguf_variant \?\? ggufVariant \?\? null;/);
   assert.match(slotHook, /selectedSpeaker\.current =\s*res\.is_audio && res\.gguf_variant \? `\$\{loadedId\}:\$\{res\.gguf_variant\}` : loadedId;/);
   // Queued picks and finished downloads replay the variant too.
   assert.equal(slotHook.match(/^\s*(?:pending|queued)\.ggufVariant,$/gm)?.length, 3);
