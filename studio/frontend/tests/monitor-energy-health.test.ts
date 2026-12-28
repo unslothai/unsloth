@@ -6,6 +6,7 @@ import {
   type GapReport,
   checkGaps,
   comparison,
+  coveragePercent,
   displayZone,
   missingDetails,
   validHealth,
@@ -133,4 +134,91 @@ test("gap details are bounded, dated and checked against the selected ledger", (
   ]) {
     assert.throws(() => read(bad as Partial<GapReport>), { message: "server" });
   }
+});
+
+test("quality is optional and sensor coverage uses each meter's own tracking time", () => {
+  const aggregate = { measured: 40, interpolated: 5, missing: 5 };
+  const quality = {
+    ...aggregate,
+    cpu: { measured: 9, interpolated: 1, missing: 0 },
+    gpu: { measured: 46, interpolated: 0, missing: 4 },
+  };
+  const interval = {
+    start: 1000,
+    end: 1250,
+    seconds: 0.25,
+    source: "cpu",
+    reason: "cadence",
+  };
+  const report: GapReport = {
+    day: "2026-02-01",
+    timezone: "UTC",
+    revision: 1,
+    measured: 45,
+    missing: 5,
+    truncated: false,
+    rows: [],
+  };
+  const read = (patch: unknown) =>
+    checkGaps(
+      { ...report, ...(patch as Partial<GapReport>) },
+      report.day,
+      1,
+      "UTC",
+    );
+  assert.equal(read({}).quality, undefined);
+  assert.equal(read({ quality: null }).quality, null);
+  const both = read({
+    quality,
+    interpolations: [interval],
+    interpolationTruncated: true,
+  });
+  assert.equal(both.interpolations?.[0].reason, "cadence");
+  assert.equal(both.interpolationTruncated, true);
+  const partial = { ...quality, partial: true, cpu: null, gpu: aggregate };
+  assert.deepEqual(read({ quality: partial, measured: 200 }).quality, partial);
+  assert.equal(
+    read({ quality, interpolations: new Array(128).fill(interval) })
+      .interpolations?.length,
+    128,
+  );
+  const fmt = new Intl.NumberFormat("en", {
+    style: "percent",
+    maximumFractionDigits: 2,
+  });
+  assert.equal(coveragePercent(fmt, both.quality, "measured"), "80%");
+  assert.equal(coveragePercent(fmt, both.quality?.cpu, "measured"), "90%");
+  assert.equal(coveragePercent(fmt, both.quality?.gpu, "missing"), "8%");
+  assert.equal(coveragePercent(fmt, partial.cpu, "measured"), "—");
+  const noTime = { measured: 0, interpolated: 0, missing: 0 };
+  assert.equal(coveragePercent(fmt, noTime, "measured"), "—");
+  const brief = { ...noTime, measured: 86400, interpolated: 0.1 };
+  assert.equal(coveragePercent(fmt, brief, "missing"), "0%");
+  assert.equal(coveragePercent(fmt, brief, "interpolated"), "<0.01%");
+  assert.equal(coveragePercent(fmt, brief, "measured"), ">99.99%");
+  assert.equal(
+    coveragePercent(fmt, { ...noTime, measured: 1 }, "measured"),
+    "100%",
+  );
+  for (const bad of [
+    { quality: { ...quality, measured: -1 } },
+    { quality: { ...quality, interpolated: Number.POSITIVE_INFINITY } },
+    { quality: { ...quality, missing: Number.NaN } },
+    { quality: { ...quality, partial: "false" } },
+    { quality: { ...quality, cpu: {} } },
+    { quality: { ...quality, gpu: { ...aggregate, missing: null } } },
+    { quality: { ...quality, measured: 42 } },
+    { quality: { ...quality, measured: 4 } },
+    { quality: { ...partial, missing: 6 } },
+    { quality: { ...quality, cpu: { ...aggregate, measured: 47 } } },
+    { interpolationTruncated: "true" },
+    { interpolations: null },
+    { interpolations: new Array(129).fill(interval) },
+    { interpolations: [{ ...interval, source: "other" }] },
+    { interpolations: [{ ...interval, reason: "not_known" }] },
+    { interpolations: [{ ...interval, seconds: 0 }] },
+    { interpolations: [{ ...interval, end: interval.start }] },
+    { interpolations: [{ ...interval, start: Number.NaN }] },
+  ])
+    assert.throws(() => read(bad), { message: "server" });
 });

@@ -23,6 +23,7 @@ from utils.energy_math import (
     _dated_rows,
     _deleted,
     _gap,
+    _lost_time,
     _settle,
     _unpriced,
     new_book,
@@ -229,7 +230,7 @@ def _private_days(
     # Preserve old allocations verbatim without interpreting them as request data.
     fields = ("usage", "usageIncomplete", "split")
     if live:
-        fields += ("gaps", "gapsTruncated")
+        fields += ("gaps", "gapsTruncated", "quality", "interpolations", "interpolationTruncated")
     for day, row in days.items():
         for field in fields:
             if field in original[day]:
@@ -265,6 +266,76 @@ def _restore_gaps(
             continue
         total += seconds
         _gap(row, left, right, seconds, "recovery" if recovery else reason)
+
+
+def _restore_quality(day):
+    """Untrusted optional diagnostics must never prevent loading the monetary totals."""
+    raw = day.pop("quality", None)
+    events = day.pop("interpolations", [])
+    truncated = day.pop("interpolationTruncated", False)
+    if raw is None:
+        return
+
+    def close(a, b):
+        # Same absolute tolerance as the report reader, even for long days.
+        return abs(a - b) <= 1e-6
+
+    def coverage(data):
+        return {
+            key: _number(_dict(data).get(key)) for key in ("measured", "interpolated", "missing")
+        }
+
+    try:
+        quality = coverage(raw)
+        counted = quality["measured"] + quality["interpolated"]
+        lost = quality["missing"]
+        seconds, missing = day["sum"]["seconds"], day["sum"]["missing"]
+        _check(counted + lost > 0)
+        _check(counted <= seconds or close(counted, seconds))
+        _check(lost <= missing or close(lost, missing))
+        if not (close(counted, seconds) and close(lost, missing)):
+            quality["partial"] = True
+        total = 0
+        for name in ("cpu", "gpu"):
+            sensor = quality[name] = None if raw.get(name) is None else coverage(raw[name])
+            if sensor:
+                duration = sum(sensor.values())
+                _check(
+                    duration > 0 and (duration <= counted + lost or close(duration, counted + lost))
+                )
+                _check(sensor["missing"] <= lost or close(sensor["missing"], lost))
+                total += duration
+        _check(total >= counted + lost or close(total, counted + lost))
+    except ValueError:
+        return
+    day["quality"] = quality
+    if truncated is not False or not isinstance(events, list) or len(events) > _MAX_EPISODES:
+        day["interpolationTruncated"] = True
+    totals = {"cpu": 0, "gpu": 0}
+    for item in events[-_MAX_EPISODES:] if isinstance(events, list) else ():
+        try:
+            event = _dict(item)
+            start = _number(event.get("start"), _LAST_MS)
+            end = _number(event.get("end"), _LAST_MS)
+            seconds = _number(event.get("seconds"))
+            source = event.get("source")
+            reason = event.get("reason")
+            _check(start < end and seconds > 0 and source in ("cpu", "gpu"))
+            _check(reason in ("cadence", "fallback") and quality[source] is not None)
+            limit = quality[source]["interpolated"]
+            _check(
+                totals[source] + seconds <= limit or math.isclose(totals[source] + seconds, limit)
+            )
+        except ValueError:
+            day["interpolationTruncated"] = True
+            continue
+        totals[source] += seconds
+        day.setdefault("interpolations", []).append(
+            dict(start = start, end = end, seconds = seconds, source = source, reason = reason)
+        )
+    for source, seconds in totals.items():
+        if quality[source] and not math.isclose(seconds, quality[source]["interpolated"]):
+            day["interpolationTruncated"] = True
 
 
 def _checkpoint(source, checked, delete_range):
@@ -317,7 +388,7 @@ def _checkpoint(source, checked, delete_range):
             _Curve([]),
             _Curve([]),
             events + later,
-            (),
+            tail.get("edits", ()),
             weights,
             tz,
             (),
@@ -339,10 +410,38 @@ def _checkpoint(source, checked, delete_range):
         recovery["gaps"] = {
             day: row["gaps"] for day, row in book["days"].items() if row.get("gaps")
         }
+        # A mode edit can leave the old meter waiting for its final reading.
+        # Retain only device durations. Never persist plan revisions or traces here.
+        recovery["inputs"] = {
+            day: [(row["quality"][name] or {}).get("missing", 0) for name in ("cpu", "gpu")]
+            for day, row in book["days"].items()
+            if row.get("quality")
+        }
     if any(book[key] != h[key] for key in ("start", "end", "generation")):
         recovery.update(
             start = book["start"], end = book["end"], generation = _summary(book["generation"])
         )
+
+
+def _recover_inputs(row, seconds, raw):
+    # Old checkpoints contain no attribution. Do not assign their unsettled
+    # tail to whatever mode happens to be selected after a settings change.
+    try:
+        _check(isinstance(raw, list) and len(raw) == 2)
+        cpu, gpu = (_number(value) for value in raw)
+        _check(max(cpu, gpu) <= seconds or math.isclose(max(cpu, gpu), seconds))
+        _check(cpu + gpu >= seconds or math.isclose(cpu + gpu, seconds))
+    except ValueError:
+        if "quality" in row:
+            row["quality"]["partial"] = True
+        return
+    for mode, duration in (
+        ("cpu", seconds - gpu),
+        ("gpu", seconds - cpu),
+        ("both", cpu + gpu - seconds),
+    ):
+        if duration > 0:
+            _lost_time(row, mode, duration)
 
 
 def _recover(history, recovery):
@@ -352,6 +451,11 @@ def _recover(history, recovery):
     for day, (seconds, tokens) in recovery["days"].items():
         targets = _dated_rows(history, day)
         _credit(targets, dict(tokens = tokens), partial = True)
+        if seconds:
+            inputs = recovery.get("inputs")
+            _recover_inputs(
+                history["days"][day], seconds, inputs.get(day) if isinstance(inputs, dict) else None
+            )
         for s in targets:
             s["missing"] += seconds
         if seconds and "gaps" in recovery:
@@ -492,6 +596,7 @@ class EnergyStore:
             history.pop("_savedAt", None)
         history["days"] = {key: json.loads(value) for key, value in days}
         for day in history["days"].values():
+            _restore_quality(day)
             if not isinstance(day.get("gapsTruncated", False), bool):
                 day["gapsTruncated"] = True
             if "gaps" in day:

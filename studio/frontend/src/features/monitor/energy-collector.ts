@@ -79,6 +79,8 @@ type Snapshot = Disk & Summaries & {
 };
 type State = Disk & Summaries & {
   source: "checking" | "server" | "legacy";
+  // Snapshot time for the legacy meter. Both cards must see the same tariff.
+  observedAt?: number;
   timezone?: string;
   usageZone?: string;
   today?: string;
@@ -449,6 +451,7 @@ function syncLocal() {
 }
 const failed = () =>
   usePower.setState({
+    observedAt: Date.now(),
     error: "Local statistics unavailable. Check storage access and free space.",
   });
 // Keep only the active writer's in-flight plan boundaries. Durable history
@@ -465,7 +468,7 @@ function publish(d: Disk) {
   }
   const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
   // Keep old member data readable without restarting their browser sampler.
-  usePower.setState({ ...d, plan: s.ownerOnly ? { ...d.plan, enabled: false } : d.plan, session, error: "" });
+  usePower.setState({ ...d, observedAt: Date.now(), plan: s.ownerOnly ? { ...d.plan, enabled: false } : d.plan, session, error: "" });
 }
 function backup(d: Disk) {
   try {
@@ -874,6 +877,7 @@ function collect(owner: ReturnType<typeof openLegacy>) {
           const waiting = pending?.requests.some(q => q.start >= through) ||
             nextTail.some(q => q.start >= through);
           usePower.setState({
+            observedAt: Date.now(),
             sample,
             waiting,
             busy: waiting || requests.some((q) => !q.done),

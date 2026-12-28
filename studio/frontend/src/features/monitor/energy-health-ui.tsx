@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { DisclosureSummary } from "@/components/context-summary";
 import { getLocale, useT } from "@/i18n";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { Sum } from "./electricity";
 import { allDates, validDates } from "./energy-archive.ts";
 import { readGaps, usePower } from "./energy-collector";
@@ -9,6 +9,7 @@ import {
   type GapReport,
   type MeterHealth,
   comparison,
+  coveragePercent,
   displayZone,
   missingDetails,
 } from "./energy-health.ts";
@@ -72,7 +73,7 @@ export function EnergyHealth() {
         onToggle={(e) => setOpen(e.currentTarget.open)}
       >
         <DisclosureSummary className="text-sm">
-          {t("electricity.missing")}
+          {t("electricity.quality")}
         </DisclosureSummary>
         {open && (
           <div className="mt-2 space-y-2">
@@ -82,9 +83,9 @@ export function EnergyHealth() {
                 className={control}
                 min={allDates.first}
                 max={today}
-                required
+                required={true}
                 value={day}
-                aria-label={`${t("electricity.missing")} · ${zone}`}
+                aria-label={`${t("electricity.quality")} · ${zone}`}
                 onChange={(e) => setDate(e.target.value)}
               />
               <bdi className="text-muted-foreground">{zone}</bdi>
@@ -108,7 +109,13 @@ export function EnergyHealth() {
                 date={day}
                 zone={zone}
                 missing={day === today ? totals.Today.missing : undefined}
-                measured={day === today && totals.Today.seconds > 0}
+                // Bound refreshes for an open day. A fresh date, the first
+                // reading and new loss of coverage still update immediately.
+                sample={
+                  day === today && totals.Today.seconds > 0
+                    ? Math.floor(totals.Today.seconds / 30)
+                    : undefined
+                }
                 estimated={day === today && !!totals.Today.estimated}
               />
             ) : (
@@ -284,17 +291,17 @@ function PeriodComparison({
   );
 }
 
-function GapResults({
+const GapResults = memo(function GapResults({
   date,
   zone,
   missing,
-  measured,
+  sample,
   estimated,
 }: {
   date: string;
   zone: string;
   missing?: number;
-  measured: boolean;
+  sample?: number;
   estimated: boolean;
 }) {
   const t = useT();
@@ -323,7 +330,7 @@ function GapResults({
   // biome-ignore lint/correctness/useExhaustiveDependencies: these changes signal a new report even when the previous read is still running.
   useEffect(() => {
     reload.current?.();
-  }, [date, missing, measured, estimated, retry]);
+  }, [date, missing, sample, estimated, retry]);
   if (report === undefined) return <output>{t("common.loading")}</output>;
   if (!report)
     return (
@@ -341,6 +348,158 @@ function GapResults({
         </button>
       </div>
     );
+  const seconds = new Intl.NumberFormat(getLocale(), {
+    style: "unit",
+    unit: "second",
+    maximumFractionDigits: 3,
+  });
+  const { quality, interpolations } = report;
+  const twoLogs = report.rows.length > 0 && interpolations?.length;
+  return (
+    <>
+      {quality && <CoverageTable quality={quality} />}
+      {quality == null && (report.measured > 0 || report.missing > 0) && (
+        <p className="text-muted-foreground">
+          {t("electricity.qualityUnknown")}
+        </p>
+      )}
+      <div
+        className={
+          twoLogs
+            ? "grid gap-y-3 gap-x-6 [grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr))]"
+            : "space-y-2"
+        }
+      >
+        <div className="min-w-0 space-y-2">
+          {report.missing ? (
+            <p className="font-medium">
+              {t("electricity.missing")} · {seconds.format(report.missing)}
+            </p>
+          ) : (
+            <output>
+              {t(
+                report.measured
+                  ? "electricity.gapEmpty"
+                  : "electricity.noReadings",
+              )}
+            </output>
+          )}
+          {report.rows.length > 0 && (
+            <EventLog
+              rows={report.rows}
+              zone={zone}
+              seconds={seconds}
+              label={t("electricity.missing")}
+            />
+          )}
+          {report.truncated && (
+            <p className={warning}>{t("electricity.gapTruncated")}</p>
+          )}
+          {missingDetails(report) && (
+            <p className={warning}>{t("electricity.gapUnknown")}</p>
+          )}
+        </div>
+        {interpolations?.length || report.interpolationTruncated ? (
+          <div className="min-w-0 space-y-2">
+            <p className="font-medium">{t("electricity.interpolationLog")}</p>
+            {!!interpolations?.length && (
+              <EventLog
+                rows={interpolations}
+                zone={zone}
+                seconds={seconds}
+                label={t("electricity.interpolationLog")}
+              />
+            )}
+            {report.interpolationTruncated && (
+              <p className={warning}>{t("electricity.gapTruncated")}</p>
+            )}
+          </div>
+        ) : (
+          (report.estimated ?? estimated) && (
+            <p className="text-muted-foreground">
+              {t("electricity.estimated")}
+            </p>
+          )
+        )}
+      </div>
+    </>
+  );
+});
+
+function CoverageTable({
+  quality,
+}: { quality: NonNullable<GapReport["quality"]> }) {
+  const t = useT();
+  const percent = new Intl.NumberFormat(getLocale(), {
+    style: "percent",
+    maximumFractionDigits: 2,
+  });
+  const rows = [
+    ["measured", t("electricity.qualityMeasured")],
+    ["interpolated", t("electricity.qualityInterpolated")],
+    ["missing", t("electricity.qualityMissing")],
+  ] as const;
+  return (
+    <div className="space-y-1">
+      <p className="text-muted-foreground">{t("electricity.qualityHint")}</p>
+      {quality.partial && (
+        <p className={warning}>{t("electricity.qualityPartial")}</p>
+      )}
+      <table
+        className="w-full table-fixed text-end tabular-nums"
+        aria-label={t("electricity.quality")}
+      >
+        <thead className="text-muted-foreground">
+          <tr>
+            <th scope="col" className="w-1/3 text-start font-medium">
+              {t("electricity.qualityStatus")}
+            </th>
+            <th scope="col" className="text-end font-medium">
+              {t("electricity.qualityTotal")}
+            </th>
+            <th scope="col" className="text-end font-medium">
+              CPU
+            </th>
+            <th scope="col" className="text-end font-medium">
+              GPU
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {rows.map(([field, label]) => (
+            <tr key={field}>
+              <th scope="row" className="py-1 text-start font-normal">
+                {label}
+              </th>
+              <td>
+                <bdi>{coveragePercent(percent, quality, field)}</bdi>
+              </td>
+              <td>
+                <bdi>{coveragePercent(percent, quality.cpu, field)}</bdi>
+              </td>
+              <td>
+                <bdi>{coveragePercent(percent, quality.gpu, field)}</bdi>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function EventLog({
+  rows,
+  zone,
+  seconds,
+  label,
+}: {
+  rows: GapReport["rows"] | NonNullable<GapReport["interpolations"]>;
+  zone: string;
+  seconds: Intl.NumberFormat;
+  label: string;
+}) {
+  const t = useT();
   const clock = new Intl.DateTimeFormat(getLocale(), {
     timeZone: zone,
     hour: "2-digit",
@@ -349,11 +508,6 @@ function GapResults({
     timeZoneName: "shortOffset",
     hourCycle: "h23",
   });
-  const seconds = new Intl.NumberFormat(getLocale(), {
-    style: "unit",
-    unit: "second",
-    maximumFractionDigits: 3,
-  });
   const sources = {
     cpu: "CPU",
     gpu: "GPU",
@@ -361,67 +515,59 @@ function GapResults({
     clock: t("electricity.gapClock"),
     pause: t("electricity.gapPause"),
     recovery: t("electricity.gapRecovery"),
+    cadence: t("electricity.interpolationCadence"),
+    fallback: t("electricity.interpolationFallback"),
   };
   return (
-    <>
-      {!report.missing ? (
-        <output>
-          {t(
-            report.measured ? "electricity.gapEmpty" : "electricity.noReadings",
-          )}
-        </output>
-      ) : (
-        <p>
-          {t("electricity.missing")} · {seconds.format(report.missing)}
-        </p>
-      )}
-      {(report.estimated ?? estimated) && (
-        <p className="text-muted-foreground">{t("electricity.estimated")}</p>
-      )}
-      {report.truncated && (
-        <p className={warning}>{t("electricity.gapTruncated")}</p>
-      )}
-      {missingDetails(report) && (
-        <p className={warning}>{t("electricity.gapUnknown")}</p>
-      )}
-      {report.rows.length > 0 && (
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the full interval list.
-        <div className="max-h-56 overflow-y-auto" tabIndex={0}>
-          <table
-            className="w-full table-fixed text-end tabular-nums"
-            aria-label={t("electricity.missing")}
-          >
-            <thead className="text-muted-foreground">
-              <tr>
-                <th scope="col" className="text-start font-medium">
-                  {t("electricity.gapStart")}
-                </th>
-                <th scope="col" className="px-1 text-end font-medium">
-                  {t("electricity.gapDuration")}
-                </th>
-                <th scope="col" className="text-end font-medium">
-                  {t("electricity.gapSource")}
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {report.rows.map((row, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: clock rollbacks can create identical intervals and rows have no local state.
-                <tr key={i}>
-                  <th scope="row" className="py-1 text-start font-normal">
-                    <bdi>
-                      {row.reason === "clock" && "≈ "}
-                      {clock.format(row.start)}
-                    </bdi>
-                  </th>
-                  <td className="px-1">{seconds.format(row.seconds)}</td>
-                  <td>{sources[row.reason]}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </>
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the full interval list.
+    <div className="max-h-56 overflow-y-auto" tabIndex={0}>
+      <table
+        className="w-full table-fixed text-end tabular-nums"
+        aria-label={label}
+      >
+        <thead className="text-muted-foreground">
+          <tr>
+            <th scope="col" className="text-start font-medium">
+              {t("electricity.gapStart")}
+            </th>
+            <th scope="col" className="px-1 text-end font-medium">
+              {t("electricity.gapDuration")}
+            </th>
+            <th scope="col" className="text-end font-medium">
+              {t("electricity.gapSource")}
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {rows.map((row, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: clock rollbacks can create identical intervals and rows have no local state.
+            <tr className="align-top" key={i}>
+              <th scope="row" className="py-1 text-start font-normal">
+                <bdi>
+                  {row.reason === "clock" && "≈ "}
+                  {clock.format(row.start)}
+                </bdi>
+              </th>
+              <td className="px-1 py-1">
+                {row.seconds < 0.001 && "<"}
+                {seconds.format(Math.max(0.001, row.seconds))}
+              </td>
+              <td className="py-1">
+                {"source" in row ? (
+                  <>
+                    {sources[row.source]}
+                    <span className="block text-muted-foreground">
+                      {sources[row.reason]}
+                    </span>
+                  </>
+                ) : (
+                  sources[row.reason]
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

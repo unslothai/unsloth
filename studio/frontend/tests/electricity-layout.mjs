@@ -140,7 +140,7 @@ const out = await build({
         if (
           id === "@/i18n" ||
           id === "@/lib/native-files" ||
-          id.endsWith("/settings-dialog-store") ||
+          id === "@/features/settings" ||
           id === "./energy-collector"
         )
           return "\0" + id;
@@ -151,7 +151,7 @@ const out = await build({
           return 'export const getLocale=()=>"en",useT=()=>k=>window.messages[k.split(".")[1]]';
         if (id === "\0@/lib/native-files")
           return 'export const downloadBlobStreaming=()=>{throw Error("unexpected export")},isDownloadCancelled=()=>false';
-        if (id.endsWith("/settings-dialog-store"))
+        if (id === "\0@/features/settings")
           return "export const useSettingsDialogStore={}";
         if (id === "\0./energy-collector")
           return 'export const usePower=f=>f({revision:window.revision||0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}; export const guardArchive=removeDays,readArchive=removeDays,removeArchiveDays=removeDays,guardUsage=removeDays,readUsage=removeDays,readGaps=removeDays';

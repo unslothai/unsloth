@@ -12,6 +12,13 @@ export type MeterHealth = {
 };
 
 const reasons = ["cpu", "gpu", "both", "clock", "pause", "recovery"] as const;
+type Coverage = { measured: number; interpolated: number; missing: number };
+type Quality = Coverage & {
+  cpu: Coverage | null;
+  gpu: Coverage | null;
+  partial?: boolean;
+};
+type Interval = { start: number; end: number; seconds: number };
 export type GapReport = {
   day: string;
   revision: number;
@@ -20,12 +27,13 @@ export type GapReport = {
   measured: number;
   estimated?: boolean;
   truncated: boolean;
-  rows: {
-    start: number;
-    end: number;
-    seconds: number;
-    reason: (typeof reasons)[number];
-  }[];
+  rows: (Interval & { reason: (typeof reasons)[number] })[];
+  quality?: Quality | null;
+  interpolations?: (Interval & {
+    source: "cpu" | "gpu";
+    reason: "cadence" | "fallback";
+  })[];
+  interpolationTruncated?: boolean;
 };
 
 function timestamp(value: number) {
@@ -52,6 +60,67 @@ export function validHealth(
   );
 }
 
+function validInterval(row: Interval) {
+  return (
+    row &&
+    timestamp(row.start) &&
+    timestamp(row.end) &&
+    row.end > row.start &&
+    Number.isFinite(row.seconds) &&
+    row.seconds > 0
+  );
+}
+
+function duration(c: Coverage) {
+  return c.measured + c.interpolated + c.missing;
+}
+
+function validCoverage(c: Coverage) {
+  return (
+    c &&
+    [c.measured, c.interpolated, c.missing, duration(c)].every(
+      (n) => Number.isFinite(n) && n >= 0,
+    )
+  );
+}
+
+// Older servers have no breakdown. A partial day excludes legacy time from
+// all denominators, and each sensor counts only the time it was selected.
+function validQuality({ quality: q, measured, missing }: GapReport) {
+  if (q == null) return true;
+  if (
+    !validCoverage(q) ||
+    (q.partial !== undefined && typeof q.partial !== "boolean")
+  )
+    return false;
+  const epsilon = 1e-6;
+  const measuredDiff = measured - (q.measured + q.interpolated);
+  const missingDiff = missing - q.missing;
+  return (
+    measuredDiff >= -epsilon &&
+    missingDiff >= -epsilon &&
+    (q.partial || (measuredDiff <= epsilon && missingDiff <= epsilon)) &&
+    [q.cpu, q.gpu].every(
+      (c) =>
+        c === null ||
+        (validCoverage(c) && duration(c) <= duration(q) + epsilon),
+    )
+  );
+}
+
+export function coveragePercent(
+  format: Intl.NumberFormat,
+  c: Coverage | null | undefined,
+  field: keyof Coverage,
+) {
+  if (!c || duration(c) === 0) return "—";
+  const ratio = c[field] / duration(c);
+  // A short outage on a busy day should never look like full coverage.
+  if (ratio > 0 && ratio < 0.0001) return `<${format.format(0.0001)}`;
+  if (ratio < 1 && ratio > 0.9999) return `>${format.format(0.9999)}`;
+  return format.format(ratio);
+}
+
 export function checkGaps(
   report: GapReport,
   day: string,
@@ -71,15 +140,20 @@ export function checkGaps(
     !Array.isArray(report.rows) ||
     report.rows.length > 128 ||
     !report.rows.every(
-      (row) =>
-        row &&
-        timestamp(row.start) &&
-        timestamp(row.end) &&
-        row.end > row.start &&
-        Number.isFinite(row.seconds) &&
-        row.seconds > 0 &&
-        reasons.includes(row.reason),
-    )
+      (row) => validInterval(row) && reasons.includes(row.reason),
+    ) ||
+    !validQuality(report) ||
+    (report.interpolationTruncated !== undefined &&
+      typeof report.interpolationTruncated !== "boolean") ||
+    (report.interpolations !== undefined &&
+      (!Array.isArray(report.interpolations) ||
+        report.interpolations.length > 128 ||
+        !report.interpolations.every(
+          (row) =>
+            validInterval(row) &&
+            ["cpu", "gpu"].includes(row.source) &&
+            ["cadence", "fallback"].includes(row.reason),
+        )))
   )
     throw Error("server");
   return report;

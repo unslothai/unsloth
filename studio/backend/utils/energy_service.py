@@ -915,7 +915,7 @@ class EnergyService:
             disk = self._editable(self._identity(scope), expected).disk
             row = disk["history"]["days"].get(day, {})
             summary = row.get("sum", {})
-            return dict(
+            report = dict(
                 day = day,
                 timezone = disk["timezone"],
                 revision = disk["revision"],
@@ -925,6 +925,24 @@ class EnergyService:
                 truncated = bool(row.get("gapsTruncated")),
                 rows = [dict(gap) for gap in row.get("gaps", ())],
             )
+            if quality := row.get("quality"):
+                report.update(
+                    quality = deepcopy(quality),
+                    interpolations = sorted(
+                        (dict(event) for event in row.get("interpolations", ())),
+                        key = lambda event: event["start"],
+                    ),
+                    interpolationTruncated = bool(row.get("interpolationTruncated")),
+                )
+                # A cross-midnight quote can carry yesterday's estimate into
+                # today's price. This report describes this date's sensors only.
+                interpolated = any(
+                    quality[name] and quality[name]["interpolated"] for name in ("cpu", "gpu")
+                )
+                report["estimated"] = interpolated or bool(
+                    quality.get("partial") and report["estimated"]
+                )
+            return report
 
     def usage(self, scope, period, first, last, expected):
         if not self.directory or scope[0] != OWNER_ACCOUNT_ID:

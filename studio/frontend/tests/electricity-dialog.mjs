@@ -38,6 +38,20 @@ const activityTests = String.raw`
     });
     const data={day:query.day,timezone:"Europe/Moscow",revision,missing:dailyMissing,
       measured:3600,estimated:interpolated,truncated:!capture,rows,...gapFault};
+    if(!gapFault){
+      const seconds=3600+dailyMissing;
+      const start=Date.parse(query.day+"T06:00:00Z");
+      Object.assign(data,{
+        estimated:true,
+        quality:{measured:3594,interpolated:6,missing:dailyMissing,
+          cpu:{measured:3600.75,interpolated:1.25,missing:seconds-3602},
+          gpu:{measured:3596.25,interpolated:4.75,missing:seconds-3601}},
+        interpolations:[
+          {start,end:start+1250,source:"cpu",reason:"cadence",seconds:1.25},
+          {start:start+13500000,end:start+13504750,source:"gpu",reason:"fallback",seconds:4.75}],
+        interpolationTruncated:!capture,
+      });
+    }
     if(gapHold)return new Promise(resolve=>{releaseGap=()=>resolve(Response.json(data))});
     return Response.json(data);
   }
@@ -78,6 +92,16 @@ const activityTests = String.raw`
       await date("2026-01-30");
     }
     await until(()=>compare.querySelectorAll("table").length===2&&find("tbody"),"health panels");
+    const tableFor=key=>[...gaps.querySelectorAll("table")].find(el=>el.getAttribute("aria-label")===msg(key));
+    const details=tableFor("missing").querySelector("tbody");
+    const coverage=tableFor("quality");
+    const events=tableFor("interpolationLog");
+    const ratio=n=>new Intl.NumberFormat(language,{style:"percent",maximumFractionDigits:2}).format(n);
+    const cells=[...coverage.querySelectorAll("tbody td")].map(el=>el.innerText);
+    check(cells.length===9&&cells[0]===ratio(3594/3636)&&cells[4]===ratio(1.25/3636)&&cells[8]===ratio(35/3636),
+      "separate meter, CPU and GPU denominators");
+    check(events.innerText.includes(msg("interpolationCadence"))&&events.innerText.includes(msg("interpolationFallback"))&&
+      events.innerText.includes("09:00:00")&&!details.innerText.includes("09:00:00"),"interpolation log separate from missing time");
     if(diagnosticCapture) {
       container.querySelector(".energy-usage summary").click();
       await document.fonts.ready;
@@ -94,13 +118,15 @@ const activityTests = String.raw`
     check(visiblePrice(priceCells[0])==="—"&&priceCells[0].innerText.includes(msg("missing")),
       "unmeasured intervals cannot be priced as interpolation");
     check(gapCalls.length===1&&gapCalls[0].query.day===today&&gapCalls[0].query.expected==="1"&&
-      find("input").value===today&&find("tbody").innerText.includes("08:10:00")&&
-      find("tbody").innerText.includes(msg("gapClock"))&&find("tbody").innerText.includes("CPU + GPU")&&
+      find("input").value===today&&details.innerText.includes("08:10:00")&&
+      details.innerText.includes(msg("gapClock"))&&details.innerText.includes("CPU + GPU")&&
       gaps.innerText.includes(msg("gapUnknown")),"meter date, source or missing details");
-    check(gaps.innerText.includes(msg("gapTruncated")),"truncated list");
+    check(gaps.innerText.split(msg("gapTruncated")).length===3,"truncation reported separately");
     for(const width of [320,390,540,768,1024,1366]) {
       container.style.width=width+"px";
       await frame();
+      if(width>=768)check(Math.abs(details.getBoundingClientRect().top-
+        events.querySelector("tbody").getBoundingClientRect().top)<1,"aligned event tables");
       check([area,...area.querySelectorAll("input,button,table,summary")].every(el=>
         el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=width+1),"health overflow "+width);
     }
@@ -126,6 +152,7 @@ const activityTests = String.raw`
     gapFault.measured=123;
     await date("2026-02-26");
     await until(()=>gaps.innerText.includes(msg("gapEmpty")),"measured day with no gaps");
+    check(gaps.innerText.includes(msg("qualityUnknown"))&&!tableFor("quality"),"legacy day without invented coverage");
     gapFault=503;
     find("button").click();
     await until(()=>find("[role=alert] button"),"gap error");
@@ -159,6 +186,15 @@ const activityTests = String.raw`
     await until(()=>gaps.innerText.includes(msg("estimated")),"interpolation after a complete reading");
     check(gapCalls.length===afterFirst+1&&gaps.innerText.includes(msg("gapEmpty"))&&
       !find("tbody")&&visiblePrice(priceCells[0])==="≈ 2.32 $","interpolation is not a missing interval");
+    const newer={measured:24,interpolated:1,missing:0};
+    dailySeconds=gapFault.measured=30;
+    gapFault.quality={...newer,partial:true,cpu:null,gpu:newer};
+    gapFault.interpolations=[];gapFault.interpolationTruncated=true;tick();
+    await until(()=>gaps.innerText.includes(msg("qualityPartial")),"coverage refresh after 30 seconds");
+    check(gaps.innerText.includes(msg("interpolationLog"))&&gaps.innerText.includes(msg("gapTruncated"))&&
+      !tableFor("interpolationLog"),"interpolation detail unavailable after recovery");
+    const updated=[...tableFor("quality").querySelectorAll("tbody td")].map(el=>el.innerText);
+    check(updated[0]===ratio(24/25)&&updated[1]==="—"&&updated[5]===ratio(1/25),"partial day uses only available intervals");
     find("summary").click();
     compare.querySelector("summary").click();
     container.style.width="320px";
@@ -537,7 +573,20 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
      await click(zones());
      await click(form.querySelectorAll(".energy-presets button")[3]);
      await click(zones().nextElementSibling);
-     parent.postMessage({start,rates:form.querySelectorAll(".energy-rate input").length,disabled:save.disabled},location.origin);
+     const result={start,rates:form.querySelectorAll(".energy-rate input").length,disabled:save.disabled};
+     const times=()=>form.querySelectorAll(".energy-row input");
+     const time=times()[1];
+     time.focus();
+     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(time,"0830");
+     time.dispatchEvent(new Event("input",{bubbles:true}));
+     await frame();
+     if(times()[1]!==time||time.value!=="08:30"||document.activeElement!==time)throw Error("time mask lost focus");
+     await click(form.querySelector(".energy-row button"));
+     if(times()[2]!==time)throw Error("split lost the following time field");
+     const second=form.querySelectorAll(".energy-rate input")[1];
+     await click(form.querySelector(".energy-rate").nextElementSibling);
+     if(form.querySelector(".energy-rate input")!==second)throw Error("delete replaced the following price field");
+     parent.postMessage(result,location.origin);
    } catch (error) {parent.postMessage({error:String(error)},location.origin)}
    return;
  }
@@ -754,7 +803,7 @@ try {
             [...args, "--dump-dom", new URL("/test?server&" + language, url).href], options);
           assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
             language + " server totals, waiting generation, narrow prices and owner usage");
-          if (output) for(const [w,h] of [[980,950],[390,1440]]) await run(process.env.CHROMIUM, [
+          if (output) for(const [w,h] of [[980,1050],[390,language==="ru"?1560:1440]]) await run(process.env.CHROMIUM, [
             ...args.filter(x => !x.startsWith("--window-size=")), "--window-size="+w+","+h,
             "--screenshot=" + join(output, "health-" + language + "-" + w + ".png"),
             new URL("/test?server&capture&diagnostics&" + language+"&width="+w, url).href,
