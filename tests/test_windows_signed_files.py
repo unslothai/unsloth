@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Signed copies take the place of unsigned libraries before Smart App Control judges them. No Windows needed."""
+
+import hashlib
+import importlib.util
+import json
+import os
+import struct
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_signed_files.py"
+
+
+def _library(text, signed = False):
+    """The headers of a 64-bit Windows library, with or without a certificate table."""
+    head = bytearray(b"MZ" + bytes(0x3A) + struct.pack("<I", 0x40) + b"PE\0\0" + bytes(20 + 240))
+    struct.pack_into("<H", head, 0x40 + 24, 0x20B)
+    if signed:
+        struct.pack_into("<II", head, 0x40 + 24 + 112 + 32, 0x400, 0x100)
+    return bytes(head) + text.encode()
+
+
+def _sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class _Place:
+    """An environment with one package, and the list and pack that hold its signed copies."""
+
+    def __init__(self, folder):
+        self.site = folder / "Lib" / "site-packages"
+        self.old = {"pkg/_a.pyd": _library("a"), "pkg.libs/b.dll": _library("b")}
+        self.new = {name: _library(name, signed = True) for name in self.old}
+        self.pack, self.list = folder / "pkg.zip", folder / "signed_files.json"
+        for name, raw in self.old.items():
+            (self.site / name).parent.mkdir(parents = True, exist_ok = True)
+            (self.site / name).write_bytes(raw)
+        self.publish()
+
+    def publish(self):
+        with zipfile.ZipFile(self.pack, "w") as z:
+            for name, raw in self.new.items():
+                z.writestr(name, raw)
+        raw = self.pack.read_bytes()
+        files = {name: [_sha(self.old[name]), _sha(self.new[name])] for name in self.old}
+        pack = {
+            "url": self.pack.as_uri(),
+            "size": len(raw),
+            "sha256": _sha(raw),
+            "files": files,
+        }
+        self.list.write_text(json.dumps({"version": 1, "packs": {"pkg-1-cp313-win_amd64": pack}}))
+
+    def now(self):
+        return {name: (self.site / name).read_bytes() for name in self.old}
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch):
+    place = _Place(tmp_path)
+    monkeypatch.setenv("UNSLOTH_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("UNSLOTH_SIGNED_FILES_LIST", place.list.as_uri())
+    for name in ("UV_OFFLINE", "HF_HUB_OFFLINE", "UNSLOTH_OFFLINE", "UNSLOTH_SIGNED_FILES"):
+        monkeypatch.delenv(name, raising = False)
+    return place
+
+
+@pytest.fixture
+def load(monkeypatch):
+    def load(on = True):
+        spec = importlib.util.spec_from_file_location("_signed_files_under_test", MODULE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setattr(module, "smart_app_control_is_on", lambda: on)
+        return module
+
+    return load
+
+
+def test_the_first_load_brings_the_whole_package(place, load):
+    signed = load()
+    assert signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.new
+    # Nothing left to do, in this process and in the next one.
+    assert not signed.before_load(str(place.site / "pkg.libs/b.dll"))
+    assert not load().before_load(str(place.site / "pkg/_a.pyd"))
+
+
+def test_nothing_happens_without_smart_app_control(place, load):
+    assert not load(on = False).before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.old
+    assert not (Path(os.environ["UNSLOTH_HOME"])).exists()
+
+
+def test_it_can_be_switched_off(place, load, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SIGNED_FILES", "0")
+    assert not load().before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.old
+
+
+def test_a_changed_file_stays(place, load):
+    mine = _library("built here")
+    (place.site / "pkg.libs/b.dll").write_bytes(mine)
+    assert load().before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == {"pkg/_a.pyd": place.new["pkg/_a.pyd"], "pkg.libs/b.dll": mine}
+
+
+def test_the_cache_of_uv_stays_as_it_is(place, load, tmp_path):
+    cached = tmp_path / "cached.pyd"
+    os.link(place.site / "pkg/_a.pyd", cached)
+    assert load().before_load(str(place.site / "pkg/_a.pyd"))
+    assert cached.read_bytes() == place.old["pkg/_a.pyd"]
+
+
+@pytest.mark.parametrize("fault", ["pack", "member", "gone", "list"])
+def test_a_wrong_download_changes_nothing(place, load, fault):
+    if fault == "pack":
+        place.pack.write_bytes(place.pack.read_bytes() + b"x")
+    elif fault == "member":
+        place.new["pkg/_a.pyd"] += b"x"
+        signed = _sha(_library("other", signed = True))
+        place.publish()
+        data = json.loads(place.list.read_text())
+        for entry in data["packs"].values():
+            entry["files"] = {name: [old, signed] for name, (old, _) in entry["files"].items()}
+        place.list.write_text(json.dumps(data))
+    elif fault == "gone":
+        place.pack.unlink()
+    else:
+        place.list.write_text("not a list")
+    assert not load().before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.old
+    assert not [p for p in place.site.rglob("*") if p.suffix in (".part", ".old")]
+
+
+def test_a_dead_connection_costs_one_start_only(place, load, monkeypatch):
+    place.list.unlink()
+    asked = []
+    for _ in range(3):
+        signed = load()
+        fetch = signed._fetch
+        monkeypatch.setattr(signed, "_fetch", lambda *a: (asked.append(a[0]), fetch(*a))[1])
+        assert not signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert len(asked) == 1
+
+
+def test_offline_uses_the_last_list_and_asks_nothing(place, load, monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    signed = load()
+    monkeypatch.setattr(signed, "_fetch", lambda *a: pytest.fail("asked the network"))
+    assert not signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.old
+
+
+def test_a_file_in_use_is_renamed_aside(place, load, monkeypatch):
+    signed = load()
+    replace, target = os.replace, str(place.site / "pkg/_a.pyd")
+
+    def windows(source, goal):
+        # A loaded library cannot be replaced, only renamed.
+        if goal == target and os.path.exists(goal):
+            raise PermissionError(13, "in use")
+        replace(source, goal)
+
+    monkeypatch.setattr(signed.os, "replace", windows)
+    assert signed.before_load(target)
+    assert place.now() == place.new
+
+
+def test_the_installers_call_covers_a_folder(place, load, capsys):
+    assert load().main([str(place.site)]) == 0
+    assert place.now() == place.new
+    assert capsys.readouterr().out.startswith("2 library files replaced by signed copies")
+
+
+def test_large_files_only_after_a_refusal(place, load, monkeypatch):
+    signed = load()
+    monkeypatch.setattr(signed, "LARGE", 100)
+    assert not signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert signed.before_load(str(place.site / "pkg/_a.pyd"), refused = True)
+    assert place.now() == place.new
+
+
+def test_it_runs_as_a_script_with_the_standard_library_only():
+    done = subprocess.run([sys.executable, "-I", "-S", str(MODULE), "."], capture_output = True)
+    assert done.returncode == 0 and not done.stderr
