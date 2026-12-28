@@ -231,6 +231,8 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
+    "LLAMA_ROWS_AHEAD",
+    "LLAMA_QSA_PROMPT_RANGE",
     *("LLAMA_DFLASH2_P_CUM",) * 3,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)

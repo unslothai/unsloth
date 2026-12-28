@@ -1937,6 +1937,7 @@
 "%s: KV lend: MoE cache kept (LLAMA_KV_LEND_KEEP): %zu of %zu experts stay, %zu moved on the device, %.2f MiB lent back for a moment, %.2f -> %.2f MiB free, %.1f ms cache + %.1f ms KV + %.1f ms reserve",
 "%s: NemoChonk GDP layers roll back rejected drafts in place",
 "%s: NemoChonk MTP draft context keeps its indexer cache",
+"%s: the rows of %s'%s' are gathered ahead of the ubatches, %.2f MiB of pinned memory for each, never shared by two chats (LLAMA_ROWS_AHEAD)",
 "GGML_SCHED_PREFETCH_EXPERTS",
 "GGML_SCHED_PREFETCH_MIN_BATCH",
 "LLAMA_ATTN_ROT_DISABLE",
