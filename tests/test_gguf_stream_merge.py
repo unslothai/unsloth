@@ -1832,7 +1832,7 @@ def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeyp
     gguf = pytest.importorskip("gguf")
     from transformers import AutoModelForCausalLM
 
-    import test_gguf_packed_moe_export as tmoe
+    from tests import test_gguf_packed_moe_export as tmoe
 
     qdir = tmp_path / "qwen35moe"
     qdir.mkdir()
@@ -1938,8 +1938,8 @@ def test_gemma4_moe_and_qwen4exp_mixed_halves_stream_merge(tmp_path):
     import numpy as np
     from transformers import AutoModelForCausalLM
 
-    import test_gguf_packed_gemma4 as tg4
-    import test_gguf_packed_qwen4exp as tq4e
+    from tests import test_gguf_packed_gemma4 as tg4
+    from tests import test_gguf_packed_qwen4exp as tq4e
 
     tg4._skip_unless_supported()
     gdir = tmp_path / "gemma4"
@@ -2100,7 +2100,7 @@ def test_gemma4_moe_and_qwen4exp_mixed_halves_stream_merge(tmp_path):
 def test_deepseek_v41_split_gguf_stream_merge(tmp_path, monkeypatch):
     _skip_unless_packed_experts()
 
-    import test_gguf_packed_deepseek_v41 as tdsv
+    from tests import test_gguf_packed_deepseek_v41 as tdsv
 
     tdsv._skip_unless_supported()
     monkeypatch.setattr(tdsv, "_EXPERT_TYPES", ["Q5_K"] * len(tdsv._EXPERT_TYPES))
