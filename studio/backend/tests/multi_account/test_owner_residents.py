@@ -88,6 +88,35 @@ def test_owner_resident_ids_change_on_a_same_name_gguf_reload(monkeypatch):
     assert first["id"] != inference._owner_chat_residents()[0][0]["id"]
 
 
+def test_owner_inventory_lists_accounts_joined_to_a_kept_model(monkeypatch):
+    llama = SimpleNamespace(is_loaded = True, hf_variant = "Q4_K_M", _unload_epoch = 2)
+    slot = model_slots.ExtraSlot(llama, SimpleNamespace(), "alice")
+    # Carol joined an earlier load, and Alice loaded it herself.
+    slot.shared_epochs = {"alice": 2, "bob": 2, "carol": 1}
+    monkeypatch.setattr(model_slots, "slots", [slot])
+    monkeypatch.setattr(model_slots, "visible", lambda: [slot])
+    monkeypatch.setattr(
+        inference,
+        "_loaded_slot_ident",
+        lambda: "a/gguf" if model_slots.routed_slot.get() is slot else None,
+    )
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
+    monkeypatch.setattr(inference, "_llama_public_model_id", lambda backend: "a/gguf")
+    monkeypatch.setattr(
+        inference.auth_storage,
+        "list_accounts",
+        lambda: [
+            {"account_id": name.lower(), "username": name} for name in ("Alice", "Bob", "Carol")
+        ],
+    )
+    monkeypatch.setattr(inference.account_access, "resident_accounts", lambda kind: (None, set()))
+    [(row, listed, _)] = inference._owner_chat_residents()
+    assert listed is slot
+    assert row["loaded_by"] == "Alice"
+    assert row["shared_with"] == ["Bob"]
+
+
 def test_owner_inventory_requires_the_owner_ui_session(accounts):
     from utils.account_context import AccountContext, bind_account, reset_account
 

@@ -25962,7 +25962,13 @@ def _owner_chat_residents(*, include_usage = False):
             variant = None
             runtime = {"npu": (npu, loaded.model)}
 
-        loader, sharers = (primary_loader, primary_sharers) if slot is None else (slot.account, ())
+        if slot is None:
+            loader, sharers = primary_loader, primary_sharers
+        else:
+            # A join is for one load of the kept model (#27105), so an older epoch no longer counts.
+            joins = getattr(slot, "shared_epochs", {})
+            loader = slot.account
+            sharers = {a for a, epoch in list(joins.items()) if epoch == llama._unload_epoch}
         if loader is None and len(names) == 1:
             loader = next(iter(names))
         active = (

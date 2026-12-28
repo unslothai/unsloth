@@ -40,11 +40,12 @@ test("the message names the operation and points at the model's status", () => {
   );
 });
 
-test("only the two padded routes require a payload", () => {
+test("only the padded routes require a payload", () => {
   const labelled = [
     ...chatApi.matchAll(/parseJsonOrThrow<[^>]*>\(\s*response,\s*"([^"]+)"/g),
   ].map((match) => match[1]);
-  assert.deepEqual(labelled, ["Model load", "Model unload"]);
+  // Load, unload, and the owner eject, which is a padded unload.
+  assert.deepEqual(labelled, ["Model load", "Model unload", "Model unload"]);
   assert.ok(chatApi.includes("assertCompletedPaddedBody(body, paddedLabel)"));
 });
 
