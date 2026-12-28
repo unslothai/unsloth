@@ -4523,6 +4523,7 @@ class _ShardReader:
     def get(self, key: str) -> Any:
         from safetensors import safe_open
 
+        raise_if_load_stopped()
         path = self.map[key]
         handle = self._open.get(path)
         if handle is None:
@@ -6303,6 +6304,7 @@ def load_h3_image_vae(root: Path, *, dtype: Any = None) -> Any:
     for path in files:
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
             for key in f.keys():
+                raise_if_load_stopped()
                 tensor = f.get_tensor(key)
                 pairs = (
                     convert_native_vae_tensor(key, tensor, heads, head_dim)

@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
@@ -2594,6 +2595,7 @@ def attach_to_pipeline(
             local_files_only = local_files_only,
         )
     except Exception as exc:  # noqa: BLE001
+        raise_if_load_stopped()
         if not dev:
             raise
         logger.warning(
