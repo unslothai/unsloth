@@ -1141,6 +1141,11 @@ export const en = {
     showPrompt: "Show prompt",
     hidePrompt: "Hide prompt",
   },
+  gpuMemoryNotice: {
+    title: "The model is slowed down",
+    description:
+      "Another program is using the graphics card's memory. Close it to get the full speed back.",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "Chat options",

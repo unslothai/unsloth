@@ -431,6 +431,8 @@ from .video_minimax_h3 import (
     fit_h3_reference_image,
     h3_conditioning_mode,
     h3_denoiser_component,
+    h3_keyframe_canvas,
+    h3_start_shape_enabled,
     h3_transformer_resident_gb,
     h3_transformer_task,
 )
@@ -22618,6 +22620,14 @@ class VideoBackend:
 
         if (width is None or height is None) and first is not None and i2v_pipeline:
             width, height = first_frame_canvas(fam, *first.size)
+        elif (
+            width is None
+            and height is None
+            and fam.keyframes_keep_canvas
+            and (first is not None or last is not None)
+            and h3_start_shape_enabled()
+        ):
+            width, height = h3_keyframe_canvas(first if first is not None else last)
         else:
             default_w, default_h = (
                 fam.resolution_presets[0] if fam.resolution_presets else (768, 512)
@@ -23827,6 +23837,8 @@ class VideoBackend:
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
                 "keyframe_keeps_canvas": bool(getattr(fam, "keyframes_keep_canvas", False)),
+                "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
+                or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
                 "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
