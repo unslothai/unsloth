@@ -58,14 +58,31 @@ def _others_mib(ordinal: Optional[int]) -> Optional[int]:
         return None
 
 
-def _on_disk(reference: str, filename: Optional[str]) -> Optional[tuple]:
+def _video_companions(family: Any, picked: str) -> tuple[str, ...]:
+    if getattr(family, "is_moe", False):
+        from .video_moe_pair import moe_partner_filename
+        partner = moe_partner_filename(picked)
+        return (partner,) if partner else ()
+    name = getattr(family, "name", None)
+    if name == "minimax-h3":
+        from .video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE, h3_text_encoder_filename
+        return (h3_text_encoder_filename(picked), H3_VIDEO_VAE, H3_AUDIO_VAE)
+    if name == "ltx-2.5":
+        from .video_ltx25 import LTX25_SINGLE_COMPANIONS
+        return LTX25_SINGLE_COMPANIONS
+    return ()
+
+
+def _on_disk(
+    reference: str,
+    filename: Optional[str],
+    family: Any = None,
+) -> Optional[tuple]:
     path = Path(reference).expanduser()
     if path.exists():
-        files = [path]
-        if path.is_dir():
-            files = (
-                [path / filename] if filename else sorted(path.glob("*")) + sorted(path.glob("*/*"))
-            )
+        folder, picked = (path, filename) if path.is_dir() else (path.parent, path.name)
+        files = [folder / picked] if picked else sorted(path.glob("*")) + sorted(path.glob("*/*"))
+        files += [folder / name for name in _video_companions(family, picked or "")]
         return tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.is_file())
     if reference.count("/") != 1:
         return None
@@ -125,6 +142,7 @@ def load_key(
     request: Any,
     ordinal: Optional[int],
     engine: Any = None,
+    video_family: Any = None,
 ) -> Optional[LoadKey]:
     """None: never the same load. LoRAs reload: their files change by training, their weights by request."""
     if (os.environ.get(KEEP_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
@@ -137,8 +155,11 @@ def load_key(
         refs = _component_files(request)
         for ref in (request.base_repo, getattr(request, "transformer_prequant_path", None)):
             if ref:
-                refs[ref] = (ref, None)
+                # Not the bare name: the checkpoint can lie in the same folder.
+                refs[f"base {ref}"] = (ref, None)
         refs[request.model_path] = (request.model_path, request.gguf_filename)
+        if video_family is not None:
+            refs[request.model_path] += (video_family,)
         with upcoming_load_budget() as budget:
             pass
         return LoadKey(

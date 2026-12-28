@@ -83,6 +83,9 @@ SAME = (
     (QWEN4_12, "b_3072"),
     (IQ3_12, "ub_1536"),
     (IQ3_12_R32, "b_3072"),
+    # Without the repair both start a larger micro-batch with fewer switches.
+    (IQ3_12_R32, "ctx"),
+    (QWEN4_WIN, "ctx"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -122,7 +125,6 @@ def plans(tmp_path_factory):
         *(
             p
             for p in (
-                QWEN4_WIN + "ctx",
                 QWEN38 + "double",
                 QWEN38 + "ctx_4slots",
                 R9700 + "ub_1024",
@@ -216,7 +218,7 @@ def test_more_context_is_not_worth_slots(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    for cell in (MUSE + "kv_4slots", QWEN38 + "double", QWEN4_WIN + "ctx"):
+    for cell in (MUSE + "kv_4slots", QWEN38 + "double"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
     assert _facts(on[MUSE + "kv_4slots"])[2] == 4
@@ -434,6 +436,16 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
     assert again.value.tries == (L._AsAutoTry(),)
+
+
+def test_values_that_are_all_autos_own_start_its_launch():
+    own = OWN._replace(drafter = True, draft_depth = 2, ubatch = 2048)
+    whole = (L._AsAutoTry(all_auto = True),)
+    assert _verdict(L._AsAutoPlan(own, whole), AUTO_FACTS) == "auto"
+    assert _verdict(L._AsAutoPlan(own), AUTO_FACTS) == "own"
+    switches = {"launch": ((), frozenset({"LLAMA_KV_LEND": "8192"}.items()))}
+    for more in ({"slots": 4}, {"drafter_declined": True}, {"resident": True}, switches):
+        assert _verdict(L._AsAutoPlan(own._replace(**more), whole), AUTO_FACTS) == "own", more
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():

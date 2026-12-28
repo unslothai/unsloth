@@ -652,6 +652,40 @@ def rloo_trainer_safe_sequence_ratio(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
+def _unsloth_rloo_mark_scored(trainer):
+    """Store the scored step on state (None when off or stochastic): a second train() replaces state while buffered answers carry over."""
+    import os
+    from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
+
+    on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    on = on and not grpo_policy_is_stochastic(trainer.model)
+    trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
+
+
+def rloo_trainer_on_policy_ratio(function_name, function):
+    """Keep the ratio exactly 1 until the first update: bf16 rounds scoring and training batches differently."""
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]*)generation_batch = self\._generate_and_score_completions\(generation_batch\)$",
+            r"\g<0>\n\1_unsloth_rloo_mark_scored(self)",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_compute_loss":
+        return re.sub(
+            r"^([ \t]*)log_ratio = logps - old_logps$",
+            r"\1if self.model.training and getattr(self.state, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
+            r"\1    old_logps = logps.detach()\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
+    return function
+
+
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_rloo_mark_scored))
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_on_policy_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (

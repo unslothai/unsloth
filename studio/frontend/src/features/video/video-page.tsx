@@ -5578,6 +5578,7 @@ function VideoGenerator({
                     mayStay={videoLoraMayStay(loraSelection, status)}
                     reloadNeeded={loraReloadNeeded}
                     strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
+                    suggested={status?.suggested_lora}
                     reloadDisabled={busy !== null || clipHere || !canReapply}
                     onReload={handleReapply}
                   />
