@@ -6536,6 +6536,11 @@ class _LaunchFacts(NamedTuple):
             and (ours != theirs or self.fit_target_mib < own.fit_target_mib)
         )
 
+    def keeps_switches(self, own: "_LaunchFacts") -> bool:
+        """The rest may differ when every value set by hand is Auto's own: a smaller micro-batch or K/V type is Auto's choice for this card."""
+        ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
+        return self.resident >= own.resident and theirs.keys() <= ours.keys()
+
     def same_server(self, own: "_LaunchFacts") -> bool:
         ours, theirs = (
             (last_arguments(f.launch[0]), f.launch[1:], f.kv_types, f.prompt_cache_mib)
@@ -6733,9 +6738,11 @@ class _AsAutoPlan(Exception):
             if same_kv or self.now.keep_kv:
                 raise self.again(tries = rest)
             raise self.again(tries = (self.now._replace(keep_kv = True), *rest))
+        repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
-            or auto.gives_back(own, self._repeats_auto(auto, same and same_kv))
+            or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
+            or auto.gives_back(own, repeats)
         )
         if same and same_kv and not kept:
             return
