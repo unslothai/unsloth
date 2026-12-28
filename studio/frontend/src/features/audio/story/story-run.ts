@@ -281,7 +281,11 @@ function keptOf(was: StoryJob, job: StoryJob): Pick<StoryRun, "joined" | "clips"
       return (
         old.title === title &&
         old.lines.length === lines.length &&
-        old.lines.every((line, l) => keyOf(line, was) === keyOf(lines[l], job))
+        old.lines.every(
+          (line, l) =>
+            keyOf(line, was) === keyOf(lines[l], job) &&
+            (l === lines.length - 1 || line.gap === lines[l].gap),
+        )
       );
     });
     if (at >= 0) moved.set(left.splice(at, 1)[0], to);
