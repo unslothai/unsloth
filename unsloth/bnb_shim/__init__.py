@@ -627,25 +627,35 @@ def refuse_int8(load_in_8bit):
         raise RuntimeError(INT8_MESSAGE)
 
 
+def _vllm_serves_4bit():
+    """vLLM's 4-bit loader is content with the stand-in; its layers need Unsloth's kernels on this card."""
+    try:
+        from unsloth_zoo.vllm_nf4 import serves_without_bitsandbytes
+        return serves_without_bitsandbytes()
+    except Exception:  # an older unsloth_zoo beside this unsloth
+        return False
+
+
 def vllm_blocked(
     model_name, load_in_4bit, load_in_8bit, load_in_16bit, full_finetuning, quantization_config
 ):
-    """vLLM's bitsandbytes loader needs the native library."""
+    """vLLM's bitsandbytes loader needs the native library for 8-bit, and for 4-bit on cards where
+    Unsloth's kernels were not timed in it."""
     if not is_shim():
         return False
-    if load_in_8bit:
-        return True
     config = quantization_config
     if isinstance(config, dict):
-        wants = (
-            config.get("load_in_4bit")
-            or config.get("load_in_8bit")
-            or "bitsandbytes" in str(config.get("quant_method", ""))
-        )
-    elif config is not None:
-        wants = getattr(config, "load_in_4bit", False) or getattr(config, "load_in_8bit", False)
+        four, eight = config.get("load_in_4bit"), config.get("load_in_8bit")
+        four = four or "bitsandbytes" in str(config.get("quant_method", ""))
     else:
-        wants = False
-    if wants or "bnb" in str(model_name).lower():
+        four = getattr(config, "load_in_4bit", False)
+        eight = getattr(config, "load_in_8bit", False)
+    if load_in_8bit or eight:
         return True
-    return bool(load_in_4bit) and not load_in_16bit and not full_finetuning
+    if (
+        four
+        or "bnb" in str(model_name).lower()
+        or (load_in_4bit and not load_in_16bit and not full_finetuning)
+    ):
+        return not _vllm_serves_4bit()
+    return False

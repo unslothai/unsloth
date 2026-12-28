@@ -614,9 +614,16 @@ def test_auto_with_gpu_needs_no_torch_metadata():
     assert out is True
 
 
-def test_vllm_gate_and_int8_refusal():
+@pytest.mark.parametrize("card", ["timed", "not timed", "older unsloth_zoo"])
+def test_vllm_gate_and_int8_refusal(card):
     out = run(
-        """
+        f"""
+        import types
+        nf4 = types.ModuleType("unsloth_zoo.vllm_nf4")
+        if {card!r} != "older unsloth_zoo":
+            nf4.serves_without_bitsandbytes = lambda: {card == "timed"}
+        sys.modules["unsloth_zoo"] = types.ModuleType("unsloth_zoo")
+        sys.modules["unsloth_zoo.vllm_nf4"] = nf4
         shim.install()
         g = shim.vllm_blocked
         try:
@@ -624,20 +631,24 @@ def test_vllm_gate_and_int8_refusal():
             int8 = "allowed"
         except RuntimeError:
             int8 = "refused"
-        print("OUT " + json.dumps({
+        print("OUT " + json.dumps({{
             "4bit": g("unsloth/Qwen3-0.6B", True, False, False, False, None),
             "prequantized_name": g("unsloth/Qwen3-0.6B-unsloth-bnb-4bit", False, False, False, False, None),
-            "bnb_config": g("org/model", False, False, False, False, {"load_in_4bit": True}),
+            "bnb_config": g("org/model", False, False, False, False, {{"load_in_4bit": True}}),
+            "8bit": g("unsloth/Qwen3-0.6B", False, True, False, False, None),
+            "8bit_config": g("org/model", False, False, False, False, {{"load_in_8bit": True}}),
             "16bit": g("unsloth/Qwen3-0.6B", True, False, True, False, None),
             "full_ft": g("unsloth/Qwen3-0.6B", True, False, False, True, None),
             "int8": int8,
-        }))
+        }}))
         """
     )
     assert out == {
-        "4bit": True,
-        "prequantized_name": True,
-        "bnb_config": True,
+        "4bit": card != "timed",
+        "prequantized_name": card != "timed",
+        "bnb_config": card != "timed",
+        "8bit": True,
+        "8bit_config": True,
         "16bit": False,
         "full_ft": False,
         "int8": "refused",
