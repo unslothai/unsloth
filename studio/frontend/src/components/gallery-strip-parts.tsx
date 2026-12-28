@@ -108,9 +108,11 @@ export function StripMenu<T extends string>({
   onOpenArchive,
   buttonClassName,
   sort,
+  flat = false,
   children,
 }: {
   active: boolean;
+  flat?: boolean;
   noun: string;
   narrowed: boolean;
   shelf: string;
@@ -127,6 +129,16 @@ export function StripMenu<T extends string>({
   const [open, setOpen] = useState(false);
   const byKeyboard = useRef(false);
   const shown = filter === filters[0]?.value ? null : filters.find((item) => item.value === filter)?.label;
+  const choices = (
+    <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
+      {filters.map((item) => (
+        <DropdownMenuRadioItem key={item.value} value={item.value}>
+          <MenuIcon icon={item.icon} />
+          {item.label}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
   const label = shown ? `Options for ${noun}, showing ${shown.toLowerCase()}` : `Options for ${noun}`;
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
@@ -156,7 +168,13 @@ export function StripMenu<T extends string>({
         {children}
         {children && <DropdownMenuSeparator />}
         {sort}
-        {filters.length > 0 && (
+        {flat && (
+          <>
+            <DropdownMenuSeparator />
+            {choices}
+          </>
+        )}
+        {!flat && filters.length > 0 && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <MenuIcon icon={ViewIcon} />
@@ -166,14 +184,7 @@ export function StripMenu<T extends string>({
               </span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
-              <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
-                {filters.map((item) => (
-                  <DropdownMenuRadioItem key={item.value} value={item.value}>
-                    <MenuIcon icon={item.icon} />
-                    {item.label}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
+              {choices}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
