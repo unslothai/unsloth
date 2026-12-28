@@ -390,13 +390,18 @@ def test_a_lost_second_server_loads_again_once_it_could_start(client, engine, na
 
 
 @pytest.mark.parametrize(
-    "free, hooks, loads",
-    [(15_000, False, 2), (3_200, False, 1), (15_000, True, 1)],
-    ids = ["free again", "still busy", "never copied"],
+    "free, util, hooks, loads",
+    [
+        (15_000, 0.0, False, 2),
+        (3_200, 0.0, False, 1),
+        (15_000, 95.0, False, 1),
+        (15_000, 0.0, True, 1),
+    ],
+    ids = ["free again", "still full", "still computing", "never copied"],
 )
 @pytest.mark.parametrize("fallback", [False, True])
 def test_a_lost_copy_loads_again_once_the_second_card_is_free(  # noqa: F811
-    client, engine, monkeypatch, free, hooks, loads, fallback
+    client, engine, monkeypatch, free, util, hooks, loads, fallback
 ):
     _load(client)
     pipe = engine._state.pipe = type("Pipe", (), {})()
@@ -419,8 +424,36 @@ def test_a_lost_copy_loads_again_once_the_second_card_is_free(  # noqa: F811
     assert (pipe in mg._CFG_ROUTERS) is not fallback
     assert "no longer idle" in router.disabled_reason or hooks, router.disabled_reason
     room[0] = free
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: util)
     _load(client)
     assert engine._load_token == loads
+
+
+@pytest.mark.parametrize(
+    "error, free, back",
+    [
+        (torch.cuda.OutOfMemoryError("CUDA out of memory"), 900, False),
+        (torch.cuda.OutOfMemoryError("CUDA out of memory"), 15_000, True),
+        (RuntimeError("no kernel"), 900, True),
+    ],
+    ids = ["out of memory, still full", "out of memory, free again", "another reason"],
+)
+def test_a_copy_that_ran_out_of_memory_waits_for_room(monkeypatch, error, free, back):
+    def copy():
+        raise error
+
+    pipe = type("Pipe", (), {})()
+    dit = _Dit()
+    router = mg.CfgParallelRouter(dit, primary = "cpu", secondary = "cpu", replica_factory = copy)
+    room = [15_000]
+    monkeypatch.setattr(mg, "_reusable_free_total_mib", lambda _card: (room[0], 15_360))
+    dit.forward = router
+    monkeypatch.setitem(mg._CFG_ROUTERS, pipe, router)
+    _cfg_loop(dit, torch.randn(2, 4), steps = 2)
+    assert str(error) in router.disabled_reason
+    mg.uninstall_cfg_parallel(pipe)
+    room[0] = free
+    assert mg.lost_card_is_back(pipe) is back
 
 
 @pytest.mark.parametrize("edit", [False, True])

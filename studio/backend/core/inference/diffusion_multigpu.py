@@ -5953,9 +5953,11 @@ class CfgParallelRouter:
                     )
                 return self.short_this_render
             if hooked is None:
+                from .diffusion_batched import is_oom_error
+                no_room = isinstance(exc, _NoRoomForCopy) or is_oom_error(exc)
                 self.lost_copy = _LostCopy(
                     self.secondary,
-                    max(1, asked_mib) if isinstance(exc, _NoRoomForCopy) else 0,
+                    max(1, asked_mib) if no_room else 0,
                     int(getattr(self, "own_mib", 0) or 0),
                     bool(getattr(self, "automatic_idle_only", False)),
                 )
@@ -6837,6 +6839,7 @@ def install_cfg_parallel(
                 router.pipe_ref = weakref.ref(pipe) if _weakrefable(pipe) else None
                 try:
                     _CFG_ROUTERS[pipe] = router
+                    _LOST_COPIES.pop(pipe, None)
                 except TypeError:
                     if graph is not None:
                         denoiser.__dict__["forward"] = graph
@@ -6983,12 +6986,16 @@ def lost_card_is_back(pipe: Any) -> bool:
     free, total = _reusable_free_total_mib(lost.card)
     if free is None or total is None:
         return False
-    if lost.idle_only and not _idle_card(
-        DeviceProbe(ordinal = lost.card.index, name = "", total_mib = total, free_mib = free),
-        lost.own_mib,
-    ):
+    if lost.asked_mib + _replica_reserve_mib(free, total) > free:
         return False
-    return lost.asked_mib + _replica_reserve_mib(free, total) <= free
+    if not lost.idle_only:
+        return True
+    card = lost.card.index
+    probe = DeviceProbe(ordinal = card, name = "", total_mib = total, free_mib = free)
+    if not _idle_card(probe, lost.own_mib):
+        return False
+    util = _settled_util_pct(card, _smi_util_pct(card), lost.own_mib)
+    return _idle_card(dataclasses.replace(probe, util_pct = util), lost.own_mib)
 
 
 def release_sequence_split_replica(
