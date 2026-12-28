@@ -1348,16 +1348,17 @@ def test_a_default_branch_run_gets_a_distinct_base() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "the step runs in bash on Linux")
 @pytest.mark.parametrize(
-    "event, moved_on, want",
+    "ref, moved_on, want",
     [
-        ("schedule", False, "previous"),
-        ("schedule", True, "previous"),
-        ("workflow_dispatch", False, "previous"),
+        # The schedule and a run started by hand on main.
+        ("refs/heads/main", False, "previous"),
+        ("refs/heads/main", True, "previous"),
+        ("refs/heads/feature", False, "previous"),
         # A branch without commits of its own: nothing to compare.
-        ("workflow_dispatch", True, None),
+        ("refs/heads/feature", True, None),
     ],
 )
-def test_the_picked_base_when_main_moves_on(tmp_path: Path, event, moved_on, want) -> None:
+def test_the_picked_base_when_main_moves_on(tmp_path: Path, ref, moved_on, want) -> None:
     yaml = pytest.importorskip("yaml")
     workflow = REPO / ".github" / "workflows" / "windows-installer-differential-ci.yml"
     steps = yaml.safe_load(workflow.read_text(encoding = "utf-8"))["jobs"]["resolve"]["steps"]
@@ -1381,7 +1382,7 @@ def test_the_picked_base_when_main_moves_on(tmp_path: Path, event, moved_on, wan
         git(main, "commit", "-q", "--allow-empty", "-m", "three")
 
     output = tmp_path / "output"
-    env = {"EVENT": event, "BASE_INPUT": "", "DEFAULT_BRANCH": "main", "PR_BASE": "", "PR_HEAD": ""}
+    env = {"REF": ref, "BASE_INPUT": "", "DEFAULT_BRANCH": "main", "PR_BASE": "", "PR_HEAD": ""}
     done = subprocess.run(
         ["bash", "-c", script],
         cwd = run,
