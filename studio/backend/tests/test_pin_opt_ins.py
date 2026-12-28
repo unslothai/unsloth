@@ -37,6 +37,7 @@ ALL = (
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "GGML_CUDA_GRAPH_RESERVE_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
@@ -1089,6 +1090,60 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     for backend in ("rocm", "vulkan", "cpu"):
         assert value(backend = backend) is None
     monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
+    assert value() is None
+
+
+def _whole(
+    quant = "Q4_K_M",
+    slots = "4",
+    more = DFLASH,
+):
+    model = f"/m/Qwen4-35B-A3B-UD-{quant}-00001-of-00002.gguf"
+    return ["-m", model, "--parallel", slots, "-ngl", "-1", "--fit", "off", *more]
+
+
+@pytest.mark.parametrize(
+    "args,free,sm,want",
+    [
+        (_whole(), 24109, 89, "320"),
+        (_whole(slots = "2"), 24109, 89, "320"),
+        (_whole(slots = "1"), 24109, 89, None),
+        (_whole(), 24109, 86, None),
+        (_whole(), 24109, 120, None),
+        (_whole(), 31800, 89, None),
+        (_whole("Q4_K_S"), 24109, 89, "320"),
+        (_whole("Q4_K_S", slots = "1"), 24109, 89, "320"),
+        (_whole("Q4_K_S"), 24109, 86, None),
+        (_whole("IQ4_XS"), 24109, 89, None),
+        (_whole("Q4_K_XL"), 24109, 89, None),
+        (_whole(more = []), 24109, 89, None),
+        (_whole(more = MTP), 24109, 89, None),
+        (_whole(more = [*DFLASH, *CACHE]), 24109, 89, None),
+        (_whole(more = [*DFLASH, "--fit", "on"]), 24109, 89, None),
+        (_whole(more = [*DFLASH, "--n-cpu-moe", "8"]), 24109, 89, None),
+        (_whole("Q4_K_S", more = [*DFLASH, "-ot", "exps=CPU"]), 24109, 89, None),
+    ],
+)
+def test_four_long_chats_leave_memory_beside_a_whole_model_and_drafter(
+    tmp_path, monkeypatch, args, free, sm, want
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def value(**kw):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], "cuda_sm": sm, **kw}
+        return _run(binary, args, **kw)[1].get(GRAPHS)
+
+    assert value() == want
+    assert value(env = {GRAPHS: "128"}) == "128"
+    assert value(backend = "rocm") is None
+    assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
+    for name, there in (("_x86_64_linux", False), ("_is_wsl", True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(lc, name, lambda there = there: there)
+            assert value() is None
+    monkeypatch.setenv("UNSLOTH_DFLASH_BESIDE_GRAPH_RESERVE", "0")
     assert value() is None
 
 
