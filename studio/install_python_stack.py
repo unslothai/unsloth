@@ -1849,11 +1849,13 @@ def _windows_amd_adapter_names() -> "list[str] | None":
         if not _sep:
             _nm, _code = _line, "0"
         _nm = _nm.strip()
+        # Refilter by vendor: a non-AMD adapter would shift the mask index.
         if not _nm or not re.search(r"AMD|Radeon", _nm, re.IGNORECASE):
             continue
         _all_names.append(_nm)
         if _code.strip() in ("", "0"):
             _healthy.append(_nm)
+    # Else use all adapters: code 45 is routine on muxless laptops.
     return _healthy or _all_names
 
 
@@ -1885,6 +1887,7 @@ def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
         arches = _hipinfo_gfx_arches()
     except Exception:  # noqa: BLE001
         arches = []
+    # Unlike hipinfo, WMI ignores a device mask.
     if not arches and not _visible_devices_pinned():
         try:
             arches = [_gfx_arch_from_gpu_name(n) for n in _windows_amd_adapter_names() or ()]
