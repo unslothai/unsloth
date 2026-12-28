@@ -20730,29 +20730,20 @@ _PIN_OPT_INS = (
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
     # the same. At the fullest 406 instead of 484 MiB and 296 instead of 288 MiB stay free.
-    _PinOptIn(
-        _DFLASH_COPY_DRAFTS_ENV,
-        "UNSLOTH_DFLASH_COPY_DRAFTS",
-        _LLAMA_COMMON_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _dflash_beside_moe_cache,
-        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
-        host = _x86_64_linux,
-        value = _DFLASH_COPY_DRAFTS,
-        free_mib = _KV_LEND_FREE_MIB_24,
-        cuda_sms = frozenset({86}),
-    ),
-    _PinOptIn(
-        _DFLASH_COPY_DRAFTS_ENV,
-        "UNSLOTH_DFLASH_COPY_DRAFTS",
-        _LLAMA_COMMON_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _dflash_beside_moe_cache,
-        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
-        host = _x86_64_linux,
-        value = _DFLASH_COPY_DRAFTS,
-        free_mib = _QWEN4_4090_FREE_MIB,
-        cuda_sms = frozenset({89}),
+    *(
+        _PinOptIn(
+            _DFLASH_COPY_DRAFTS_ENV,
+            "UNSLOTH_DFLASH_COPY_DRAFTS",
+            _LLAMA_COMMON_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = _dflash_beside_moe_cache,
+            # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+            host = _x86_64_linux,
+            value = _DFLASH_COPY_DRAFTS,
+            free_mib = free,
+            cuda_sms = frozenset({sm}),
+        )
+        for sm, free in ((86, _KV_LEND_FREE_MIB_24), (89, _QWEN4_4090_FREE_MIB))
     ),
 )
 
