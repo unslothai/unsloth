@@ -38,7 +38,7 @@ export function draftStore() {
 
 export async function chatHost(attached: { file?: File }[] = [], { saveDraftPlaces } = draftStore()()) {
   const page = readSrc("features/chat/chat-page.tsx");
-  const source = part(page, "function useBrowserChatHost(", "// Compare keeps the base view") + part(page, "function sendDocumentAnnotations(", "\nfunction useStoredChatTitle(");
+  const source = part(page, "function useBrowserChatHost(", "// Compare keeps the base view") + part(page, "function sendDocumentAnnotations(", "\nfunction useStoredChatSummary(");
   const state: Props = {};
   const added: File[] = [];
   const composer = { getState: () => ({ text: "", attachments: attached }), addAttachment: async (file: File) => void added.push(file) };

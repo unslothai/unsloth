@@ -288,8 +288,6 @@ const HEADER_ICON = { width: 16, height: 16 } as const;
 
 const CompactCardsContext = createContext(false);
 
-let panelThreadItemId: string | null = null;
-
 function HeaderTip({ label, children }: { label: string; children: ReactElement }) {
   return (
     <Tooltip>
@@ -971,17 +969,32 @@ function AttachmentTargetMenu({
 export function ThreadDocumentsBar({
   threadId,
   besideProjectId,
+  focused = true,
   onIndexingChange,
 }: {
   threadId: string | null;
   besideProjectId?: string | null;
+  focused?: boolean;
   onIndexingChange?: (active: boolean) => void;
 }) {
-  const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
-  const ragSource = useChatRuntimeStore((s) => s.ragSource);
+  const enabled = useChatRuntimeStore((s) => s.ragEnabled);
+  const source = useChatRuntimeStore((s) => s.ragSource);
+  const paired = useChatRuntimeStore((s) => !s.threadScopedSettingsPending);
+  const hidden = useChatRuntimeStore((s) => s.ragPanelHidden);
+  const current = focused && paired;
+  const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
+  const previous = useRef<{
+    threadItemId: string; enabled: boolean; source: typeof source; hidden: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (current) previous.current = { threadItemId, enabled, source, hidden };
+  }, [current, threadItemId, enabled, source, hidden]);
+  const saved = previous.current?.threadItemId === threadItemId ? previous.current : null;
+  const ragEnabled = current ? enabled : saved?.enabled ?? false;
+  const ragSource = current ? source : saved?.source ?? { type: "thread" as const };
   const setRagSource = useChatRuntimeStore((s) => s.setRagSource);
   const setRagEnabled = useChatRuntimeStore((s) => s.setRagEnabled);
-  const ragPanelHidden = useChatRuntimeStore((s) => s.ragPanelHidden);
+  const ragPanelHidden = current ? hidden : saved?.hidden ?? false;
   const setRagPanelHidden = useChatRuntimeStore((s) => s.setRagPanelHidden);
   const ragToolDisabled = useRagToolDisabled();
   const projectAttachmentDefault = useChatRuntimeStore(
@@ -1016,8 +1029,9 @@ export function ThreadDocumentsBar({
   }, [threadId]);
 
   useEffect(
-    () => () =>
-      useChatRuntimeStore.getState().clearPendingProjectAttachmentTarget(),
+    () => () => {
+      if (!hadThreadIdRef.current) useChatRuntimeStore.getState().clearPendingProjectAttachmentTarget();
+    },
     [],
   );
 
@@ -1195,14 +1209,6 @@ export function ThreadDocumentsBar({
   );
 
   // The list item id is stable while a new chat materializes.
-  const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
-  // Tracked outside the component: the first send remounts this bar in the same chat.
-  useEffect(() => {
-    if (panelThreadItemId !== null && panelThreadItemId !== threadItemId) {
-      useChatRuntimeStore.getState().setRagPanelHidden(false);
-    }
-    panelThreadItemId = threadItemId;
-  }, [threadItemId]);
   const { enqueue: queueAttach, queued } = useUploadQueue<RagUploadItem>(
     attach,
     uploading || projectUploading,
@@ -1334,8 +1340,8 @@ export function ThreadDocumentsBar({
   ));
   const fileCount = documents.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
-    useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
-  }, [fileCount]);
+    if (focused) useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
+  }, [focused, fileCount]);
   const countSuffix = fileCount === 1 ? "1 file" : `${fileCount} files`;
   // Keep first in every branch's fragment, so a source move or deleting the active KB never remounts the dialog.
   const kbDialog = (

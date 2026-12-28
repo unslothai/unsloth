@@ -15,5 +15,5 @@ export {
   useInCharacterReply,
 } from "./chat/message-parts";
 export { CharacterSpeakerBar, useCharacterComposerPlaceholder } from "./chat/speaker-bar";
-export { groupRoundPending } from "./chat/group-round-controller";
+export { groupRoundPending } from "./chat/group-round-pending";
 export type { CharacterReplyMeta } from "./types";

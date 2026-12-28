@@ -18,7 +18,7 @@ const switchSource = provider.slice(from, provider.indexOf("\n}\n", from) + 2);
 
 type Search = { new?: string; project?: string; thread?: string };
 
-function chat(search: Search, detached = false) {
+function chat(search: Search, detached = false, splitId?: string) {
   let files = 2;
   let hasMessages = false;
   let savedId: string | null = null;
@@ -148,6 +148,7 @@ function chat(search: Search, detached = false) {
       },
     },
     "../runtime-provider": { useInDetachedChat: () => detached },
+    "../stores/chat-split-store": { useChatSplitStore: { getState: () => ({ split: splitId ? { threadId: splitId } : null }) } },
     "../stores/active-chat-menu-store": {
       useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
     },
@@ -478,6 +479,17 @@ test("a project picked from a chat with messages starts clean", async () => {
   const saved = chat({ thread: "t1" });
   await saved.pick("p1");
   assert.equal(saved.files(), 0);
+});
+
+test("moving a saved split draft does not change the main project or address", async () => {
+  for (const route of [{ thread: "main" }, { new: "draft" }, { project: "main" }]) {
+    const c = chat(route, false, "saved");
+    c.addDocument();
+    await c.pick("p1");
+    assert.deepEqual(c.projects, ["saved>p1"]);
+    assert.deepEqual(c.search(), route);
+    assert.equal(c.activeProject(), null);
+  }
 });
 
 test("a chat saved for its documents moves to the picked project and stays open", async () => {

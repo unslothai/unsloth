@@ -25,13 +25,15 @@ import {
   CheckmarkCircle02Icon,
   MessageQuestionIcon,
 } from "@hugeicons/core-free-icons";
+import { flushResourcesSync } from "@assistant-ui/tap";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo, useEffect, useState } from "react";
 import { toolArgText } from "./tool-arg-text";
 
-function visibleComposerForm(): HTMLFormElement | undefined {
+function visibleComposerForm(source: HTMLElement): HTMLFormElement | undefined {
+  const root = source.closest(".aui-thread-root") ?? document;
   return [
-    ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
+    ...root.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
   ].find(
     (element) =>
       element.offsetParent !== null &&
@@ -94,8 +96,8 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     sent === null;
   const chosen = askUserChosen(options, answer ?? sent);
 
-  const choose = (option: string) => {
-    const form = visibleComposerForm();
+  const choose = (source: HTMLElement, option: string) => {
+    const form = visibleComposerForm(source);
     if (!answerable || !form) return;
     // aui.composer() inside a message is that message's edit composer, not the thread's.
     const composer = aui.thread().composer();
@@ -105,9 +107,10 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     const draft = prior?.threadId === threadId && prior.option === text ? prior.draft : text;
     const reply = { threadId, option, draft };
     askUserDrafts.set(form, reply);
-    composer.setText(option);
+    flushResourcesSync(() => {
+      composer.setText(option);
+    });
     setSent(option);
-    // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         if (askUserDrafts.get(form) !== reply || composer.getState().text !== option) return;
@@ -149,7 +152,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
               variant="outline"
               size="sm"
               disabled={!answerable}
-              onClick={() => choose(option)}
+              onClick={(event) => choose(event.currentTarget, option)}
               className={cn(
                 "h-auto min-h-8 justify-start rounded-xl whitespace-normal py-1.5 text-left font-normal disabled:opacity-100",
                 picked && "border-primary bg-primary/5",
@@ -176,9 +179,9 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
           <button
             type="button"
             className="hover:text-foreground"
-            onClick={() =>
-              document
-                .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
+            onClick={(event) =>
+              visibleComposerForm(event.currentTarget)
+                ?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
                 ?.focus()
             }
           >
@@ -188,7 +191,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
             type="button"
             className="hover:text-foreground"
             data-slot="ask-user-skip"
-            onClick={() => choose(t("askUser.skipMessage"))}
+            onClick={(event) => choose(event.currentTarget, t("askUser.skipMessage"))}
           >
             {t("askUser.skip")}
           </button>

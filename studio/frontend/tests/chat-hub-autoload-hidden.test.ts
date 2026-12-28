@@ -21,6 +21,14 @@ test("names saved chats by thread, whatever project they are opened from", () =>
   assert.equal(key({ thread: "a", project: "p" }), "thread:a");
 });
 
+test("a split download belongs to the selected chat, not the main route", () => {
+  for (const route of [{ thread: "a" }, { new: "n" }, { project: "p" }, {}]) {
+    const picked = hubAutoLoadChatKey(route, { ...drafts, focusedSplitId: "b" });
+    assert.equal(picked, key({ thread: "b" }));
+    assert.notEqual(picked, key(route));
+  }
+});
+
 test("gives every draft its own key", () => {
   assert.equal(key({}), "single:implicit:d1");
   assert.equal(key({ new: "x" }), "new:x");

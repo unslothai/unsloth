@@ -91,7 +91,9 @@ const composerCode = compiled(`return function render(props) {
   const composerAttachmentSignature = props.attachments.map(({id}) => id).join(',');
   const useChatRuntimeStore = (select) => select({incognito: props.incognito});
   useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
-  const useInDetachedChat = () => false, useContext = () => props.search.new ?? null, NewChatNonceContext = null;
+  const useInSplitPane = () => false, settingsBlocked = false;
+  const SplitDraftHiddenContext = {}, NewChatNonceContext = null;
+  const useInDetachedChat = () => false, useContext = context => context === SplitDraftHiddenContext ? false : props.search.new ?? null;
   const useChatPreferencesStore = (select) => select({shareComposerDraft: props.share});
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
   const setIsWritingExpanded = () => {}, setDraftFilesRestoring = () => {}, cancelHeldSend = () => {};
@@ -207,6 +209,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     ...drafts,
     ...draftFiles,
     ...guards,
+    pasteOwners: new WeakMap(),
     ...accept,
     ...draftPick,
     ...react,
@@ -798,8 +801,10 @@ test("an archive, a document without text and a scanned PDF are known as files o
     text: "",
     noText: Object.assign(new Error("no text"), { name: "NoDocumentTextError" }),
     useChatRuntimeStore: { getState: () => ({ incognito }) },
+    useChatSplitStore: { getState: () => ({ split: { threadId: "saved" } }) },
+    isThreadIncognito: (id: string) => id === "private",
+    consumeQueuedChatRunSettings: () => null,
     pythonToolRunsInStudio: () => true,
-    pythonToolOpensAttachments: () => true,
     getDocumentAttachmentSizeError: () => null,
     getPdfAttachmentTextError: () => null,
     pdfPassword: async () => undefined,
@@ -812,7 +817,7 @@ test("an archive, a document without text and a scanned PDF are known as files o
     toast: { error: (reason: string) => assert.fail(reason) },
   };
   const adapters = ["PDFAttachmentAdapter", "ServerDocumentAttachmentAdapter", "ToolOnlyAttachmentAdapter"];
-  const code = ["const MAX_TOOL_ONLY_ATTACHMENT_BYTES", ...adapters.map((name) => `class ${name} `)]
+  const code = ["const MAX_TOOL_ONLY_ATTACHMENT_BYTES", "function attachmentRunState(", ...adapters.map((name) => `class ${name} `)]
     .map((from, index) => slice(provider, from, index ? "\n}\n" : ";\n"))
     .join("\n")
     .replace('import("./server-document").then((m) => m.extractServerDocumentText(file))', "Promise.reject(noText)")
@@ -826,14 +831,19 @@ test("an archive, a document without text and a scanned PDF are known as files o
   ]) {
     const added = file(name);
     let last;
-    for await (const attachment of new Adapter().add({ file: added })) last = attachment;
+    const adapter = Adapter === ToolOnly ? new ToolOnly(false, () => "draft") : new Adapter(() => true);
+    for await (const attachment of adapter.add({ file: added })) last = attachment;
     assert.equal(last.status.type, "requires-action");
     assert.equal(accept.isToolOnlyFile(added), only, name);
   }
-  const zip = new ToolOnly();
+  const saved = new ToolOnly(false, () => "saved");
+  let staged;
+  for await (const attachment of saved.add({ file: file("saved.zip") })) staged = attachment;
+  const zip = new ToolOnly(false, () => "draft");
   const { value } = await zip.add({ file: file("data.zip") }).next();
   incognito = true;
   assert.equal((await zip.send(value)).original, undefined, "sent as the button is pressed, it is not uploaded");
+  assert.ok((await saved.send(staged)).original, "the hidden saved pane keeps its staged file");
 });
 
 test("a temporary draft is known by its id and its key, also when its address holds a colon", async () => {

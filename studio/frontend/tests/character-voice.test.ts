@@ -62,8 +62,24 @@ test("a routed chat picks the voice; unregistering hands read aloud back to Sett
   assert.equal(routeSpeech("x"), null);
   const stop = setThreadAutoRead("t1");
   assert.equal(threadAutoReads(null, "t1"), true);
+  const other = setThreadAutoRead("t1");
   stop();
+  stop();
+  assert.equal(threadAutoReads("t1"), true);
+  other();
   assert.equal(threadAutoReads("t1"), false);
+});
+
+test("identical lines in two chats use the requesting chat's voice", () => {
+  const off = ["A", "B"].map((id) => registerSpeechRouter(
+    (text) => ({ text, voice: { studioVoiceId: id } }), id,
+  ));
+  try {
+    for (const id of ["B", "A"]) assert.equal(routeSpeech("Hello!", id)?.voice?.studioVoiceId, id);
+    assert.equal(routeSpeech("Hello!"), null);
+  } finally {
+    off.forEach((remove) => remove());
+  }
 });
 
 test("an all-default voice is cleared on save instead of stored", () => {
@@ -85,7 +101,7 @@ test("an all-default voice is cleared on save instead of stored", () => {
 
 test("read aloud honours a per-message voice, and character chats register one", () => {
   const adapter = read("features/chat/adapters/studio-speech-synthesis-adapter.ts");
-  assert.match(adapter, /const routed = routeSpeech\(spokenText\);/);
+  assert.match(adapter, /const routed = routeSpeech\(spokenText, this\.threadId\?\.\(\)\);/);
   assert.match(adapter, /const ttsEngine = voice\?\.engine \?\? useVoiceSettingsStore\.getState\(\)\.ttsEngine;/);
   assert.match(
     adapter,

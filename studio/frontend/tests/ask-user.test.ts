@@ -102,10 +102,12 @@ test("only interactive chats can opt into follow-up questions", () => {
     adapter,
     /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
   );
+  assert.match(adapter, /const unattended = !!queuedRunSettings && !queuedRunSettings\.interactive;/);
+  assert.match(adapter, /queued: unattended \? true : undefined/);
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
   assert.match(adapter, /if \(!askUserTool\(interactive\)\.length\) return \{\};/);
   assert.equal(
-    adapter.match(/\.\.\.noQuestionsField\(messages, !!queuedRunSettings, !options\.pairId\),/g)?.length,
+    adapter.match(/\.\.\.noQuestionsField\(messages, unattended, !options\.pairId\),/g)?.length,
     2,
   );
 });

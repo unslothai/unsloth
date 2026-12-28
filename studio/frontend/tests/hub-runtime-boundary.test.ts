@@ -353,7 +353,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
     /useLayoutEffect\(\(\) => \{\s*const input = inputRef\.current;\s*if \(composerFocusable \|\| !input\)\s*\{?\s*return;\s*\}?\s*input\.focus = \(\) => \{\};\s*return \(\) => \{\s*Reflect\.deleteProperty\(input, "focus"\);\s*\};\s*\}, \[composerFocusable, isDictating\]\);/,
   );
   // Not inert: it blocks presses on the composer.
-  assert.match(thread, /autoFocus=\{!disabled\}/);
+  assert.match(thread, /autoFocus=\{!disabled && !splitOpen\}/);
   assert.doesNotMatch(thread, /inert=\{!composerFocusable\}/);
 });
 

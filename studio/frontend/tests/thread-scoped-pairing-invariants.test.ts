@@ -74,7 +74,7 @@ test("running out of read retries ends the pairing rather than parking sends for
   const retry = slice(provider, "const retryThreadRead = () => {", "\n    sync();");
   const exhausted = slice(retry, "if (retriesLeft <= 0) {", "return;");
   assert.match(exhausted, /applyThreadScopedSettings\(null, null\)/);
-  assert.match(exhausted, /releaseHeldThreadScopedEdits\(\)/);
+  assert.match(exhausted, /releaseHeldThreadScopedEdits\(activeThreadId\)/);
   assert.match(exhausted, /toast\.error/);
   const reopen = retry.indexOf("beginThreadScopedPairing");
   assert.ok(

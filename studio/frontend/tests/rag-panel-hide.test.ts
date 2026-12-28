@@ -25,11 +25,12 @@ test("a project chat with RAG off can hide its project sources panel (#13876)", 
 test("turning RAG on, picking a source or switching chats shows the panel again", () => {
   assert.match(store, /ragEnabled,\n\s*ragPanelHidden: false,/);
   assert.match(store, /ragSource,\n\s*ragPanelHidden: false,/);
-  // Only a real chat switch unhides; the first send remounts in the same chat.
-  assert.match(
-    bar,
-    /if \(panelThreadItemId !== null && panelThreadItemId !== threadItemId\) \{\n\s*useChatRuntimeStore\.getState\(\)\.setRagPanelHidden\(false\);\n\s*\}\n\s*panelThreadItemId = threadItemId;/,
-  );
+  assert.match(thread, /usePaneFiles\(runtimeThreadId, threadId, chatActive, hideComposer\)/);
+  assert.match(thread, /usePaneFiles\(id, useShownThreadId\(\), useChatActive\(\)\)/);
+  assert.match(thread, /const filesPanel = useMemo\(.*\[runtimeThreadId\]\)/);
+  assert.match(thread, /setRagPanelHidden\(filesPanel\.hidden\)/);
+  assert.match(bar, /const current = focused && paired;/);
+  assert.match(bar, /const ragPanelHidden = current \? hidden : saved\?\.hidden/);
   assert.match(thread, /if \(ragEnabled && ragPanelHidden\) \{\n\s*setRagPanelHidden\(false\);\n\s*return;/);
   // Compare's + menu too: the regular view stays mounted behind it.
   assert.match(
@@ -48,7 +49,7 @@ test("header controls use the app's tooltip, not the browser's title", () => {
 test("the RAG tag's menu offers Show files, with the count, while the panel is hidden", () => {
   const menu = readSrc("features/rag/components/knowledge-base-composer-button.tsx");
   assert.match(menu, /\{ragPanelHidden && hasFilesPanel \? \([\s\S]*?onSelect=\{\(\) => setRagPanelHidden\(false\)\}[\s\S]*?Show files[\s\S]*?\{ragPanelFileCount\}/);
-  assert.match(bar, /setRagPanelFileCount\(fileCount\);\n\s*\}, \[fileCount\]\);/);
+  assert.match(bar, /if \(focused\) useChatRuntimeStore\.getState\(\)\.setRagPanelFileCount\(fileCount\);\n\s*\}, \[focused, fileCount\]\);/);
 });
 
 test("Compare, with no files panel of its own, does not offer Show files", () => {

@@ -5243,6 +5243,7 @@ export function createOpenAIStreamAdapter(
       const releaseCurrentPreStreamRun = () =>
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
+      const unattended = !!queuedRunSettings && !queuedRunSettings.interactive;
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
       const runModelIntent =
         queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
@@ -6804,7 +6805,7 @@ export function createOpenAIStreamAdapter(
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
-        queued: queuedRunSettings ? true : undefined,
+        queued: unattended ? true : undefined,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -7761,7 +7762,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                    ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
+                    ...noQuestionsField(messages, unattended, !options.pairId),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -8021,7 +8022,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                  ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
+                  ...noQuestionsField(messages, unattended, !options.pairId),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),

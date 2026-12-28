@@ -44,11 +44,23 @@ test("another writer wins: the rewrite stops without touching its text", () => {
   assert.match(RUN, /if \(!settled\) write\(before\);/);
 });
 
+test("a rewrite blocks only its own composer", () => {
+  assert.match(THREAD, /usePromptEnhanceRun\(enhancingThisChat\)/);
+  const selector = THREAD.split("const enhancingThisChat = useCallback(")[1].split(",\n    [composerIdentity")[0];
+  const blocked = new Function("composerIdentity", "state", "shownDraftKey",
+    ts.transpile(`return (${selector})(state)`));
+  const run = { running: true, owner: "A", draftKey: "shared" };
+  assert.equal(blocked("A", run), true);
+  assert.equal(blocked("B", run), false);
+  assert.equal(blocked("B", run, "shared"), true);
+  assert.equal(blocked("A", { running: false }), false);
+});
+
 test("sending waits for a running rewrite", () => {
   const submit = THREAD.slice(
     THREAD.indexOf("const handleSubmit = useCallback("),
   );
-  const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
+  const guard = submit.indexOf("enhancingThisChat(usePromptEnhanceRun.getState())");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
   assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
@@ -57,7 +69,7 @@ test("dictation waits for a running rewrite", () => {
   const start = THREAD.slice(
     THREAD.indexOf("const startDictation = useCallback("),
   );
-  const guard = start.indexOf("usePromptEnhanceRun.getState().running");
+  const guard = start.indexOf("enhancingThisChat(usePromptEnhanceRun.getState())");
   assert.ok(
     guard > 0 && guard < start.indexOf("aui.composer().startDictation()"),
   );
@@ -194,7 +206,8 @@ test("a long streamed rewrite keeps only the last few written prefixes", () => {
 const js = (code: string) =>
   ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 
-async function enhance(text: string, replies: string[], { chips = [] as string[], keepPastes = true } = {}) {
+async function enhance(text: string, replies: string[], { chips = [] as string[], keepPastes = true, switchPane = false } = {}) {
+  let focus = () => {};
   const requests: { system: string; user: string; draft: string }[] = [];
   const source = readSrc("features/chat/prompt-enhance.ts");
   const requestDeps = {
@@ -204,7 +217,9 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
     buildShortRequest: async () => ({ max_tokens: 24 }),
     isTypedPart: pastedText.isTypedPart,
     enhanceMaxTokens,
-    async *streamChatCompletions({ messages }: { messages: { content: string }[] }) {
+    async *streamChatCompletions({ messages }: { messages: { content: string }[] }, signal: AbortSignal) {
+      if (switchPane) focus();
+      signal.throwIfAborted();
       const [system, user] = messages.map((message) => message.content);
       requests.push({ system, user, draft: user.slice(user.indexOf("<draft>\n") + 8, user.lastIndexOf("\n</draft>")) });
       for (const content of replies.shift()!.split(/(?<= )/)) yield { choices: [{ delta: { content } }] };
@@ -230,8 +245,12 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
     ...api,
     ...pastedText,
     usePromptEnhanceRun: { getState: () => ({ running: false }), setState: () => undefined },
-    useChatRuntimeStore: { subscribe: () => () => undefined },
-    toast: { loading: () => "id", success: () => undefined, error: (title: string) => assert.fail(title) },
+    useChatSplitStore: { getState: () => ({ split: { threadId: "other" } }) },
+    useChatRuntimeStore: { subscribe: (listener: (s: object, p: object) => void) => {
+      focus = () => listener({ activeThreadId: "other" }, { activeThreadId: "chat" });
+      return () => {};
+    } },
+    toast: { loading: () => "id", success: () => undefined, dismiss: () => {}, error: (title: string) => assert.fail(title) },
     translate: enText,
     PromptEnhanceError: Error,
   };
@@ -239,6 +258,11 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
   await run(shown, null, null, () => "chat", null, "Fix spelling.", "Improving...", keepPastes);
   return { requests, text: composer.text, chips: composer.attachments.map((a) => a.id) };
 }
+
+test("a rewrite in a mounted chat survives a pane focus change", async () => {
+  const result = await enhance("imprve", ["Improve."], { switchPane: true });
+  assert.equal(result.text, "Improve.");
+});
 
 const RECIPE = "Beef and barley stew (serves 6)\n\n1.5 lb stewing beef, in cubes\n2 onions, sliced\n4 carrots, in thick rounds\n6 cups beef stock";
 const LETTER = "Dear tenant,\n\nthe monthly rent will increase from 940 to 1,015 with effect from 1 March. Costs of $& are not included.";

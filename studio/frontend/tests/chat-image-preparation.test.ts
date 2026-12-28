@@ -12,6 +12,7 @@ import { readSrc } from "./helpers/kit.ts";
 // Exercise the shipped adapter without mounting the app or a model.
 const runtime = readSrc("features/chat/runtime-provider.tsx");
 const adapterCode = ts.transpileModule(
+  runtime.slice(runtime.indexOf("function attachmentRunState"), runtime.indexOf("class PreStreamAwareAttachmentAdapter")) +
   runtime.slice(runtime.indexOf("class VisionImageAdapter"), runtime.indexOf("class PDFAttachmentAdapter")),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
@@ -30,6 +31,8 @@ function adapter(overrides: Record<string, unknown> = {}) {
     chatModelLoaded: () => false,
     characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
+    consumeQueuedChatRunSettings: () => null,
+    useChatSplitStore: { getState: () => ({ split: null }) },
     isMcpToolOnly: () => false,
     toast: {
       error: (message: string, options?: { id: string }) => {
@@ -41,7 +44,7 @@ function adapter(overrides: Record<string, unknown> = {}) {
   };
   const instance: AttachmentAdapter = new Function(
     ...Object.keys(deps),
-    adapterCode + "\nreturn new VisionImageAdapter();",
+    adapterCode + "\nreturn new VisionImageAdapter(() => 'bag');",
   )(...Object.values(deps));
   const add = instance.add({ file: photo });
   assert.ok(Symbol.asyncIterator in add);
@@ -94,6 +97,23 @@ test("a queued JPEG uses the bytes read at attach time exactly once", async (t) 
   const sent = await instance.send(attachment);
   assert.deepEqual(sent.content, [{ type: "image", image: dataURL }]);
   assert.equal(reads.length, 1);
+});
+
+test("a parked image uses the sending chat's MCP mapping", async (t) => {
+  const reads = installReader(t);
+  const { instance, add } = adapter({
+    MCP_TOOL_IMAGE_MIMES: ["image/jpeg"],
+    consumeQueuedChatRunSettings: (id: string) => id === "bag" ? { mcpEnabledForChat: true } : null,
+    mcpToolOnlyEnabled: async (state?: { activeThreadId: string; mcpEnabledForChat: boolean }) =>
+      !state || (state.activeThreadId === "bag" && state.mcpEnabledForChat),
+    isMcpToolOnly: () => true,
+  });
+  await nextAttachment(add);
+  const ready = nextAttachment(add);
+  reads[0].readyState = 2;
+  reads[0].onload();
+  const sent = await instance.send(await ready);
+  assert.equal(sent.content[0]?.type, "image");
 });
 
 test("a send racing the read consumes the image without restoring its chip", async (t) => {

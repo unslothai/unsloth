@@ -1101,7 +1101,7 @@ function defaultChatApps(
 }
 
 function hasPickedApps(state: ChatRuntimeStore): boolean {
-  return state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds);
+  return state.restoredDraftApps || (state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds));
 }
 
 const temporaryPillEdits = new Set<string>();
@@ -1141,9 +1141,20 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
     (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
 }
 
+let parkedPaneDraft: { owner: string | null } & Pick<ChatRuntimeStore,
+  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds" | "mcpEnabledForChat" | "deepResearchEnabled"
+> | undefined;
+
+export function promoteParkedDraft(id: string) {
+  if (parkedPaneDraft?.owner === null && parkedPaneDraft.draftEpoch === useChatRuntimeStore.getState().draftEpoch) {
+    parkedPaneDraft.owner = id;
+  }
+}
+
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
+    restoredDraftApps: false,
     mcpChatServerIds: defaultChatApps(),
     mcpChatEpoch: state.mcpChatEpoch + 1,
   };
@@ -2532,14 +2543,17 @@ const pairingSettledByThreadId = new Map<
   { promise: Promise<void>; resolve: () => void }
 >();
 
-export function deferWhileThreadSettingsLoad(apply: () => void): boolean {
+export function deferWhileThreadSettingsLoad(
+  apply: () => void,
+  options?: { allowDefaults: boolean },
+): boolean {
   const { activeThreadId } = useChatRuntimeStore.getState();
   if (activeThreadId === null || activeThreadId !== pendingPairingThreadId) return false;
   const gate = pairingSettledByThreadId.get(activeThreadId);
   if (!gate) return false;
   void gate.promise.then(() => {
     if (
-      threadScopedSettingsThreadId === activeThreadId &&
+      (options?.allowDefaults || threadScopedSettingsThreadId === activeThreadId) &&
       pendingPairingThreadId !== activeThreadId &&
       useChatRuntimeStore.getState().activeThreadId === activeThreadId
     ) {
@@ -2567,9 +2581,9 @@ export function awaitThreadScopedPairing(
 // Must exceed the worst-case read with retries.
 const THREAD_PAIRING_WAIT_MS = 30_000;
 
-export function releaseHeldThreadScopedEdits(): void {
+export function releaseHeldThreadScopedEdits(abandonedThreadId?: string): void {
   const held = heldThreadScopedEdits;
-  const threadId = pendingPairingThreadId;
+  const threadId = pendingPairingThreadId ?? abandonedThreadId ?? null;
   heldThreadScopedEdits = [];
   pendingPairingThreadId = null;
   pairingWindowDefaultsThreadId = null;
@@ -3480,6 +3494,7 @@ type ChatRuntimeStore = {
   searchImages: boolean;
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
+  restoredDraftApps?: boolean;
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => boolean;
@@ -3734,7 +3749,7 @@ type ChatRuntimeStore = {
   ) => void;
   setActiveThreadId: (
     threadId: string | null,
-    options?: { draftMaterialized?: boolean; fromDraft?: boolean },
+    options?: { draftMaterialized?: boolean; fromDraft?: boolean; paneFocus?: boolean },
   ) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
@@ -6582,7 +6597,30 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       scheduleLegacyQwenDefaultsRetry(null);
     }
   },
-  setActiveThreadId: (activeThreadId, options) =>
+  setActiveThreadId: (activeThreadId, options) => {
+    const current = get();
+    const restore = options?.paneFocus &&
+      parkedPaneDraft?.owner === activeThreadId &&
+      parkedPaneDraft.draftEpoch === current.draftEpoch
+      ? parkedPaneDraft
+      : undefined;
+    parkedPaneDraft = options?.paneFocus && threadScopedSettingsThreadId === null && pendingPairingThreadId === null
+      ? {
+          owner: current.activeThreadId,
+          draftEpoch: current.draftEpoch,
+          codexFastMode: current.codexFastMode,
+          chatAutoCompactPercent: current.chatAutoCompactPercent,
+          deepResearchEnabled: current.deepResearchEnabled,
+          mcpEnabledForChat: ownPill(current, "mcpEnabledForChat"),
+          mcpChatServerIds: current.mcpChatServerIds,
+        }
+      : undefined;
+    if (restore) {
+      current.applyThreadScopedSettings(null, null);
+      if (activeThreadId && restore.chatAutoCompactPercent !== null) {
+        unsavedChatAutoCompact.set(activeThreadId, restore.chatAutoCompactPercent);
+      }
+    }
     set((state) => {
       const carryAutoCompact =
         options?.fromDraft &&
@@ -6602,19 +6640,32 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        ...(options?.draftMaterialized && { restoredDraftApps: false }),
         ...(carryAutoCompact ? { chatAutoCompactThreadId: activeThreadId } : {}),
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
+        ...(restore && {
+          restoredDraftApps: true,
+          codexFastMode: restore.codexFastMode,
+          deepResearchEnabled: restore.deepResearchEnabled &&
+            state.permissionMode !== "full" && !createImageHoldsResearch() &&
+            !isPillClampedOff(state, "deepResearchEnabled"),
+          mcpEnabledForChat: restore.mcpEnabledForChat,
+          mcpChatServerIds: restore.mcpChatServerIds,
+          chatAutoCompactPercent: restore.chatAutoCompactPercent,
+          chatAutoCompactThreadId: activeThreadId,
+        }),
         chatFullAccessPendingRunId: null,
-        ...(activeThreadId || state.activeThreadId
+        ...(!options?.paneFocus && (activeThreadId || state.activeThreadId)
           ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
           : {}),
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
           own && own.modelId && own.modelId !== state.params.checkpoint ? null : own,
       };
-    }),
+    });
+  },
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
     if (threadId !== null) {

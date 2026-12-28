@@ -150,6 +150,9 @@ function parkedSendDeps(behavior: string) {
     awaitsUserAnswer,
     cancelReplyRef: { current: null },
     pendingSend: true,
+    parkedRun: { has: () => false },
+    referenceThreadId: "own-chat",
+    inactivePane: false,
     hasPendingAttachments: false,
     pendingSendRef: { current: true },
     pendingFollowUpBehaviorRef: { current: behavior },
@@ -162,11 +165,7 @@ function parkedSendDeps(behavior: string) {
     hasMaterializingAudioAttachments: false,
     hasMaterializingVideoAttachments: false,
     preStreamThreadIds: ["own-chat"],
-    stageQuotesRef: { current: () => false },
-    followUpSubmitIntent: () => "default",
-    useChatPreferencesStore: {
-      getState: () => ({ followUpBehavior: "queue" }),
-    },
+    stageSelectionQuotes: () => false,
     isResearchActive: false,
     usePromptQueueUI: { getState: () => ({}) },
     disableQueue: false,
@@ -206,6 +205,12 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
       clearStoredDraft: () => calls.push("clear"),
       sendReservedComposer: () => calls.push("send"),
     };
+    createCallback(releaseCallback, { ...deps, inactivePane: true })();
+    assert.equal(deps.pendingSendRef.current, true);
+    assert.deepEqual(calls, []);
+    createCallback(releaseCallback, { ...deps, stageSelectionQuotes: () => true })();
+    assert.equal(deps.pendingSendRef.current, true);
+    assert.equal(deps.pendingFollowUpBehaviorRef.current, "steer");
     const release = createCallback(releaseCallback, deps);
     release();
     release(); // stale renders cannot release a consumed or cancelled send twice.
@@ -218,6 +223,39 @@ for (const active of ["runtime", "pre-stream", "queue", "idle", "answer"]) {
     assert.equal(deps.pendingSendRef.current, false);
   });
 }
+
+test("a background file follow-up waits for idle before using its own settings", () => {
+  const calls: string[] = [];
+  let running = true;
+  const deps = {
+    ...parkedSendDeps("queue"),
+    inactivePane: true,
+    hasAttachments: true,
+    attachmentsAreQueueableText: true,
+    canQueueTextAttachmentsPrompt: true,
+    canQueueCurrentPrompt: false,
+    parkedRun: { has: () => true, bind: () => calls.push("bind") },
+    aui: {
+      thread: () => ({ getState: () => ({ isRunning: running, messages: [] }) }),
+      composer: () => ({ getState: () => ({ text: "read this", attachments: [{}] }) }),
+    },
+    hasPreStreamRunReservation: () => false,
+    hasPendingQueueStart: () => false,
+    isPromptQueueSending: () => false,
+    steerParkedSend: () => {},
+    dismissWaitToast: () => {},
+    clearStoredDraft: () => {},
+    queueTextAttachmentsPrompt: () => assert.fail("inactive pane cannot capture queue defaults"),
+    sendReservedComposer: () => calls.push("send"),
+  };
+  const release = createCallback(releaseCallback, deps);
+  release();
+  assert.equal(deps.pendingSendRef.current, true);
+  running = false;
+  release();
+  release();
+  assert.deepEqual(calls, ["bind", "send"]);
+});
 
 for (const [active, behavior] of [
   "runtime",
@@ -262,6 +300,8 @@ for (const [active, behavior] of [
     const steerParkedSend = createCallback(steerParkedSendCallback, {
       ...deps,
       parkedSendSteer,
+      referenceThreadId: "chat",
+      stopRecoveredRun: () => false,
       cancelPreStreamRunForThreadIds: () => calls.push("cancel-pre-stream"),
     });
     const reading = createCallback(releaseCallback, {
@@ -363,6 +403,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       formRef: { current: null },
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
+      parkedRun: { bound: () => null },
       parseExternalModelId: () => null,
       useChatRuntimeStore: {
         getState: () => ({
@@ -426,6 +467,7 @@ test("a message whose file fails while sending comes back, above what was typed 
       formRef: { current: null },
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
+      parkedRun: { bound: () => null },
       parseExternalModelId: () => null,
       useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
       preStreamRunReservationRef: { current: null },

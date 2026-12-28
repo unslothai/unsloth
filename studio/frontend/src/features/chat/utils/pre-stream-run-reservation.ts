@@ -76,6 +76,10 @@ export function findPreStreamRunReservation(
   return null;
 }
 
+export function isRunStarting(id: string | null): boolean {
+  return id ? reservationByThreadId.has(id) : reservations.size > 0;
+}
+
 export function hasPreStreamRunReservation(
   threadIds: Iterable<string | null | undefined>,
 ): boolean {

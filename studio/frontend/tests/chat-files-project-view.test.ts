@@ -52,7 +52,7 @@ function count(value: unknown, type: string): number {
   return (node.type === type ? 1 : 0) + count(node.props.children, type);
 }
 
-function headerMenu(view: View, projectChatShownId: string | null): unknown {
+function headerMenu(view: View, projectChatShownId: string | null, splitFocused = false): unknown {
   const menu = findNode(
     (node) =>
       ts.isJsxExpression(node) &&
@@ -60,7 +60,9 @@ function headerMenu(view: View, projectChatShownId: string | null): unknown {
       node.getText(source).includes("<ChatFilesMenu />"),
   ) as ts.JsxExpression;
   assert.ok(menu.expression);
-  return evaluate(`return (${menu.expression.getText(source)});`, {
+  const header = findNode((node) => ts.isVariableDeclaration(node) && node.name.getText(source) === "singleHeader");
+  return evaluate(`const ${header.getText(source)}; return (${menu.expression.getText(source)});`, {
+    splitFocused,
     view,
     projectChatShownId,
     ChatFilesMenu: "files-menu",
@@ -83,8 +85,12 @@ function bridges(view: View): number {
     ChatRuntimeProvider: "runtime",
     baseView: view,
     projectNewThreadNonce: "draft",
+    unsavedChatKey: "single:draft",
     baseBackgrounded: false,
-    contextMeterHost: null,
+    splitFocused: false,
+    splitOwnsFocus: false,
+    splitThreadId: undefined,
+    contextMeter: null,
     markProjectRuntimeReady: () => {},
     handleCompactionCountChange: () => {},
     NativeAttachmentTargetContext: { Provider: "target" },
@@ -119,6 +125,7 @@ test("the Files menu shows for a project chat, not for the empty project page or
   assert.ok(headerMenu({ mode: "project", projectId: "p1" }, "t1"));
   // An outgoing chat's id can linger in the store over an empty project page.
   assert.equal(headerMenu({ mode: "project", projectId: "p1" }, null), null);
+  assert.ok(headerMenu({ mode: "project", projectId: "p1" }, null, true));
   assert.ok(headerMenu({ mode: "single", threadId: "t1" }, "t1"));
   assert.ok(headerMenu({ mode: "single" }, null));
   assert.equal(headerMenu({ mode: "compare" }, "t1"), null);

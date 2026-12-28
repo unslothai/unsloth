@@ -116,6 +116,7 @@ export {
   useChatActive,
   useInComparePane,
   useInDetachedChat,
+  useInSplitPane,
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
@@ -723,6 +724,7 @@ export {
 } from "./hooks/use-chat-projects";
 export { subscribeDictationLevel } from "./adapters/dictation-level";
 export {
+  currentDictationOutcome,
   dictationFailed,
   dictationProducedClip,
   dictationProducedTranscript,

@@ -3,20 +3,22 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
+import { draftFiles, draftFilesRead, hasDraftFiles, removedDraftFile, sameFile, unsentFiles } from "../utils/draft-files";
 import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
+const draftOwners = new WeakMap<File, string>();
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false): (files: readonly File[]) => void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false, paused = false, shared = false): (files: readonly File[]) => void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
   const latestKey = useRef(key);
   const restored = useRef<string | null>(null);
-  const restoring = useRef<{ scope: string } | null>(null);
+  const restoring = useRef<{ scope: string; adding: boolean; stale: boolean } | null>(null);
   const reading = useRef(false);
+  const refreshShared = useRef(false);
   const adding = useRef<{ scope: string; files: File[] }>({ scope, files: [] });
   const refused = useRef<File[]>([]);
   const shown = useCallback(
@@ -37,7 +39,11 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     [],
   );
   const save = useCallback(
-    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(), refused.current)),
+    (key: string) => {
+      const files = unsentFiles(key, shown(), refused.current);
+      for (const file of files) draftOwners.set(file, key);
+      void saveDraftFiles(key, files);
+    },
     [shown],
   );
   const waitFor = useCallback(
@@ -70,6 +76,9 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     if (adding.current.scope !== scope) adding.current = { scope, files: [] };
     if (restoring.current?.scope !== scope || key === null) reading.current = false;
     const here = shown();
+    if (refreshShared.current && !paused) restored.current = null;
+    refreshShared.current = paused && shared;
+    if (paused && key && restored.current !== scope && !restoring.current?.adding) reading.current = true;
     waitFor(adding.current.files.filter((file) => !here.some((other) => sameFile(other, file))));
     if (key === null) {
       restored.current = null;
@@ -81,18 +90,28 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     const once = new Set<File>();
     for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
       if (file && once.has(file)) void composer.attachment({ id }).remove().catch(() => undefined);
-      else if (file) once.add(file);
+      else if (paused && restored.current !== scope && file && draftOwners.get(file) === key && removedDraftFile(key, file)) {
+        void composer.attachment({ id }).remove().catch(() => undefined);
+      } else if (file) once.add(file);
     }
     if (restored.current === scope) {
-      save(key);
+      if (!refreshShared.current) save(key);
+      return;
+    }
+    if (paused) {
+      if (!restoring.current?.adding) restoring.current = null;
+      else if (shared) restoring.current.stale = true;
       return;
     }
     if (restoring.current?.scope === scope) return;
-    const run = { scope };
+    const run = { scope, adding: false, stale: false };
     restoring.current = run;
     restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
-    reading.current = !draftFilesRead(key);
+    const cached = () => composer.getState().attachments.filter(({ file }) =>
+      file && draftOwners.get(file) === key,
+    );
+    reading.current = cached().length > 0 || !draftFilesRead(key) || hasDraftFiles(key);
     waitFor(adding.current.files);
     const timer = window.setTimeout(() => {
       if (!current()) return;
@@ -100,22 +119,36 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       waitFor(adding.current.files);
     }, MAX_WAIT_MS);
     refused.current = [];
-    void draftFiles(key)
-      .then((files) => {
+    const restore = () => draftFiles(key)
+      .then(async (files) => {
         window.clearTimeout(timer);
         if (!current()) return;
+        for (const { id, file } of cached()) {
+          if (file && !files.some((other) => sameFile(other, file))) {
+            await composer.attachment({ id }).remove().catch(() => undefined);
+            if (!current()) return;
+          }
+        }
         const here = shown();
         reading.current = false;
+        run.adding = true;
+        for (const file of files) draftOwners.set(file, key);
         return add(files.filter((file) => !here.some((other) => sameFile(other, file))));
       })
       .finally(() => {
         window.clearTimeout(timer);
         if (!current()) return;
+        if (run.stale && !refreshShared.current) {
+          run.stale = false;
+          void restore();
+          return;
+        }
         restoring.current = null;
         restored.current = scope;
-        save(key);
+        if (!refreshShared.current) save(key);
       });
-  }, [key, scope, attachmentIds, aui, shown, save, add, waitFor]);
+    void restore();
+  }, [key, scope, paused, shared, attachmentIds, aui, shown, save, add, waitFor]);
   return useCallback(
     (files) => {
       const key = latestKey.current;

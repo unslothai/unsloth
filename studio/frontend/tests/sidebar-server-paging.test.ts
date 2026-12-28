@@ -774,11 +774,11 @@ test("the full-list fallback finds a compare row through one of its pane threads
   assert.deepEqual(found.map((row) => row.id), ["pair"]);
 });
 
-test("the last 20 opened chats and every running one load their rows, so row lookups never miss them", () => {
+test("both panes, recently opened chats and running chats keep their lookup rows", () => {
   const src = readSrc("components/app-sidebar.tsx");
   assert.match(
     src,
-    /\[slotActiveId, \.\.\.openedChatIds, \.\.\.runningThreadKey\.split\("\\n"\)\]\.filter\(/,
+    /\[slotActiveId, splitThreadIdInStore, \.\.\.openedChatIds, \.\.\.runningThreadKey\.split\("\\n"\)\]\.filter\(/,
   );
   assert.match(src, /isAssistantLocalThreadId\(id\),\n\s*\),\n\s*\),\n\s*\]\.sort\(\);/);
   assert.match(
@@ -801,8 +801,8 @@ test("follow-ups that main got from the full list still happen with paged lists"
   const src = readSrc("components/app-sidebar.tsx");
   // a chord at the last loaded row of any paged list reads its next page; a click there does not
   assert.match(src, /chordTargetRef\.current = item\?\.id \?\? null;\n\s*openChatItemById\(item\);/);
-  assert.equal(src.match(/if \(!activeThreadId \|\| chordTargetRef\.current !== activeThreadId\) return;/g)?.length, 2);
-  assert.match(src, /if \(list\.rows\[list\.rows\.length - 1\]\?\.id === activeThreadId\) void list\.loadMore\(\);/);
+  assert.equal(src.match(/if \(!actionThreadId \|\| chordTargetRef\.current !== actionThreadId\) return;/g)?.length, 2);
+  assert.match(src, /if \(list\.rows\[list\.rows\.length - 1\]\?\.id === actionThreadId\) void list\.loadMore\(\);/);
   assert.match(src, /window\.addEventListener\(CHAT_HISTORY_UPDATED_EVENT, probe\);/);
   const write = src.slice(src.indexOf("const writeManualOrder = useCallback("));
   assert.ok(write.indexOf("writes.set(scope, write);") < write.indexOf("const slot ="));

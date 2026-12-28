@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readSrc } from "./helpers/kit.ts";
+import { beginDictationSession, currentDictationOutcome } from "../src/features/chat/adapters/dictation-outcome.ts";
 import test from "node:test";
 
 import {
@@ -143,4 +145,34 @@ test("an attachment completing mid-transcription blocks a queued send", () => {
     }),
     true,
   );
+});
+
+test("dictation waits for its pane and settings, not the next recording", () => {
+  const src = readSrc("components/assistant-ui/thread.tsx");
+  const run = new Function(
+    "sendAfterDictationRef", "composerText", "settingsBlocked", "formRef", "shouldSubmitDictation",
+    "useChatRuntimeStore", "composerIdentity", `
+      const dictationBaseTextRef = { current: "" }, splitOpen = true, dictationBlocked = false;
+      const aui = { composer: () => ({ getState: () => ({ attachments: [] }) }) };
+      const clipStillAttached = () => false;
+      ${src.slice(src.indexOf("const pending = sendAfterDictationRef.current;"), src.indexOf("}, [isDictating, aui, composerIdentity, dictationBlocked"))}
+    `,
+  );
+  for (const mode of ["resume", "edit", "switch", "fail"]) {
+    const recording = beginDictationSession();
+    const pending = { current: { id: "A", outcome: currentDictationOutcome() } };
+    beginDictationSession();
+    recording.transcript = true;
+    recording.failed = mode === "fail";
+    let sent = 0;
+    const step = (inactive: boolean, loading: boolean, text = "hello", id = "A") =>
+      run(pending, text, inactive, { current: { requestSubmit: () => sent++ } }, shouldSubmitDictation,
+        { getState: () => ({ threadScopedSettingsPending: loading }) }, id);
+    step(true, false);
+    step(false, true);
+    assert.equal(sent, 0);
+    step(false, false, mode === "edit" ? "edited" : "hello", mode === "switch" ? "B" : "A");
+    step(false, false);
+    assert.equal(sent, mode === "resume" ? 1 : 0);
+  }
 });

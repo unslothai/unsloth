@@ -262,21 +262,22 @@ test("the New Chat item shows the mark instead of its spinner while a chat waits
   );
 });
 
-test("the open chat is left out of the waiting marks: its card is on screen", () => {
+test("only visible chats suppress approvals and clear unread replies", () => {
   const sidebar = readSrc("components/app-sidebar.tsx");
-  const owner =
-    /const approvalWaitingElsewhere = useMemo\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\);/.exec(sidebar)?.[0] ?? "";
-  assert.ok(owner, "approvalWaitingElsewhere not found");
-  // Only the chat route has an open chat.
-  assert.match(owner, /if \(!activeThreadId\) return approvalWaitingThreadIds;/);
-  // A compare chat is open as its pair id while its panes wait under their own ids.
-  assert.match(owner, /const open = allChatItems\.find\(\(item\) => item\.id === activeThreadId\);/);
-  assert.match(owner, /new Set\(open \? getSidebarItemThreadIds\(open\) : \[activeThreadId\]\)/);
-  assert.match(owner, /\.filter\(\(id\) => !openIds\.has\(id\)\)/);
-  assert.match(owner, /\[approvalWaitingThreadIds, activeThreadId, allChatItems\]/);
-  assert.ok(sidebar.indexOf("const activeThreadId = isChatRoute") < sidebar.indexOf("const approvalWaitingElsewhere"));
-  const readers = sidebar.match(/approvalWaitingThreadIds/g) ?? [];
-  assert.equal(readers.length, 4, "a reader skips the open-chat exclusion");
+  const code = sidebar.slice(sidebar.indexOf("  const mainHidden = useBrowserStore"), sidebar.indexOf("  const anyChatWaiting ="));
+  const read = new Function("activeThreadId", "visibleSplitThreadId", "splitFocused", "browser", `
+    const isMobile = false, search = {}, useBrowserStore = select => select(browser);
+    const useMemo = read => read(), waitingInStore = new Set(["A", "B", "C"]);
+    const allChatItems = [{ id: "pair", threadIds: ["A", "B"] }], getSidebarItemThreadIds = item => item.threadIds;
+    ${code.replace("new Set<string>()", "new Set()")}
+    return [activeVisibleThreadIdKey, [...approvalWaitingElsewhere]];
+  `);
+  const full = { open: true, fullView: true };
+  assert.deepEqual(read("A", "B", true, full), ["B", ["A", "C"]]);
+  assert.deepEqual(read("A", "B", false, full), ["A\nB", ["C"]]);
+  assert.deepEqual(read("A", "B", true, {}), ["A\nB", ["C"]]);
+  assert.deepEqual(read("pair", null, false, {}), ["A\nB", ["C"]]);
+  assert.deepEqual(read(undefined, null, false, {}), ["", ["A", "B", "C"]]);
 });
 
 test("the top row is New chat on every route", () => {

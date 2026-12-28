@@ -22,17 +22,18 @@ export interface RoutedSpeech {
 
 type SpeechRouter = (text: string) => RoutedSpeech | null;
 
-const routers = new Set<SpeechRouter>();
+const routers = new Map<SpeechRouter, string | undefined>();
 
-export function registerSpeechRouter(router: SpeechRouter): () => void {
-  routers.add(router);
+export function registerSpeechRouter(router: SpeechRouter, threadId?: string): () => void {
+  routers.set(router, threadId);
   return () => {
     routers.delete(router);
   };
 }
 
-export function routeSpeech(text: string): RoutedSpeech | null {
-  for (const router of routers) {
+export function routeSpeech(text: string, threadId?: string): RoutedSpeech | null {
+  for (const [router, owner] of routers) {
+    if (owner !== threadId) continue;
     const routed = router(text);
     if (routed) return routed;
   }
@@ -55,15 +56,19 @@ export function speechIsAutomatic(): boolean {
   return automatic;
 }
 
-const autoReadThreads = new Set<string>();
+const autoReadThreads = new Set<{ threadId: string }>();
 
 export function setThreadAutoRead(threadId: string): () => void {
-  autoReadThreads.add(threadId);
+  const registration = { threadId };
+  autoReadThreads.add(registration);
   return () => {
-    autoReadThreads.delete(threadId);
+    autoReadThreads.delete(registration);
   };
 }
 
 export function threadAutoReads(...threadIds: (string | null | undefined)[]): boolean {
-  return threadIds.some((id) => Boolean(id && autoReadThreads.has(id)));
+  for (const { threadId } of autoReadThreads) {
+    if (threadId && threadIds.includes(threadId)) return true;
+  }
+  return false;
 }

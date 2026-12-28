@@ -11,6 +11,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 register("./store-settings-resolver.mjs", import.meta.url);
 const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
+const splitStore = await import("../src/features/chat/stores/chat-split-store.ts");
 const store = () => useChatRuntimeStore.getState();
 
 function memorySwitch(enabled = true, pair: string[] = []) {
@@ -27,6 +28,7 @@ function memorySwitch(enabled = true, pair: string[] = []) {
         },
       },
       "../stores/chat-runtime-store": { useChatRuntimeStore },
+      "../stores/chat-split-store": splitStore,
       "../stores/context-report-store": { useContextReportStore: { getState: () => ({ setBreakdown() {} }) } },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => undefined,
@@ -59,6 +61,78 @@ test("an unsent chat keeps its choice until it is created", async () => {
   store().setActiveThreadId("created");
   assert.deepEqual(store().draftMemoryOff, []);
 });
+
+test("focusing a saved chat beside a draft does not reset the draft's memory choice", async () => {
+  const { changeSplit, focusPane } = await import("../src/features/chat/stores/chat-split-store.ts");
+  store().setActiveThreadId(null);
+  await memorySwitch().turnMemoryOffForChat({});
+  changeSplit(store(), { threadId: "saved", projectId: null, title: null });
+  focusPane(store(), true);
+  assert.equal(store().activeThreadId, "saved");
+  changeSplit(store(), null);
+  assert.equal(store().activeThreadId, null);
+  assert.deepEqual(store().draftMemoryOff, [""]);
+  store().setActiveThreadId("elsewhere");
+  assert.deepEqual(store().draftMemoryOff, []);
+});
+
+test("Undo restores memory only on the same unsent draft behind a split", async () => {
+  const { changeSplit, focusPane, retainSavedDraft } = splitStore;
+  for (const action of ["park", "replace", "save"]) {
+    store().setActiveThreadId(null);
+    const memory = memorySwitch(false);
+    await memory.turnMemoryOffForChat({});
+    const undo = await memory.turnMemoryOn({}, { enabled: false, thread_enabled: false });
+    changeSplit(store(), { threadId: "saved", projectId: null, title: null });
+    focusPane(store(), true);
+    if (action === "replace") store().giveUpDraft();
+    if (action === "save") retainSavedDraft("saved", "materialized");
+    await undo?.();
+    assert.equal(memory.account.enabled, false);
+    assert.equal(store().draftMemoryOff.includes(""), action === "park", action);
+    changeSplit(store(), null);
+    store().setActiveThreadId("elsewhere");
+  }
+});
+
+test("a document can give a parked draft its first saved ID", async () => {
+  const { changeSplit, focusPane, retainSavedDraft } = await import("../src/features/chat/stores/chat-split-store.ts");
+  const runtime = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  store().setActiveThreadId(null);
+  store().applyThreadScopedSettings(null, null);
+  store().setCodexFastMode(true);
+  store().setChatAutoCompactPercent(72);
+  changeSplit(store(), { threadId: "B", projectId: null, title: null });
+  focusPane(store(), true);
+  store().applyThreadScopedSettings("B", { autoCompactPercent: 81 });
+  const id = "__LOCALID_saved";
+  if (retainSavedDraft("B", id)) runtime.promoteParkedDraft(id);
+  changeSplit(store(), null);
+  runtime.beginThreadScopedPairing(id);
+  store().applyThreadScopedSettings(id, {});
+  assert.deepEqual([store().codexFastMode, store().chatAutoCompactPercent], [true, 72]);
+});
+
+for (const owner of [null, "__LOCALID_draft"]) {
+  test(`draft-only settings survive a split visit from ${owner} without carrying over`, async () => {
+    const { changeSplit, focusPane } = await import("../src/features/chat/stores/chat-split-store.ts");
+    store().setActiveThreadId(owner);
+    store().applyThreadScopedSettings(null, null);
+    store().setCodexFastMode(true);
+    store().setChatAutoCompactPercent(72);
+    changeSplit(store(), { threadId: "B", projectId: null, title: null });
+    focusPane(store(), true);
+    store().applyThreadScopedSettings(null, null);
+    store().applyThreadScopedSettings("B", { autoCompactPercent: 81 });
+    const settings = () => [store().codexFastMode, store().chatAutoCompactPercent];
+    assert.deepEqual(settings(), [false, 81]);
+    changeSplit(store(), null);
+    store().applyThreadScopedSettings(null, null);
+    assert.deepEqual(settings(), [true, 72]);
+    store().setCodexFastMode(false);
+    store().setChatAutoCompactPercent(null);
+  });
+}
 
 test("a comparison switches the thread it has and the one still to come", async () => {
   const memory = memorySwitch(true, ["one"]);

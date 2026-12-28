@@ -17,7 +17,7 @@ function between(source: string, from: string, to: string): string {
 const startCompare = between(
   readSrc("components/assistant-ui/thread.tsx"),
   "const store = useChatRuntimeStore.getState();\n    store.setActiveThreadId(null);",
-  "}, [navigate]);",
+  "}, [navigate, projectId]);",
 );
 const resolveProjectId = between(
   readSrc("features/chat/chat-page.tsx"),
@@ -39,8 +39,9 @@ async function compareFromComposer(activeProjectId: string | null) {
   };
   const store = { getState: () => state };
   let search: Record<string, string> = {};
-  new Function("useChatRuntimeStore", "navigate", startCompare)(
+  new Function("useChatRuntimeStore", "projectId", "navigate", startCompare)(
     store,
+    activeProjectId,
     (target: { search: Record<string, string> }) => {
       search = target.search;
     },

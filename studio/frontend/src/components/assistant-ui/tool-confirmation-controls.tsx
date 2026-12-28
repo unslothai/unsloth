@@ -65,8 +65,11 @@ export function ToolConfirmationControls({
       : undefined,
   );
   const fullAccessAllowed = useFullAccessAllowed();
+  const chatActive = useChatActive();
   const permissionMode = useChatRuntimeStore((s) =>
-    withChatFullAccess(s, s.chatFullAccessGrants, confirmation?.threadId).permissionMode,
+    chatActive && !s.threadScopedSettingsPending
+      ? withChatFullAccess(s, s.chatFullAccessGrants, confirmation?.threadId).permissionMode
+      : null,
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
@@ -84,7 +87,7 @@ export function ToolConfirmationControls({
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
   const computerAsk = computer ? confirmation?.computerUse : undefined;
-  const alwaysApp = permissionMode === "ask" ? null : alwaysAllowableApp(computerAsk);
+  const alwaysApp = !permissionMode || permissionMode === "ask" ? null : alwaysAllowableApp(computerAsk);
   const autoAllowed = useChatRuntimeStore(
     (s) =>
       !disclosure &&
@@ -180,7 +183,6 @@ export function ToolConfirmationControls({
     }
   }, [showControls, autoAllowed, chatFullAccess, pending, failed, resolve]);
 
-  const chatActive = useChatActive();
   const cardRef = useRef<HTMLDivElement>(null);
   const claimsShortcut = useChatShortcutClaims(cardRef);
   const soleRequest = useChatRuntimeStore(
@@ -228,8 +230,12 @@ export function ToolConfirmationControls({
     : [];
 
   const offerAlways = !disclosure && !quoted && (!computer || !!alwaysApp);
-  const offerFullAccess = !disclosure && !quoted && !paid && fullAccessAllowed && permissionMode !== "full" &&
+  const offerFullAccess = !disclosure && !quoted && !paid && fullAccessAllowed && permissionMode !== null && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
+
+  useEffect(() => {
+    if (!offerFullAccess) setFullAccessOpen(false);
+  }, [offerFullAccess]);
 
   if (!showControls) return null;
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;

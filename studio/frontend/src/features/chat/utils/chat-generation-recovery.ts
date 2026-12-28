@@ -860,24 +860,28 @@ const liveGenerationThreads = new Map<string, string>();
 
 const provisionalGenerationRuns = new Set<string>();
 
-const recoveredRunStops = new Map<string, () => void>();
+const recoveredRunStops = new Map<string, { stop: () => void; messageId?: string }>();
 
 export function registerRecoveredRunStop(
   threadId: string,
   stop: () => void,
+  options?: { fallback?: boolean; messageId?: string },
 ): () => void {
-  recoveredRunStops.set(threadId, stop);
+  if (options?.fallback && recoveredRunStops.has(threadId)) return () => {};
+  const entry = { stop, messageId: options?.messageId };
+  recoveredRunStops.set(threadId, entry);
   return () => {
-    if (recoveredRunStops.get(threadId) === stop) {
+    if (recoveredRunStops.get(threadId) === entry) {
       recoveredRunStops.delete(threadId);
     }
   };
 }
 
-export function stopRecoveredRun(threadId: string | null | undefined): boolean {
-  const stop = threadId ? recoveredRunStops.get(threadId) : undefined;
-  stop?.();
-  return stop !== undefined;
+export function stopRecoveredRun(threadId: string | null | undefined, messageId?: string): boolean {
+  const entry = threadId ? recoveredRunStops.get(threadId) : undefined;
+  if (!entry || (entry.messageId && entry.messageId !== messageId)) return false;
+  entry.stop();
+  return true;
 }
 
 export function claimLiveGenerationRun(

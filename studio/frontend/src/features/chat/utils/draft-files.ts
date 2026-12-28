@@ -39,6 +39,11 @@ export function draftFilesRead(key: string): boolean {
   return kept.has(key);
 }
 
+export function removedDraftFile(key: string, file: File): boolean {
+  const files = kept.get(key);
+  return files !== undefined && !files.some((other) => sameFile(other, file));
+}
+
 async function readDraftRecord(key: string) {
   try {
     const saved = await drafts().get(key);

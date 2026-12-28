@@ -1368,6 +1368,13 @@ export const ko = {
       chatOptions: "채팅 옵션",
       runOptions: "학습 옵션",
     },
+    splitView: {
+      open: "분할 보기로 열기",
+      close: "분할 보기 닫기",
+      closeWhileGenerating: "이 창을 닫으려면 응답을 중지하세요",
+      paneLabel: "분할 보기 채팅",
+      dropHere: "놓아서 이 채팅 옆에 열기",
+    },
     navigation: {
       newChat: "새 채팅",
       chatQueuePaused: "대기열 일시 중지됨",

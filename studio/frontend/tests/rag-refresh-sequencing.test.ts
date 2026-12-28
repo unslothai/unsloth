@@ -586,10 +586,8 @@ test("a background prompt queue checks the project it will send to", () => {
 });
 
 test("a queue in a chat with no row still waits on its project", () => {
-  assert.match(
-    THREAD,
-    /const projectIdAtQueueStart = incognitoAtQueueStart\s*\?\s*null\s*:\s*\(chatStateAtQueueStart\.activeProjectId \?\? null\);/,
-  );
+  assert.match(THREAD, /const projectScope = useChatProjectScope\(\);/);
+  assert.match(THREAD, /const projectIdAtQueueStart = incognitoAtQueueStart \? null : projectScope;/);
   assert.match(THREAD, /getQueueProjectId: \(\) => projectIdAtQueueStart,/);
   assert.match(
     THREAD,

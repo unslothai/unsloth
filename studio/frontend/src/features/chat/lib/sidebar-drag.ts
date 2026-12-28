@@ -31,6 +31,7 @@ export interface SidebarDragItem {
   section: SidebarSection;
   scope: string;
   projectId: string | null;
+  splittable?: boolean;
 }
 
 export interface SidebarDropZone {

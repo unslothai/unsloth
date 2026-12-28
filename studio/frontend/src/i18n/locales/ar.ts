@@ -1369,6 +1369,13 @@ export const ar = {
       chatOptions: "خيارات المحادثة",
       runOptions: "خيارات التدريب",
     },
+    splitView: {
+      open: "فتح في عرض مقسّم",
+      close: "إغلاق العرض المقسّم",
+      closeWhileGenerating: "أوقف الرد لإغلاق هذه اللوحة",
+      paneLabel: "محادثة في العرض المقسّم",
+      dropHere: "أفلت لفتحها بجانب هذه المحادثة",
+    },
     navigation: {
       newChat: "محادثة جديدة",
       chatQueuePaused: "الطابور متوقف مؤقتًا",

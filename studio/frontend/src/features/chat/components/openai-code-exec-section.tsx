@@ -30,7 +30,7 @@ import type { ExternalProviderConfig } from "../external-providers";
 import { ensureThreadRecord } from "../runtime-provider";
 import { InfoHint } from "@/components/ui/info-hint";
 import {
-  getStoredChatThread,
+  getStoredChatThreadReadResult,
   listStoredChatThreads,
   updateStoredChatThread,
 } from "../utils/chat-history-storage";
@@ -86,35 +86,6 @@ export function OpenAICodeExecSection({
     useState<OpenAIContainerSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const [activeContainerId, setActiveContainerId] = useState<string | null>(
-    null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadActiveContainer() {
-      if (!activeThreadId) {
-        setActiveContainerId(null);
-        return;
-      }
-      const thread = await getStoredChatThread(activeThreadId).catch(
-        () => undefined,
-      );
-      if (!cancelled) {
-        setActiveContainerId(thread?.openaiCodeExecContainerId ?? null);
-      }
-    }
-    void loadActiveContainer();
-    window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, loadActiveContainer);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(
-        CHAT_HISTORY_UPDATED_EVENT,
-        loadActiveContainer,
-      );
-    };
-  }, [activeThreadId]);
-
   const visibleContainers = useMemo(() => {
     if (tombstones.size === 0) return containers;
     return containers.filter((c) => !tombstones.has(c.id));
@@ -133,7 +104,35 @@ export function OpenAICodeExecSection({
     [sortedContainers],
   );
 
-  // Decoupled from Dexie state so the auto-bind write can propagate; expired falls back.
+  const [binding, setBinding] = useState<{ threadId: string; id: string | null } | null>(null);
+  const activeContainerId = binding?.threadId === activeThreadId ? binding.id : null;
+  const candidate = sortedContainers[0]?.id;
+  useEffect(() => {
+    if (!activeThreadId) return;
+    let revision = 0;
+    const load = async () => {
+      const current = ++revision;
+      const result = await getStoredChatThreadReadResult(activeThreadId).catch(() => null);
+      if (current !== revision || !result?.cacheable) return;
+      const id = result.thread?.openaiCodeExecContainerId ?? null;
+      setBinding({ threadId: activeThreadId, id });
+      if (id || !candidate) return;
+      try {
+        if (!result.thread) await ensureThreadRecord({ threadId: activeThreadId, modelType: "base" });
+        if (current !== revision) return;
+        await updateStoredChatThread(activeThreadId, { openaiCodeExecContainerId: candidate });
+      } catch {
+        // The adapter can still bind on send.
+      }
+    };
+    void load();
+    window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, load);
+    return () => {
+      revision++;
+      window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, load);
+    };
+  }, [activeThreadId, candidate]);
+
   const boundContainer = useMemo(
     () => sortedContainers.find((c) => c.id === activeContainerId) ?? null,
     [sortedContainers, activeContainerId],
@@ -200,35 +199,6 @@ export function OpenAICodeExecSection({
       }
     };
   }, [refresh]);
-
-  // Auto-bind an unbound thread to the newest container; nothing is created at OpenAI here.
-  useEffect(() => {
-    if (
-      !activeThreadId ||
-      activeContainerId ||
-      visibleContainers.length === 0
-    ) {
-      return;
-    }
-    const sorted = [...visibleContainers].sort(
-      (a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0),
-    );
-    const candidate = sorted[0];
-    if (!candidate) return;
-    void (async () => {
-      try {
-        await ensureThreadRecord({
-          threadId: activeThreadId,
-          modelType: "base",
-        });
-        await updateStoredChatThread(activeThreadId, {
-          openaiCodeExecContainerId: candidate.id,
-        });
-      } catch {
-        // Best-effort; the chat-adapter will inherit/create on send.
-      }
-    })();
-  }, [activeThreadId, activeContainerId, visibleContainers]);
 
   const ttlValue = provider.openaiContainerTtlMinutes ?? DEFAULT_TTL_MINUTES;
 

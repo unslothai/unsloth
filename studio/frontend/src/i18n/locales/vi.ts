@@ -1470,6 +1470,13 @@ export const vi = {
       chatOptions: "Tùy chọn cuộc trò chuyện",
       runOptions: "Tùy chọn chạy",
     },
+    splitView: {
+      open: "Mở ở chế độ chia đôi",
+      close: "Đóng chế độ chia đôi",
+      closeWhileGenerating: "Dừng phản hồi để đóng ngăn này",
+      paneLabel: "Cuộc trò chuyện chia đôi",
+      dropHere: "Thả để mở bên cạnh cuộc trò chuyện này",
+    },
     navigation: {
       newChat: "Cuộc trò chuyện mới",
       chatQueuePaused: "Hàng đợi đã tạm dừng",

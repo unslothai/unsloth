@@ -241,7 +241,7 @@ test("settled mode keeps today's paths: no live subscription in the meter, the l
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /<LiveContextUsageBar\s+(?:\/\/[^\n]*\s+)?liveThreadKey=\{activeThreadId \?\? "__default"\}/,
+    /<LiveContextUsageBar\s+(?:\/\/[^\n]*\s+)?liveThreadKey=\{contextThreadId \?\? "__default"\}/,
   );
   assert.doesNotMatch(page, /<ContextUsageBar\b/);
 

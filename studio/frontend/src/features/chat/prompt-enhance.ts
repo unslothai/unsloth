@@ -125,7 +125,12 @@ export const usePromptEnhanceOptions = create<PromptEnhanceOptionsState>()(
 
 syncAcrossWindows(usePromptEnhanceOptions);
 
-export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
+export const usePromptEnhanceRun = create<{
+  running: boolean;
+  owner?: string;
+  draftKey?: string;
+  leave?: () => void;
+}>(() => ({
   running: false,
 }));
 

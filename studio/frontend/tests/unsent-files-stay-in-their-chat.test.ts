@@ -88,8 +88,9 @@ test("a recording belongs to the unsent chat it was given to, and to a chat once
 
 test("unsent files are not put into the saved chat that is about to show", () => {
   const key = inBox("useDraftFiles(", ", draftScope");
-  const box = { requestedThread: "local", composerIdentity: "local", composerDraftClosed: () => false, draftThreadId: "__new__", shownDraftKey: "slot" };
+  const box = { hiddenDraft: false, requestedThread: "local", composerIdentity: "local", composerDraftClosed: () => false, draftThreadId: "__new__", shownDraftKey: "slot" };
   assert.equal(key(box), "slot");
+  assert.equal(key({ ...box, hiddenDraft: true }), null);
   assert.equal(key({ ...box, requestedThread: "saved" }), null);
 });
 
@@ -131,7 +132,10 @@ test("a project file picked for one unsent chat is not added to the next, but st
       nativeAttachmentOwner,
       aui: { threadListItem: () => ({ getState: () => ({ id: shown, remoteId }) }), composer: () => ({}) },
       useChatRuntimeStore: { getState: () => chat },
-      pickProjectFile: async (...args: unknown[]) => void (sameChat = args[4] as typeof sameChat),
+      projectId: "project",
+      fileLoadKey: "chat",
+      capturePaneFileTarget: () => undefined,
+      pickProjectFile: async (...args: unknown[]) => void (sameChat = args.at(-1) as typeof sameChat),
       detached,
       path: "notes.txt",
       inputRef: {},

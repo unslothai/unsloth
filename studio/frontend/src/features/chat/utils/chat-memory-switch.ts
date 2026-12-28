@@ -6,6 +6,7 @@ import {
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { mainThreadId, useChatSplitStore } from "../stores/chat-split-store";
 import { useContextReportStore } from "../stores/context-report-store";
 import { ensureStoredChatThread, listStoredChatThreads } from "./chat-history-storage";
 import { refreshContextUsage } from "./refresh-context-usage";
@@ -64,14 +65,19 @@ export async function turnMemoryOn(
   chat: MemoryChat,
   before: Pick<LearnedMemory, "enabled" | "thread_enabled">,
 ): Promise<(() => Promise<void>) | null> {
+  const draft = useChatRuntimeStore.getState().draftEpoch;
   if (!before.thread_enabled) await setChatMemory(chat, true);
   if (!before.enabled) await requestLearnedMemory("", { enabled: true });
   recount();
   if (before.enabled) return null;
   return async () => {
     await requestLearnedMemory("", { enabled: false });
-    const sent = !chat.threadId && !chat.pairId && useChatRuntimeStore.getState().activeThreadId;
-    if (!before.thread_enabled && !sent) await setChatMemory(chat, false);
+    const state = useChatRuntimeStore.getState();
+    const sameDraft = draft === state.draftEpoch &&
+      mainThreadId(state.activeThreadId, useChatSplitStore.getState()) === null;
+    if (!before.thread_enabled && (chat.threadId || chat.pairId || sameDraft)) {
+      await setChatMemory(chat, false);
+    }
     recount();
   };
 }

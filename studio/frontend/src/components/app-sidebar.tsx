@@ -56,6 +56,8 @@ import {
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
 import { keepOpenedChats, touchOpenedChat } from "@/features/chat/utils/opened-chats";
+import { changeSplit, mainThreadId, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
+import { focusSplitComposer, useMainThreadId, useSplitPaneStatus } from "@/features/chat/split-pane-status";
 import { liveThreadBranch } from "@/features/chat/utils/live-thread-head";
 import { isAssistantLocalThreadId } from "@/features/chat/utils/thread-ids";
 import {
@@ -114,6 +116,7 @@ import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
 import {
   ArchiveIcon,
   Cancel01Icon,
+  LayoutTwoColumnIcon,
   GiftIcon,
   SnowflakeIcon,
   ChefHatIcon,
@@ -407,6 +410,7 @@ import {
 import { useChatFavoritesStore } from "@/features/library/chats/favorites-store";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { useChatRowActionsStore } from "@/features/chat/stores/chat-row-actions-store";
+import { useBrowserStore } from "@/features/browser/store";
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
@@ -1626,8 +1630,9 @@ export function AppSidebar() {
   // `allChatItems` is only what the paged lists have loaded, not the whole history.
   const sectionFiledChatIds = useMemo(() => Object.keys(sectionByChatId), [sectionByChatId]);
   const [openFolderIds, setOpenFolderIds] = useState<readonly string[]>([]);
-  // the last 20 opened chats and every running one load their rows, so row lookups never miss them
-  const slotStoreThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const savedDraftId = useChatSplitStore((s) => s.draftId);
+  const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
+  const slotStoreThreadId = useMainThreadId();
   const runningThreadKey = useChatRuntimeStore((s) =>
     Object.keys(s.runningByThreadId)
       .filter((id) => s.runningByThreadId[id])
@@ -1645,7 +1650,7 @@ export function AppSidebar() {
     const excludeIds = [...pinnedIds, ...sectionFiledChatIds];
     const lookupIds = [
       ...new Set(
-        [slotActiveId, ...openedChatIds, ...runningThreadKey.split("\n")].filter(
+        [slotActiveId, splitThreadIdInStore, ...openedChatIds, ...runningThreadKey.split("\n")].filter(
           (id): id is string => Boolean(id) && !isAssistantLocalThreadId(id),
         ),
       ),
@@ -1736,6 +1741,7 @@ export function AppSidebar() {
     hiddenSectionSet,
     openFolderIds,
     slotActiveId,
+    splitThreadIdInStore,
     openedChatIds,
     runningThreadKey,
     sleepSupported,
@@ -1948,11 +1954,16 @@ export function AppSidebar() {
       else next.add(id);
       return next;
     });
-  const storeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const storeThreadId = slotStoreThreadId;
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
   const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
   // Watched here, not by the tool cards: only the open chat mounts those.
-  const approvalWaitingThreadIds = useApprovalWaitingStore((s) => s.threadIds);
+  const waitingInStore = useApprovalWaitingStore((s) => s.threadIds);
+  const temporaryChat = useChatRuntimeStore((s) => s.incognito);
+  const splitAvailable = !isMobile && !temporaryChat;
+  const splitBusy = useSplitPaneStatus(splitThreadIdInStore) !== "idle";
+  const visibleSplitThreadId = isChatRoute && !search.compare && splitAvailable
+    ? splitThreadIdInStore : null;
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);
@@ -1962,12 +1973,27 @@ export function AppSidebar() {
       storeThreadId ??
       undefined
     : undefined;
-  const approvalWaitingElsewhere = useMemo(() => {
-    if (!activeThreadId) return approvalWaitingThreadIds;
-    const open = allChatItems.find((item) => item.id === activeThreadId);
-    const openIds = new Set(open ? getSidebarItemThreadIds(open) : [activeThreadId]);
-    return new Set([...approvalWaitingThreadIds].filter((id) => !openIds.has(id)));
-  }, [approvalWaitingThreadIds, activeThreadId, allChatItems]);
+  const splitFocused = useChatRuntimeStore((s) =>
+    visibleSplitThreadId !== null && s.activeThreadId === visibleSplitThreadId && s.activeThreadId !== storeThreadId,
+  );
+  const actionThreadId = splitFocused ? visibleSplitThreadId : activeThreadId;
+  const mainHidden = useBrowserStore((s) =>
+    !isMobile && !search.compare && s.open && s.fullView && (splitFocused || s.chatDock === "minimized"),
+  );
+  const activeVisibleThreadIds = useMemo(() => {
+    const visible = new Set<string>();
+    if (activeThreadId && !mainHidden) {
+      const open = allChatItems.find((item) => item.id === activeThreadId);
+      for (const id of open ? getSidebarItemThreadIds(open) : [activeThreadId]) visible.add(id);
+    }
+    if (visibleSplitThreadId && visibleSplitThreadId !== activeThreadId) visible.add(visibleSplitThreadId);
+    return visible;
+  }, [activeThreadId, allChatItems, mainHidden, visibleSplitThreadId]);
+  const activeVisibleThreadIdKey = [...activeVisibleThreadIds].join("\n");
+  const approvalWaitingElsewhere = useMemo(
+    () => new Set([...waitingInStore].filter((id) => !activeVisibleThreadIds.has(id))),
+    [waitingInStore, activeVisibleThreadIds],
+  );
   const anyChatWaiting = useMemo(
     () => [...approvalWaitingElsewhere].some((id) => runningByThreadId[id]),
     [approvalWaitingElsewhere, runningByThreadId],
@@ -2032,14 +2058,6 @@ export function AppSidebar() {
   );
   const noteViewed = useChatNavigationStore((s) => s.noteViewed);
   const previousRunningByThreadIdRef = useRef<Record<string, boolean>>({});
-  const activeVisibleThreadIds = useMemo(() => {
-    if (!activeThreadId) {
-      return [];
-    }
-    const activeItem = allChatItems.find((item) => item.id === activeThreadId);
-    return activeItem ? getSidebarItemThreadIds(activeItem) : [activeThreadId];
-  }, [activeThreadId, allChatItems]);
-  const activeVisibleThreadIdKey = activeVisibleThreadIds.join("\n");
 
   const chatPriorityRank = useCallback(
     (item: SidebarItem) => {
@@ -2073,8 +2091,8 @@ export function AppSidebar() {
     [pinnedChatItems, sortChatItems, pinnedSort],
   );
   useEffect(() => {
-    if (activeThreadId) noteViewed(activeThreadId);
-  }, [activeThreadId, noteViewed]);
+    if (actionThreadId) noteViewed(actionThreadId);
+  }, [actionThreadId, noteViewed]);
   useEffect(() => {
     const end = () => useChatNavigationStore.getState().endTraversal();
     const onKeyUp = (event: KeyboardEvent) => {
@@ -2437,7 +2455,7 @@ export function AppSidebar() {
       projectItems: belowPinnedChatItems,
       recentItems: visibleRecentItems,
       attentionItemIds,
-      activeItemId: activeThreadId ?? null,
+      activeItemId: actionThreadId ?? null,
     });
   }, [
     publishLists,
@@ -2445,22 +2463,22 @@ export function AppSidebar() {
     belowPinnedChatItems,
     visibleRecentItems,
     attentionItemIds,
-    activeThreadId,
+    actionThreadId,
   ]);
   const chordTargetRef = useRef<string | null>(null);
   const lastRecentId = visibleRecentItems[visibleRecentItems.length - 1]?.id;
   const loadMoreRecents = recentsPages?.hasMore ? recentsPages.loadMore : undefined;
   useEffect(() => {
-    if (!activeThreadId || chordTargetRef.current !== activeThreadId) return;
-    if (activeThreadId === lastRecentId) void loadMoreRecents?.();
-  }, [activeThreadId, lastRecentId, loadMoreRecents]);
+    if (!actionThreadId || chordTargetRef.current !== actionThreadId) return;
+    if (actionThreadId === lastRecentId) void loadMoreRecents?.();
+  }, [actionThreadId, lastRecentId, loadMoreRecents]);
   useEffect(() => {
-    if (!activeThreadId || chordTargetRef.current !== activeThreadId) return;
+    if (!actionThreadId || chordTargetRef.current !== actionThreadId) return;
     for (const [name, list] of Object.entries(chatRowLists)) {
       if (name === "recents" || name.startsWith("latest:") || !list.hasMore) continue;
-      if (list.rows[list.rows.length - 1]?.id === activeThreadId) void list.loadMore();
+      if (list.rows[list.rows.length - 1]?.id === actionThreadId) void list.loadMore();
     }
-  }, [activeThreadId, chatRowLists]);
+  }, [actionThreadId, chatRowLists]);
 
   const projectRowIds = useMemo(
     () => sidebarProjectRecords.map((project) => project.id),
@@ -2921,6 +2939,10 @@ export function AppSidebar() {
   );
   const dnd = useSidebarDrag({
     context: dropContext,
+    onSplit: (drag) => {
+      const item = allChatItems.find((row) => row.id === drag.id);
+      if (item?.type === "single") openChatItemInSplit(item);
+    },
     onSpringOpen: (zone) => {
       if (zone.folderId) {
         if (collapsedProjectIds.has(zone.folderId)) {
@@ -4185,8 +4207,13 @@ export function AppSidebar() {
     if (item.projectId === projectId) return true;
     try {
       await moveChatItemToProject(item, projectId);
-      if (activeThreadId === item.id) {
-        useChatRuntimeStore.getState().setActiveProjectId(projectId);
+      const runtime = useChatRuntimeStore.getState();
+      const { pathname, search } = router.state.location;
+      const currentId = item.type === "single"
+        ? mainThreadId(runtime.activeThreadId, useChatSplitStore.getState())
+        : search.compare;
+      if (pathname.startsWith("/chat") && currentId === item.id) {
+        runtime.setActiveProjectId(projectId);
       }
       return true;
     } catch (err) {
@@ -4286,6 +4313,13 @@ export function AppSidebar() {
     clearSelection();
     clearChatNotifications(item);
     noteViewed(item.id);
+    if (item.type === "single" && (
+      (item.id === visibleSplitThreadId && focusSplitComposer("right")) ||
+      (splitFocused && item.id === activeThreadId && focusSplitComposer("left"))
+    )) {
+      closeMobileIfOpen();
+      return;
+    }
     navigateFromRow({
       to: "/chat",
       search:
@@ -4318,8 +4352,8 @@ export function AppSidebar() {
   }, []);
 
   const activeChatItem = useMemo(
-    () => allChatItems.find((item) => item.id === activeThreadId) ?? null,
-    [allChatItems, activeThreadId],
+    () => allChatItems.find((item) => item.id === actionThreadId) ?? null,
+    [allChatItems, actionThreadId],
   );
   const withActiveChat = (fn: (item: SidebarItem) => void) => {
     if (!activeChatItem) {
@@ -5461,6 +5495,29 @@ export function AppSidebar() {
     );
   }
 
+  function canSplit(item: SidebarItem) {
+    return splitAvailable && !splitBusy && item.type === "single" &&
+      item.id !== activeThreadId && item.id !== storeThreadId &&
+      item.id !== savedDraftId && item.id !== splitThreadIdInStore;
+  }
+
+  function openChatItemInSplit(item: SidebarItem) {
+    if (!canSplit(item) || !changeSplit(useChatRuntimeStore.getState(), {
+      threadId: item.id,
+      projectId: item.projectId ?? null,
+      title: item.title,
+    })) return;
+    clearSelection();
+    clearChatNotifications(item);
+    noteViewed(item.id);
+    if (!isChatRoute || search.compare) {
+      navigateFromRow({
+        to: "/chat",
+        search: storeThreadId ? undefined : { new: createNavigationNonce() },
+      });
+    }
+  }
+
   function renderChatRowMenuItems(item: SidebarItem, P: RowMenuParts) {
     const threadIds = getSidebarItemThreadIds(item);
     const isPinned = pinnedIdSet.has(item.id);
@@ -5482,6 +5539,18 @@ export function AppSidebar() {
         : Boolean(runningByThreadId[item.id]);
     return (
       <>
+            {splitAvailable && item.type === "single" && (
+              <>
+                <P.Item
+                  disabled={!canSplit(item)}
+                  onSelect={() => openChatItemInSplit(item)}
+                >
+                  <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={1.75} className="size-icon" />
+                  <span>{t("shell.splitView.open")}</span>
+                </P.Item>
+                <P.Separator />
+              </>
+            )}
             <P.Item
               onSelect={() => openRenameChat(item)}
             >
@@ -5723,6 +5792,7 @@ export function AppSidebar() {
                 section: list.section,
                 scope: list.scope,
                 projectId: item.projectId ?? null,
+                splittable: canSplit(item),
               },
               orderedIds: list.orderIds ?? list.ids,
               sort: list.sort,
@@ -5744,7 +5814,8 @@ export function AppSidebar() {
               data-generating={isGenerating ? "true" : undefined}
               // Waiting on the user is not busy.
               aria-busy={(isGenerating && !awaitingApproval) || undefined}
-              isActive={activeThreadId === item.id}
+              isActive={activeThreadId === item.id || visibleSplitThreadId === item.id}
+              data-split={visibleSplitThreadId === item.id ? "true" : undefined}
               data-selected={selectedChatIds.has(item.id) ? "true" : undefined}
               className={buttonClass}
               onClick={(event) => {

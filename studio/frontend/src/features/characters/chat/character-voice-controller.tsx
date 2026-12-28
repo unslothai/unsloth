@@ -18,7 +18,6 @@ export function CharacterVoiceController() {
   useEffect(() => {
     if (!chat) return;
     return registerSpeechRouter((text) => {
-      // A chat kept mounted behind another must not claim its replies.
       if (aui.threads().getState().mainThreadId !== chat.threadId) return null;
       const { characters } = useCharactersStore.getState();
       const speaker = speakerOfSpokenText(aui.thread().getState().messages, text, chat.cast, characters);
@@ -27,7 +26,7 @@ export function CharacterVoiceController() {
         text: spokenReply(text, speaker, useCharacterPreferences.getState().narration),
         voice: speaker.voice ?? null,
       };
-    });
+    }, chat.threadId);
   }, [aui, chat]);
 
   useEffect(() => (threadId && autoNarrate ? setThreadAutoRead(threadId) : undefined), [threadId, autoNarrate]);

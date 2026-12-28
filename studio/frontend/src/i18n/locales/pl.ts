@@ -1478,6 +1478,13 @@ export const pl = {
       chatOptions: "Opcje czatu",
       runOptions: "Opcje uruchamiania",
     },
+    splitView: {
+      open: "Otwórz w widoku podzielonym",
+      close: "Zamknij widok podzielony",
+      closeWhileGenerating: "Zatrzymaj odpowiedź, aby zamknąć ten panel",
+      paneLabel: "Czat w widoku podzielonym",
+      dropHere: "Upuść, aby otworzyć obok tego czatu",
+    },
     navigation: {
       newChat: "Nowy czat",
       chatQueuePaused: "Kolejka wstrzymana",

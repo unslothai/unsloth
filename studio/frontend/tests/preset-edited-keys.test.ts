@@ -440,7 +440,7 @@ test("an unsaved system prompt edit is held for its chat, so closing the editor 
   assert.match(sheet, /const systemPromptDraft = useSystemPromptDraft\(chatKey\);/);
   assert.match(sheet, /draft=\{systemPromptDraft\.draft\}\s*onDraftChange=\{systemPromptDraft\.keep\}/);
   assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*systemPromptDraft\.open\(\);/);
-  assert.match(readSrc("features/chat/chat-page.tsx"), /<ChatSettingsPanel[^>]*chatKey=\{nativeAttachmentTargetKey\}/);
+  assert.match(readSrc("features/chat/chat-page.tsx"), /<ChatSettingsPanel[^>]*chatKey=\{splitFocused && splitAttachmentTargetKey \? splitAttachmentTargetKey : nativeAttachmentTargetKey\}/);
   assert.match(sheet, /saveDisabled=\{!settingsHydrated \|\| threadScopedSettingsPending\}/);
   const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);

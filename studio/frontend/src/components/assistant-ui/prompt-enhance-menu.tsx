@@ -28,6 +28,7 @@ import {
   usePromptEnhanceRun,
 } from "@/features/chat/prompt-enhance";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
+import { useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   NEW_CHAT_DRAFT_ID,
@@ -93,6 +94,7 @@ async function runEnhance(
   instruction: string,
   label: string,
   keepPastes = false,
+  draftKey?: string,
 ) {
   const before = shown.getState().text;
   const pastes = composerPastes(shown.getState().attachments);
@@ -141,9 +143,12 @@ async function runEnhance(
   };
   const stream = (text: string) => (sameChat() ? write(text) : leaveChat());
   const stopOnSwitch = useChatRuntimeStore.subscribe((state, prev) => {
-    if (state.activeThreadId !== prev.activeThreadId) leaveChat();
+    if (state.activeThreadId === prev.activeThreadId) return;
+    const split = useChatSplitStore.getState().split;
+    if (split && (state.activeThreadId === split.threadId || prev.activeThreadId === split.threadId) && sameChat()) return;
+    leaveChat();
   });
-  usePromptEnhanceRun.setState({ running: true });
+  usePromptEnhanceRun.setState({ running: true, owner: threadAtStart, draftKey, leave: leaveChat });
   input?.setAttribute("data-enhancing", "");
   if (input) input.readOnly = true;
   const id = toast.loading(label, {
@@ -200,7 +205,7 @@ async function runEnhance(
     stopOnSwitch();
     input?.removeAttribute("data-enhancing");
     if (input) input.readOnly = false;
-    usePromptEnhanceRun.setState({ running: false });
+    usePromptEnhanceRun.setState({ running: false, owner: undefined, draftKey: undefined, leave: undefined });
   }
 }
 
@@ -330,6 +335,7 @@ export function PromptEnhanceSubmenu({
       instruction,
       label,
       keepPastes,
+      saveDraft ? draftKey : undefined,
     );
   };
   const runDescribed = () => {

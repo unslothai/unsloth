@@ -245,7 +245,7 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /event\.key === "Escape"[\s\S]{0,140}onCloseRef\.current\(\)/);
   assert.match(parts, /document\.addEventListener\(ITEM_SELECT, onPick, true\)/);
   assert.match(parts, /flushSync\(\(\) => setTextRef\.current\(before\)\)/);
-  assert.match(parts, /const onPick = restoreDraft;/);
+  assert.match(parts, /!menu\.contains\(item\)[\s\S]+getAttribute\("aria-labelledby"\)[\s\S]+if \(item\) restoreDraft\(\);/);
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
   assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
@@ -523,7 +523,7 @@ test("the normal chat + menu flushes assistant-ui tap state synchronously on dra
     menu,
     /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
   );
-  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
+  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen && !blocked,\s*plusText,\s*setPlusText,/);
   assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s+pasting=\{search\.pasting\}\s*\/>/);
   assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
 });

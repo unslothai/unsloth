@@ -27,7 +27,8 @@ const js = ts.transpileModule(declaration.getText(source), {
   },
 }).outputText;
 
-function pendingRun(hasReservation = true) {
+function pendingRun(hasReservation = true, split = false) {
+  const reserved: string[][] = [];
   const controller = new AbortController();
   const stops: string[][] = [];
   const failures: string[] = [];
@@ -47,7 +48,13 @@ function pendingRun(hasReservation = true) {
     preStreamRunThreadIdsForRuntime: (ids: string[]) => [
       ...new Set(ids.filter(Boolean)),
     ],
-    useChatRuntimeStore: { getState: () => ({ activeThreadId: "chat" }) },
+    useChatRuntimeStore: { getState: () => ({ activeThreadId: "chat", params: { checkpoint: "local" } }) },
+    useChatSplitStore: { getState: () => ({ split }) },
+    isExternalModelId: () => false,
+    reservePreStreamRun: (ids: string[]) => {
+      reserved.push(ids);
+      return "retry";
+    },
     findPreStreamRunReservation: () => (hasReservation ? "reservation" : null),
     claimPreStreamRunReservation: () => {},
     isPreStreamRunReservationCancelled: () => cancelled,
@@ -85,6 +92,7 @@ function pendingRun(hasReservation = true) {
     resolve,
     reject,
     stops,
+    reserved,
     failures,
     controller,
     cancelReservation: () => {
@@ -96,6 +104,17 @@ function pendingRun(hasReservation = true) {
     cancels: () => cancels,
   };
 }
+
+test("a split retry reserves its chat before history resolves and releases on error", async () => {
+  for (const split of [true, false]) {
+    const w = pendingRun(false, split);
+    const next = w.run.next();
+    assert.deepEqual(w.reserved, split ? [["chat"]] : []);
+    w.reject(new Error("history write failed"));
+    await assert.rejects(next, /history write failed/);
+    assert.equal(w.released(), split ? 1 : 0);
+  }
+});
 
 test("steering during history persistence cancels only the old run", async () => {
   const w = pendingRun();

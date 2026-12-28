@@ -197,7 +197,7 @@ test("the main composer has one Dictate entry and does not gate it on draft text
 test("a later disabled transition cancels the active upload", () => {
   assert.match(
     hookSource,
-    /useLayoutEffect\(\(\) => \{\s*if \(!disabled \|\| recordingRunRef\.current\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
+    /useLayoutEffect\(\(\) => \{\s*if \(!disabled \|\| preserveUpload \|\| recordingRunRef\.current\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
   );
 });
 
@@ -529,6 +529,9 @@ test("Compare cancels uploads only after a send reaches an accepted effect", () 
 });
 
 type Upload = {
+  openDialog: () => void;
+  snapshotForPicker: () => unknown;
+  selectFile: (file: File) => Promise<void>;
   busy: boolean;
   transcribingRecording: boolean;
   openRecording: (file: File) => void;
@@ -536,7 +539,7 @@ type Upload = {
   cancel: () => void;
 };
 
-async function transcribing() {
+async function transcribing(fileUpload = false) {
   let finish!: (transcript: string) => void;
   let fail!: (error: Error) => void;
   const transcript = new Promise<string>((resolve, reject) => ([finish, fail] = [resolve, reject]));
@@ -549,6 +552,7 @@ async function transcribing() {
       "@/features/audio/transcribe-recording": { transcribeRecording: () => transcript },
       "@/features/settings": {
         applyDictationDictionary: (text: string) => text,
+        recordRecentDictation: () => undefined,
         resolveModelDictationLanguage: () => "auto",
         sttModelVariant: () => null,
         useVoiceSettingsStore: Object.assign((select: (state: typeof voice) => unknown) => select(voice), { getState: () => voice }),
@@ -556,9 +560,11 @@ async function transcribing() {
       "@/i18n": { useT: () => (key: string) => key },
       "@/lib/account-transition": { accountTransitionPending: () => false },
       "@/lib/toast": { toast: { info: () => undefined, error: () => undefined } },
-      "@/lib/video-utils": {},
+      "@/lib/video-utils": { classifiedAttachmentFile: async (file: File) => file, isVideoFile: () => false },
       "../adapters/studio-model-dictation-adapter": {
         fetchSttStatus: async () => ({}),
+        transcribeAudioBlob: () => transcript,
+        SttModelNotDownloadedError: class extends Error {},
         sttEngineFor: () => "llama",
         sttEngineStatusFor: () => ({ available: true, download: {}, downloaded_models: ["asr"] }),
         sttQuantDownloaded: async () => true,
@@ -573,8 +579,10 @@ async function transcribing() {
   const events: string[] = [];
   const options = {
     owner: "new-chat",
+    disabled: false,
+    preserveUpload: false,
     readDraft: () => "",
-    writeDraft: () => undefined,
+    writeDraft: (value: string) => events.push(value),
     attachTranscript: async (file: File) => events.push(`attached ${await file.text()}`),
     onRecordingLost: () => events.push("lost"),
   };
@@ -586,12 +594,31 @@ async function transcribing() {
     () => ({ ...options }),
   );
   await view.settle();
-  upload.openRecording(new File(["sound"], "meeting.mp3"));
-  await view.settle();
-  void upload.startRecording();
+  const file = new File(["sound"], "meeting.mp3");
+  if (fileUpload) {
+    upload.openDialog();
+    await view.settle();
+    assert.ok(upload.snapshotForPicker());
+    await upload.selectFile(file);
+  } else {
+    upload.openRecording(file);
+    await view.settle();
+    void upload.startRecording();
+  }
   await view.settle();
   return { view, options, events, finish, fail, upload: () => upload };
 }
+
+test("switching panes preserves an uploaded transcript without accepting a second file", async () => {
+  const { view, options, events, finish, upload } = await transcribing(true);
+  assert.equal(upload().busy, true);
+  options.disabled = options.preserveUpload = true;
+  await view.settle();
+  finish("Keep this transcript");
+  await view.settle();
+  assert.deepEqual(events, ["Keep this transcript"]);
+  assert.equal(upload().snapshotForPicker(), null);
+});
 
 function composerConsts() {
   const source = ts.createSourceFile("thread.tsx", threadSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

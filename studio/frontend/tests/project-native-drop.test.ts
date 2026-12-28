@@ -76,6 +76,8 @@ function pageOptions(
   savedScopes: Map<string, string>,
   implicitDropTarget: { current: string | null },
   implicit = false,
+  splitThreadId?: string,
+  focusRequests: boolean[] = [],
 ): DropOptions {
   const keyStart = findNode(
     (node) =>
@@ -88,6 +90,7 @@ function pageOptions(
       node.name.getText(source) === "attachmentScope",
   ).parent.parent.end;
   const names = [
+    "splitAttachmentTargetKey",
     "handleNativeImageDrop",
     "handleNativeDocumentDrop",
     "handleNativeAudioDrop",
@@ -101,6 +104,12 @@ function pageOptions(
       search: implicit ? {} : { thread: view.threadId },
       useRef: () => implicitDropTarget,
       createThreadNonce: () => nonce,
+      splitThreadId,
+      chatSplit: splitThreadId ? { threadId: splitThreadId } : null,
+      splitShown: Boolean(splitThreadId),
+      requestPane: (right: boolean) => focusRequests.push(right),
+      chatKeyOfThread: (id: string) => "single:" + id,
+      nativeDropElementAt: () => ({ closest: (selector: string) => selector === "[data-split-chat-pane]" }),
       projectNewThreadNonce: nonce,
       nativeAttachmentScopesByThread: { current: savedScopes },
       active: true,
@@ -138,8 +147,12 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       ChatRuntimeProvider: "runtime",
       baseView: view,
       projectNewThreadNonce: "draft",
+      unsavedChatKey: "single:draft",
       baseBackgrounded: false,
-      contextMeterHost: null,
+      splitFocused: false,
+      splitOwnsFocus: false,
+      splitThreadId: undefined,
+      contextMeter: null,
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},
       NativeAttachmentTargetContext: { Provider: "target" },
@@ -208,6 +221,7 @@ async function harness(
   nonce = "draft-one",
   register = async (path: string) => intent(path),
   savedScopes = new Map<string, string>(),
+  splitThreadId?: string,
 ) {
   const { useNativeIntentStore: realStore } = loadWithStubs<
     typeof import("../src/features/native-intents/store.ts")
@@ -222,7 +236,8 @@ async function harness(
     { getState: realStore.getState },
   );
   const implicitDropTarget = { current: null };
-  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget);
+  const focusRequests: boolean[] = [];
+  let options = pageOptions(view, nonce, store, savedScopes, implicitDropTarget, false, splitThreadId, focusRequests);
   const optionsRef = { current: options };
   let overlay: ReturnType<typeof useNativeModelDrop> = { status: "idle" };
   let mounted = false;
@@ -298,6 +313,7 @@ async function harness(
   await ready;
   return {
     store: realStore,
+    focusRequests,
     errors,
     descriptions,
     get options() {
@@ -542,6 +558,54 @@ function rememberScope(remembered: Map<string, string>, projectChatShownId: stri
     nativeAttachmentTargetKey,
   });
 }
+
+test("a split drop holds Send through registration and reports failures only to the receiving chat", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single", threadId: "A" }, "draft", async (path) => {
+    await registration;
+    if (path.endsWith("missing.png")) throw new Error("gone");
+    return intent(path);
+  }, new Map(), "B");
+  try {
+    const drop = h.dispatch("drop", ["notes.pdf", "missing.png", "voice.wav", "video.mp4"]);
+    assert.deepEqual(h.focusRequests, [true]);
+    const state = h.store.getState;
+    assert.deepEqual([state().registeringImageDrops, state().registeringAudioDrops, state().registeringVideoDrops], [1, 1, 1]);
+    h.navigate({ mode: "single", threadId: "C" });
+    release();
+    await drop;
+    assert.deepEqual([state().registeringImageDrops, state().registeringAudioDrops, state().registeringVideoDrops], [0, 0, 0]);
+    assert.deepEqual(state().imageDropFailures, { "single:B": 1 });
+    assert.equal(state().takeOpenDocumentAttachments("single:B")[0]?.id, "notes.pdf");
+    assert.equal(state().takeAudioAttachments("single:B")[0]?.id, "voice.wav");
+    assert.equal(state().takeVideoAttachments("single:B")[0]?.id, "video.mp4");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
+test("a drop follows a promoted draft from split to main during registration", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single", threadId: "A" }, "draft", async (path) => {
+    await pending;
+    return intent(path);
+  }, new Map([["B", "single:original-draft"]]), "B");
+  try {
+    const drop = h.dispatch("drop", ["notes.pdf"]);
+    h.navigate({ mode: "single", threadId: "B" });
+    release();
+    await drop;
+    const key = h.options.attachmentTargetKey!;
+    assert.equal(key, "single:original-draft");
+    assert.equal(h.store.getState().takeOpenDocumentAttachments(key)[0]?.id, "notes.pdf");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
 
 for (const finishInSavedChat of [true, false]) {
   const destination = finishInSavedChat ? "its thread route" : "another chat";

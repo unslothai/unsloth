@@ -2,12 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { useBrowserStore } from "@/features/browser";
 import { listProjectFiles, searchProjectFiles } from "@/features/chat/api/chat-api";
 import { attachProjectFile } from "@/features/chat/api/project-file";
 import { ChatFileIcon } from "@/features/chat/components/chat-file-icon";
 import { projectPlaceOf, splitProjectPath, withProjectPlace } from "@/features/chat/utils/project-files";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { toast } from "@/lib/toast";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { PlusItemText, type usePlusMenuSearch } from "./plus-menu-parts";
@@ -19,12 +17,11 @@ const SEARCH_DELAY_MS = 120;
 
 type Found = { key: string; paths: string[] };
 
-export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType<typeof usePlusMenuSearch>): {
+export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType<typeof usePlusMenuSearch>, projectId: string | null): {
   files: string[];
   first: boolean;
   pending: boolean;
 } {
-  const projectId = useChatRuntimeStore((s) => s.activeProjectId);
   const [found, setFound] = useState<Found | null>(null);
   const key = projectId && (query || viaAt) ? `${projectId}\n${query}` : null;
   useEffect(() => {
@@ -67,13 +64,14 @@ export function usePlusProjectFiles({ query, viaAt, highlightFirst }: ReturnType
 }
 
 export async function pickProjectFile(
+  projectId: string | null,
+  chat: string,
   path: string,
   inputRef: RefObject<HTMLTextAreaElement | null>,
   setText: (text: string) => void,
   attach: (file: File) => Promise<boolean>,
   sameChat: () => boolean,
 ): Promise<void> {
-  const { activeProjectId: projectId } = useChatRuntimeStore.getState();
   if (!projectId) return;
   const input = inputRef.current;
   const next = withWord(input?.value ?? "", path);
@@ -83,7 +81,7 @@ export async function pickProjectFile(
     input?.setSelectionRange(next.length, next.length);
   });
   try {
-    await attachProjectFile(useBrowserStore.getState().chat, projectId, path, async (file) => {
+    await attachProjectFile(chat, projectId, path, async (file) => {
       if (!sameChat()) return;
       return attach(withProjectPlace(file, { ...projectPlaceOf(file)!, at: next.length - path.length - 1 }));
     });

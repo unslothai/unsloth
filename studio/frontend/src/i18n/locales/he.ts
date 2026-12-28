@@ -1404,6 +1404,13 @@ export const he = {
       chatOptions: "אפשרויות צ'אט",
       runOptions: "אפשרויות הרצה",
     },
+    splitView: {
+      open: "פתח בתצוגה מפוצלת",
+      close: "סגור תצוגה מפוצלת",
+      closeWhileGenerating: "עצור את התשובה כדי לסגור חלונית זו",
+      paneLabel: "צ׳אט בתצוגה מפוצלת",
+      dropHere: "שחרר כדי לפתוח לצד הצ׳אט הזה",
+    },
     navigation: {
       newChat: "צ'אט חדש",
       chatQueuePaused: "התור מושהה",

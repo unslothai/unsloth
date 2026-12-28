@@ -764,7 +764,7 @@ export function SharedComposer({
     unsavedDraftRef.current = { key: draftKey, text };
     stageComposerDraft(draftKey, text);
     const timer = setTimeout(() => {
-      writeComposerDraft(draftKey, text);
+      flushComposerDraft(draftKey, text);
       unsavedDraftRef.current = null;
     }, 300);
     return () => clearTimeout(timer);

@@ -587,7 +587,7 @@ type Sender = {
 };
 
 function targetFactory<T = Sender>(deps: object): () => Promise<T> {
-  return createCallback(targetFactoryJs, deps);
+  return createCallback(targetFactoryJs, { queueThreads: new Map(), splitOpen: false, inactivePane: false, projectScope: null, ...deps });
 }
 
 function queueTargetDeps(settings: object, append: (message: { attachments: object[] }) => void = () => {}) {
@@ -598,6 +598,7 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getById: () => thread,
   };
   return {
+    queueThreads: new Map([["chat", thread]]),
     aui: {
       threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
       threadListItem: () => ({ getState: () => item }),
@@ -622,6 +623,62 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getAuthSessionEpoch: () => 0,
   };
 }
+
+test("a saved queue follows the live thread when it moves panes", async () => {
+  const deps = queueTargetDeps({ params: { checkpoint: "local" }, draftMemoryOff: [] });
+  const queueThreads = new Map();
+  const target = await targetFactory<{ cancelActiveRun(): void }>({ ...deps, queueThreads })();
+  let cancelled = "";
+  for (const pane of ["source", "split"]) {
+    queueThreads.set("chat", { cancelRun: () => { cancelled = pane; } });
+    target.cancelActiveRun();
+    assert.equal(cancelled, pane);
+  }
+});
+
+test("queued replies follow a pane opened during upload or register the background run", async () => {
+  for (const mounted of [false, true]) {
+    const calls: string[] = [];
+    const deps = queueTargetDeps({
+      params: { checkpoint: "local" },
+      draftMemoryOff: [],
+      registerThreadCancel: () => calls.push("cancel"),
+    }, () => calls.push("source"));
+    deps.queueThreads.clear();
+    const create = targetFactory({
+      ...deps,
+      pythonToolRunsInStudio: () => false,
+      prepareQueuedPromptFiles: async (prompt: object) => {
+        if (mounted) deps.queueThreads.set("chat", {
+          getState: () => ({ messages: [] }), append: () => calls.push("split"),
+        });
+        return prompt;
+      },
+      queuedPromptMessage: (prompt: object) => prompt,
+      trackBackgroundRun: (ids: string[]) => calls.push(...ids),
+    });
+    await (await create()).append({ prompt: "next" }, false, () => undefined);
+    assert.deepEqual(calls, mounted ? ["split"] : ["source", "cancel", "chat"]);
+  }
+});
+
+test("a split queue cannot recapture another pane's settings or pending defaults", async () => {
+  for (const inactivePane of [true, false]) {
+    const deps = queueTargetDeps({ threadScopedSettingsPending: !inactivePane });
+    const create = targetFactory({ ...deps, splitOpen: true, inactivePane });
+    assert.equal(await create(), null);
+  }
+});
+
+test("a queue uses the project of its own pane, except in temporary chats", async () => {
+  for (const incognito of [false, true]) {
+    const deps = queueTargetDeps({
+      activeProjectId: "other", incognito, draftMemoryOff: [], params: { checkpoint: "local" },
+    });
+    const create = targetFactory<{ getQueueProjectId(): string | null }>({ ...deps, projectScope: "own" });
+    assert.equal((await create()).getQueueProjectId(), incognito ? null : "own");
+  }
+});
 
 for (const researched of [true, false]) {
   test(`a file queued during Deep research ${researched ? "is" : "is not"} kept for Python ${researched ? "after the run" : "while it is still to run"}`, async () => {
@@ -1873,6 +1930,7 @@ test("photos whose read a reload cut short come back to the composer in order, n
     threadListItemRemoteId: "chat",
     incognito: false,
     disableQueue: false,
+    inactivePane: false,
     threadScopedSettingsPending: false,
     findPromptQueueRunByThreadIds: () => null,
     claimPromptQueue: async () => () => saved,

@@ -59,6 +59,7 @@ export function CharacterSpeakerBar() {
   const ask = useAskToReply();
   const [writing, setWriting] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const starterHost = useRef<HTMLDivElement>(null);
   // Stays mounted across chat switches; a running draft belongs to the chat it started in.
   useEffect(() => () => abort.current?.abort(), [threadId]);
   if (thread?.soloAssistant) {
@@ -75,7 +76,7 @@ export function CharacterSpeakerBar() {
     if (starters.length === 0 && !suggested) return null;
     return (
       <div className="flex min-w-0 items-start gap-1.5">
-        <div className="min-w-0 flex-1">
+        <div ref={starterHost} className="min-w-0 flex-1">
           {starters.length ? (
             <AssistantStarters
               starters={starters}
@@ -83,7 +84,7 @@ export function CharacterSpeakerBar() {
               faded={hasDraft}
               onPick={(text) => {
                 aui.composer().setText(text);
-                document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+                starterHost.current?.closest(".aui-thread-root")?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
               }}
             />
           ) : null}

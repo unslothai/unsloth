@@ -20,6 +20,10 @@ export function focusDictationOutcome(outcome: DictationOutcome): void {
   current = outcome;
 }
 
+export function currentDictationOutcome(): Readonly<DictationOutcome> {
+  return current;
+}
+
 export function dictationProducedClip(): File | null {
   return current.clip;
 }

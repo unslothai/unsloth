@@ -24,6 +24,10 @@ import {
   setSidebarDragSource,
   sidebarDragSource,
 } from "../stores/sidebar-drag-source.ts";
+import {
+  CHAT_SPLIT_DROP_ATTR,
+  useChatSplitStore,
+} from "../stores/chat-split-store.ts";
 
 export const SPRING_OPEN_DELAY_MS = 450;
 
@@ -32,6 +36,14 @@ export const DRAG_THRESHOLD_PX = 5;
 export const DROP_ZONE_ATTR = "data-sidebar-drop";
 
 export const DRAGGING_CLASS = "pointer-dragging";
+
+function splitDropAt(dragged: SidebarDragItem, x: number, y: number): boolean {
+  if (dragged.kind !== "chat" || !dragged.splittable) return false;
+  const zone = document.querySelector(`[${CHAT_SPLIT_DROP_ATTR}]`);
+  if (!zone) return false;
+  const box = zone.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
 
 function refuseSelection(event: Event) {
   event.preventDefault();
@@ -347,6 +359,7 @@ export function scrollerOf(element: Element | null): HTMLElement | null {
 export interface UseSidebarDragOptions {
   context: () => SidebarDropContext;
   onDrop: (plan: SidebarDropPlan, drag: SidebarDragItem) => void;
+  onSplit: (drag: SidebarDragItem) => void;
   onSpringOpen?: (zone: SidebarDropZone) => void;
   reducedMotion?: () => boolean;
 }
@@ -397,6 +410,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
 
   const clear = useCallback(() => {
     setSidebarDragSource(null);
+    if (useChatSplitStore.getState().dragging) useChatSplitStore.setState({ dragging: false });
     cancelSpring();
     scroller.current = null;
     ghost.current?.element.remove();
@@ -585,6 +599,9 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
             } catch {
               // No capture: window listeners still carry in-window drags.
             }
+            if (item.kind === "chat" && item.splittable) {
+              useChatSplitStore.setState({ dragging: true });
+            }
             setSidebarDragSource(item);
             setDrag(item);
             frame = requestAnimationFrame(onFrame);
@@ -600,6 +617,11 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           swallowClick();
           if (escaped) return;
           const dragged = sidebarDragSource();
+          if (dragged && splitDropAt(dragged, released.clientX, released.clientY)) {
+            clear();
+            optionsRef.current.onSplit(dragged);
+            return;
+          }
           const aimed = aim(released.clientX, released.clientY);
           const from = ghost.current?.element.getBoundingClientRect().top ?? null;
           clear();

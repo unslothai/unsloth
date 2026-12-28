@@ -449,7 +449,8 @@ export function usePlusMenuSearch(
     // The panel is not modal: composer clicks or focus must not dismiss it.
     onInteractOutside: (event: Event) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest?.(COMPOSER_SURFACE_SELECTOR)) event.preventDefault();
+      const surface = inputRef.current?.closest(COMPOSER_SURFACE_SELECTOR);
+      if (surface && surface.contains(target)) event.preventDefault();
     },
   };
 
@@ -533,7 +534,19 @@ export function usePlusMenuSearch(
   // Capture runs before the item's onSelect, so the draft is restored first.
   useEffect(() => {
     if (!open) return;
-    const onPick = restoreDraft;
+    const onPick = (event: Event) => {
+      const menu = contentRef.current;
+      if (!menu || !(event.target instanceof Element)) return;
+      let item: Element | null = event.target;
+      // Radix portals each submenu next to the root, linked by its trigger.
+      while (item && !menu.contains(item)) {
+        const trigger: string | null | undefined = item
+          .closest('[data-slot="dropdown-menu-sub-content"]')
+          ?.getAttribute("aria-labelledby");
+        item = trigger ? document.getElementById(trigger) : null;
+      }
+      if (item) restoreDraft();
+    };
     document.addEventListener(ITEM_SELECT, onPick, true);
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
   }, [open, restoreDraft]);

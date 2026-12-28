@@ -41,6 +41,7 @@ function harness(
   let initialized = options.initialized ?? false;
   let incognito = false;
   let initializeCalls = 0;
+  let pendingCleared = false;
   let nativePending = false;
   let cursor = 0;
   const slots: unknown[] = [];
@@ -70,7 +71,7 @@ function harness(
     projectAttachmentTarget: "thread",
     projectAttachmentTargetByThread: {},
     adoptPendingProjectAttachmentTarget: (id: string) => adopted.push(id),
-    clearPendingProjectAttachmentTarget() {},
+    clearPendingProjectAttachmentTarget() { pendingCleared = true; },
   };
   const store = Object.assign(
     (select: (s: typeof state) => unknown) => select(state),
@@ -115,7 +116,7 @@ function harness(
     getState: () => nativeState,
   });
   const { ThreadDocumentsBar } = loadWithStubs<{
-    ThreadDocumentsBar: (props: { threadId: string | null }) => StubElement;
+    ThreadDocumentsBar: (props: { threadId: string | null; focused: boolean }) => StubElement;
   }>(
     new URL(
       "../src/features/rag/components/thread-documents-bar.tsx",
@@ -298,9 +299,10 @@ function harness(
     },
   );
   let tree: StubElement;
-  function render() {
+  function render(focused = true) {
     cursor = 0;
     tree = ThreadDocumentsBar({
+      focused,
       threadId: options.propId === undefined ? ID : options.propId,
     });
     effects.splice(0).forEach((effect) => {
@@ -325,6 +327,7 @@ function harness(
     toasts,
     dismissed,
     adopted,
+    get pendingCleared() { return pendingCleared; },
     unmount() {
       cleanups.splice(0).forEach((cleanup) => cleanup());
     },
@@ -344,6 +347,7 @@ function harness(
     get threadReads() {
       return threadReads;
     },
+    get threadScope() { return scopes.at(-3); },
     get projectScopes() {
       return scopes.filter(
         (scope) => (scope as { type?: string } | null)?.type === "project",
@@ -357,6 +361,15 @@ function harness(
     },
   };
 }
+
+test("closing a saved pane leaves the pending draft's attachment destination alone", () => {
+  for (const propId of [ID, null]) {
+    const app = harness({ propId });
+    app.render();
+    app.unmount();
+    assert.equal(app.pendingCleared, propId === null);
+  }
+});
 
 for (const entry of ["picker", "native drop"] as const) {
   test(`${entry} initializes an empty chat even though it already has a local ID`, async () => {
@@ -545,6 +558,28 @@ function manageFiles(tree: StubElement): StubElement {
 function kbDialog(tree: StubElement): StubElement | undefined {
   return findElement(tree, "KnowledgeBaseDialog");
 }
+
+test("a parked document keeps indexing when its draft gets a saved id off focus", async () => {
+  const options: { propId: string | null } = { propId: null };
+  const app = harness(options);
+  app.render();
+  app.pick();
+  await flush();
+  app.render();
+  options.propId = ID;
+  app.render(false);
+  assert.equal((app.threadScope as Scope | null)?.threadId, ID);
+});
+
+test("a pane never displays another chat's knowledge base before first focus", () => {
+  const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });
+  app.render(false);
+  assert.equal(findComponent(app.tree, "ChatFilesPanel"), undefined);
+  app.render();
+  assert.ok(findComponent(app.tree, "ChatFilesPanel"));
+  app.render(false);
+  assert.ok(findComponent(app.tree, "ChatFilesPanel"));
+});
 
 test("a native drop into a knowledge base chat offers to add the files to that knowledge base", async () => {
   const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });
