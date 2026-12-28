@@ -9,7 +9,6 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Dialog } from "radix-ui";
 import { type ReactNode, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -200,7 +199,7 @@ export function StoryStage({
   const [word, setWord] = useState<PickedWord | null>(null);
   const [sayings, setSayings] = useState<readonly Pronunciation[]>([]);
   const [opening, setOpening] = useState<string | null>(null);
-  const [pane, setPane] = useState<HTMLDivElement | null>(null);
+  const [pane, setPane] = useState<HTMLElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
     if (!pane) return;
@@ -209,6 +208,14 @@ export function StoryStage({
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
     return () => observer.disconnect();
+  }, [pane]);
+  useEffect(() => {
+    if (!pane) return;
+    const from = document.activeElement as HTMLElement | null;
+    pane.focus({ preventScroll: true });
+    return () => {
+      requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
+    };
   }, [pane]);
 
   const voices = useAudioVoicesStore((state) => state.voices);
@@ -335,7 +342,7 @@ export function StoryStage({
   });
 
   const onSide = size.height < 480 && size.width >= 600;
-  const narrow = size.width < 900 && !onSide;
+  const narrow = size.width < 720 && !onSide;
   const tight = size.width < 1100;
   const writing = !running && (editing || empty);
   useEffect(() => {
@@ -380,11 +387,11 @@ export function StoryStage({
   const pieces = (
     <>
       <header className="grid gap-1.5">
-        <h1 className={PAGE_TITLE}>
+        <h2 className={PAGE_TITLE}>
           {empty
             ? says.title
             : `${first(inWords(everyone.length))} ${everyone.length === 1 ? "voice" : "voices"}`}
-        </h1>
+        </h2>
         <p className="max-w-[38ch] text-pretty text-ui-15 leading-snug text-[var(--quiet)]">
           {empty
             ? says.line
@@ -486,211 +493,198 @@ export function StoryStage({
   );
 
   return (
-    <Dialog.Root open={true} onOpenChange={(next) => !next && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Content
-          ref={(element) => {
-            setPane(element);
-            dropRef(element);
+    <section
+      ref={(element) => {
+        setPane(element);
+        dropRef(element);
+      }}
+      {...dragHandlers}
+      tabIndex={-1}
+      aria-label={says.title}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (editing && !empty) setEditing(false);
+        else if (word) setWord(null);
+        else onClose();
+      }}
+      className={cn(
+        "story-page relative flex min-h-0 min-w-0 flex-1 flex-col outline-none",
+        narrow ? "story-scroll overflow-y-auto" : "overflow-hidden",
+      )}
+    >
+      <StoryPane.Provider value={pane}>
+        <input
+          ref={chooser}
+          type="file"
+          accept={STORY_FILES}
+          hidden={true}
+          onChange={(event) => {
+            void open(event.target.files?.[0]);
+            event.target.value = "";
           }}
-          {...dragHandlers}
-          aria-describedby={undefined}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            (event.currentTarget as HTMLElement | null)?.focus();
+        />
+        <input
+          ref={recording}
+          type="file"
+          accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+          hidden={true}
+          onChange={(event) => {
+            void addVoice(event.target.files?.[0]);
+            event.target.value = "";
           }}
-          onEscapeKeyDown={(event) => {
-            if (editing && !empty) {
-              event.preventDefault();
-              setEditing(false);
-            } else if (word) {
-              event.preventDefault();
-              setWord(null);
-            }
-          }}
-          className={cn(
-            "story-page fixed flex flex-col inset-x-0 bottom-0 top-[var(--studio-window-chrome-top,0px)] z-50 outline-none",
-            narrow ? "story-scroll overflow-y-auto" : "overflow-hidden",
-          )}
-        >
-          <Dialog.Title className="sr-only">{says.title}</Dialog.Title>
-          <StoryPane.Provider value={pane}>
-            <input
-              ref={chooser}
-              type="file"
-              accept={STORY_FILES}
-              hidden={true}
-              onChange={(event) => {
-                void open(event.target.files?.[0]);
-                event.target.value = "";
-              }}
-            />
-            <input
-              ref={recording}
-              type="file"
-              accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
-              hidden={true}
-              onChange={(event) => {
-                void addVoice(event.target.files?.[0]);
-                event.target.value = "";
-              }}
-            />
-            {size.width > 0 && (
-              <>
-                <div
-                  className={cn(
-                    "flex shrink-0 items-center justify-between",
-                    narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 pl-5 pr-3" : "px-6 py-3 low:py-1",
-                  )}
-                >
-                  <p className="font-heading text-ui-21 font-medium">{says.name}</p>
-                  <Dialog.Close asChild={true}>
-                    <SmallButton icon={Cancel01Icon} label="Close" className="size-10 [&_svg]:size-5" />
-                  </Dialog.Close>
-                </div>
-                <div
-                  className={cn(
-                    narrow
-                      ? "flex flex-auto flex-col"
-                      : "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8 pt-[clamp(0.25rem,3vh,2rem)]",
-                  )}
-                >
-                <section aria-label="Who speaks" className="min-h-0 shrink-0">
-                  <Paper
-                    content={story}
-                    className={cn(
-                      "grid content-start gap-5",
-                      narrow ? "px-5 pb-6 pt-2" : "hover-scrollbar -mx-3 max-h-full overflow-y-auto px-3 pb-4 pt-1",
-                    )}
-                  >
-                    {pieces}
-                  </Paper>
-                </section>
-                <section
-                  aria-label={title}
-                  className={cn("relative flex min-h-0 flex-col", narrow && "flex-auto")}
-                >
-                  <div className={cn("relative flex min-h-0 flex-col", narrow ? "flex-auto" : "flex-[0_1_auto]")}>
-                <div
-                  className={cn(
-                    "story-sheet @container/composer relative flex min-h-0 flex-col",
-                    narrow ? "min-h-[60dvh] flex-auto rounded-t-[28px]" : "rounded-[28px]",
-                  )}
-                >
-                  <Paper
-                    className={cn(
-                      "px-[clamp(1.25rem,2.4vw,2rem)]",
-                      narrow ? "flex-auto" : "story-scroll min-h-40 low:min-h-24 flex-[0_1_auto] overflow-y-auto",
-                    )}
-                    content={writing || story}
-                  >
-                    {writing ? (
-                      <Writing
-                        text={text}
-                        label={`The ${way}`}
-                        hint={says.hint}
-                        autoFocus={editing}
-                        atEnd={atEnd}
-                        onText={(next, pasted) => {
-                          if (empty && !pasted) setEditing(true);
-                          onText(next);
-                          if (empty && pasted) toTop();
-                        }}
-                      />
-                    ) : (
-                      <div className="pb-6 pt-[clamp(1.25rem,2.2vw,1.75rem)]">
-                        <StorySheet
-                          story={story}
-                          colours={colours}
-                          sense={sense}
-                          sayings={sayings}
-                          word={word?.word ?? null}
-                          locked={running}
-                          now={now?.spans ?? []}
-                          failed={failed}
-                          out={out}
-                          onWord={setWord}
-                          onChoose={(key, name) =>
-                            useStoryDesk.setState(({ choices: had }) => ({ choices: { ...had, [key]: name } }))
-                          }
-                        />
-                        {story.script && !running && (
-                          <AddLine story={story} cast={everyone} colours={colours} onAdd={(name, line) => {
-                            useStoryDesk.setState(({ added: names }) => (names.includes(name) ? {} : { added: [...names, name] }));
-                            onText(withLine(text, `${name}: ${line}`));
-                          }} />
-                        )}
-                      </div>
-                    )}
-                  </Paper>
-                  <footer
-                    className={cn(
-                      "grid gap-3 p-3.5",
-                      narrow &&
-                        "sticky bottom-0 bg-[var(--sheet)] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-7 before:bg-linear-to-t before:from-[var(--sheet)] before:to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))]",
-                    )}
-                  >
-                    {word && !writing && (
-                      <SayBar
-                        key={word.word}
-                        word={word}
-                        saved={sayings.find((one) => one.word.toLowerCase() === word.word.toLowerCase())?.say ?? null}
-                        voice={cast.voices.get(word.speaker) ?? null}
-                        hear={hear}
-                        onSave={say}
-                        onClose={() => setWord(null)}
-                      />
-                    )}
-                    {unfinished !== null && (
-                      <div className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
-                        <p className="min-w-0 flex-1 truncate text-ui-14">{`${unfinished} is not finished.`}</p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const desk = useStoryDesk.getState();
-                            const next = backToStory();
-                            if (next !== null) change(next, unfinished, desk);
-                          }}
-                          className={cn(SMALL, "shrink-0")}
-                        >
-                          Go back to it
-                        </button>
-                      </div>
-                    )}
-                    <Progress
-                      job={job}
-                      ours={ours}
-                      empty={empty}
-                      noModel={host.model === null}
-                      busy={host.busy}
-                      host={host}
-                      left={chips}
-                      over={tight && many && !running && <Chapters story={story} out={out} />}
-                      onGetVoices={host.onGetVoices}
-                      onRead={() => {
-                        setEditing(false);
-                        setWord(null);
-                        readTheStory(job);
-                      }}
+        />
+        {size.width > 0 && (
+          <>
+            <div
+              className={cn(
+                "flex shrink-0 items-center justify-between",
+                narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 pl-5 pr-3" : "py-3 pl-8 pr-6 low:py-1 low:pl-6",
+              )}
+            >
+              <p className="font-heading text-ui-21 font-medium">{says.name}</p>
+              <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
+            </div>
+            <div
+              className={cn(
+                narrow
+                  ? "flex flex-auto flex-col"
+                  : "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8 pt-[clamp(0.25rem,3vh,2rem)]",
+              )}
+            >
+            <section aria-label="Who speaks" className="min-h-0 shrink-0">
+              <Paper
+                content={story}
+                className={cn(
+                  "grid content-start gap-5",
+                  narrow ? "px-5 pb-6 pt-2" : "hover-scrollbar -mx-3 max-h-full overflow-y-auto px-3 pb-4 pt-1",
+                )}
+              >
+                {pieces}
+              </Paper>
+            </section>
+            <section
+              aria-label={title}
+              className={cn("relative flex min-h-0 flex-col", narrow && "flex-auto")}
+            >
+              <div className={cn("relative flex min-h-0 flex-col", narrow ? "flex-auto" : "flex-[0_1_auto]")}>
+            <div
+              className={cn(
+                "story-sheet @container/composer relative flex min-h-0 flex-col",
+                narrow ? "min-h-[60dvh] flex-auto rounded-t-[28px]" : "rounded-[28px]",
+              )}
+            >
+              <Paper
+                className={cn(
+                  "px-[clamp(1.25rem,2.4vw,2rem)]",
+                  narrow ? "flex-auto" : "story-scroll min-h-40 low:min-h-24 flex-[0_1_auto] overflow-y-auto",
+                )}
+                content={writing || story}
+              >
+                {writing ? (
+                  <Writing
+                    text={text}
+                    label={`The ${way}`}
+                    hint={says.hint}
+                    autoFocus={editing}
+                    atEnd={atEnd}
+                    onText={(next, pasted) => {
+                      if (empty && !pasted) setEditing(true);
+                      onText(next);
+                      if (empty && pasted) toTop();
+                    }}
+                  />
+                ) : (
+                  <div className="pb-6 pt-[clamp(1.25rem,2.2vw,1.75rem)]">
+                    <StorySheet
+                      story={story}
+                      colours={colours}
+                      sense={sense}
+                      sayings={sayings}
+                      word={word?.word ?? null}
+                      locked={running}
+                      now={now?.spans ?? []}
+                      failed={failed}
+                      out={out}
+                      onWord={setWord}
+                      onChoose={(key, name) =>
+                        useStoryDesk.setState(({ choices: had }) => ({ choices: { ...had, [key]: name } }))
+                      }
                     />
-                  </footer>
-                </div>
-                </div>
-                </section>
-                </div>
-              </>
-            )}
-            {(dragging || opening) && (
-              <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-[28px] bg-[color-mix(in_srgb,var(--ground)_88%,transparent)] shadow-[inset_0_0_0_2px_var(--primary)]">
-                <p role="status" className="font-heading text-ui-21 font-medium">
-                  {opening ? `Reading ${opening}` : "Drop it to read it"}
-                </p>
-              </div>
-            )}
-          </StoryPane.Provider>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+                    {story.script && !running && (
+                      <AddLine story={story} cast={everyone} colours={colours} onAdd={(name, line) => {
+                        useStoryDesk.setState(({ added: names }) => (names.includes(name) ? {} : { added: [...names, name] }));
+                        onText(withLine(text, `${name}: ${line}`));
+                      }} />
+                    )}
+                  </div>
+                )}
+              </Paper>
+              <footer
+                className={cn(
+                  "grid gap-3 p-3.5",
+                  narrow &&
+                    "sticky bottom-0 bg-[var(--sheet)] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-7 before:bg-linear-to-t before:from-[var(--sheet)] before:to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))]",
+                )}
+              >
+                {word && !writing && (
+                  <SayBar
+                    key={word.word}
+                    word={word}
+                    saved={sayings.find((one) => one.word.toLowerCase() === word.word.toLowerCase())?.say ?? null}
+                    voice={cast.voices.get(word.speaker) ?? null}
+                    hear={hear}
+                    onSave={say}
+                    onClose={() => setWord(null)}
+                  />
+                )}
+                {unfinished !== null && (
+                  <div className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
+                    <p className="min-w-0 flex-1 truncate text-ui-14">{`${unfinished} is not finished.`}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const desk = useStoryDesk.getState();
+                        const next = backToStory();
+                        if (next !== null) change(next, unfinished, desk);
+                      }}
+                      className={cn(SMALL, "shrink-0")}
+                    >
+                      Go back to it
+                    </button>
+                  </div>
+                )}
+                <Progress
+                  job={job}
+                  ours={ours}
+                  empty={empty}
+                  noModel={host.model === null}
+                  busy={host.busy}
+                  host={host}
+                  left={chips}
+                  over={tight && many && !running && <Chapters story={story} out={out} />}
+                  onGetVoices={host.onGetVoices}
+                  onRead={() => {
+                    setEditing(false);
+                    setWord(null);
+                    readTheStory(job);
+                  }}
+                />
+              </footer>
+            </div>
+            </div>
+            </section>
+            </div>
+          </>
+        )}
+        {(dragging || opening) && (
+          <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-[28px] bg-[color-mix(in_srgb,var(--ground)_88%,transparent)] shadow-[inset_0_0_0_2px_var(--primary)]">
+            <p role="status" className="font-heading text-ui-21 font-medium">
+              {opening ? `Reading ${opening}` : "Drop it to read it"}
+            </p>
+          </div>
+        )}
+      </StoryPane.Provider>
+    </section>
   );
 }
 

@@ -92,6 +92,10 @@ async function page(
     "../components/with-clip": { useClip: () => null },
     "../records/use-record": record,
     "./clip-list": { ClipList: "ClipList", clipsFound: list.clipsFound },
+    "./examples": {
+      Examples: "Examples",
+      useExamples: () => ({ examples: [], removed: [] }),
+    },
     "./filter": {
       SelectedClips: "SelectedClips",
       resetSimpleFilter: () => undefined,

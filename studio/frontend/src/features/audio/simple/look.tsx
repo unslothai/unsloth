@@ -5,6 +5,7 @@ import {
   Cancel01Icon,
   MusicThreeIcon,
   Search01Icon,
+  Tick02Icon,
   UserIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -208,6 +209,54 @@ export function PlayMark({
       ) : (
         <PlayIcon className="size-3" />
       )}
+    </span>
+  );
+}
+
+export function ArtPlay({
+  playing,
+  title,
+  shows,
+  onClick,
+  children,
+}: {
+  playing: boolean;
+  title: string;
+  shows: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${playing ? "Pause" : "Play"} ${title}`}
+      title={playing ? "Pause" : "Play"}
+      className="group/play relative grid cursor-pointer place-items-center rounded-[15px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+    >
+      {children}
+      <PlayMark
+        playing={playing}
+        className={cn(
+          "group-hover/row:opacity-100 group-focus-visible/play:opacity-100",
+          shows && "pointer-coarse:opacity-100",
+          playing ? "opacity-100" : "opacity-0",
+        )}
+      />
+    </button>
+  );
+}
+
+export function RowTick({ ticked }: { ticked: boolean }) {
+  return (
+    <span
+      aria-hidden={true}
+      className={cn(
+        "pointer-events-none grid size-5 shrink-0 place-items-center rounded-full border-[1.5px] [&_svg]:size-3.5",
+        ticked ? "border-foreground bg-foreground text-background" : "border-muted-foreground/50",
+      )}
+    >
+      {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} />}
     </span>
   );
 }

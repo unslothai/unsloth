@@ -979,7 +979,9 @@ export function MediaWall({
   const query = useCreateView((s) => s.query);
   const narrowed = starred || origin !== "all" || query.trim() !== "";
   const { marks, loaded: marked } = useLoadedExampleMarks(Boolean(examples));
-  const removed = Object.keys(marks).filter((id) => marks[id] === "removed");
+  const removed = (examples ?? [])
+    .map(({ id }) => id)
+    .filter((id) => marks[id] === "removed");
   const none = items.length === 0;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {

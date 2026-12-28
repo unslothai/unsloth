@@ -3,24 +3,28 @@
 
 import {
   ArrowTurnBackwardIcon,
-  Download01Icon,
-  MoreHorizontalIcon,
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { GalleryItemMenu } from "@/components/gallery-item-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useCreateView } from "@/features/create/create-store";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-
-import type { Track } from "@/features/library/audio-playback";
+  keptExamples,
+  markExamples,
+  removeExamples,
+  useLoadedExampleMarks,
+} from "@/features/create/example-marks";
+import {
+  type Track,
+  stopLibraryAudioOf,
+} from "@/features/library/audio-playback";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { PlayIcon } from "@/lib/play-icon";
+import { extended, toggled } from "@/lib/strip-selection";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
@@ -35,46 +39,55 @@ import {
 import { useTrackPlay } from "../records/record-page";
 import { useBlobSound } from "../records/record-sound";
 import { stemLabel } from "../separation-stems";
-import type { SimpleTool } from "./jobs";
 import {
+  ArtPlay,
   Cover,
   IconTile,
   LIST_HEAD,
+  MENU_BUTTON,
   PlayMark,
   ROW,
   RowEnd,
+  RowTick,
   SOFT,
-  SmallButton,
   Voice,
   usePlainArt,
 } from "./look";
 import { PartLane } from "./part-lane";
 import { SONG, useSongExample } from "./song-example";
+import type { PageTool } from "./tools";
 import { Wave } from "./wave";
 
-const keepExample = async (src: string, title: string) => {
-  try {
-    const blob = await (await fetch(src)).blob();
-    await downloadBlobStreaming(blob, `${title}${/\.\w+$/.exec(src.split("?")[0])?.[0] ?? ".mp3"}`);
-  } catch (error) {
-    if (!isDownloadCancelled(error)) toast.error(`Could not download ${title}`);
-  }
-};
-
-const bundled = (id: string, name: string, src: string): Track => ({
-  id: `example:${id}`,
-  name,
-  url: async () => src,
-});
-
-interface Example {
+export interface Example {
   id: string;
+  group: string;
   title: string;
   line: string;
-  src: string;
   art: ReactNode;
+  track: Track;
+  src: string;
+  files: readonly { name: string; src: string }[];
   use?: string;
 }
+
+const example = (
+  id: string,
+  title: string,
+  line: string,
+  src: string,
+  art: ReactNode,
+  more: Partial<Example> = {},
+): Example => ({
+  id: `audio-${id}`,
+  group: id,
+  title,
+  line,
+  src,
+  art,
+  track: { id: `example:${id}`, name: title, url: async () => src },
+  files: [{ name: title, src }],
+  ...more,
+});
 
 type Take = readonly [
   title: string,
@@ -83,36 +96,49 @@ type Take = readonly [
   voice?: string | null,
 ];
 
-const pair = (
-  id: string,
-  one: Take,
-  two: Take,
-): Example[] =>
-  [one, two].map(([title, line, src, voice = title], i) => ({
-    id: `${id}-${i}`,
-    title,
-    line,
-    src,
-    art: <Voice name={voice} letter={false} size={44} />,
-  }));
+const pair = (group: string, one: Take, two: Take): Example[] =>
+  [one, two].map(([title, line, src, voice = title], i) =>
+    example(
+      `${group}-${i}`,
+      title,
+      line,
+      src,
+      <Voice name={voice} letter={false} size={44} />,
+      { group },
+    ),
+  );
 
-const EXAMPLES: Partial<Record<SimpleTool, readonly Example[]>> = {
-  speak: SPEECH_EXAMPLES.map(({ id, title, text, src }) => ({
+const SONG_LINE = "Slow synths, dusty drums, a warm bass";
+const song = (id: string, line: string, use?: string) =>
+  example(
     id,
-    title,
-    line: text,
-    src,
-    art: <Voice name={title} letter={false} size={44} />,
-    use: text,
-  })),
-  sounds: SOUND_EXAMPLES.map(({ id, title, text, src }) => ({
-    id,
-    title,
-    line: text,
-    src,
-    art: <IconTile icon={VolumeHighIcon} seed={title} size={44} />,
-    use: text,
-  })),
+    SONG.name,
+    line,
+    SONG_PARTS[3].src,
+    <Cover seed={SONG.id} size={44} />,
+    {
+      track: SONG,
+      files: SONG_PARTS.map((part) => ({
+        name: `${SONG.name} - ${stemLabel(part.id)}`,
+        src: part.src,
+      })),
+      use,
+    },
+  );
+
+const EXAMPLES: Partial<Record<PageTool, readonly Example[]>> = {
+  speak: SPEECH_EXAMPLES.map(({ id, title, text, src }) =>
+    example(id, title, text, src, <Voice name={title} letter={false} size={44} />, {
+      use: text,
+    }),
+  ),
+  sounds: SOUND_EXAMPLES.map(({ id, title, text, src }) =>
+    example(id, title, text, src, <IconTile icon={VolumeHighIcon} seed={title} size={44} />, {
+      use: text,
+    }),
+  ),
+  music: [song("song", SONG_LINE, SONG_LINE)],
+  separate: [song("split", "Play it, then press a name to turn that part off")],
   edit: pair(
     "edit",
     ["Before", EDIT_EXAMPLE.before.text, EDIT_EXAMPLE.before.src, "one voice"],
@@ -130,28 +156,91 @@ const EXAMPLES: Partial<Record<SimpleTool, readonly Example[]>> = {
   ),
 };
 
+const NONE: readonly Example[] = [];
+
+export function useExamples(tool: PageTool, wanted: boolean) {
+  const all = (wanted && EXAMPLES[tool]) || NONE;
+  const { marks, loaded } = useLoadedExampleMarks(all.length > 0);
+  return useMemo(() => {
+    const kept = loaded ? keptExamples(all, marks) : NONE;
+    return { examples: kept, removed: loaded && kept.length === 0 ? all : NONE };
+  }, [all, marks, loaded]);
+}
+
+export const exampleKey = ({ group }: Example) => `example:${group}`;
+export const exampleKeys = (examples: readonly Example[]) => [
+  ...new Set(examples.map(exampleKey)),
+];
+
+export async function downloadExamples(examples: readonly Example[]) {
+  for (const { name, src } of examples.flatMap(({ files }) => files)) {
+    try {
+      const blob = await (await fetch(src)).blob();
+      await downloadBlobStreaming(blob, `${name}${/\.\w+$/.exec(src.split("?")[0])?.[0] ?? ".mp3"}`);
+    } catch (error) {
+      if (isDownloadCancelled(error)) return;
+      toast.error(`Could not download ${name}`);
+    }
+  }
+}
+
+export function deleteExamples(examples: readonly Example[]) {
+  stopLibraryAudioOf(examples.map(({ track }) => track.id));
+  void removeExamples(examples.map(({ id }) => id), "clip");
+}
+
 export function Examples({
-  tool,
+  examples,
+  removed,
   onUse,
-}: { tool: SimpleTool; onUse: (text: string) => void }) {
-  if (tool === "separate") return <Frame><SplitExample /></Frame>;
-  if (tool === "music")
+}: {
+  examples: readonly Example[];
+  removed: readonly Example[];
+  onUse: (text: string) => void;
+}) {
+  const picked = useCreateView((state) => state.picked);
+  const setPicked = useCreateView((state) => state.setPicked);
+  if (removed.length > 0)
     return (
-      <Frame>
-        <ul>
-          <SongRow onUse={onUse} />
-        </ul>
-      </Frame>
+      <div className="flex justify-center">
+        <button
+          type="button"
+          onClick={() =>
+            void markExamples(Object.fromEntries(removed.map(({ id }) => [id, null])))
+          }
+          className={SOFT}
+        >
+          Bring back the examples
+        </button>
+      </div>
     );
-  const examples = EXAMPLES[tool];
-  if (!examples) return null;
+  if (examples.length === 0) return null;
+  const rowOf = (one: Example) => {
+    const key = exampleKey(one);
+    return {
+      example: one,
+      ticked: picked.on ? picked.ids.has(key) : null,
+      onTick: (range: boolean) =>
+        setPicked(
+          range
+            ? extended(picked, key, exampleKeys(examples), null)
+            : toggled(picked, key),
+        ),
+      onDelete: () =>
+        deleteExamples(examples.filter(({ group }) => group === one.group)),
+    };
+  };
   return (
     <Frame>
-      <ul className="grid gap-0.5">
-        {examples.map((example) => (
-          <ExampleRow key={example.id} example={example} onUse={onUse} />
-        ))}
-      </ul>
+      {examples[0].group === "split" ? (
+        <SplitExample {...rowOf(examples[0])} />
+      ) : (
+        <ul className="grid gap-0.5">
+          {examples.map((one) => (
+            <ExampleRow key={one.id} {...rowOf(one)} onUse={onUse} />
+          ))}
+        </ul>
+      )}
     </Frame>
   );
 }
@@ -167,86 +256,105 @@ function Frame({ children }: { children: ReactNode }) {
   );
 }
 
+interface RowProps {
+  example: Example;
+  ticked: boolean | null;
+  onTick: (range: boolean) => void;
+  onDelete: () => void;
+}
+
 function ExampleRow({
-  example,
   onUse,
-}: { example: Example; onUse: (text: string) => void }) {
-  const { id, title, line, src, art, use } = example;
-  const track = useMemo(() => bundled(id, title, src), [id, title, src]);
+  ...row
+}: RowProps & { onUse: (text: string) => void }) {
+  const { title, track, src, use } = row.example;
   const sound = useBlobSound(src);
-  const play = useTrackPlay(track, sound?.seconds ?? null);
+  const length = sound?.seconds ?? null;
+  const play = useTrackPlay(track, length);
   return (
     <PlayRow
-      title={title}
-      line={line}
-      art={art}
+      {...row}
       playing={play.playing}
       loaded={play.loaded}
-      length={sound?.seconds ?? null}
+      length={length}
       onToggle={play.toggle}
       wave={
         <Wave
           sound={sound}
-          length={sound?.seconds ?? null}
+          length={length}
           loaded={play.loaded}
           playing={play.playing}
           height={26}
           name={title}
-          onSeek={(seconds) =>
-            play.playAt(sound?.seconds ? seconds / sound.seconds : 0)
-          }
+          onSeek={(seconds) => play.playAt(length ? seconds / length : 0)}
         />
       }
       onUse={use ? () => onUse(use) : undefined}
-      src={src}
     />
   );
 }
 
 function PlayRow({
-  title,
-  line,
-  art,
+  example: one,
+  ticked,
+  onTick,
+  onDelete,
   playing,
   loaded,
   length,
   onToggle,
   wave,
   onUse,
-  src,
-}: {
-  title: string;
-  line: string;
-  art: ReactNode;
+}: RowProps & {
   playing: boolean;
   loaded: boolean;
   length: number | null;
   onToggle: () => void;
   wave?: ReactNode;
   onUse?: () => void;
-  src?: string;
 }) {
+  const { title, line, art } = one;
   const [menu, setMenu] = useState(false);
   const plainArt = usePlainArt();
   return (
-    <li className={cn(ROW, loaded && "bg-wash-5")}>
+    <li
+      className={cn(ROW, (loaded || menu || ticked) && "bg-wash-5")}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        if (ticked === null) setMenu(true);
+      }}
+    >
       <button
         type="button"
-        onClick={onToggle}
-        aria-label={`${playing ? "Pause" : "Play"} ${title}`}
+        {...(ticked === null
+          ? { onClick: onToggle, "aria-label": `${playing ? "Pause" : "Play"} ${title}` }
+          : {
+              "aria-pressed": ticked,
+              onClick: (event) => onTick(event.shiftKey),
+              "aria-label": `Select ${title}`,
+            })}
         className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
-      <span className="pointer-events-none relative grid place-items-center">
-        {art}
-        <PlayMark
-          playing={playing}
-          className={cn(
-            "group-hover/row:opacity-100",
-            !plainArt && "pointer-coarse:opacity-100",
-            playing ? "opacity-100" : "opacity-0",
-          )}
-        />
-      </span>
+      {ticked === null ? (
+        <span className="pointer-events-none relative grid place-items-center">
+          {art}
+          <PlayMark
+            playing={playing}
+            className={cn(
+              "group-hover/row:opacity-100",
+              !plainArt && "pointer-coarse:opacity-100",
+              playing ? "opacity-100" : "opacity-0",
+            )}
+          />
+        </span>
+      ) : (
+        <>
+          <RowTick ticked={ticked} />
+          <ArtPlay playing={playing} title={title} shows={!plainArt} onClick={onToggle}>
+            {art}
+          </ArtPlay>
+        </>
+      )}
       <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
         <span className="truncate text-ui-15 font-medium">{title}</span>
         <span className="truncate text-ui-13 text-muted-foreground">{line}</span>
@@ -257,6 +365,7 @@ function PlayRow({
       <RowEnd
         says={formatSeconds(length)}
         held={menu}
+        off={ticked !== null}
         className="min-w-10"
         quick={
           onUse && (
@@ -270,80 +379,47 @@ function PlayRow({
           )
         }
       >
-        <DropdownMenu open={menu} onOpenChange={setMenu}>
-          <DropdownMenuTrigger asChild={true}>
-            <SmallButton icon={MoreHorizontalIcon} label={`More for ${title}`} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="create-menu w-48">
-            <DropdownMenuItem onSelect={onToggle}>
-              {playing ? (
-                <HugeiconsIcon icon={PauseIcon} className="size-icon" />
-              ) : (
-                <PlayIcon className="size-icon" />
-              )}
-              {playing ? "Pause" : "Play"}
-            </DropdownMenuItem>
-            {onUse && (
-              <DropdownMenuItem onSelect={onUse}>
-                <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={1.75} className="size-icon" />
-                Use this
-              </DropdownMenuItem>
-            )}
-            {src && (
-              <DropdownMenuItem onSelect={() => void keepExample(src, title)}>
-                <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
-                Download
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <span className="flex [&>span]:opacity-100!">
+          <GalleryItemMenu
+            variant="overlay"
+            noun="clip"
+            open={menu}
+            onOpenChange={setMenu}
+            className={MENU_BUTTON}
+            onDownload={() => void downloadExamples([one])}
+            onDelete={onDelete}
+            leadingItems={
+              <>
+                <DropdownMenuItem onClick={onToggle}>
+                  {playing ? (
+                    <HugeiconsIcon icon={PauseIcon} className="size-icon" />
+                  ) : (
+                    <PlayIcon className="size-icon" />
+                  )}
+                  {playing ? "Pause" : "Play"}
+                </DropdownMenuItem>
+                {onUse && (
+                  <DropdownMenuItem onClick={onUse}>
+                    <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={1.75} className="size-icon" />
+                    Use this
+                  </DropdownMenuItem>
+                )}
+              </>
+            }
+          />
+        </span>
       </RowEnd>
     </li>
   );
 }
 
-const SONG_LINE = "Slow synths, dusty drums, a warm bass";
-
-function SongRow({ onUse }: { onUse: (text: string) => void }) {
-  const sound = useBlobSound(SONG_PARTS[3].src);
-  const play = useTrackPlay(SONG, sound?.seconds ?? null);
-  return (
-    <PlayRow
-      title={SONG.name}
-      line={SONG_LINE}
-      onUse={() => onUse(SONG_LINE)}
-      src={SONG_PARTS[0].src}
-      art={<Cover seed={SONG.id} size={44} />}
-      playing={play.playing}
-      loaded={play.loaded}
-      length={sound?.seconds ?? null}
-      onToggle={play.toggle}
-      wave={
-        <Wave
-          sound={sound}
-          length={sound?.seconds ?? null}
-          loaded={play.loaded}
-          playing={play.playing}
-          height={26}
-          name={SONG.name}
-          onSeek={(seconds) =>
-            play.playAt(sound?.seconds ? seconds / sound.seconds : 0)
-          }
-        />
-      }
-    />
-  );
-}
-
-function SplitExample() {
+function SplitExample(row: RowProps) {
   const song = useSongExample();
   return (
     <div className="grid gap-1.5">
       <ul>
         <PlayRow
-          title={SONG.name}
-          line="Play it, then press a name to turn that part off"
-          art={<Cover seed={SONG.id} size={44} />}
+          {...row}
           playing={song.playing}
           loaded={song.loaded}
           length={song.sound?.seconds ?? null}
