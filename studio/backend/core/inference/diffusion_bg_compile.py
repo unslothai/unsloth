@@ -415,6 +415,7 @@ def _holds_lock(frame: Any) -> bool:
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
 _FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
 # Beside a later size's compile, compiled pictures run: a guard check frozen there would hang them.
+# Python that dynamo's cache lookup calls has only eval_frame below it, so that root is left out.
 _FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
 
 
@@ -1144,6 +1145,7 @@ class PictureSizes:
         self.module = module
         self.logger = logger
         self.seed_dir = seed_dir
+        # Under offload a compile keeps the denoiser on the card: the next render would wait for it.
         self.resident = resident
         self._job = first
         self._compiled: set = set()
@@ -1187,6 +1189,7 @@ class PictureSizes:
         if self._job is None:
             self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
             self._job.later = True
+        # Hires fix keeps its refine pass out of the first compile only.
         token = _NO_RECORD.set(False)
         try:
             self._job._record(self.module, args, kwargs)
@@ -1470,6 +1473,7 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         # A render that meets this compile waits for its end instead of pausing it.
         self.waits = False
+        # A further size of a compiled load: renders neither wait for it nor turn eager.
         self.later = False
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
