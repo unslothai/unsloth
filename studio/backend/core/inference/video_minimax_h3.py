@@ -848,6 +848,17 @@ def h3_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[int
     return snap_canvas_within_cap(width, height, H3_CANVAS_MULTIPLE, H3_CANVAS_MAX_PIXELS)
 
 
+def h3_start_shape_enabled() -> bool:
+    raw = (os.environ.get("UNSLOTH_H3_START_SHAPE") or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def h3_keyframe_canvas(image: Any) -> tuple[int, int]:
+    """The makers' canvas for a request without a size; past 1:4 or 4:1 the nearest trained shape."""
+    ratio = image.size[0] / image.size[1]
+    return h3_canvas_for_aspect(min(max(ratio, H3_MIN_ASPECT_RATIO), H3_MAX_ASPECT_RATIO), 1.0)
+
+
 def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
     from PIL import Image
 

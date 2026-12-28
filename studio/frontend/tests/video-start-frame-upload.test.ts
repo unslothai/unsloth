@@ -98,7 +98,14 @@ test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas",
 
 test("a keyframe selects Match source only where it does not keep the canvas", () => {
   assert.match(page, /const autoMatchSource = keyframeSelectsMatchSource\(status\?\.defaults\);/);
-  assert.match(page, /setMatchSource\(has && autoMatchSource\);/);
-  assert.match(page, /\(\) => requestCanvas\(sourceSized, matchedResolution, videoSize, !autoMatchSource\),/);
+  assert.match(page, /setMatchSource\(has && autoMatchSource && !restoredSizeRef\.current\);/);
+  assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned\);/);
+  assert.match(page, /\(\) => requestCanvas\(sourceSized, matchedResolution, videoSize, keepsCanvas\),/);
   assert.match(page, /\.\.\.generateCanvas,/);
+});
+
+test("a picture's own shape is not kept as the size of the next clip without a picture", () => {
+  assert.match(page, /const resolution = sourceSized && !keepsCanvas \? matchedResolution : videoSize;/);
+  // A preset picked beside a picture gives the pixel count, not a stretched picture.
+  assert.match(page, /setMatchSource\(\(on\) => on && keepsCanvas\);/);
 });

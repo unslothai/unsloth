@@ -312,8 +312,9 @@ import {
   familyFirstRenderResolution,
   keyframeSelectsMatchSource,
   keyframeSupport,
-  matchedCanvas,
+  matchedCanvasAtSize,
   requestCanvas,
+  stretchFactor,
 } from "./keyframe-canvas";
 import { hasReferenceCapacity } from "./reference-budget";
 import {
@@ -1882,17 +1883,19 @@ function VideoGenerator({
   const matchedResolution = useMemo(
     () =>
       keyframeAspect
-        ? matchedCanvas(keyframeAspect[0], keyframeAspect[1], status?.defaults)
+        ? matchedCanvasAtSize(keyframeAspect[0], keyframeAspect[1], status?.defaults, videoSize)
         : null,
-    [keyframeAspect, status?.defaults],
+    [keyframeAspect, status?.defaults, videoSize],
   );
 
   const sourceSized = matchSource && canvasSource != null && matchedResolution != null;
+  const keepsCanvas = status?.defaults?.keyframe_keeps_canvas === true;
   const shownSize = sourceSized ? matchedResolution : videoSize;
   const livePreviewBox = { maxWidth: shownSize[0], maxHeight: shownSize[1] };
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
-    const resolution = sourceSized ? matchedResolution : videoSize;
+    // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
+    const resolution = sourceSized && !keepsCanvas ? matchedResolution : videoSize;
     return {
       negativePrompt,
       width: resolution[0],
@@ -1904,7 +1907,7 @@ function VideoGenerator({
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const distilledNote = guidanceNote(defaultGuidance, guidance);
@@ -1977,7 +1980,7 @@ function VideoGenerator({
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
       setPortrait(matched.portrait);
-      setMatchSource(false);
+      setMatchSource((on) => on && keepsCanvas);
       setDurationIntentSeconds(params.durationSeconds);
       setNegativePrompt(params.negativePrompt);
       if (params.negativePrompt) setNegativeOpen(true);
@@ -1988,7 +1991,7 @@ function VideoGenerator({
       setAudioFlowShift(params.audioFlowShift);
       return { ...params, fps: rate };
     },
-    [numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown],
+    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown],
   );
   const normalizeVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
@@ -2054,18 +2057,23 @@ function VideoGenerator({
   );
 
   const autoMatchSource = keyframeSelectsMatchSource(status?.defaults);
+  const startStretch =
+    keepsCanvas && firstFrame && keyframeAspect && !sourceSized ? stretchFactor(keyframeAspect, videoSize) : 1;
   // Memoised so handleGenerate never sends a stale matchedResolution.
   const generateCanvas = useMemo(
-    () => requestCanvas(sourceSized, matchedResolution, videoSize, !autoMatchSource),
-    [autoMatchSource, matchedResolution, sourceSized, videoSize],
+    () => requestCanvas(sourceSized, matchedResolution, videoSize, keepsCanvas),
+    [keepsCanvas, matchedResolution, sourceSized, videoSize],
   );
   const hadKeyframeRef = useRef(false);
+  const restoredSizeRef = useRef(false);
   useEffect(() => {
     const has = canvasSource != null;
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution) return;
     hadKeyframeRef.current = has;
-    setMatchSource(has && autoMatchSource);
+    // A restored clip's own size stays when its picture is added again.
+    setMatchSource(has && autoMatchSource && !restoredSizeRef.current);
+    if (has) restoredSizeRef.current = false;
   }, [autoMatchSource, canvasSource, matchedResolution]);
 
   const prevFamilyRef = useRef<string | null>(null);
@@ -2836,6 +2844,7 @@ function VideoGenerator({
       setCropPictureIndex(null);
       setRestoreGeneration((n) => n + 1);
       const conditioned = CONDITIONING_INPUTS[video.conditioning ?? ""];
+      restoredSizeRef.current = Boolean(conditioned);
       toast.success(
         conditioned
           ? `Settings restored. Add ${conditioned} again to reproduce this clip.`
@@ -4238,6 +4247,7 @@ function VideoGenerator({
   const applySize = (width: number, height: number, keepAspect = false) => {
     const size = fitVideoSize(width, height, sizeLimits);
     resolutionChosen.current = true;
+    restoredSizeRef.current = false;
     setResolutionIntent(size);
     setMatchSource(false);
     if (keepAspect) return;
@@ -4903,7 +4913,7 @@ function VideoGenerator({
                 {supportsLastFrame ? "Start and end frame" : "Start frame"}
                 <InfoHint>
                   {supportsLastFrame
-                    ? "Optional. A start frame animates that picture; an end frame makes the clip land on one; both make it travel between them. Text-to-video is what you get with neither. The start frame is stretched onto the canvas and the end frame is centre-cropped, which is how the model was conditioned."
+                    ? "Optional. A start frame animates that picture; an end frame makes the clip land on one; both make it travel between them. Text-to-video is what you get with neither. A picture selects Match source: the clip takes its shape at about the pixel count of the chosen size. On another size the start frame is stretched and the end frame is centre-cropped."
                     : "Optional. The clip starts on this picture and animates it (image-to-video); without one it is text-to-video. Match source picks the resolution preset closest to the picture's shape, and the picture is centre-cropped onto it."}
                 </InfoHint>
               </span>
@@ -4939,6 +4949,12 @@ function VideoGenerator({
                   </div>
                 )}
               </div>
+              {startStretch > 1.1 && (
+                <p className="text-ui-11 leading-snug text-muted-foreground" data-testid="video-start-stretch">
+                  The start frame will be stretched {startStretch.toFixed(1)}x to fill {videoSize[0]} ×{" "}
+                  {videoSize[1]}.{matchedResolution ? " Pick Match source under Aspect ratio to keep its shape." : ""}
+                </p>
+              )}
               {canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && (
                 <p className="text-ui-11 leading-snug text-destructive">
                   This picture is too far from square for MiniMax-H3, which was trained between
