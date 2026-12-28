@@ -5167,6 +5167,7 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =
@@ -5215,7 +5216,7 @@ export function createOpenAIStreamAdapter(
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
       const startsChat = rawMessages.filter((message) => message.role === "user").length === 1;
-      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft() : {};
+      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft(draftEpoch) : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
