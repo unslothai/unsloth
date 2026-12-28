@@ -21554,7 +21554,12 @@ def _web_search(
                     found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
-                    last_error = exc
+                    # An empty later tier must not hide that an engine timed out (#27701).
+                    if not (
+                        type(last_error).__name__ == "TimeoutException"
+                        and _search_failure_message(exc, timeout) == EMPTY_SEARCH_RESULTS[0]
+                    ):
+                        last_error = exc
                     continue
                 seen = {r.get("href") for r in results}
                 results += [r for r in found if r.get("href") not in seen]
