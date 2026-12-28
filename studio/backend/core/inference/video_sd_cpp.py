@@ -387,6 +387,18 @@ def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
     return (*offload_flags(policy, vae_tiling = True, vae_on_cpu = False), "--temporal-tiling")
 
 
+def _mapped_when_ram_short(
+    runtime: NativeVideoRuntime, flags: tuple[str, ...], device: str, cancel: threading.Event
+) -> tuple[str, ...]:
+    """Offload flags read each file into RAM and turn the engine's own placement off, so they need this check."""
+    from .sd_cpp_backend import _with_mmap_when_ram_short
+
+    if not flags:
+        return flags
+    binary = getattr(runtime.engine, "binary", None)
+    return _with_mmap_when_ram_short(flags, runtime.files, binary, device, cancel)
+
+
 def _find_binary(fam: Any, *, allow_install: bool, card: Optional[str]) -> str:
     from .sd_cpp_args import sd_cpp_supports_flag
     from .sd_cpp_backend import (
@@ -923,7 +935,8 @@ def _run_server(
     slot.begin_render()
     try:
         flags = slot.render_flags if slot.is_alive() else None
-        flags = tuple(runtime.offload_flags) if flags is None else flags
+        if flags is None:
+            flags = _mapped_when_ram_short(runtime, tuple(runtime.offload_flags), device, cancel)
         for _attempt in range(3):
             server = None
             try:
@@ -976,7 +989,7 @@ def _run_server(
                     retry = _tight_memory_flags(runtime, device, error)
                 if retry is not None and slot.restart_for_retry("retrying with other memory flags"):
                     logger.warning("video.native_server_retry with %s: %s", retry, error[:300])
-                    flags = tuple(retry)
+                    flags = _mapped_when_ram_short(runtime, tuple(retry), device, cancel)
                     restart()
                     continue
                 if alive:
@@ -1004,7 +1017,8 @@ def _run_cli(
     from .sd_cpp_args import build_sd_cpp_clip_command, device_backend_flags, metal_te_cpu_rung
     from .sd_cpp_backend import _explicit_threads, output_shows_vulkan_device_lost
 
-    flags, lost = tuple(runtime.offload_flags), False
+    flags = _mapped_when_ram_short(runtime, tuple(runtime.offload_flags), device, cancel)
+    lost = False
     for _attempt in range(3):
         try:
             return (
@@ -1038,7 +1052,7 @@ def _run_cli(
                 tight = _tight_memory_flags(runtime, device, error) if flags == () else None
                 if not tight:
                     raise
-                flags = tight
+                flags = _mapped_when_ram_short(runtime, tuple(tight), device, cancel)
                 logger.warning(
                     "video.native_oom_retry: out of memory; retrying with weights in RAM and a tiled decode: %s",
                     error[:300],

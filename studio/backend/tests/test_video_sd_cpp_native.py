@@ -775,6 +775,77 @@ def test_a_server_short_of_memory_restarts_with_the_weights_in_ram_and_stays_so(
     assert ["--offload-to-cpu" in a for a in starts] == [False, True] and served.cli_runs() == 0
 
 
+GIB = 1024
+LTX25_MIB = {"distilled": 13351, "gemma4": 25016, "video-vae": 1384, "audio-vae": 344}
+A14B_MIB = {"HighNoise": 9203, "LowNoise": 9203, "umt5": 5760, "wan_2.1_vae": 242}
+
+
+@pytest.fixture
+def small_pc(served, monkeypatch):
+    """``small_pc(free)``: the models' real file sizes on a PC with ``free`` GiB of its 32 GiB of RAM left."""
+    from core.inference import diffusion_small_host, sd_cpp_backend, sd_cpp_multigpu
+
+    sizes = {**LTX25_MIB, **A14B_MIB}
+    monkeypatch.setattr(
+        sd_cpp_multigpu,
+        "file_mib",
+        lambda path: next((mib for name, mib in sizes.items() if name in str(path)), 0),
+    )
+    monkeypatch.setattr(sd_cpp_args, "gpu_offload_maps_weights", lambda *_a, **_k: True)
+    monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
+
+    def pc(free, commit = None):
+        reading, room = (32 * GIB, int(free * GIB)), commit and commit * GIB
+        monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: reading)
+        monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: room)
+        return served
+
+    return pc
+
+
+@pytest.mark.parametrize(
+    "pick, mode, free, commit, mapped",
+    [
+        (LTX25, "low_vram", 60, None, False),
+        (LTX25, "low_vram", 22, None, True),
+        (LTX25, "balanced", 22, None, True),
+        # Windows: enough free RAM, too little left to promise.
+        (LTX25, "low_vram", 60, 20, True),
+        # Only with its second expert is Wan 2.2 A14B too large.
+        (WAN_MOE, "balanced", 22, None, True),
+        (LTX25, "auto", 9, None, False),
+    ],
+)
+def test_low_vram_reads_from_disk_what_the_ram_cannot_hold(
+    small_pc, pick, mode, free, commit, mapped
+):
+    pc = small_pc(free, commit)
+    pc.load(pick, memory_mode = mode)
+    size = dict(width = 832, height = 480) if pick is WAN_MOE else dict(width = 768, height = 512)
+    for seed in (1, 2):
+        assert pc.backend.generate(prompt = "x", seed = seed, steps = 2, num_frames = 9, **size)
+        # What the loaded engine holds is no reason to start it again.
+        small_pc(1, commit)
+    (start,) = pc.seen("start")
+    assert ("--offload-to-cpu" in start[1]) == (mode != "auto")
+    assert ("--mmap" in start[1]) == mapped and pc.cli_runs() == 0
+
+
+@pytest.mark.parametrize("server", [True, False])
+def test_a_retry_after_a_full_card_does_not_fill_the_ram(small_pc, monkeypatch, server):
+    monkeypatch.setenv("FAKE_SD_SERVER", "oom")
+    monkeypatch.setenv("FAKE_SD_CLI", "oom")
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_SERVER", "1" if server else "0")
+    pc = small_pc(22)
+    pc.load(LTX25)
+    pc.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
+    runs = [e[1] for e in pc.seen("start")] if server else pc.argv()
+    assert [("--offload-to-cpu" in a, "--mmap" in a) for a in runs] == [
+        (False, False),
+        (True, True),
+    ]
+
+
 def test_a_server_that_would_ignore_a_setting_is_not_used(served, monkeypatch):
     monkeypatch.setenv("FAKE_SD_SERVER", "old")
     served.load(LTX23)
