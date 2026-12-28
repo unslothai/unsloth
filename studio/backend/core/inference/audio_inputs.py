@@ -21,6 +21,8 @@ from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack, sound_track as default_audio_stream
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
@@ -70,6 +72,18 @@ class AudioInputError(ValueError):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+def load_av():
+    try:
+        import av
+    except ImportError as exc:
+        raise AudioInputError(
+            501,
+            refused_library_message(exc, "Reading audio files")
+            or "Reading audio files needs the PyAV package. Run `unsloth studio update` to install it.",
+        ) from exc
+    return av
 
 
 def inputs_dir() -> Path:
@@ -165,12 +179,6 @@ def _av_open(av, source):
         return av.open(source, mode = "r", format = None, container_options = options)
 
 
-def default_audio_stream(container):
-    # PyAV < 13 has no streams.best, so it reads the first track.
-    best = getattr(container.streams, "best", None)
-    return best("audio") if best is not None else container.streams.audio[0]
-
-
 def _decoded_frames(av, container):
     for packet in container.demux(default_audio_stream(container)):
         try:
@@ -192,8 +200,7 @@ def transcode(
     max_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
     """Resamples via FFmpeg (no aliasing). Past max_seconds: cut if cut, else 413. A WAV over max_bytes: 413."""
-    import av
-
+    av = load_av()
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
@@ -257,6 +264,8 @@ def transcode(
                         write(resampler.resample(None))
             except AudioInputError:
                 raise
+            except UnreadableTrack as exc:
+                raise AudioInputError(400, str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - a corrupt stream mid-file keeps what decoded
                 if not frames:
                     raise AudioInputError(400, "This file is not audio Unsloth can read.") from exc
@@ -286,9 +295,12 @@ _SPEECH_ENCODINGS = {
 
 
 def speech_formats() -> list[str]:
-    import av
-
     formats = ["wav"]
+    try:
+        import av
+    except ImportError as exc:  # missing, or refused by Windows: a WAV needs no encoder
+        logger.warning("Speech can only be saved as WAV, the encoders do not load: %s", exc)
+        return formats
     for fmt, (_container, codec, _media_type, _rate) in _SPEECH_ENCODINGS.items():
         try:
             av.codec.Codec(codec, "w")

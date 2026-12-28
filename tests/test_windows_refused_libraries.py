@@ -201,12 +201,22 @@ def test_ctypes_refusal(windows):
     assert windows.module._still_refused == [("scipy", file, None)]
 
 
+_ONE_START = """
+import sys
+if getattr(sys, "_torch_import_started", False):
+    raise ImportError("`torch` can only be initialized once per process")
+sys._torch_import_started = True
+"""
+
+
+@pytest.mark.parametrize("one_start", ["", _ONE_START])
 @pytest.mark.parametrize("times", [2, 99])
-def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
+def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times, one_start):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
     package = tmp_path / "torch"
     package.mkdir()
     package.joinpath("__init__.py").write_text(
-        "import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
+        f"{one_start}import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
     )
     left = [times]
 
@@ -229,6 +239,14 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
         with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll") as caught:
             importlib.import_module("torch")
         assert caught.value.winerror == 4551 and "torch" not in sys.modules
+        starts = left[0]
+        for _ in range(3):
+            with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll"):
+                importlib.import_module("torch")
+        assert left[0] == starts
+        left[0] = 0
+        windows.module.time.now += 60
+        assert importlib.import_module("torch").ready
     sys.modules.pop("torch", None)
 
 
@@ -249,6 +267,29 @@ def test_refused_torch_names_python_313_only_where_it_helps(
             ctypes.CDLL(file)
     assert ("environment with Python 3.13" in str(caught.value)) is named
     assert GERMAN in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "body, first",
+    [
+        ("raise ImportError('no numpy')", "no numpy"),
+        (f"import torch._C\nraise ImportError({GERMAN!r})", GERMAN),
+    ],
+)
+def test_a_second_start_of_torch_stays_forbidden(windows, monkeypatch, tmp_path, body, first):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
+    package = tmp_path / "torch"
+    package.mkdir()
+    package.joinpath("__init__.py").write_text(f"{_ONE_START}{body}\n", encoding = "utf-8")
+    package.joinpath("_C.py").touch()
+    for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for message in (first, "once per process"):
+        with pytest.raises(ImportError, match = message):
+            importlib.import_module("torch")
+        windows.module.time.now += 60  # a refusal is repeated until then
+    sys.modules.pop("torch._C", None)
 
 
 @pytest.mark.parametrize("refused", [True, False])
@@ -930,6 +971,56 @@ print(sorted(name for name, module in sys.modules.items() if name.partition(".")
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "[]"
+
+
+_JSONSCHEMA = """
+import pickle, sys
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: sys.argv[2] == "on"
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import jsonschema
+import rpds
+
+tree = {"type": "object", "properties": {"x": {"type": "integer"}, "next": {"$ref": "#/$defs/tree"}}}
+validator = jsonschema.Draft202012Validator({"$defs": {"tree": tree}, "$ref": "#/$defs/tree"})
+print([error.message for error in validator.iter_errors({"x": 1, "next": {"next": {"x": "a"}}})])
+small = jsonschema.Draft202012Validator.TYPE_CHECKER.remove("integer").redefine("even", lambda c, n: n % 2 == 0)
+print(small.is_type(4, "even"), sorted(small._type_checkers))
+one = rpds.HashTrieMap({"a": 1})
+two = one.insert("b", 2)
+print(dict(one), sorted(two.items()), dict(two.remove("a")), two.discard("c") == two, one == {"a": 1}, hash(one) == hash(two.remove("b")))
+print(rpds.HashTrieMap.convert(one) is one, one.update(two, {"c": 3}).get("c"), pickle.loads(pickle.dumps(two)) == two)
+some = rpds.HashTrieSet({1, 2})
+print(sorted(some.insert(3)), sorted(some.update([4], [5])), sorted(some.discard(1)), sorted(some | rpds.HashTrieSet({9})), some == rpds.HashTrieSet([2, 1]), bool(rpds.HashTrieSet()))
+print(list(rpds.List([1, 2]).push_front(0)), list(rpds.List(1, 2).rest), len(rpds.List()), rpds.List([1]) == rpds.List([1]))
+for missing in (lambda: one["z"], lambda: one.remove("z"), lambda: some.remove(9)):
+    try:
+        missing()
+    except KeyError as error:
+        print(error)
+print(rpds.__spec__.origin.endswith("_plain_rpds.py"), file = sys.stderr)
+"""
+
+
+def test_jsonschema_works_the_same_without_the_library_of_rpds():
+    pytest.importorskip("jsonschema")
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", _JSONSCHEMA, str(MODULE), switch], capture_output = True, text = True
+        )
+        for switch in ("on", "off")
+    ]
+    assert [run.returncode for run in runs] == [0, 0], runs
+    assert [run.stderr.strip() for run in runs] == ["True", "False"]
+    assert runs[0].stdout == runs[1].stdout
+    assert "'a' is not of type 'integer'" in runs[0].stdout
 
 
 def test_both_files_read_the_same_switch():

@@ -708,6 +708,8 @@ def _local_main_gguf_blobs_by_quant(
     repo_id: str,
     repo_cache_dir: Optional[Path] = None,
     hf_token: Optional[str] = None,
+    *,
+    commit: Optional[str] = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Shared companions are copied into every quant bucket, so update checks need no remote call."""
     result: dict[str, dict[str, set[str]]] = {}
@@ -725,7 +727,8 @@ def _local_main_gguf_blobs_by_quant(
         for path, hashes in cache_inventory._repo_gguf_blob_map(
             repo_info,
             include_companions = True,
-            snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
+            snapshot_hashes = lambda revision: _snapshot_file_hashes(repo_id, revision, hf_token),
+            commit = commit,
         ).items():
             normalized = str(path).replace("\\", "/")
             if not hashes:
@@ -2169,7 +2172,6 @@ async def get_gguf_variants_answer(
                 False, account_access.authorize_download, repo_id, "model", hf_token
             )
     answered_from: list[Optional[str]] = [None]
-    # A repo id naming a directory is answered by it alone, or a GGUF-less dir evicts it.
     answered_locally = [False]
     # Read by the route before its own cache walk, which this listing does not cover.
     cache_authorized = [True]
@@ -2178,7 +2180,9 @@ async def get_gguf_variants_answer(
     hub_model_info: list = []
     locally_proven: list[Optional[frozenset]] = [None]
 
-    def _compute(local_path: Optional[str] = local_path) -> GgufVariantsResponse:
+    def _compute(
+        local_path: Optional[str] = local_path, *, repo_only: bool = False
+    ) -> GgufVariantsResponse:
         nonlocal hub_listing
         repo_cache_dir = (
             None if is_local_path(repo_id) else _repo_cache_dir_for_request(repo_id, local_path)
@@ -2379,6 +2383,8 @@ async def get_gguf_variants_answer(
                         repo_signal_applies = (
                             repo_signal_applies if key in complete_here else not detail.downloaded
                         ),
+                    ) and not hf_cache_scan.whole_recorded_copy(
+                        repo_id, detail.quant, repo_cache_dir, snapshot_scope
                     )
                 except Exception as e:
                     logger.warning(
@@ -2469,7 +2475,7 @@ async def get_gguf_variants_answer(
             probe = Path(local_id).expanduser()
             # Same rule as the loader: a cancelled `hf download --local-dir <repo id>` folder is not the model.
             if is_local_path(repo_id) or (
-                probe.exists() and not is_unfinished_hf_local_dir(repo_id)
+                not repo_only and probe.exists() and not is_unfinished_hf_local_dir(repo_id)
             ):
                 local_target = probe
         except OSError:
@@ -3156,6 +3162,41 @@ async def get_gguf_variants_answer(
                 ),
             )
 
+        # The signals above describe a stopped update; the copy it was replacing may still be whole.
+        kept_blobs: dict[str, dict[str, set[str]]] = {}
+        for variant in partial_scan_variants:
+            key = variant.quant.lower()
+            requirement = requirements_by_quant.get(key)
+            if variant.quant not in partial_quants or requirement is None:
+                continue
+            copy = hf_cache_scan.whole_recorded_copy(
+                repo_id, variant.quant, repo_cache_dir, snapshot_scope
+            )
+            if copy is None:
+                continue
+            ready = _is_fully_downloaded(variant)
+            blobs = local_blobs_by_quant.get(key, {})
+            if not ready or any(
+                file.sha256 and file.sha256 not in blobs.get(file.path, ())
+                for file in requirement.expected_files
+            ):
+                on_disk = _local_main_gguf_blobs_by_quant(
+                    repo_id, repo_cache_dir, hf_token, commit = copy.commit_hash
+                )
+                recorded = {f.path: {f.sha256} for f in copy.expected_files if f.sha256}
+                blobs = {**on_disk.get(key, {}), **recorded}
+            # An update that only adds a companion still asks for it, as it did before it started.
+            if (
+                ready
+                or not requirement.main_filenames <= blobs.keys()
+                or _variant_update_available_from_requirement(
+                    blobs, requirement, variant.quant, alternates, missing_is_update = False
+                )
+            ):
+                kept_blobs[key] = blobs
+                partial_quants.discard(variant.quant)
+                partial_quant_transports.pop(variant.quant, None)
+
         hf_update_requirements = (
             _hf_update_requirements(repo_id)
             if local_blobs_by_quant and not (prefer_local_cache or offline)
@@ -3166,12 +3207,13 @@ async def get_gguf_variants_answer(
             is_partial = v.quant in partial_quants
             key = v.quant.lower()
             requirement = requirements_by_quant.get(key)
-            local_blobs = local_blobs_by_quant.get(key, {})
+            local_blobs = kept_blobs.get(key, local_blobs_by_quant.get(key, {}))
             has_update = not is_partial and _variant_update_available_from_requirement(
                 local_blobs, requirement, v.quant, alternates
             )
             downloaded = not is_partial and (
-                _is_fully_downloaded(v)
+                key in kept_blobs
+                or _is_fully_downloaded(v)
                 or (has_update and _has_previous_download(v.quant, requirement))
             )
             engram_ready = _engram_ready(requirement, downloaded)
@@ -3263,7 +3305,7 @@ async def get_gguf_variants_answer(
 
     def _compute_with_cleanables() -> VariantsAnswer:
         # Returned with the answer: coalesced callers must all see the copy it answered from.
-        response = _compute_response()
+        response = _compute_with_folder()
         if cache_authorized[0]:
             response = _with_remembered_engram(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
@@ -3287,7 +3329,7 @@ async def get_gguf_variants_answer(
                 )
         return answer
 
-    def _compute_response() -> GgufVariantsResponse:
+    def _compute_response(*, repo_only: bool = False) -> GgufVariantsResponse:
         skip = is_local_path(repo_id) or not _is_valid_repo_id(repo_id)
         # Apply the listing's authorization, or a 200 with an empty folder reveals a cached private repo.
         if not skip and hub_cached_read_refused(
@@ -3305,7 +3347,7 @@ async def get_gguf_variants_answer(
                 original_local = answered_locally[0]
                 original_proven = locally_proven[0]
                 try:
-                    scoped = _compute(str(snapshot))
+                    scoped = _compute(str(snapshot), repo_only = repo_only)
                 finally:
                     locally_proven[0] = original_proven
                     answered_from[0] = original_source
@@ -3335,7 +3377,7 @@ async def get_gguf_variants_answer(
             )
             sources = cached_gguf_sources(repo_id, scoped_ready = _scoped_quant_ready)
         try:
-            response = _compute()
+            response = _compute(repo_only = repo_only)
         except Exception as exc:
             if sources and (prefer_local_cache or offline or hf_error_status(exc) is None):
                 response = GgufVariantsResponse(repo_id = repo_id, variants = [])
@@ -3438,10 +3480,47 @@ async def get_gguf_variants_answer(
             repo_id, response, _repo_cache_dir_for_request(repo_id, local_path)
         )
 
+    def _compute_with_folder() -> GgufVariantsResponse:
+        from utils.models.model_config import is_hf_gguf_folder
+
+        if not is_hf_gguf_folder(repo_id):
+            return _compute_response()
+        if local_path and local_path != repo_id:
+            return _compute_response(repo_only = bool(cached_repo_ref_for_path(local_path)))
+        folder = _compute_response()
+        if not answered_locally[0]:
+            return folder
+        contexts = dict(variant_context_sources)
+        answered_locally[0], answered_from[0] = False, None
+        try:
+            repo = _compute_response(repo_only = True)
+        except Exception:
+            repo = GgufVariantsResponse(repo_id = repo_id, variants = [])
+        rows = {v.quant.lower(): v for v in repo.variants}
+        held = {v.quant.lower(): v for v in folder.variants if v.downloaded}
+        if rows.keys() <= held.keys():
+            answered_locally[0], answered_from[0] = True, repo_id
+            variant_context_sources.clear()
+            variant_context_sources.update(contexts)
+            return folder
+        for key, v in held.items():
+            variant_context_sources[key] = str(Path(repo_id).absolute() / v.filename)
+        rows.update(held)
+        variants = list(rows.values())
+        ready = [v for v in variants if v.downloaded and not v.partial]
+        return repo.model_copy(
+            update = {
+                "variants": variants,
+                "has_vision": repo.has_vision or folder.has_vision,
+                "default_variant": _default_variant_key(ready or variants, repo_id),
+            }
+        )
+
     from utils.hf_cache_settings import configured_cache_key
 
     inflight_key = (
         repo_id,
+        account_access.managed_account(),
         bool(prefer_local_cache),
         bool(offline),
         bool(include_cache_locations),

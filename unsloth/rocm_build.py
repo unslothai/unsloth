@@ -3,7 +3,7 @@
 
 """No module-level torch import."""
 
-__all__ = ["is_rocm_torch"]
+__all__ = ["is_rocm_torch", "rocm_version"]
 
 
 def is_rocm_torch(torch_mod = None):
@@ -21,3 +21,11 @@ def is_rocm_torch(torch_mod = None):
     if type(version) is not str:
         version = str(version or "")
     return "rocm" in version.lower()
+
+
+def rocm_version(torch_mod):
+    """The HIP version, or ROCm's own from the +rocm tag of a wheel that names no HIP version, or None."""
+    hip = getattr(getattr(torch_mod, "version", None), "hip", None)
+    if hip:
+        return str(hip)
+    return str(getattr(torch_mod, "__version__", "")).lower().partition("+rocm")[2] or None

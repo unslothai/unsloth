@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 # Before torch.
-import importlib.util as _ilu  # noqa: E402
-import pathlib as _pathlib  # noqa: E402
+import importlib.util as _ilu
+import pathlib as _pathlib
 
 _iso = _pathlib.Path(__file__).resolve()
 for _up in _iso.parents:
@@ -24,7 +24,7 @@ if _amx.is_file():
     _mod.install()
 
 # Before torch: caps each xdist worker's OpenMP pool.
-import os as _os  # noqa: E402
+import os as _os
 
 # GPU-less runners must refuse unsloth.
 _os.environ.setdefault("UNSLOTH_DISABLE_CPU_FALLBACK", "1")
@@ -36,13 +36,13 @@ if _share_path.is_file():
     _spec.loader.exec_module(_mod)
     _mod.apply(_os.environ)
 
-import sys as _sys  # noqa: E402
+import sys as _sys
 
 _shared_dir = _iso.parent / "_shared"
 if _shared_dir.is_dir() and str(_shared_dir) not in _sys.path:
     _sys.path.insert(0, str(_shared_dir))
 
-from torch_config_guard import install_monkeypatch_fix  # noqa: E402
+from torch_config_guard import install_monkeypatch_fix
 
 install_monkeypatch_fix()
 
@@ -239,7 +239,7 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
-# On Apple Silicon unsloth_zoo puts stubs in place of bitsandbytes and triton: a test that needs the real one skips.
+# On Apple Silicon unsloth_zoo stubs bitsandbytes and triton: a test that needs the real one skips.
 _pytest_importorskip = pytest.importorskip
 
 
@@ -482,7 +482,7 @@ def _install_device_type_stub(name: str) -> None:
 def _preimport_bitsandbytes() -> None:
     """Must precede CPU torch's CUDA spoof."""
     try:
-        import bitsandbytes  # noqa: F401
+        import bitsandbytes
     except Exception:
         pass
 

@@ -10,6 +10,7 @@ import hashlib
 import os
 import threading
 import time
+import weakref
 from typing import Any, Optional
 
 ENV = "UNSLOTH_DIFFUSION_FP8_TRITON_GEMM"
@@ -47,6 +48,7 @@ _STATE: dict = {
     "acc16_calls": 0,
     "acc16_unshifted": 0,
     "shifted": {},
+    "lost": {},
     "accuracy": {},
     # (card, check) verdicts adopted from the on-disk cache instead of measured in this process
     "persisted": set(),
@@ -398,30 +400,90 @@ def acc16_ready(a: Any, w: Any) -> bool:
     return ok
 
 
-def _shift_(w: Any, s: Any) -> None:
+def _up(codes: Any, factor: Any) -> Any:
+    import torch
+    return (codes.to(torch.float32) * factor).to(codes.dtype).view(torch.uint8).flatten()
+
+
+def _shift_(
+    w: Any,
+    s: Any,
+    keep: bool = False,
+) -> None:
+    import torch
+
+    lost = []
     for part, scale in zip(w.split(2048), s.split(2048)):
         codes, up = acc16_weight(part, scale)
+        if keep:
+            old = part.view(torch.uint8).flatten()
+            at = (_up(codes, up / scale) != old).nonzero().flatten()
+            lost.append((at.to("cpu", torch.int32), old[at].cpu(), scale.to("cpu", copy = True)))
         part.copy_(codes)
         scale.copy_(up)
     _note(w, True)
+    if keep:
+        _STATE["lost"][id(w)] = (_STATE["shifted"][int(w.data_ptr())][0], lost)
+        weakref.finalize(w, _STATE["lost"].pop, id(w), None).atexit = False
+
+
+def _lost(weight: Any) -> Any:
+    w = getattr(weight, "qdata", None)
+    ref, lost = _STATE["lost"].get(id(w), (None, None))
+    return None if ref is None or ref.cdata != w.untyped_storage()._cdata else lost
+
+
+def can_unshift(weight: Any) -> bool:
+    return _lost(weight) is not None
+
+
+def forget_lost(weight: Any) -> None:
+    _STATE["lost"].pop(id(getattr(weight, "qdata", None)), None)
+
+
+def unshift_(weight: Any) -> None:
+    """Restores the pre-shift codes and scales; after an error midway, a second call finishes the job."""
+    import torch
+
+    w, s, lost = weight.qdata, weight.scale, _lost(weight)
+    with torch.no_grad():
+        for part, scale, (at, codes, old) in zip(w.split(2048), s.split(2048), lost):
+            old = old.to(scale.device)
+            raw = _up(part, scale / old)
+            raw[at.to(raw.device, torch.int64)] = codes.to(raw.device)
+            part.copy_(raw.view(part.dtype).view(part.shape))
+            scale.copy_(old)
+    _note(w, True)
+
+
+def shift_back_(weight: Any) -> None:
+    """Undoes ``unshift_``, also one that failed halfway: shifting a row twice could cost it more bits."""
+    try:
+        unshift_(weight)
+    except Exception:  # noqa: BLE001
+        _STATE["shifted"].pop(int(weight.qdata.data_ptr()), None)
+    else:
+        weight_written(weight)
 
 
 def weight_written(weight: Any) -> None:
     """Call after an in-place weight rewrite (LoRA re-merge): shifts it again for the short-sum kernel."""
     import torch
+
+    w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
     try:
-        w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
         if w is not None and s is not None and _known(w):
             with torch.no_grad():
                 _shift_(w, s)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 - measured at its next use: a short sum of unshifted rows overflows
+        _STATE["shifted"].pop(int(w.data_ptr()), None)
 
 
 def shift_weights(
     modules: Any,
     indices: Any,
     skip: Any = (),
+    keep: Any = (),
 ) -> int:
     import torch
 
@@ -448,7 +510,7 @@ def shift_weights(
                     or _known(w)
                 ):
                     continue
-                _shift_(w, s)
+                _shift_(w, s, keep = id(p) in keep)
                 n += 1
     return n
 
@@ -713,9 +775,9 @@ def _tensorwise(
     acc_fp32: bool,
 ) -> Any:
     import torch
-    from .diffusion_fp8_unit_scale import _scale_epilogue
+    from .diffusion_fp8_unit_scale import _scale_epilogue, unit_scale
 
-    one = torch.ones((), device = a.device, dtype = torch.float32)
+    one = unit_scale(a)
     acc = torch._scaled_mm(
         a,
         b,

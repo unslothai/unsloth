@@ -24,6 +24,8 @@ from typing import Iterable, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
+from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack
 
 logger = get_logger(__name__)
 
@@ -355,7 +357,8 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
     except Exception as exc:
         packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
+            refused_library_message(exc, "Speech-to-text")
+            or f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
@@ -1275,7 +1278,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
         from av.error import FFmpegError, InvalidDataError
     except ImportError as exc:
         raise SttUnavailableError(
-            "Speech-to-text needs the PyAV package to decode audio. "
+            refused_library_message(exc, "Speech-to-text")
+            or "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream
@@ -1343,6 +1347,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                 drain()
     except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
         raise
+    except UnreadableTrack as exc:
+        raise SttAudioDecodeError(str(exc)) from exc
     except (FFmpegError, ValueError, RuntimeError) as exc:
         raise SttAudioDecodeError("Could not decode the audio.") from exc
     finally:

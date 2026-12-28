@@ -103,7 +103,6 @@ import {
   type NativeIntent,
   NativeAttachmentTargetContext,
   NativeAttachmentDragContext,
-  NativeAttachmentOwnerScopeContext,
   NativeModelChip,
   NativeModelDropOverlay,
   useNativeIntentStore,
@@ -417,8 +416,9 @@ import {
   currentContextUsageReasoningKey,
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
+import { saveDraftPlaces } from "./utils/draft-files";
 import { orderBySelectedBranch } from "./utils/message-order";
-import { isAttachedAs } from "./utils/project-files";
+import { type ProjectPlace, isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -503,13 +503,16 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
-        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
+        const held = composer.getState().attachments.map((held) => (held as { file?: File }).file).find((held) => isAttachedAs(held, file));
+        const place = projectPlaceOf(file);
+        if (file) withProjectPlace(held ?? file, place && { ...projectPlaceOf(held), ...place, edits: prompt });
+        if (held) saveDraftPlaces([held]);
+        else if (file) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
       // No mark sending in the overlay: it would hide the reply.
-      sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
+      sendAnnotations: overlay ? null : (annotations, files, place) => sendDocumentAnnotations(aui, annotations, files, place),
       attachToChat: (file) =>
         aui
           .composer()
@@ -676,6 +679,7 @@ function sendDocumentAnnotations(
   aui: ReturnType<typeof useAui>,
   annotations: DocumentAnnotations,
   files: File[] = [],
+  place?: ProjectPlace,
 ): Promise<boolean> {
   const composer = aui.composer();
   const drafted = () => {
@@ -698,7 +702,7 @@ function sendDocumentAnnotations(
         ),
       Promise.resolve(),
     )
-    .then(() => composer.addAttachment(createAnnotationsFile(annotations)))
+    .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
     .then(() => {
       const form = [
         ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
@@ -1750,7 +1754,7 @@ function composerModelChipShown(): boolean {
     document.querySelectorAll<HTMLElement>(
       '[data-chat-page-root] button[data-tour="chat-model-selector"]',
     ),
-  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert]"));
+  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert], [data-side-chat]"));
 }
 
 function GeneralCompareHeader({
@@ -3197,11 +3201,7 @@ export function ChatPage({
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const externalProviders = useExternalProvidersStore((s) => s.providers);
   const chatModelRequest = useExternalProvidersStore((s) => s.chatModelRequest);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const setExternalProviders = useExternalProvidersStore((s) => s.setProviders);
-  const externalProvidersForChat = connectionsEnabled ? externalProviders : [];
 
   useEffect(() => {
     void hydratePersistedSettings();
@@ -3374,6 +3374,12 @@ export function ChatPage({
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
+  // Set with the new chat, not after it, or its draft first counts as the last chat's project.
+  const [shownDraft, setShownDraft] = useState(search.new);
+  if (search.new !== shownDraft) {
+    setShownDraft(search.new);
+    if (search.new) setCurrentProjectId(search.project ?? null);
+  }
   const {
     projects,
     isLoading: projectsLoading,
@@ -3463,23 +3469,7 @@ export function ChatPage({
     loadProgress,
     loadToastDismissed,
   } = useChatModelRuntime();
-  const prevConnectionsEnabledRef = useRef(connectionsEnabled);
-  useEffect(() => {
-    const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
-    if (!connectionsEnabled && isExternalModelId(inferenceCheckpoint)) {
-      clearCheckpoint();
-      if (turnedOff) {
-        toast.info(translate("chatPage.toast.connectionsDisabled"), {
-          description: translate("chatPage.toast.connectionsDisabledDescription"),
-        });
-      }
-    }
-    prevConnectionsEnabledRef.current = connectionsEnabled;
-  }, [
-    clearCheckpoint,
-    connectionsEnabled,
-    inferenceCheckpoint,
-  ]);
+
   const pendingNativeModelIntent = useNativeIntentStore(
     (state) => state.pendingModelIntent,
   );
@@ -3544,10 +3534,10 @@ export function ChatPage({
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
     return (
-      externalProvidersForChat.find((p) => p.id === selection.providerId) ??
+      externalProviders.find((p) => p.id === selection.providerId) ??
       null
     );
-  }, [externalProvidersForChat, inferenceCheckpoint]);
+  }, [externalProviders, inferenceCheckpoint]);
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
@@ -3626,7 +3616,7 @@ export function ChatPage({
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const baseCapabilities = getProviderCapabilities(
@@ -3648,7 +3638,7 @@ export function ChatPage({
       topK: false,
     };
   }, [
-    externalProvidersForChat,
+    externalProviders,
     inferenceCheckpoint,
     reasoningEnabled,
     reasoningStyle,
@@ -3663,7 +3653,7 @@ export function ChatPage({
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const reasoningCaps = getExternalReasoningCapabilities(
@@ -3710,7 +3700,7 @@ export function ChatPage({
       reasoningEffort: nextReasoningEffort,
     });
     // settingsHydrated: this clamps stored pills to the model, so it must rerun after hydration.
-  }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  }, [externalProviders, inferenceCheckpoint, settingsHydrated]);
   useEffect(() => checkHardwareOnTyping(), []);
   useEffect(() => {
     let disposed = false;
@@ -3762,7 +3752,7 @@ export function ChatPage({
     appliedPinnedEffort.current = activePinnedEffort;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const caps = getExternalReasoningCapabilities(
@@ -3782,7 +3772,7 @@ export function ChatPage({
       providerType: provider?.providerType,
       apiType: provider?.apiType,
     });
-  }, [activePinnedEffort, externalProvidersForChat, inferenceCheckpoint]);
+  }, [activePinnedEffort, externalProviders, inferenceCheckpoint]);
   // A late catalog refreshes only reasoning fields, so chosen effort and pills survive.
   const modelCatalogChange = useSyncExternalStore(
     subscribeModelCatalog,
@@ -3794,10 +3784,8 @@ export function ChatPage({
     appliedCatalogChange.current = modelCatalogChange;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const { providers, connectionsEnabled: enabled } = useExternalProvidersStore.getState();
-    const provider = enabled
-      ? providers.find((p) => p.id === selection.providerId)
-      : undefined;
+    const { providers } = useExternalProvidersStore.getState();
+    const provider = providers.find((p) => p.id === selection.providerId);
     const caps = getExternalReasoningCapabilities(
       provider?.providerType,
       selection.modelId,
@@ -4167,6 +4155,12 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  const attachmentThreadId =
+    (baseView?.mode === "single" ? baseView.threadId : undefined) ?? unroutedThreadId;
+  const baseAttachmentTarget = useMemo(
+    () => ({ key: baseAttachmentTargetKey, threadId: attachmentThreadId }),
+    [baseAttachmentTargetKey, attachmentThreadId],
+  );
   const hubChatKey = hubAutoLoadChatKey(search, {
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
@@ -4189,12 +4183,6 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
-  const baseAttachmentOwnerScope =
-    baseView?.mode === "project"
-      ? baseAttachmentTargetKey
-      : nativeAttachmentScopesByThread.current.get(
-          baseView?.mode === "single" ? baseView.threadId ?? "" : "",
-        ) ?? null;
   const shownChatKey =
     view.mode === "single"
       ? `single:${view.threadId ?? newChatShownId ?? activeThreadId ?? view.newThreadNonce ?? "new"}`
@@ -4672,7 +4660,7 @@ export function ChatPage({
         }
         const selectedExternal = parseExternalModelId(value);
         const selectedProvider = selectedExternal
-          ? externalProvidersForChat.find(
+          ? externalProviders.find(
               (p) => p.id === selectedExternal.providerId,
             )
           : null;
@@ -4815,7 +4803,7 @@ export function ChatPage({
     },
     [
       activeThreadId,
-      externalProvidersForChat,
+      externalProviders,
       loadNpuModel,
       modelsFromStore,
       readModelLoadEpochs,
@@ -5121,7 +5109,7 @@ export function ChatPage({
   const modelNamesVersion = useModelDisplayNamesVersion();
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      externalProvidersForChat
+      externalProviders
         .filter((provider) => !isDecisionConnection(provider))
         .sort(
           (a, b) =>
@@ -5157,7 +5145,7 @@ export function ChatPage({
           }),
         ),
     [
-      externalProvidersForChat,
+      externalProviders,
       lastOpenRouterChosenModel,
       claudeAgentNames,
       modelNamesVersion,
@@ -5165,15 +5153,13 @@ export function ChatPage({
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
-      connectionsEnabled
-        ? externalProviders.map((provider) => ({
-            id: provider.id,
-            name: provider.name,
-            providerType: provider.providerType,
-            availableModels: provider.availableModels,
-          }))
-        : [],
-    [connectionsEnabled, externalProviders],
+      externalProviders.map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        providerType: provider.providerType,
+        availableModels: provider.availableModels,
+      })),
+    [externalProviders],
   );
 
   const localModelInventory = useDeviceInventorySources(["localModels"], {
@@ -5881,11 +5867,8 @@ export function ChatPage({
                   value={nativeModelDropState.status === "attach"}
                 >
                   <NativeAttachmentTargetContext.Provider
-                    value={baseAttachmentTargetKey}
+                    value={baseAttachmentTarget}
                   >
-                    <NativeAttachmentOwnerScopeContext.Provider
-                      value={baseAttachmentOwnerScope}
-                    >
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar
                           // Keyed like the adapter's run (resolvedThreadId || "__default").
@@ -5975,7 +5958,6 @@ export function ChatPage({
                           <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
-                    </NativeAttachmentOwnerScopeContext.Provider>
                   </NativeAttachmentTargetContext.Provider>
                 </NativeAttachmentDragContext.Provider>
               </ChatRuntimeProvider>
@@ -6002,7 +5984,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} projectId={view.projectId} />
+        <SideChatHost active={active} projectId={view.projectId} onPickerOpen={refreshDeferredModelInventories} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />

@@ -772,6 +772,27 @@ def _install_cpp_wrapper_param_fix():
     return True
 
 
+def _softcapped_attention(layer):
+    cached = layer.__dict__.get("_unsloth_softcapped")
+    if cached is not None:
+        return cached
+    attn = getattr(layer, "self_attn", None)
+    cap = _config_get(attn, "attn_logit_softcapping")
+    if cap is None:
+        config = getattr(attn, "config", None)
+        if config is None:
+            config = getattr(layer, "config", None)
+        cap = _config_get(config, "attn_logit_softcapping")
+    if cap is not None:
+        _rank0_note(
+            "cpp_wrapper_softcap",
+            "Unsloth: keeping Inductor's Python wrapper for softcapped attention "
+            "to avoid memory growth during training.",
+        )
+    layer.__dict__["_unsloth_softcapped"] = cap is not None
+    return cap is not None
+
+
 def _as_checkpoint_replay():
     """Set the replay state in a checkpoint's first pass: MoE / packed GGUF layers guard on it, else recompile."""
     zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
@@ -5379,29 +5400,71 @@ _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
 _MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
 _MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
 _MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
+_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_SLIDING", "1").strip() != "0"
+_NON_DECODER_SLIDING_TAGS = ("Vision", "Audio", "Encoder", "Cross", "Merged", "NeoMME")
+_NOT_PLAIN_LOGITS = (
+    "attn_logit_softcapping",
+    "softcap",
+    "sinks",
+    "s_aux",
+    "rel_extent",
+    "relative_attention_bias",
+)
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _BAND_CHECK = [None]
 
 
-def _is_muse_sliding_module(module):
+def _config_get(config, name):
+    try:
+        return getattr(config, name, None)
+    except Exception:  # a config with per-layer values refuses the global one
+        return None
+
+
+def _module_sliding_window(module):
+    """The window if this is a causal text attention that slides on its layer, else None."""
     name = type(module).__name__
-    return (
-        _MUSE_BLOCK_SLIDING
-        and bool(getattr(module, "is_local_attention", False))
-        and name.startswith(_MUSE_SLIDING_PREFIXES)
-        and name.endswith("Attention")
-    )
-
-
-def _is_sliding_module(module):
-    return bool(getattr(module, "is_sliding", False) or _is_muse_sliding_module(module))
+    muse = name.startswith(_MUSE_SLIDING_PREFIXES)
+    if not (_MUSE_BLOCK_SLIDING if muse else _BLOCK_SLIDING or name.startswith("Gemma4")):
+        return None
+    if not (name.endswith("Attention") or name.startswith("Gemma4")) or any(
+        tag in name for tag in _NON_DECODER_SLIDING_TAGS
+    ):
+        return None
+    config = getattr(module, "config", None)
+    if (
+        getattr(module, "is_causal", True) is not True
+        or any(getattr(module, n, None) is not None for n in _NOT_PLAIN_LOGITS)
+        or _config_get(config, "attn_logit_softcapping") is not None
+    ):
+        return None
+    slides = getattr(module, "is_sliding", None)
+    if slides is None:
+        slides = getattr(module, "is_local_attention", None)
+    kind = getattr(module, "layer_type", None) or getattr(module, "attention_type", None)
+    if slides is None and kind is not None and "sliding" not in str(kind):
+        return None
+    if slides is not None and not slides:
+        return None
+    window = getattr(module, "sliding_window", None)
+    # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
+    if window is None and (slides or not hasattr(module, "sliding_window")):
+        types = _config_get(config, "layer_types")
+        index = getattr(module, "layer_idx", None)
+        if _config_get(config, "use_sliding_window") is False or (
+            isinstance(types, (list, tuple))
+            and isinstance(index, int)
+            and 0 <= index < len(types)
+            and "sliding" not in str(types[index])
+        ):
+            return None
+        window = _config_get(config, "sliding_window")
+    return window if type(window) is int and window > 0 else None
 
 
 def _is_block_sliding_router_module(module):
-    return (
-        bool(getattr(module, "is_sliding", False)) and type(module).__name__.startswith("Gemma4")
-    ) or _is_muse_sliding_module(module)
+    return _module_sliding_window(module) is not None
 
 
 def _gemma4_router_hook():
@@ -5461,11 +5524,22 @@ def _gemma4_router_hook():
             and query.dim() == 4
             and query.shape[-1] <= 256
         ):
-            window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
+            kw_window = kwargs.get("sliding_window", None)
+            window = (
+                kw_window
+                if (type(kw_window) is int and kw_window > 0)
+                else _module_sliding_window(module)
+            )
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            plain_logits = (
+                kwargs.get("softcap", None) is None
+                and kwargs.get("s_aux", None) is None
+                and kwargs.get("position_bias", None) is None
+            )
             # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
+                and plain_logits
                 and (
                     causal
                     if attention_mask is None
@@ -5488,7 +5562,7 @@ def _gemma4_router_hook():
             if (
                 segments is not None
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[2] == key.shape[2]
@@ -5501,7 +5575,7 @@ def _gemma4_router_hook():
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
@@ -5583,7 +5657,7 @@ def _band_kernel_ready(layer, hidden_states):
 def _band_kernel_check(layer, device):
     head_dim = None
     for module in layer.modules():
-        if _is_sliding_module(module) and getattr(module, "sliding_window", None):
+        if _module_sliding_window(module) is not None:
             head_dim = getattr(module, "head_dim", None)
             break
     if head_dim not in (64, 128, 256):
@@ -5619,8 +5693,8 @@ def _sliding_window(layer):
     if window == 0:
         window = None
         for module in layer.modules():
-            if _is_sliding_module(module) and getattr(module, "sliding_window", None):
-                window = module.sliding_window
+            window = _module_sliding_window(module)
+            if window is not None:
                 break
         layer.__dict__["_unsloth_block_window"] = window
     return window
@@ -5804,7 +5878,8 @@ def _segment_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     # The layers of a step share the mask, so they share its scan until the SDPA policy changes.
-    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    head_dim = getattr(attn, "head_dim", None)  # Dots3 Note has none
+    key = (mask._version, window, hidden_states.dtype, head_dim, _sdpa_state())
     cached = getattr(mask, _SEGMENTS_CACHE, None)
     if cached is None or cached[0] != key:
         segments = None
@@ -6460,7 +6535,7 @@ def _layer_kind(layer):
             if hasattr(attn, "is_sliding")
             else getattr(attn, "is_local_attention", None)
         ),
-        getattr(attn, "sliding_window", None),
+        getattr(attn, "sliding_window", None) or _module_sliding_window(attn),
         getattr(attn, "head_dim", None),
         # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
         tuple(
@@ -6765,7 +6840,7 @@ def _wrap(
         "marked": False,
     }
 
-    def cpp_wanted(kwargs):
+    def cpp_wanted(self, kwargs):
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
@@ -6775,10 +6850,11 @@ def _wrap(
                 or _CUDAGRAPH_STATE["auto"]["phase"] == "off"
                 or (_packed_kwargs(kwargs) and not _packed_graphable(kwargs))
             )
+            and not _softcapped_attention(self)
         )
 
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
-        if not cpp_wanted(kwargs):
+        if not cpp_wanted(self, kwargs):
             return False
         if cpp["region"] is None:
             if cpp["warm"] is None:
@@ -6862,8 +6938,8 @@ def _wrap(
                     grad_fn.register_hook(mark)
         return out
 
-    def fast(kwargs):
-        if cpp["region"] is None or not cpp_wanted(kwargs):
+    def fast(self, kwargs):
+        if cpp["region"] is None or not cpp_wanted(self, kwargs):
             return compiled
         return cpp["region"] if cpp["marked"] else cpp_marked
 
@@ -6998,7 +7074,7 @@ def _wrap(
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
@@ -7008,7 +7084,7 @@ def _wrap(
                                 self,
                                 hidden_states,
                                 # What the run uses without graphs: nothing extra compiles for the timing.
-                                lambda: (fast(kwargs) if _quiet_probe() else compiled)(
+                                lambda: (fast(self, kwargs) if _quiet_probe() else compiled)(
                                     self, hidden_states, *args, **kwargs
                                 ),
                             ),
@@ -7063,7 +7139,7 @@ def _wrap(
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if ddp_run:
                     # DDP: a veto can leave every later call plain; release the pool on those too.
@@ -7099,9 +7175,9 @@ def _wrap(
                     return _measure_saved(
                         self,
                         hidden_states,
-                        lambda: fast(kwargs)(self, hidden_states, *args, **kwargs),
+                        lambda: fast(self, kwargs)(self, hidden_states, *args, **kwargs),
                     )
-                return fast(kwargs)(self, hidden_states, *args, **kwargs)
+                return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
@@ -8031,6 +8107,13 @@ def patch_block_compile(model):
         else:
             layer.__dict__["_unsloth_forced_float32"] = bool(forced)
     forced = env if forced is None else forced
+    if getattr(model, "_unsloth_load_env", None):
+        from ._load_env import load_disables_compile
+        if load_disables_compile(model):
+            # Another model may have wrapped the class of these layers.
+            for layer, _ in layers:
+                layer.__dict__["_unsloth_block_mode"] = _OFF
+            return []
     if (
         forced
         or not _enabled()

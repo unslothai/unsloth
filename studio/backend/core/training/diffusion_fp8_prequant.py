@@ -186,6 +186,8 @@ def load_fp8_transformer(
     from accelerate import init_empty_weights
     from safetensors import safe_open
 
+    from core.inference.safetensors_pread import shared_memory_backend
+
     config = transformer_cls.load_config(config_repo, subfolder = "transformer", token = hf_token)
     with init_empty_weights():
         model = transformer_cls.from_config(config)
@@ -194,7 +196,7 @@ def load_fp8_transformer(
     dense: dict = {}
     quant: dict = {}
     dev = str(device)
-    with safe_open(path, framework = "pt", device = dev) as f:
+    with safe_open(path, framework = "pt", device = dev, **shared_memory_backend()) as f:
         keys = list(f.keys())
         for key in keys:
             if key.endswith(_SCALE):

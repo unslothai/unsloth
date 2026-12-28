@@ -278,20 +278,11 @@ test("restorable settings are type-checked and fall back to the form's values", 
 
 test("the Images page wires downloads, the stamp setting and import", () => {
   const page = readSrc("features/images/images-page.tsx");
-  for (const format of ["png", "jpeg", "webp"]) {
-    assert.ok(
-      page.includes(`downloadImage(selected, "${format}", selectedSrc)`),
-      format,
-    );
-  }
+  for (const format of ["png", "jpeg", "webp"]) assert.ok(page.includes(`saveAs(item, "${format}")`), format);
   assert.match(page, /useLibrarySettingsStore\.getState\(\)\.imageInfoStamp/);
   assert.match(
     page,
-    /\(image: GalleryImage\) => downloadImage\(image, "png", srcById\[image\.id\]\)/,
-  );
-  assert.match(
-    page,
-    /onImportFromImage=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
+    /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
   );
   assert.match(page, /onDrop=\{onImportDrop\}/);
   const store = readSrc("features/library/settings-store.ts");
@@ -537,13 +528,29 @@ test("a UNICODE UserComment decodes in either byte order inside a little-endian 
   }
 });
 
+test("a connected model's settings survive a round through the file", () => {
+  const recipe = {
+    prompt: "p",
+    workflow: "edit",
+    model_kind: "connection",
+    provider_id: "p1",
+    connection_options: { quality: "high" },
+    snapback: true,
+    sources: { init: { key: "a" } },
+  };
+  const settings = recipeSettings(recipe, { width: 1024, height: 1024, steps: 8, guidance: 3.5 });
+  const { sources: _dropped, ...kept } = recipe;
+  assert.partialDeepStrictEqual(settings, kept);
+  assert.deepEqual(unknownRecipeKeys(recipe), []);
+});
+
 test("an imported reference count is capped at the request limit", () => {
   const defaults = { width: 1024, height: 1024, steps: 8, guidance: 3.5 };
   const capped = recipeSettings(
     { prompt: "p", workflow: "reference", reference_image_count: 1e9 },
     defaults,
   );
-  assert.equal(capped.reference_image_count, 9);
+  assert.equal(capped.reference_image_count, 15);
   assert.equal(
     recipeSettings({ prompt: "p", reference_image_count: 3 }, defaults)
       .reference_image_count,
@@ -677,6 +684,7 @@ test("a newer recipe loads what this build knows and names what it does not", ()
   // Every key today's recipe writes is known, so a current image reports nothing.
   assert.deepEqual(unknownRecipeKeys(JSON.parse(RECIPE)), []);
   assert.deepEqual(unknownRecipeKeys({ prompt: "p", generation_seconds: 1.25, generation_count: 2 }), []);
+  assert.deepEqual(unknownRecipeKeys({ prompt: "p", coalesced_batch_size: 3, coalesced_index: 1 }), []);
   assert.equal(
     new Set([...APPLIED_RECIPE_KEYS, ...INFO_RECIPE_KEYS, ...PENDING_RECIPE_KEYS]).size,
     APPLIED_RECIPE_KEYS.length + INFO_RECIPE_KEYS.length + PENDING_RECIPE_KEYS.length,
@@ -867,6 +875,6 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   assert.equal(recipeSettings({ prompt: "p", model_kind: "connection" }, defaults).model_kind, "connection");
   assert.equal(recipeSettings({ prompt: "p", model_kind: "gguf" }, defaults).model_kind, undefined);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /settings\.seed === null && settings\.model_kind !== "connection"/);
+  assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
 });

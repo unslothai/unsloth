@@ -386,7 +386,11 @@ def test_a_loader_that_never_cuts_streams_on_the_faster_card(
     pc, monkeypatch, names, used, model, pick, ram_gib, card
 ):
     from core.inference import diffusion_memory
+
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: ram_gib * 1024)
+    monkeypatch.setattr(
+        diffusion_memory, "_allocatable_host_memory_mib", lambda keep_mib = 0: ram_gib * 1024
+    )
     assert pc(names, used, model, **pick) == card
 
 

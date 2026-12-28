@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import core.inference.audio_gallery as gallery
+from storage import library_db
 
 import pytest
 
@@ -404,27 +405,27 @@ def test_prune_spares_archived_clips(monkeypatch):
 
 def test_flags_route_archives_and_restores():
     from fastapi import HTTPException
-    from models.inference import AudioGalleryFlagsPatch
+    from models.inference import GalleryFlagsPatch
     from routes.inference import update_gallery_audio_flags
 
     record = gallery.save(_wav(), _meta())
     archived = asyncio.run(
         update_gallery_audio_flags(
-            record["id"], AudioGalleryFlagsPatch(archived = True), current_subject = "tester"
+            record["id"], GalleryFlagsPatch(archived = True), current_subject = "tester"
         )
     )
     assert archived.archived is True
     assert gallery.list_audio() == []
     restored = asyncio.run(
         update_gallery_audio_flags(
-            record["id"], AudioGalleryFlagsPatch(archived = False), current_subject = "tester"
+            record["id"], GalleryFlagsPatch(archived = False), current_subject = "tester"
         )
     )
     assert restored.archived is False
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(
             update_gallery_audio_flags(
-                "missing", AudioGalleryFlagsPatch(archived = True), current_subject = "tester"
+                "missing", GalleryFlagsPatch(archived = True), current_subject = "tester"
             )
         )
     assert excinfo.value.status_code == 404
@@ -527,19 +528,10 @@ def test_clear_stops_when_the_cross_process_lock_is_unavailable(monkeypatch):
     assert gallery.audio_path(record["id"]) is not None
 
 
-def test_pinned_clips_lead_history():
-    old = _save_with_mtime("old", 100.0)
-    new = _save_with_mtime("new", 200.0)
-    assert gallery.set_flags(old["id"], pinned = True)["pinned"] is True
-    assert [r["id"] for r in gallery.list_audio()] == [old["id"], new["id"]]
-    gallery.set_flags(old["id"], pinned = False)
-    assert [r["id"] for r in gallery.list_audio()] == [new["id"], old["id"]]
-
-
 def test_records_carry_the_listing_sort_key():
     record = _save_with_mtime("a", 150.0)
     assert gallery.list_audio()[0]["order_at"] == 150.0
-    assert record["pinned"] is False
+    assert "pinned" not in record
 
 
 def test_move_places_a_clip_after_its_new_neighbour():
@@ -548,15 +540,6 @@ def test_move_places_a_clip_after_its_new_neighbour():
     assert [r["prompt"] for r in gallery.list_audio()] == ["a", "c", "b"]
     gallery.move(b["id"], None)
     assert [r["prompt"] for r in gallery.list_audio()] == ["b", "a", "c"]
-
-
-def test_move_among_pins_pins_the_clip():
-    a, b, c = (_save_with_mtime(p, t) for p, t in (("a", 300.0), ("b", 200.0), ("c", 100.0)))
-    gallery.set_flags(a["id"], pinned = True)
-    gallery.set_flags(b["id"], pinned = True)
-    moved = gallery.move(c["id"], None)
-    assert moved["pinned"] is True
-    assert [r["prompt"] for r in gallery.list_audio()][0] == "c"
 
 
 def test_move_refuses_unknown_or_archived_clips():
@@ -569,9 +552,9 @@ def test_move_refuses_unknown_or_archived_clips():
         gallery.move(b["id"], "not-on-the-shelf")
 
 
-def test_cursor_pages_through_pins_and_dragged_clips():
+def test_cursor_pages_through_dragged_clips():
     clips = [_save_with_mtime(f"p{i}", float(i)) for i in range(1, 6)]
-    gallery.set_flags(clips[0]["id"], pinned = True)
+    gallery.move(clips[0]["id"], None)
     gallery.move(clips[1]["id"], clips[3]["id"])
     full = [r["id"] for r in gallery.list_audio()]
     seen, before = [], None
@@ -584,10 +567,16 @@ def test_cursor_pages_through_pins_and_dragged_clips():
     assert seen == full
 
 
-def test_prune_goes_by_age_and_spares_pins(monkeypatch):
+@pytest.mark.parametrize("old_pin", [True, False])
+def test_prune_goes_by_age_and_spares_favorites(monkeypatch, old_pin):
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "2")
     oldest = _save_with_mtime("oldest", 100.0)
-    gallery.set_flags(oldest["id"], pinned = True)
+    if old_pin:
+        store = gallery.gallery_dir() / ".flags.json"
+        items = {oldest["id"]: {"pinned_at": 5.0}}
+        store.write_text(json.dumps({"version": 1, "items": items}), encoding = "utf-8")
+    else:
+        library_db.update_entry(f"audio:{oldest['id']}", favorite = True)
     b = _save_with_mtime("b", 200.0)
     c = _save_with_mtime("c", 300.0)
     gallery.move(c["id"], b["id"])
@@ -595,27 +584,6 @@ def test_prune_goes_by_age_and_spares_pins(monkeypatch):
     assert gallery.audio_path(oldest["id"]) is not None
     assert gallery.audio_path(c["id"]) is not None
     assert gallery.audio_path(b["id"]) is None
-
-
-def test_list_route_round_trips_a_pinned_cursor():
-    from routes.inference import list_gallery_audio
-
-    clips = [_save_with_mtime(f"p{i}", float(i)) for i in range(1, 4)]
-    for clip in clips:
-        gallery.set_flags(clip["id"], pinned = True)
-    page1 = asyncio.run(list_gallery_audio(limit = 2, current_subject = "tester"))
-    assert page1.has_more and page1.next_before_pin is not None
-    page2 = asyncio.run(
-        list_gallery_audio(
-            limit = 2,
-            before_mtime = page1.next_before_mtime,
-            before_id = page1.next_before_id,
-            before_pin = page1.next_before_pin,
-            current_subject = "tester",
-        )
-    )
-    ids = [c.id for c in page1.audio] + [c.id for c in page2.audio]
-    assert sorted(ids) == sorted(c["id"] for c in clips) and len(set(ids)) == 3
 
 
 def test_project_route_copies_the_wav(monkeypatch, tmp_path):
@@ -641,12 +609,11 @@ def test_project_route_copies_the_wav(monkeypatch, tmp_path):
     assert dest.read_bytes() == _wav()
 
 
-def test_list_route_resolves_a_cursor_sent_without_its_pin_rank():
+def test_list_route_round_trips_its_cursor():
     from routes.inference import list_gallery_audio
 
     clips = [_save_with_mtime(f"p{i}", float(i)) for i in range(1, 5)]
-    for clip in clips[:3]:
-        gallery.set_flags(clip["id"], pinned = True)
+    gallery.move(clips[0]["id"], None)
     page1 = asyncio.run(list_gallery_audio(limit = 2, current_subject = "tester"))
     page2 = asyncio.run(
         list_gallery_audio(
@@ -688,17 +655,16 @@ def test_an_old_clip_takes_its_workflow_from_its_audio_type():
     assert listed[speech["id"]]["workflow"] == "speak"
     assert listed[song["id"]]["workflow"] == "music"
     assert AudioGalleryItem(**listed[song["id"]]).workflow == "music"
-    assert gallery.set_flags(song["id"], pinned = True)["workflow"] == "music"
+    assert gallery.set_flags(song["id"], archived = False)["workflow"] == "music"
 
 
 def test_a_scoped_clear_keeps_the_other_workflows_clips():
     speech = _save_with_mtime("speech", 100.0)
     song = gallery.save(_wav(), _meta(audio_type = "audiocpp_music"))
-    gallery.set_flags(song["id"], pinned = True)
     assert gallery.clear(workflow = "speak") == 1
     assert gallery.audio_path(speech["id"]) is None
     remaining = gallery.list_audio()
-    assert [r["id"] for r in remaining] == [song["id"]] and remaining[0]["pinned"] is True
+    assert [r["id"] for r in remaining] == [song["id"]] and remaining[0]["workflow"] == "music"
     assert gallery.clear(workflow = "music") == 1
     assert gallery.list_audio() == []
 
@@ -738,7 +704,7 @@ def test_a_clone_clip_keeps_its_workflow_and_run_fields_and_survives_a_speak_cle
         and item.voice_id == "v" * 32
         and item.settings["reference_text_used"] is True
     )
-    assert gallery.set_flags(clone["id"], pinned = True)["workflow"] == "clone"
+    assert gallery.set_flags(clone["id"], archived = False)["workflow"] == "clone"
     assert gallery.clear(workflow = "speak") == 1
     assert gallery.audio_path(speech["id"]) is None
     assert [r["id"] for r in gallery.list_audio()] == [clone["id"]]
@@ -770,7 +736,7 @@ def test_an_edit_keeps_its_workflow_and_a_scoped_clear_takes_its_source_clips():
     listed = {r["id"]: r for r in gallery.list_audio()}
     assert listed[source["id"]]["workflow"] == listed[edited["id"]]["workflow"] == "edit"
     assert AudioGalleryItem(**listed[edited["id"]]).source_clip_id == source["id"]
-    assert gallery.set_flags(edited["id"], pinned = True)["workflow"] == "edit"
+    assert gallery.set_flags(edited["id"], archived = False)["workflow"] == "edit"
     cleared = asyncio.run(clear_gallery_audio(workflow = "edit", current_subject = "tester"))
     assert cleared == {"removed": 2}
     assert [r["id"] for r in gallery.list_audio()] == [speech["id"]]
@@ -912,7 +878,7 @@ def test_a_convert_clip_keeps_its_workflow_meta_and_scoped_clear():
     assert item.workflow == "convert" and item.prompt == "take.wav → Manthos"
     assert (item.source_input_id, item.source_name) == ("i" * 32, "take.wav")
     assert (item.reference_name, item.target_builtin) == ("Manthos", "manthos")
-    assert gallery.set_flags(convert["id"], pinned = True)["workflow"] == "convert"
+    assert gallery.set_flags(convert["id"], archived = False)["workflow"] == "convert"
     assert asyncio.run(clear_gallery_audio(workflow = "convert", current_subject = "tester")) == {
         "removed": 1
     }

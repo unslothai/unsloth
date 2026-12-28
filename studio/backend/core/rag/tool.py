@@ -551,25 +551,24 @@ def explain_search(
     top_k: int,
     used_k: int,
     min_dense_score: float,
-    scope_kb_id: str | Sequence[str] | None = None,
+    scope_kb_id: str | None = None,
     scope_project_id: str | None = None,
-    scope_thread_id: str | None = None,
     mode: str = "hybrid",
 ) -> dict:
     from core.inference.instruction_pin import is_thin_query
 
-    scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
+    scope = _resolve_scope(scope_kb_id, None, scope_project_id)
     if scope is None or not query.strip():
         return {"results": [], "bestMatch": None, "clearsCutoff": False}
-    scopes = {
-        "scope_kb_id": scope_kb_id,
-        "scope_project_id": scope_project_id,
-        "scope_thread_id": scope_thread_id,
-    }
 
     def used(floor):
         found = search_for_autoinject(
-            query = query, top_k = used_k, min_dense_score = floor, mode = mode, **scopes
+            query = query,
+            scope_kb_id = scope_kb_id,
+            scope_project_id = scope_project_id,
+            top_k = used_k,
+            min_dense_score = floor,
+            mode = mode,
         )
         return [source["chunkId"] for source in found[1]] if found else []
 
@@ -588,30 +587,22 @@ def explain_search(
             rows = store.chunks_by_id(conn, ids)
         finally:
             conn.close()
-    results = []
-    for chunk_id in ids:
-        row, hit = rows.get(chunk_id), hits.get(chunk_id)
-        if row is None:
-            continue
-        results.append(
-            {
-                "chunkId": chunk_id,
-                "documentId": row["document_id"],
-                "filename": row["filename"],
-                "page": row["page_number"],
-                "text": row["text"],
-                "score": hit.score if hit else None,
-                "meaning": hit.dense_score if hit else None,
-                "keywords": bool(hit and hit.lexical_score),
-                "used": chunk_id in chosen,
-            }
-        )
+    results = [
+        {
+            "chunkId": chunk_id,
+            "documentId": rows[chunk_id]["document_id"],
+            "filename": rows[chunk_id]["filename"],
+            "page": rows[chunk_id]["page_number"],
+            "text": rows[chunk_id]["text"],
+            "meaning": hits[chunk_id].dense_score if chunk_id in hits else None,
+            "keywords": chunk_id in hits and bool(hits[chunk_id].lexical_score),
+            "used": chunk_id in chosen,
+        }
+        for chunk_id in ids
+        if chunk_id in rows
+    ]
     meanings = [h.dense_score for h in hits.values() if h.dense_score is not None]
-    return {
-        "results": results,
-        "bestMatch": max(meanings, default = None),
-        "clearsCutoff": clears,
-    }
+    return {"results": results, "bestMatch": max(meanings, default = None), "clearsCutoff": clears}
 
 
 def _drop_chunk_overlap(text: str, start: int | None, prev_end: int | None) -> str:

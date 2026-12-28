@@ -149,6 +149,7 @@ class PersonaCreate(BaseModel):
     name: Name
     description: LongText = ""
     isDefault: bool = False
+    characterId: Optional[Id] = None
 
 
 class PersonaUpdate(BaseModel):
@@ -531,7 +532,9 @@ def list_personas():
 @personas_router.post("", status_code = 201)
 def create_persona(payload: PersonaCreate):
     try:
-        return db.create_persona(payload.name, payload.description, payload.isDefault)
+        return db.create_persona(
+            payload.name, payload.description, payload.isDefault, payload.characterId
+        )
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
 

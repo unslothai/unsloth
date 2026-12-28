@@ -19,6 +19,7 @@ from .remote_images import (
     private_sources_allowed,
 )
 from loggers import get_logger
+from utils.upright import open_upright
 
 logger = get_logger(__name__)
 
@@ -604,11 +605,8 @@ _MAX_ROW_FETCH_WORKERS = 8
 
 def _fetch_row_image(url):
     from io import BytesIO
-
-    from PIL import Image
-
     fetch = fetch_opted_in_image_bytes if private_sources_allowed() else fetch_untrusted_image_bytes
-    return Image.open(BytesIO(fetch(url))).convert("RGB")
+    return open_upright(BytesIO(fetch(url))).convert("RGB")
 
 
 def _settle_in_order(rows, task, record, num_workers):
@@ -756,7 +754,6 @@ def convert_to_vlm_format(
     system_column = None,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved."""
-    from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import generate_smart_vlm_instruction
@@ -793,7 +790,7 @@ def convert_to_vlm_format(
 
     def _fetch_repo_image(name):
         if name in _repo_files:
-            return Image.open(_repo_files[name]).convert("RGB")
+            return open_upright(_repo_files[name]).convert("RGB")
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -805,7 +802,7 @@ def convert_to_vlm_format(
             cache_dir = active_hf_hub_cache(),
         )
         _repo_files[name] = local_path
-        return Image.open(local_path).convert("RGB")
+        return open_upright(local_path).convert("RGB")
 
     def _load_image(image_data, fetched = None):
         if isinstance(image_data, str):
@@ -813,7 +810,7 @@ def convert_to_vlm_format(
                 return fetched if fetched is not None else _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
                 return fetched if fetched is not None else _fetch_repo_image(image_data)
-            return Image.open(_own_image_path(image_data, account)).convert("RGB")
+            return open_upright(_own_image_path(image_data, account)).convert("RGB")
         if image_data is None:
             raise ValueError("Row has no image")
         return image_data
@@ -1356,8 +1353,12 @@ def _opened_paths(text, audio = False):
         _refuse_media(text)
     yield path
     # ffmpeg opens the rest of the URI undecoded.
-    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
-        yield text[7:]
+    if audio and path != text:
+        if not re.match(r"/+[A-Za-z][:|]", text[7:]):
+            yield text[7:]
+        # Windows folds the text as written, so it can open another file.
+        elif re.search(r"[\\/]\.\.[. ]*[\\/]", text):
+            _refuse_media(text)
 
 
 def _refuse_inline_playlist(uri):
@@ -1582,7 +1583,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     system_column = None,
     tokenizer = None,
 ):
-    from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
     from .chat_templates import _row_tools, accepted_tool_turns
@@ -1639,15 +1639,15 @@ def convert_sharegpt_with_images_to_vlm_format(
                     cache_dir = active_hf_hub_cache(),
                 )
                 _repo_files[image_data] = local_path
-                return Image.open(local_path).convert("RGB")
+                return open_upright(local_path).convert("RGB")
             else:
-                return Image.open(_own_image_path(image_data, account)).convert("RGB")
+                return open_upright(_own_image_path(image_data, account)).convert("RGB")
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
-                return Image.open(BytesIO(image_data["bytes"])).convert("RGB")
+                return open_upright(BytesIO(image_data["bytes"])).convert("RGB")
             if image_data.get("path"):
-                return Image.open(_own_image_path(image_data["path"], account)).convert("RGB")
+                return open_upright(_own_image_path(image_data["path"], account)).convert("RGB")
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
@@ -1791,7 +1791,7 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return Image.open(_own_image_path(image, account)).convert("RGB")
+            return open_upright(_own_image_path(image, account)).convert("RGB")
         return image
 
     def _convert_single_sample(sample, index = None):

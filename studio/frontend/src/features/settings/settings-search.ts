@@ -6,6 +6,15 @@ import type { HubSource } from "@/lib/hf-endpoint";
 import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
+const BACKUP_ENTRIES: TranslationKey[] = [
+  "settings.data.backup.sectionTitle",
+  "settings.data.backup.make",
+  "settings.data.backup.schedule",
+  "settings.data.backup.media",
+  "settings.data.backup.folder",
+  "settings.data.backup.list",
+];
+
 /** Tab names always match, so tabs without translatable rows stay reachable. */
 export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   accounts: [
@@ -66,6 +75,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.profile.description",
     "settings.profile.displayName",
     "settings.profile.nickname",
+    "tokenLimit.title",
     // Only always-rendered labels: the avatarShape popover and conditional cards have no anchor.
     "settings.profile.stats.title",
     "settings.profile.stats.lifetimeTokens",
@@ -198,6 +208,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "paidPicture.setting",
     "settings.chat.webSearch.title",
     "settings.chat.webSearch.results",
     "settings.chat.webSearch.blocked",
@@ -292,6 +303,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
     "settings.chat.clearAllChats",
+    ...BACKUP_ENTRIES,
   ],
   "import-export": [
     "settings.importExport.title",
@@ -452,6 +464,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.sandbox.levelLabel",
     "settings.sandbox.levelRowLabel",
     "settings.sandbox.trustedFoldersTitle",
+    "settings.sandbox.network.title",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
@@ -539,6 +552,7 @@ const FULL_INSTALL_ENTRY: TranslationKey = "settings.general.fullInstall.label";
 
 // owner-only rows on tabs visible to every account.
 const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
+  ...BACKUP_ENTRIES,
   "settings.resources.storage.projectsFolder.label",
   "settings.general.mlWarmup.sectionTitle",
   "settings.general.mlWarmup.hardwareLabel",
@@ -547,6 +561,7 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.mlWarmup.mediaLabel",
   "settings.general.mlWarmup.quantizationLabel",
   "settings.sandbox.trustedFoldersTitle",
+  "settings.sandbox.network.title",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",

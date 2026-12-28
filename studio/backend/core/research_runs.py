@@ -617,7 +617,13 @@ def _read_chat_files(
         there, own = (
             (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
         )
-        if there:
+        there, _, folder = str(there or "").partition("@")
+        elsewhere = there == session and folder not in ("", str(project.get("folder")))
+        if (
+            there
+            and not elsewhere
+            and not content_to_text(attachment.get("content")).startswith("<document_annotations ")
+        ):
             name = own if there == session else _moved_name(thread_id, copies, there, own)
         else:
             name = copies.get(path, path)
@@ -790,7 +796,7 @@ def _saved_connection_client(run: dict) -> ExternalProviderClient | None:
     client = ExternalProviderClient(
         provider_type = provider["provider_type"],
         base_url = validate_provider_base_url(provider["base_url"]),
-        api_key = credential_secrets.get_provider_api_key(provider_id) or "",
+        api_key = credential_secrets.resolve_provider_api_key(provider_id, None),
         api_type = provider.get("api_type", "chat_completions"),
         **({"extra_headers": headers} if headers else {}),
     )
@@ -1061,6 +1067,12 @@ async def _response_format_unsupported(response: httpx.Response) -> bool:
         # Code and param alone also match audio and tool-loop refusals, which no re-send fixes.
         and _NO_GRAMMAR_ENGINE_DETAIL in str(error.get("message") or "")
     )
+
+
+async def _stop_at_token_limit(response: httpx.Response) -> None:
+    if response.status_code == 429 and response.headers.get("x-should-retry") == "false":
+        await response.aread()
+        raise RuntimeError(response.json()["error"]["message"])
 
 
 async def _model_unloaded(response: httpx.Response) -> str | None:
@@ -2556,11 +2568,10 @@ class ResearchSupervisor:
                                 response = None
                                 await self._check_active(run["id"])
                                 continue
-                            unloaded = (
-                                await _model_unloaded(exc.response)
-                                if isinstance(exc, httpx.HTTPStatusError)
-                                else None
-                            )
+                            unloaded = None
+                            if isinstance(exc, httpx.HTTPStatusError):
+                                await _stop_at_token_limit(exc.response)
+                                unloaded = await _model_unloaded(exc.response)
                             rate_limited = (
                                 isinstance(exc, httpx.HTTPStatusError)
                                 and exc.response.status_code == 429

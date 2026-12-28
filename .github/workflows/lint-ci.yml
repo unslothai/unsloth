@@ -419,6 +419,15 @@ jobs:
           python scripts/lint_duplicate_definitions.py \
             --before "$MERGE_BASE" --after "$HEAD_SHA" "${CHANGED[@]}"
 
+      - name: Comment share of changed files (warning only)
+        # Names files that this change puts (further) over the comment limit of their area.
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python scripts/comment_share.py --self-test
+          git fetch --no-tags --deepen=1 origin "$GITHUB_SHA"
+          python scripts/comment_share.py --changed-since HEAD^1
 
       - name: Collect the absorbed suites
         if: always()

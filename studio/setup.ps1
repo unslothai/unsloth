@@ -4388,7 +4388,11 @@ $_rocmWheelArches = @(
 $AmdHasGpuWheels = [bool]($script:ROCmGfxArch -and ($_rocmWheelArches -contains $script:ROCmGfxArch))
 if ($script:ProbeAmdBesideNvidia) {
     # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
-    if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
+    $useAmd = $AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)
+    $keepCuda = $useAmd -and -not $nvMaskHidesAll -and $script:ShadowingIntegratedGfx -contains $script:ROCmGfxArch -and
+        -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+        -not (Test-VenvTorchIsRocm -VenvPath $VenvDir)
+    if ($useAmd -and -not $keepCuda) {
         # Treat as an AMD host, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
         $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
@@ -4400,7 +4404,9 @@ if ($script:ProbeAmdBesideNvidia) {
             Write-CudaMaskHidesAmdWarning
         }
     } else {
-        if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
+        if ($keepCuda -and $env:SKIP_STUDIO_BASE -ne "1") {
+            substep "Keeping CUDA rather than switching to the integrated GPU $script:ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$script:ROCmGfxArch to select it." "Cyan"
+        } elseif ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
             substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -9601,6 +9607,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $WhisperCppDir "Container")) {
             Mark-StudioOwned -Path $WhisperCppDir
         }
+    } elseif ($whisperExit -eq 3 -and -not (Test-PathQuiet $WhisperCppDir "Container")) {
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($whisperExit -eq 3) {
         step "whisper.cpp" "install busy; keeping existing runtime" "Yellow"
     } elseif ($whisperExit -eq 2) {
@@ -9672,13 +9680,17 @@ if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $AudioCppDir "Container")) {
             Mark-StudioOwned -Path $AudioCppDir
         }
+    } elseif ($audioCppExit -eq 3 -and -not (Test-PathQuiet $AudioCppDir "Container")) {
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($audioCppExit -eq 3) {
         step "audio.cpp" "install busy; keeping existing runtime" "Yellow"
+    } elseif ($audioCppOutput -match "keeping the installed runtime") {
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "Yellow"
     } elseif ($audioCppOutput -match "cannot be read by this account") {
         # An elevated run left it Administrator-owned (#14052); only an elevated shell can remove it.
         step "audio.cpp" "$AudioCppDir is unreadable (left by an elevated run); in an elevated PowerShell run Remove-Item -Recurse -Force `"$AudioCppDir`", then unsloth studio update" "Yellow"
     } else {
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "Yellow"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "Yellow"
     }
 }
 
