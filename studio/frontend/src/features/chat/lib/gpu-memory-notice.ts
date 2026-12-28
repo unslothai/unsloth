@@ -60,7 +60,9 @@ export function watchGpuMemory(
     turn += 1;
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    if (now) schedule(FIRST_CHECK_MS);
+    // The memory may have been free since the last reply: the backend answers true again only after 30 s of work.
+    if (now && toldFor !== null) void check(turn);
+    else if (now) schedule(FIRST_CHECK_MS);
     else if (watched) void check(turn);
   };
   const unsubscribe = store.subscribe(onChange);

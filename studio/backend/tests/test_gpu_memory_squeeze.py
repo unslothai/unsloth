@@ -169,7 +169,17 @@ def test_the_counter_path_names_the_set(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("platform, watched", [("win32", True), ("linux", False)])
+@pytest.mark.parametrize(
+    "platform, watched",
+    [
+        ("win32", True),
+        pytest.param(
+            "linux",
+            False,
+            marks = pytest.mark.skipif(sys.platform == "win32", reason = "a Linux load calls os.uname"),
+        ),
+    ],
+)
 def test_a_load_starts_the_watch_on_windows_only(tmp_path, monkeypatch, platform, watched):
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 20_000, 24_000)])
     backend._select_gpus = lambda *args, **kwargs: ([0], False)
