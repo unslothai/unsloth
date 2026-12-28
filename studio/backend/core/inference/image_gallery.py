@@ -614,7 +614,6 @@ UNFINISHED_HIDDEN_S = 180.0
 
 
 def _in_the_page(meta: dict[str, Any]) -> bool:
-    """The page that ordered this picture is at its last step, so it is not listed yet; later it is, marked unfinished."""
     if not meta.get("unfinished"):
         return False
     try:
@@ -624,7 +623,6 @@ def _in_the_page(meta: dict[str, Any]) -> bool:
 
 
 def unfinished(key: str) -> list[dict[str, Any]]:
-    """The pictures ordered with this key, listed yet or not, for the page that comes back to finish them."""
     directory = gallery_dir()
     return [
         _record(stem, meta, directory = directory)

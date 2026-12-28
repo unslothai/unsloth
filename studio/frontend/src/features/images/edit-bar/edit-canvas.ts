@@ -68,14 +68,13 @@ export async function openPicture(blob: Blob): Promise<HTMLCanvasElement> {
   return drawPart(image, { left: 0, top: 0, width: image.naturalWidth, height: image.naturalHeight });
 }
 
-/** Cut from the file itself: a picture over the size limit is not made smaller first. Null when it has the shape already. */
+/** Cut from the file itself: a picture over the size limit is not made smaller first. */
 export async function croppedPicture(blob: Blob, ratio: number, center: Point): Promise<HTMLCanvasElement | null> {
   const image = await loadSized(blob);
   const { naturalWidth: width, naturalHeight: height } = image;
   return hasShape(width, height, ratio) ? null : drawPart(image, cropBox(width, height, ratio, center));
 }
 
-/** For a copy to keep, never lossy. */
 export const toPng = (canvas: HTMLCanvasElement): string => canvas.toDataURL("image/png");
 
 /** For a model: a very large picture goes lossy, as JPEG where the browser writes no WebP (Safari). */
@@ -86,7 +85,6 @@ export function toDataUrl(canvas: HTMLCanvasElement): string {
   return webp.startsWith("data:image/webp") ? webp : onWhite(canvas).toDataURL("image/jpeg", 0.95);
 }
 
-/** The untouched file where the server keeps its type, else the picture as opened. */
 export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promise<string> {
   const kept = /^image\/(png|jpeg|webp|gif|bmp)$/.test(blob.type) && blob.size < (MAX_SENT_CHARS * 3) / 4;
   return kept ? blobToDataUrl(blob) : toDataUrl(picture);
@@ -107,7 +105,6 @@ function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRendering
   return [canvas, ctx];
 }
 
-/** A transparent part would reach the model black. */
 export function onWhite(picture: HTMLCanvasElement): HTMLCanvasElement {
   const canvas = blankCanvas(picture.width, picture.height);
   const ctx = context(canvas);
@@ -194,7 +191,6 @@ function areaOf(picture: HTMLCanvasElement, strokes: readonly Stroke[], spread: 
   return pixels(canvas).data;
 }
 
-/** Null when the area lies in the picture, so a model has to fill it. */
 export function clearedFrom(picture: HTMLCanvasElement, strokes: readonly Stroke[]): HTMLCanvasElement | null {
   if (!hasTransparency(picture)) return null;
   const canvas = blankCanvas(picture.width, picture.height);
@@ -206,7 +202,6 @@ export function clearedFrom(picture: HTMLCanvasElement, strokes: readonly Stroke
 
 export interface Finished {
   picture: HTMLCanvasElement;
-  /** The model's picture did not line up with the original, so all of it was taken, at the model's size. */
   redrawn: boolean;
 }
 
@@ -240,8 +235,6 @@ export function grown(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
   return canvas;
 }
 
-/** The model draws at its own size: the original goes back into its place as it was, only what is around it is new.
- * Null when the model left a new side in the fill colour. */
 export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished | null {
   const canvas = grown(onWhite(picture), box);
   const { width, height } = canvas;

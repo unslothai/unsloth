@@ -11,7 +11,6 @@ import { NotDrawn, deliver, originalOf, saveCopy } from "./edit-job";
 import type { EditSource } from "./edit-models";
 import { type UnfinishedEdit, editsToFinish, forgetEdit } from "./edit-unfinished";
 
-/** The step the page does itself: the finished picture takes the place of the model's own. */
 export async function lastStep(
   made: GalleryImage,
   source: HTMLCanvasElement,
@@ -59,7 +58,6 @@ async function finishLater(edit: UnfinishedEdit): Promise<void> {
     edit,
     { ...edit.from, original: galleryId ? undefined : await originalUrl(original, source) },
     async () => {
-      // Deleted meanwhile, or finished by another tab.
       if ((await getUnfinishedImages(edit.key)).length === 0) throw new Error("gone");
     },
   );
@@ -67,7 +65,6 @@ async function finishLater(edit: UnfinishedEdit): Promise<void> {
   deliver(`image:${galleryId}`, kept);
 }
 
-/** Picks up what a reload interrupted. What cannot be finished stays in the gallery, marked as not finished. */
 export function finishEarlierEdits(): void {
   for (const edit of editsToFinish())
     void finishLater(edit)

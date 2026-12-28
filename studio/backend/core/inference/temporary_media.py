@@ -26,7 +26,6 @@ _MAX_NAMED = 256
 
 @contextmanager
 def made_in(chat_id: Optional[str]) -> Iterator[None]:
-    """``chat_id`` names an unsaved chat (the page's draft key before its first message); None changes nothing."""
     if chat_id is None:
         yield
         return
@@ -78,7 +77,6 @@ def hold(
 
 
 def name_draft(draft: str, chat_id: str) -> None:
-    """The first message of an unsaved chat: what was made before it is held with that chat from now on."""
     _named[current_account_id(), draft] = chat_id
     while len(_named) > _MAX_NAMED:
         _named.popitem(last = False)

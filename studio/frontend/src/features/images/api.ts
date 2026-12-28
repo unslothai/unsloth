@@ -333,7 +333,6 @@ export interface ImageSourceRef {
 export interface GalleryImage {
   id: string;
   url: string;
-  /** Its page was closed before the last step of the edit. */
   unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
@@ -753,7 +752,6 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
-/** What was ordered with this key and still waits for the page's last step, listed yet or not. */
 export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
   return (
     await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))

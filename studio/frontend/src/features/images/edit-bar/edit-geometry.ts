@@ -169,7 +169,6 @@ export function linesUp(edited: Uint8ClampedArray, original: Uint8ClampedArray):
 
 const ringAt = (cover: Uint8ClampedArray, ring: Uint8ClampedArray) => (i: number) => ring[i + 3] > 200 && cover[i + 3] === 0;
 
-/** Cuts the area out when what lies around it is mostly clear: a model could only fill it with a solid patch. */
 export function clearArea(data: Uint8ClampedArray, cover: Uint8ClampedArray, ring: Uint8ClampedArray): boolean {
   const around = ringAt(cover, ring);
   let alpha = 0;
@@ -185,7 +184,6 @@ export function clearArea(data: Uint8ClampedArray, cover: Uint8ClampedArray, rin
 }
 
 const TONE_CELLS = 128;
-/** A larger difference is a thing that was moved or removed, not the model's tone. */
 const TONE_FAR = 24;
 
 const middle = (counts: Uint32Array, half: number): number => {
@@ -194,8 +192,7 @@ const middle = (counts: Uint32Array, half: number): number => {
   return at - 255;
 };
 
-/** How far the model's tones are off around the area, place by place, carried evenly across it. A model shifts the
- * colours of a sky by a few steps, and differently from side to side: one shift for all of it leaves an outline. */
+/** Tone offset measured place by place: one shift for the whole area would leave an outline. */
 function toneShift(
   seen: Uint8ClampedArray,
   made: Uint8ClampedArray,
@@ -236,7 +233,6 @@ function toneShift(
   };
 }
 
-/** Fills the cells nothing was measured in from their neighbours, coarse to fine. */
 function spread(sums: Float32Array, w: number, h: number, least: number, usual: readonly number[]): Float32Array {
   const out = new Float32Array(w * h * 3);
   if (w === 1 && h === 1) {
@@ -305,8 +301,7 @@ export function patchIn(
   return true;
 }
 
-/** What is new around a picture that got a larger canvas, and the band inside its edges to match the tones by. The
- * first pixels inside run over into the new part, so that no line stands where the two meet. */
+/** The first pixels inside the edges run over into the new part, so no line shows where they meet. */
 export function grownArea(
   width: number,
   height: number,

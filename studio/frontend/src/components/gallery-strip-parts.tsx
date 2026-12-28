@@ -101,7 +101,6 @@ export function TileFavorite({ className, onRemove }: { className?: string; onRe
   );
 }
 
-/** A picture whose page was closed before the last step of its edit. */
 export function TileUnfinished({ className }: { className?: string }) {
   const t = useT();
   return (

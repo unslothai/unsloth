@@ -143,7 +143,6 @@ export function maxReferences(model: EditModel | null): number {
   return Math.max(0, conditioning.max_condition_images - 1);
 }
 
-/** Where the picture comes from: a gallery picture, or the file itself when the gallery does not have it. */
 export interface EditSource {
   galleryId?: string;
   original?: string;
