@@ -7,8 +7,7 @@ import pytest
 
 Image = pytest.importorskip("PIL.Image")
 
-from utils import upright  # noqa: E402
-from utils.datasets import format_conversion as fc  # noqa: E402
+from utils.datasets import format_conversion as fc, training_pictures  # noqa: E402
 
 
 def _icon():
@@ -102,15 +101,27 @@ def test_sharegpt_pictures(png, source, tmp_path):
 def test_opaque_pictures_are_rgb(mode, tmp_path):
     path = tmp_path / "photo"
     Image.new("RGB", (8, 8), (10, 200, 30)).convert(mode).save(path, "TIFF")
-    picture = upright.open_training_picture(path)
+    picture = training_pictures.open_training_picture(path)
     path.unlink()
     assert picture.mode == "RGB" and picture.size == (8, 8)
+
+
+@pytest.mark.parametrize("read", ["file", "audio row"])
+def test_a_16_bit_scan_is_not_clipped_to_white(read):
+    pytest.importorskip("unsloth_zoo.vision_utils")  # it teaches Pillow to scale 16 bits
+    np = pytest.importorskip("numpy")
+    scan = Image.fromarray((np.arange(64 * 64).reshape(64, 64) * 16).astype("uint16"))
+    if read == "file":
+        picture = training_pictures.open_training_picture(io.BytesIO(_png(scan)))
+    else:
+        picture = training_pictures.training_rgb(scan, None)
+    assert picture.mode == "RGB" and 100 < np.asarray(picture).mean() < 160
 
 
 def test_a_transparent_picture_holds_no_open_file(tmp_path):
     path = tmp_path / "icon.png"
     path.write_bytes(_png(_icon()))
-    picture = upright.open_training_picture(path)
+    picture = training_pictures.open_training_picture(path)
     path.unlink()
     assert picture.mode == "RGBA" and _is_the_icon(picture)
 
@@ -119,9 +130,11 @@ def test_the_image_processor_decides():
     pytest.importorskip("unsloth_zoo.image_alpha")
     from transformers.image_transforms import convert_to_rgb
 
-    assert upright.training_rgb(_icon(), None).tobytes() == convert_to_rgb(_icon()).tobytes()
+    assert (
+        training_pictures.training_rgb(_icon(), None).tobytes() == convert_to_rgb(_icon()).tobytes()
+    )
     photo = Image.new("RGB", (8, 8))
-    assert upright.training_rgb(photo, None) is photo
+    assert training_pictures.training_rgb(photo, None) is photo
 
 
 def _dark_half(picture):

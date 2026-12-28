@@ -18,8 +18,8 @@ from .remote_images import (
     is_network_share,
     private_sources_allowed,
 )
+from .training_pictures import open_training_picture
 from loggers import get_logger
-from utils.upright import open_training_picture
 
 logger = get_logger(__name__)
 
