@@ -213,7 +213,7 @@ def _pack_bytes(name, refused = False):
     # Never from the installers: PowerShell 5.1 ends a program that writes to stderr.
     if refused and pack["size"] > LARGE and sys.stderr is not None:
         print(
-            f"Unsloth: fetching the signed copy of a large library ({pack['size'] / 1e6:.0f} MB), once.",
+            f"Unsloth: Windows refused a library. Fetching our signed copy ({pack['size'] / 1e6:.0f} MB), once.",
             file = sys.stderr,
             flush = True,
         )
