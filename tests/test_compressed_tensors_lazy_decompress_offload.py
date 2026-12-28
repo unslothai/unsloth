@@ -314,7 +314,6 @@ def test_installed_quantizer_hook_registers_the_unwrap(monkeypatch):
 
 
 def test_split_layers_checkpoint_through_the_forward_their_class_has_today():
-    """Unsloth's block compile replaces the class's forward after the load. The old one never checkpoints."""
     modeling_layers = pytest.importorskip("transformers.modeling_layers")
     from unsloth.models._block_compile import _checkpointing, _is_hf_checkpoint_wrapper
     from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload

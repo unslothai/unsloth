@@ -5810,7 +5810,7 @@ def _compressed_tensors_input_forward(original_forward, module):
 
     @wraps(original_forward)
     def forward(module, *args, **kwargs):
-        # The class's forward of today: transformers checkpoints, and Unsloth compiles a block, only through it.
+        # Resolve the class forward per call: block compile swaps it in after load.
         run = type(module).forward if from_class else original_forward
         if (
             mapping_name is not None
