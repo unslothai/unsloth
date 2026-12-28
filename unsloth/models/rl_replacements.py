@@ -652,6 +652,40 @@ def rloo_trainer_safe_sequence_ratio(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
+def _unsloth_rloo_mark_scored(trainer):
+    """Store the scored step on state (None when off or stochastic): a second train() replaces state while buffered answers carry over."""
+    import os
+    from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
+
+    on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    on = on and not grpo_policy_is_stochastic(trainer.model)
+    trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
+
+
+def rloo_trainer_on_policy_ratio(function_name, function):
+    """Keep the ratio exactly 1 until the first update: bf16 rounds scoring and training batches differently."""
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]*)generation_batch = self\._generate_and_score_completions\(generation_batch\)$",
+            r"\g<0>\n\1_unsloth_rloo_mark_scored(self)",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_compute_loss":
+        return re.sub(
+            r"^([ \t]*)log_ratio = logps - old_logps$",
+            r"\1if self.model.training and getattr(self.state, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
+            r"\1    old_logps = logps.detach()\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
+    return function
+
+
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_rloo_mark_scored))
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_on_policy_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
@@ -1287,7 +1321,13 @@ def preference_trainer_private_reference_scores(function_name, function):
 
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
-    if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
+    if function_name != "__init__":
+        return re.sub(
+            r"(adapter_name\s*=\s*[\"']ref[\"'] if )(?=[\"']ref[\"'] in )",
+            r'\1not getattr(self, "_unsloth_base_reference", False) and ',
+            function,
+        )
+    if "_unsloth_complete_reference_adapter(model)" in function:
         return function
     return re.sub(
         r"(?m)^(?P<add>(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n)"
@@ -13308,12 +13348,16 @@ def _unsloth_fused_pass_logps(
     _, head, (multiply, divide, softcap) = chunked
     width = labels.shape[1]
     n = min(hidden_states.shape[1], width)
+    weight, bias = head.weight, head.bias
+    if hasattr(weight, "full_tensor") and not hasattr(hidden_states, "full_tensor"):
+        weight = weight.full_tensor()
+        bias = None if bias is None else bias.full_tensor()
     with torch.set_grad_enabled(grad and torch.is_grad_enabled()):
         out = _unsloth_fused_linear_logprobs(
             hidden_states[:, :n],
-            head.weight,
+            weight,
             labels[:, :n],
-            bias = head.bias,
+            bias = bias,
             mask = mask[:, :n].bool(),
             logit_scale_multiply = multiply,
             logit_scale_divide = divide,

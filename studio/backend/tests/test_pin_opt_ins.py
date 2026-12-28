@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 30,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 35,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -97,6 +97,7 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_KV_LEND_KEEP",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "GGML_CUDA_HC_UPMIX",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
@@ -854,6 +855,9 @@ Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
 IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
 Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
 IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH_SPEC, *LOCKED))
+Q8_ALONE = (*Q8, "--spec-type", "none")
+Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
+IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
 
 
@@ -875,6 +879,14 @@ def _but(launch, **changed):
         (IQ3_12, ("384", "384"), None),
         (Q4_16, ("288", "224"), "608"),
         (IQ3_16, ("256", "384"), None),
+        (Q4_8, ("416", "416"), "864"),
+        (_but(Q4_8, free = 8192), ("416", "416"), "864"),
+        (IQ3_8, ("416", "416"), "864"),
+        (_but(IQ3_8, free = 7169), (None, None), None),
+        (_but(Q4_8, more = Q8_ALONE), ("416", "416"), "864"),
+        (_but(IQ3_8, more = Q8_ALONE), (None, None), None),
+        (_but(Q4_8, ubatch = "512"), (None, None), None),
+        (_but(Q4_8, target = "768"), (None, None), None),
         (_but(Q4_10, free = 7650), (None, None), None),
         (_but(Q4_10, ubatch = "1024"), (None, None), None),
         (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),
@@ -3668,6 +3680,76 @@ LENDS = {**ROOM, "LLAMA_KV_LEND": "20480"}
 WHOLE_MAX = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
 
 
+KV_Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+
+
+def _prompts_8_gb(
+    tmp_path,
+    args,
+    *,
+    lacks = (),
+    **kw,
+):
+    reads = (CHAIN, EXPERTS_AT, LAYER, WHOLE_MAX, POOL)
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    libs = {
+        "libllama.so.1.1.1": tuple(x for x in reads if x not in lacks),
+        "libggml-cuda.so": (GRAPHS,),
+    }
+    kw = {"arch": "qwen4exp", "cuda_sm": 86, "gpu_free_mib": (7300,), "link_gbps": 31.5, **kw}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in (*reads, GRAPHS)}
+
+
+def test_qwen4_iq3_on_an_8_gb_card_gets_the_prompt_switches_together(tmp_path, linux, monkeypatch):
+    args = [*_from_ram("1024", IQ3_GGUF), *KV_Q8, "-c", "32768", *MTP]
+    get = functools.partial(_prompts_8_gb, tmp_path)
+    every = {CHAIN: "1", EXPERTS_AT: "1", LAYER: "1", WHOLE_MAX: "0.10", POOL: "296"}
+    for kw in (
+        {},
+        {"gpu_free_mib": (7690,)},
+        {"gpu_free_mib": (8192,)},
+        {"cuda_sm": 89, "link_gbps": 15.752},
+    ):
+        assert get(args, **kw) == every, kw
+    assert get(args, env = {WHOLE_MAX: "0.3"}) == {**every, WHOLE_MAX: "0.3"}
+    for lacks in (CHAIN, EXPERTS_AT, LAYER, WHOLE_MAX, POOL):
+        assert get(args, lacks = (lacks,)) == {}, lacks
+    for kw in (
+        {"gpu_free_mib": (7296,)},
+        {"gpu_free_mib": (8193,)},
+        {"gpu_free_mib": (7300, 7300), "n_gpus": 2},
+        {"cuda_sm": 75},
+        {"cuda_sm": 120},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+    ):
+        assert get(args, **kw) == {}, kw
+    for flag, value in (
+        ("-c", "16384"),
+        ("--ubatch-size", "512"),
+        ("--cache-type-k", "f16"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "draft-dflash"),
+        ("-m", Q4_GGUF),
+    ):
+        assert get([*args, flag, value]) == {}, flag
+    q4 = [*_from_ram("1024", Q4_GGUF), *KV_Q8, "-c", "32768", "--spec-type", "none"]
+    assert get(q4) == {}
+    for switch in (
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+        "UNSLOTH_MOE_PROMPT_FREE_FLOOR",
+    ):
+        monkeypatch.setenv(switch, "off")
+        assert get(args) == {}, switch
+        monkeypatch.delenv(switch)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert get(args) == {}
+
+
 def _switches_12_gb(
     tmp_path,
     args = (*_from_ram("1536"), *MTP),
@@ -4646,19 +4728,28 @@ def _room_16(
     return env.get(POOL), env.get(GRAPHS), out[out.index("--fit-target") + 1]
 
 
-def test_8_bit_kv_lends_like_auto(tmp_path, linux, monkeypatch):
-    env, argv = _lend_16(tmp_path, monkeypatch, [*_from_ram("1024"), *LEND_16, *Q8])
+Q5 = [x.replace("q8_0", "q5_1") for x in Q8]
+
+
+@pytest.mark.parametrize("kv", [Q8, Q5])
+def test_8_and_5_bit_kv_lend_like_auto(tmp_path, linux, monkeypatch, kv):
+    env, argv = _lend_16(tmp_path, monkeypatch, [*_from_ram("1024"), *LEND_16, *kv])
     assert env == {**LEND_16_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
-    assert _room_16(tmp_path, monkeypatch, *Q8) == ("288", "224", "608")
-    assert _room_16(tmp_path, monkeypatch, *Q8, link = PCIE_5_X8) == ("288", "224", "608")
+    assert _room_16(tmp_path, monkeypatch, *kv) == ("288", "224", "608")
+    assert _room_16(tmp_path, monkeypatch, *kv, link = PCIE_5_X8) == ("288", "224", "608")
+
+
+def test_a_16_gb_rtx_40_gets_the_larger_room_with_8_bit_kv(tmp_path, linux, monkeypatch):
+    assert _room_16(tmp_path, monkeypatch, *Q8, sm = 89) == ("288", "224", "608")
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        {"sm": 89},
+        {"sm": 86},
+        {"sm": 89, "kv": ("q5_1", "q5_1")},
         {"kv": ("q8_0", "f16")},
-        {"kv": ("q5_1", "q5_1")},
+        {"kv": ("q5_1", "q8_0")},
         {"kv": ("q4_0", "q4_0")},
         {"kv": ("bf16", "bf16")},
         {"off": True},

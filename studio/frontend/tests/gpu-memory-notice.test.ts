@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { en } from "../src/i18n/locales/en.ts";
+import {
+  FIRST_CHECK_MS,
+  NEXT_CHECK_MS,
+  type SqueezeStatus,
+  watchGpuMemory,
+} from "../src/features/chat/lib/gpu-memory-notice.ts";
+
+type Listener = (state: { runningByThreadId: Record<string, boolean> }) => void;
+
+function setup(t: test.TestContext, answer: () => SqueezeStatus) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let state = { runningByThreadId: {} as Record<string, boolean> };
+  const listeners = new Set<Listener>();
+  const seen = { asked: 0, told: 0 };
+  const stop = watchGpuMemory(
+    {
+      getState: () => state,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    async () => {
+      seen.asked += 1;
+      return answer();
+    },
+    () => {
+      seen.told += 1;
+    },
+  );
+  const settle = async () => {
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  };
+  return {
+    seen,
+    stop,
+    async run(on: boolean) {
+      state = { runningByThreadId: { a: on } };
+      for (const listener of listeners) listener(state);
+      await settle();
+    },
+    async wait(ms: number) {
+      t.mock.timers.tick(ms);
+      await settle();
+    },
+  };
+}
+
+test("a squeezed model is told once, during the reply that is slow", async (t) => {
+  let squeezed = false;
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: squeezed }));
+  await chat.run(true);
+  await chat.wait(FIRST_CHECK_MS - 1);
+  assert.deepEqual(chat.seen, { asked: 0, told: 0 });
+  await chat.wait(1);
+  assert.deepEqual(chat.seen, { asked: 1, told: 0 });
+  squeezed = true;
+  await chat.wait(NEXT_CHECK_MS);
+  assert.equal(chat.seen.told, 1);
+  await chat.wait(NEXT_CHECK_MS);
+  await chat.run(false);
+  await chat.run(true);
+  await chat.wait(FIRST_CHECK_MS);
+  assert.equal(chat.seen.told, 1);
+});
+
+test("a squeeze that comes back after the memory was free is told again", async (t) => {
+  let squeezed = true;
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: squeezed }));
+  const reply = async () => {
+    await chat.run(true);
+    await chat.run(false);
+  };
+  await reply();
+  squeezed = false;
+  await reply();
+  assert.equal(chat.seen.told, 1);
+  squeezed = true;
+  await reply();
+  await reply();
+  assert.equal(chat.seen.told, 2);
+});
+
+test("memory that was free only between two replies counts", async (t) => {
+  let squeezed = true;
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: squeezed }));
+  await chat.run(true);
+  await chat.run(false);
+  squeezed = false;
+  await chat.run(true);
+  squeezed = true;
+  await chat.wait(FIRST_CHECK_MS);
+  assert.equal(chat.seen.told, 2);
+});
+
+test("short replies are checked when they end, and another model is told again", async (t) => {
+  let model = "m";
+  const chat = setup(t, () => ({ active_model: model, gpu_memory_squeezed: true }));
+  await chat.run(true);
+  await chat.run(false);
+  assert.deepEqual(chat.seen, { asked: 1, told: 1 });
+  model = "other";
+  await chat.run(true);
+  await chat.run(false);
+  assert.equal(chat.seen.told, 2);
+});
+
+test("a backend that does not watch is asked once, and only a long reply asks again", async (t) => {
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: null }));
+  for (let i = 0; i < 4; i += 1) {
+    await chat.run(true);
+    await chat.run(false);
+  }
+  assert.equal(chat.seen.asked, 1);
+  await chat.run(true);
+  await chat.wait(FIRST_CHECK_MS + 4 * NEXT_CHECK_MS);
+  assert.deepEqual(chat.seen, { asked: 2, told: 0 });
+});
+
+test("no check is left after a reply or after the page is gone", async (t) => {
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: false }));
+  await chat.run(true);
+  await chat.run(false);
+  assert.equal(chat.seen.asked, 1);
+  await chat.wait(10 * FIRST_CHECK_MS);
+  assert.equal(chat.seen.asked, 1);
+  await chat.run(true);
+  chat.stop();
+  await chat.wait(10 * FIRST_CHECK_MS);
+  assert.equal(chat.seen.asked, 1);
+});
+
+test("the text says what to do", () => {
+  assert.match(en.gpuMemoryNotice.description, /Close it to get the full speed back/);
+});

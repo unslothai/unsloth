@@ -83,6 +83,9 @@ SAME = (
     (QWEN4_12, "b_3072"),
     (IQ3_12, "ub_1536"),
     (IQ3_12_R32, "b_3072"),
+    # Without the repair both start a larger micro-batch with fewer switches.
+    (IQ3_12_R32, "ctx"),
+    (QWEN4_WIN, "ctx"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -122,7 +125,6 @@ def plans(tmp_path_factory):
         *(
             p
             for p in (
-                QWEN4_WIN + "ctx",
                 QWEN38 + "double",
                 QWEN38 + "ctx_4slots",
                 R9700 + "ub_1024",
@@ -216,7 +218,7 @@ def test_more_context_is_not_worth_slots(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    for cell in (MUSE + "kv_4slots", QWEN38 + "double", QWEN4_WIN + "ctx"):
+    for cell in (MUSE + "kv_4slots", QWEN38 + "double"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
     assert _facts(on[MUSE + "kv_4slots"])[2] == 4
@@ -434,6 +436,16 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
     assert again.value.tries == (L._AsAutoTry(),)
+
+
+def test_values_that_are_all_autos_own_start_its_launch():
+    own = OWN._replace(drafter = True, draft_depth = 2, ubatch = 2048)
+    whole = (L._AsAutoTry(all_auto = True),)
+    assert _verdict(L._AsAutoPlan(own, whole), AUTO_FACTS) == "auto"
+    assert _verdict(L._AsAutoPlan(own), AUTO_FACTS) == "own"
+    switches = {"launch": ((), frozenset({"LLAMA_KV_LEND": "8192"}.items()))}
+    for more in ({"slots": 4}, {"drafter_declined": True}, {"resident": True}, switches):
+        assert _verdict(L._AsAutoPlan(own._replace(**more), whole), AUTO_FACTS) == "own", more
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
@@ -1160,15 +1172,20 @@ TYPED_KV = {
     "x16": {"width": 16},
     "x16_q8": {"width": 16, "kv": "q8_0"},
 }
+RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
+RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
 OTHER_16GB = {
-    "rtx40_q8": {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "kv": "q8_0"},
+    "rtx40_q5": {**RTX4060TI, "kv": "q5_1"},
+    "rtx40_q4": {**RTX4060TI, "kv": "q4_0"},
+    "rtx_a4000_q8": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16376, "kv": "q8_0"},
 }
 
 
 @pytest.fixture(scope = "module")
 def typed_kv(tmp_path_factory):
     H.needs_fork()
-    profiles = {name: {**RTX5060TI, **more} for name, more in {**TYPED_KV, **OTHER_16GB}.items()}
+    more = {**TYPED_KV, **RTX40, **OTHER_16GB}
+    profiles = {name: {**RTX5060TI, **card} for name, card in more.items()}
     cells = [QWEN4_16 + name for name in profiles]
     on, off = H.plan_variants(
         tmp_path_factory.mktemp("typed_kv"),
@@ -1186,18 +1203,18 @@ def _without_kv(argv):
     return out
 
 
-@pytest.mark.parametrize("name", ["q8", "q8_args", "q8_saved"])
-def test_8_bit_kv_keeps_the_launch_that_lends_chat_memory(typed_kv, name):
+@pytest.mark.parametrize("name", ["q8", "q8_args", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_keep_the_launch_that_lends_chat_memory(typed_kv, name):
     (auto, _), (own, _) = typed_kv["auto"], typed_kv[name]
     kv = (H.flag(own[2], "--cache-type-k"), H.flag(own[2], "--cache-type-v"))
-    assert kv == ("q8_0", "q8_0")
+    assert kv == (("q5_1", "q5_1") if name == "q5" else ("q8_0", "q8_0"))
     assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192" and "--cpu-moe" in auto[2]
     assert own[0]["env_added"] == auto[0]["env_added"]
     assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
 
 
-@pytest.mark.parametrize("name", ["q8", "q8_saved"])
-def test_8_bit_kv_has_no_less_context_and_an_off_switch(typed_kv, name):
+@pytest.mark.parametrize("name", ["q8", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_have_no_less_context_and_an_off_switch(typed_kv, name):
     on, off = typed_kv[name]
     assert int(H.flag(on[2], "-c")) >= int(H.flag(off[2], "-c"))
     assert H.flag(on[2], "--parallel") == H.flag(off[2], "--parallel")
@@ -1239,7 +1256,17 @@ def test_8_bit_kv_keeps_autos_launch_without_lending(typed_kv):
     assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
 
 
-@pytest.mark.parametrize("name", ["bf16", "q5", "q4", *OTHER_16GB])
+def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):
+    (auto, _), (own, off) = typed_kv["rtx40"], typed_kv["rtx40_q8"]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert own[0]["env_added"]["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+    assert "LLAMA_MOE_PROMPT_CHAIN" not in off[0]["env_added"]
+    assert [H.flag(r[2], "--fit-target") for r in (own, off)] == ["608", "512"]
+    assert H.flag(own[2], "-c") == H.flag(off[2], "-c") == "65536"
+
+
+@pytest.mark.parametrize("name", ["bf16", "q4", *OTHER_16GB])
 def test_other_kv_types_and_cards_do_not_move(typed_kv, name):
     on, off = typed_kv[name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
