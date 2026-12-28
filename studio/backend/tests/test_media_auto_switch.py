@@ -2758,6 +2758,135 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     assert excinfo.value.status_code == 404
 
 
+@pytest.mark.parametrize(
+    "owner,task,upstream,mirror",
+    [
+        (arb.DIFFUSION, mas.IMAGE_TASK, "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"),
+        (
+            arb.VIDEO,
+            mas.VIDEO_TASK,
+            "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            "unsloth/Wan2.2-TI2V-5B-FP8",
+        ),
+    ],
+)
+def test_mirror_switch_loads_the_canonical_repo_once(
+    catalog, tmp_path, enabled, loads, owner, task, upstream, mirror
+):
+    repo, _ = _hf_cache_repo(tmp_path, mirror, files = ["model_index.json"])
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    _switch(upstream.upper(), owner = owner)
+    _switch(upstream, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(upstream, upstream, None, "pipeline"))]
+
+
+def test_mirror_opt_out_keeps_explicit_picks(catalog, tmp_path, monkeypatch):
+    upstream, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(_info(mirror, tmp_path, task = mas.IMAGE_TASK))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas._resolve_pick(arb.DIFFUSION, mirror, mas.IMAGE_TASK).model_id == mirror
+    assert mas._resolve_pick(arb.DIFFUSION, upstream, mas.IMAGE_TASK) is None
+
+
+def test_a_display_name_is_not_proof_of_a_downloaded_mirror(catalog, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(
+        _info("org/other", tmp_path, task = mas.IMAGE_TASK, display_name = "unsloth/Z-Image-GGUF")
+    )
+    assert mas._resolve_pick(arb.DIFFUSION, "Tongyi-MAI/Z-Image", mas.IMAGE_TASK) is None
+
+
+def _mirrored_names():
+    from core.inference import diffusion_families as families
+    for owner, task, pairs in (
+        (arb.DIFFUSION, mas.IMAGE_TASK, families._MIRROR_PAIRS),
+        (arb.VIDEO, mas.VIDEO_TASK, families._VIDEO_MIRROR_PAIRS),
+    ):
+        for upstream, mirror in pairs:
+            yield pytest.param(owner, task, upstream, mirror, id = upstream)
+
+
+@pytest.mark.parametrize(("owner", "task", "upstream", "mirror"), list(_mirrored_names()))
+def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
+    catalog, tmp_path, owner, task, upstream, mirror
+):
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    catalog.append(_info(mirror, snapshot, task = task))
+    # A GGUF in the mirror is another build.
+    (snapshot / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    (snapshot / "model-Q4_K_M.gguf").unlink()
+    (snapshot / "model_index.json").write_text("{}")
+    index.invalidate_index()
+    pick = mas._resolve_pick(owner, upstream, task)
+    assert pick == mas.MediaModelPick(upstream, upstream, None, "pipeline")
+    # Loaded by either name, it is the same model.
+    own = mas._resolve_pick(owner, mirror, task)
+    for resident in (upstream, mirror):
+        status = {"loaded": True, "repo_id": resident, "model_kind": "pipeline"}
+        assert index.resident_is_pick(status, upstream, pick)
+        assert index.resident_is_pick(status, mirror, own)
+        assert not index.resident_is_pick({**status, "repo_id": "org/other"}, upstream, pick)
+        assert mas.resident_answers_media_request(status, upstream, owner = owner)
+        # One file of either repo is another build.
+        single = {**status, "model_kind": "single_file", "gguf_filename": "model-FP8.safetensors"}
+        assert not index.resident_is_pick(single, upstream, pick)
+    (snapshot / "model_index.json").unlink()
+    (snapshot / "model-FP8.safetensors").write_bytes(b"")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "mirror", "filename"),
+    [
+        ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+        (
+            "Lightricks/LTX-2.5",
+            "unsloth/LTX-2.5-GGUF",
+            "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+        ),
+    ],
+)
+@pytest.mark.parametrize("from_mirror", [True, False])
+def test_a_video_model_the_page_loads_as_one_file_answers_to_its_makers_name(
+    catalog, tmp_path, monkeypatch, name, mirror, filename, from_mirror
+):
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    source = mirror if from_mirror else name
+    sha = "a" * 40
+    root = tmp_path / f"models--{source.replace('/', '--')}"
+    (root / "refs").mkdir(parents = True)
+    (root / "refs" / "main").write_text(sha)
+    other = root / "snapshots" / sha / "other-file.safetensors"
+    other.parent.mkdir(parents = True)
+    other.write_bytes(b"\0")
+    assert mas._resolve_pick(arb.VIDEO, name, mas.VIDEO_TASK) is None
+    file = root / "snapshots" / sha / filename
+    file.parent.mkdir(parents = True, exist_ok = True)
+    file.write_bytes(b"\0")
+
+    pick = mas._resolve_pick(arb.VIDEO, name.lower(), mas.VIDEO_TASK)
+
+    assert pick == mas.MediaModelPick(name, name, filename, "single_file")
+    assert mas._resolve_pick(arb.DIFFUSION, name, mas.IMAGE_TASK) is None
+    page = {
+        "loaded": True,
+        "repo_id": name,
+        "model_kind": "single_file",
+        "gguf_filename": filename,
+    }
+    assert mas.resident_answers_media_request(page, name, owner = arb.VIDEO)
+    other_file = {**page, "gguf_filename": "other-file.safetensors"}
+    assert not index.resident_is_pick(other_file, name, pick)
+
+
 def test_scan_folder_retains_the_native_media_alias(tmp_path, monkeypatch):
     from hub.services.models import local_inventory
 

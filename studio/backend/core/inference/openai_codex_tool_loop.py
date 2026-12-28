@@ -78,10 +78,11 @@ class CodexTransport:
         original = messages
         max_tokens = self._run.max_tokens
         refusal = None
+        block_refused = False
         while True:
             if self._run.message_fitter:
                 async for step in self._run.message_fitter(
-                    original, tools, messages if refusal else None
+                    original, tools, messages if refusal else None, block_refused
                 ):
                     if isinstance(step, str):
                         yield step
@@ -114,11 +115,12 @@ class CodexTransport:
                         yield line
                 return
             except CodexTransportError as exc:
+                block_refused = bool(exc.metadata.get("compaction_refused"))
                 if (
                     started
                     or refusal
                     or not self._run.message_fitter
-                    or not is_context_overflow_error(str(exc), exc.status)
+                    or not (block_refused or is_context_overflow_error(str(exc), exc.status))
                 ):
                     raise
                 refusal = exc

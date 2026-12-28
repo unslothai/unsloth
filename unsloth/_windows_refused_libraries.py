@@ -17,7 +17,10 @@ import time
 # Measured with Smart App Control (a load can take 14 s); each try may show a notice, so there are few.
 WAITS = (1.0, 3.0, 8.0, 15.0)
 SECONDS_PER_PROCESS = 30.0
-WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
+SECONDS_OF_THE_SAME_ANSWER = 60.0
+WAIT_FOR = frozenset(
+    "numpy pandas pyarrow pydantic_core regex safetensors tokenizers torch triton".split()
+)
 # Triton builds these here; a refused cached one is rebuilt by Triton at once, so only a fresh build waits.
 COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
 
@@ -43,6 +46,7 @@ _PLAIN_BY_IMPORT_ERROR = frozenset(
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
+_torch_refused = None, float("-inf")
 _absent = {}
 _refused_texts = None
 
@@ -368,6 +372,16 @@ def _shut_s3_down():
         s3.ensure_s3_finalized()
 
 
+def _run_torch(run, module):
+    """torch 2.15+ allows one start per process; before torch._C loads, a refusal may retry."""
+    try:
+        run(module)
+    except (ImportError, OSError) as error:
+        if "torch._C" not in sys.modules and came_from_refusal(error):
+            sys._torch_import_started = False
+        raise
+
+
 def _execute(name, run, module):
     if name == _PYARROW_FS and _smart_app_control_is_on():
         _load_cloud_storage_on_first_use(run, module)
@@ -377,7 +391,7 @@ def _execute(name, run, module):
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
-        run(module)
+        _run_torch(run, module) if name == "torch" else run(module)
     except (ImportError, OSError) as error:
         if not came_from_refusal(error):
             raise
@@ -393,7 +407,9 @@ def _execute(name, run, module):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
         named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
-        _try_again(lambda: run(module), refused, "torch", named.group(1) if named else "torch")
+        _try_again(
+            lambda: _run_torch(run, module), refused, "torch", named.group(1) if named else "torch"
+        )
         return
     package = _still_refused[-1][0] if _still_refused else None
     if package not in _GO_ON_WITHOUT:
@@ -403,6 +419,20 @@ def _execute(name, run, module):
         run(module)
     except ImportError:
         raise refused
+
+
+def _execute_torch(run, module):
+    """Unsloth imports torch in many places and a refused start can take 20 s, so one answer serves them all."""
+    global _torch_refused
+    refused, until = _torch_refused
+    if time.monotonic() < until:
+        raise refused.with_traceback(None)
+    try:
+        _execute("torch", run, module)
+    except (ImportError, OSError) as error:
+        if came_from_refusal(error):
+            _torch_refused = error, time.monotonic() + SECONDS_OF_THE_SAME_ANSWER
+        raise
 
 
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
@@ -451,7 +481,8 @@ class _Loader:
             self._spec.loader = self._original
         if getattr(module, "__loader__", None) is self:
             module.__loader__ = self._original
-        _execute(self._name, self._original.exec_module, module)
+        run = self._original.exec_module
+        _execute_torch(run, module) if self._name == "torch" else _execute(self._name, run, module)
 
 
 class _Finder:

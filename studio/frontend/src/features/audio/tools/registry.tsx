@@ -51,7 +51,7 @@ function instructionsPanel(
     families: [],
     workflows,
     title,
-    // Request fields, not spec options, so Advanced keeps every option.
+    summary: (value) => value.instructions.trim() || null,
     claims: [],
     appliesTo: (ctx) =>
       instructionsKindFor(ctx) === kind &&
@@ -99,7 +99,7 @@ function instructionsPanel(
 
 const INSTRUCTION_PANELS: readonly AudioToolPanel<InstructionsValue>[] =
   [
-    instructionsPanel("voice-design", "voice", "Voice design", ["speak"]),
+    instructionsPanel("voice-design", "voice", "Style", ["speak"]),
     instructionsPanel("higgs-scene", "scene", "Scene", ["speak"]),
     instructionsPanel("moss-style", "style", "Style", ["speak"]),
     // MiniMax Music 3 and YuE2 require it.

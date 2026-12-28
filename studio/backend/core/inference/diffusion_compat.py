@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hub.utils.hf_tokens import (
     ANONYMOUS_CACHE_IDENTITY,
@@ -651,8 +651,9 @@ def single_file_pick_refusal(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
     *,
-    widens_plain_fp8: bool = False,
+    widens_plain_fp8: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
+    """``widens_plain_fp8`` may import diffusers, which takes seconds: asked only for a file that would be refused."""
     if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
         return None
     from .diffusion_comfy_quant import foreign_quant_error
@@ -660,8 +661,10 @@ def single_file_pick_refusal(
     header, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network)
     name = Path(str(filename)).name
     reason = foreign_quant_error(header, name, metadata)
-    if reason is None and widens_plain_fp8:
+    if reason is None and widens_plain_fp8 is not None:
         reason = _plain_fp8_ram_refusal(name, header)
+        if reason is not None and not widens_plain_fp8():
+            return None
     return reason
 
 

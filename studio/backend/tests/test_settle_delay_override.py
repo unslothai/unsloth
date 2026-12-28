@@ -4,6 +4,7 @@
 import time
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 from core.inference import diffusion_memory as dm
 
@@ -41,7 +42,7 @@ def test_the_override_shortens_the_wait_without_dropping_a_read(monkeypatch):
 
     monkeypatch.setattr(dm, "snapshot_device_memory", snapshot)
     # Record delays, not time: the first cuda sync and empty_cache is slow.
-    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setenv("UNSLOTH_SETTLE_DELAY_S", "0")
 
     target = type("T", (), {"device": "cuda", "backend": "cuda"})()

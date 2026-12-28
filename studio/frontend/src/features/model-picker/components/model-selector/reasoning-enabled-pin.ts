@@ -35,6 +35,57 @@ export function persistReasoningEnabled(
   }
 }
 
+const LOCAL_EFFORT_KEY = "unsloth_local_model_reasoning_effort";
+
+function readLocalEfforts(): Record<string, unknown> {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(LOCAL_EFFORT_KEY) ?? "{}",
+    );
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      return saved as Record<string, unknown>;
+    }
+  } catch {
+    // ok
+  }
+  return {};
+}
+
+/** The level the user picked while this local model was loaded. */
+export function persistLocalReasoningEffort(
+  modelId: string,
+  effort: string,
+): void {
+  try {
+    localStorage.setItem(
+      LOCAL_EFFORT_KEY,
+      JSON.stringify({ ...readLocalEfforts(), [modelId]: effort }),
+    );
+  } catch {
+    // ok
+  }
+}
+
+/**
+ * The user's pick for this model, else the model's own default when the saved level was picked for another model.
+ * Null: nothing is known per model, so the saved level decides.
+ */
+export function localReasoningEffort<T extends string>(
+  modelIds: readonly (string | null | undefined)[],
+  levels: readonly T[],
+  modelDefault: string | null | undefined,
+): T | null {
+  const efforts = readLocalEfforts();
+  const offered = (level: unknown) =>
+    levels.find((candidate) => candidate === level) ?? null;
+  for (const id of modelIds) {
+    const picked =
+      id && Object.hasOwn(efforts, id) ? offered(efforts[id]) : null;
+    if (picked) return picked;
+  }
+  return Object.keys(efforts).length > 0 ? offered(modelDefault) : null;
+}
+
 // Mirrors llama_cpp.py: Qwen3.5/3.6 to 9B default Think off.
 export function reasoningDefaultOnLoad(
   modelId: string,

@@ -155,7 +155,39 @@ def test_codex_app_switches_the_app_while_running_and_back_on_exit(studio):
     assert ("POST", f"{BASE}/api/auth/api-keys", {"name": "Codex app"}) in studio["calls"]
     assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
     assert APP_KEY not in result.output
-    assert "Switched the Codex app back" in result.output
+    assert "Switched Codex back" in result.output
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "returncode", "opens"),
+    [
+        ("darwin", "posix", 0, "com.openai.codex"),
+        ("darwin", "posix", 1, None),
+        ("win32", "nt", 0, "OpenAI.Codex_*!*"),
+        ("win32", "nt", 1, None),
+        ("linux", "posix", 0, None),
+    ],
+)
+def test_codex_app_opens_the_chatgpt_app_or_says_so(
+    monkeypatch, capsys, platform, name, returncode, opens
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return start.subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(start, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(start, "os", SimpleNamespace(name = name))
+    monkeypatch.setattr(start.subprocess, "run", run)
+
+    start._open_codex_app()
+
+    told = "Open the ChatGPT app now" in capsys.readouterr().out
+    assert told == (opens is None)
+    if opens:
+        assert opens in commands[0][-1]
+    assert bool(commands) == (platform != "linux")
 
 
 def test_codex_app_switches_back_when_unsloth_stops_answering(studio, monkeypatch):

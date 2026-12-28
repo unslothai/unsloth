@@ -635,6 +635,15 @@ PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
+_RTX3090 = {
+    "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
+    "free_mib": 24123,
+    "total_mib": 24576,
+}
+PROFILES["muse_3090"] = _RTX3090
+PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
+PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
+
 _IDLE_CARDS = {
     "gtx1660": "NVIDIA GeForce GTX 1660|6144|6000|7.5",
     "rtx3060": "NVIDIA GeForce RTX 3060|12288|12020|8.6",
@@ -829,6 +838,9 @@ def cells(full = None):
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
         add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for profile in ("muse_3090", "muse_3090_text", "muse_3090_off"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, profile)
+    add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, "muse_3090")
     add("cuda-linux", "qwen38_27b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
@@ -952,6 +964,8 @@ def cells(full = None):
     for profile in ("lmr", "fn_groups_off"):
         add("cuda-linux", "qwen38_flash_next_q4kxl", 32, 4, 256, profile)
     add("cuda-linux", "qwen38_flash_next_q4kxl", 24, 4, 256, "lmr")
+    for vram in (24, 32):
+        add("cuda-linux", "qwen38_flash_next_q4kxl", vram, 4, 256)
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -1055,6 +1069,7 @@ def cells(full = None):
         "inkling2_mini_q4kxl",
         "inkling2_mini_q4kxl_dspark",
         "muse_glimmer_q4kxl",
+        "qwen36_35b_a3b_q4kxl",
     ):
         add("cuda-win", model, 110, 4, 64, "spark_win")
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
@@ -1081,6 +1096,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
     for profile in ("gfx1151_hip_pin_oi", "gfx1151_torch_pin_oi"):
         add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, profile)
+    for model in ("qwen38_27b_q4kxl", "qwen4_35b_a3b_q4kxl"):
+        for group in ("rocm-linux", "rocm-win"):
+            add(group, model, 100, 4, 128, "gfx1151_torch_pin_oi")
     for group in ("vulkan-linux", "vulkan-win"):
         add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
@@ -2230,6 +2248,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    growth = PROFILES[cell["profile"]].get("pagefile_growth")
+    if growth is not None:
+        L._windows_pagefile_state = lambda: L._WindowsPagefile(
+            "system" if growth else "none", growth
+        )
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -2437,6 +2460,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, mark, *a, **k: (
             mark.decode(errors = "replace") in prof["lib_names"] or _names_has(d, g, mark, *a, **k)
         )
+    if prof.get("lib_without"):
+        _reads_all = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name not in prof["lib_without"] and _reads_all(d, g, name, *a, **k)
+        )
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
@@ -2631,8 +2659,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
             d, g, m, *a, **k
         )
+    if hasattr(B, "_amd_host_link_gbps"):
+        B._amd_host_link_gbps = staticmethod(lambda *_a, **_k: prof.get("amd_link_gbps", 31.504))
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("rocm_answered"):
+        B._rocm_classification_answered = staticmethod(lambda: True)
+    if prof.get("chat_only"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {})
     if prof.get("rocm_igpu"):
         B._rocm_arch_by_physical_id = staticmethod(
             lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}
@@ -2702,7 +2736,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     npar = RI._resolve_parallel_slots(request, None)
     if request.n_parallel is None:
-        npar = 4  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
+        npar = prof.get("server_slots", 4)  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
     sig = inspect.signature(RI._resolve_gguf_load_intent).parameters
     kw = dict(
         native_grant_backed = False,
@@ -2754,6 +2788,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
         env_removed = caught.get("env_removed"),
+        droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),

@@ -18,6 +18,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
+from ..deepseek_v41.packed_experts import stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
@@ -531,19 +532,24 @@ class NemoChonkExperts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
             raw = [self._parameters.get(f"{name}_{kind}") for kind in ("blocks", "scales")]
             if any(p is None or p.is_meta for p in raw):
                 continue
-            blocks, scales = raw
+            stacks.append((name, raw[0], *stack_put_on_disk(*raw)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
             for kind in ("blocks", "scales"):
                 del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             if getattr(blocks, "_unsloth_pp_placeholder", False):
@@ -554,9 +560,9 @@ class NemoChonkExperts(nn.Module):
         _let_peft_read_packed_experts()
         return self
 
-    def _linear(self, name, rows, counts, offsets):
+    def _linear(self, name, rows, counts, offsets, experts):
         param = getattr(self, f"{name}_proj")
-        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
+        lora = _expert_lora(self, f"{name}_proj", rows, offsets, experts)
         inside = {}
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
@@ -595,12 +601,21 @@ class NemoChonkExperts(nn.Module):
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         offsets = counts.cumsum(0, dtype = torch.int32)
         rows = x[order // top_k]
-        hidden = clamped_relu2(self._linear("gate_up", rows, counts, offsets), self.clamp_scale)
-        out = self._linear("down", hidden, counts, offsets)
+        writing = not torch.is_grad_enabled() and _checkpoint_frame() is None
+        experts = flat[order] if writing else None
+        hidden = self._linear("gate_up", rows, counts, offsets, experts)
+        hidden = clamped_relu2(hidden, self.clamp_scale)
+        out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
-        final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
-        return final.index_add(0, order // top_k, out.to(acc) * scale).to(x.dtype)
+        out = out.to(acc) * scale
+        if not writing:
+            final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
+            return final.index_add(0, order // top_k, out).to(x.dtype)
+        # index_add varies per run on a card, and a decode graph must repeat its eager step.
+        from unsloth_zoo.temporary_patches.moe_utils import combine_permuted_moe_outputs
+
+        return combine_permuted_moe_outputs(out, order, tokens, top_k, x.dtype)
 
 
 def _let_peft_read_packed_experts():
@@ -637,12 +652,26 @@ def _lora_inside(lora, rows):
     return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
 
 
-def _expert_lora(module, name, rows, offsets):
+def _checkpoint_frame():
+    """Not moe_utils._gc_moe_checkpoint_call: that needs a stored routing, which these experts never store."""
+    if torch.compiler.is_compiling():
+        return None
+    from unsloth_zoo.gradient_checkpointing import _current_routing_frame
+
+    return _current_routing_frame()
+
+
+def _expert_lora(module, name, rows, offsets, experts):
+    from unsloth_zoo.temporary_patches import moe_utils
     from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm, take_moe_lora_stash
 
     lora = take_moe_lora_stash(module, name)
     if lora is None:
         return None
+    by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
+    if experts is not None and by_rows and by_rows(lora, len(rows), module, name):
+        width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
+        return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]
     return _apply_lora_grouped_mm(rows, first, second, offsets, scaling).to(rows.dtype)
 
@@ -802,8 +831,9 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        # Popped: a merged save must not name the untrained release as the base of its adapters.
         source = target.config.__dict__.pop("unsloth_source", None)
+        commit = target.config.__dict__.pop("unsloth_source_commit", None)
+        target.__dict__["_unsloth_converted_base"] = (str(path), commit)
         if source:
             target.name_or_path = target.config._name_or_path = source
         return model

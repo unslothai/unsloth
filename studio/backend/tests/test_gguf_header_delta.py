@@ -519,6 +519,7 @@ OPT_IN_MODULES = {
     "core/inference/video.py",
     "core/inference/video_ltx2.py",
     "core/inference/video_minimax_h3_te.py",
+    "core/inference/video_sd_cpp.py",
 }
 
 

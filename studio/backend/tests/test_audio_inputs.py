@@ -449,8 +449,8 @@ def test_a_prepared_reference_is_24k_mono_cut_to_thirty_seconds_and_cached():
     assert (source.kind, source.name) == ("input", "long.wav")
     assert _frames(path) == (24000, 1, 30 * 24000)
     assert path.parent == audio_inputs.inputs_dir() and path.name.startswith(record["id"])
-    mtime = path.stat().st_mtime_ns
-    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_mtime_ns == mtime
+    made = path.stat().st_ino
+    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_ino == made
     assert _frames(audio_inputs.prepared_path(source, 24000, max_seconds = 1.0))[2] == 24000
 
 
@@ -638,6 +638,51 @@ def test_the_sweep_lists_prepared_copies_once_for_every_live_input(monkeypatch):
     monkeypatch.setattr(audio_inputs, "_derived", lambda d, s: globs.append(s) or real(d, s))
     assert audio_inputs.sweep() == 0
     assert globs == []
+
+
+def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(freq, kept = False):
+        clock[0] += 10
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        if kept:
+            audio_inputs.hold(made, True)
+        return made
+
+    def here(*ids):
+        return [audio_inputs.input_path(i) is not None for i in ids]
+
+    first, second = save(300.0, kept = True), save(400.0, kept = True)
+    one = (audio_inputs.inputs_dir() / f"{first}.wav").stat().st_size
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", int(one * 2.5))
+    source, target = save(500.0), save(600.0)
+    assert here(first, second, source, target) == [True] * 4
+    clock[0] += audio_inputs._IN_USE_SECONDS
+    newest = save(700.0)
+    assert here(first, second, source, target, newest) == [True, True, False, False, True]
+    third = save(800.0, kept = True)
+    audio_inputs.sweep()
+    assert here(first, second, third) == [False, True, True]
+
+
+def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    recording = _save(encode("wav", "pcm_s16le", 44100, "mono", 0.5))["id"]
+    audio_inputs.hold(recording, True)
+    source = audio_inputs.resolve_source({"input_id": recording})
+    copy = audio_inputs.prepared_path(source, 16000, max_seconds = 30.0)
+    os.utime(copy, (clock[0] - audio_inputs.TTL_SECONDS,) * 2)
+    os.utime(source.path, (clock[0] - 2 * audio_inputs.TTL_SECONDS,) * 2)
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0) == copy
+    audio_inputs.sweep()
+    assert copy.is_file()
+    clock[0] += audio_inputs.TTL_SECONDS + 60
+    audio_inputs.sweep()
+    assert not copy.exists() and audio_inputs.input_path(recording) == source.path
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0).is_file()
 
 
 def test_the_sweep_sizes_prepared_copies_like_the_per_input_glob(monkeypatch):

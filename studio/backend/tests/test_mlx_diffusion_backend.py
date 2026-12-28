@@ -307,7 +307,9 @@ def test_generate_batch_seeds_and_progress(env):
         return runtime_generate(*a, **k)
 
     runtime.generate = _spy
-    result = backend.generate(prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2)
+    result = backend.generate(
+        prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2, live_preview = True
+    )
     assert result["seeds"] == [7, 8] and result["seed"] == 7
     assert len(result["images"]) == 2
     assert result["images"][0].size == (272, 256)  # rounded down to multiples of 16
@@ -1939,7 +1941,10 @@ def _mlx_without_lora(monkeypatch):
     monkeypatch.setitem(routing.MLX_CAPABILITIES, "z-image", routing.MlxCapabilities(loras = False))
 
 
-def test_the_load_route_keeps_z_image_loras_on_mlx():
+def test_the_load_route_checks_z_image_loras_for_mlx(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import diffusion_lora as dl
     from core.inference.diffusion_families import detect_family
     from models.inference import DiffusionLoadRequest
     from routes.inference import _refuse_mlx_loras
@@ -1947,7 +1952,13 @@ def test_the_load_route_keeps_z_image_loras_on_mlx():
     request = DiffusionLoadRequest(
         model_path = REPO, gguf_filename = GGUF, loras = [{"id": "a/b", "weight": 1.0}]
     )
+    shapes = {"diffusion_model.layers.0.attention.qkv.lora_A.weight": [4, 3840]}
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [("a/b", "x.safetensors")])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda *_a: shapes)
     _refuse_mlx_loras(request, detect_family("z-image"))
+    shapes["diffusion_model.layers.0.attention.qkv.dora_scale"] = [1, 3840]
+    with pytest.raises(HTTPException, match = "a/b is a DoRA adapter, which the MLX engine cannot"):
+        _refuse_mlx_loras(request, detect_family("z-image"))
 
 
 def test_the_load_route_refuses_mlx_loras_before_activation_or_eviction(monkeypatch):
