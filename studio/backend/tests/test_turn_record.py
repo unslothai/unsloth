@@ -1731,3 +1731,27 @@ def test_what_a_price_judged_is_not_judged_again_for_the_compaction(monkeypatch)
     prompt, _ = fit(branch, record)
     assert "Harbour fee: 412" in left(record, prompt)
     assert priced and len(judged) == priced
+
+
+def test_a_long_run_holds_only_the_last_judgement():
+    request = [{"role": "user", "content": "Which step has the lowest loss?"}]
+    branch, prompt = list(request), list(request)
+    record = TurnRecord(lambda: branch)
+    judged = set()
+    for number in range(8):
+        log = "\n".join(f"worker {number} step {n} loss 0.{n}{number}" for n in range(200))
+        steps = call(number, name = "terminal", body = log, command = f"job {number}")
+        branch += steps
+        prompt, _ = fit_checkpoint_context(
+            [*prompt, *steps],
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            checkpoint_source = request,
+            turn_record = record,
+        )
+        judged |= {hash(key) for key in record.judged}
+        assert len(record.judged) <= 1
+        assert all(len(found) == 1 for *_, found in record.judged.values())
+    assert len(judged) > 2
