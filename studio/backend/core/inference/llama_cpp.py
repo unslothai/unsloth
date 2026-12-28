@@ -16750,7 +16750,7 @@ def _card24_fit_target_argv(
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
         return None
-    # Below 22 GiB only a card that was timed there: an RTX 4090 (it has the step kernels) or an RTX 3090.
+    # Below 22 GiB only the cards timed there apply: RTX 4090 (has step kernels) or RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
     free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
     want = _CARD24_DFLASH_FIT_TARGET_MIB
