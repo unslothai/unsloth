@@ -68,8 +68,7 @@ def cannot_start(
         return mcp_client.stdio_mcp_disabled_reason(), None
     try:
         command = mcp_client.parse_stdio_command(url)[0]
-        # Nobody has agreed to run anything yet, so look for the file and never start it:
-        # _stdio_env would run the `node` on a PATH the config chose.
+        # Not _stdio_env: it would run the `node` on a PATH the config chose.
         env = dict(env or {})
         path = env.get(mcp_client._path_key(env), os.environ.get("PATH", ""))
         found = shutil.which(command, path = path)

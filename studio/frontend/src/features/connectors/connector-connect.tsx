@@ -246,7 +246,6 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
   // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
-  // A pasted server arrives filled in, which is not typing.
   const given = draft?.url ? draft : { name: "", url: "", clientId: "" };
   const typed = values.name.trim() !== given.name || values.url.trim() !== given.url || values.clientId !== given.clientId || values.token !== "" || values.clientSecret !== "";
   useLayoutEffect(() => {

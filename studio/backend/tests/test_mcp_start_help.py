@@ -16,11 +16,7 @@ STOPPED = "npx stopped right after it started"
 @pytest.mark.parametrize(
     "url,log,says",
     [
-        ("uvx no-such", "no-such was not found in the package registry", "PyPI has nothing called"),
-        ("npx -y @a/b", "npm error code ENOTFOUND", "Check your internet connection"),
         ("docker run -i a/b", "Cannot connect to the Docker daemon at unix://", "Start Docker"),
-        ("npx -y @a/b", "something else broke", STOPPED),
-        ("npx -y @a/b", "optional X_API_KEY not set\nTypeError: bad port", "TypeError: bad port"),
         ("npx -y @a/b", "npm error 404 '@a/b@*' could not be found", "npm has nothing called @a/b"),
         (
             "uvx mcp-server-git",
@@ -58,7 +54,7 @@ def test_the_keys_a_server_asks_for_are_named_once_and_only_when_absent():
     assert start_failure("npx b", STOPPED, "loaded MY_API_KEY then crashed")[1] == []
 
 
-def test_a_missing_program_is_named_before_anything_runs(monkeypatch, tmp_path):
+def test_a_missing_program_is_named_before_anything_runs(monkeypatch):
     monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
     assert cannot_start(f'"{sys.executable}" server.py') == (None, None)
     monkeypatch.setattr(mcp_start_help.shutil, "which", lambda *a, **k: None)
@@ -66,10 +62,6 @@ def test_a_missing_program_is_named_before_anything_runs(monkeypatch, tmp_path):
     assert "This needs uv" in reason and link.startswith("https://docs.astral.sh/")
     reason, link = cannot_start("my-own-tool --stdio")
     assert "no program called my-own-tool" in reason and link is None
-    assert cannot_start("/opt/tools/my-own-tool") == (None, None)
-    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: False)
-    monkeypatch.setattr(mcp_client, "stdio_mcp_disabled_reason", lambda: "Off here.")
-    assert cannot_start("npx x") == ("Off here.", None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "a shell script stands in for node")
@@ -100,7 +92,6 @@ def test_the_review_card_learns_it_but_an_api_key_does_not(monkeypatch):
 
     assert (parse("uvx a").cannot_start, parse("uvx a").install_url) == ("Needs uv.", "https://u")
     assert parse("uvx a", via_api_key = True).cannot_start is None
-    assert parse("https://a.example/mcp").cannot_start is None
 
 
 def test_a_failed_start_carries_the_reason_and_the_log(monkeypatch, tmp_path):

@@ -699,7 +699,6 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 class StdioStderr:
     tail = ""
-    # Longer than `tail`, which an update notice can fill.
     log = ""
 
 

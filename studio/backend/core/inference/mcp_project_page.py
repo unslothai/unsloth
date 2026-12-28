@@ -41,7 +41,6 @@ def _candidates(readme: str) -> Iterator[tuple[int, str]]:
 
 
 def _effort(url: str, local: bool, headers) -> Optional[int]:
-    """None when a reader could not use it at all."""
     if not local:
         host = urlsplit(url).hostname or ""
         unusable = (

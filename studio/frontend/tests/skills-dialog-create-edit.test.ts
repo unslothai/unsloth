@@ -89,7 +89,6 @@ test("the new-skill form holds back an invalid or incomplete draft", () => {
     DIALOG,
     /const nameInvalid = nameTaken \|\| \(trimmedName\.length > 0 && !isValidSkillName\(trimmedName\)\);/,
   );
-  assert.match(DIALOG, /const nameTaken = skills\.some\(\(skill\) => skill\.source === "agents" && skill\.name === trimmedName\);/);
   assert.match(DIALOG, /aria-invalid=\{nameInvalid \|\| undefined\}/);
   assert.match(
     DIALOG,

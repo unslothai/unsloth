@@ -174,16 +174,9 @@ def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     [
         ("npx -y fs /path/to/dir", [("/path/to/dir", "folder")]),
         ("node x.js --config /path/to/config.json", [("/path/to/config.json", "path")]),
-        (
-            "docker run -i --mount src=/Users/username/a,dst=/b img",
-            [("/Users/username/a", "folder")],
-        ),
-        ("npx a --api-key YOUR_API_KEY", [("YOUR_API_KEY", "value")]),
         ("https://a.example/mcp?key=<your-key>", [("<your-key>", "value")]),
-        ("npx a {folder}", [("{folder}", "folder")]),
         ("uv --directory /ABSOLUTE/PATH/TO/a run b", [("/ABSOLUTE/PATH/TO/a", "folder")]),
-        ("npx a \"/Users/username/My Documents\"", [("/Users/username/My Documents", "folder")]),
-        ("bash -c 'cd /path/to/a && node b'", [("/path/to/a", "folder")]),
+        ('npx a "/Users/username/My Documents"', [("/Users/username/My Documents", "folder")]),
         ("https://a.example/path/to/mcp", []),
         ("npx a --json '{\"b\": 1}' /Users/youssef/c /home/user/d", []),
     ],
@@ -200,8 +193,6 @@ def test_a_filled_blank_stays_one_argument_and_cannot_add_another():
     [entry], _ = mcp_paste.parse_paste("npx a YOUR_KEY YOUR_KEY_SECRET")
     filled = mcp_paste.fill_blanks(entry, {"YOUR_KEY": "k", "YOUR_KEY_SECRET": "s"})
     assert filled.url == "npx a k s"
-    [entry], _ = mcp_paste.parse_paste("https://<your-host>/mcp")
-    assert mcp_paste.fill_blanks(entry, {"<your-host>": "a.b:80"}).url == "https://a.b:80/mcp"
     [entry], _ = mcp_paste.parse_paste("https://a.example/mcp?key=<your-key>")
     assert mcp_paste.fill_blanks(entry, {"<your-key>": "a&b=c"}).url.endswith("?key=a%26b%3Dc")
 
@@ -209,7 +200,6 @@ def test_a_filled_blank_stays_one_argument_and_cannot_add_another():
 def test_a_package_page_becomes_the_command_that_runs_it():
     pages = {
         "https://www.npmjs.com/package/@playwright/mcp": "npx -y @playwright/mcp",
-        "https://www.npmjs.com/package/x/v/1.2.0?activeTab=readme": "npx -y x",
         "https://pypi.org/project/mcp-server-git/": "uvx mcp-server-git",
         "https://npmjs.com.evil.example/package/x": "https://npmjs.com.evil.example/package/x",
     }

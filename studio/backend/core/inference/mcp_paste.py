@@ -159,7 +159,6 @@ _ALONE = {
 
 
 def package(url: str) -> tuple[Optional[str], Optional[str]]:
-    """The full name of what a command downloads, so a lookalike shows."""
     try:
         argv = parse_stdio_command(url)
     except ValueError:
@@ -262,7 +261,6 @@ _SELF_REFERENCE = re.compile(r'("([A-Z][A-Z0-9_]*)"\s*:\s*"[^"]*?)\$\{(?:env:)?\
 def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
     def blank(match: re.Match) -> str:
         name = match[1]
-        # Or the config sets it itself.
         known = name in env or f'"{name}"' in text
         return match[0] if known else f"<{name}>"
 
@@ -274,14 +272,13 @@ def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
 
 class Blank(NamedTuple):
     text: str
-    kind: str  # "folder", "path" for a file, or "value"
+    kind: str
 
 
 _BLANK_FOLDER = (
     r"(?:(?:(?:(?<!\w)[A-Z]:|~|\.{1,2})?[\\/]|(?<![\w.\\/-]))(?:[\w.-]{1,64}[\\/]){0,8}?path[\\/]to[\\/]"
     r"|(?:[A-Z]:[\\/]Users|/Users|/home)[\\/](?:username|you\b|your[\w-]*|<[^<>]+>))"
 )
-# A path that is a whole value may hold spaces; one inside a longer text ends at the first.
 _BLANK_PATH = re.compile(
     rf"(?:^|(?<==)){_BLANK_FOLDER}(?:[^\s,:;\"']| (?!-))*|{_BLANK_FOLDER}[^\s,:;\"']*", re.I
 )
@@ -313,7 +310,6 @@ def blanks(entry: ParsedMcpEntry) -> list[Blank]:
 
 
 def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
-    """One argument at a time, so a space in a value cannot split it."""
     wanted = {
         blank.text: values[blank.text].strip()
         for blank in blanks(entry)

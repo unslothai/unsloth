@@ -21,7 +21,6 @@ export const focusesFields = (): boolean => window.matchMedia("(pointer: fine)")
 
 let flowsOpen = 0;
 
-// Update notices float over a step's buttons.
 export function useHiddenNotices() {
   useEffect(() => {
     flowsOpen += 1;

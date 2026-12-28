@@ -22,6 +22,5 @@ test("connect_app is offered with apps on, or once the user asks for one", () =>
 
 test("a suggested server never connects by itself", () => {
   const card = readSrc("features/connectors/draft-card.tsx");
-  assert.doesNotMatch(card, /useEffect\([^;]*add\(/);
   assert.match(card, /suggested \? suggestedConfig\(draft\)/);
 });

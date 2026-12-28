@@ -112,7 +112,6 @@ export function ConnectorSearch({ value, onChange, label }: {
 export function ConnectorError({ children }: { children: ReactNode }) {
   const inFlow = useInFlow();
   const box = useRef<HTMLDivElement>(null);
-  // A dialog's buttons stay put, so an error at the end of its form can start out of sight.
   useEffect(() => {
     if (inFlow) box.current?.scrollIntoView({ block: "nearest" });
   }, [inFlow]);

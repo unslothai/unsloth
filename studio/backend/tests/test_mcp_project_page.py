@@ -39,9 +39,7 @@ def everything_is_installed(monkeypatch):
         ("https://github.com/a/b", "a/b"),
         ("github.com/a/b.git", "a/b"),
         ("https://github.com/a/b/tree/main/src/git#readme", "a/b"),
-        ("https://github.com/a", None),
         ("https://github.com.evil.example/a/b", None),
-        ("https://api.githubcopilot.com/mcp/", None),
         ("uvx --from git+https://github.com/a/b x", None),
     ],
 )

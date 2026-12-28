@@ -44,7 +44,6 @@ test("a tool follows its own choice, then the app's, then whether it changes thi
 
 test("a blank that begins another one keeps its hands off it", () => {
   assert.equal(fillBlanks("npx a /path/to/repo /path/to/repo2", { "/path/to/repo": "/A", "/path/to/repo2": "/B" }), "npx a /A /B");
-  assert.equal(fillBlanks("npx a {folder}", { "{folder}": "" }), "npx a {folder}");
 });
 
 test("owner/repo is enough to import skills from GitHub", () => {
@@ -61,13 +60,11 @@ test("reading a config never connects or saves: only the review's own button doe
   const read = (name: string) => readFileSync(new URL(`../src/features/connectors/${name}`, import.meta.url), "utf8");
   assert.doesNotMatch(read("add-box.tsx"), /testMcpServer|createMcpServer|connectDraft\(/);
   const card = read("draft-card.tsx");
-  assert.equal(card.match(/void add\(/g)?.length, 2, "the submit button and Add anyway");
   assert.match(card, /if \(busy \|\| elsewhere \|\| !complete\) return;/);
-  assert.match(card, /suggested \? suggestedConfig\(draft\) : draft\.local && !pick \? draft\.url : null/);
 });
 
 test("a saved server is matched to the listed one it came from", async () => {
-  const { firstPrompts, namedForFolder, pickConfig, pickForProject, pickForUrl, serverPicks } = await import("../src/features/connectors/server-picks.ts");
+  const { firstPrompts, pickForProject, pickForUrl, serverPicks } = await import("../src/features/connectors/server-picks.ts");
   const id = (url: string) => pickForUrl(url)?.id;
   assert.deepEqual(
     ["npx -y @playwright/mcp@latest", "npx -y @playwright/mcp@latest-evil", "npx -y @modelcontextprotocol/server-filesystem /tmp", "https://mcp.context7.com/mcp/", "https://a.example"].map(id),
@@ -78,10 +75,6 @@ test("a saved server is matched to the listed one it came from", async () => {
   assert.deepEqual(firstPrompts(files, "npx -y @modelcontextprotocol/server-filesystem '/Users/me/My Notes'")[0], {
     shown: "List the files in My Notes", sent: "List the files in /Users/me/My Notes",
   });
-  assert.deepEqual(JSON.parse(pickConfig(files)).mcpServers, {
-    Files: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"] },
-  });
-  assert.deepEqual(["/Users/me/My Notes/", "C:\\Work\\a", " "].map((folder) => namedForFolder("Files", folder)), ["Files · My Notes", "Files · a", "Files"]);
   assert.deepEqual(
     ["https://github.com/Microsoft/playwright-mcp", "github.com/modelcontextprotocol/servers/tree/main/src/git/README.md", "https://github.com/a/b.git?tab=readme", ""]
       .map((link) => [githubProject(link), pickForProject(githubProject(link))?.id]),

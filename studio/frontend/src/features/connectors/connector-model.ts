@@ -111,7 +111,6 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   return a.kind === b.kind;
 }
 
-/** A server set up by hand, shown over the list instead of in its place. */
 export function inPopup(view: ConnectorView): boolean {
   return view.kind === "connect" && !view.entryId && !view.editId && !view.anotherOf;
 }

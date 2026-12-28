@@ -74,7 +74,6 @@ export function ServerKindSwitch({ value, onChange }: { value: ServerKind; onCha
       value={value}
       onValueChange={onChange}
       ariaLabel={t("settings.connectors.serverKind")}
-      // The usual track is the same grey as a dark dialog.
       className="w-fit max-w-full dark:!bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] [&>label]:flex-initial [&>label>span]:px-4"
       options={[
         { value: "local", label: t("settings.connectors.kindLocal") },
@@ -197,7 +196,6 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
       const oauth = local ? false : useOauth;
       if ((edited || !server) && !oauth && !untested) {
         const probe = await testMcpServer({ url, headers: headers ?? undefined, serverId: server?.id });
-        // Closed while it was being tried: adding it now would surprise.
         if (closed.current) return;
         if (!probe.ok) {
           setFailedTest(true);

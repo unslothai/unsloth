@@ -236,7 +236,6 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
 
   const readSkills = (source: SkillImportSource) =>
     read(async () => ({ kind: "skills", source, skills: await previewSkills(source) }));
-  // Reading only fills the review: nothing connects or saves until its own button is pressed.
   const readApps = (config: string) =>
     read(async () => {
       const { servers, errors } = await parseMcpPaste(config);
@@ -331,7 +330,6 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
         project={found.project}
         skipped={several ? [] : found.errors}
         onFill={async (values) => {
-          // A project's own text must not be filled in from this computer's variables.
           const { servers, errors } = await parseMcpPaste(found.text, Boolean(found.project), values);
           const filled = servers[open ?? 0];
           if (!filled) throw new Error(errors.join("\n") || t("settings.connectors.nothingFound"));

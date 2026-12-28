@@ -13,7 +13,6 @@ type Box = Omit<ComponentProps<typeof AddBox>, "mode" | "pick" | "pasted" | "onB
 
 export function AddDialog({ mode, form, formOpen, onMode, onCloseForm, onByHand, onBackToSkills, ...box }: {
   mode: AddMode | null;
-  /** The manual server form: the page owns it, since signing in outlives this dialog. */
   form: ReactNode;
   formOpen: boolean;
   onMode: (mode: AddMode | null) => void;
@@ -24,7 +23,6 @@ export function AddDialog({ mode, form, formOpen, onMode, onCloseForm, onByHand,
   const [shown, setShown] = useState<AddMode>("server");
   const [opening, setOpening] = useState(0);
   const [last, setLast] = useState<AddMode | null>(null);
-  // Kept through the closing animation.
   const [onForm, setOnForm] = useState(false);
   if (formOpen && !onForm) setOnForm(true);
   if (mode && onForm) setOnForm(false);

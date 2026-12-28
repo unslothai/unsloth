@@ -325,7 +325,6 @@ export function ConnectorsPage() {
     if (!adding) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     if (askedTab === "skills") setSkillsView({ kind: "new" });
-    // Every app is on the Apps tab already, so adding one starts there.
     else if (!askedTab) setTab("apps");
     setView(askedTab === "servers" ? { kind: "connect", entryId: null, local: true } : { kind: "list" });
     useConnectorsDeepLink.setState({ add: false });
@@ -667,7 +666,6 @@ export function ConnectorsPage() {
   useLayoutEffect(() => {
     const from = viewRef.current;
     viewRef.current = view;
-    // The list stays where it was behind a popup.
     if (inPopup(view) || (inPopup(from) && view.kind === "list")) return;
     const panel = topRef.current?.closest("[data-settings-main-scroll]");
     if (!panel) return;
