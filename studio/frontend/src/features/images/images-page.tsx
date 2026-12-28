@@ -307,7 +307,7 @@ import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
-import { activeTier, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
+import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
@@ -7228,10 +7228,11 @@ export function ImagesPage({
   const enhanceDraft = async (image: GalleryImage) => {
     const full = image.draft;
     if (!full || busy !== null) return;
+    const { factor, resize } = draftEnhancement(image, full, sizeLimits);
     const claimed = ++editRequest.current;
     let source: string;
     try {
-      source = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE);
+      source = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE, resize);
     } catch {
       toast.error("Could not read the draft");
       return;
@@ -7242,7 +7243,7 @@ export function ImagesPage({
     setPromptFor("upscale", image.prompt);
     exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
     handleInitChange(source, image.id);
-    setUpscaleFactor(Math.min(4, Math.max(1, full.width / image.width)));
+    setUpscaleFactor(factor);
     setUpscaleStrength(DRAFT_DETAIL);
     setUpscaleModel(null);
     setSteps(full.steps);

@@ -9,7 +9,8 @@ import type { GalleryImage } from "../src/features/images/api.ts";
 
 registerBundlerResolver();
 const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.ts");
-const { activeTier, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
+const { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
+const { upscaledSize } = await import("../src/features/images/lib/upscale-size.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
 const { restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
 
@@ -34,6 +35,16 @@ test("a draft is smaller at the same shape, with fewer steps only where the mode
   assert.ok(Math.abs(draft.width / draft.height - 1344 / 768) < 0.05);
   assert.deepEqual([draft.steps, draft.guidance], [10, 4]);
   assert.equal(draftSettings({ ...full, steps: 4 }, DEFAULT_SIZE_LIMITS).steps, 4);
+});
+
+test("Enhance restores both sides when the draft rounded them independently", () => {
+  for (const [width, height] of [[1024, 800], [800, 1024], [1536, 608], [608, 1536], [2048, 1952], [1024, 1024]]) {
+    const target = { width, height };
+    const draft = draftSettings({ ...target, steps: 20, guidance: 4 }, DEFAULT_SIZE_LIMITS);
+    const { factor, resize } = draftEnhancement(draft, target, DEFAULT_SIZE_LIMITS);
+    assert.deepEqual(upscaledSize(resize ?? draft, factor), target);
+    if (width === height) assert.equal(resize, undefined);
+  }
 });
 
 test("a tier keeps the picked shape and reads back as the active one", () => {
