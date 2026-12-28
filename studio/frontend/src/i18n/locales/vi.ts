@@ -3408,6 +3408,8 @@ export const vi = {
         searchPlaceholder: "Tìm kiếm bất kỳ mô hình nào trên HF",
         reindexWarning:
           "Chỉ ảnh hưởng đến tài liệu được lập chỉ mục mới. Hãy nhúng lại các tài liệu hiện có sau khi đổi mô hình.",
+        largeCollections:
+          "Các bộ sưu tập rất lớn sẽ tải thư viện tìm kiếm một lần (tối đa 13 MB).",
         reembed: {
           label: "Nhúng lại tài liệu",
           staleOne:
@@ -10421,7 +10423,7 @@ export const vi = {
   },
   recipePackages: {
     title: "Đang chuẩn bị Data Recipes",
-    body: "Data Recipes cần thêm một vài gói. Việc này chỉ diễn ra một lần và mất khoảng nửa phút; sau đó công thức của bạn sẽ tiếp tục.",
+    body: "Thiết lập một lần, khoảng 100 MB. Sau đó công thức của bạn sẽ tiếp tục.",
     preparing: "Đang chuẩn bị...",
     waiting: "Đang chờ một lượt cài đặt khác hoàn tất...",
     downloading: "Đang tải {packages}...",

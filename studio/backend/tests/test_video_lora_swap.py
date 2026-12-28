@@ -271,6 +271,17 @@ def test_copies_in_ram_change_with_their_size(lora, loaded, monkeypatch):
     assert not any(t.is_inference() for t in (q, k, v, *copies))
 
 
+def test_the_ram_of_the_old_lora_goes_back_to_the_system(lora, loaded, monkeypatch):
+    given_back = []
+    monkeypatch.setattr(
+        diffusion_memory, "trim_host_heap_after_load", lambda *_a: given_back.append(1)
+    )
+    _backend_, _pipe, ask = loaded([(lora("one", 4), 1.0)])
+    assert not ask([(lora("two", 9), 1.0)], request = ("MiniMaxAI/MiniMax-H3", "low_vram"))
+    assert given_back == []
+    assert ask([(lora("two", 9), 1.0)]) and given_back == [1]
+
+
 def test_the_plan_of_a_streamed_model_learns_the_new_sizes(lora, monkeypatch):
     from core.inference import video_lora_swap
     from core.inference import video_minimax_h3_residency as h3
