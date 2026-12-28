@@ -1209,3 +1209,169 @@ def test_named_resident_gpu_plan_is_unknown_to_shared_eviction_and_repo_pin(monk
     monkeypatch.setattr(ri, "_repo_loaded_beside", lambda *a: True)
     monkeypatch.setattr(ri, "_gpus_of_loaded_repo", lambda *a: [0])
     assert ri._pin_quant_beside_its_repo(request, slot) is None
+
+@pytest.mark.parametrize("tamper",["none","before","during","memo"])
+def test_production_selected_device_probe_has_one_full_check_per_native_boundary(tmp_path,registry_db,signed_owner,monkeypatch,tamper):
+    from types import SimpleNamespace
+    from core.inference import llama_cpp as lc
+    from utils import llama_runtime_probe
+    cls=lc.LlamaCppBackend
+    pid,binary=_register(tmp_path)
+    runtime=cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    monkeypatch.setattr(cls,"_llama_server_env_for_binary",staticmethod(lambda *a,**k:{}))
+    original=cls._assert_selected_runtime_current
+    events=[]
+    def verify(cls,rt):
+        events.append("verify")
+        return original(rt)
+    monkeypatch.setattr(cls,"_assert_selected_runtime_current",classmethod(verify))
+    def change():
+        data=binary.read_bytes()
+        binary.write_bytes(data[:-1]+bytes([data[-1]^1]))
+    def fake(rt,args,env):
+        events.append("native")
+        if tamper=="during":change()
+        return SimpleNamespace(returncode=0,stdout="Available devices:\n  Vulkan0: mock\n",stderr="")
+    monkeypatch.setattr(llama_runtime_probe,"run_selected_probe",fake)
+    with lc._load_probe_memo_scope():
+        lc._arm_load_probe_memo()
+        if tamper=="before":change()
+        if tamper in ("before","during"):
+            with pytest.raises(RuntimeError,match="changed"):
+                cls._enumerated_gpu_devices(runtime=runtime)
+            assert events==(["verify"] if tamper=="before" else ["verify","native","verify"])
+            return
+        assert cls._enumerated_gpu_devices(runtime=runtime)==["Vulkan0"]
+        assert events==["verify","native","verify"]
+        if tamper=="memo":
+            change()
+            with pytest.raises(RuntimeError,match="changed"):
+                cls._enumerated_gpu_devices(runtime=runtime)
+        else:
+            assert cls._enumerated_gpu_devices(runtime=runtime)==["Vulkan0"]
+        assert events==["verify","native","verify","verify"]
+
+@pytest.mark.parametrize("tamper",["none","during"])
+def test_production_selected_spawn_rechecks_bytes_after_nonexecuting_env_plan(tmp_path,registry_db,signed_owner,monkeypatch,tamper):
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from utils import llama_runtime_probe
+    pid,binary=_register(tmp_path)
+    runtime=cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    original=cls._assert_selected_runtime_current
+    events=[]
+    def verify(cls,rt):
+        events.append("verify")
+        return original(rt)
+    monkeypatch.setattr(cls,"_assert_selected_runtime_current",classmethod(verify))
+    def env(rt,base):
+        events.append("plan")
+        if tamper=="during":
+            data=binary.read_bytes()
+            binary.write_bytes(data[:-1]+bytes([data[-1]^1]))
+        return {}
+    monkeypatch.setattr(llama_runtime_probe,"selected_launch_environment",env)
+    args=[runtime.executable,"--help"]
+    if tamper=="during":
+        with pytest.raises(RuntimeError,match="changed"):
+            cls._prepare_selected_spawn(runtime,args,{})
+    else:
+        assert cls._prepare_selected_spawn(runtime,args,{})==(args,{})
+    assert events==["plan","verify"]
+
+def test_production_pricing_batches_only_one_calculation_and_rechecks_new_ones(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from routes import inference as ri
+    from test_memory_estimate import _write_gguf,_GQA_FIELDS
+    pid,binary=_register(tmp_path)
+    selected=cls.resolve_selected_runtime(pid)
+    gguf=_write_gguf(tmp_path,"qwen3",_GQA_FIELDS)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    seen=[]
+    def caps(cls,*args,**kwargs):
+        assert kwargs["runtime"] is selected
+        cls._assert_selected_runtime_current(selected)
+        seen.append(selected)
+        return {"found":True,"help_probe_ok":True,"mtp_probe_inconclusive":False,"supports_kv_unified":False,"supports_flash_attn":False}
+    monkeypatch.setattr(cls,"probe_server_capabilities",classmethod(caps))
+    r=ri._gguf_runtime_bytes(gguf,4096,n_parallel=2,selected_runtime=selected)
+    assert r.kv_estimable and r.n_parallel==1
+    assert len(seen)==1
+    assert ri._gguf_runtime_bytes(gguf,4096,n_parallel=2,selected_runtime=selected)==r
+    assert len(seen)==2
+    data=binary.read_bytes();binary.write_bytes(data[:-1]+bytes([data[-1]^1]))
+    with pytest.raises(RuntimeError,match="memory estimate unavailable"):
+        ri._gguf_runtime_bytes(gguf,4096,n_parallel=2,selected_runtime=selected)
+    assert len(seen)==2
+
+
+def test_planning_capability_reader_refetches_visibility_inconclusive_and_never_survives_authority_change(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    pid,_=_register(tmp_path)
+    selected=cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    seen=[]
+    def fetch():
+        cls._assert_selected_runtime_current(selected)
+        seen.append(1)
+        return {"found":True,"help_probe_ok":True,"mtp_probe_inconclusive":len(seen)==1,"flags":{"-x":"x"}}
+    reader=cls._planning_capability_reader(selected,fetch)
+    assert reader()["mtp_probe_inconclusive"]
+    caps=reader();assert not caps["mtp_probe_inconclusive"]
+    caps["flags"]["-x"]="mutated"
+    assert reader()["flags"]["-x"]=="x" and len(seen)==2
+    monkeypatch.setattr(cls,"_device_visibility_key",staticmethod(lambda env:("changed",)))
+    assert not reader()["mtp_probe_inconclusive"] and len(seen)==3
+    profiles.LocalRuntimeApprovals().unregister(pid,profiles.read_registry()["revision"])
+    with pytest.raises(RuntimeError,match="unavailable|changed"):reader()
+
+
+def test_same_region_capability_snapshot_cannot_authorize_mutated_spawn(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from utils import llama_runtime_probe
+    pid,binary=_register(tmp_path)
+    selected=cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    calls=[]
+    def fetch():
+        cls._assert_selected_runtime_current(selected);calls.append(1)
+        return {"found":True,"help_probe_ok":True,"mtp_probe_inconclusive":False}
+    reader=cls._planning_capability_reader(selected,fetch)
+    reader()
+    data=binary.read_bytes();binary.write_bytes(data[:-1]+bytes([data[-1]^1]))
+    # The local capability is planning data only, not permission to execute.
+    reader();assert len(calls)==1
+    monkeypatch.setattr(llama_runtime_probe,"selected_launch_environment",lambda *_:{})
+    with pytest.raises(RuntimeError,match="changed"):
+        cls._prepare_selected_spawn(selected,[selected.executable,"--help"],{})
+    with pytest.raises(RuntimeError,match="changed"):
+        cls._planning_capability_reader(selected,fetch)()
+
+
+def test_argv_assembly_batches_adjacent_only():
+    import ast
+    import inspect
+    from core.inference import llama_cpp as lc
+    tree=ast.parse(inspect.getsource(lc))
+    load=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="load_model")
+    readers=[n for n in ast.walk(load) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_argv_caps" for t in n.targets)]
+    assert len(readers)==1
+    consumers=[n for n in ast.walk(load) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="_argv_caps"]
+    assert len(consumers)==2 and all(readers[0].lineno<n.lineno for n in consumers)
+
+def test_production_resolver_uses_catalog_helper_and_retains_final_registry_guard(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend as cls
+    from utils.prebuilt import runtime_qualification as q
+    pid,_=_register(tmp_path)
+    original=cls.resolve_selected_runtime(pid)
+    seen=[]
+    def inspect(key):
+        seen.append(key)
+        candidate=profiles.inspect_local_bundle(key.canonical_root)
+        profiles.LocalRuntimeApprovals().unregister(pid,profiles.read_registry()["revision"])
+        return candidate
+    monkeypatch.setattr(q,"inspect_catalog_bound_runtime",inspect,raising=False)
+    monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
+    with pytest.raises(RuntimeError,match="unavailable|changed"):cls.resolve_selected_runtime(pid)
+    assert seen==[original.key.approved_key]

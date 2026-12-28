@@ -517,6 +517,13 @@ def _require_managed_device_evidence(release, evidence):
     """Match backend and restricted family on the same observed device."""
     if release.accelerator == "cpu":
         return
+    if release.qualification.native is not None:
+        from utils.prebuilt import runtime_qualification, runtime_host_evidence
+        runtime_host_evidence.require_device(release,runtime_qualification.require_host(release),evidence)
+        return
+    from utils.prebuilt import prismml_managed_isolated as managed_test
+    if managed_test.require_exact_device(release, evidence):
+        return
     pattern = _MANAGED_GPU_IDS.get(release.accelerator)
     rows = evidence.device_rows
     if not pattern or not isinstance(rows, tuple) or not rows or len(rows) != evidence.device_count:

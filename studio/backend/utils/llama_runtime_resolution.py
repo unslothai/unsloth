@@ -85,7 +85,7 @@ def runtime_matches(resident: ResolvedRuntime | None, planned: ResolvedRuntime |
     return True
 
 
-def resolve_runtime(selected, *, find_default, launch_path, binary_revision, library_dir) -> ResolvedRuntime:
+def resolve_runtime(selected, *, find_default, launch_path, binary_revision, library_dir, parallel_reviewed=False) -> ResolvedRuntime:
     """Capture one immutable planning identity and validate named approved bytes.
 
     Default delegates to the existing finder/wrapper policy, including missing
@@ -111,7 +111,12 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
         executable = str(approved.executable)
         try:
             before = tuple(binary_revision(executable))
-            candidate = profiles.inspect_local_bundle(approved.canonical_root)
+            candidate = None
+            if parallel_reviewed:
+                from utils.prebuilt.runtime_qualification import inspect_catalog_bound_runtime
+                candidate = inspect_catalog_bound_runtime(approved)
+            if candidate is None:
+                candidate = profiles.inspect_local_bundle(approved.canonical_root)
             if (candidate.canonical_root != approved.canonical_root or candidate.relative_executable != approved.relative_executable
                 or candidate.bundle_digest != approved.bundle_digest):
                 raise ValueError("mismatched bundle")

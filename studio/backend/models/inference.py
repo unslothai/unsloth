@@ -2632,7 +2632,8 @@ class LoadProgressResponse(BaseModel):
     phase: Optional[str] = Field(
         None,
         description = (
-            "Load phase: 'fit' (llama-server's --fit is searching for a layer "
+            "Load phase: 'preparing_runtime' (checking the selected named runtime and "
+            "preparing launch; no weight progress yet), 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
             "RAM via mmap), 'downloading' (a managed engine such as Strata is "
             "downloading the model itself, or the load is fetching the projector "

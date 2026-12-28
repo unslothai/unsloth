@@ -139,6 +139,9 @@ def get_remote_access_auto_start() -> bool:
 
 
 def set_remote_access_auto_start(enabled: bool) -> bool:
+    from utils.prebuilt import prismml_managed_isolated as qualification
+    if enabled:
+        qualification.deny_network_exposure()
     if not isinstance(enabled, bool):
         raise ValueError("Remote access auto-start must be true or false.")
     from storage.studio_db import upsert_app_settings
@@ -316,6 +319,8 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
 
 def start_remote_access(app_state) -> dict:
     """Schedule a settings-owned start, or a retry of a failed launch tunnel. Repeated settings starts are idempotent."""
+    from utils.prebuilt import prismml_managed_isolated as qualification
+    qualification.deny_network_exposure()
     global _start_worker, _start_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
@@ -440,6 +445,8 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 def restart_remote_access(app_state) -> dict:
     """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
+    from utils.prebuilt import prismml_managed_isolated as qualification
+    qualification.deny_network_exposure()
     from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)

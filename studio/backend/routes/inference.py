@@ -10029,6 +10029,21 @@ def _deny_unintegrated_runtime(runtime_id):
     # named load may run through the stock executable until selected-runtime
     # planning, authority and residency checks are in place.
     if runtime_id not in (None, "default"):
+        from utils.prebuilt import prismml_managed_isolated as managed_test
+        from routes import llama_runtime_profiles as runtime_routes
+        if runtime_routes.named_launch_ready():
+            from utils.prebuilt import runtime_qualification as qualification
+            try:
+                qualification.require_profile(runtime_id,verify_bytes=False,fresh_host=False)
+                return
+            except (RuntimeError,ValueError,OSError):
+                pass
+        if managed_test.launch_active():
+            try:
+                managed_test.require_profile(runtime_id)
+                return
+            except (RuntimeError, ValueError, OSError):
+                pass
         raise HTTPException(status_code = 409, detail = "Named llama.cpp runtime execution is unavailable")
 
 
@@ -16654,8 +16669,14 @@ def _gguf_runtime_bytes(
                 n_batch = _emitted_n_batch(n_batch, slots),
                 n_ubatch = n_ubatch,
             )
+        # KV, flash attention and checkpoint sizing are one pure planning
+        # calculation, not separate probe/launch boundaries. A reader made
+        # here cannot survive this pricing call.
+        _price_caps = lambda: _pricing_runtime_capabilities(selected_runtime)
+        if named and LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY:
+            _price_caps = LlamaCppBackend._planning_capability_reader(selected_runtime, _price_caps)
         # Probe only when slots > 1: it shells out and a raise loses the whole runtime estimate.
-        _kv_caps = _pricing_runtime_capabilities(selected_runtime) if slots > 1 else {}
+        _kv_caps = _price_caps() if slots > 1 else {}
         _supports_kv_unified = bool(_kv_caps.get("supports_kv_unified", False))
         if slots > 1 and _kv_caps.get("found") and not _supports_kv_unified:
             # Without --kv-unified load_model drops to one slot before sizing, since an explicit --parallel N would split -c into N windows.
@@ -16669,7 +16690,7 @@ def _gguf_runtime_bytes(
         # load_model adds --flash-attn when supported, so default ON; off pads V to the model-wide max and can overflow. Grok forced off first.
         _fa_supported = True
         try:
-            _fa_caps = _pricing_runtime_capabilities(selected_runtime)
+            _fa_caps = _price_caps()
             # Check 'found': the defaults dict reports nothing supported.
             if _fa_caps.get("found") and not _fa_caps.get("supports_flash_attn", True):
                 _fa_supported = False
@@ -16696,7 +16717,7 @@ def _gguf_runtime_bytes(
             )
         _cc_caps: dict = {}
         try:
-            _cc_caps = _pricing_runtime_capabilities(selected_runtime) or {}
+            _cc_caps = _price_caps() or {}
         except Exception as _cc_exc:
             if named:
                 raise

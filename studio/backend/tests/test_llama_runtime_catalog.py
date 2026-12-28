@@ -74,11 +74,15 @@ def test_bundled_catalog_lists_useful_forks_without_unverified_downloads():
     assert {item.id for item in catalog.distributions} == {
         "prismml", "rdna-boosts", "neutrino2-vulkan", "dory2"
     }
-    assert all(not item.releases for item in catalog.distributions)
+    prism = next(item for item in catalog.distributions if item.id == "prismml")
+    assert {r.accelerator for r in prism.releases} == {"vulkan", "hip"}
+    assert all(r.qualification.native is not None for r in prism.releases)
+    assert all(not item.releases for item in catalog.distributions if item.id != "prismml")
     rows = runtime_catalog.catalog_options(
         catalog, platform = "windows", architecture = "x64", accelerators = {"vulkan"}
     )
-    assert {row["status"] for row in rows} == {"informational"}
+    assert {row["status"] for row in rows} == {"informational", "awaiting_device_validation", "unavailable"}
+    assert not any(row["status"] == "eligible" for row in rows)
 
 
 def test_qualified_release_is_filtered_by_host_and_exact_device():

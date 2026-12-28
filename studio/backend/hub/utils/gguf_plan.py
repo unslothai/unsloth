@@ -537,9 +537,19 @@ def build_gguf_variant_plans(
             max_bytes = sum(max(0, int(file.size or 0)) for file in kept_main),
             model_names = (repo_id,),
         )
+        from hub.utils.prismml_qualification import verified_packed_projector
+
+        qualified_projector = verified_packed_projector(
+            repo_id, main_expected,
+            tuple(file for sibling in all_mmproj
+                  if (file := expected_file_from_sibling(sibling)) is not None),
+        )
+        variant_companions = (qualified_projector,) if qualified_projector else common_companions_expected
+        variant_mmproj_filenames = frozenset({qualified_projector.path}) if qualified_projector else all_mmproj_filenames
+        variant_mmproj_hashes = frozenset({qualified_projector.sha256}) if qualified_projector else all_mmproj_hashes
         expected_files = (
             *main_expected,
-            *common_companions_expected,
+            *variant_companions,
             *mtp_expected,
             *dflash_expected,
         )
@@ -548,8 +558,8 @@ def build_gguf_variant_plans(
                 plan_from_expected_files(
                     quant,
                     expected_files,
-                    all_mmproj_filenames = all_mmproj_filenames,
-                    all_mmproj_hashes = all_mmproj_hashes,
+                    all_mmproj_filenames = variant_mmproj_filenames,
+                    all_mmproj_hashes = variant_mmproj_hashes,
                 ),
                 siblings,
             ),

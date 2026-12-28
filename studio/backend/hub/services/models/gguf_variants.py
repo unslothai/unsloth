@@ -3551,7 +3551,9 @@ async def get_gguf_variants_response(
         hf_token = hf_token,
         include_cache_locations = include_cache_locations,
     )
-    return answer.response
+    from hub.services.models.prismml_browser import annotate_prismml_browser_response
+
+    return annotate_prismml_browser_response(repo_id, answer.response, local_path = local_path)
 
 
 async def cached_gguf_variant_source_path(

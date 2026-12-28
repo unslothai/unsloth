@@ -22,6 +22,8 @@ from auth.authentication import (
 )
 from routes.provider_credentials import current_credential_write, require_ui_session
 from utils import llama_runtime_profiles as profiles
+from utils.prebuilt import prismml_managed_isolated as managed_test
+from utils.prebuilt import runtime_qualification as qualification, runtime_host_evidence as host_evidence
 from utils import llama_cpp_path_settings as stock_paths
 from utils.account_context import current_account
 
@@ -59,8 +61,15 @@ class UnregisterPayload(_Request):
     expected_revision: int = Field(ge = 0, strict = True)
 
 
-def _enabled():
+def named_launch_ready():
     if not RUNTIME_PROFILES_ENABLED:
+        return False
+    from core.inference.llama_cpp import LlamaCppBackend
+    return LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY
+
+
+def _enabled():
+    if not RUNTIME_PROFILES_ENABLED and not managed_test.active():
         raise HTTPException(status_code = 404, detail = "Runtime profiles unavailable")
 
 
@@ -100,7 +109,7 @@ class _ApprovedCandidateProbe:
     allows_stock_recovery: bool = False
 
 
-def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
+def _probe_local_candidate(candidate, *, credential_guard = nullcontext, managed_release = None):
     """Native validation only after the owner confirmation has been consumed.
 
     Recheck the exact reviewed bundle before and after every bounded execution.
@@ -132,6 +141,8 @@ def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
             raise ValueError("Bundle escaped")
         runtime = _ApprovedCandidateProbe(str(binary), str(library))
         base = LlamaCppBackend._llama_server_env_for_binary(runtime.executable, verify_system_rocm = False)
+        if managed_release is not None and managed_release.qualification.native is not None:
+            base = qualification.restrict_loader_environment(runtime, managed_release, base)
     except (ValueError, OSError, RuntimeError):
         raise RuntimeError("Runtime bundle changed or is unavailable") from None
 
@@ -155,6 +166,9 @@ def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
     # to imply an upstream feature or patch level.
     build_match = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", version) or re.search(r"version:\s*(\d+)\b(?!\.)", version)
     build = int(build_match.group(1)) if build_match and 1 < int(build_match.group(1)) < 2**31 else None
+    managed_test.require_version(version, build)
+    if managed_release is not None and managed_release.qualification.native is not None:
+        host_evidence.require_version(managed_release,version,build)
     help_text = probe(("--help",))
     for flag in ("--model", "--host", "--port"):
         if not re.search(r"(?m)^\s*(?:-\S+(?:,\s*|\s+))?" + re.escape(flag) + r"(?=[\s,=]|$)", help_text):
@@ -174,12 +188,18 @@ def _profile_options(registry):
         instance = registry["instances"][entry["active_instance_id"]]
         last_probe = instance["last_probe"]
         build = last_probe.get("build")
+        blocked=pinned
+        if not blocked and named_launch_ready():
+            try:
+                qualification.require_profile(profile_id,verify_bytes=False,fresh_host=False)
+            except (ValueError,RuntimeError,OSError):
+                blocked=True
         options.append({
             "id": profile_id,
             "label": entry["label"],
             "kind": entry["kind"],
             "approval_generation": entry["approval_generation"],
-            "availability": "blocked" if pinned else "registered",
+            "availability": "blocked" if blocked else "registered",
             # Registered is last-known approval, not proof of current bytes.
             "build": build if type(build) is int and build > 0 else None,
         })
@@ -230,6 +250,8 @@ def preview_local_runtime(
 ):
     _owner_ui(via_api_key)
     with _runtime_errors():
+        managed_test.deny_local_changes()
+    with _runtime_errors():
         preview = _approvals.preview(
             _session_binding(request), payload.path, payload.label, payload.expected_revision,
             profile_id = payload.profile_id,
@@ -253,6 +275,8 @@ def confirm_local_runtime(
 ):
     _owner_ui(via_api_key)
     with _runtime_errors():
+        managed_test.deny_local_changes()
+    with _runtime_errors():
         profile_id = _approvals.confirm(
             _session_binding(request), payload.reference,
             lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
@@ -270,6 +294,8 @@ def revalidate_local_runtime(
     credential: tuple = Depends(get_current_credential),
 ):
     _owner_ui(via_api_key)
+    with _runtime_errors():
+        managed_test.deny_local_changes()
     with _runtime_errors():
         result = _approvals.confirm(
             _session_binding(request), payload.reference,
@@ -313,7 +339,10 @@ from utils.prebuilt import runtime_commands as managed_commands
 from utils.prebuilt import runtime_install as managed_install
 
 _managed_approvals = managed_commands.ManagedRuntimeApprovals()
-_load_managed_catalog = managed_catalog.load_bundled_catalog
+def _load_managed_catalog():
+    if managed_test.active():
+        return managed_test.load_catalog()
+    return managed_catalog.load_bundled_catalog()
 
 
 class ManagedPreviewPayload(_Request):
@@ -327,15 +356,10 @@ class ManagedPreviewPayload(_Request):
     retained_id: StrictStr | None = Field(default = None, max_length = 36)
 
 
-def _managed_host():
-    import platform
-    import sys
-    system = "windows" if sys.platform == "win32" else "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else "unknown"
-    machine = platform.machine().lower()
-    architecture = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64", "i386": "x86", "i686": "x86", "x86": "x86"}.get(machine, "unknown")
-    # No native/GPU probes on GET. The selected device adapter must replace
-    # unknowns with already-known hardware eligibility before enabling v1.
-    return system, architecture, None, None
+def _managed_host(manifest=None, *, fresh=False):
+    if managed_test.active():
+        return managed_test.host_tuple()
+    return host_evidence.catalog_context(_load_managed_catalog() if manifest is None else manifest,fresh=fresh)
 
 
 @contextmanager
@@ -388,6 +412,12 @@ def _start_managed_dispatch(session, record, *, name, work):
 
 def _dispatch_managed_stage(session, record, release, credential):
     def work():
+        if managed_test.active():
+            managed_test.fresh_host()
+        if release.qualification.native is not None:
+            host=host_evidence.catalog_context(_load_managed_catalog(),fresh=True)
+            if dict(host.statuses).get(release.key)!="eligible" and dict(host.statuses).get(release.key)!="awaiting_device_validation":
+                raise RuntimeError("Reviewed runtime release does not match the host")
         managed_install.stage_install_job(session, record["job_id"], release, catalog_version = record["catalog_version"],
             credential_guard = lambda: current_credential_write(credential), admission_guard = _managed_admission_guard)
     return _start_managed_dispatch(session, record, name = "runtime-install-stage", work = work)
@@ -395,12 +425,16 @@ def _dispatch_managed_stage(session, record, release, credential):
 
 def _dispatch_managed_activation(session, record, release, digest, credential):
     def work():
+        if managed_test.active():
+            managed_test.fresh_host()
+        if release.qualification.native is not None:
+            qualification.require_host(release)
         with _managed_admission_guard():
             pass
         root = managed_install.prepare_studio_managed_root()
         managed_install.activate_candidate(session, root, record["job_id"], release, catalog_version = record["catalog_version"],
             expected_sequence = record["sequence"], approved_digest = digest,
-            probe = lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
+            probe = lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential), managed_release = release),
             credential_guard = lambda: _runtime_credential_guard(credential))
     return _start_managed_dispatch(session, record, name = "runtime-install-activate", work = work)
 
@@ -409,7 +443,8 @@ def _dispatch_managed_activation(session, record, release, digest, credential):
 def private_managed_catalog(request: Request, via_api_key: bool = Depends(authenticated_via_api_key)):
     _owner_ui(via_api_key)
     with _runtime_errors():
-        return managed_commands.catalog_view(_session_binding(request), _load_managed_catalog(), _managed_host())
+        manifest=_load_managed_catalog()
+        return managed_commands.catalog_view(_session_binding(request), manifest, _managed_host(manifest))
 
 
 @owner_router.post("/llama-runtime-installs/preview")
@@ -417,7 +452,8 @@ def preview_managed_install(payload: ManagedPreviewPayload, request: Request,
                             via_api_key: bool = Depends(authenticated_via_api_key)):
     _owner_ui(via_api_key)
     with _runtime_errors():
-        return _managed_approvals.preview(_session_binding(request), _load_managed_catalog(), _managed_host(), **payload.model_dump())
+        manifest=_load_managed_catalog()
+        return _managed_approvals.preview(_session_binding(request), manifest, _managed_host(manifest,fresh=True), **payload.model_dump())
 
 
 @owner_router.post("/llama-runtime-installs")
@@ -426,7 +462,8 @@ def confirm_managed_install(payload: ConfirmPayload, request: Request, via_api_k
     _owner_ui(via_api_key)
     with _runtime_errors():
         session = _session_binding(request)
-        record, release = _managed_approvals.confirm(session, payload.reference, _load_managed_catalog(), _managed_host(),
+        manifest=_load_managed_catalog()
+        record, release = _managed_approvals.confirm(session, payload.reference, manifest, _managed_host(manifest,fresh=True),
                                                    lambda: current_credential_write(credential))
         terminal = _dispatch_managed_stage(session, record, release, credential)
         return terminal if terminal is not None else managed_commands.sanitized_job(record)
@@ -445,8 +482,9 @@ def approve_managed_install(job_id: str, payload: ConfirmPayload, request: Reque
     _owner_ui(via_api_key)
     with _runtime_errors():
         session = _session_binding(request)
+        manifest=_load_managed_catalog()
         record, release, digest = _managed_approvals.consume_second(session, job_id, payload.reference,
-            _load_managed_catalog(), _managed_host(), lambda: current_credential_write(credential))
+            manifest, _managed_host(manifest,fresh=True), lambda: current_credential_write(credential))
         terminal = _dispatch_managed_activation(session, record, release, digest, credential)
         return terminal if terminal is not None else record
 

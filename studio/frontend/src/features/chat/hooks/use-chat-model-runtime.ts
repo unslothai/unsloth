@@ -3595,6 +3595,10 @@ export function useChatModelRuntime() {
             if (!prog || prog.phase == null) return;
             // On a reload this can be the previous model: keep polling.
             if (prog.phase === "ready") return;
+            if (prog.phase === "preparing_runtime") {
+              showStarting("Checking approved runtime files, device and model before launch.");
+              return;
+            }
             if (showEngineDownload(prog)) return;
             if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"

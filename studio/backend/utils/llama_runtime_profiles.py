@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 from contextlib import nullcontext
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -28,6 +29,10 @@ from utils import llama_cpp_path_settings as stock_paths
 _MAX_SCAN_ENTRIES = 32768
 _MAX_NATIVE_FILES = 4096
 _MAX_NATIVE_BYTES = 32 * 1024**3
+_REVIEWED_PARALLEL_MIN_FILES = 512
+_REVIEWED_PARALLEL_MIN_BYTES = 256 * 1024**2
+_REVIEWED_PARALLEL_WORKERS = 4
+_REVIEWED_HASH_POOL_GATE = threading.Lock()
 _NATIVE_DEPENDENCY = re.compile(
     r"(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib|\.hsaco|\.co|"
     r"\.metallib|\.spv|\.fatbin)$", re.IGNORECASE
@@ -158,6 +163,32 @@ def _digest_file(root: Path, path: Path, remaining_bytes: int):
     return (resolved, before, digest.hexdigest())
 
 
+def _native_dependency_name(name: str) -> bool:
+    return bool(_NATIVE_DEPENDENCY.search(name) or (
+        name.startswith("TensileLibrary") and name.lower().endswith(".dat")
+    ))
+
+
+def _reviewed_native_plan(reviewed_files: dict[str, tuple[int, str]], relative_executable: str):
+    # A root executable makes the original native scan recursively cover the
+    # whole selected root. Nested executables keep the generic serial scanner.
+    if "/" in relative_executable or relative_executable not in reviewed_files:
+        return {}
+    return {
+        path: value for path, value in reviewed_files.items()
+        if path == relative_executable or _native_dependency_name(path.rsplit("/", 1)[-1])
+    }
+
+
+def _reviewed_parallel_eligible(reviewed_files: dict[str, tuple[int, str]], relative_executable: str) -> bool:
+    native = _reviewed_native_plan(reviewed_files, relative_executable)
+    return (
+        len(native) >= _REVIEWED_PARALLEL_MIN_FILES
+        and sum(size for size, _ in native.values()) >= _REVIEWED_PARALLEL_MIN_BYTES
+        and (os.cpu_count() or 1) > 1
+    )
+
+
 def _bundle_files(root: Path, binary: Path):
     """Scan only the selected bundle and supported root-level library locations."""
     binary_dir = binary.parent
@@ -190,17 +221,115 @@ def _bundle_files(root: Path, binary: Path):
                 if recursive:
                     pending.append((child, True))
                 continue
-            if _NATIVE_DEPENDENCY.search(child.name) or (
-                child.name.startswith("TensileLibrary") and child.suffix.lower() == ".dat"
-            ):
+            if _native_dependency_name(child.name):
                 files.add(child)
                 if len(files) > _MAX_NATIVE_FILES:
                     raise ValueError("Runtime bundle contains too many native files")
     return files, directory_snapshots
 
 
+def _reviewed_regular_file(info):
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+def _reviewed_directory_snapshot(root, directory, before):
+    info = directory.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        or _contained(root, directory) != directory
+        or _stat_key(info) != before
+    ):
+        raise ValueError("Reviewed runtime directory changed or is redirected")
+
+
+def _digest_reviewed_file(root, file, expected):
+    size, sha = expected
+    linked = file.lstat()
+    if not _reviewed_regular_file(linked):
+        raise ValueError("Reviewed runtime dependency is linked or redirected")
+    resolved, before, digest = _digest_file(root, file, size)
+    current = file.lstat()
+    if (
+        resolved != file
+        or before.st_size != size
+        or digest != sha
+        or not _reviewed_regular_file(before)
+        or not _reviewed_regular_file(current)
+        or _stat_key(linked) != _stat_key(before)
+        or _stat_key(current) != _stat_key(before)
+    ):
+        raise ValueError("Reviewed runtime dependency changed or does not match the catalog")
+    return resolved, before, digest
+
+
+def _parallel_reviewed_digests(root, ordered, native):
+    """One bounded rolling worker group, returning original sorted scan results."""
+    names = [file.relative_to(root).as_posix() for file in ordered]
+    if set(names) != native.keys() or len(names) != len(native) or len(names) > _MAX_NATIVE_FILES:
+        raise ValueError("Reviewed runtime native membership changed")
+    plan = [native[name] for name in names]
+    if any(type(size) is not int or size < 0 or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+           for size, sha in plan) or sum(size for size, _ in plan) > _MAX_NATIVE_BYTES:
+        raise ValueError("Reviewed runtime bundle exceeds its size or digest limits")
+    workers = min(_REVIEWED_PARALLEL_WORKERS, os.cpu_count() or 1, len(plan))
+    results = [None] * len(plan)
+    indices = iter(range(len(plan)))
+
+    def digest(index):
+        return index, _digest_reviewed_file(root, ordered[index], plan[index])
+
+    # No unbounded executor queue or background pool. Every running worker
+    # has its exact catalog byte cap and at most four exist at once. Don't
+    # refill until every completed future in this batch has succeeded.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = set()
+        try:
+            for _ in range(workers):
+                pending.add(pool.submit(digest, next(indices)))
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    index, result = future.result()
+                    results[index] = result
+                for _ in done:
+                    index = next(indices, None)
+                    if index is not None:
+                        pending.add(pool.submit(digest, index))
+        finally:
+            # Executor exit joins the at most four current reads even if the
+            # scan failed or was cancelled; no later tasks remain queued.
+            for future in pending:
+                future.cancel()
+    if any(result is None for result in results):
+        raise ValueError("Reviewed runtime scan was incomplete")
+    return results
+
+
+def _serial_bundle_digests(root, ordered):
+    remaining = _MAX_NATIVE_BYTES
+    for file in ordered:
+        result = _digest_file(root, file, remaining)
+        remaining -= result[1].st_size
+        yield result
+
+
 def inspect_local_bundle(raw_root: str) -> BundleCandidate:
     """Non-executing inspection for an owner's preview. Never changes Default."""
+    return _inspect_bundle(raw_root)
+
+
+def inspect_reviewed_managed_bundle(raw_root: str, reviewed_files: dict[str, tuple[int, str]]) -> BundleCandidate:
+    """Internal structured-catalog inspection. Never accepts request-provided hashes."""
+    return _inspect_bundle(raw_root, reviewed_files=reviewed_files)
+
+
+def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
+    pool_owned = False
     try:
         root = _root_for_preview(raw_root)
         binary = stock_paths.resolve_llama_server_binary(root)
@@ -211,10 +340,18 @@ def inspect_local_bundle(raw_root: str) -> BundleCandidate:
         files, directories = _bundle_files(root, binary)
         manifest = []
         snapshots = []
-        remaining = _MAX_NATIVE_BYTES
-        for file in sorted(files, key = lambda path: path.relative_to(root).as_posix()):
-            resolved, before, digest = _digest_file(root, file, remaining)
-            remaining -= before.st_size
+        relative = binary.relative_to(root).as_posix()
+        ordered = sorted(files, key=lambda path: path.relative_to(root).as_posix())
+        if reviewed_files is not None and _reviewed_parallel_eligible(reviewed_files, relative):
+            pool_owned = _REVIEWED_HASH_POOL_GATE.acquire(blocking=False)
+        if pool_owned:
+            native = _reviewed_native_plan(reviewed_files, relative)
+            for directory, before in directories.items():
+                _reviewed_directory_snapshot(root, directory, before)
+            results = _parallel_reviewed_digests(root, ordered, native)
+        else:
+            results = _serial_bundle_digests(root, ordered)
+        for file, (resolved, before, digest) in zip(ordered, results, strict=True):
             manifest.append([
                 file.relative_to(root).as_posix(),
                 resolved.relative_to(root).as_posix(),
@@ -225,12 +362,17 @@ def inspect_local_bundle(raw_root: str) -> BundleCandidate:
         for file, resolved, before in snapshots:
             if _contained(root, file) != resolved or _stat_key(resolved.stat()) != before:
                 raise ValueError("Runtime dependency changed during preview")
+            if pool_owned:
+                current = file.lstat()
+                if not _reviewed_regular_file(current) or _stat_key(current) != before:
+                    raise ValueError("Reviewed runtime dependency changed or is redirected")
         for directory, before in directories.items():
             if _contained(root, directory) != directory or _stat_key(directory.stat()) != before:
                 raise ValueError("Runtime bundle changed during preview")
+            if pool_owned:
+                _reviewed_directory_snapshot(root, directory, before)
         if stock_paths.resolve_llama_server_binary(root) != binary:
             raise ValueError("Preferred executable changed during preview")
-        relative = binary.relative_to(root).as_posix()
         manifest_json = json.dumps(
             {"executable": relative, "files": manifest},
             ensure_ascii = False,
@@ -239,6 +381,9 @@ def inspect_local_bundle(raw_root: str) -> BundleCandidate:
         return BundleCandidate(str(root), relative, hashlib.sha256(manifest_json).hexdigest())
     except (OSError, RuntimeError) as exc:
         raise ValueError("Runtime folder or dependency cannot be read") from exc
+    finally:
+        if pool_owned:
+            _REVIEWED_HASH_POOL_GATE.release()
 
 # Registry storage is installation-owner scoped. Model settings store only IDs.
 REGISTRY_SETTING_KEY = "llama_runtime_profiles_v1"

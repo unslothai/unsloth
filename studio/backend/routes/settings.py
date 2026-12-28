@@ -3239,7 +3239,13 @@ def update_openai_auto_switch_override(
             )
             if not unchanged:
                 if not runtime_routes.RUNTIME_PROFILES_ENABLED:
-                    raise ValueError("Named llama.cpp runtime profiles are unavailable")
+                    from utils.prebuilt import prismml_managed_isolated as managed_test
+                    if not managed_test.launch_active():
+                        raise ValueError("Named llama.cpp runtime profiles are unavailable")
+                    managed_test.require_profile(payload.llama_runtime_id)
+                elif runtime_routes.named_launch_ready():
+                    from utils.prebuilt import runtime_qualification as qualification
+                    qualification.require_profile(payload.llama_runtime_id,verify_bytes=False,fresh_host=False)
                 try:
                     runtime_routes.profiles.get_named_runtime_key(payload.llama_runtime_id)
                 except (RuntimeError, ValueError):

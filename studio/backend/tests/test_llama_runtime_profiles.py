@@ -643,3 +643,126 @@ def test_corrupt_registry_leaves_only_default_in_public_options(runtime_client, 
     assert result.json()["registry_unavailable"] is True
     assert [entry["id"] for entry in result.json()["options"]] == ["default"]
     assert "broken json" not in result.text
+
+def _reviewed_bundle_fixture(tmp_path,monkeypatch,count=12):
+    import hashlib
+    from utils import llama_runtime_profiles as p, llama_cpp_path_settings as stock
+    root=tmp_path/"reviewed"
+    binary=_native_server(root/stock.llama_server_binary_name())
+    for i in range(count):
+        (root/f"dep-{i:02}.dll").write_bytes(bytes([i])*37)
+    (root/"notice.txt").write_text("not a native dependency")
+    expected={f.relative_to(root).as_posix():(f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest()) for f in root.iterdir() if f.is_file()}
+    monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_FILES",1,raising=False)
+    monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_BYTES",1,raising=False)
+    return p,root,binary,expected
+
+
+def test_reviewed_parallel_digest_order_and_native_checks_are_exact(tmp_path,monkeypatch):
+    import threading,time
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    before=p.inspect_local_bundle(str(root))
+    original=p._digest_file
+    lock=threading.Lock();active=0;peak=0;checked=[]
+    def digest(r,f,cap):
+        nonlocal active,peak
+        with lock:
+            active+=1;peak=max(peak,active);checked.append((f.name,cap))
+        try:
+            time.sleep(.015 if "dep-00" in f.name else .005)
+            return original(r,f,cap)
+        finally:
+            with lock:active-=1
+    monkeypatch.setattr(p,"_digest_file",digest)
+    assert p.inspect_reviewed_managed_bundle(str(root),expected)==before
+    assert active==0 and 1<peak<=4
+    assert sorted(checked)==sorted((name,size) for name,(size,sha) in expected.items() if name!="notice.txt")
+
+
+@pytest.mark.parametrize("bad",["unknown","missing","same_size","oversize","hardlink","reparse","during","new_during"])
+def test_reviewed_parallel_rejects_bad_paths_bytes_and_final_mutation(tmp_path,monkeypatch,bad):
+    import os
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    target=root/"dep-00.dll"
+    if bad=="unknown":(root/"foreign.dll").write_bytes(b"x")
+    elif bad=="missing":target.unlink()
+    elif bad=="same_size":
+        old=target.stat();target.write_bytes(b"z"*old.st_size);os.utime(target,ns=(old.st_atime_ns,old.st_mtime_ns))
+    elif bad=="oversize":target.write_bytes(b"z"*100)
+    elif bad=="hardlink":
+        try:os.link(target,tmp_path/"external.dll")
+        except OSError:pytest.skip("hardlinks unsupported")
+    elif bad=="reparse":
+        target.unlink()
+        try:target.symlink_to(root/"dep-01.dll")
+        except OSError:pytest.skip("symlinks unavailable")
+    elif bad in ("during","new_during"):
+        original=p._digest_file
+        def digest(r,f,cap):
+            result=original(r,f,cap)
+            if f==target:
+                if bad=="during":f.write_bytes(b"z"*result[1].st_size)
+                else:(root/"added.dll").write_bytes(b"x")
+            return result
+        monkeypatch.setattr(p,"_digest_file",digest)
+    with pytest.raises(ValueError):p.inspect_reviewed_managed_bundle(str(root),expected)
+
+
+def test_reviewed_parallel_aggregate_cap_before_reads_and_pool_failure_is_bounded(tmp_path,monkeypatch):
+    import threading,time
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch,count=20)
+    cap=sum(size for name,(size,_) in expected.items() if name!="notice.txt")
+    original=p._digest_file
+    with monkeypatch.context() as m:
+        m.setattr(p,"_MAX_NATIVE_BYTES",cap-1)
+        m.setattr(p,"_digest_file",lambda *_:pytest.fail("hash scheduled before aggregate cap"))
+        with pytest.raises(ValueError):p.inspect_reviewed_managed_bundle(str(root),expected)
+    lock=threading.Lock();active=0;seen=[]
+    def fail_first(r,f,cap):
+        nonlocal active
+        with lock:active+=1;seen.append(f.name)
+        try:
+            if f.name=="dep-00.dll":raise ValueError("synthetic hash failure")
+            time.sleep(.05)
+            return original(r,f,cap)
+        finally:
+            with lock:active-=1
+    monkeypatch.setattr(p,"_digest_file",fail_first)
+    with pytest.raises(ValueError,match="synthetic hash failure"):p.inspect_reviewed_managed_bundle(str(root),expected)
+    assert 1<=len(seen)<=4 and active==0
+
+
+def test_reviewed_parallel_pool_busy_and_small_use_original_serial(tmp_path,monkeypatch):
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    before=p.inspect_local_bundle(str(root))
+    monkeypatch.setattr(p,"ThreadPoolExecutor",lambda *a,**k:pytest.fail("unexpected pool"),raising=False)
+    monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_FILES",1000)
+    assert p.inspect_reviewed_managed_bundle(str(root),expected)==before
+    monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_FILES",1)
+    with p._REVIEWED_HASH_POOL_GATE:
+        assert p.inspect_reviewed_managed_bundle(str(root),expected)==before
+
+def test_reviewed_parallel_rejects_directory_swap_with_same_content(tmp_path,monkeypatch):
+    import hashlib
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    directory=root/"kernels";directory.mkdir();target=directory/"kernel.co";target.write_bytes(b"identical kernel bytes")
+    expected["kernels/kernel.co"]=(target.stat().st_size,hashlib.sha256(target.read_bytes()).hexdigest())
+    original=p._digest_file
+    def digest(r,f,cap):
+        result=original(r,f,cap)
+        if f==target:
+            data=f.read_bytes()
+            directory.rename(tmp_path/"original-kernels")
+            directory.mkdir();target.write_bytes(data)
+        return result
+    monkeypatch.setattr(p,"_digest_file",digest)
+    with pytest.raises(ValueError):p.inspect_reviewed_managed_bundle(str(root),expected)
+    assert p._REVIEWED_HASH_POOL_GATE.acquire(blocking=False)
+    p._REVIEWED_HASH_POOL_GATE.release()
+
+def test_reviewed_parallel_preserves_zero_byte_catalog_member_digest(tmp_path,monkeypatch):
+    import hashlib
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    (root/"empty.co").touch()
+    expected["empty.co"]=(0,hashlib.sha256(b"").hexdigest())
+    assert p.inspect_reviewed_managed_bundle(str(root),expected)==p.inspect_local_bundle(str(root))

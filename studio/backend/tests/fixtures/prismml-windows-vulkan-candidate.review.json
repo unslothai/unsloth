@@ -1,0 +1,446 @@
+{
+  "status": "candidate_only_not_managed_approved",
+  "catalog_manifest_fixture": {
+    "schema": 1,
+    "version": 1,
+    "distributions": [
+      {
+        "id": "prismml",
+        "name": "PrismML / Bonsai",
+        "publisher": "PrismML",
+        "homepage": "https://github.com/PrismML-Eng/llama.cpp",
+        "license": "MIT runtime; official unmodified upstream download, embedded llama.cpp, JSON, cpp-httplib and BoringSSL notices. UI b12017 provenance byte-verified; full bundled JS notice completeness not certified. Apache-2.0 model separate.",
+        "format_notes": [
+          "PQ2_0 exact Bonsai2 2B text inference only; no family extrapolation."
+        ],
+        "source_note": "Exact pinned isolated managed installation test; not bundled production approval.",
+        "releases": [
+          {
+            "key": "prism-b12220-41c86f7-win-x64-vulkan",
+            "source_revision": "41c86f7d6d0ab27c5d0529958d7ee7aa3091309f",
+            "tag": "prism-b12220-41c86f7",
+            "reviewed_sequence": 1,
+            "platform": "windows",
+            "architecture": "x64",
+            "accelerator": "vulkan",
+            "device_families": [
+              "gfx1101"
+            ],
+            "executable": "llama-server.exe",
+            "qualification": {
+              "evidence": "Native Studio text inference on RX 7800 XT; exact Vulkan ordinal, cross-runtime device correspondence unverified. Test fixture, not managed approval.",
+              "protocol_verified": true,
+              "driver": "32.0.32031.5009",
+              "formats": [
+                "PQ2_0"
+              ],
+              "graphs": [
+                "Bonsai2-2B"
+              ]
+            },
+            "artifacts": [
+              {
+                "kind": "primary",
+                "repository": "PrismML-Eng/llama.cpp",
+                "asset_id": "792949118",
+                "filename": "llama-prism-b12220-41c86f7-bin-win-vulkan-x64.zip",
+                "url": "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12220-41c86f7/llama-prism-b12220-41c86f7-bin-win-vulkan-x64.zip",
+                "size_bytes": 28904089,
+                "sha256": "fe9bb194abcd7ac9cbaed7e2c35154fa481af5fedd022ecfbf23fc6bb1291009",
+                "archive_prefix": "",
+                "expanded_size_bytes": 89025536,
+                "files": [
+                  {
+                    "path": "ggml-base.dll",
+                    "size_bytes": 731648,
+                    "sha256": "7b2f8f8ea7f5ec03347739c3abb7bea964a791f328fcc80d1280ddd225c4c70c"
+                  },
+                  {
+                    "path": "ggml-cpu-alderlake.dll",
+                    "size_bytes": 1208832,
+                    "sha256": "150653cefb519847eb6210b0636dc31d8ea76e79ff3b8de8d36f33a2559f31e6"
+                  },
+                  {
+                    "path": "ggml-cpu-cannonlake.dll",
+                    "size_bytes": 1462272,
+                    "sha256": "e661bd41b2cd8e78743e1a4b09db22ef14dea001c924c5d4aa42b4223294f106"
+                  },
+                  {
+                    "path": "ggml-cpu-cascadelake.dll",
+                    "size_bytes": 1466880,
+                    "sha256": "ba28c9c6c171f63bccdb53f7502d27226d42226f53504b6bb46c396d1e301e1b"
+                  },
+                  {
+                    "path": "ggml-cpu-haswell.dll",
+                    "size_bytes": 1212928,
+                    "sha256": "0297383b4fe890c372cd383c874f7fad94ce0241a2a5543ea0e13848bb8f8ccf"
+                  },
+                  {
+                    "path": "ggml-cpu-icelake.dll",
+                    "size_bytes": 1466880,
+                    "sha256": "8c35f60da84fd6429d24a9be83990256cd2e7c7223c7d25215da66cd0ea75212"
+                  },
+                  {
+                    "path": "ggml-cpu-sandybridge.dll",
+                    "size_bytes": 1180672,
+                    "sha256": "d3163b7acbabb332039776b59da8bb73feb43754f0db4d5b733d58fb7cb184b9"
+                  },
+                  {
+                    "path": "ggml-cpu-skylakex.dll",
+                    "size_bytes": 1462272,
+                    "sha256": "f80214f8920dc796c4c670fcc4062f571452e098f5210f983bff8ec9ba4b35a9"
+                  },
+                  {
+                    "path": "ggml-cpu-sse42.dll",
+                    "size_bytes": 892928,
+                    "sha256": "7fd35a4bdb2b368958164f371e05ba1a1b50c7cfc1c1b550e25ea1985896c1f4"
+                  },
+                  {
+                    "path": "ggml-cpu-ssse3.dll",
+                    "size_bytes": 917504,
+                    "sha256": "ce7ee5eaaadf966a205b8a5db716768c3b1f24b9252a3f9ffb0016c710dd30b9"
+                  },
+                  {
+                    "path": "ggml-cpu-x64.dll",
+                    "size_bytes": 898560,
+                    "sha256": "90dbc9ca9e8a85a7439fc5f1d2e04272c59f44ac0ee2c403913bc31b16236d00"
+                  },
+                  {
+                    "path": "ggml-rpc-server.exe",
+                    "size_bytes": 109056,
+                    "sha256": "e3a21c89dd54ea600b7d70507b696bfad7cfeecbae5ab1318fae502acd358c29"
+                  },
+                  {
+                    "path": "ggml-rpc.dll",
+                    "size_bytes": 195584,
+                    "sha256": "7d8b74f0c6117b4078fb72cf01bcdfc8d3f2673f00aa561538898ea80c2ec424"
+                  },
+                  {
+                    "path": "ggml-vulkan.dll",
+                    "size_bytes": 44941312,
+                    "sha256": "46b3c3c694cd115b2801d90531f56dccc5af45faa5f821adf33c8a0332d16446"
+                  },
+                  {
+                    "path": "ggml.dll",
+                    "size_bytes": 62464,
+                    "sha256": "5f60e860f30e97114fa7d72930826a6d16596afa83e7ae71608163f21c1d2450"
+                  },
+                  {
+                    "path": "llama-batched-bench-impl.dll",
+                    "size_bytes": 135168,
+                    "sha256": "348bb23af68f95e8f7cf02d2b14473f0141dbb9a20594cf82687d80ac2f4fd02"
+                  },
+                  {
+                    "path": "llama-batched-bench.exe",
+                    "size_bytes": 10240,
+                    "sha256": "7e197345dd7f4f33308a74927b8613f5ed8fbed8df0b4db7c992011c12285377"
+                  },
+                  {
+                    "path": "llama-batched.exe",
+                    "size_bytes": 40448,
+                    "sha256": "c36f4bcfb19325bcbbd590460fef382ad87ec361f943a0cc43b23deaee416e4e"
+                  },
+                  {
+                    "path": "llama-bench-impl.dll",
+                    "size_bytes": 945664,
+                    "sha256": "1b4fb77e8437aa0be2222f41d3f07a085ca2bccf20466ee43c2d44f36ba9b4f5"
+                  },
+                  {
+                    "path": "llama-bench.exe",
+                    "size_bytes": 10240,
+                    "sha256": "0b664ab2124e641a8d676209419eeda33a0b652ef945e5805230188ed4a5cfe3"
+                  },
+                  {
+                    "path": "llama-cli-impl.dll",
+                    "size_bytes": 2088448,
+                    "sha256": "b06809b3db69d811b113b4a67eb2e6d45cc400de5c3871e1637c04a16dad819f"
+                  },
+                  {
+                    "path": "llama-cli.exe",
+                    "size_bytes": 10240,
+                    "sha256": "f4fe5c8862738b38f8e4bbf031617deb91ce61d22dc9fbd4646303659edfba06"
+                  },
+                  {
+                    "path": "llama-common.dll",
+                    "size_bytes": 10289664,
+                    "sha256": "234333f10bf3c5524193edd38ce8aa032a722028ca3ab84a49a55b9cf8301ede"
+                  },
+                  {
+                    "path": "llama-completion-impl.dll",
+                    "size_bytes": 339456,
+                    "sha256": "d4d871d7addbe3d8798c06ac5375d6a192b2ba8faeb8f1d12a9271bbb5a43f64"
+                  },
+                  {
+                    "path": "llama-completion.exe",
+                    "size_bytes": 10240,
+                    "sha256": "a804b7b600858ccc2b619d152a13221ba5ee862f47b7d67f0e69e2ad0f2d757a"
+                  },
+                  {
+                    "path": "llama-debug.exe",
+                    "size_bytes": 144896,
+                    "sha256": "f4549b410b9eb0fb099204bfd405c51f64774ef53ee02491c3cabb2064a12ef1"
+                  },
+                  {
+                    "path": "llama-diffusion-cli.exe",
+                    "size_bytes": 63488,
+                    "sha256": "007403ecb6cdde3da93e5756b226c6d3cc602e37793cdfe4b573e7b5c4b710bb"
+                  },
+                  {
+                    "path": "llama-embedding.exe",
+                    "size_bytes": 58880,
+                    "sha256": "6f95412a890d68c0e9d5840d408f37e56b6be7873c24662d462d9045f5d712a4"
+                  },
+                  {
+                    "path": "llama-eval-callback.exe",
+                    "size_bytes": 32256,
+                    "sha256": "20a8e924d2d1f60217883d8b4b14fe842e354ac926460c308d92555c24c13d7e"
+                  },
+                  {
+                    "path": "llama-finetune.exe",
+                    "size_bytes": 32256,
+                    "sha256": "741d0d97c184fda2eed6cab10a54f0e5794b1424f209760d3e3148eee4f8dabc"
+                  },
+                  {
+                    "path": "llama-fit-params-impl.dll",
+                    "size_bytes": 111104,
+                    "sha256": "8ca75f02245834ee65431bd683e795ded9b38582d595a5fbd88474024af1e1ca"
+                  },
+                  {
+                    "path": "llama-fit-params.exe",
+                    "size_bytes": 10240,
+                    "sha256": "402fa54656ebc55cff4bba7cfee34a8e4ae990fb8724f5a9b41b807f0f60e959"
+                  },
+                  {
+                    "path": "llama-gemma3-cli.exe",
+                    "size_bytes": 27136,
+                    "sha256": "3d0683bca9a53dd213c1856165c47f9546b1d12b50056b17948e3fe60bdc4372"
+                  },
+                  {
+                    "path": "llama-gen-docs.exe",
+                    "size_bytes": 73728,
+                    "sha256": "40692500d3330b0bda31a54978af59c079135c6390e06611c61206f703b281c1"
+                  },
+                  {
+                    "path": "llama-gguf-hash.exe",
+                    "size_bytes": 65024,
+                    "sha256": "732c71913e4655031df7d8710bedf4b5c1cf8b70a3243ed8f5db5450d3f45a6b"
+                  },
+                  {
+                    "path": "llama-gguf-split.exe",
+                    "size_bytes": 48640,
+                    "sha256": "0bd40f55c56d676b881adb22a21c35d8bf97a98572f0b90030d104f65fc96953"
+                  },
+                  {
+                    "path": "llama-gguf.exe",
+                    "size_bytes": 30208,
+                    "sha256": "5abc1428cb9b4b22ea60f4b1f2e2d805665399542f0bf5ab41442b2a8770603c"
+                  },
+                  {
+                    "path": "llama-idle.exe",
+                    "size_bytes": 32256,
+                    "sha256": "8b615bac9b7134fc9858584b266b5850fbba5f928968102bfca29691c17e7df3"
+                  },
+                  {
+                    "path": "llama-imatrix.exe",
+                    "size_bytes": 197120,
+                    "sha256": "b4f0ed31117654be8f0deb6abb1010c6a0fecfdf8c3db552e07135384038b2f2"
+                  },
+                  {
+                    "path": "llama-kv-mean-center.exe",
+                    "size_bytes": 51200,
+                    "sha256": "255f69b2799f0890b102182ef4be16c9bf9c5abd954ac52444bd1f58cb2a7205"
+                  },
+                  {
+                    "path": "llama-llava-cli.exe",
+                    "size_bytes": 27136,
+                    "sha256": "93869d0f1a24cefcb2691277754230793b7a7a17a57bf63a9e9f180d7d461156"
+                  },
+                  {
+                    "path": "llama-lookahead.exe",
+                    "size_bytes": 43008,
+                    "sha256": "da11b15d9ace134fd4d239a82fcb7a5b4db80eddf0b8a04598ba40819aeb76d2"
+                  },
+                  {
+                    "path": "llama-lookup-create.exe",
+                    "size_bytes": 32256,
+                    "sha256": "3ce44e4a68fd7f5e7efd66de9c4cc0c06d16dbdcea69dae2846c48809e7db1fb"
+                  },
+                  {
+                    "path": "llama-lookup-merge.exe",
+                    "size_bytes": 17920,
+                    "sha256": "0437e063a851c4051bec248027ca058be37ab598e0998b8dbeeb711c679c6cd1"
+                  },
+                  {
+                    "path": "llama-lookup-stats.exe",
+                    "size_bytes": 37376,
+                    "sha256": "55f8751499c0a334ed2687ef8d26113c107cec9b57ee419771ce96a498abdc03"
+                  },
+                  {
+                    "path": "llama-lookup.exe",
+                    "size_bytes": 41984,
+                    "sha256": "7a835910edb3ce455c32be20f010511ada1e94aa65d6fc7ae9799f7c9702b7fc"
+                  },
+                  {
+                    "path": "llama-minicpmv-cli.exe",
+                    "size_bytes": 27136,
+                    "sha256": "c84ed925533628960f870a9bd1d390d14ca459f9e196a0471f99171ed0eb1d45"
+                  },
+                  {
+                    "path": "llama-mtmd-cli.exe",
+                    "size_bytes": 80896,
+                    "sha256": "0896d9ffd4513920ac53ba4edf210f764acc92dea851f902d417098dd13f898e"
+                  },
+                  {
+                    "path": "llama-mtmd-debug.exe",
+                    "size_bytes": 46080,
+                    "sha256": "1bd8396ca5325e23565c21afcd1457c63ab7a9eab43a215c6ad8827f723e583b"
+                  },
+                  {
+                    "path": "llama-mtp-export.exe",
+                    "size_bytes": 24064,
+                    "sha256": "ddbe0a550d37446c73093a6eb68381ea7424451b96c9f6b940a88b9c2c115107"
+                  },
+                  {
+                    "path": "llama-parallel.exe",
+                    "size_bytes": 78848,
+                    "sha256": "d4cb7b80d827390c2dc7a6a5d61f4e19990b01c8692301b0e437278eb18742c5"
+                  },
+                  {
+                    "path": "llama-passkey.exe",
+                    "size_bytes": 42496,
+                    "sha256": "c417e26a6072976b4531fa09213ef65c87d23bb3fdf7b909cf398e620e8c76f2"
+                  },
+                  {
+                    "path": "llama-perplexity-impl.dll",
+                    "size_bytes": 355840,
+                    "sha256": "7101e33b6950722cf3e268e0cd64378464e01230720d10cc1313ec1cd9a5978b"
+                  },
+                  {
+                    "path": "llama-perplexity.exe",
+                    "size_bytes": 10240,
+                    "sha256": "bd51b6ccf2151498951617918dbd6ece219e80f71ee2f2be8da53ea174a7a6ba"
+                  },
+                  {
+                    "path": "llama-quantize-impl.dll",
+                    "size_bytes": 337408,
+                    "sha256": "941131f5f3eb385bf91d7b21ca3413a1f9eec85d853c6e0aefca3ba891d5d031"
+                  },
+                  {
+                    "path": "llama-quantize.exe",
+                    "size_bytes": 10240,
+                    "sha256": "586420a7979bf358bddf7f0b6e3cc075294e7acdee91531dc660551a9e92a0ff"
+                  },
+                  {
+                    "path": "llama-qwen2vl-cli.exe",
+                    "size_bytes": 27136,
+                    "sha256": "a92edb69fc5bbaab65720fd4b3b9917b98e2b73d3bc0ae0a67c787ef941a0a96"
+                  },
+                  {
+                    "path": "llama-results.exe",
+                    "size_bytes": 38400,
+                    "sha256": "3139e6b75749cbd5f9b49ad892dca41bd24d932c16d0f34806cd5b3559764822"
+                  },
+                  {
+                    "path": "llama-retrieval.exe",
+                    "size_bytes": 75776,
+                    "sha256": "1884843a6f0155b9c492d88d435d76a270ef61db2197678fb77999a7817fb482"
+                  },
+                  {
+                    "path": "llama-rs-rollback-multi.exe",
+                    "size_bytes": 27648,
+                    "sha256": "4755adf4f5d020183d3cc6f16e055b6027471f3df2f205d50d7f494fe7bd85f1"
+                  },
+                  {
+                    "path": "llama-rs-rollback.exe",
+                    "size_bytes": 20480,
+                    "sha256": "8c83cf4a121bfd8f85d24b4da6cb513248347091a58f5c6c092d4803270442f5"
+                  },
+                  {
+                    "path": "llama-server-impl.dll",
+                    "size_bytes": 8332800,
+                    "sha256": "ddb2da8ce1961931d0535bc8a808780d451f0649de7da3cd65d83b82a384932a"
+                  },
+                  {
+                    "path": "llama-server.exe",
+                    "size_bytes": 10240,
+                    "sha256": "cd4c1c4ad29090b406438c54d47364e0b8828568d1836461f3fc05ffe405b6ca"
+                  },
+                  {
+                    "path": "llama-simple-chat.exe",
+                    "size_bytes": 28160,
+                    "sha256": "3479de8a03ad8100da6b95c9d28a1dc054f90db828be3ee7e2940a81b505abeb"
+                  },
+                  {
+                    "path": "llama-simple.exe",
+                    "size_bytes": 22528,
+                    "sha256": "2ccacb0d6993108c7eba1f1819c95f03f46143eb9482a640c79cc53fe163fdd5"
+                  },
+                  {
+                    "path": "llama-speculative-simple.exe",
+                    "size_bytes": 41984,
+                    "sha256": "16af6b9bd7bd4de1acce6cbdf886fbdc4181a17dde339699803dcc8ddfe01c61"
+                  },
+                  {
+                    "path": "llama-speculative.exe",
+                    "size_bytes": 66048,
+                    "sha256": "1c8b907561b3cae018657e0fe4b36531771c5988b41e7d8e29bc3d9bd9ee5e85"
+                  },
+                  {
+                    "path": "llama-tokenize.exe",
+                    "size_bytes": 52736,
+                    "sha256": "b8275b1dcdc00ec63c4bf585a30ba9840983b0e0e60ca10b6cad0e6727f816e4"
+                  },
+                  {
+                    "path": "llama-tts.exe",
+                    "size_bytes": 34304,
+                    "sha256": "8e561b62314c14bf4cfebf1f65b1ae93f31fcbd0003b4f0e7a100109b1904a67"
+                  },
+                  {
+                    "path": "llama.dll",
+                    "size_bytes": 3167232,
+                    "sha256": "a3775d4bcb725aa45728f4a3abd7b4260a26c1629f882784f358d7bddcc05a92"
+                  },
+                  {
+                    "path": "llama.exe",
+                    "size_bytes": 69120,
+                    "sha256": "023e82d1b272af2857809dc2375132ffa9ffa50a3b40de3f9ea4beecbe07d130"
+                  },
+                  {
+                    "path": "mtmd.dll",
+                    "size_bytes": 2729984,
+                    "sha256": "33a47728690c7c54bc4054fe2a9d2450f9401f0129160e815f932aa8b99c7031"
+                  }
+                ],
+                "redirect_hosts": [
+                  "release-assets.githubusercontent.com"
+                ],
+                "provenance": "Official signed publisher release, exact asset ID, published SHA256 and all 72 members verified. Embedded official UI b12017 checksum and contents verified; no archive repackaging. Test-only, not production approval."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "blockers": [
+    "Native Vulkan row lacks independently delineated gfx1101 family token and reports unknown PCI identity; do not infer this from a display name or claim cross-runtime correspondence.",
+    "License inventory: four embedded notices identified, but static-vendored and UI third-party attribution not conclusively reviewed."
+  ],
+  "model": {
+    "repo": "prism-ml/Ternary-Bonsai-2-2B-gguf",
+    "revision": "a6032a5089ac27e96be3a80c7b42d1ad0bd89887",
+    "filename": "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+    "sha256": "d5f01a4ecaf49239653308ee732ad1a0c5f802c0ddb997549fc7b694c8b45928",
+    "size_bytes": 517312992,
+    "quant": "PQ2_0",
+    "license": "Apache-2.0"
+  },
+  "source_urls": [
+    "https://github.com/PrismML-Eng/llama.cpp/releases/tag/prism-b12220-41c86f7",
+    "https://github.com/PrismML-Eng/llama.cpp/blob/prism-b12220-41c86f7/LICENSE",
+    "https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/.github/workflows/release-prism.yml",
+    "https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/cmake/license.cmake",
+    "https://github.com/PrismML-Eng/llama.cpp/blob/41c86f7d6d0ab27c5d0529958d7ee7aa3091309f/vendor/cpp-httplib/CMakeLists.txt",
+    "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf"
+  ]
+}

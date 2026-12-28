@@ -16,7 +16,9 @@ import {
   preferredGgufVariantByGroup,
 } from "./variant-presentation.ts";
 
-type OrderableVariant = GgufVariantSizes & {
+import { type GgufRuntimeAwareVariant, requiresQualifiedGgufRuntime } from "../../../../lib/gguf-runtime-requirement.ts";
+
+type OrderableVariant = GgufRuntimeAwareVariant & GgufVariantSizes & {
   filename: string;
   quant: string;
   display_label?: string | null;
@@ -45,9 +47,14 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     tablesStream?: boolean;
   },
 ): Map<string, string> {
-  const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
+  const eligibleGroups = groups.map((group) => ({
+    ...group,
+    variants: group.variants.filter((variant) => !requiresQualifiedGgufRuntime(variant)),
+  }));
+  const preferredByGroup = preferredGgufVariantByGroup(eligibleGroups, defaultVariant);
   const recommended = new Map<string, string>();
-  for (const group of groups) {
+  for (const group of eligibleGroups) {
+    if (group.variants.length === 0) continue;
     const ladderPick =
       hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, fitOf, repoId) : null;
     const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;

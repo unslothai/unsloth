@@ -52,12 +52,60 @@ class Artifact:
 
 
 @dataclass(frozen = True)
+class NativeDependency:
+    filename: str
+    version: str
+    sha256: str
+    signer: str
+
+
+@dataclass(frozen = True)
+class NativeDevice:
+    vendor_id: str
+    device_id: str
+    family: str
+    backend_driver: str
+    ordinal: int
+    description: str
+    dependencies: tuple[NativeDependency, ...]
+
+
+@dataclass(frozen = True)
+class ModelBlob:
+    filename: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen = True)
+class QualifiedModel:
+    repo: str
+    revision: str
+    format: str
+    graph: str
+    model: ModelBlob
+    projector: ModelBlob | None
+    max_context: int
+    parallel: int
+    gpu_layers: int
+
+
+@dataclass(frozen = True)
+class NativeQualification:
+    build: int
+    devices: tuple[NativeDevice, ...]
+    models: tuple[QualifiedModel, ...]
+
+
+@dataclass(frozen = True)
 class Qualification:
     evidence: str
     protocol_verified: bool
     driver: str
     formats: tuple[str, ...]
     graphs: tuple[str, ...]
+    # Legacy fixtures are parseable but cannot become structured launch authority.
+    native: NativeQualification | None = None
 
 
 @dataclass(frozen = True)
@@ -257,15 +305,79 @@ def _artifact(value, tag):
     )
 
 
-def _qualification(value):
-    _fields(value, "evidence protocol_verified driver formats graphs")
+def _hex(value, length):
+    value = _text(value, max_len = length)
+    if not re.fullmatch(r"[0-9a-f]{" + str(length) + "}", value):
+        _fail()
+    return value
+
+
+def _dependency(value):
+    _fields(value, "filename version sha256 signer")
+    filename = _safe_relative(value["filename"])
+    if "/" in filename or not filename.lower().endswith(".dll"):
+        _fail()
+    return NativeDependency(filename, _text(value["version"]), _hex(value["sha256"], 64), _text(value["signer"]))
+
+
+def _native_device(value):
+    _fields(value, "vendor_id device_id family backend_driver ordinal description dependencies")
+    ordinal = value["ordinal"]
+    if type(ordinal) is not int or not 0 <= ordinal < 256:
+        _fail()
+    dependencies = tuple(_dependency(item) for item in _items(value["dependencies"]))
+    if len({item.filename.casefold() for item in dependencies}) != len(dependencies):
+        _fail()
+    return NativeDevice(_hex(value["vendor_id"], 4), _hex(value["device_id"], 4),
+                        _slug(value["family"]), _text(value["backend_driver"]), ordinal,
+                        _text(value["description"]), dependencies)
+
+
+def _model_blob(value):
+    _fields(value, "filename size_bytes sha256")
+    filename = _safe_relative(value["filename"])
+    if "/" in filename or not filename.lower().endswith(".gguf"):
+        _fail()
+    return ModelBlob(filename, _integer(value["size_bytes"], maximum = 64 * 1024**3), _hex(value["sha256"], 64))
+
+
+def _qualified_model(value):
+    _fields(value, "repo revision format graph model projector max_context parallel gpu_layers")
+    repo = _text(value["repo"], max_len = 201)
+    if not _REPOSITORY.fullmatch(repo):
+        _fail()
+    model = _model_blob(value["model"])
+    projector = None if value["projector"] is None else _model_blob(value["projector"])
+    if projector is not None and (projector.filename.casefold() == model.filename.casefold() or projector.sha256 == model.sha256):
+        _fail()
+    return QualifiedModel(repo, _hex(value["revision"], 40), _text(value["format"]), _text(value["graph"]),
+                          model, projector, _integer(value["max_context"], maximum = 2**31-1),
+                          _integer(value["parallel"], maximum = 1024), _integer(value["gpu_layers"], maximum = 2**31-1))
+
+
+def _native_qualification(value, formats, graphs, families):
+    _fields(value, "build devices models")
+    devices = tuple(_native_device(item) for item in _items(value["devices"]))
+    models = tuple(_qualified_model(item) for item in _items(value["models"]))
+    if (not devices or not models or any(device.family not in families for device in devices)
+        or len({(device.vendor_id, device.device_id, device.family, device.backend_driver, device.ordinal) for device in devices}) != len(devices)
+        or len({model.model.sha256 for model in models}) != len(models)
+        or any(model.format not in formats or model.graph not in graphs for model in models)):
+        _fail()
+    return NativeQualification(_integer(value["build"], maximum = 2**31-1), devices, models)
+
+
+def _qualification(value, families):
+    fields = "evidence protocol_verified driver formats graphs"
+    if isinstance(value, dict) and "native" in value:
+        fields += " native"
+    _fields(value, fields)
     if value["protocol_verified"] is not True:
         _fail()
-    return Qualification(
-        _text(value["evidence"]), True, _text(value["driver"]),
-        _strings(value["formats"], nonempty = True),
-        _strings(value["graphs"], nonempty = True),
-    )
+    formats = _strings(value["formats"], nonempty = True)
+    graphs = _strings(value["graphs"], nonempty = True)
+    native = _native_qualification(value["native"], formats, graphs, families) if "native" in value else None
+    return Qualification(_text(value["evidence"]), True, _text(value["driver"]), formats, graphs, native)
 
 
 def _release(value):
@@ -303,10 +415,14 @@ def _release(value):
     if not any(file.path == executable and file.size_bytes > 0
                for artifact in artifacts if artifact.kind == "primary" for file in artifact.files):
         _fail()
+    families = tuple(sorted(_strings(value["device_families"])))
+    qualification = _qualification(value["qualification"], families)
+    if qualification.native is not None and accelerator == "cpu":
+        _fail()  # Structured v1 records describe a verified GPU execution mode.
     return Release(
         _slug(value["key"]), source, tag, _integer(value["reviewed_sequence"]),
-        platform, architecture, accelerator, tuple(sorted(_strings(value["device_families"]))),
-        executable, _qualification(value["qualification"]), artifacts,
+        platform, architecture, accelerator, families,
+        executable, qualification, artifacts,
     )
 
 
@@ -392,6 +508,7 @@ def catalog_options(
     architecture: str,
     accelerators: set[str] | None,
     device_families: set[str] | None = None,
+    release_host_status: dict[str, str] | None = None,
 ):
     """Informational entries never become installable; no default substitution."""
     result = []
@@ -417,6 +534,15 @@ def catalog_options(
                     and not set(release.device_families).intersection(device_families))
             ):
                 status, reason = "unavailable", "This release does not match the host"
+            elif release.qualification.native is not None:
+                # Never infer exact accelerator/device/driver qualification from
+                # the Cartesian product of generic accelerator/family sets.
+                status = (release_host_status or {}).get(release.key, "awaiting_device_validation")
+                if status not in {"eligible", "unavailable", "awaiting_device_validation"}:
+                    _fail()
+                reason = {"eligible": "Reviewed package; local validation is still required",
+                          "unavailable": "This release does not match the verified host",
+                          "awaiting_device_validation": "Exact device and driver compatibility needs validation"}[status]
             elif accelerators is None or (release.device_families and device_families is None):
                 status = "awaiting_device_validation"
                 reason = "Device compatibility needs validation"
@@ -436,7 +562,10 @@ def release_fingerprint(release: Release, catalog_version: int) -> str:
     """Bind a reservation to the exact reviewed catalog version and artifact set."""
     if not isinstance(release, Release) or type(catalog_version) is not int or catalog_version < 1:
         _fail()
-    text = json.dumps({"version": catalog_version, "release": asdict(release)},
+    fields = asdict(release)
+    if fields["qualification"]["native"] is None:
+        del fields["qualification"]["native"]
+    text = json.dumps({"version": catalog_version, "release": fields},
                       sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 

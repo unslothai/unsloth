@@ -824,8 +824,9 @@ export interface LoadProgressResponse {
   /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
    *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
    *  load is in flight; "downloading" has bytes while a managed engine downloads the model, or
-   *  while the load fetches the projector or drafter named in `file`. */
-  phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
+   *  while the load fetches the projector or drafter named in `file`; "preparing_runtime"
+   *  is indeterminate verification and launch preparation before weight reads. */
+  phase: ModelLoadPhase | "starting" | "preparing_runtime" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;

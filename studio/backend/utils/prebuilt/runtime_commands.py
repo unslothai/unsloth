@@ -18,14 +18,27 @@ from utils.prebuilt import runtime_install as jobs
 _MAX_PENDING = 1024
 
 
+def _catalog_rows(manifest,host):
+    from utils.prebuilt.runtime_host_evidence import HostContext
+    if isinstance(host,HostContext):
+        statuses=dict(host.statuses)
+        rows=catalog.catalog_options(manifest,platform=host.platform,architecture=host.architecture,
+            accelerators=None,device_families=None,release_host_status=statuses)
+        for row in rows:
+            if row.get("release_key") in statuses and statuses[row["release_key"]]=="unavailable":
+                row.update(status="unavailable",reason="This release does not match the verified host")
+        return rows
+    system,arch,accelerators,families=host
+    return catalog.catalog_options(manifest,platform=system,architecture=arch,
+        accelerators=accelerators,device_families=families)
+
+
 def resolve_release(manifest, distribution_id, release_key, host):
     distribution = next((item for item in manifest.distributions if item.id == distribution_id), None)
     release = None if distribution is None else next((item for item in distribution.releases if item.key == release_key), None)
     if release is None:
         raise ValueError("Unknown or unavailable reviewed runtime release")
-    system, arch, accelerators, families = host
-    rows = catalog.catalog_options(manifest, platform = system, architecture = arch,
-        accelerators = accelerators, device_families = families)
+    rows = _catalog_rows(manifest,host)
     row = next(item for item in rows if item.get("release_key") == release.key)
     if row["status"] not in {"eligible", "awaiting_device_validation"}:
         raise ValueError("Reviewed runtime release does not match the host")
@@ -179,7 +192,9 @@ class ManagedRuntimeApprovals:
             raise PermissionError("Runtime review belongs to another UI session")
         if record["phase"] != "awaiting_approval" or record["cancel_requested"] or jobs._expired(record):
             raise RuntimeError("Runtime review is no longer pending")
-        _, release, _ = resolve_release(manifest, record["distribution_id"], record["artifact_key"], host)
+        _, release, row = resolve_release(manifest, record["distribution_id"], record["artifact_key"], host)
+        if release.qualification.native is not None and row["status"]!="eligible":
+            raise RuntimeError("Exact runtime host qualification is required before activation")
         with credential_guard():
             jobs._active_job(job_id, release, manifest.version, "awaiting_approval", record["sequence"])
             key = (job_id, record["sequence"])
@@ -204,9 +219,7 @@ def sanitized_job(job):
 def catalog_view(session, manifest, host):
     jobs._binding(session)
     _, registry, records = jobs._snapshot()
-    system, arch, accelerators, families = host
-    rows = catalog.catalog_options(manifest, platform = system, architecture = arch,
-        accelerators = accelerators, device_families = families)
+    rows = _catalog_rows(manifest,host)
     pinned = bool(profiles.stock_paths._environment_override()[1])
     available = {row.get("release_key") for row in rows if row["status"] in {"eligible", "awaiting_device_validation"}}
     managed = []

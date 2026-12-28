@@ -83,7 +83,7 @@ def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_cli
     service = runtime_commands.ManagedRuntimeApprovals()
     monkeypatch.setattr(routes, "_managed_approvals", service)
     monkeypatch.setattr(routes, "_load_managed_catalog", lambda: _parse(_manifest()))
-    monkeypatch.setattr(routes, "_managed_host", lambda: ("windows", "x64", {"vulkan"}, {"gfx1101"}))
+    monkeypatch.setattr(routes, "_managed_host", lambda *args, **kwargs: ("windows", "x64", {"vulkan"}, {"gfx1101"}))
     calls = []
     monkeypatch.setattr(routes, "_dispatch_managed_stage", lambda *args: calls.append(("stage", args)))
     monkeypatch.setattr(routes, "_dispatch_managed_activation", lambda *args: calls.append(("activate", args)))
