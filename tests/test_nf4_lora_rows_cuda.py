@@ -787,6 +787,7 @@ def test_a_chain_is_unpacked_only_by_the_thread_about_to_record(stand_in, monkey
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", False)
     dense = lambda *args, **kwargs: _on_card(128, 128)
     monkeypatch.setattr(U, "fast_dequantize", dense)
+    monkeypatch.setattr(U, "_host_matmul_4bit", lambda X, *_: _on_card(*X.shape[:-1], 128))
 
     def launches():
         x, n = _on_card(32, 1, 128), U.SHIM_ROWS_STATS["one"]
