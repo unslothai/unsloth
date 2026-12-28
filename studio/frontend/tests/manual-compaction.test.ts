@@ -613,7 +613,7 @@ test("the compact menu item binds its action, icon and busy state", () => {
 test("a queued compaction reads as queued, can be cancelled, and is announced", () => {
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
   // Never the finished label before the request has run, on either backend.
-  assert.match(divider, /label=\{cloud \? "Summarizes on next message" : "Compacts on next message"\}/);
+  assert.match(divider, /label=\{cloud \? "Summarizes the chat on your next message" : "Shortens the chat on your next message"\}/);
   assert.match(divider, /data-compaction-pending=\{pending \? "true" : undefined\}/);
   assert.match(divider, /border-dashed/);
   // Plain text: the finished marker keeps the hover details, the queued one opens nothing.

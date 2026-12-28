@@ -42,14 +42,14 @@ export const CompactionDivider: FC<
       <DividerRule
         className={className}
         pending={true}
-        label={cloud ? "Summarizes on next message" : "Compacts on next message"}
+        label={cloud ? "Summarizes the chat on your next message" : "Shortens the chat on your next message"}
         action={
           onCancel ? (
             <button
               type="button"
               data-slot="compaction-divider-cancel"
               onClick={onCancel}
-              aria-label={cloud ? "Cancel summary" : "Cancel compaction"}
+              aria-label={cloud ? "Cancel summary" : "Cancel shortening"}
               className="relative shrink-0 rounded-full px-1.5 py-1 leading-none underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
               Cancel
@@ -89,16 +89,16 @@ export const CompactionDivider: FC<
           value={dropped}
         />
         {recalled > 0 && (
-          <DetailRow label="Passages recalled" value={recalled} />
+          <DetailRow label="Older parts brought back" value={recalled} />
         )}
         {before !== undefined && after !== undefined && (
           <>
             <DetailRow
-              label="Prompt tokens"
-              value={`${before.toLocaleString()} → ${after.toLocaleString()}`}
+              label="Chat size"
+              value={`${before.toLocaleString()} → ${after.toLocaleString()} tokens`}
             />
             <p className="text-muted-foreground leading-snug">
-              Measured at this compaction. The context bar shows the current size.
+              Before and after the summary. New messages and tool calls add to it, so the token count at the top shows the size right now.
             </p>
           </>
         )}
@@ -117,7 +117,7 @@ const DividerRule: FC<{
 }> = ({
   children,
   className = "mb-6",
-  label = "Context compacted",
+  label = "Older messages dropped",
   kind,
   pending = false,
   action,

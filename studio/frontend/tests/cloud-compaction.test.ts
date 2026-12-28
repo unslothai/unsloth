@@ -157,7 +157,7 @@ test("the thread says whether history was summarized or had to be dropped", () =
   assert.equal(compactionNoticeKind({ ...fit, summary_failed: true }), "dropped-after-failed-summary");
   assert.equal(compactionNoticeKind({ ...fit, summary_failed: false }), "dropped");
   assert.notEqual(COMPACTION_NOTICE_LABEL.summarized, COMPACTION_NOTICE_LABEL.dropped);
-  assert.equal(COMPACTION_NOTICE_LABEL.compacted, "Context compacted");
+  assert.equal(COMPACTION_NOTICE_LABEL.compacted, "Older messages dropped");
 
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
   assert.match(divider, /label=\{COMPACTION_NOTICE_LABEL\[kind\]\}/);
@@ -243,6 +243,7 @@ test("the summary divider names the moment its prompt count was taken, not the c
   assert.equal(markers?.[0].truncation.prompt_tokens_after, 598);
 
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
-  assert.match(divider, /label="Prompt tokens"/);
-  assert.match(divider, /Measured at this compaction\. The context bar shows the current size\./);
+  assert.match(divider, /label="Chat size"/);
+  assert.match(divider, /→ \$\{after\.toLocaleString\(\)\} tokens`/);
+  assert.match(divider, /Before and after the summary\. New messages and tool calls add to it, so the token count at the top shows the size right now\./);
 });
