@@ -160,17 +160,21 @@ def test_while_one_size_compiles_no_picture_waits_and_the_first_size_stays_compi
 def test_a_compile_never_stops_inside_a_guard_check():
     """Dynamo holds a lock of the compiled code there: a picture of a compiled size would wait for it forever."""
 
-    def frame_in(module, source):
-        space = {"__name__": module, "sys": __import__("sys")}
+    def frame_in(module, source, **names):
+        space = {"__name__": module, "sys": __import__("sys"), **names}
         exec(source, space)
         return space["run"]()
 
     nested = "def run():\n    def fn(x):\n        return sys._getframe()\n    return fn(1)"
     checks = "def check(x):\n    return sys._getframe()\nrun = lambda: check(1)"
     plain = "def run():\n    return sys._getframe()"
-    assert bg._checks_guards(frame_in("torch._dynamo.guards", nested))
-    assert bg._checks_guards(frame_in("torch._dynamo.guards", checks))
-    assert not bg._checks_guards(frame_in("torch._dynamo.guards", plain))
+    assert bg._blocks_compiled_calls(frame_in("torch._dynamo.guards", nested))
+    assert bg._blocks_compiled_calls(frame_in("torch._dynamo.guards", checks))
+    assert not bg._blocks_compiled_calls(frame_in("torch._dynamo.guards", plain))
+
+    fx = "torch.fx._symbolic_trace"
+    assert bg._blocks_compiled_calls(frame_in(fx, plain, _is_fx_tracing_flag = False))
+    assert not bg._blocks_compiled_calls(frame_in(fx, plain))  # torch 2.14 and later: per thread
 
     def stack(*names):
         frame = SimpleNamespace(

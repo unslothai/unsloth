@@ -419,11 +419,14 @@ _FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
 _FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
 
 
-def _checks_guards(frame: Any) -> bool:
-    if frame.f_globals.get("__name__") != "torch._dynamo.guards":
-        return False
-    code = frame.f_code
-    return code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname
+def _blocks_compiled_calls(frame: Any) -> Optional[str]:
+    name, code = frame.f_globals.get("__name__"), frame.f_code
+    if name == "torch._dynamo.guards":
+        if code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname:
+            return "a guard check"
+    elif name == "torch.fx._symbolic_trace" and "_is_fx_tracing_flag" in frame.f_globals:
+        return "an fx trace"  # below torch 2.14 this flag is process-wide and makes every compiled call raise
+    return None
 
 
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
@@ -455,7 +458,7 @@ def _freeze_tool() -> Optional[int]:
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
-                _checks_guards,
+                _blocks_compiled_calls,
                 _holds_lock,
                 _lock_spans,
                 _compile_lock_owned,
@@ -542,7 +545,7 @@ def _freeze_refusal(
         depth += 1
     for g in reversed(chain):
         if refusal is None:
-            refusal = "a guard check" if later and _checks_guards(g) else _frame_refusal(g)
+            refusal = (_blocks_compiled_calls(g) if later else None) or _frame_refusal(g)
         if not inside:
             inside = (g.f_globals.get("__name__") or "").startswith(roots)
         if memo is not None:
@@ -1262,10 +1265,6 @@ def picture_sizes(
         return None
     if not getattr(module, "_unsloth_bg_yield", False):
         return None
-    from torch.fx import _symbolic_trace
-
-    # Before this flag was per thread, a compiled call beside a trace raised an error.
-    resident = resident and hasattr(_symbolic_trace, "_is_fx_tracing_tls")
     return PictureSizes(module, first, logger, seed_dir, resident)
 
 
