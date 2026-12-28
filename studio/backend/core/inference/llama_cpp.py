@@ -6606,7 +6606,6 @@ class _AsAutoTry(NamedTuple):
     own_settings: bool = False
     all_auto: bool = False
     only_load: bool = False
-    # False for `unsloth studio --parallel N`: a count set there is the user's too.
     studio_slots: bool = False
 
 
@@ -6663,7 +6662,6 @@ class _AsAutoPlan(Exception):
         )
 
     def _picks_autos_drafter(self, auto: _LaunchFacts, same: bool) -> bool:
-        """The drafter Auto takes was picked by hand and no slot count: the slots are Auto's to choose too."""
         return (
             same
             and self.now.auto_draft
@@ -6671,7 +6669,6 @@ class _AsAutoPlan(Exception):
             and self.now.studio_slots
             and not self.now.ubatch_cap
             and not self.now.extra_args
-            # Fewer slots and nothing for them is no gain.
             and (auto.ubatch > self.own.ubatch or auto.ctx > self.own.ctx)
             and self._set_values_kept(auto)
         )

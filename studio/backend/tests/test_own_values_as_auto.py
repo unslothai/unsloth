@@ -215,7 +215,6 @@ def test_autos_drafter_by_hand_gets_autos_slots(plans):
         assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
         assert before[2] != auto[2]
     assert _facts(on[IQ3_24 + "drafter"])[1:3] == (186112, 1)
-    # The slots are the user's as soon as a count was set, for the load or with `studio --parallel`.
     for name, slots in (("drafter_4slots", 4), ("drafter_server8", 8)):
         cell = IQ3_24 + name
         assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == slots
@@ -442,7 +441,6 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
         for other in ({"draft_kind": "draft-dflash"}, {"drafter": False, "draft_kind": ""}):
             assert _verdict(L._AsAutoPlan(own, tries), auto._replace(**other), 0) == "own"
             assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
-    # Every set value is Auto's own: its slots too, unless a count or another micro-batch was set.
     more = own._replace(slots = 4, ctx = 2 * own.ctx, ubatch = own.ubatch // 2)
     whole = L._AsAutoTry(auto_draft = True, all_auto = True, studio_slots = True)
     assert _verdict(L._AsAutoPlan(more, (whole,)), auto, 0) == "auto"
