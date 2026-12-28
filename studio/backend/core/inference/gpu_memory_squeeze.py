@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Warns when another program's GPU memory use makes Windows move part of the model into system RAM and slow it."""
 
 from __future__ import annotations
 
@@ -80,7 +79,6 @@ def card_use(
 
 
 def _own_pids() -> set[int]:
-    """Studio and what it started: an image model beside the chat is no other program."""
     pids = {os.getpid()}
     try:
         import psutil
@@ -138,8 +136,6 @@ def is_busy(slots: Any) -> bool:
 
 
 class MemorySqueezeMonitor:
-    """``squeezed`` turns true once the squeeze lasted ``hold_s`` of work, and false when the memory is back."""
-
     def __init__(
         self,
         *,
@@ -195,7 +191,6 @@ class MemorySqueezeMonitor:
         try:
             busy = is_busy(self._read_slots())
         except Exception:
-            # A server under this load may answer late; that is no reason to stop.
             busy = False
         if not busy:
             return

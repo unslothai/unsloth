@@ -17,7 +17,6 @@ export type SqueezeStatus = {
   gpu_memory_squeezed?: boolean | null;
 };
 
-/** Asks the backend while a reply runs for more than 30 s and when it ends, and tells once until the memory is back. */
 export function watchGpuMemory(
   store: RunningStore,
   readStatus: () => Promise<SqueezeStatus>,
@@ -60,7 +59,6 @@ export function watchGpuMemory(
     turn += 1;
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    // The memory may have been free since the last reply: the backend answers true again only after 30 s of work.
     if (now && toldFor !== null) void check(turn);
     else if (now) schedule(FIRST_CHECK_MS);
     else if (watched) void check(turn);
