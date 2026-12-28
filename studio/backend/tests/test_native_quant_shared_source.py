@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import pytest
@@ -305,14 +306,25 @@ def test_a_reused_window_address_reads_the_current_mapping(tmp_path, monkeypatch
     sources.close()
 
 
-def test_shared_copy_sources_hold_no_descriptor_between_views(tmp_path, monkeypatch, rocm_mapping):
-    import os
+def _open_in(folder):
+    """Only the descriptors under test: other threads open and close files of their own."""
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        count += target.startswith(str(folder)) or target.endswith("/pagemap")
+    return count
 
+
+def test_shared_copy_sources_hold_no_descriptor_between_views(tmp_path, monkeypatch, rocm_mapping):
     from core.inference.rocm_shared_mapping import SharedCopySources
 
     dit, _whole = _mapped_dit(tmp_path)
-    before = len(os.listdir("/proc/self/fd"))
+    folder = tmp_path.resolve()
+    before = _open_in(folder)
     sources = SharedCopySources()
     assert sources.view(dit.get_submodule("blocks.0.q").weight) is not None
     del sources  # an interrupted build never calls close()
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert _open_in(folder) == before

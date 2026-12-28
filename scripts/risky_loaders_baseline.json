@@ -763,6 +763,14 @@
       "reason": "Loads import_fixes.py from the installed unsloth package's own directory (find_spec('unsloth')), never a model or download path."
     },
     {
+      "file": "studio/backend/utils/upright.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f228ab874c30df06",
+      "count": 1,
+      "reason": "Loads image_orientation.py from the installed unsloth_zoo package's own directory (find_spec('unsloth_zoo')), never a model or download path."
+    },
+    {
       "file": "studio/backend/utils/utils.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -867,6 +875,14 @@
       "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
     },
     {
+      "file": "unsloth/_compressed_shards.py",
+      "rule": "unsafe-deserialize",
+      "sink": "torch.load",
+      "digest": "5b8674d40007ecb4",
+      "count": 1,
+      "reason": "Reads only the tensor names of the 16-bit merge that this export has just written, inside its folder, with weights_only=True: no pickled code runs."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -929,6 +945,14 @@
       "digest": "445f54e7d77abe6c",
       "count": 1,
       "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "94861e54317b54a5",
+      "count": 1,
+      "reason": "Loads our own unsloth/_plain_rpds.py from this package's folder by a constant name, in place of rpds while Smart App Control is on."
     },
     {
       "file": "unsloth/_windows_without_scipy.py",

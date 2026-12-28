@@ -58,6 +58,7 @@ _oauth_token_store = None
 _account_oauth_token_stores: dict[str, Any] = {}
 _oauth_refresh_locks: dict[Any, threading.Lock] = {}
 _oauth_refresh_locks_guard = threading.Lock()
+_oauth_callback_ports: set[int] = set()
 
 
 def _managed_mcp_restricted() -> bool:
@@ -1412,6 +1413,46 @@ def _scoped_client_metadata_type():
     return ScopedClientMetadata
 
 
+def _reuse_registered_redirect_port(auth, host: str) -> None:
+    authorize = getattr(auth, "_perform_authorization", None)
+    if authorize is None or host not in OAUTH_CALLBACK_HOSTS:
+        return
+
+    @wraps(authorize)
+    async def _perform_authorization():
+        # Some servers match the entire registered URI, including the loopback port.
+        saved = getattr(auth.context.client_info, "redirect_uris", None)
+        port = saved[0].port if saved else None
+        if not port or str(saved[0]) != f"http://{host}:{port}/callback":
+            return await authorize()
+        # FastMCP awaits the authorization server before starting its own listener.
+        with _oauth_refresh_locks_guard:
+            claimed = port not in _oauth_callback_ports
+            if claimed:
+                _oauth_callback_ports.add(port)
+        if not claimed:
+            return await authorize()
+        metadata = auth.context.client_metadata
+        fresh_port, fresh_uris = auth.redirect_port, metadata.redirect_uris
+        try:
+            try:
+                probe = await asyncio.get_running_loop().create_server(
+                    asyncio.Protocol, host, port, start_serving = False
+                )
+            except OSError:
+                return await authorize()
+            probe.close()
+            metadata.redirect_uris = [saved[0]]
+            auth.redirect_port = port
+            return await authorize()
+        finally:
+            auth.redirect_port, metadata.redirect_uris = fresh_port, fresh_uris
+            with _oauth_refresh_locks_guard:
+                _oauth_callback_ports.remove(port)
+
+    auth._perform_authorization = _perform_authorization
+
+
 def _oauth(
     url: str,
     oauth_client_id: Optional[str] = None,
@@ -1466,6 +1507,10 @@ def _oauth(
             auth, None if oauth_isolated else oauth_server_id, oauth_session
         )
     else:
+        if not oauth_client_id:
+            _reuse_registered_redirect_port(
+                auth, oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
+            )
         _share_signin_link(auth)
     return auth
 
@@ -2617,9 +2662,17 @@ def close_mcp_sessions(
 
 
 def close_mcp_scopes(matches) -> None:
+    _close_sessions_where(lambda key: key[2] and matches(key[2]))
+
+
+def close_remote_mcp_sessions() -> None:
+    _close_sessions_where(lambda key: not is_stdio(key[0]))
+
+
+def _close_sessions_where(matches) -> None:
     idle = []
     with _mcp_sessions_lock:
-        for key in [k for k in _mcp_sessions if k[2] and matches(k[2])]:
+        for key in [k for k in _mcp_sessions if matches(k)]:
             session = _mcp_sessions.pop(key)
             _discard_key_lock(key)
             session.defunct = True
@@ -3822,6 +3875,10 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
 
 
 _RESTARTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESTARTED", default = False)
+# Whether the app itself reported an error; None when it never answered.
+APP_FAILED: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "mcp_app_failed", default = None
+)
 OUTCOME_UNKNOWN = (
     "It had already been sent, so it may have taken effect. Check before calling it again."
 )
@@ -4149,8 +4206,11 @@ def call_tool_sync(
                 f"{REFUSED_ADVICE}"
             )
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
+        if _is_tool_error(exc) or _is_protocol_error(exc):
+            APP_FAILED.set(True)
         return f"Error: MCP tool '{name}' failed: {_call_failure(exc, url)}{_after_sending(exc)}"
 
+    APP_FAILED.set(bool(getattr(result, "is_error", False)))
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
@@ -4261,6 +4321,8 @@ def _ui_request_sync(
         _hide_address(exc, url)
         if refused:
             raise McpAccessRefused(refused[0]) from exc
+        if _is_protocol_error(exc):
+            APP_FAILED.set(True)
         raise
 
 
@@ -4277,12 +4339,14 @@ def call_tool_structured_sync(
 
 def read_resource_sync(url: str, headers: Optional[dict], uri: str, **kw) -> dict:
     dispatch = lambda client: client.read_resource(uri)  # noqa: E731
-    return _resource_contents(
+    contents = _resource_contents(
         _ui_request_sync(
             url, headers, f"MCP resource '{uri}'", dispatch, rpc = ("resources/read", uri), **kw
         ),
         uri,
     )
+    APP_FAILED.set(False)
+    return contents
 
 
 def _resource_contents(blocks: Any, uri: str) -> dict:

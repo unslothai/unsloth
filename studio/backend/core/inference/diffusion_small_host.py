@@ -398,10 +398,13 @@ def _capped(value: Optional[int], limit: int) -> Optional[int]:
     return limit if value is None else min(value, limit)
 
 
-def host_ram_mib() -> tuple[Optional[int], Optional[int]]:
-    from .diffusion_memory import _available_system_memory_mib, _host_ram_capacity_mib
+def host_ram_mib(keep_mib: int = 0) -> tuple[Optional[int], Optional[int]]:
+    """Total and free RAM; ``keep_mib``: mapped weights that stay in use, which a container limit counts as used."""
+    from .diffusion_memory import _allocatable_host_memory_mib, _host_ram_capacity_mib
+
     limit = _host_ram_limit_mib()
-    return _capped(_host_ram_capacity_mib(), limit), _capped(_available_system_memory_mib(), limit)
+    free = _allocatable_host_memory_mib(keep_mib)
+    return _capped(_host_ram_capacity_mib(), limit), _capped(free, limit)
 
 
 def host_commit_mib() -> Optional[int]:
@@ -1505,9 +1508,9 @@ def _prefetch_budget_bytes(device: Any) -> int:
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = cuda_mem_get_info(device)
         reserve = user_budget_reserve_bytes(device, total)
         free = max(0, int(free) - reserve)
         if reserve > 0 and free < _PREFETCH_MIN_BYTES:

@@ -6,6 +6,15 @@ import type { HubSource } from "@/lib/hf-endpoint";
 import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
+const BACKUP_ENTRIES: TranslationKey[] = [
+  "settings.data.backup.sectionTitle",
+  "settings.data.backup.make",
+  "settings.data.backup.schedule",
+  "settings.data.backup.media",
+  "settings.data.backup.folder",
+  "settings.data.backup.list",
+];
+
 /** Tab names always match, so tabs without translatable rows stay reachable. */
 export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   accounts: [
@@ -17,6 +26,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   general: [
     "settings.general.account",
     "settings.general.password",
+    "settings.general.devices.label",
     "settings.general.huggingFaceToken",
     "settings.appearance.language.title",
     "settings.appearance.language.label",
@@ -55,6 +65,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.downloads.auto",
     "settings.general.uploads.sectionTitle",
     "settings.general.uploads.maxUploadSize",
+    "settings.general.network.sectionTitle",
+    "settings.general.network.proxy",
     "settings.general.resetPreferences.sectionTitle",
     "settings.general.resetPreferences.label",
   ],
@@ -195,6 +207,10 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "paidPicture.setting",
+    "settings.chat.webSearch.title",
+    "settings.chat.webSearch.results",
+    "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
     "settings.chat.inlineEditResponse",
@@ -276,6 +292,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedChats",
     "settings.data.archiveAllChats",
     "settings.data.confirmBeforeDeleting",
+    "settings.data.confirmDeletingMessages",
     "settings.data.sandboxFiles",
     "settings.data.deletionSection",
     "settings.data.archives",
@@ -285,6 +302,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
     "settings.chat.clearAllChats",
+    ...BACKUP_ENTRIES,
   ],
   "import-export": [
     "settings.importExport.title",
@@ -532,6 +550,7 @@ const FULL_INSTALL_ENTRY: TranslationKey = "settings.general.fullInstall.label";
 
 // owner-only rows on tabs visible to every account.
 const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
+  ...BACKUP_ENTRIES,
   "settings.resources.storage.projectsFolder.label",
   "settings.general.mlWarmup.sectionTitle",
   "settings.general.mlWarmup.hardwareLabel",
@@ -547,6 +566,10 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.modelAutoSwitch.keepKv",
   "settings.chat.toolResultLimit",
   "settings.chat.firstTokenLabel",
+  "settings.general.network.sectionTitle",
+  "settings.general.network.proxy",
+  "settings.chat.webSearch.results",
+  "settings.chat.webSearch.blocked",
 ]);
 
 export function renderedSearchEntries(
@@ -590,6 +613,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.general.modelAutoSwitch.keepKv":
     "settings.general.modelAutoSwitch.keepKvKeywords",
   "settings.general.power.keepAwake": "settings.general.power.keepAwakeKeywords",
+  "settings.general.devices.label": "settings.general.devices.keywords",
+  "settings.general.network.proxy": "settings.general.network.keywords",
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",

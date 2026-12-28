@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import threading
@@ -764,6 +765,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         estimate_safetensors_dense_mib,
         file_size_mib,
     )
+    from core.inference.diffusion_own_files import own_file_for, own_file_load
     from core.inference.mac_native_route import gguf_outgrows_torch
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX
 
@@ -774,6 +776,15 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     fam = detect_family_for_pick(repo, name, request.family_override)
     if fam is None:
         return None
+    own = own_file_for(fam, repo, name) if kind == "single_file" else None
+    if own is not None:
+        try:
+            load = own_file_load(own, fam, request.base_repo)
+        except ValueError:
+            return None
+        request, repo, name, kind = copy.copy(request), load["repo_id"], None, "pipeline"
+        request.model_path, request.gguf_filename, request.base_repo = repo, None, None
+        request.transformer_quant, request.transformer_prequant_path = own.scheme, own
     blocker = mlx_load_blocker(
         transformer_quant = getattr(request, "transformer_quant", None),
         text_encoder_quant = getattr(request, "text_encoder_quant", None),
@@ -1658,7 +1669,7 @@ def refuse_unless_fits(
     need_mib: Optional[dict] = None,
     cancel: Any = None,
 ) -> None:
-    """Mutates nothing; gives up on cancel: a lock-holding evictor awaits our drain."""
+    """Unloads no model; gives up on cancel: a lock-holding evictor awaits our drain."""
     from utils.account_context import current_account_id
 
     while not arb._lock.acquire(timeout = 0.05):
@@ -1731,6 +1742,22 @@ def _release_video_dense_weights(owner: str) -> None:
         logger.warning("gpu_residency: could not release the video dense weights: %s", exc)
 
 
+def _release_image_copy(owner: str, target: Optional[Iterable[int]]) -> None:
+    if owner == arb.DIFFUSION:
+        return
+    engine = getattr(sys.modules.get("core.inference.diffusion"), "_diffusion_backend", None)
+    release = getattr(engine, "release_card_copy", None)
+    if not callable(release):
+        return
+    try:
+        release(
+            f"a {_MEDIA_KIND.get(owner, owner)} model",
+            lambda ordinal: _overlaps(arb.physical_gpu_ids([ordinal]), target),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_residency: could not release the image model's copy: %s", exc)
+
+
 def coreside_locked(
     owner: str,
     *,
@@ -1749,6 +1776,7 @@ def coreside_locked(
         if gpu_ids is not None
         else (frozenset(need_mib) if need_mib else None)
     )
+    _release_image_copy(owner, target)
     overlap = [
         name for name, gpus in arb._view().items() if name != owner and _overlaps(gpus, target)
     ]

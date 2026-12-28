@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torch decode of sd.cpp's FLUX.2 latents on CPU-only hosts (default x86-64)."""
+"""Torch decode of sd.cpp's FLUX.2 latents on CPU-only hosts, off unless UNSLOTH_SD_CPP_TORCH_VAE=1."""
 
 from __future__ import annotations
 
@@ -18,9 +18,7 @@ from typing import Any, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 ENV = "UNSLOTH_SD_CPP_TORCH_VAE"
-_DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
-# ggml decoded faster on ARM (Neoverse N2): aarch64 is opt-in.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
 # Families with FLUX.2's 128-channel patchified final latent.
 FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
@@ -36,21 +34,8 @@ _EPOCH = [0]
 
 
 def enabled() -> bool:
-    value = (os.environ.get(ENV) or "").strip().lower()
-    if value in _DISABLE_TOKENS:
-        return False
-    return value in _FORCE_TOKENS or _measured_host()
-
-
-def _measured_host() -> bool:
-    """Excludes emulated x64 Python on Windows ARM: sd-server is native there."""
-    if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
-        return False
-    if platform.system() != "Windows":
-        return True
-    from core.inference.wsl_host import native_machine
-
-    return native_machine() == "x86_64"
+    """Only on request: the engine's Winograd decode is faster."""
+    return (os.environ.get(ENV) or "").strip().lower() in _FORCE_TOKENS
 
 
 def applies(state: Any, *, layers: Optional[int] = None) -> bool:
@@ -174,11 +159,15 @@ def decode_bytes(width: int, height: int) -> int:
     return int(width) * int(height) * _DECODE_BYTES_PER_PIXEL + _DECODE_FIXED_BYTES
 
 
-def fits_host_ram(width: int, height: int) -> bool:
-    """True if RAM is unknown; Windows also caps by commit headroom."""
+def fits_host_ram(
+    width: int,
+    height: int,
+    keep_mib: int = 0,
+) -> bool:
+    """True if RAM is unknown; Windows also caps by commit headroom. ``keep_mib``: the engine's mapped denoiser."""
     try:
         from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
-        available = host_ram_mib()[1]
+        available = host_ram_mib(keep_mib)[1]
         commit = host_commit_mib()
     except Exception:  # noqa: BLE001 -- unreadable is "cannot tell", as for the other host-RAM gates
         return True

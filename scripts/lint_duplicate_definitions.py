@@ -4,49 +4,26 @@
 
 """Refuse a name bound twice in one scope of a Python file.
 
-This exists for one failure mode: merge resolution. When git splits a function into a
-conflict over part of its body, the remainder can auto-merge below the resolved region
-as an ordinary addition, leaving two complete top-level copies of it. Nothing about the
-result looks wrong. Both copies are valid Python, so `compileall` passes. Ruff's rule set
-here (E9 / F63 / F7 / F82) does not include F811, and F811 would not fire on a duplicated
-constant or on a name repeated inside a single `from x import a, a` anyway. The two copies
-routinely differ only in their comments, so reading the diff does not flag it either.
+Made for merges: when git splits a function into a conflict, the rest can auto-merge below it and
+leave two complete copies. That is valid Python, and ruff's rules here (E9 / F63 / F7 / F82) do not
+see it. The second copy wins silently and the first is dead code.
 
-What it costs when it slips through is either everything or nothing, and nothing is worse:
-
-  - everything: the second copy runs a registration decorator again and the whole suite
-    fails to COLLECT, which at least stops the branch.
-  - nothing: the second copy silently wins, the first is dead code, and the tests that
-    covered the first now cover neither.
-
-Two checks, both AST-only. A regex cannot do this job -- a stray paren inside a comment is
-enough to make a hand-rolled scanner truncate and under-report, which is how the first of
-these landed.
+Two checks on the AST:
 
   1. duplicate definition -- def / async def / class / ALL_CAPS assignment bound twice as a
      DIRECT child of the same module or class body.
   2. duplicate import binding -- a name imported twice inside one `from x import a, a`, or
      twice from the same module by two separate statements.
 
-Deliberately narrow, so a finding is always worth acting on:
+Not findings:
 
-  - Branches are scanned INDEPENDENTLY of each other. One definition per branch of an
-    if/else, or a fallback import in try/except, is the normal conditional idiom and stays
-    clean; two copies inside ONE branch is the same merge damage as anywhere else.
-  - @typing.overload is exempt: any number of copies is legitimate. The accessor family is
-    exempt PER KIND -- one @x.setter, one @x.deleter, one @x.getter -- so a second accessor
-    of the same kind is still a finding. A bare @property is NOT exempt at all, since it is
-    the FIRST binding of the name and two of them are ordinary merge damage.
-  - Assignments are ALL_CAPS only, and `X = frozenset(X)` style self-transforms are exempt.
-    A lowercase module-level name being rebound is common enough to be noise.
-  - A DECORATED `def _` binds nothing: `@torch.library.register_fake(...) def _(...)` and
-    `@singledispatch` `@f.register def _(...)` hand the function to the decorator and never
-    read the name back, so neither copy is dead. An undecorated `def _` twice is still a finding.
-  - Imports are keyed on the name they BIND, with one carve-out: an IMPLICIT binding takes
-    whatever its source is called, so two of them from different sources are the ordinary
-    `import urllib.parse` / `import urllib.request` and `from a import x` / `from b import x`
-    shapes and stay legitimate. An explicit `as` alias is a name the author chose, so a second
-    binding of it is always a dead first binding.
+  - One definition per branch of an if/else or try/except; two copies inside ONE branch count.
+  - @typing.overload, and one accessor per kind (@x.setter, @x.deleter, @x.getter). A bare
+    @property is the FIRST binding, so two of them are a finding.
+  - Assignments that are not ALL_CAPS, and `X = frozenset(X)` style self-transforms.
+  - A DECORATED `def _`: the decorator keeps the function. An undecorated `def _` twice counts.
+  - Two implicit import bindings from different sources, as `import urllib.parse` and
+    `import urllib.request`. An explicit `as` alias bound twice is a finding.
 
 Exit codes: 0 = clean, 1 = findings, 2 = usage error.
 
@@ -55,10 +32,8 @@ Run from repo root:
   python3 scripts/lint_duplicate_definitions.py unsloth studio        # paths or dirs
   python3 scripts/lint_duplicate_definitions.py --before SHA --after SHA FILE.py [FILE.py ...]
 
-In --before/--after mode both revisions are scanned and their findings compared by identity,
-so a finding fails only if the diff INTRODUCED it. A duplicate that was already there is
-printed and does not fail, which keeps the gate on the branch that creates one without
-blocking an unrelated branch that touches the same file.
+--before/--after scans both revisions and fails only for a finding that the diff INTRODUCED;
+older ones are printed.
 """
 
 from __future__ import annotations

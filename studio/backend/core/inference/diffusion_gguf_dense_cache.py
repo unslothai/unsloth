@@ -11,6 +11,7 @@ import time
 import types
 import weakref
 from typing import Any, Callable, Optional
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE"
@@ -122,7 +123,11 @@ def device_memory(device: Any) -> Optional[tuple[int, int]]:
         backend = getattr(torch, kind, None)
         if backend is None or not backend.is_available():
             return None
-        free, total = backend.mem_get_info(device)
+        if kind == "cuda":
+            from .diffusion_memory import cuda_mem_get_info as reading
+        else:
+            reading = backend.mem_get_info
+        free, total = reading(device)
         return int(free), int(total)
     except Exception:  # noqa: BLE001
         return None
@@ -452,10 +457,13 @@ def release_kept(reason: str, *, refill: bool = True) -> int:
         state = _installed_state(model)
         if state is None:
             continue
+        nbytes = kept_bytes(model)
         if not refill:
             with state.lock:
+                slower = bool(nbytes) or not state.full
                 state.full = state.refused = True
-        nbytes = kept_bytes(model)
+            if slower:
+                media_load_ids.forget_key("video")  # only video models are guarded
         if not nbytes:
             continue
         invalidate(model)

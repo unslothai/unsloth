@@ -102,9 +102,11 @@ export interface VideoStatus {
   load_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
+  baked_lora_files?: Record<string, string>;
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
+  lora_change_in_place?: boolean;
   switchable_loras?: string[];
   multi_gpu?: MultiGpuStatus | null;
 }

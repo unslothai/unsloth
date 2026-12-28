@@ -28,6 +28,54 @@ STATS = {
 _ENV = os.environ.get("UNSLOTH_GGUF_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where it was timed against today's kernels.
 _ROWS = {86: 32, 89: 32, 120: 32}
+# Where one launch was faster than the kernels before it in replayed CUDA graphs (RTX 3090, 4060 Ti, 5060 Ti, rank 16):
+# capability, ggml type, LoRA | 1 row | 2 to 8 | 9 to 16 | 17 to 32: least and most N * K, most N, most K; - never, * any
+_TIMED = """
+120  8 0 | -                 | 0 6553600 * 10240  | 0 * 768 10240         | 0 * 1024 10240
+120  8 1 | 0 3276800 * 2048  | 0 16777216 * 10240 | 0 10485760 3072 10240 | 0 * 1024 10240
+120 12 0 | 1048576 * * 12288 | 0 * * 12288        | 0 * * 12288           | 0 * 1024 10240
+120 12 1 | 0 * * 9216        | 0 * * 12288        | 0 * * 12288           | 0 3276800 2048 10240
+120 13 0 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 4718592 * 10240
+120 13 1 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 6553600 3072 10240
+120 14 0 | 2621440 * * 4096  | 0 * * 12288        | 0 * 1536 10240        | 0 * 1536 10240
+120 14 1 | 0 * * 3072        | 0 * * 12288        | 0 * * 12288           | 0 * 1536 10240
+120 23 0 | 0 * * 12288       | 0 * * 12288        | 0 * * 12288           | 0 * 1536 10240
+120 23 1 | 0 * * 9216        | 0 * * 12288        | 0 * * 12288           | 0 4718592 * 10240
+ 89  8 0 | -                 | 0 3276800 * 10240  | 0 4718592 2560 10240  | 0 3276800 2560 10240
+ 89  8 1 | 0 4718592 * 3072  | 0 9437184 * 10240  | 0 14155776 * 10240    | 0 3276800 3072 10240
+ 89 12 0 | -                 | 0 * * 12288        | 0 * * 12288           | 0 * 1024 10240
+ 89 12 1 | 0 * * 3072        | 0 * * 10240        | 0 * * 12288           | 0 3276800 3072 10240
+ 89 13 0 | 1048576 * * 8192  | 0 * * 12288        | 0 * * 12288           | 0 6553600 3072 10240
+ 89 13 1 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 6553600 3072 10240
+ 89 14 0 | -                 | 0 * * 10240        | 0 * * 12288           | 0 * 1536 10240
+ 89 14 1 | 0 9437184 * 8192  | 0 * * 12288        | 0 * * 12288           | 0 * 6144 12288
+ 89 23 0 | 1638400 * * 8192  | 0 * * 10240        | 0 * 6144 10240        | 0 * * 12288
+ 89 23 1 | 0 * * 2560        | 0 * * 10240        | 0 16777216 * 10240    | 0 * * 12288
+ 86  8 0 | -                 | 0 37748736 * 10240 | 0 * 6144 12288        | 0 * 3072 10240
+ 86  8 1 | 0 14155776 * 3072 | 0 * * 12288        | 0 * * 10240           | 0 9437184 * 10240
+ 86 12 0 | -                 | 0 * * 12288        | 0 508559360 * 12288   | 0 * 6144 12288
+ 86 12 1 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 * 2560 10240
+ 86 13 0 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 508559360 * 12288
+ 86 13 1 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 * 2560 10240
+ 86 14 0 | 5242880 * * 6144  | 0 * * 12288        | 0 * * 12288           | 1310720 * 4096 12288
+ 86 14 1 | 0 * * 9216        | 0 * * 12288        | 0 * * 12288           | 0 * 4096 12288
+ 86 23 0 | 2097152 * * 9216  | 0 * * 12288        | 0 * * 12288           | 0 * * 12288
+ 86 23 1 | 0 * * 6144        | 0 * * 12288        | 0 * * 12288           | 0 * * 12288
+"""
+
+
+def _limits(text):
+    number = lambda v: 1 << 60 if v == "*" else int(v)  # noqa: E731
+    table = {}
+    for line in text.strip().splitlines():
+        card, *cells = (part.split() for part in line.split("|"))
+        table[int(card[0]), int(card[1]), card[2] == "1"] = tuple(
+            None if cell == ["-"] else tuple(map(number, cell)) for cell in cells
+        )
+    return table
+
+
+_LIMITS = _limits(_TIMED)
 _FAILED = {}  # device index -> error: off on that card, another one keeps it
 _KERNELS = {}
 # ggml type id: (values per block, bytes per block)
@@ -39,13 +87,14 @@ TYPES = {
     23: (256, 136),  # IQ4_XS
 }
 
-_BODY = r"""
+_DECODE = r"""
 #define Q8_0 (TYPE == 8)
 #define Q4_K (TYPE == 12)
 #define Q5_K (TYPE == 13)
 #define Q6_K (TYPE == 14)
 #define IQ4_XS (TYPE == 23)
 #define OFFSETS (Q4_K || Q5_K)
+#define MINS (OFFSETS || TYPE == 3 || TYPE == 7)  // Q4_1 and Q5_1, too, add a value of their own to 32 values
 
 __device__ __forceinline__ float half(u16 v) {
   float f;
@@ -60,9 +109,20 @@ __device__ __forceinline__ u32 bytes4(const u8* p) {
   return *(const u32*)p;
 #endif
 }
+#if FLOATS
+typedef float2 Codes;
+// A conversion runs at a quarter of the speed of these two steps, exact for |v| < 2^22.
+__device__ __forceinline__ float small(int v) { return as_float(0x4b400000u + (u32)v) - 12582912.0f; }
+#else
+typedef u32 Codes;
+#endif
 // Integers of up to 8 bits are exact in both 16-bit formats.
-__device__ __forceinline__ u32 pair(int a, int b) {
-#if BF16
+__device__ __forceinline__ Codes pair(int a, int b) {
+#if FLOATS
+  float2 v;
+  v.x = small(a), v.y = small(b);
+  return v;
+#elif BF16
   return (as_bits((float)a) >> 16) | (as_bits((float)b) & 0xffff0000u);
 #else
   u16 x, y;
@@ -77,9 +137,9 @@ __constant__ signed char level[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 
 #endif
 
 // 64 of K of one row of the weight for one lane: four groups of 16, of which the lane has 4 values each.
-struct Unit { u32 q[4][2]; float s[4]; float o[OFFSETS ? 2 : 1]; };
+struct Unit { Codes q[4][2]; float s[4]; float o[MINS ? 2 : 1]; };
 
-__device__ __forceinline__ void decode(const u8* row, int u, int t, const u32* lut, Unit& v) {
+__device__ __forceinline__ void decode(const u8* row, int u, int t, const Codes* lut, Unit& v) {
 #if Q8_0
 #pragma unroll
   for (int h = 0; h < 2; h++) {
@@ -145,7 +205,11 @@ __device__ __forceinline__ void decode(const u8* row, int u, int t, const u32* l
 #endif
 #endif
 }
+"""
 
+_BODY = (
+    _DECODE
+    + r"""
 // A warp owns 16 rows of N per tile and one share of K in blocks of 64: lane 4 g + t takes rows g and g + 8 of the
 // weight and rows g, g + 8, ... (MT of them) of X, and of every 16 of K the four from 4 t. blockIdx.y counts blocks of
 // 8 MT rows. The order of K within a product does not matter to its sum.
@@ -326,6 +390,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) gguf_lora_low(
 }
 #endif
 """
+)
 
 
 def _defines(ggml_type, bf16, config, rank_tiles):
@@ -461,23 +526,29 @@ def _layout(M, N, K, rank_tiles, capability, processors):
     return (tiles, split, 0, before, tall), blocks
 
 
-def _pays(
-    M,
-    N,
-    K,
-    ggml_type,
-    lora,
-    capability = 0,
-):
-    """Not for a few long rows of the weight, which one block walks alone, nor for one row of X through 8-bit blocks,
-    which the one-row kernel reads faster: decoding those is no work. Nor for one row and a LoRA on the largest weights
-    before RTX 50."""
-    return _ENV != "1" or not (
-        32 * N <= K
-        and K >= 8192
-        or M == 1
-        and (N * K > 2**24 and capability < 120 if lora else ggml_type == 8)
-    )
+def _pays(M, N, K, ggml_type, lora, capability):
+    """Whether this product was faster in one launch where it was timed (_LIMITS), or the switch asks for it."""
+    if _ENV != "1":
+        return True
+    limits = _LIMITS.get((capability, ggml_type, lora))
+    limits = limits and limits[0 if M == 1 else 1 if M <= 8 else 2 if M <= 16 else 3]
+    if not limits:
+        return False
+    least, most, most_N, most_K = limits
+    return least <= N * K <= most and N <= most_N and K <= most_K
+
+
+def rows_that_pay(N, K, ggml_type, lora, index):
+    """((fewest, most), ...) rows for which card `index` takes this weight's products, neighbours joined."""
+    limit = _most_rows(index)
+    capability = C.arch(index) if limit else 0
+    ranges = []
+    for first, last in ((1, 1), (2, 8), (9, 16), (17, MAX_ROWS)):
+        if first <= limit and _pays(first, N, K, ggml_type, lora, capability):
+            if ranges and ranges[-1][1] == first - 1:
+                first = ranges.pop()[0]
+            ranges.append((first, min(last, limit)))
+    return tuple(ranges)
 
 
 @functools.lru_cache(maxsize = None)

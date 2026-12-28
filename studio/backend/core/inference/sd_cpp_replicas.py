@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from core.inference import media_load_ids
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -466,6 +467,7 @@ class ReplicaPool:
                     raise
                 # Retired even past the one retry, so later requests stop landing on a server that failed.
                 self._retire(lane, f"failed a render: {str(exc)[:300]}")
+                media_load_ids.forget_key("diffusion")
                 if retried:
                     raise
                 with self._cond:
@@ -478,6 +480,7 @@ class ReplicaPool:
                 )
                 retried = True
                 front = True
+                primary_only = primary_only or self._retry_on_primary(exc)
             finally:
                 self._release(lane)
 
@@ -579,6 +582,9 @@ class ReplicaPool:
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        return False
 
     def _acquire(
         self,

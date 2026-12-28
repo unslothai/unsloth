@@ -7036,7 +7036,12 @@ def checkpoint_state_by_name(root, checkpoint):
     unmatched = {}
     # Persistent buffers too (e.g. DeepSeek's routing correction bias): the state dict holds them.
     tensors = list(root.named_parameters()) + _persistent_buffers(root)
+    from .pp_native import tied_copy_of
+
+    copy = tied_copy_of(root)
     for name, param in tensors:
+        if param is copy:
+            continue
         owner = owner_of(name)
         if owner in absent:
             continue

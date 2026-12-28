@@ -188,7 +188,8 @@ def _offload_kwargs_for_fit(
     try:
         if torch.cuda.device_count() != 1:
             return {}
-        free = torch.cuda.mem_get_info(0)[0]
+        from .diffusion_memory import cuda_mem_get_info
+        free = cuda_mem_get_info(0)[0]
     except Exception:
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.
@@ -2041,6 +2042,7 @@ class InferenceBackend:
 
         # Same profile as the renderer; catalog must be safe under every template this turn may use.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -2063,6 +2065,8 @@ class InferenceBackend:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,

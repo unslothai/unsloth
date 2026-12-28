@@ -52,26 +52,66 @@ def test_block_sizes():
 
 
 @pytest.mark.parametrize(
-    "M, N, K, ggml_type, lora, takes",
+    "capability, M, N, K, ggml_type, lora, takes",
     (
-        (4, 512, 2048, 8, True, True),
-        (4, 64, 8192, 8, False, False),
-        (1, 2048, 4096, 8, False, False),
-        (1, 2048, 4096, 8, True, True),
-        (1, 8192, 2048, 13, False, True),
-        (1, 12288, 4096, 12, True, False),
-        (4, 12288, 4096, 12, True, True),
+        # Q8_0 of NemoChonk and Qwen 3.8 was slower in one launch.
+        (120, 1, 9216, 3072, 8, False, False),
+        (120, 4, 9216, 3072, 8, False, False),
+        (120, 4, 9216, 3072, 8, True, False),
+        (120, 16, 10240, 2560, 8, True, False),
+        (89, 32, 12288, 3072, 8, True, False),
+        (120, 4, 512, 2560, 8, True, True),
+        (86, 4, 12288, 3072, 8, True, True),
+        # Types that cost work to decode pay at almost every size, not at 32 rows.
+        (120, 1, 9216, 3072, 12, True, True),
+        (120, 8, 12288, 3072, 13, False, True),
+        (120, 32, 9216, 3072, 12, False, False),
+        (89, 1, 9216, 3072, 14, False, False),
+        (89, 16, 9216, 3072, 14, True, True),
+        # Not timed: another card, longer rows.
+        (75, 4, 512, 2560, 12, True, False),
+        (100, 4, 512, 2560, 12, True, False),
+        (120, 4, 4096, 14336, 12, True, False),
     ),
 )
-def test_today_s_kernels_keep_what_they_do_faster(monkeypatch, M, N, K, ggml_type, lora, takes):
+def test_only_what_was_faster_takes_one_launch(
+    monkeypatch, capability, M, N, K, ggml_type, lora, takes
+):
     monkeypatch.setattr(G, "_ENV", "1")
-    assert G._pays(M, N, K, ggml_type, lora) is takes
+    assert G._pays(M, N, K, ggml_type, lora, capability) is takes
+    monkeypatch.setattr(G, "_ENV", "all")
+    assert G._pays(M, N, K, ggml_type, lora, capability)
 
 
-def test_one_row_of_a_large_weight_with_a_lora_pays_on_rtx_50(monkeypatch):
+def test_every_card_and_type_has_its_limits():
+    assert set(G._LIMITS) == {
+        (card, kind, lora) for card in G._ROWS for kind in G.TYPES for lora in (False, True)
+    }
+    for cells in G._LIMITS.values():
+        assert len(cells) == 4 and all(c is None or (len(c) == 4 and c[0] < c[1]) for c in cells)
+
+
+@pytest.mark.parametrize(
+    "capability, N, K, ggml_type, lora, rows",
+    (
+        (120, 3072, 3072, 8, True, ((2, 16),)),
+        (120, 9216, 3072, 8, True, ()),
+        (120, 9216, 3072, 12, True, ((1, 16),)),
+        (120, 512, 3072, 12, True, ((1, 32),)),
+        (89, 8192, 2560, 23, True, ((1, 8), (17, 32))),
+        (89, 9216, 3072, 23, True, ((2, 8), (17, 32))),
+    ),
+)
+def test_a_layer_asks_only_for_the_rows_that_pay(
+    monkeypatch, capability, N, K, ggml_type, lora, rows
+):
     monkeypatch.setattr(G, "_ENV", "1")
-    assert G._pays(1, 12288, 4096, 12, True, 120) and not G._pays(1, 12288, 4096, 12, True, 89)
-    assert not G._pays(1, 2048, 4096, 8, False, 120)
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: capability)
+    assert G.rows_that_pay(N, K, ggml_type, lora, 0) == rows
+    assert D._lora_rows(0, ggml_type, N, K, 16) == rows
+    monkeypatch.setattr(G, "_most_rows", lambda index: 0)
+    assert D._lora_rows(0, ggml_type, N, K, 16) == ()
 
 
 def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
@@ -237,7 +277,7 @@ def test_peft_layers_take_it_plain_and_compiled(monkeypatch, compiled, ggml_type
             out = run(x)
             want = x[:, 0].double().cpu() @ (exact + 2 * (B.double() @ A.double()).cpu()).t()
             assert (out[:, 0].double().cpu() - want).norm() < 5e-3 * want.norm()
-            B.mul_(1.5)  # a training step between two generates: no old adapter value is used
+            B.mul_(1.5)  # a training step between two generates: no old adapter is used
     assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before["lora"] == 2
     G._most_rows.cache_clear()
 
@@ -318,7 +358,7 @@ def _reordered(ggml_type, N, K, device, dtype):
 @pytest.mark.parametrize("compiled", (False, True))
 @pytest.mark.parametrize("ggml_type", (8, 14, 23))
 def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type, compiled):
-    """Generation reorders the inputs and unpacks nothing; the error is that of the unpacked weight's product."""
+    """Generation reorders the inputs and unpacks nothing; the error stays the unpacked product's."""
     from unsloth.models import gguf_packed as P
 
     device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
@@ -338,15 +378,48 @@ def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type
     assert y.shape == (4, 1, N) and error(y) <= 1.5 * error(today) + 1e-4
 
 
+@pytest.mark.parametrize("ggml_type", (8, 12, 23))
+def test_a_lora_on_reordered_inputs_takes_one_launch(monkeypatch, ggml_type):
+    monkeypatch.setattr(G, "_ENV", "1")
+    device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.float32)
+    N, K = 512, 1024
+    layer, W = _reordered(ggml_type, N, K, device, dtype)
+    A = torch.randn(16, K, device = device) / K**0.5
+    B = torch.randn(N, 16, device = device) * 1e-2
+    x = torch.randn(4, 1, K, device = device, dtype = dtype)
+    run = lambda: D._lora_op(  # noqa: E731
+        x, layer.weight_packed, ggml_type, N, A, B, 2.0, None, layer.input_permutation
+    )
+    before = D.GGUF_GENERIC_DECODE_STATS["lora"]
+    with torch.no_grad(), _recorded_step():
+        for _ in range(2):
+            want = (
+                x[:, 0].double().cpu()
+                @ (W + 2 * (B.to(dtype).double() @ A.to(dtype).double()).cpu()).T
+            )
+            assert (run()[:, 0].double().cpu() - want).norm() / want.norm() < 5e-3
+            A.mul_(-3)
+    assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before == (2 if CARD else 0)
+
+
+def test_a_layer_moved_to_another_device_gets_a_new_buffer():
+    kept, order = {}, torch.randperm(8)
+    for device in ("cpu", "meta", "cpu"):
+        A = torch.ones(4, 8, device = device)
+        assert D._reordered(A, order.to(device), kept).device == A.device
+    assert len(kept) == 1
+
+
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: 120)
     asked = lambda: D._base_rows(0, 12, 512, 2048)  # noqa: E731
     assert asked() == 0
     with _recorded_step():
         assert asked() == 32
     assert asked() == 0
     layer = _lora_layer(12, 512, 2048, "cpu")
-    layer.__dict__[D._ROWS] = {"default": 32}
+    layer.__dict__[D._ROWS] = {"default": ((1, 32),)}
     x = types.SimpleNamespace(dim = lambda: 3, shape = (4, 1, 2048), is_cuda = True, dtype = DTYPE)
     x.device = torch.device("cpu")
     took = []
@@ -378,7 +451,7 @@ def _python_calls(run):
 
 @pytest.mark.parametrize("fails", (False, True))
 def test_every_other_step_calls_what_it_always_called(fails):
-    """The hooks exist only while a recorded step runs, also after one that raised."""
+    """The hooks exist only during a recorded step, also after one that raised."""
     from peft.tuners.lora.layer import Linear
 
     from unsloth.models import gguf_packed as P
@@ -404,7 +477,7 @@ def test_every_other_step_calls_what_it_always_called(fails):
 
 @pytest.mark.parametrize("lora", (False, True))
 def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
-    """Dynamo does not see that a class got another forward."""
+    """Dynamo misses that a class got another forward."""
     layer = _lora_layer(8, 96, 256, "cpu")
     if not lora:
         layer = layer.base_layer
@@ -423,13 +496,18 @@ def test_a_compiled_layer_has_a_version_of_its_own_for_recorded_steps(lora):
             assert len(graphs) == count
 
 
+@pytest.mark.parametrize("gap", (False, True))
 @pytest.mark.parametrize("dynamic", (None, True))
-def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic):
-    """A block split at the hook lost its check for a recorded step: later plain steps ran the pieces."""
+def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynamic, gap):
+    """A block split at the hook lost its check for a recorded step, so plain steps ran the pieces. Row counts
+    between two paying ranges keep PEFT's forward."""
+    monkeypatch.setattr(G, "_ENV", "1")
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    monkeypatch.setattr(G.C, "arch", lambda index: 89)
+    ranges = D._lora_rows(0, 23, 8192, 2560 if gap else 1280, 16)
+    assert ranges == (((1, 8), (17, 32)) if gap else ((1, 32),))
     source = inspect.getsource(D._with_lora)
-    assert (
-        source.count("or not x.is_cuda") == 1
-    )  # the only thing the CPU cannot answer as a card does
+    assert source.count("or not x.is_cuda") == 1  # the one check a CPU answers differently
     monkeypatch.setattr(D, "_with_lora", D._with_lora)
     exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
 
@@ -447,7 +525,7 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
 
     block, graphs = Block().eval(), []
     for layer in (block.up, block.down):
-        layer.__dict__[D._ROWS] = {"default": 32}
+        layer.__dict__[D._ROWS] = {"default": ranges}
 
     def backend(graph, inputs):
         graphs.append(sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes))
@@ -455,18 +533,65 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
 
     run = torch.compile(block, backend = backend, dynamic = dynamic)
     with torch.no_grad():
-        for rows in (4, 3):
+        for rows in (4, 3, 12, 20):
+            count = 0 if gap and rows == 12 else 2
             x = torch.randn(rows, 1, 512, dtype = DTYPE)
             plain, before = run(x), len(graphs)
             with _recorded_step():
                 run(x)
-            assert graphs[before:] in ([2], [])  # one graph, both layers in it
+            assert graphs[before:] in ([count], [])  # one graph, both layers in it
+            assert graphs[before:] == [0] or count
             for layer in (block.up, block.down):
                 D._own_launches(layer.base_layer)
             taken, again = len(graphs), run(x)
             assert len(graphs) == taken
             assert plain.isfinite().all() and torch.equal(again, plain)
     assert 2 in graphs
+
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_every_reordered_layer_of_a_chain_takes_one_launch_and_the_trained_lora(
+    monkeypatch, compiled
+):
+    source = inspect.getsource(D._with_lora)
+    assert source.count("or not x.is_cuda") == 1
+    monkeypatch.setattr(D, "_with_lora", D._with_lora)
+    exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
+    order = torch.randperm(256, generator = torch.Generator().manual_seed(2))
+    chain = torch.nn.Sequential(*(_lora_layer(12, 256, 256, "cpu") for _ in range(4))).eval()
+    for layer in chain:
+        layer.base_layer._set_input_permutation(order)
+        layer.base_layer.compute_dtype = torch.bfloat16
+        layer.__dict__[D._ROWS] = {"default": ((1, 32),)}
+        D._own_launches(layer.base_layer)
+    taken = []
+
+    def backend(graph, inputs):
+        nodes = sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes)
+        return lambda *args: taken.append(nodes) or graph(*args)
+
+    if not compiled:
+        real = D._lora_op
+        monkeypatch.setattr(D, "_lora_op", lambda *args: taken.append(1) or real(*args))
+    run = torch.compile(chain, backend = backend) if compiled else chain
+    x = torch.randn(4, 1, 256, dtype = torch.bfloat16) * 1e-3
+    with torch.no_grad():
+        for _ in range(2):
+            want = x.double()
+            for layer in chain:
+                A, B = (
+                    part["default"].weight.bfloat16().double()
+                    for part in (layer.lora_A, layer.lora_B)
+                )
+                W = layer.base_layer.dequantize_weight(torch.float32).double()
+                want = want @ (W + layer.scaling["default"] * (B @ A)).T
+            taken.clear()
+            with _recorded_step():
+                y = run(x)
+            assert taken == ([4] if compiled else [1] * 4)
+            assert (y.double() - want).norm() < 0.03 * want.norm()
+            for layer in chain:
+                layer.lora_A["default"].weight.mul_(-3)
 
 
 def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
@@ -480,7 +605,7 @@ def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
 
 
 def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
-    """Without the scope every layer silently takes the slower route."""
+    """Without the scope every layer silently takes a slower route."""
     from unsloth.models import vision
 
     class Model(torch.nn.Module):
@@ -505,7 +630,7 @@ def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
 
 
 def test_a_deleted_model_frees_its_launches(monkeypatch):
-    """A launch with a LoRA holds card memory. Every layer of a chain still takes the kernel, with launches of its own."""
+    """A LoRA launch holds card memory. Every layer of a chain takes the kernel, with its own launches."""
     taken = []
 
     def kernel(rows, packed, ggml_type, N, A, B, scale, bias, out, kept):
@@ -543,7 +668,7 @@ def test_fast_language_models_call_the_kernel():
 
 
 def test_training_keeps_one_route_for_reordered_inputs():
-    """A checkpoint's first forward has no gradients: it must be the forward its recompute repeats."""
+    """A checkpoint's first forward has no gradients but must match its recompute."""
     device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
     layer, _ = _reordered(8, 256, 512, device, dtype)
     layer.train()

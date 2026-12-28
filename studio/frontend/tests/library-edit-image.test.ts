@@ -6,8 +6,9 @@ import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function editLibraryImageWith({ fail = false, epochAfterRead = 0 } = {}) {
+function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "" } = {}) {
   const offered: string[] = [];
+  const linked: (string | undefined)[] = [];
   const navigations: unknown[] = [];
   const errors: unknown[] = [];
   let epoch = 0;
@@ -33,7 +34,7 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0 } = {}) {
     "@/lib/toast": { toast: { error: (title: unknown) => errors.push(title) } },
     "@/lib/video-utils": {},
     "@/stores/image-edit-handoff": {
-      useImageEditHandoffStore: { getState: () => ({ offer: (url: string) => offered.push(url) }) },
+      useImageEditHandoffStore: { getState: () => ({ offer: (url: string, galleryId?: string) => (offered.push(url), linked.push(galleryId)) }) },
     },
     "./api": {
       LibraryFileTooLarge: class extends Error {},
@@ -48,8 +49,9 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0 } = {}) {
     "./file-name": {},
     "./start-chat": {},
   });
-  return editLibraryImage(async (to) => void navigations.push(to), { name: "cat.png" }).then(() => ({
+  return editLibraryImage(async (to) => void navigations.push(to), { id, name: "cat.png" }).then(() => ({
     offered,
+    linked,
     navigations,
     errors,
   }));
@@ -60,6 +62,11 @@ test("Edit image hands the fitted image to the Images page and opens it", async 
   assert.deepEqual(offered, ["data:image/png;base64,AAAA#fit"]);
   assert.deepEqual(navigations, [{ to: "/images" }]);
   assert.deepEqual(errors, []);
+});
+
+test("Edit image links the edit to a gallery image, not to a chat's own copy", async () => {
+  assert.deepEqual((await editLibraryImageWith({ id: "image:abc" })).linked, ["abc"]);
+  assert.deepEqual((await editLibraryImageWith({ id: "sandbox:chat/abc.png" })).linked, [undefined]);
 });
 
 test("Edit image says so when the file cannot be read, and opens nothing", async () => {
