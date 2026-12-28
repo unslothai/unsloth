@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 30,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 34,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -854,6 +854,9 @@ Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
 IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
 Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
 IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH_SPEC, *LOCKED))
+Q8_ALONE = (*Q8, "--spec-type", "none")
+Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
+IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
 
 
@@ -875,6 +878,14 @@ def _but(launch, **changed):
         (IQ3_12, ("384", "384"), None),
         (Q4_16, ("288", "224"), "608"),
         (IQ3_16, ("256", "384"), None),
+        (Q4_8, ("416", "416"), "864"),
+        (_but(Q4_8, free = 8192), ("416", "416"), "864"),
+        (IQ3_8, ("416", "416"), "864"),
+        (_but(IQ3_8, free = 7169), (None, None), None),
+        (_but(Q4_8, more = Q8_ALONE), ("416", "416"), "864"),
+        (_but(IQ3_8, more = Q8_ALONE), (None, None), None),
+        (_but(Q4_8, ubatch = "512"), (None, None), None),
+        (_but(Q4_8, target = "768"), (None, None), None),
         (_but(Q4_10, free = 7650), (None, None), None),
         (_but(Q4_10, ubatch = "1024"), (None, None), None),
         (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),
@@ -4646,19 +4657,28 @@ def _room_16(
     return env.get(POOL), env.get(GRAPHS), out[out.index("--fit-target") + 1]
 
 
-def test_8_bit_kv_lends_like_auto(tmp_path, linux, monkeypatch):
-    env, argv = _lend_16(tmp_path, monkeypatch, [*_from_ram("1024"), *LEND_16, *Q8])
+Q5 = [x.replace("q8_0", "q5_1") for x in Q8]
+
+
+@pytest.mark.parametrize("kv", [Q8, Q5])
+def test_8_and_5_bit_kv_lend_like_auto(tmp_path, linux, monkeypatch, kv):
+    env, argv = _lend_16(tmp_path, monkeypatch, [*_from_ram("1024"), *LEND_16, *kv])
     assert env == {**LEND_16_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
-    assert _room_16(tmp_path, monkeypatch, *Q8) == ("288", "224", "608")
-    assert _room_16(tmp_path, monkeypatch, *Q8, link = PCIE_5_X8) == ("288", "224", "608")
+    assert _room_16(tmp_path, monkeypatch, *kv) == ("288", "224", "608")
+    assert _room_16(tmp_path, monkeypatch, *kv, link = PCIE_5_X8) == ("288", "224", "608")
+
+
+def test_a_16_gb_rtx_40_gets_the_larger_room_with_8_bit_kv(tmp_path, linux, monkeypatch):
+    assert _room_16(tmp_path, monkeypatch, *Q8, sm = 89) == ("288", "224", "608")
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        {"sm": 89},
+        {"sm": 86},
+        {"sm": 89, "kv": ("q5_1", "q5_1")},
         {"kv": ("q8_0", "f16")},
-        {"kv": ("q5_1", "q5_1")},
+        {"kv": ("q5_1", "q8_0")},
         {"kv": ("q4_0", "q4_0")},
         {"kv": ("bf16", "bf16")},
         {"off": True},
