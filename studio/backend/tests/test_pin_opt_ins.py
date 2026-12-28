@@ -87,7 +87,10 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
@@ -3446,9 +3449,10 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
     for free in (10600, 11700, 12288):
         assert run(gpu_free_mib = (free,)) == every, free
     q4 = ("-m", Q4_GGUF, "--fit-target", "1024", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+    # RTX 40 and RTX 30 get them for UD-Q4_K_XL only, as under Linux.
     few = (*q4, "--fit-target", "1280", "--spec-draft-n-ubatch", "256")
-    assert run(q4) == run(few) == every
-    assert run(q4, cuda_sm = 89) == {}
+    for sm in (86, 89, 120):
+        assert run(q4, cuda_sm = sm) == run(few, cuda_sm = sm) == every, sm
     assert run((*q4, "--fit-target", "1280")) == run((*few, "--fit-target", "1024")) == {}
     for kw in (
         {"env": {}},
