@@ -16,6 +16,8 @@ import _launch_plan_harness as H  # noqa: E402
 
 PROFILES = {
     "auto": H.PROFILES["auto"],
+    "two": {**H.PROFILES["auto"], "n_parallel": 2},
+    "four": {**H.PROFILES["auto"], "n_parallel": 4},
     "rx9060": {"card": "AMD Radeon RX 9060 XT", "rocm_torch": "gfx1200"},
     "r9700": {"rocm_torch": "gfx1201"},
     "r9700_two": {"rocm_torch": "gfx1201", "n_parallel": 2},
@@ -27,12 +29,17 @@ ADDED = {
     "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700_two": SKIP,
     "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700": SKIP,
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700": SKIP,
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|two": {"LLAMA_KV_ROW_PACK": "1"},
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|four": {"LLAMA_KV_ROW_PACK": "1"},
     "rocm-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700": {
         "GGML_ALLOC_PLANS": "1",
         "GGML_ALLOC_PLANS_COMPACT": "64",
     },
 }
 OTHERS = [
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|auto",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|auto",
+    "cuda-win|gemma4_26b_a4b_q4kxl|v24|g4|r64|two",
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700_two",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r32|rx9060",
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|rx9060",
@@ -46,7 +53,7 @@ def test_only_the_timed_launches_get_the_switches(tmp_path):
     cells = [*ADDED, *OTHERS]
     switches = {
         f"UNSLOTH_{name}": "off"
-        for name in ("ALLOC_PLANS", "HIP_FA_STEP_SKIP", "MOE_BORROW_VISITS")
+        for name in ("ALLOC_PLANS", "HIP_FA_STEP_SKIP", "KV_ROW_PACK", "MOE_BORROW_VISITS")
     }
     on, off = H.plan_variants(
         tmp_path, [(cells, {}, release), (cells, switches, release)], profiles = PROFILES
