@@ -73,6 +73,7 @@ _THINK_TAGS = {
 }
 _HEADER_TOKENS = ("<|start|>", "<|channel|>", "<|message|>")
 _REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", *_HEADER_TOKENS}
+# GPT-OSS answers in the channel "final", Muse Glimmer with "to=user".
 _HEADER = _re.compile(
     r"(?:^|<\|start\|>|(?=<\|channel\|>))([^<]*(?:<\|channel\|>[^<]*)?)(<\|message\|>|$)"
 )
@@ -112,7 +113,7 @@ def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable
     last = [None, None]
 
     def read(completion_ids) -> list[str]:
-        if last[0] is not completion_ids:
+        if last[0] is not completion_ids:  # every reward gets the same list: decode it once
             kept = [[i for i in ids if i not in hidden] for ids in completion_ids]
             texts = tok.batch_decode(kept, skip_special_tokens = False)
             last[:] = completion_ids, [_with_think_tags(text, opened) for text in texts]
