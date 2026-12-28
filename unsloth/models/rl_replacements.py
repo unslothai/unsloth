@@ -8635,6 +8635,41 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
     return token_id if token_id in added else None
 
 
+def _paged_generation_takes_id_lists():
+    try:
+        from transformers.generation.continuous_batching import RequestState
+    except ImportError:
+        return False
+    return "_eos_token_ids" in getattr(RequestState, "__dataclass_fields__", {})
+
+
+def rollout_stop_ids(
+    trainer,
+    tokenizer,
+    model = None,
+):
+    import os
+
+    ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
+    if ids is None:
+        ids = [tokenizer.eos_token_id]
+        if os.environ.get("UNSLOTH_RL_MODEL_STOPS", "1") != "0":
+            config = getattr(trainer.model if model is None else model, "generation_config", None)
+            own = getattr(config, "eos_token_id", None)
+            ids += own if isinstance(own, (list, tuple)) else [own]
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    if model is None:
+        # The loss masks read this on every route, vLLM included.
+        trainer.eos_token_ids = ids
+        return ids
+    if len(ids) < 2:
+        return ids[0] if ids else None
+    if getattr(trainer, "use_transformers_paged", False) and not _paged_generation_takes_id_lists():
+        return tokenizer.eos_token_id
+    return ids
+
+
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):
     """Add the chat template's end-of-turn id as a stop, since TRL <= 1.19 stops only on EOS ids."""
     import os

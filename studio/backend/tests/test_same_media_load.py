@@ -11,9 +11,18 @@ import pytest
 
 import core.inference.diffusion as diffusion_module
 import core.inference.diffusion_engine_router as engine_router
-from core.inference import chat_media_swap, diffusion_memory, media_load_ids, same_media_load
+from core.inference import (
+    chat_media_swap,
+    diffusion_memory,
+    media_load_ids,
+    same_media_load,
+    video_cpu_host,
+)
 from core.inference.diffusion_families import detect_family
-from models.inference import DiffusionLoadRequest
+from core.inference.video_families import detect_video_family
+from core.inference.video_ltx25 import LTX25_SINGLE_COMPANIONS, LTX25_SINGLE_DIT
+from core.inference.video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE
+from models.inference import DiffusionLoadRequest, VideoLoadRequest
 from studio.backend.tests.test_diffusion_routes import (  # noqa: F401
     _FakeBackend,
     _post_generate,
@@ -270,6 +279,36 @@ def test_a_changed_component_beside_the_model_loads(tmp_path, field):
     assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
 
 
+def test_a_changed_file_of_a_base_folder_that_holds_the_checkpoint_loads(tmp_path):
+    for name in ("model.gguf", "vae/vae.safetensors"):
+        (tmp_path / name).parent.mkdir(exist_ok = True)
+        (tmp_path / name).write_bytes(b"one")
+    request = DiffusionLoadRequest(
+        model_path = str(tmp_path), gguf_filename = "model.gguf", base_repo = str(tmp_path)
+    )
+    state = types.SimpleNamespace(offload_policy = "none")
+    then = same_media_load.load_key(request, None)
+    assert same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+    (tmp_path / "vae/vae.safetensors").write_bytes(b"three")
+    assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+
+
+@pytest.mark.parametrize("companion", [H3_VIDEO_VAE, H3_AUDIO_VAE])
+def test_a_changed_vae_of_a_video_folder_without_a_picked_file_loads(tmp_path, companion):
+    for name in ("minimax_h3_fl2va-Q4_K_M.gguf", companion):
+        (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
+        (tmp_path / name).write_bytes(b"one")
+    request = VideoLoadRequest(model_path = str(tmp_path))
+    family = detect_video_family("", "minimax-h3")
+    state = types.SimpleNamespace(offload_policy = "none")
+    then = same_media_load.load_key(request, None, None, family)
+    again = same_media_load.load_key(request, None, None, family)
+    assert same_media_load.same_load(then, again, state)
+    (tmp_path / companion).write_bytes(b"three")
+    changed = same_media_load.load_key(request, None, None, family)
+    assert not same_media_load.same_load(then, changed, state)
+
+
 def test_a_component_file_on_the_hub_is_looked_up_in_its_repo(monkeypatch):
     asked = []
     monkeypatch.setattr(same_media_load, "_on_disk", lambda *ref: asked.append(ref))
@@ -365,3 +404,44 @@ def test_the_video_model_stays_too(video):
     )
     assert video.routes._wait_terminal(video.client)["phase"] == "failed"
     assert load(memory_mode = "low_vram") == first + 2
+
+
+@pytest.mark.parametrize(
+    "name, picked, companion",
+    [
+        ("wan2.2-t2v-a14b", "HighNoise/wan-high_noise.gguf", "LowNoise/wan-low_noise.gguf"),
+        ("wan2.2-t2v-a14b", "LowNoise/wan-low_noise.gguf", "HighNoise/wan-high_noise.gguf"),
+        ("minimax-h3", "minimax_h3_fl2va-Q4_K_M.gguf", "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"),
+        ("minimax-h3", "minimax_h3_fl2va-Q4_K_M.gguf", H3_VIDEO_VAE),
+        ("minimax-h3", "minimax_h3_fl2va-Q4_K_M.gguf", H3_AUDIO_VAE),
+        *(("ltx-2.5", LTX25_SINGLE_DIT, companion) for companion in LTX25_SINGLE_COMPANIONS),
+    ],
+)
+def test_a_changed_file_beside_the_video_checkpoint_loads(
+    video, monkeypatch, tmp_path, name, picked, companion
+):
+    monkeypatch.setattr(
+        video.backend, "validate_load_request", lambda *_a, **_k: detect_video_family("", name)
+    )
+    monkeypatch.setattr(video.routes.video_module, "h3_gguf_host_shortfall", lambda *_a, **_k: None)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a, **_k: 1 << 30)
+    for file in (picked, companion):
+        (tmp_path / file).parent.mkdir(parents = True, exist_ok = True)
+        (tmp_path / file).write_bytes(b"one")
+
+    def load():
+        body = {"model_path": str(tmp_path), "gguf_filename": picked}
+        answer = video.client.post("/api/inference/video/load", json = body)
+        assert answer.status_code == 200, answer.text
+        return video.backend._load_token
+
+    first = load()
+    (tmp_path / "another-model.gguf").write_bytes(b"one")
+    assert load() == first
+    (tmp_path / companion).write_bytes(b"three")
+    assert load() == first + 1
+    (tmp_path / companion).unlink()
+    assert load() == first + 2
+    assert load() == first + 2
+    (tmp_path / companion).write_bytes(b"three")
+    assert load() == first + 3
