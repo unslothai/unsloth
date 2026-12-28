@@ -167,6 +167,7 @@ from .diffusion_multigpu import (
     mirror_cfg_replica_adapter_scales,
     note_default_request,
     set_cfg_parallel_fallback,
+    shares_steps_with_second_card,
     placement_status as multigpu_placement_status,
     refine_plan_for_multigpu,
     replica_scales_enabled,
@@ -2596,6 +2597,7 @@ class _LoadState:
     generation_count: int = 0
     compile_cache_ctx: Any = None
     bg_compile: Any = None
+    picture_sizes: Any = None
     # Holds the DiTs until the first inline compile has kept its float seeds.
     inline_float_seeds: Any = None
     cuda_graphs: tuple = ()
@@ -21192,6 +21194,21 @@ class DiffusionBackend:
                     waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
+        if speed_applied.get("compiled"):
+            object.__setattr__(
+                state,
+                "picture_sizes",
+                bg_compile.picture_sizes(
+                    getattr(state.pipe, "unet", None),
+                    state.bg_compile,
+                    getattr(target, "backend", None),
+                    logger,
+                    seed_dir = getattr(state.compile_cache_ctx, "dir", None),
+                    resident = state.offload_policy == OFFLOAD_NONE,
+                ),
+            )
+            if state.picture_sizes is not None and isinstance(entry, dict):
+                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
         logger.info(
             "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
             ",".join(state.speed_optims) or "none",
@@ -21482,6 +21499,7 @@ class DiffusionBackend:
             kick_bg = False
             bg_eager = False
             bg_token = None
+            size_render = None
             float_seeds = None
             aux_pass = bg_compile.auxiliary()
             restore_eager_gate: Optional[Callable[[], None]] = None
@@ -21540,9 +21558,15 @@ class DiffusionBackend:
                         )
 
                 bg = state.bg_compile
-                bg_eager = bg is not None and bg.pending()
+                bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
                 if bg_eager:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
+                elif (
+                    getattr(state, "picture_sizes", None) is not None
+                    and not aux_pass
+                    and not shares_steps_with_second_card(state.pipe)
+                ):
+                    size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
                 if aux_pass:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
@@ -23495,6 +23519,8 @@ class DiffusionBackend:
                     bg.note_eager_generation()
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
+                elif size_render is not None and size_render.eager:
+                    pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
                         # A static compile makes one artifact per batch size.
@@ -23519,6 +23545,12 @@ class DiffusionBackend:
                         compile_cache.save_async(state.compile_cache_ctx, logger = logger)
                     except Exception:  # noqa: BLE001 - cache persistence is best-effort
                         pass
+                if size_render is not None:
+                    later = size_render.finished()
+                    if later is not None:
+                        bg = later
+                        object.__setattr__(state, "bg_compile", later)
+                        kick_bg = _hires_pass is None or not _hires_pass.defer_bg_kick
                 report_attention_run(state)
                 # Check and deregister under the lock cancel_generate takes, so a late Stop is never contradicted.
                 with self._generation_cancel_lock:
@@ -23537,7 +23569,11 @@ class DiffusionBackend:
                     _note_deferred_eager_peak(state)
                 result = _result_so_far()
                 if not aux_pass and _hires_pass is None:
-                    _note_eager_render(state, bg_eager, time.perf_counter() - render_t0)
+                    _note_eager_render(
+                        state,
+                        bg_eager or (size_render is not None and size_render.eager),
+                        time.perf_counter() - render_t0,
+                    )
                 logger.info(
                     "diffusion.generated: %s",
                     format_generation_for_log(
@@ -23557,6 +23593,8 @@ class DiffusionBackend:
                     applied_embeddings.restore()
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
+                if size_render is not None:
+                    size_render.close()
                 if restore_eager_gate is not None:
                     restore_eager_gate()
                 if static_skip_pipe is not None:
