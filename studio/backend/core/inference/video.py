@@ -5332,13 +5332,11 @@ def _gguf_lora_fits(state: Any, more: int) -> bool:
         # Twice: the smaller LoRA itself, and the RAM that the larger one gives back.
         need = memory._module_pin_mib(dit) + 2 * more
         return more >= 0 or not memory._streamed_pin_plan(need, 0, device = state.device)[0]
-    if (
-        more <= 0 or state.device == "mps"
-    ):  # on a Mac the check of free RAM has counted the same memory
+    if state.device == "mps":  # on a Mac the check of free RAM has counted the same memory
         return True
     free = _h3_free_device_bytes(state.device)
     if free is None:
-        return False
+        return more <= 0
     from .diffusion_memory import _module_weight_mib, cuda_reusable_cache_bytes
 
     width, height = state.family.resolution_presets[0]
@@ -5347,7 +5345,8 @@ def _gguf_lora_fits(state: Any, more: int) -> bool:
     )
     if state.offload_policy != OFFLOAD_NONE:
         beside += _module_weight_mib(state.pipe.transformer)  # comes back for the next clip
-    return free + cuda_reusable_cache_bytes(state.device) >= more + (beside << 20)
+    # A smaller LoRA is no gain here: on a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use.
+    return free + cuda_reusable_cache_bytes(state.device) >= max(more, 0) + (beside << 20)
 
 
 # "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.

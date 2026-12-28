@@ -216,6 +216,7 @@ def test_what_still_loads_the_model(monkeypatch, lora, ram):
     ram[0], backend._state.offload_policy = 16_000, "none"
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 2 << 30)
     refused(big)
+    refused(other)  # smaller, but what the old one gives back may not reach the next clip
     layer = pipe.transformer.get_submodule(LAYERS[1])
     layer.to(torch.float32)
     before.update({k: v.clone() for k, v in g._factors(pipe.transformer).items()})
@@ -296,3 +297,20 @@ def test_the_model_stays_where_a_load_would_put_it(monkeypatch, locked, room, mo
     pipe = types.SimpleNamespace(transformer = None)
     state = types.SimpleNamespace(offload_policy = "streaming", device = "cuda", pipe = pipe)
     assert vid._gguf_lora_fits(state, more << 20) == stays
+
+
+@pytest.mark.parametrize("policy", ["none", "model"])
+@pytest.mark.parametrize("more", [-2_300, 0, 400])
+def test_a_nearly_full_card_loads_again(monkeypatch, policy, more):
+    """On a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use after the change to the smaller one."""
+    width, height = 768, 512
+    family = types.SimpleNamespace(resolution_presets = [(width, height)], default_num_frames = 49)
+    pipe = types.SimpleNamespace(transformer = None)
+    state = types.SimpleNamespace(offload_policy = policy, device = "cuda", pipe = pipe, family = family)
+    monkeypatch.setattr(diffusion_memory, "_module_weight_mib", lambda module: 9_000)
+    monkeypatch.setattr(diffusion_memory, "cuda_reusable_cache_bytes", lambda device: 0)
+    clip = vid.estimate_video_runtime_mib(width = width, height = height, num_frames = 49)
+    need = clip + (9_000 if policy == "model" else 0) + max(more, 0)
+    for free, stays in ((need, True), (need - 1, False)):
+        monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device, free = free: free << 20)
+        assert vid._gguf_lora_fits(state, more << 20) == stays
