@@ -991,9 +991,10 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
     from models.benchmark import BenchmarkGraphRequest
     from storage import studio_db
 
+    scored = [{"name": "acc,none", "score": 0.5}]
     runs = {
-        "a": {"id": "a", "task": "arc_easy", "model": "m", "metrics": []},
-        "b": {"id": "b", "task": "gsm8k", "model": "m", "metrics": []},
+        "a": {"id": "a", "task": "arc_easy", "model": "m", "metrics": scored},
+        "b": {"id": "b", "task": "gsm8k", "model": "m", "metrics": scored},
     }
     monkeypatch.setattr(studio_db, "get_benchmark_run_detail", runs.get)
     request = BenchmarkGraphRequest(run_ids = ["a", "b"], chart_type = "radar", metric = "acc,none")
@@ -1005,6 +1006,56 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
         )
     assert refused.value.status_code == 400
     assert "at least 3" in refused.value.detail
+
+
+def test_a_chart_leaves_out_runs_that_have_no_score_for_the_metric(monkeypatch):
+    import asyncio
+
+    import matplotlib.pyplot as plt
+    from core.benchmark import graph
+    from fastapi import HTTPException
+    from models.benchmark import BenchmarkGraphRequest
+    from storage import studio_db
+
+    def run(id, task, model, *metrics):
+        metrics = [{"name": name, "score": score} for name, score in metrics]
+        return {"id": id, "task": task, "model": model, "metrics": metrics}
+
+    runs = {
+        r["id"]: r
+        for r in (
+            run("a", "arc_easy", "m1", ("acc,none", 0.5)),
+            run("b", "gsm8k", "m1", ("exact_match,none", 0.4)),
+            run("c", "arc_easy", "m2", ("acc,none", 0.0)),
+            run("d", "copa", "m1", ("acc,none", 0.9)),
+        )
+    }
+    monkeypatch.setattr(studio_db, "get_benchmark_run_detail", runs.get)
+    figures = []
+    close = plt.close
+    monkeypatch.setattr(plt, "close", figures.append)
+
+    def chart(ids, kind):
+        request = BenchmarkGraphRequest(run_ids = ids, chart_type = kind, metric = "acc,none")
+        asyncio.run(
+            benchmark_routes.generate_benchmark_graph(
+                request, current_subject = "u", via_api_key = False
+            )
+        )
+        return figures.pop().axes[0]
+
+    # A real zero keeps its bar; the run scored by another metric has none.
+    ax = chart(["a", "b", "c"], "bar")
+    assert [bar.get_height() for bar in ax.patches] == [50.0, 0.0]
+    # m2 never ran copa: a gap, not a bar at 0%.
+    ax = chart(["a", "b", "c", "d"], "grouped_bar")
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["arc_easy", "copa"]
+    assert [str(bar.get_height()) for bar in ax.patches] == ["50.0", "90.0", "0.0", "nan"]
+    close("all")
+    with pytest.raises(HTTPException) as refused:
+        chart(["b"], "bar")
+    assert refused.value.status_code == 400
+    assert "has a score for this metric" in refused.value.detail
 
 
 def _runnable(monkeypatch, task):
@@ -1108,6 +1159,21 @@ def test_a_result_that_cannot_be_saved_is_an_error(monkeypatch, tmp_path):
     assert backend.get_last_op_status() == "error" and not backend.is_active()
 
 
+def test_two_runs_of_a_task_in_one_second_are_both_kept(monkeypatch, tmp_path):
+    from storage import studio_db
+
+    saved = []
+    monkeypatch.setattr(benchmark_routes, "outputs_root", lambda: tmp_path)
+    monkeypatch.setattr(benchmark_routes.time, "strftime", lambda *_: "20260101_000000")
+    monkeypatch.setattr(studio_db, "insert_benchmark_run", lambda **kw: saved.append(kw))
+    monkeypatch.setattr(studio_db, "insert_benchmark_samples", lambda *a: None)
+    _, call = _runnable(monkeypatch, lambda params: ARC_RESULTS)
+    call()
+    call()
+    assert len({run["id"] for run in saved}) == 2
+    assert len({run["output_path"] for run in saved}) == 2
+
+
 def test_a_refusal_from_the_harness_reaches_the_user(monkeypatch):
     def task(params):
         raise orch.EvalRefused("Turn on Disable vision")
@@ -1158,7 +1224,12 @@ def test_api_key_charts_get_redacted_models(monkeypatch):
     from storage import studio_db
 
     path = "C:\\Users\\me\\models\\m-Q8_0.gguf"
-    run = {"id": "a", "task": "arc_easy", "model": path, "metrics": []}
+    run = {
+        "id": "a",
+        "task": "arc_easy",
+        "model": path,
+        "metrics": [{"name": "acc,none", "score": 0.5}],
+    }
     monkeypatch.setattr(studio_db, "get_benchmark_run_detail", lambda run_id: dict(run))
     drawn = []
     monkeypatch.setattr(graph, "generate_chart", lambda runs, **k: drawn.append(runs) or b"")

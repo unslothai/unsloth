@@ -499,7 +499,9 @@ async def run_benchmark(
         _run_start = time.monotonic()
 
         ts = time.strftime("%Y%m%d_%H%M%S")
-        output_path = str(outputs_root() / "evals" / f"benchmark_{request.task}_{ts}")
+        # The folder name is the run's id: two runs of a task can start within one second.
+        run_name = f"benchmark_{request.task}_{ts}_{secrets.token_hex(3)}"
+        output_path = str(outputs_root() / "evals" / run_name)
 
         # Requests carry the quant too: a bare repo id goes to whichever kept quant was used last.
         model_label = _run_model_label(request.checkpoint_path)
@@ -958,6 +960,15 @@ async def generate_benchmark_graph(
                 )
             runs.append(_redact_eval_run(run, via_api_key = via_api_key))
 
+        from core.benchmark.graph import generate_chart, has_score
+
+        # A run without this metric has no bar, as in the preview: a 0% would read as its score.
+        runs = [run for run in runs if has_score(run, request.metric)]
+        if not runs:
+            raise HTTPException(
+                status_code = 400, detail = "None of the selected runs has a score for this metric."
+            )
+
         if request.chart_type == "radar":
             # generate_chart raises for this, and the catch-all below would hide why.
             n_tasks = len({run.get("task", "???") for run in runs})
@@ -965,10 +976,8 @@ async def generate_benchmark_graph(
                 raise HTTPException(
                     status_code = 400,
                     detail = f"Radar charts need at least 3 different tasks, but only {n_tasks} "
-                    "selected. Use a bar or grouped bar chart for fewer tasks.",
+                    "have a score. Use a bar or grouped bar chart for fewer tasks.",
                 )
-
-        from core.benchmark.graph import generate_chart
 
         png_bytes = await asyncio.to_thread(
             generate_chart,

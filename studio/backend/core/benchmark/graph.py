@@ -4,7 +4,7 @@
 """Generate benchmark comparison charts using matplotlib."""
 
 import io
-from typing import Any
+from typing import Any, Optional
 
 import matplotlib
 
@@ -114,8 +114,8 @@ def _make_label(run: dict[str, Any]) -> str:
     return f"{task}\n{short_model}\n{date_str}"
 
 
-def _get_metric_score(metrics: list[dict], metric_name: str) -> float:
-    """Find the score for a given metric name.
+def _get_metric_score(metrics: list[dict], metric_name: str) -> Optional[float]:
+    """Find the score for a given metric name, or None when the run has no such metric.
 
     Returns the score as a value suitable for display on a percentage axis.
     If the raw score is in ratio form (0 to 1), it is scaled to 0 to 100.
@@ -133,20 +133,20 @@ def _get_metric_score(metrics: list[dict], metric_name: str) -> float:
                 raw = m.get("score", 0.0)
                 break
     if raw is None:
-        return 0.0
+        return None
     if 0.0 <= raw <= 1.0:
         return raw * 100.0
     return raw
 
 
-def _resolve_accuracy(run: dict[str, Any]) -> float:
+def _resolve_accuracy(run: dict[str, Any]) -> Optional[float]:
     default = run.get("default_metric", "")
     if default:
         for m in run.get("metrics", []):
             if m.get("name") == default:
                 raw = m.get("score", 0.0)
                 return raw * 100.0 if 0.0 <= raw <= 1.0 else raw
-    return 0.0
+    return None
 
 
 def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
@@ -157,11 +157,15 @@ def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
     return names.pop() if len(names) == 1 and "" not in names else "Score"
 
 
-def _get_score_for_metric(run: dict[str, Any], metric_name: str) -> float:
-    """Score for a run; ``__accuracy__`` is its headline metric."""
+def _get_score_for_metric(run: dict[str, Any], metric_name: str) -> Optional[float]:
+    """Score for a run, None without one; ``__accuracy__`` is its headline metric."""
     if metric_name == "__accuracy__":
         return _resolve_accuracy(run)
     return _get_metric_score(run.get("metrics", []), metric_name)
+
+
+def has_score(run: dict[str, Any], metric_name: str) -> bool:
+    return _get_score_for_metric(run, metric_name) is not None
 
 
 def _resolve_theme_context(theme: str):
@@ -314,7 +318,7 @@ def _grouped_bar_chart_inner(
     x = np.arange(n_tasks)
 
     for j, model in enumerate(models):
-        scores = [task_model[t].get(model, 0.0) for t in tasks]
+        scores = [task_model[t].get(model, np.nan) for t in tasks]
         offset = (j - n_models / 2 + 0.5) * bar_width
         ax.bar(
             x + offset,
@@ -371,7 +375,7 @@ def _radar_chart_inner(
 
     colors = _resolve_palette(theme, len(models))
     for i, model in enumerate(models):
-        scores = [task_model[t].get(model, 0.0) for t in tasks]
+        scores = [task_model[t].get(model, np.nan) for t in tasks]
         scores += scores[:1]
         color = colors[i % len(colors)]
         ax.plot(angles, scores, marker = "o", linewidth = 2, label = legend[model], color = color)
@@ -421,5 +425,6 @@ def generate_chart(
     Returns:
         PNG image bytes.
     """
+    runs = [r for r in runs if has_score(r, metric)]
     generator = _CHART_GENERATORS.get(chart_type, generate_bar_chart)
     return generator(runs, metric, width, height, theme)

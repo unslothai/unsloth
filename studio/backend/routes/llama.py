@@ -205,19 +205,6 @@ async def llama_update_status(
     return resp
 
 
-def _refused_for_benchmark() -> Optional[LlamaUpdateActionResponse]:
-    """An install unloads the chat model, which a benchmark sweep may be measuring."""
-    from routes.benchmarks import refuse_chat_eviction
-
-    try:
-        refuse_chat_eviction()
-    except RuntimeError as exc:
-        return LlamaUpdateActionResponse(
-            started = False, reason = "benchmark_running", message = str(exc)
-        )
-    return None
-
-
 # Replaces the installation's llama and whisper executables for everyone, so it is owner-only.
 @router.post(
     "/update",
@@ -227,8 +214,6 @@ def _refused_for_benchmark() -> Optional[LlamaUpdateActionResponse]:
 async def llama_update(
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaUpdateActionResponse:
-    if refused := _refused_for_benchmark():
-        return refused
     set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_update)
     return LlamaUpdateActionResponse(**action)
@@ -369,8 +354,6 @@ async def llama_backend_switch(
     second writer against the same install; callers poll /update-status for
     progress exactly as they do for an update.
     """
-    if refused := _refused_for_benchmark():
-        return refused
     logger.info("llama_backend_switch_requested", backend = request.backend)
     set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_backend_switch, request.backend)

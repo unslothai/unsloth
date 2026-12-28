@@ -960,9 +960,11 @@ function RootLayout() {
 
   return (
     <AppProvider>
-      <Suspense fallback={null}>
-        <BenchmarkRuntimeLifecycle />
-      </Suspense>
+      <LazyImportBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <BenchmarkRuntimeLifecycle />
+        </Suspense>
+      </LazyImportBoundary>
       <CredentialBootstrapGate active={!isAuthFlowRoute}>
         <SharedRunConfigLinkHandler
           chatSearch={shouldMountChat ? chatSearch : null}
