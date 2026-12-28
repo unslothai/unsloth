@@ -1182,6 +1182,11 @@ export const zhTW = {
     showPrompt: "顯示提示詞",
     hidePrompt: "隱藏提示詞",
   },
+  gpuMemoryNotice: {
+    title: "模型速度變慢了",
+    description:
+      "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+  },
   chatMenu: {
     more: "聊天選項",
     copy: "複製",

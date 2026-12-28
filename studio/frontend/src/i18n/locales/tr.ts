@@ -1228,6 +1228,11 @@ export const tr = {
     showPrompt: "İstemi göster",
     hidePrompt: "İstemi gizle",
   },
+  gpuMemoryNotice: {
+    title: "Model yavaşladı",
+    description:
+      "Başka bir program ekran kartının belleğini kullanıyor. Tam hıza dönmek için o programı kapatın.",
+  },
   chatMenu: {
     more: "Sohbet seçenekleri",
     copy: "Kopyala",

@@ -1137,6 +1137,11 @@ export const ar = {
     showPrompt: "إظهار الموجّه",
     hidePrompt: "إخفاء الموجّه",
   },
+  gpuMemoryNotice: {
+    title: "النموذج يعمل ببطء",
+    description:
+      "يستخدم برنامج آخر ذاكرة بطاقة الرسومات. أغلقه لاستعادة السرعة الكاملة.",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "خيارات المحادثة",

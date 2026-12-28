@@ -1137,6 +1137,11 @@ export const ja = {
     showPrompt: "プロンプトを表示",
     hidePrompt: "プロンプトを隠す",
   },
+  gpuMemoryNotice: {
+    title: "モデルの速度が低下しています",
+    description:
+      "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "チャットのオプション",

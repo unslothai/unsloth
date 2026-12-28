@@ -26,6 +26,7 @@ from playwright_image_model_footprint import (
     _api_payload,
     _json,
     klein_row,
+    set_when_picked,
 )
 
 
@@ -411,9 +412,7 @@ def main() -> None:
 
         if DOWNLOAD_ONLY:
             page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
-            page.get_by_role("button", name = "Advanced", exact = True).click()
-            page.get_by_role("combobox", name = "On model selection").click()
-            page.get_by_role("option", name = "Download only", exact = True).click()
+            set_when_picked(page, "Only download it")
             page.get_by_role("textbox", name = "Steps", exact = True).fill("17")
             page.get_by_role("textbox", name = "Guidance", exact = True).fill("2.5")
             _assert_a_queued_select_does_not_steal_focus(page)
@@ -423,7 +422,7 @@ def main() -> None:
                 lambda request: urlparse(request.url).path == "/api/inference/images/unload"
             ):
                 page.locator("[data-eject-hit]:visible").click()
-            expect(page.get_by_role("button", name = "Select image model")).to_be_visible()
+            expect(page.get_by_role("button", name = "Select model", exact = True)).to_be_visible()
             page.get_by_test_id("nav-row-hub").click()
             # Path only: the Hub appends its own ?tab= on mount.
             expect(page).to_have_url(re.compile(r"/hub(\?|$)"))

@@ -1234,6 +1234,11 @@ export const vi = {
     showPrompt: "Hiện prompt",
     hidePrompt: "Ẩn prompt",
   },
+  gpuMemoryNotice: {
+    title: "Mô hình đang chạy chậm lại",
+    description:
+      "Một chương trình khác đang dùng bộ nhớ của card đồ họa. Hãy đóng chương trình đó để lấy lại tốc độ tối đa.",
+  },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
     copy: "Sao chép",

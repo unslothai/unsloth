@@ -1230,6 +1230,11 @@ export const fa = {
     showPrompt: "نمایش پرامپت",
     hidePrompt: "پنهان کردن پرامپت",
   },
+  gpuMemoryNotice: {
+    title: "مدل کند شده است",
+    description:
+      "برنامهٔ دیگری از حافظهٔ کارت گرافیک استفاده می‌کند. آن را ببندید تا سرعت کامل برگردد.",
+  },
   chatMenu: {
     more: "گزینه‌های گفتگو",
     copy: "کپی",

@@ -1137,6 +1137,11 @@ export const hi = {
     showPrompt: "प्रॉम्प्ट दिखाएँ",
     hidePrompt: "प्रॉम्प्ट छिपाएँ",
   },
+  gpuMemoryNotice: {
+    title: "मॉडल धीमा हो गया है",
+    description:
+      "कोई दूसरा प्रोग्राम ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। पूरी गति वापस पाने के लिए उसे बंद करें।",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "चैट विकल्प",

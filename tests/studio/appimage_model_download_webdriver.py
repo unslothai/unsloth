@@ -712,15 +712,15 @@ def main() -> None:
         _wait_for(
             base,
             session_id,
-            "return [...document.querySelectorAll('button')].some((b) => (b.innerText || b.getAttribute('aria-label') || '').includes('Select image model'))",
+            "return !!document.querySelector('[data-tour=images-model]')?.innerText.includes('Select model')",
             "the Images model picker",
         )
         clicked = _execute(
             base,
             session_id,
-            "const b=[...document.querySelectorAll('button')].find((e)=>(e.innerText||e.getAttribute('aria-label')||'').includes('Select image model')); if(b)b.click(); return !!b;",
+            "const b=document.querySelector('[data-tour=images-model]'); if(b)b.click(); return !!b;",
         )
-        assert clicked, "Could not click Select image model"
+        assert clicked, "Could not click Select model"
         _wait_for(
             base,
             session_id,

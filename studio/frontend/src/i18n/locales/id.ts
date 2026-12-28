@@ -1234,6 +1234,11 @@ export const id = {
     showPrompt: "Tampilkan prompt",
     hidePrompt: "Sembunyikan prompt",
   },
+  gpuMemoryNotice: {
+    title: "Model melambat",
+    description:
+      "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+  },
   chatMenu: {
     more: "Opsi chat",
     copy: "Salin",
