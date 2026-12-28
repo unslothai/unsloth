@@ -39,7 +39,7 @@ export function VoiceOption({
           title={playing ? "Pause" : "Hear it"}
           onClick={onPlay}
           className={cn(
-            "relative z-10 shrink-0 cursor-pointer rounded-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
+            "relative z-10 shrink-0 cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
             waiting && "animate-pulse",
           )}
         >

@@ -64,17 +64,32 @@ export const usePlainArt = () =>
 export const scaled = (px: number) =>
   `calc(${px}px * var(--ui-space-scale, 1))`;
 
+const inside = (size: number, share: number) =>
+  scaled(size - 2 * Math.round((size * (1 - share)) / 2));
+
 export type ArtSize = number | "fill";
+const letterOf = (size: ArtSize) =>
+  size === "fill" ? undefined : { fontSize: scaled(size * 0.42), paddingTop: scaled(size * 0.024) };
 const boxOf = (size: ArtSize) =>
   size === "fill"
     ? { width: "100%", height: "100%", borderRadius: "inherit" }
-    : { width: scaled(size), height: scaled(size), borderRadius: scaled(Math.min(size * 0.34, 26)) };
+    : { width: scaled(size), height: scaled(size), borderRadius: "50%" };
 
-type Three = readonly [light: string, middle: string, deep: string];
-const blend = ([light, middle, deep]: Three, hash: number) => {
-  const x = 12 + ((hash >>> 4) % 40);
-  const y = ((hash >>> 9) % 30) - 5;
-  return `radial-gradient(70% 62% at ${x}% ${y}%, ${light} 0%, transparent 76%), radial-gradient(80% 70% at ${100 - x}% 108%, ${deep} 0%, transparent 74%), ${middle}`;
+type Four = readonly [light: string, main: string, next: string, last: string];
+const blend = ([light, main, next, last]: Four, hash: number) => {
+  const some = (shift: number, from: number, span: number) => from + ((hash >>> shift) % span);
+  const way = hash & 1 ? 1 : -1;
+  const glow = (colour: string, angle: number, far: number, wide: number, tall: number) => {
+    const to = ((some(3, 0, 360) + way * angle) * Math.PI) / 180;
+    const at = `${Math.round(50 + Math.cos(to) * far)}% ${Math.round(50 + Math.sin(to) * far)}%`;
+    return `radial-gradient(${wide}% ${tall}% at ${at}, ${colour}, ${colour}bf 28%, ${colour}66 54%, ${colour}21 78%, transparent)`;
+  };
+  return [
+    glow(light, 0, 42, some(7, 66, 30), some(11, 52, 26)),
+    glow(last, some(15, 170, 50), 48, some(13, 64, 30), some(16, 78, 28)),
+    glow(next, some(9, 85, 45), 38, some(18, 88, 30), some(20, 70, 30)),
+    main,
+  ].join(", ");
 };
 
 export function Voice({
@@ -99,18 +114,18 @@ export function Voice({
           "grid shrink-0 place-items-center bg-wash-6 font-heading font-semibold text-foreground/75",
           className,
         )}
-        style={{ ...boxOf(size), fontSize: size === "fill" ? undefined : scaled(size * 0.42) }}
+        style={{ ...boxOf(size), ...letterOf(size) }}
       >
         {name.trim().charAt(0).toUpperCase()}
       </span>
     ) : (
       <IconTile icon={UserIcon} size={size} className={className} />
     );
-  const colours: Three = name
+  const colours: Four = name
     ? colour === undefined
       ? coloursOf(name)
       : COLOURS[colour]
-    : ["#eceef1", "#c3c9d2", "#98a1af"];
+    : ["#eceef1", "#c3c9d2", "#b1b8c4", "#98a1af"];
   return (
     <span
       aria-hidden={true}
@@ -120,7 +135,7 @@ export function Voice({
       )}
       style={{
         ...boxOf(size),
-        fontSize: size === "fill" ? undefined : scaled(size * 0.42),
+        ...letterOf(size),
         background: blend(colours, hashOf(name ?? "")),
       }}
     >
@@ -166,7 +181,7 @@ export function IconTile({
     seed === undefined || plain
       ? null
       : COLOURS[(hashOf(seed) >>> 17) % COLOURS.length];
-  const share = size === "fill" ? "34%" : scaled(size * 0.46);
+  const share = size === "fill" ? "34%" : inside(size, 0.46);
   return (
     <span
       aria-hidden={true}
@@ -232,7 +247,7 @@ export function ArtPlay({
       onClick={onClick}
       aria-label={`${playing ? "Pause" : "Play"} ${title}`}
       title={playing ? "Pause" : "Play"}
-      className="group/play relative grid cursor-pointer place-items-center rounded-[15px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      className="group/play relative grid cursor-pointer place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {children}
       <PlayMark
@@ -287,10 +302,10 @@ export function PlayDot({
       {playing ? (
         <HugeiconsIcon
           icon={PauseIcon}
-          style={{ width: scaled(size * 0.44), height: scaled(size * 0.44) }}
+          style={{ width: inside(size, 0.44), height: inside(size, 0.44) }}
         />
       ) : (
-        <PlayIcon style={{ width: scaled(size * 0.44), height: scaled(size * 0.44) }} />
+        <PlayIcon style={{ width: inside(size, 0.44), height: inside(size, 0.44) }} />
       )}
     </button>
   );

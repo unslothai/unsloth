@@ -61,10 +61,9 @@ export function CastMember({
         onClick={play}
         aria-label={`${playing ? "Pause" : "Hear"} ${voice ? `${one.name} in the voice ${voice.name}` : one.name}`}
         className={cn(
-          "relative shrink-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          "relative shrink-0 cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
           (making || (voice && hear.waiting(voice, line))) && "animate-pulse",
         )}
-        style={{ borderRadius: size * 0.34 }}
       >
         <Voice name={one.name} colour={colour} letter={locked && !voice} size={size} />
         {!(locked && !voice) && <PlayMark playing={playing} />}
@@ -149,8 +148,8 @@ export function AddVoice({
           >
             <span
               aria-hidden="true"
-              className="grid shrink-0 place-items-center bg-wash-6 transition-colors group-hover/add:bg-wash-10"
-              style={{ width: size, height: size, borderRadius: size * 0.34 }}
+              className="grid shrink-0 place-items-center rounded-full bg-wash-6 transition-colors group-hover/add:bg-wash-10"
+              style={{ width: size, height: size }}
             >
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-5.5" />
             </span>

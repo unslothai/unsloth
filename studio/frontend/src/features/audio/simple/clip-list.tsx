@@ -266,7 +266,7 @@ function WaitingRow({ one }: { one: Waiting }) {
     <li className={cn(ROW, "simple-in hover:bg-transparent")}>
       <span
         aria-hidden={true}
-        className="simple-shimmer size-11 shrink-0 rounded-[15px]"
+        className="simple-shimmer size-11 shrink-0 rounded-full"
       />
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="truncate text-ui-15 font-medium">{one.title}</span>

@@ -5,14 +5,11 @@ import {
   CloudIcon,
   ArrowRight02Icon,
   ArrowUp02Icon,
-  BookOpen02Icon,
   FlimSlateIcon,
   ImageIcon,
   MagicWand01Icon,
-  MoreHorizontalIcon,
   MusicThreeIcon,
   PlayIcon,
-  PlusSignIcon,
   PodcastIcon,
   UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
@@ -28,7 +25,7 @@ import {
   type IntroPage,
   SHEET,
 } from "@/components/intro-dialog";
-import { IconTile, Voice } from "@/features/audio/simple/look";
+import { Voice } from "@/features/audio/simple/look";
 import { SIMPLE_TOOLS } from "@/features/audio/simple/tools";
 import balloon from "@/features/images/examples/balloon.webp";
 import cat from "@/features/images/examples/cat.webp";
@@ -74,7 +71,7 @@ const Go: FC = () => (
 
 const Scene: FC<{
   kind: NewsKind;
-  prompt?: string;
+  prompt: string;
   children: ReactNode;
 }> = ({ kind, prompt, children }) => (
   <div
@@ -109,7 +106,7 @@ const Scene: FC<{
           "absolute top-1.5 start-1.5 z-10 flex flex-col gap-0.5 overflow-hidden rounded-full p-0.5",
         )}
       >
-        {TOOLS[kind].slice(0, prompt ? 4 : 6).map((icon, index) => (
+        {TOOLS[kind].slice(0, 4).map((icon, index) => (
           <span
             // biome-ignore lint/suspicious/noArrayIndexKey: fixed icons
             key={index}
@@ -124,17 +121,15 @@ const Scene: FC<{
       </span>
       {children}
     </span>
-    {prompt && (
-      <span
-        className={cn(
-          EDGE,
-          "flex shrink-0 items-center gap-2 rounded-full py-1.5 ps-3.5 pe-1.5",
-        )}
-      >
-        <span className="min-w-0 flex-1 truncate">{prompt}</span>
-        <Go />
-      </span>
-    )}
+    <span
+      className={cn(
+        EDGE,
+        "flex shrink-0 items-center gap-2 rounded-full py-1.5 ps-3.5 pe-1.5",
+      )}
+    >
+      <span className="min-w-0 flex-1 truncate">{prompt}</span>
+      <Go />
+    </span>
   </div>
 );
 
@@ -192,51 +187,47 @@ const Strip: FC<{ pictures: readonly string[]; starred: number }> = ({
   </span>
 );
 
+const VOICES = [
+  { name: "Mina", colour: 8, size: 34, className: "opacity-55" },
+  { name: "Sam", colour: 5, size: 50 },
+  { name: "Alba", colour: 0, size: 72 },
+  { name: "Iris", colour: 3, size: 50 },
+  { name: "Walter", colour: 9, size: 34, className: "opacity-55" },
+];
 const WAVE = [
-  30, 55, 80, 45, 65, 95, 70, 40, 60, 85, 50, 30, 45, 75, 100, 65, 40, 70, 90,
-  55, 35, 60, 80, 45, 25, 50, 70, 40, 60, 30,
+  20, 35, 55, 40, 70, 95, 60, 80, 45, 65, 100, 75, 50, 85, 60, 35, 55, 40, 25,
 ];
 
-const Clip: FC<{
-  from: number;
-  art: ReactNode;
-  name: string;
-  about: string;
-  time: string;
-}> = ({ from, art, name, about, time }) => (
-  <span className="flex items-center gap-2.5 px-1.5">
-    {art}
-    <span className="grid min-w-0 flex-1 leading-tight">
-      <span className="truncate font-medium">{name}</span>
-      <span className="truncate text-muted-foreground">{about}</span>
+const Voices: FC = () => (
+  <span
+    className={cn(
+      INSET,
+      "ms-9.5 flex min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden rounded-lg",
+    )}
+  >
+    <span className="flex shrink-0 items-center gap-3.5 max-sm:gap-2">
+      {VOICES.map(({ name, colour, size, className }) => (
+        <span key={name} className={cn("relative", className)}>
+          <Voice name={name} colour={colour} size={size} letter={false} />
+          {name === "Alba" && (
+            <Play className="absolute inset-0 m-auto size-6.5 bg-white text-black shadow-sm" />
+          )}
+        </span>
+      ))}
     </span>
-    <span className="flex h-5 w-24 shrink-0 items-center gap-px max-sm:hidden">
-      {[...WAVE.slice(from), ...WAVE.slice(0, from)].map((height, index) => (
+    <span className="flex h-3.5 items-center gap-0.5">
+      {WAVE.map((height, index) => (
         <span
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed bars
           key={index}
           style={{ height: `${height}%` }}
-          className="flex-1 rounded-full bg-muted-foreground/35"
+          className={cn(
+            "w-0.5 rounded-full",
+            index < 8 ? "bg-foreground" : "bg-muted-foreground/35",
+          )}
         />
       ))}
     </span>
-    <span className="text-muted-foreground tabular-nums">{time}</span>
-    <Icon icon={MoreHorizontalIcon} className="text-muted-foreground" />
-  </span>
-);
-
-const Chip: FC<{ icon: IconSvgElement; children: string }> = ({
-  icon,
-  children,
-}) => (
-  <span
-    className={cn(
-      INSET,
-      "flex h-6 shrink-0 items-center gap-1 rounded-full px-2 max-sm:hidden",
-    )}
-  >
-    <Icon icon={icon} className="size-3" />
-    {children}
   </span>
 );
 
@@ -316,7 +307,7 @@ const CARDS: Record<
   },
   audio: {
     description:
-      "A whole new studio for voices, stories and music.",
+      "A whole new studio for voices, stories, music and sounds.",
     features: [
       [
         PodcastIcon,
@@ -330,63 +321,13 @@ const CARDS: Record<
       ],
       [
         MusicThreeIcon,
-        "Songs, sounds and effects",
-        "Write a song, add some rain, or make it a phone call.",
+        "Music and sound effects",
+        "Describe a song, falling rain or a slamming door.",
       ],
     ],
     scene: (
-      <Scene kind="audio">
-        <span className="ms-10.5 flex min-w-0 flex-1 flex-col gap-2.5">
-          <span
-            className={cn(EDGE, "flex flex-col gap-3 rounded-2xl p-2 pt-2.5")}
-          >
-            <span className="truncate px-1.5 text-ui-12">
-              Welcome to the show, everyone
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Icon icon={PlusSignIcon} className="mx-1" />
-              <span
-                className={cn(
-                  INSET,
-                  "flex h-6 items-center gap-1.5 rounded-full ps-1 pe-2.5",
-                )}
-              >
-                <Voice name="Alba" size={17} />
-                Alba
-              </span>
-              <Chip icon={BookOpen02Icon}>Story</Chip>
-              <Chip icon={PodcastIcon}>Podcast</Chip>
-              <span className="ms-auto">
-                <Go />
-              </span>
-            </span>
-          </span>
-          <Clip
-            from={0}
-            art={
-              <span className="relative size-7 shrink-0">
-                <Voice name="Mina" size={19} letter={false} colour={8} />
-                <Voice
-                  name="Sam"
-                  size={19}
-                  letter={false}
-                  colour={9}
-                  className="absolute end-0 bottom-0 ring-2 ring-white dark:ring-card"
-                />
-              </span>
-            }
-            name="Why cats purr"
-            about="Podcast, two voices"
-            time="0:25"
-          />
-          <Clip
-            from={11}
-            art={<IconTile icon={MusicThreeIcon} seed="piano" size={28} />}
-            name="Calm piano at night"
-            about="Music"
-            time="1:30"
-          />
-        </span>
+      <Scene kind="audio" prompt="Welcome to the show, everyone">
+        <Voices />
       </Scene>
     ),
   },

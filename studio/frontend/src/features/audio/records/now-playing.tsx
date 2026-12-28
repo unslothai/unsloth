@@ -217,7 +217,7 @@ function Bar({
         onClick={() => void toggleTrack(track)}
         aria-label={`${playing ? "Pause" : "Play"} ${title}`}
         title={playing ? "Pause" : "Play"}
-        className="relative shrink-0 cursor-pointer rounded-[15px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative shrink-0 cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {item ? <ClipArt item={item} size={44} plain={true} /> : <Voice name={title} letter={false} size={44} />}
         <PlayMark playing={playing} />

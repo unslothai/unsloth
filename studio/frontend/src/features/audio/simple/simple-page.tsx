@@ -67,7 +67,7 @@ const HEADS: Record<
   sounds: {
     title: "Create sounds",
     line: "Describe any sound: rain, a door, a crowd.",
-    list: "your music",
+    list: "your sounds",
   },
   separate: {
     title: "Split a song",

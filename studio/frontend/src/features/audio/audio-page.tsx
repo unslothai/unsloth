@@ -2454,14 +2454,6 @@ export function AudioPage({
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
     setViewing(null);
   };
-  const turnTo = (id: SimpleTool) => {
-    const words = ideasPrompt.trim();
-    openTool(id);
-    if (!(described && words)) return;
-    const { mode: now, sfx, patchDraft } = useAudioMusicStore.getState();
-    if (now === "song" && !audioInstructions.trim()) setAudioInstructions(words);
-    if (now === "sfx" && !sfx.prompt.trim()) patchDraft("sfx", { prompt: words });
-  };
   const tools = {
     label: "Tools",
     apart: {
@@ -2470,12 +2462,10 @@ export function AudioPage({
       onOpen: openTraining,
     },
     value: wallOpen ? "" : tabOf(pageTool),
-    onPick: (id: string) =>
-      openTool(
-        useSimpleMode.getState().sides[id] ??
-          pairOf(id as PageTool)?.[0].id ??
-          id,
-      ),
+    onPick: (id: string) => {
+      const pair = pairOf(id as PageTool);
+      openTool(pair ? (useSimpleMode.getState().sides[id] ?? pair[0].id) : id);
+    },
     tools: simpleTools,
   };
   const changingSong = pageTool === "music" && music.rule?.id === "edit";
@@ -2923,7 +2913,7 @@ export function AudioPage({
               ? { handle: music.sourceHandle, voices: false, empty: musicDraftEdit.source === null }
               : null;
   const longName = simpleModel !== null && pickLabel(audioModelLabel(simpleModel)).length > 9;
-  const sideSwitch = <SideSwitch tool={toolKey} onPick={turnTo} />;
+  const sideSwitch = <SideSwitch tool={toolKey} onPick={openTool} />;
   const genderPick = (className: string) =>
     job === "design" && (
       <GenderPick
@@ -2942,7 +2932,7 @@ export function AudioPage({
         disabled={sourceRecording}
         onClick={() => slot.handle.current?.browse()}
       />
-      {!changingSong && sideSwitch}
+      {sideSwitch}
       {slot.empty && !sourceRecording && (
         <PickSound
           clips={clips}
@@ -3009,14 +2999,15 @@ export function AudioPage({
           </>
         ) : described && musicDraft !== "edit" ? (
           <>
-            <AddButton
-              label="Change a song you have"
-              onClick={() => {
-                useAudioMusicStore.getState().setMode("edit");
-                setTimeout(() => music.sourceHandle.current?.browse(), 60);
-              }}
-            />
-            {sideSwitch}
+            {job !== "sounds" && (
+              <AddButton
+                label="Change a song you have"
+                onClick={() => {
+                  useAudioMusicStore.getState().setMode("edit");
+                  setTimeout(() => music.sourceHandle.current?.browse(), 60);
+                }}
+              />
+            )}
             <LengthChip music={music} disabled={false} />
             {job !== "sounds" && <LyricsChip lyrics={songWords} />}
           </>
@@ -3055,7 +3046,7 @@ export function AudioPage({
               : SPOKEN.has(ttsWorkflow)
       }
     >
-      {!changingSong && <SideSwitch tool={toolKey} over={true} onPick={turnTo} />}
+      <SideSwitch tool={toolKey} over={true} onPick={openTool} />
       {genderPick("[&>button]:px-3 @min-[34rem]/composer:hidden")}
       {simpleFields}
     </Box>

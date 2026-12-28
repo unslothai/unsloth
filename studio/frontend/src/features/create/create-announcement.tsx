@@ -24,7 +24,7 @@ const CreateNewsDialog = lazy(() =>
 const WAVE = [28, 52, 80, 44, 100, 66, 88, 40, 60, 30];
 
 const SOUND =
-  "radial-gradient(75% 60% at 25% 0%, #e6dcff, transparent 75%), radial-gradient(85% 70% at 85% 105%, #4a55d6, transparent 75%), #8f86f7";
+  "radial-gradient(90% 60% at 20% 0%, #8fd6fb, transparent), radial-gradient(90% 65% at 90% 100%, #e486dc, transparent), radial-gradient(90% 70% at 10% 80%, #a77ef4, transparent), #7c8bf9";
 
 const TILE =
   "absolute overflow-hidden rounded-[calc(14px*var(--ui-space-scale,1))] border-[2.5px] border-white bg-white shadow-[0_8px_20px_-6px_rgb(6_60_44/0.35),0_1px_3px_rgb(6_60_44/0.18)] transition-transform duration-300 ease-out motion-reduce:transition-none dark:border-[#e9efec]";

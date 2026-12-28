@@ -19,7 +19,7 @@ import type { SimpleTool } from "./jobs";
 export type PageTool = SimpleTool | "voices";
 
 export const SIMPLE_TOOLS: readonly (CreateTool & {
-  id: Exclude<PageTool, "clone" | "design" | "sounds" | "clean">;
+  id: Exclude<PageTool, "clone" | "design" | "clean">;
 })[] = [
   { id: "speak", label: "Create", icon: AiSpeechIcon },
   {
@@ -31,6 +31,11 @@ export const SIMPLE_TOOLS: readonly (CreateTool & {
     id: "music",
     label: "Music",
     icon: MusicThreeIcon,
+  },
+  {
+    id: "sounds",
+    label: "Sounds",
+    icon: VolumeHighIcon,
   },
   {
     id: "convert",
@@ -63,10 +68,6 @@ interface Side {
 }
 
 export const PAIRS: Partial<Record<PageTool, readonly [Side, Side]>> = {
-  music: [
-    { id: "music", label: "Music", icon: MusicThreeIcon },
-    { id: "sounds", label: "Sound", icon: VolumeHighIcon },
-  ],
   separate: [
     { id: "clean", label: "Remove noise", icon: CleanIcon },
     { id: "separate", label: "Split into parts", icon: SplitIcon },
@@ -76,7 +77,6 @@ export const PAIRS: Partial<Record<PageTool, readonly [Side, Side]>> = {
 const TABS: Partial<Record<PageTool, PageTool>> = {
   clone: "speak",
   design: "voices",
-  sounds: "music",
   clean: "separate",
 };
 
@@ -108,7 +108,7 @@ export const SEARCHES: Record<PageTool, string> = {
   edit: "Search your edits",
   convert: "Search your new voices",
   music: "Search your music",
-  sounds: "Search your music",
+  sounds: "Search your sounds",
   separate: "Search your recordings",
   clean: "Search your recordings",
   transcribe: "Search what was said",
