@@ -370,7 +370,7 @@ def float8_block_linear(
 ):
     """X @ W.t() for 128 x 128 block scales, else None; torchao's own kernel compiles 48 variants per weight shape."""
     if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
-        return None
+        return float8_row_linear(X, W, bias)
     codes, scale = W.qdata, W.scale
     if _nvfp4_is_transposed_view(codes):
         # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
@@ -379,6 +379,26 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+def float8_row_linear(
+    X,
+    W,
+    bias = None,
+):
+    """Eager X @ W.t() for one scale per row, else None; torchao takes 9 launches per layer, this 2."""
+    if _is_compiling() or type(X) is not torch_Tensor:
+        return None
+    operands = _fp8_add_operands(W, None)
+    if operands is None:
+        return None
+    from .fp8 import fp8_rowwise_eager_linear
+
+    act = W.act_quant_kwargs
+    if getattr(act, "hp_value_ub", None) is not None:
+        return None
+    fast = getattr(W.mm_config, "use_fast_accum", False)
+    return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))
 
 
 def _fp8_add_operands(W, W_quant):

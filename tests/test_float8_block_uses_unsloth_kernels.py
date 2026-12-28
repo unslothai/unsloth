@@ -108,6 +108,92 @@ def test_row_scales_stay_with_torchao(monkeypatch):
     assert U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W) is None
 
 
+def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
+    layer = _weight(monkeypatch, "row", 256, 512)
+    seen = []
+
+    def kernel(X, codes, scale, bias, use_fast_accum, smallest):
+        W = layer.weight
+        assert use_fast_accum == W.mm_config.use_fast_accum
+        assert smallest == W.act_quant_kwargs.hp_value_lb
+        seen.append((codes, scale))
+        return X.to(torch.float32) @ (codes.float() * scale).t()
+
+    monkeypatch.setattr(F8, "fp8_rowwise_eager_linear", kernel)
+    X = torch.randn(2, 5, 512, dtype = torch.bfloat16)
+    layer.weight.requires_grad_(True)  # as after a load, without a LoRA
+    with torch.no_grad():
+        out = loader_utils._float8_tensor_linear_forward(layer, X)
+    ((codes, scale),) = seen
+    assert codes.dtype == torch.float8_e4m3fn and codes.shape == (256, 512)
+    assert scale.shape == (256, 1)
+    want = X.float() @ layer.weight.dequantize().float().t()
+    torch.testing.assert_close(out, want, rtol = 0.02, atol = 0.02)
+    # Backward hands over the transposed weight, which has one scale per column.
+    assert U.float8_row_linear(X[..., :256], layer.weight.t()) is None and len(seen) == 1
+    monkeypatch.setattr(U, "_is_compiling", lambda: True)
+    assert U.float8_row_linear(X, layer.weight) is None and len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    "backend, shape, runs",
+    [
+        ("scaled_mm", (256, 512), True),
+        ("tensorwise", (256, 512), True),
+        ("scaled_mm", (250, 512), False),
+        ("fbgemm", (256, 512), False),
+        ("dequant", (256, 512), False),
+    ],
+)
+def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, runs):
+    routes = []
+    monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
+    monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: backend)
+    monkeypatch.setattr(
+        F8, "_fp8_rowwise_direct", lambda X, w, s, b, route, *_: routes.append(route)
+    )
+    codes = torch.zeros(shape, dtype = torch.float8_e4m3fn)
+    X = torch.zeros(1, shape[1], dtype = torch.bfloat16)
+    F8.fp8_rowwise_eager_linear(X, codes, torch.ones(shape[0], 1))
+    assert routes == ([backend] if runs else [])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize("tokens", [1, 40, 5000])
+def test_the_row_kernel_answers_like_torchao(monkeypatch, tokens, bias):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9):
+        pytest.skip("needs a card with FP8 cores")
+    layer = _weight(monkeypatch, "row", 256, 512).cuda()
+    X = torch.randn(1, tokens, 512, dtype = torch.bfloat16, device = "cuda")
+    X *= torch.logspace(-6, 3, tokens, dtype = torch.bfloat16, device = "cuda")[:, None]
+    added = torch.randn(256, dtype = torch.bfloat16, device = "cuda") if bias else None
+    with torch.no_grad():
+        got = U.float8_row_linear(X, layer.weight, added)
+        if got is None:
+            pytest.skip("this card uses another FP8 kernel")
+        want = torch.nn.functional.linear(X, layer.weight, added)
+    assert got.dtype == want.dtype and torch.equal(got, want)
+
+
+def test_torchao_searches_for_its_kernel_package_only_once(monkeypatch):
+    import torchao.utils
+    from torchao.quantization.quantize_.workflows.float8 import float8_tensor
+
+    name = "_is_mslk_available"
+    if not hasattr(float8_tensor, name):
+        pytest.skip("this torchao does not look for mslk")
+    searches = []
+    search = lambda: bool(searches.append(1))
+    monkeypatch.setattr(torchao.utils, name, search)
+    monkeypatch.setattr(float8_tensor, name, search)
+    for _ in range(2):
+        loader_utils._remember_torchao_kernel_package()
+    assert not any(getattr(float8_tensor, name)() for _ in range(3))
+    assert getattr(torchao.utils, name) is getattr(float8_tensor, name)
+    assert len(searches) == 1
+
+
 def _placed_model(monkeypatch, layout):
     if layout in ("row", "block"):
         layer = _weight(monkeypatch, layout, 128, 256)

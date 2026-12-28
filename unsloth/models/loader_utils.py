@@ -4075,8 +4075,26 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
+def _remember_torchao_kernel_package():
+    """torchao searches sys.path for its optional kernel package twice in every eager FP8 layer call."""
+    import torchao.utils
+    for name in ("_is_mslk_available", "_is_fbgemm_gpu_genai_available"):
+        search = getattr(torchao.utils, name, None)
+        if search is None or hasattr(search, "_unsloth_answer"):
+            continue
+        answer = search()
+
+        def remembered(answer = answer):
+            return answer
+
+        remembered._unsloth_answer = answer
+        for module_name, module in list(sys.modules.items()):
+            if module_name.startswith("torchao.") and getattr(module, name, None) is search:
+                setattr(module, name, remembered)
+
+
 def _float8_tensor_linear(X, weight, bias):
-    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
+    """One torchao FP8 layer: Unsloth's kernels where they fit, else torchao's."""
     from ..kernels.utils import Float8Tensor, float8_block_linear
 
     out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
@@ -4105,7 +4123,7 @@ def _float8_tensor_linear_forward(self, input):
         out = _Float8TensorLinear.apply(input, self.weight, self.bias)
         # Falcon adds to the result in place, which autograd refuses on a view.
         return out if type(self) is torch.nn.Linear else out.clone()
-    if self.weight.requires_grad:
+    if self.weight.requires_grad and torch.is_grad_enabled():
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
 
@@ -4194,6 +4212,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         runs_as_plain_linear,
     )
 
+    try:
+        _remember_torchao_kernel_package()
+    except Exception:
+        pass
     decode_raw_read_leaves(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
