@@ -12988,6 +12988,11 @@ class DiffusionBackend:
 
         import diffusers
 
+        variant_class = family_pipeline_class(fam, base, checkpoint_base, repo_id, gguf_filename)
+        if variant_class and variant_class != fam.pipeline_class:
+            # The request read only the version; the unload comes next.
+            assert_pipeline_class_available(variant_class, fam.name)
+
         # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
         from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
 

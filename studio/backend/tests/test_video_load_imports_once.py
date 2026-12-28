@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,18 @@ def test_a_native_load_without_pytorch_asks_nothing_of_diffusers(monkeypatch):
         local_files_only = True,
     )
     assert loads == ["ltx-2.5"]
+
+
+def test_a_missing_picture_variant_class_keeps_the_loaded_model(monkeypatch):
+    from core.inference import diffusion as d
+
+    # What a newer version without the class answers before diffusers is imported.
+    monkeypatch.setattr(d, "family_selectable", lambda fam: True)
+    monkeypatch.setitem(sys.modules, "diffusers", types.SimpleNamespace(__version__ = "0.42.1"))
+    monkeypatch.setattr(
+        d.DiffusionBackend, "_unload_locked", lambda self: pytest.fail("unloaded the old model")
+    )
+    with pytest.raises(ValueError, match = "Flux2KleinKVPipeline"):
+        d.DiffusionBackend().load_pipeline(
+            "black-forest-labs/FLUX.2-klein-9B-KV", model_kind = "pipeline"
+        )
