@@ -27,9 +27,10 @@ __all__ = [
 ]
 
 _INT8_MESSAGE = (
-    "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
-    "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    f"without bitsandbytes) or 16-bit. {USE_PACKAGE}"
+    "Unsloth: 8-bit LLM.int8 (load_in_8bit=True, or a model saved in 8-bit) needs the bitsandbytes package, which is not "
+    "installed or could not load its native library. Start Python with UNSLOTH_BNB_SHIM_INT8=1 to use Unsloth's own 8-bit "
+    "layers instead, or load a model that is not saved in 8-bit with load_in_4bit=True or in 16-bit. "
+    f"{USE_PACKAGE}"
 )
 
 

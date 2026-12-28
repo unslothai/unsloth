@@ -82,15 +82,17 @@ CONFIGS = {
 }
 
 
-@pytest.mark.parametrize("order", ["unsloth first", "transformers and peft first"])
+EARLY = {
+    "unsloth first": "",
+    "transformers and peft first": "import accelerate, peft, transformers, trl\nfrom peft import LoraConfig\n",
+    "transformers' own module first": "import transformers.integrations.bitsandbytes\n",
+}
+
+
+@pytest.mark.parametrize("order", EARLY)
 @pytest.mark.parametrize("name", CONFIGS)
 def test_config_loads_trains_saves(tmp_path, name, order):
-    early = (
-        ""
-        if order == "unsloth first"
-        else "import accelerate, peft, transformers, trl\nfrom peft import LoraConfig\n"
-    )
-    body = f"""{early}import unsloth, json{TINY}{LORA}
+    body = f"""{EARLY[order]}import unsloth, json{TINY}{LORA}
 model = tiny(**{CONFIGS[name]!r})
 kind = type(model.model.layers[0].self_attn.q_proj).__name__
 model = lora(model); opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2); losses = []
@@ -260,6 +262,8 @@ print("OUT " + json.dumps([bnb.__unsloth_shim__]))
 def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
     out = run(tmp_path, f"import unsloth{TINY}\n{code}", fails = True, **extra)
     last = [line for line in out.splitlines() if line.strip()][-6:]
+    if "Linear8bitLt" in code:
+        assert "UNSLOTH_BNB_SHIM_INT8=1" in last[-1]
     hint = any("pip install" in line and "bitsandbytes" in line for line in last)
     # Transformers 4.x says it its own way.
     assert hint or "metadata was found for bitsandbytes" in last[-1], "\n".join(last)
@@ -295,3 +299,59 @@ print("OUT " + json.dumps([held, first, bool(same), text, F._free_ram()]))
         and "UNSLOTH_BNB_SHIM=0" in text
     )
     assert free > 0
+
+
+LEND = f"""
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("shim", {os.path.join(ROOT, "unsloth", "bnb_shim", "__init__.py")!r})
+shim = importlib.util.module_from_spec(spec); spec.loader.exec_module(shim)  # not installed: nobody imported unsloth
+def seen():
+    from transformers.utils import is_bitsandbytes_available
+    from peft.import_utils import is_bnb_available
+    from accelerate.utils import is_bnb_available as accelerate_sees_it
+    try: import bitsandbytes; found = True
+    except ImportError: found = False
+    return [bool(is_bitsandbytes_available()), bool(is_bnb_available()), bool(accelerate_sees_it()), found,
+            any(m.split(".")[0] == "bitsandbytes" for m in sys.modules), os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE")]
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "on Windows the stand-in always serves")
+@pytest.mark.parametrize("order", EARLY)
+def test_lent_for_one_block_and_gone_after_it(tmp_path, order):
+    body = f"""{EARLY[order]}{LEND}{TINY}
+before, kinds, during = seen(), [], []
+for again in range(2):
+    with shim.lend() as bnb:
+        model = tiny(load_in_4bit = True, bnb_4bit_quant_type = "nf4")
+        kinds.append(type(model.model.layers[0].self_attn.q_proj)); during.append(seen())
+        plain = type(model.dequantize().model.layers[0].self_attn.q_proj).__name__
+after = seen()
+try:
+    with shim.lend(): raise KeyError("a load that fails")
+except KeyError: pass
+print("OUT " + json.dumps([before, during, after, seen(), kinds[0] is kinds[1], kinds[0].__name__, plain]))
+"""
+    before, during, after, failed, same, kind, plain = run(tmp_path, body)
+    assert before == after == failed == [False] * 5 + [None]
+    assert during == [[True] * 5 + ["0"]] * 2
+    assert same and (kind, plain) == ("Linear4bit", "Linear")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "on Windows the stand-in always serves")
+def test_lend_keeps_the_package_and_the_switches(tmp_path):
+    body = f"""{LEND}
+def tried(*a, **env):
+    os.environ.update(env)
+    try:
+        with shim.lend(*a) as bnb: return bool(getattr(bnb, "__unsloth_shim__", False))
+    except ImportError as error: return str(error)
+out = [tried(True, UNSLOTH_BNB_SHIM_INT8 = "0"), tried(True, UNSLOTH_BNB_SHIM_INT8 = "1"), tried(UNSLOTH_BNB_SHIM = "0")]
+import types
+package = sys.modules["bitsandbytes"] = types.ModuleType("bitsandbytes")
+package.__file__, package.__spec__ = "x", importlib.util.spec_from_loader("bitsandbytes", None, origin = "x")
+print("OUT " + json.dumps(out + [tried(), sys.modules["bitsandbytes"] is package]))
+"""
+    refused, eight_bit, off, package, kept = run(tmp_path, body)
+    assert "UNSLOTH_BNB_SHIM_INT8=1" in refused and eight_bit is True and "No module named" in off
+    assert package is False and kept
