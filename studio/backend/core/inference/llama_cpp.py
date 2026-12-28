@@ -13611,6 +13611,7 @@ _QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
 _QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
 _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
+_QWEN4_PICKED_Q8_GPU_RE = re.compile(r"\brtx (?:3090|4090)$")
 
 
 def _raise_up_to(
@@ -17948,7 +17949,9 @@ def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> 
 
 def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
-        _kv_lend_keep_launch(cmd, env)
+        # With 8-bit K/V little is unused: 8K prompts were 0.98x of the smaller launch with lending, 1.13x without.
+        _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        and _kv_lend_keep_launch(cmd, env)
         and _kv_lend_q4_k_xl_launch(cmd, env)
         and _extra_args_requests_dflash(cmd, env)
         and _qwen4_prompts_from_ram_24gb(cmd, env)
@@ -17962,6 +17965,16 @@ def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> b
         return int(env.get("LLAMA_KV_LEND") or 0) > 0 and _qwen4_dflash_lends_24gb(cmd, env)
     except ValueError:
         return False
+
+
+def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_lending_prompts_24gb(cmd, env) or (
+        _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _extra_args_requests_dflash(cmd, env)
+        and _qwen4_prompts_from_ram_24gb(cmd, env)
+        and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        > _CARD24_DFLASH_MIN_CTX
+    )
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19703,7 +19716,7 @@ _PIN_OPT_INS = (
         "UNSLOTH_MOE_PROMPT_CHAIN",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        when = _qwen4_lending_prompts_24gb,
+        when = _qwen4_prompts_24gb_sm86,
         host = _x86_64_linux,
         free_mib = _KV_LEND_FREE_MIB_24,
         cuda_sms = frozenset({86}),
@@ -29083,7 +29096,11 @@ class LlamaCppBackend:
         return (
             low < (free or 0) <= high
             and self._mtp_draft_gpu_backend(binary) == "cuda"
-            and self._all_selected_gpus_match(_QWEN4_4090_UBATCH_GPU_RE, [idx], need_torch = False)
+            and self._all_selected_gpus_match(
+                _QWEN4_PICKED_Q8_GPU_RE if picked_q8 else _QWEN4_4090_UBATCH_GPU_RE,
+                [idx],
+                need_torch = False,
+            )
             and (self._planned_gpus_host_link(detected_gpus) or 0) >= _PCIE_4_X8_GBPS
         )
 
