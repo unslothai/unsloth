@@ -64,7 +64,7 @@ def _torch_not_intel():
 
 
 def _mlx_serves():
-    """As unsloth_zoo.mlx.is_mlx_available: unsloth_zoo has its own stub there."""
+    """Same rule as unsloth_zoo.mlx.is_mlx_available."""
     import importlib.util
     import platform
 
@@ -77,7 +77,7 @@ def _mlx_serves():
 
 
 def _zoo_loads_16bit_first():
-    """On a CPU 4-bit serves only where 16-bit does not fit. An older unsloth_zoo does not know that rule."""
+    """True for an unsloth_zoo that loads 16-bit first on a CPU: it ships cpu/without_bitsandbytes.py."""
     import importlib.util
 
     try:
@@ -443,7 +443,6 @@ def _real_unusable():
 
 
 def _forget_availability():
-    """transformers, PEFT and accelerate cache whether the package is there."""
     for name in (
         "transformers.utils.import_utils",
         "peft.import_utils",
@@ -479,15 +478,13 @@ def _refresh_availability_caches():
             pass
 
 
-_LENT = {}  # its modules between two blocks: transformers has to meet the same layer classes again
+_LENT = {}  # bitsandbytes modules between two blocks: transformers must meet the same layer classes again
 _LENDING = threading.RLock()
 
 
 @contextlib.contextmanager
 def lend(load_in_8bit = False):
-    """Inside the block `import bitsandbytes` works; where the package is missing the stand-in serves, and nothing
-    sees it afterwards, also when the block fails. ImportError where it may not serve (UNSLOTH_BNB_SHIM=0, or
-    load_in_8bit without its 8-bit layers)."""
+    """`import bitsandbytes` works in the block, through the stand-in where the package is missing; nothing sees it afterwards, even when the block fails."""
     with _LENDING:
         leftover = not _STATE["active"] and _leftover()
         try:
@@ -508,9 +505,8 @@ def lend(load_in_8bit = False):
         finder = _ShimFinder()
         _purge()
         sys.modules.update(_LENT)
-        # Python finds a leftover folder before the last finder.
         sys.meta_path.insert(0 if leftover else len(sys.meta_path), finder)
-        # A block unpacks a model once: decoded weights kept for a next step would be a second copy of it.
+        # A block unpacks a model once: kept decoded weights would be a second copy of it.
         os.environ["UNSLOTH_BNB_SHIM_CPU_CACHE"] = "0"
         try:
             _refresh_availability_caches()
@@ -559,7 +555,6 @@ def install():
     if mode == "auto" and not _real_installed():
         if not (replaces_missing() or _has_gpu()):
             return False
-        # Python finds a leftover folder before the last finder.
         return _register("it is not installed", first = _leftover(), quiet = True)
     if mode == "auto":
         if not _has_gpu() or not _real_unusable():
@@ -609,7 +604,7 @@ def _spec():
 
 
 def _leftover():
-    """An uninstall can leave a folder without __init__.py behind."""
+    """An uninstall can leave a folder without __init__.py behind. Python finds it before the last finder, so the stand-in goes first."""
     spec = _spec()
     return spec is not None and getattr(spec, "origin", _NAME) is None
 
