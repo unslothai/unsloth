@@ -27,8 +27,10 @@ if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
 from auth.authentication import allow_ambient_hf_token, get_current_subject
+from auth.policy import refuse_unless_permitted, require_permission
 from hub.services.models import account_access
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
+from hub.utils.host_paths import restore_inventory_handles
 
 from utils.security.consent import managed_remote_code_refused
 from utils.utils import safe_error_detail
@@ -42,6 +44,7 @@ except ImportError:
     from core.export import get_export_backend
 
 from models.export import QAT_EXPORT_METHOD
+from models.inference import resolve_inventory_handle
 from models import (
     LoadCheckpointRequest,
     ExportCancelRequest,
@@ -123,7 +126,11 @@ def _authorized_adapter_base(checkpoint_path: str) -> Optional[str]:
     return base or None
 
 
-@router.post("/load-checkpoint", response_model = ExportOperationResponse)
+@router.post(
+    "/load-checkpoint",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def load_checkpoint(
     request: LoadCheckpointRequest,
     current_subject: str = Depends(get_current_subject),
@@ -162,6 +169,7 @@ async def load_checkpoint(
             op_id = request.op_id,
         )
 
+        message = restore_inventory_handles(message)
         if not success:
             raise HTTPException(status_code = 400, detail = message)
 
@@ -411,6 +419,7 @@ async def get_decision_export_info(
     allow_ambient: bool = Depends(allow_ambient_hf_token),
 ):
     """GGUF export options for a decision model checkpoint (Clef / Laya); decision is null otherwise."""
+    checkpoint_path = resolve_inventory_handle(checkpoint_path)
     validate_job_paths({"checkpoint_path": checkpoint_path})
     if account_access.managed_account():
         from core.export.decision import adapter_load_bases
@@ -441,8 +450,10 @@ async def get_decision_export_info(
             hf_token_arg(None, allow_ambient_token = allow_ambient),
         )
     )
-    return ExportDecisionInfoResponse(
-        checkpoint_path = checkpoint_path, decision = decision, diffusion_lm = diffusion_lm
+    return restore_inventory_handles(
+        ExportDecisionInfoResponse(
+            checkpoint_path = checkpoint_path, decision = decision, diffusion_lm = diffusion_lm
+        )
     )
 
 
@@ -466,6 +477,7 @@ async def get_moe_info(
     from routes.models import _normalize_hf_token, _require_model_access_or_caller_token
     from utils.paths import is_local_path
 
+    model = resolve_inventory_handle(model)
     local = is_local_path(model)
     token = _normalize_hf_token(hf_token)
     adapter_base = None
@@ -477,7 +489,7 @@ async def get_moe_info(
     else:
         await _require_model_access_or_caller_token(model, token)
     probe_token = token or hf_token_arg(None, allow_ambient_token = allow_ambient)
-    # The export loader follows adapter_config.json even beside a config.json.
+    # The export loader follows adapter_config.json despite config.json.
     try:
         hub_adapter = not local and await asyncio.to_thread(
             hub_file_exists, model, "adapter_config.json", probe_token
@@ -514,7 +526,6 @@ async def get_moe_info(
                 and base != model
                 and await asyncio.to_thread(hub_adapter_has_mtp_head, model, probe_token)
             ):
-                # Unsloth's loader re-attaches this adapter's MTP head, which REAP refuses.
                 base = None
             if base and base != model:
                 base_local = is_local_path(base)
@@ -524,12 +535,15 @@ async def get_moe_info(
                     await _require_model_access_or_caller_token(base, token)
                 info = await asyncio.to_thread(moe_export_info, base, probe_token, base_local)
     except MoeProbeError as exc:
-        # Unknown is not dense: REAP export stays blocked.
-        raise HTTPException(status_code = 503, detail = str(exc)) from exc
-    return MoeInfoResponse(model = model, **(info or {}))
+        raise HTTPException(status_code = 503, detail = restore_inventory_handles(str(exc))) from exc
+    return MoeInfoResponse(model = restore_inventory_handles(model), **(info or {}))
 
 
-@router.post("/export/merged", response_model = ExportOperationResponse)
+@router.post(
+    "/export/merged",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_merged_model(
     request: ExportMergedModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -560,7 +574,7 @@ async def export_merged_model(
                 )
             qat_distill = qat_run[1]
             if qat_distill is not None:
-                # 0 must be sent as False; Core reads a numeric 0 as a QAD config.
+                # Send 0 as False; Core reads numeric 0 as a QAD config.
                 qat_distill = float(qat_distill) if qat_distill else False
             qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
             expected_checkpoint = checkpoint
@@ -585,7 +599,7 @@ async def export_merged_model(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
@@ -618,7 +632,11 @@ async def probe_llm_compressor_export(current_subject: str = Depends(get_current
     )
 
 
-@router.post("/export/base", response_model = ExportOperationResponse)
+@router.post(
+    "/export/base",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_base_model(
     request: ExportBaseModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -652,7 +670,7 @@ async def export_base_model(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
@@ -676,7 +694,11 @@ async def export_base_model(
         )
 
 
-@router.post("/export/gguf", response_model = ExportOperationResponse)
+@router.post(
+    "/export/gguf",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_gguf(
     request: ExportGGUFRequest,
     current_subject: str = Depends(get_current_subject),
@@ -718,7 +740,7 @@ async def export_gguf(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         if request.npu_q4nx and output_path:
             from core.inference.npu_local_models import EXPORT_SUBFOLDER, hidden_in_exports
@@ -746,7 +768,11 @@ async def export_gguf(
         )
 
 
-@router.post("/convert/q4nx", response_model = ExportOperationResponse)
+@router.post(
+    "/convert/q4nx",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def convert_q4nx(
     request: ConvertQ4NXRequest,
     current_subject: str = Depends(get_current_subject),
@@ -801,7 +827,9 @@ async def convert_q4nx(
         output_path = await asyncio.to_thread(run)
     except Exception as e:
         logger.error(f"Q4NX conversion failed: {e}", exc_info = True)
-        raise HTTPException(status_code = 400, detail = f"Q4NX conversion failed: {e}")
+        raise HTTPException(
+            status_code = 400, detail = restore_inventory_handles(f"Q4NX conversion failed: {e}")
+        )
     from core.inference.npu_local_models import hidden_in_exports
 
     if hidden_in_exports(Path(output_path)):
@@ -813,7 +841,11 @@ async def convert_q4nx(
     )
 
 
-@router.post("/export/diffusion-lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/diffusion-lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_diffusion_lora(
     request: ExportDiffusionLoRARequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -857,7 +889,11 @@ async def export_diffusion_lora(
     )
 
 
-@router.post("/export/lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_lora_adapter(
     request: ExportLoRAAdapterRequest,
     current_subject: str = Depends(get_current_subject),
@@ -890,7 +926,7 @@ async def export_lora_adapter(
         )
 
         if not success:
-            raise HTTPException(status_code = 400, detail = message)
+            raise HTTPException(status_code = 400, detail = restore_inventory_handles(message))
 
         return ExportOperationResponse(
             success = True,
@@ -934,13 +970,12 @@ async def _drive_export_run(
     if request.lora is not None:
         exports.append((export_lora_adapter, request.lora))
     if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
-        # Re-applying QAT rounds the 16-bit base in place, so QAT exports run last.
+        # Re-applying QAT rounds the 16-bit base in place: run QAT exports last.
         order = sorted(
             range(len(exports)),
             key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
         )
         exports = [exports[i] for i in order]
-        # Outputs return in run order, and the page labels them by position.
         labels = (summary or {}).get("outputLabels")
         if isinstance(labels, list) and len(labels) == len(order):
             summary = {**summary, "outputLabels": [labels[i] for i in order]}
@@ -950,6 +985,7 @@ async def _drive_export_run(
     run = failure = None
     async with _export_run_lock:
         try:
+            await asyncio.to_thread(refuse_unless_permitted, "export")
             run = await asyncio.to_thread(backend.start_run, request.op_id, len(exports), summary)
             await load_checkpoint(load, subject, allow_ambient)
             run["phase"] = "exporting"
@@ -962,6 +998,8 @@ async def _drive_export_run(
         except Exception as exc:
             logger.error(f"Export run failed: {exc}", exc_info = True)
             failure = HTTPException(status_code = 500, detail = "Export failed")
+        if failure is not None:
+            failure.detail = restore_inventory_handles(failure.detail)
         if run is None:
             return None, failure
         phase = "success"
@@ -983,7 +1021,9 @@ async def _drive_export_run(
     return run, failure
 
 
-@router.post("/run", response_model = ExportRunStatus)
+@router.post(
+    "/run", response_model = ExportRunStatus, dependencies = [Depends(require_permission("export"))]
+)
 async def run_export(
     request: ExportRunRequest,
     current_subject: str = Depends(get_current_subject),
@@ -1007,7 +1047,6 @@ async def run_export(
     return run
 
 
-# Same event format as format_sse in routes/training.py.
 def _format_sse(
     data: str,
     event: str,

@@ -130,6 +130,20 @@ def test_our_own_child_listening_is_healthy(probe):
         p.wait()
 
 
+def test_a_process_that_listens_itself_needs_no_process_scan(monkeypatch):
+    def scanned(*_a, **_kw):
+        raise AssertionError("listing children or every socket reads every process on the machine")
+
+    monkeypatch.setattr(psutil.Process, "children", scanned)
+    monkeypatch.setattr(psutil, "net_connections", scanned)
+    p = subprocess.Popen([sys.executable, "-c", _CHILD_SERVER], stdout = subprocess.PIPE, text = True)
+    try:
+        assert LlamaCppBackend._health_listener_is_ours(p, int(p.stdout.readline())) is True
+    finally:
+        p.kill()
+        p.wait()
+
+
 def test_unknowable_ownership_keeps_todays_behaviour(
     probe, foreign_listener, idle_child, monkeypatch
 ):
@@ -248,6 +262,21 @@ def test_a_listener_owned_by_pid_0_is_unknown_on_windows(idle_child, monkeypatch
     )
 
     assert LlamaCppBackend._health_listener_is_ours(idle_child, port) is windows
+
+
+def test_windows_asks_about_parents_only_for_another_holder(idle_child, monkeypatch):
+    asked = []
+    real = psutil.Process.children
+    monkeypatch.setattr(
+        psutil.Process, "children", lambda self, **kw: asked.append(1) or real(self, **kw)
+    )
+    port = 51877
+    _tables(monkeypatch, own = [], everyone = [])
+    assert LlamaCppBackend._health_listener_is_ours(idle_child, port) is True
+    assert asked == []
+    _tables(monkeypatch, own = [], everyone = [_row(port, pid = 4242, status = psutil.CONN_LISTEN)])
+    assert LlamaCppBackend._health_listener_is_ours(idle_child, port) is False
+    assert asked == [1]
 
 
 def test_a_connected_socket_on_our_port_is_not_a_listener(idle_child, monkeypatch):

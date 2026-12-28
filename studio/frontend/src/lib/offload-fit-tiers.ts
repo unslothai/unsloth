@@ -10,7 +10,6 @@ export interface ReportedOffloadFitTier {
   sharedMemory?: boolean;
 }
 
-/** No streaming flag means required. */
 export function normalizeReportedOffloadFitTiers(
   raw: unknown,
 ): Record<string, ReportedOffloadFitTier[]> {

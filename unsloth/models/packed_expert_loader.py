@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Keep packed per-expert NVFP4 / MXFP8 checkpoint tensors packed in transformers 5 fused expert stacks.
-
-transformers 5 dequantizes them while fusing: NVFP4 comes out multiplied by its global scale (5.18 to 5.23) and
-MXFP8 fails. So fused stacks become packed placeholders, their converters are dropped, and after loading they are
-filled with exact checkpoint bytes. A model may mix NVFP4 and row-scaled FP8 layers (Qwen3.6-35B-A3B-NVFP4 keeps its
-last 8 in FP8), which one transformers converter cannot load. ``UNSLOTH_PACKED_EXPERTS=0`` installs them dequantized
-to 16 bit instead.
-"""
+"""transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
 import inspect
 import math
@@ -83,10 +76,18 @@ def _runs_row_scaled_fp8() -> bool:
     return bool(FP8_ROW_SCALES)
 
 
+def _runs_packed(module, stacks) -> bool:
+    if stacks is _GATED:
+        return True
+    try:
+        from unsloth_zoo.temporary_patches.moe_experts_interface import runs_packed_ungated_experts
+    except ImportError:
+        return False
+    return runs_packed_ungated_experts(module)
+
+
 def _scan(checkpoint_files) -> dict:
-    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}} for per-expert keys, from shard headers.
-    An NVFP4 stack that holds all experts is listed per expert too, each with its `part` of the tensor; a layer whose
-    stacks hold 16-bit weights gets an empty entry: transformers loads it."""
+    """{ckpt prefix: {(idx, proj, suffix): (file, shape, dtype, key[, part])}}; empty entry: transformers loads it."""
     from safetensors import safe_open
 
     found: dict = {}
@@ -170,8 +171,7 @@ def _expert_keys(checkpoint_files) -> list:
 
 
 def _format_of(entries) -> Optional[str]:
-    """nvfp4 (compressed-tensors), nvfp4_modelopt, mxfp8 or fp8_row (one scale per row) when every expert projection of
-    the layer is packed alike, else None."""
+    """None unless every expert projection of the layer is packed alike."""
     by_proj: dict = {}
     for (idx, proj, suffix), (_, shape, dtype, *_) in entries.items():
         by_proj.setdefault((idx, proj), {})[suffix] = (shape, dtype)
@@ -326,6 +326,7 @@ def _plan(model, checkpoint_files):
                 "fmt": fmt,
                 "transposed": transposed,
                 "stacks": stacks,
+                "runs_packed": _runs_packed(module, stacks),
                 "plain": set(module._parameters) == set(stacks),
             }
         )
@@ -479,10 +480,9 @@ class _Shards:
 def _fill(item, shards):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
-    # No packed kernel runs ungated experts yet: theirs are decoded to 16 bit.
     keep = (
         packed_experts_enabled()
-        and item["stacks"] is _GATED
+        and item["runs_packed"]
         and (fmt != "fp8_row" or _runs_row_scaled_fp8())
     )
     transposed = bool(item.get("transposed"))
@@ -588,8 +588,7 @@ def _fill(item, shards):
 
 
 def _check_headers(item, projs, rows, code_cols, scale_cols, code_key, glob_key, glob):
-    """Every expert's tensor shapes from the shard headers, read on each rank before it reads only its own experts,
-    so a malformed checkpoint fails on every rank alike instead of on the rank owning the bad expert."""
+    """Every rank checks all experts, so a malformed checkpoint fails on every rank alike."""
     want = {code_key: (rows, code_cols), "weight_scale": (rows, scale_cols)}
     if glob is not None:
         want[glob_key] = None
@@ -606,8 +605,7 @@ def _check_headers(item, projs, rows, code_cols, scale_cols, code_key, glob_key,
 
 
 def _mark_cut(module, stack, packed, cut):
-    """A stack read for this rank's experts only: marked as expert parallel loading's cut, its logical shape the
-    whole stack (PEFT sizes the expert LoRA for every expert), so apply_expert_parallel finishes the shard."""
+    """The logical shape stays the whole stack: PEFT sizes the expert LoRA for every expert."""
     import sys
 
     tpn = sys.modules[__name__.rpartition(".")[0] + ".tp_native"]
@@ -623,10 +621,7 @@ def _mark_cut(module, stack, packed, cut):
 
 
 def _drop_idle_decompress_hook(model):
-    """compressed-tensors decompresses on the first forward; with every packed expert stack filled here and no
-    compressed module left, that pass has nothing to decompress but still rebuilds the model's offload state
-    (newer compressed-tensors), which breaks expert parallel's sharded stacks. Drop it then, as
-    mxfp4_compressed_linear does."""
+    """With nothing left to decompress, newer compressed-tensors' hook still breaks expert parallel's sharded stacks."""
     hook = getattr(model, "ct_decompress_hook", None)
     if hook is None:
         return
@@ -664,7 +659,7 @@ def finalize_packed_experts(model) -> int:
         "fp8_row": "FP8",
     }
     kind = " and ".join(names[fmt] for fmt in dict.fromkeys(item["fmt"] for item in plan))
-    if plan[0]["stacks"] is _UNGATED:
+    if not plan[0]["runs_packed"]:
         print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
     elif packed_experts_enabled():
         print(
@@ -695,8 +690,7 @@ class _ExpertsWouldBeRandom(RuntimeError):
 
 
 def _refuse_random_experts(formats):
-    """transformers has no converter for ModelOpt's per-expert names: experts that are not read here would start from
-    random numbers, with nothing but a warning."""
+    """transformers has no converter for ModelOpt's per-expert names: experts not read here would start random."""
     if "nvfp4_modelopt" in formats:
         raise _ExpertsWouldBeRandom(
             "Unsloth: the routed experts of this ModelOpt NVFP4 checkpoint cannot be loaded into this model here; "
@@ -804,15 +798,19 @@ def _cast_to_the_stack():
 
 
 def expert_join_rules(model, conversions, keys) -> list:
-    """Converters that join per-expert weights into this model's stacks where transformers has none (Gemma 4). A
-    quantizer adds its own decompression to them, as it does to the rules transformers has."""
     if not any(_EXPERT_KEY.match(key) for key in keys):
         return []
     experts = _fused_experts(model)
-    # transformers joins into F.linear stacks, one expert after another; other layouts are not guessed.
-    if not experts or any(_orientation(module) is not False for _, module in experts):
+    # transformers joins into F.linear stacks, one expert after another; unsloth_zoo keeps those of Qwen3-VL-MoE turned.
+    turned = {_orientation(module) for _, module in experts}
+    if turned not in ({False}, {True}):
         return []
-    from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+    from transformers.core_model_loading import (
+        Concatenate,
+        MergeModulelist,
+        Transpose,
+        WeightConverter,
+    )
 
     rules = []
     for stack, projs in _DEFAULT_ORDER.items():
@@ -824,6 +822,8 @@ def expert_join_rules(model, conversions, keys) -> list:
         operations = [MergeModulelist(dim = 0)]
         if len(projs) > 1:
             operations.append(Concatenate(dim = 1))
+        if True in turned:
+            operations.append(Transpose(1, 2))
         operations.append(_cast_to_the_stack())
         rules.append(
             WeightConverter(
@@ -968,9 +968,7 @@ def _expert_preloads(model):
 
 
 def _restore_expert_preloads(preloaded):
-    """The quantized stack replacing a cut one keeps its mark, and its logical shape names every expert (as the
-    cut 16-bit stack did), so PEFT sizes the expert LoRA for the whole model and expert parallel finishes the
-    shard; a mark lost here leaves the block unshardable."""
+    """Without the mark, expert parallel cannot shard the block; PEFT sizes LoRA from the full logical shape."""
     for module, name, old, mark in preloaded:
         new = module._parameters.get(name)
         if new is None or new is old:
@@ -1015,9 +1013,8 @@ def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
     return reverted
 
 
-def _fp8_converted_from_16bit(model) -> bool:
-    """The load_in_fp8 conversion of a 16-bit checkpoint ran: its torchao float8 config is on the loaded model."""
-    from .loader_utils import _is_fp8_weight_quant_config, _quant_config_dict, _quant_method_name
+def _has_fp8_linears(model) -> bool:
+    from .loader_utils import _is_fp8_weight_quant_config
 
     config = getattr(model, "config", None)
     quant = getattr(config, "quantization_config", None) or getattr(
@@ -1026,33 +1023,70 @@ def _fp8_converted_from_16bit(model) -> bool:
     if not quant:
         return False
     try:
-        return _quant_method_name(
-            _quant_config_dict(quant)
-        ) == "torchao" and _is_fp8_weight_quant_config(quant)
+        return _is_fp8_weight_quant_config(quant)
     except Exception:
         return False
 
 
-# Capabilities where block-FP8 experts are measured no slower per step than bf16 (none yet: model dependent on sm120).
-_FP8_EXPERTS_MEASURED = ()
+# RTX 40 and RTX 50 (sm89, sm120): FP8 experts measured no slower than 16 bit.
+_FP8_EXPERTS_MEASURED = ((8, 9), (12, 0))
 
 
-def _fp8_experts_keep_16bit_reason(pe, model):
+def _expert_stack_modules(model):
+    for module in model.modules():
+        stacks = [module._parameters.get(name) for name in ("gate_up_proj", "down_proj")]
+        if all(
+            type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point() for p in stacks
+        ):
+            yield module
+
+
+def experts_format_while_loading(
+    model,
+    load_in_fp8 = False,
+    full_finetuning = False,
+):
+    """NF4 waits for the load's end: bitsandbytes needs its forward routed first."""
+    pe = _zoo()
+    if pe is None or not hasattr(pe, "experts_quantize_format"):
+        return None
+    if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
+        return None
+    if _expert_preloads(model) or next(_expert_stack_modules(model), None) is None:
+        return None
+    if os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip():
+        fmt = pe.experts_quantize_format()
+    elif load_in_fp8 not in (False, None) and _has_fp8_linears(model):
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        fmt = None if _fp8_experts_keep_16bit_reason(pe, model, device) else "fp8_block"
+    else:
+        fmt = None
+    if fmt == "nf4" or fmt not in getattr(pe, "EXPERTS_QUANTIZE_FORMATS", ()):
+        return None
+    return fmt
+
+
+def _fp8_experts_keep_16bit_reason(
+    pe,
+    model,
+    device = None,
+):
     """None when the block-FP8 experts run the fused kernel at no step-time cost here, else why they stay 16 bit."""
-    try:
-        stack = next(iter(pe.iter_dense_expert_stacks(model)), None)
-    except Exception:
-        stack = None
-    if stack is None:
-        return None  # nothing to quantize
-    device = stack[1].gate_up_proj.device
+    if device is None:
+        try:
+            stack = next(iter(pe.iter_dense_expert_stacks(model)), None)
+        except Exception:
+            stack = None
+        if stack is None:
+            return None
+        device = stack[1].gate_up_proj.device
     import torch
 
     if device.type != "cuda" or torch.version.hip is not None:
         return "the fused FP8 expert GEMM is CUDA only"
     capability = tuple(torch.cuda.get_device_capability(device))
     if capability not in _FP8_EXPERTS_MEASURED:
-        return f"slower per step than bf16 experts, or not measured, on sm{capability[0]}{capability[1]}"
+        return f"FP8 experts are not measured on sm{capability[0]}{capability[1]}"
     try:
         from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
         if not fp8_fused_enabled(device):
@@ -1062,19 +1096,78 @@ def _fp8_experts_keep_16bit_reason(pe, model):
     return None
 
 
+def _packed_by_4bit(module):
+    """Whether load_in_4bit packs these fused experts: unsloth_zoo's own test, without its class patching."""
+    cls = type(module)
+    if cls.__name__ in ("GptOssExperts", "Llama4TextExperts"):
+        return True  # loaded as one Linear4bit per expert
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils_bnb4bit as bnb4
+        from unsloth_zoo.temporary_patches.common import (
+            is_transformers_v5_moe_quantization_available,
+        )
+        from unsloth_zoo.temporary_patches.moe_experts_interface import expert_forward_is_handled
+
+        if not (is_transformers_v5_moe_quantization_available() and bnb4._is_expert_module(module)):
+            return False
+        return (
+            getattr(cls, "_unsloth_bnb4bit_routed", False)
+            or expert_forward_is_handled(module)
+            or (
+                bnb4._is_generic_transformers_experts_forward(cls.__dict__.get("forward"))
+                and bnb4._experts_layout_is_standard(module)
+            )
+        )
+    except (ImportError, AttributeError):
+        return False
+
+
+def experts_in_16bit_note(
+    model,
+    flag,
+    reason = "",
+    setting = "",
+):
+    """The line to print when `flag` left fused MoE expert stacks in 16 bit, else None."""
+    import torch
+
+    size, seen, packs = 0, set(), False
+    for name, module in model.named_modules():
+        if "expert" not in name.lower() and "expert" not in type(module).__name__.lower():
+            continue
+        for p in module._parameters.values():
+            # Packed stacks are subclasses of Parameter.
+            if type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point():
+                if p.element_size() >= 2 and id(p) not in seen:
+                    seen.add(id(p))
+                    size += p.numel() * p.element_size()
+                    packs = packs or _packed_by_4bit(module)
+    if not size:
+        return None
+    note = f"Unsloth: {flag} keeps the routed experts in 16 bit ({size / 2**30:.1f} GiB{reason})."
+    if packs:
+        note += " load_in_4bit = True packs them too and needs the least memory."
+    if setting:
+        note += f" {'Or set' if packs else 'Set'} {setting}"
+    return note
+
+
 def quantize_moe_experts_if_requested(
     model,
     full_finetuning = False,
     load_in_fp8 = False,
 ) -> int:
-    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4|fp8_block: round-to-nearest the 16-bit routed-expert stacks after
-    load. load_in_fp8 on a 16-bit checkpoint converts only nn.Linear, so its routed-expert stacks (most of an MoE's
-    weights) take block FP8 here, the layout block-FP8 checkpoints ship, unless the variable says otherwise."""
-    pe = _zoo()
+    from .onthefly_quant import packed_experts_of_this_load
+
     env = os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip()
-    fp8_default = (
-        load_in_fp8 not in (False, None) and env == "" and _fp8_converted_from_16bit(model)
-    )
+    fp8_default = load_in_fp8 not in (False, None) and env == "" and _has_fp8_linears(model)
+    back = " UNSLOTH_MOE_EXPERTS_QUANTIZE=0 keeps them in 16 bit." if fp8_default else ""
+    while_loading, loaded_as = packed_experts_of_this_load()
+    if while_loading:
+        print(_quantize_summary_lines(loaded_as, while_loading, None)[0] + back)
+        if next(_expert_stack_modules(model), None) is None:
+            return while_loading
+    pe = _zoo()
     if pe is None or not hasattr(pe, "experts_quantize_format"):
         if env not in ("", "0"):
             print(
@@ -1088,16 +1181,20 @@ def quantize_moe_experts_if_requested(
         ):
             reason = _fp8_experts_keep_16bit_reason(pe, model)
             if reason is not None:
-                print(
-                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
-                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
-                    "memory. Larger MoE steps measured faster, small ones slower."
+                note = experts_in_16bit_note(
+                    model,
+                    "load_in_fp8",
+                    f"; {reason}",
+                    "UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory. Larger MoE steps measured faster, small ones slower.",
                 )
+                if note is not None:
+                    print(note)
                 return 0
     else:
         fmt = pe.experts_quantize_format()
     if fmt is None:
-        return 0
+        return while_loading
     if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
         if fp8_default:
             return 0  # the experts train: they stay 16 bit, as before
@@ -1119,8 +1216,13 @@ def quantize_moe_experts_if_requested(
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
+    if fp8_default and not count:
+        note = experts_in_16bit_note(model, "load_in_fp8")
+        if note is not None:
+            print(note)
+        return count
     for line in _quantize_summary_lines(fmt, count, summary):
-        print(line)
+        print(line + (back if " stacks to " in line else ""))
     return count
 
 

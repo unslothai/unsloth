@@ -16,7 +16,6 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
-/** They report only what is loaded there. */
 const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
 
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
@@ -30,8 +29,7 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
 
 const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
 
-/** A vLLM or remote Unsloth can take two minutes, and each open request holds one of the browser's few
- * connections to Studio, so callers share one per saved state of the connection. */
+/** vLLM/remote Unsloth can be slow: share one request per saved state. */
 function askServer(provider: ExternalProviderConfig) {
   const ask = () =>
     listProviderModelCapabilities({
@@ -57,19 +55,17 @@ export async function refreshServedModelCatalog(
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
   } catch {
-    // Offline: the controls last reported stay.
   }
 }
 
-/** Asks again for a model with no answer yet: its server may still have been loading it. */
 export function ensureServedModelControls(
   checkpoint: string | null | undefined,
   now: number = Date.now(),
 ): void {
   const selection = parseExternalModelId(checkpoint);
   if (!selection) return;
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
-  const provider = connectionsEnabled && providers.find((p) => p.id === selection.providerId);
+  const { providers } = useExternalProvidersStore.getState();
+  const provider = providers.find((p) => p.id === selection.providerId);
   if (!provider || !reportsServedControls(provider)) return;
   const answered =
     provider.providerType === "custom"

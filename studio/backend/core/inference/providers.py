@@ -57,7 +57,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hosted_tools": ("web_search", "code_execution", "image_generation"),
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # Denylist so new families appear; feature words match mid-id because OpenAI qualifies variants.
+        # Denylist so new families appear; feature words may sit mid-id.
         "model_id_denylist": re.compile(
             r"(?:^|-)(?:embedding|tts|whisper|moderation|image|"
             r"transcribe|translate|instruct|sora)\b"
@@ -200,6 +200,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "Kimi",
         "api_key_url": "https://platform.kimi.ai/console/api-keys",
         "base_url": "https://api.moonshot.ai/v1",
+        # https://platform.kimi.ai/docs/models, https://platform.kimi.ai/docs/api/list-models and https://platform.kimi.ai/docs/api/overview
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,
@@ -745,7 +746,6 @@ LOCAL_STANDINS_FOR_HOSTED_TOOLS: dict[str, frozenset[str]] = {
 
 
 def hosted_only_tools(provider_type: str | None, enabled_tools: Any) -> list[str]:
-    """Hosted tools with no local version are forwarded, or they silently vanish while their toggle stays on."""
     if not isinstance(enabled_tools, list):
         return []
     hosted = provider_hosted_tools(provider_type)
@@ -920,7 +920,7 @@ def _cached_addresses(hostname: str) -> tuple[str, ...] | None:
 
 
 def _resolve_host(hostname: str, port: int | None, scheme: str) -> tuple[str, ...] | None:
-    """One lookup serves both callers, which read None oppositely: metadata passes, private refuses."""
+    """Callers read None oppositely: metadata passes, private refuses."""
     import socket
 
     hostname = _transport_host(hostname)
@@ -958,7 +958,7 @@ def _resolve_host(hostname: str, port: int | None, scheme: str) -> tuple[str, ..
     thread.start()
     thread.join(_DNS_TIMEOUT_SECONDS)
     if thread.is_alive():
-        # Not cached: a deliberately slow server could still answer the transport after the deadline.
+        # Not cached: a slow server could still answer the transport after the deadline.
         return None
     if not answered:
         # Not cached: one transient SERVFAIL would become minutes of refusal on the opt-in path.
@@ -1155,7 +1155,6 @@ def validate_provider_base_url(base_url: str) -> str:
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError("Provider base URL must use http or https.")
-    # Userinfo is allowed; checks read the parsed hostname.
     if not hostname:
         raise ValueError("Provider base URL must contain a hostname.")
 

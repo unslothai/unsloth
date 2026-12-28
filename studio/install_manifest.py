@@ -77,7 +77,7 @@ DROPPED_PACKAGES: Tuple[str, ...] = (
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
     *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer", "pywin32"),
 )
-# Installed with --no-deps, so what these declare does not keep a dropped package.
+# --no-deps installs: what these declare does not keep a dropped package.
 NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
 NO_DEPS_PACKAGES = frozenset({"mflux"})
 # Settled dropped names; one that comes back later is the user's.
@@ -315,7 +315,7 @@ def invalid_metadata_paths(dist_name: str) -> List[Path]:
 
 
 def pip_backup_metadata_paths(dist_name: str) -> List[Path]:
-    """pip calls ~ backups from an interrupted upgrade invalid and cannot uninstall them."""
+    """pip cannot uninstall the ~ backups an interrupted upgrade leaves."""
     if _METADATA_SCAN.get() is not None:
         records = _installed_metadata_records(dist_name)
     else:
@@ -420,7 +420,7 @@ def _manifest_lock(root: Optional[Path] = None):
                     locked = True
                     break
                 except OSError as exc:
-                    # Mounts without locking fail at once and must not wait out the deadline.
+                    # Mounts without locking fail at once; don't wait out the deadline.
                     if exc.errno not in (
                         errno.EWOULDBLOCK,
                         errno.EAGAIN,
@@ -883,6 +883,41 @@ def missing_requirements(
     return missing
 
 
+DATA_RECIPES_PENDING = ".unsloth-data-recipes-pending"
+DATA_RECIPES_PLUGINS = ("data-designer-unstructured-seed", "data-designer-github-repo-seed")
+
+
+def data_recipes_pending_path(root: Optional[Path] = None) -> Path:
+    return (root or venv_root()) / DATA_RECIPES_PENDING
+
+
+def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
+    import sysconfig
+    from importlib.metadata import PackageNotFoundError, version
+
+    if data_recipes_pending_path().exists():
+        return [DATA_RECIPES_PENDING]
+    names = list(DATA_RECIPES_PLUGINS)
+    for file in ("data-designer-deps.txt", "data-designer.txt"):
+        path = (req_root or requirements_root()) / "single-env" / file
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            parsed = _parse_requirement_line(line)
+            if parsed is not None and _marker_applies(parsed[1]):
+                names.append(parsed[0])
+    if sysconfig.get_platform() == "win-arm64":
+        # The installer leaves it out there; core/data_recipe/tiktoken_compat.py stands in.
+        names.remove("tiktoken")
+    missing: List[str] = []
+    for name in names:
+        try:
+            present = version(name)
+        except (PackageNotFoundError, KeyError, ValueError):
+            present = None
+        if not present:
+            missing.append(name)
+    return missing
+
+
 CLOSURE_SCAN_BUDGET_SECONDS = 10.0
 _CLOSURE_MAX_VISITS = 20000
 
@@ -897,7 +932,6 @@ def installed_dependency_index() -> Optional[Dict[str, Tuple[str, List[str]]]]:
     try:
         index: Dict[str, Tuple[str, List[str]]] = {}
         for dist in distributions(path = _metadata_scan_paths()):
-            # pip ignores the ~ dist-info that an interrupted upgrade leaves.
             if _is_pip_backup(dist):
                 continue
             dist = _single_read(dist)
@@ -980,7 +1014,7 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
         for name, when in times.items()
         if name not in foreign
         and when * 1000 <= last_pass_ms
-        # mcp required pywin32, so every pass installed it, often as the last of a burst.
+        # mcp required pywin32, so every pass installed it, often last in a burst.
         and (name == "pywin32" or among_ours(when))
     }
 
@@ -1023,7 +1057,7 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
         if key not in alone
     }
     extras: Dict[str, set] = {key: {""} for key in rows}
-    # The user's extras are unrecorded; one counts if every package it names is installed.
+    # User extras are unrecorded; one counts if all packages it names are installed.
     others = {_canonical(row.name) for each in rows.values() for row in each if applies(row)}
     for key in rows.keys() - others - studio:
         optional = [row for row in rows[key] if not applies(row) and _canonical(row.name) != key]
@@ -1684,7 +1718,7 @@ def _sidecar_damaged_files(
     return found
 
 
-# Mirrors transformers_version: the escape hatch must hold on the setup side too.
+# Mirrors transformers_version: the escape hatch must work in setup too.
 OPTIONAL_SIDECAR_PACKAGES = frozenset({"tiktoken"})
 SIDECAR_FILE_CHECK_ENV = "UNSLOTH_SKIP_SIDECAR_FILE_CHECK"
 

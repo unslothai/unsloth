@@ -3,6 +3,7 @@
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { SliderRoot } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   Popover,
@@ -290,7 +291,7 @@ function RangeStops({
             ),
           )}
         </div>
-        <SliderPrimitive.Root
+        <SliderRoot
           min={0}
           max={last}
           step={1}
@@ -305,7 +306,7 @@ function RangeStops({
               [spec.max]: next[1] === last ? undefined : spec.stops[next[1]],
             });
           }}
-          className="group/range relative flex h-(--hub-range-thumb) w-full touch-none select-none items-center"
+          className="group/range relative flex h-(--hub-range-thumb) w-full select-none items-center"
         >
           <SliderPrimitive.Track className="relative h-(--hub-range-track) w-full grow rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]">
             {spec.stops.map((_, i) =>
@@ -335,7 +336,7 @@ function RangeStops({
               )}
             />
           ))}
-        </SliderPrimitive.Root>
+        </SliderRoot>
       </div>
     </fieldset>
   );

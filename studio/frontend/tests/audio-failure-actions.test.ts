@@ -108,10 +108,14 @@ test("reportAudioFailure keeps the failure with the message it explains, never p
 });
 
 test("generation hooks report failures and the page uses them only for the error on screen", () => {
-  for (const hook of ["speech", "clone", "edit", "convert", "separate"]) {
+  assert.match(
+    readSrc("features/audio/hooks/use-generation-run.ts"),
+    /updateGenerationPhase\("finishing"\);\s*reportAudioFailure\(error\);/,
+  );
+  for (const hook of ["speech", "clone", "edit", "convert", "separate", "music"]) {
     assert.match(
       readSrc(`features/audio/hooks/use-${hook}-generation.ts`),
-      /updateGenerationPhase\("finishing"\);\s*reportAudioFailure\(error\);/,
+      /await runGeneration\(\{[\s\S]*setError: setGenerationError,/,
     );
   }
   const page = readSrc("features/audio/audio-page.tsx");
@@ -122,7 +126,7 @@ test("generation hooks report failures and the page uses them only for the error
   assert.match(page, /useLlamaUpdateCheck\(\{ enabled: active \}\)/);
   const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
   assert.match(slot, /res\.audio_device_fallback === "cpu" && !wantsCpu/);
-  assert.match(slot, /duration: LOAD_FAILURE_TOAST_DURATION,\s*action: action &&/);
+  assert.match(slot, /tellBox\(\(error as Error\)\.message, action\);/);
   assert.match(slot, /queued\.isGguf,\s*queued\.deviceOverride,/);
 });
 
@@ -136,5 +140,5 @@ test("CPU recovery after a generation failure reloads the resident model, not a 
   assert.equal(records.length, 1);
   assert.ok(records[0] > success && records[0] < failure);
   // The failed load's own toast still retries that attempt.
-  assert.match(slot, /handlers\.selectCpuDevice\(\);\s*void retryLoad\("cpu"\);/);
+  assert.match(slot, /handlers\.selectCpuDevice\(\);\s*void loadAgain\("cpu", tool\);/);
 });

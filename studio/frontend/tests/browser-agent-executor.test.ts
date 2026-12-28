@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
-const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
+const { parseBrowserAction, runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { agentChat, answerQuestion } = await import("../src/features/browser/agent/agent-store.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
 
@@ -16,7 +16,12 @@ const globals = globalThis as Record<string, unknown>;
 
 type Posted = { result: { ok: boolean; url?: string; text?: string; error?: string } };
 
-async function navigate(id: string, url: string, onStatus: (tabId: string, call: number) => number) {
+async function navigate(
+  id: string,
+  url: string,
+  onStatus: (tabId: string, call: number) => number,
+  snapshot: { text: string; links: string[] } = { text: "Qwen models", links: [] },
+) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {
     posted.push(JSON.parse(init.body));
@@ -28,7 +33,7 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
   });
   globals.__frameAgent = async (tabId: string, op: Record<string, unknown>) => {
     if (op.op === "status") return { installed: true, result: { ok: true, requests: onStatus(tabId, ++calls), quietMs: 1000 } };
-    return { installed: true, result: { ok: true, text: "Qwen models", links: [] } };
+    return { installed: true, result: { ok: true, ...snapshot } };
   };
   await runBrowserAction(
     { id, sessionId: "s", op: "navigate", url, direction: "down", policy: { allowedDomains: [], blockedDomains: [] } },
@@ -38,6 +43,27 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
   assert.equal(posted.length, 1);
   return { result: posted[0].result, calls };
 }
+
+test("a Google Search fallback is not the shared answer", async () => {
+  const url = "https://www.google.com/search?q=test";
+  const links = [url, "https://support.google.com/websearch"];
+  const text = [
+    "Если у вас возникли проблемы с доступом к Google Поиску,",
+    '[r1] link "нажмите здесь" -> /search?q=test',
+    "или отправьте",
+    '[r2] link "отзыв" -> https://support.google.com/websearch',
+  ].join("\n");
+  const { result } = await navigate("fallback", url, () => 0, { text, links });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /Google Search.*attach/);
+  assert.equal(result.text, undefined);
+
+  const other = await navigate("article", "https://example.com/", () => 0, { text, links });
+  assert.equal(other.result.text, text);
+  const content = `Search results\n${text}`;
+  const answer = await navigate("answer", url, () => 0, { text: content, links });
+  assert.equal(answer.result.text, content);
+});
 
 test("a router that rewrites the address while a new page fills in is read at its new address", async () => {
   // The list's request is open; the router moves the address, then the list arrives.
@@ -116,6 +142,13 @@ test("a page that navigates away during the read is not read again", async () =>
   assert.equal(result.ok, false);
   assert.equal(result.text, undefined);
   assert.equal(reads, 1);
+});
+
+test("the installation's blocked sites survive a chat that blocks 100 sites", () => {
+  const chat = Array.from({ length: 100 }, (_, i) => `chat${i}.example`);
+  const owner = Array.from({ length: 200 }, (_, i) => `owner${i}.example`);
+  const action = parseBrowserAction({ id: "a1", op: "click", allowed_domains: [], blocked_domains: [...chat, ...owner] });
+  assert.deepEqual(action?.policy.blockedDomains, [...chat, ...owner]);
 });
 
 test("Stop pressed while a field takes focus types nothing", async () => {

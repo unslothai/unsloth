@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import sys
 
 import pytest
 
@@ -28,15 +29,30 @@ def _wav_bytes(samples = 1600, sampling_rate = 16000):
     return buf.getvalue()
 
 
+def _stock_audio():
+    """`import unsloth` may have patched the imported Audio's methods."""
+    from datasets.features import audio
+
+    spec = importlib.util.spec_from_file_location("datasets.features._stock_audio", audio.__file__)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclass looks its own module up
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        del sys.modules[spec.name]
+    return module.Audio
+
+
 @pytest.fixture
 def broken_torchcodec(monkeypatch):
     from datasets import config
     from datasets.features.audio import Audio
 
+    stock = _stock_audio()
     monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", False)
-    monkeypatch.setattr(Audio, "decode_example", Audio.decode_example)
+    monkeypatch.setattr(Audio, "decode_example", stock.decode_example)
     # encode_example is patched too; restore it so it is not captured as original.
-    monkeypatch.setattr(Audio, "encode_example", Audio.encode_example)
+    monkeypatch.setattr(Audio, "encode_example", stock.encode_example)
     monkeypatch.setattr(audio_decode, "_installed", False)
     monkeypatch.setattr(audio_decode, "_ORIGINAL_ENCODE", None)
 
@@ -427,7 +443,7 @@ def test_the_audio_trainer_paths_install_the_decoder():
 def test_a_concurrent_first_install_captures_the_original_encode_once(
     monkeypatch, broken_torchcodec
 ):
-    """Concurrent first installs must capture the original encode once, or the shim recurses."""
+    """Concurrent installs must capture the original encode once, or the shim recurses."""
     import threading
 
     from datasets.features.audio import Audio
@@ -471,7 +487,6 @@ def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
 
 
 def test_a_chained_url_is_keyed_on_the_repo_it_actually_fetches():
-    """Streaming shards arrive as zip://inner::https://outer chains."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}

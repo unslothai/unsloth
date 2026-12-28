@@ -364,7 +364,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
           setUpdateProgress(100);
           return;
         }
-        // A reload leaves the native download running, and a second one is refused.
+        // A reload leaves the native download running; a second is refused.
         if (!bundle.downloading) break;
         if (Date.now() >= waitUntil) break;
         if (!unlisten) {

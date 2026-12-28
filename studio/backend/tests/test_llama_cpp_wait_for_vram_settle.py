@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
@@ -111,7 +112,7 @@ class _Sleeps:
         self._clock = clock
 
     def __enter__(self):
-        self._patch = patch.object(time, "sleep", self._record)
+        self._patch = patch.object(time, "sleep", own_thread_sleep(self._record))
         self._patch.start()
         return self
 

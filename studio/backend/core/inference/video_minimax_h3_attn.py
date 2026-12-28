@@ -328,7 +328,7 @@ def _strided_processor_for(base: Any) -> Any:
                     )
                 )
             ):
-                # Through torch.ops, not the Python wrapper: dynamo graph-breaks inside the wrapper's lru_cache.
+                # Through torch.ops: dynamo graph-breaks inside the Python wrapper's lru_cache.
                 cos, sin = rotary_emb
                 op = (
                     torch.ops.unsloth_h3.qk_norm_rope_once
@@ -521,8 +521,8 @@ _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
-# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700); Linux only.
-RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
+# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700, gfx1200: RX 9060 XT); Linux only.
+RDNA4_VIDEO_ARCHS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
 # Cards where the reference model ("From references") was measured too.
@@ -780,7 +780,7 @@ def install_gfx1151_video_auto(
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
-    """Deferred Windows INT8 check, untimed: a timed race flips on noise at INT8's ~15% margin."""
+    """Untimed Windows INT8 check: a timed race flips on noise at INT8's small margin."""
     import torch
 
     state = getattr(transformer, "__dict__", None)
@@ -1358,7 +1358,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         for part in (to_q, to_k, to_v):
             part.__dict__.pop("extra_repr", None)
         fused += 1
-        # Free now: blocks left in the allocator cache cannot hold the next, 3x larger fused weight (+3.5 GB peak).
+        # Free now: blocks left in the allocator cache cannot hold the next, 3x larger fused weight.
         spec = to_q = to_k = to_v = linear = part = None
         _empty_cuda_cache()
     if fused:

@@ -23,7 +23,7 @@ from utils.scan_memo import in_scan_memo
 from hub.schemas.inventory import ModelFormat
 from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils import download_manifest, download_registry
-from hub.utils.hf_cache_state import snapshot_selection_key
+from hub.utils.hf_cache_state import iter_repo_cache_dirs, snapshot_selection_key
 from hub.utils.host_paths import scrub_paths
 from hub.utils.snapshot_filters import (
     snapshot_download_blob_hashes,
@@ -232,6 +232,12 @@ def all_hf_cache_scans():
     return hf_cache_scan.all_hf_cache_scans()
 
 
+def cached_model_repo_infos(repo_id: str, repo_cache_dir: Optional[Path] = None) -> list:
+    dirs = iter_repo_cache_dirs("model", repo_id) if repo_cache_dir is None else [repo_cache_dir]
+    infos = (hf_cache_scan.scan_repo_dir(repo_dir) for repo_dir in dirs)
+    return [info for info in infos if info is not None]
+
+
 def _blob_key(file_obj, fallback: str) -> str:
     """Key by inode: no-symlink snapshot paths are their own blob_path, and reuse hard links them."""
     blob_path = getattr(file_obj, "blob_path", None)
@@ -354,11 +360,14 @@ def _repo_gguf_blob_map(
     *,
     include_companions: bool = False,
     snapshot_hashes = None,
+    commit: Optional[str] = None,
 ) -> dict[str, set[str]]:
-    """Keeps a SET of identities per file across revisions, old and new blobs both."""
+    """Keeps a SET of identities per file across revisions, old and new blobs both, unless commit names one."""
     blob_map: dict[str, set[str]] = {}
     repo_path = getattr(repo_info, "repo_path", None)
     for revision in repo_info.revisions:
+        if commit is not None and revision.commit_hash != commit:
+            continue
         for f in cached_repo_files(revision):
             name = _cached_repo_file_name(f)
             if include_companions:
@@ -692,6 +701,13 @@ def _scan_cached_gguf(
                     continue
                 # Must run after the skips above and before the partial walk it scopes.
                 gguf_snapshot, gguf_payload_snapshots = _repo_gguf_payload_snapshots(repo_info)
+                if gguf_snapshot is not None:
+                    gguf_snapshot = (
+                        hf_cache_scan.kept_copy_snapshot(
+                            repo_id, repo_path, gguf_snapshot, variant_state
+                        )
+                        or gguf_snapshot
+                    )
                 # Resolve before classifying: refs/main can name an older revision than the newest payload.
                 gguf_identity = _resolve_load_identity(
                     repo_id,
@@ -770,6 +786,7 @@ def _scan_cached_gguf(
                         gguf_snapshot = gguf_snapshot,
                         repo_info = repo_info,
                         hidden_infra = is_hidden_infra,
+                        stt_only = row_task == "automatic-speech-recognition",
                         # Only the audio runtime serves these, standalone repos included (Yue2, MiniMax).
                         tts_only = row_task in _AUDIO_ONLY_GGUF_TASKS,
                     )

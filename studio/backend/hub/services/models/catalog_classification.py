@@ -24,6 +24,7 @@ from utils.gguf_archs import (
     is_speech_gguf_architecture,
 )
 from utils.paths.path_utils import file_contents_available_locally
+from utils.scan_listing import relative_name
 
 
 _DIFFUSION_GGUF_ARCHS = _gguf_archs.DIFFUSION_IMAGE_GGUF_ARCHS
@@ -384,10 +385,28 @@ def _is_trailing_split_shard(name: str) -> bool:
 
 def _task_classify_sort_key(root: Path, path: Path) -> tuple[str, str]:
     try:
-        relative = path.relative_to(root).as_posix()
+        relative = relative_name(path, root)
     except ValueError:
         relative = path.name
     return (relative.lower(), relative)
+
+
+def _decoder_task(task: Optional[str], id_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """audio.cpp ASR packages can keep their decoder's architecture (nemotron_h_moe), which reads as chat."""
+    if task != "text-generation":
+        return task
+    try:
+        from core.inference import audio_cpp_models as acm
+        for repo_id in id_hints:
+            family = acm.spec_vouched_family(repo_id)
+            if not family:
+                continue
+            policy = acm.family_policy(family, acm.runtime_spec(family))
+            if policy.task == "asr" and not policy.unsupported:
+                return acm.HUB_TASKS["asr"]
+    except Exception:
+        return task
+    return task
 
 
 def _gguf_folder_task(
@@ -453,7 +472,7 @@ def _gguf_folder_task(
         elif task is not None and fallback is None:
             fallback = task
     # Speech only if the whole folder was ranked: it is the one answer that HIDES a row.
-    return unsupported or fallback or (speech if complete else None)
+    return _decoder_task(unsupported or fallback or (speech if complete else None), id_hints)
 
 
 def _repo_gguf_task(repo_info, selected: Optional[Path] = None) -> Optional[str]:
@@ -500,7 +519,7 @@ def _gguf_path_task(path: str | Path, id_hints: tuple[Optional[str], ...] = ()) 
             hints = id_hints + (model_path.name,)
             if not file_contents_available_locally(model_path):
                 return _unhydrated_gguf_task(hints)
-            return _gguf_file_task(model_path, hints)
+            return _decoder_task(_gguf_file_task(model_path, hints), id_hints)
         return _gguf_folder_task(model_path, id_hints)
     except Exception:
         return None

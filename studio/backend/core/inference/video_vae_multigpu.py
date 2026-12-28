@@ -236,7 +236,6 @@ def _without_hooks(vae: Any):
 
 
 def _partner_free_mib(torch: Any, partner: int) -> int:
-    """Counts the caching allocator's reusable blocks as free."""
     free, _total = torch.cuda.mem_get_info(partner)
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes
@@ -460,6 +459,25 @@ _STICKY_CUDA_ERRORS = (
     "illegal instruction",
     "hardware stack error",
     "launch timed out",
+)
+
+
+# As PyTorch names the errors that end CUDA for the process; the native engines' logs word them differently.
+CARD_LOST_NEEDLES = (
+    "cudaerrorillegaladdress",
+    "cudaerrorlaunchtimeout",
+    "cudaerrorassert",
+    "cudaerrorhardwarestackerror",
+    "cudaerrorillegalinstruction",
+    "cudaerrormisalignedaddress",
+    "cudaerrorinvalidaddressspace",
+    "cudaerrorinvalidpc",
+    "cudaerrorlaunchfailure",
+    "hiperrorlaunchfailure",
+)
+CARD_LOST_DETAIL = (
+    "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
+    "again. Restart Studio, then try again."
 )
 
 

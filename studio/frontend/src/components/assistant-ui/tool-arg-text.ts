@@ -36,6 +36,7 @@ const APPROVAL_OUTCOME_LABELS = {
   connection_changed: "Cancelled tool",
   denied: "Denied tool",
   expired: "Approval expired",
+  not_run: "Skipped tool",
   unattended: "Skipped tool",
 } as const;
 
@@ -43,7 +44,7 @@ export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
 
 const unansweredApprovals = new Set<string>();
 
-// The server's outcome can miss a stopped reply, and never reaches a temporary chat.
+// Server outcomes can miss stopped replies and never reach temporary chats.
 export function noteUnansweredApproval(approvalId: string | undefined): void {
   if (approvalId) unansweredApprovals.add(approvalId);
 }

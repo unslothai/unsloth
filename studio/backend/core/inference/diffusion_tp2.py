@@ -560,7 +560,13 @@ class HostSwap:
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
             # Publish only after all four allocate: a scratch OOM must not leave a host-only key.
-            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            try:
+                host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            except RuntimeError as exc:
+                from .diffusion_memory import pin_refused
+                if not pin_refused(exc):
+                    raise
+                host = [torch.empty(n, dtype = dtype) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]
@@ -871,10 +877,16 @@ def _stack_class():
             compact = (
                 _kv_compactor() if caches is not None and cache_write_slice is not None else None
             )
+            from . import diffusion_q21_host_prefix as host_prefix
+
+            stores = host_prefix.card_stores(self) or [None] * len(devs)
             for i in range(len(self._shards[0])):
                 parts, gates, mod2s = [], [], []
                 for c, d in enumerate(devs):
+                    entry = None if caches is None else caches[c][i]
                     with _CardContext(d):
+                        if entry is not None and kv_cache_mode == "cached":
+                            entry = host_prefix.onload(entry)
                         a, g1, m2 = self._stage_attn(
                             self._shards[c][i],
                             hs[c],
@@ -882,7 +894,7 @@ def _stack_class():
                             ttms[c],
                             attention_mask = masks[c],
                             rotary_emb = ropes[c],
-                            layer_cache = None if caches is None else caches[c][i],
+                            layer_cache = entry,
                             kv_cache_mode = kv_cache_mode,
                             cache_write_slice = cache_write_slice,
                             segments = segments,
@@ -891,8 +903,12 @@ def _stack_class():
                     parts.append(a)
                     gates.append(g1)
                     mod2s.append(m2)
-                    if compact and caches is not None and cache_write_slice is not None:
-                        compact(caches[c][i])
+                if caches is not None and cache_write_slice is not None:
+                    # after both cards got their work: the copy to system memory waits for its card
+                    for c, d in enumerate(devs):
+                        with _CardContext(d):
+                            if not host_prefix.offload_to(stores[c], caches[c][i]) and compact:
+                                compact(caches[c][i])
                 # otherwise the loop variable `a` keeps the last card's partial alive through the MLP
                 a = None
                 parts = ar(parts)
@@ -1772,6 +1788,8 @@ def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str
             return "it is a DoRA adapter"
         if key.endswith((".lora_B.bias", ".lora_up.bias")):
             return "it carries a LoRA bias"
+        if key.endswith((".diff", ".diff_b")):
+            return "it also changes norms or biases"
     return None
 
 

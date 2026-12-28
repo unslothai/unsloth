@@ -47,7 +47,7 @@ def lora_base_precision_env(precision: str) -> dict[str, str]:
     return dict(env)
 
 
-# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py); fp8_lora is left out: its base is restored to 16-bit.
+# Core reads and writes this note too for FP8 bases (unsloth/_fp8_adapter.py).
 BASE_PRECISION_NOTE = "unsloth_base_precision.json"
 _MOE_EXPERTS_KEY = "moe_experts_quantize"
 QUANTIZED_LORA_BASE_PRECISIONS = ("fp8", "fp8_block", "fp8_block_experts", "nvfp4", "mxfp4")
@@ -60,7 +60,7 @@ def _note_of(precision: str) -> dict[str, Any]:
 
 
 def applied_base_precision(precision: Any, counts: dict) -> Optional[str]:
-    """``precision`` when the loaded base really has its layers: Core keeps an already quantized checkpoint as it is."""
+    """Core keeps an already quantized checkpoint as it is, so check the loaded layers."""
     if precision not in QUANTIZED_LORA_BASE_PRECISIONS:
         return None
     markers = _FP8_COUNT_MARKERS if precision in _LOAD_IN_FP8_PRECISIONS else ("FP4", "Mxfp4")
@@ -114,7 +114,7 @@ def recorded_base_precision(adapter_path: Any) -> Optional[str]:
 
 
 def base_precision_for_chat(config: Any, load_in_4bit: bool) -> Optional[str]:
-    """The low-bit format Chat loads this LoRA's base in, else None. Torch-free for the server's memory checks; the load itself asks Core."""
+    """Torch-free for the server's memory checks; the load itself asks Core."""
     if (
         not load_in_4bit
         or not getattr(config, "is_lora", False)
@@ -161,7 +161,7 @@ def _not_applied(precision: str, reason: Any) -> str:
 
 
 def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
-    """from_pretrained kwargs for ``precision``, or None where Core refuses it. Sets env vars Core reads: call it only in a process that loads one model."""
+    """Sets env vars Core reads: call it only in a process that loads one model."""
     kwargs = LORA_BASE_PRECISION_LOAD_KWARGS[precision]
     try:
         env = lora_base_precision_env(precision)
@@ -176,7 +176,7 @@ def base_precision_load_kwargs(precision: str) -> Optional[dict[str, Any]]:
 
 
 def base_precision_weight_share(precision: Optional[str], config: Any) -> float:
-    """Loaded size against the checkpoint: embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
+    """Embeddings, norms and the head stay 16-bit, and so do FP8 MoE experts unless fp8_block_experts."""
     if precision not in QUANTIZED_LORA_BASE_PRECISIONS or getattr(
         config, "quantization_config", None
     ):

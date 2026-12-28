@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Must equal the list in features/browser/agent/tools.ts (import cycle). */
+/** Must match features/browser/agent/tools.ts (import cycle). */
 export const BROWSER_EXECUTED_TOOLS: ReadonlySet<string> = new Set<string>([
   "browser_navigate",
   "browser_snapshot",

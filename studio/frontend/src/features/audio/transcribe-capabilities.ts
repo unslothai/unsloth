@@ -7,6 +7,8 @@ export interface SttCapabilities {
   timestamps: "on_request" | "always" | "unsupported";
   speakers: boolean;
   accent_hint?: boolean;
+  vocabulary?: boolean;
+  translate?: boolean;
   aligner: {
     downloaded: boolean;
     size_bytes: number;
@@ -34,8 +36,13 @@ export interface TranscribeSwitches {
   timestamps: TranscribeSwitch;
   speakers: TranscribeSwitch;
   accent: TranscribeAccent;
-  notice: string | null;
-  request: { timestamps: boolean; speakers: boolean; speakerAccent: string };
+  translate: boolean;
+  request: {
+    timestamps: boolean;
+    speakers: boolean;
+    speakerAccent: string;
+    takesWords: boolean;
+  };
   sourceHint: string;
 }
 
@@ -173,11 +180,13 @@ export function connectionTranscribeSwitches(
       hint: "A provider returns no speaker labels.",
     },
     accent,
-    notice: null,
+    translate: false,
     request: {
       timestamps: !untimed && prefs.timestamps,
       speakers: false,
       speakerAccent,
+      // Mirrors connection_takes_vocabulary in stt_capabilities.py.
+      takesWords: !/diarize/i.test(model),
     },
     sourceHint: transcribeSourceHint(null),
   };
@@ -199,8 +208,13 @@ export function transcribeSwitches(
       timestamps: off,
       speakers: off,
       accent: { disabled: true, hint },
-      notice: null,
-      request: { timestamps: false, speakers: false, speakerAccent: "" },
+      translate: false,
+      request: {
+        timestamps: false,
+        speakers: false,
+        speakerAccent: "",
+        takesWords: false,
+      },
       sourceHint: transcribeSourceHint(null),
     };
   }
@@ -222,7 +236,7 @@ export function transcribeSwitches(
         ? {
             checked: prefs.timestamps,
             disabled: false,
-            hint: `Adds the time of each line, using a separate timing aligner.${size ? ` The first run downloads it (${size}).` : ""}`,
+            hint: `Adds the time of each line.${size ? ` The first run downloads what that needs (${size}).` : ""}`,
           }
         : {
             checked: false,
@@ -251,22 +265,13 @@ export function transcribeSwitches(
     timestamps: onRequest && prefs.timestamps,
     speakers: speakers.checked,
     speakerAccent,
+    takesWords: caps.vocabulary === true,
   };
-  const aligner = !request.timestamps
-    ? null
-    : size
-      ? `Downloads the timing aligner (${size}) and reloads the model.`
-      : "Reloads the model with its timing aligner if it is not loaded yet.";
-  const notice = !caps.cpu_only
-    ? aligner
-    : aligner
-      ? `${aligner} Runs on the CPU.`
-      : "This model runs on the CPU.";
   return {
     timestamps,
     speakers,
     accent,
-    notice,
+    translate: caps.translate === true,
     request,
     sourceHint: transcribeSourceHint(caps.max_seconds),
   };

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mixed-GPU torchrun ranks must agree on vLLM or HF, else collectives time out."""
+"""Mixed-GPU torchrun ranks must agree on vLLM or HF, or collectives time out."""
 
 import ast
 import json
@@ -102,7 +102,7 @@ def _body(source, start, end):
 
 def test_agreement_follows_the_last_per_card_gate():
     src = LOADER.read_text(encoding = "utf-8")
-    # Prefix only: the formatter wraps the call's arguments onto their own lines.
+    # Prefix only: the formatter wraps the call's arguments.
     call = "fast_inference = _agree_fast_inference_across_ranks("
     flm = _body(src, "class FastLanguageModel(", "class FastModel(")
     i_req = flm.index("fast_inference_requested = fast_inference")
@@ -122,7 +122,7 @@ def test_agreement_follows_the_last_per_card_gate():
     i_old = fm.index("_vllm_old_gpu = _vllm_needs_newer_gpu(model_types)")
     i_call = fm.index(call)
     assert i_req < i_cc < i_old < i_call
-    # Nothing turns vLLM off per rank between the gate and the agreement.
+    # Nothing turns vLLM off per rank between gate and agreement.
     assert (
         "fast_inference = False"
         not in fm[fm.index("_drop_vllm_engine_kwargs(kwargs)", i_old) + 1 : i_call]
@@ -163,6 +163,8 @@ def test_mixed_gpu_torchrun_ranks_take_the_same_path(tmp_path):
     )
     env = dict(
         os.environ,
+        # Workers run outside the repo; unsloth_zoo needs unsloth importable.
+        PYTHONPATH = os.pathsep.join([str(ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]),
         CUDA_VISIBLE_DEVICES = "",
         UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_DDP_TIMEOUT = "30",
@@ -186,7 +188,7 @@ def test_mixed_gpu_torchrun_ranks_take_the_same_path(tmp_path):
     r = subprocess.run(cmd, env = env, capture_output = True, text = True, timeout = 180, cwd = tmp_path)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     out = [json.loads((tmp_path / f"r{rank}.json").read_text()) for rank in range(2)]
-    assert [o["local"] for o in out] == [True, False]  # the per-card gates disagree
+    assert [o["local"] for o in out] == [True, False]
     assert [o["final"] for o in out] == [False, False]
     assert out[0]["kwargs"] == {}  # rank 1's own gate drops them in from_pretrained
     assert all(o["world"] == 2 for o in out)

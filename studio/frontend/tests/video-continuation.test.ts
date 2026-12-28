@@ -105,5 +105,5 @@ test("a staged clip sizes the canvas through Match source, as a start frame does
   assert.match(page, /const canvasSource = canvasKeyframe \?\? canvasClip;/);
   assert.match(page, /media\.onloadedmetadata = \(\) => done\(\[media\.videoWidth, media\.videoHeight\]\);/);
   assert.match(page, /const sourceSized = matchSource && canvasSource != null && matchedResolution != null;/);
-  assert.match(page, /canvasSource && matchedResolution \? \(\s*<SelectItem value=\{MATCH_SOURCE\}>Match source<\/SelectItem>/);
+  assert.match(page, /canvasSource && matchedResolution && !sourceSized && \([\s\S]{0,160}changeAspect\(MATCH_SOURCE\)/);
 });

@@ -39,7 +39,6 @@ def hnsw_fingerprint() -> str:
 
 
 def _probe_failed() -> bool:
-    """Never import a pair whose install probe failed or hung."""
     try:
         with open(os.path.join(sys.prefix, MARKER), encoding = "utf-8") as fh:
             marker = json.load(fh)

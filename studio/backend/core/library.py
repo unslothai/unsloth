@@ -37,7 +37,7 @@ from storage import library_db
 from utils.paths import relocations, storage_roots
 from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 logger = get_logger(__name__)
 
@@ -85,6 +85,8 @@ def _item(
     project_id: Optional[str] = None,
     run_id: Optional[str] = None,
     audio: Optional[dict] = None,
+    media: Optional[dict] = None,
+    unfinished: bool = False,
 ) -> dict:
     return {
         "id": item_id,
@@ -105,7 +107,9 @@ def _item(
         "textOnly": text_only,
         "model": model,
         "audio": audio,
+        "media": media,
         "archived": archived,
+        **({"unfinished": True} if unfinished else {}),
         "_fingerprint": fingerprint,
     }
 
@@ -455,7 +459,7 @@ def _prompt_name(
 ) -> str:
     cleaned = _NAME_BREAK_RE.sub(" ", prompt).strip()
     if len(cleaned) > 60:
-        cleaned = cleaned[:60].rsplit(" ", 1)[0] or cleaned[:60]
+        cleaned = (cleaned[:60].rsplit(" ", 1)[0] or cleaned[:60]).rstrip(" ,;:.-")
     return f"{cleaned or fallback}{suffix}.{extension}"
 
 
@@ -467,6 +471,8 @@ def _audio_name(record: dict) -> str:
     role = record.get("role")
     settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
     variation = settings.get("variation")
+    if isinstance(settings.get("title"), str) and settings["title"].strip():
+        prompt = settings["title"]
     if record.get("workflow") == "separate" and isinstance(role, str) and role:
         prompt = _AUDIO_EXTENSION_RE.sub("", prompt.strip())
         stem = _NAME_BREAK_RE.sub(" ", role.replace("_", " ").replace("-", " ")).strip()
@@ -480,6 +486,19 @@ def _audio_name(record: dict) -> str:
     return _prompt_name(prompt, "Audio", "wav", suffix)
 
 
+def _audio_voice_name(record: dict, settings: dict) -> Optional[str]:
+    if record.get("workflow") not in ("speak", "clone", "convert"):
+        return None
+    options = settings.get("options") if isinstance(settings.get("options"), dict) else {}
+    names = (record.get("reference_name"), settings.get("voice"), options.get("voice"))
+    return next((name for name in names if isinstance(name, str) and name.strip()), None)
+
+
+def _audio_style(record: dict, settings: dict) -> Optional[str]:
+    style = settings.get("instructions") if record.get("workflow") == "speak" else None
+    return style.strip()[:200] or None if isinstance(style, str) else None
+
+
 def _audio_details(record: dict) -> dict:
     settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
     music = record.get("workflow") == "music"
@@ -491,7 +510,10 @@ def _audio_details(record: dict) -> dict:
         "durationS": record.get("duration_s"),
         "model": record.get("model"),
         "mode": settings.get("mode") if music else None,
-        "variation": variation if music and type(variation) is int else None,
+        "variation": variation if type(variation) is int else None,
+        "voiceName": _audio_voice_name(record, settings),
+        "style": _audio_style(record, settings),
+        "sourceClipId": record.get("source_clip_id"),
     }
 
 
@@ -530,6 +552,40 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
     if stat.S_ISREG(mode):
         return path
     return gallery.resolve(record_id) if stat.S_ISLNK(mode) else None
+
+
+_MEDIA_PROMPT_CHARS = 500
+
+
+def _media_details(record: dict) -> dict:
+    from core.inference import image_sources
+
+    full = str(record.get("prompt") or record.get("text") or "").strip()
+    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    source = image_sources.entry(record.get("sources"), "init")
+    return {
+        "width": record.get("width"),
+        "height": record.get("height"),
+        "durationS": record.get("duration_s"),
+        "prompt": prompt,
+        "promptCut": prompt != full,
+        "draft": bool(record.get("draft")),
+        "orderAt": record.get("order_at"),
+        "edited": source is not None,
+        "workflow": record.get("workflow"),
+        "sourceId": (source or {}).get("id"),
+    }
+
+
+def pins_to_favorites() -> None:
+    from core.inference import gallery_flags
+    for kind in ("image", "video", "audio"):
+        try:
+            gallery_flags.pins_to_favorites(_gallery(kind).module.gallery_dir(), kind)
+        except relocations.LocationUnavailable as exc:
+            _log_unavailable(exc)
+        except Exception:
+            logger.warning("library.pins_to_favorites_failed: %s", kind, exc_info = True)
 
 
 def _gallery_items(kind: str) -> list[dict]:
@@ -575,6 +631,8 @@ def _gallery_items(kind: str) -> list[dict]:
                     file_url = record["url"],
                     archived = archived,
                     audio = _audio_details(record) if kind == "audio" else None,
+                    media = _media_details(record),
+                    unfinished = bool(record.get("unfinished")),
                 )
             )
             if sidecar is not None:
@@ -595,15 +653,24 @@ def _audio_items() -> list[dict]:
 
 
 def unlisted_bytes(items: list[dict]) -> dict[str, int]:
-    from core.inference import transcript_gallery
+    from core.inference import image_sources, transcript_gallery
 
+    out = {}
+    try:
+        kept = _tree_stats(_gallery("image").module.gallery_dir() / image_sources.SOURCES_DIR)[0]
+        if kept:
+            out["image"] = kept
+    except relocations.LocationUnavailable as exc:
+        _log_unavailable(exc)
+    except OSError:
+        pass
     try:
         roots = (_gallery("audio").module.gallery_dir(), transcript_gallery.gallery_dir())
     except relocations.LocationUnavailable as exc:
         _log_unavailable(exc)
-        return {}
+        return out
     except OSError:
-        return {}
+        return out
     total = 0
     for root in roots:
         try:
@@ -615,7 +682,7 @@ def unlisted_bytes(items: list[dict]) -> dict[str, int]:
         for item in items
         if item["id"].startswith("audio:")
     )
-    return {"audio": max(0, total - listed)}
+    return {**out, "audio": max(0, total - listed)}
 
 
 MODEL_CONTENT_TYPE = "application/x-unsloth-model"
@@ -793,8 +860,10 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
-    # A saved owner location lives in the DB; read it once, not once per project.
-    project_roots = project_workspaces_roots() if projects else ()
+    # A saved owner location lives in the DB; read it once per listing, not once per project.
+    project_roots = (
+        memoized("project_workspaces_roots", project_workspaces_roots) if projects else ()
+    )
     unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
@@ -850,6 +919,10 @@ def _sandbox_session_eligible(session_id: str) -> bool:
 
 def _sandbox_names(directory: str) -> frozenset:
     from routes.inference import _sandbox_listing_names
+
+    listed = _LISTING.get(("names",), dict, _SANDBOX_TTL_SECONDS)
+    if directory in listed:
+        return listed[directory]
     return _LISTING.get(
         ("names", directory),
         lambda: frozenset(_sandbox_listing_names(directory) if os.path.isdir(directory) else []),
@@ -857,7 +930,7 @@ def _sandbox_names(directory: str) -> frozenset:
     )
 
 
-def _sandbox_path(ref: str) -> str:
+def _sandbox_path(ref: str, eligible: Optional[Callable[[str], bool]] = None) -> str:
     """Applies the listing walk's rules to one sandbox: id; raises LookupError otherwise."""
     from core.inference.tools import (
         _MAX_SANDBOX_PATH_SEGMENTS,
@@ -872,7 +945,7 @@ def _sandbox_path(ref: str) -> str:
     parts = relative.split("/")
     if not relative or any(part.startswith(".") or not _servable_segment(part) for part in parts):
         raise LookupError(ref)
-    if not _sandbox_session_eligible(session_id):
+    if not (eligible or _sandbox_session_eligible)(session_id):
         raise LookupError(ref)
     try:
         directory = os.path.realpath(managed_workdir(session_id))
@@ -965,6 +1038,8 @@ def _sandbox_items() -> list[dict]:
     sessions = _sandbox_sessions()
     transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
     items = []
+    # One entry for all chats: one each would push the listing's other entries out of the memo.
+    listed: dict[str, frozenset] = {}
     generation = _LISTING.generation
     for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
@@ -973,7 +1048,8 @@ def _sandbox_items() -> list[dict]:
         except Exception:
             logger.debug("library.sandbox_listing_failed", exc_info = True)
             continue
-        _LISTING.put(("names", directory), frozenset(names), generation)
+        if names:
+            listed[directory] = frozenset(names)
         # The project may work in a folder of the user's, whose files are not Studio's.
         served = quote(f"{session_id}@managed" if project_id else session_id, safe = "")
         for relative in names:
@@ -1003,6 +1079,7 @@ def _sandbox_items() -> list[dict]:
                     project_id = project_id,
                 )
             )
+    _LISTING.put(("names",), listed, generation)
     return items
 
 
@@ -1011,6 +1088,23 @@ _CHAT_COPY_NAMES = {"image": "generated-image-{}.png", "video": "generated-video
 
 def chat_copy_name(kind: str, record_id: str) -> str:
     return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
+
+
+def gallery_id_of_chat_copy(path: str) -> Optional[str]:
+    from core.inference import image_gallery
+
+    prefix, _, rest = _CHAT_COPY_NAMES["image"].partition("{}")
+    name = os.path.basename(path)
+    short = name[len(prefix) : -len(rest)]
+    if name != chat_copy_name("image", short) or not short.isalnum():
+        return None
+    for original in image_gallery.gallery_dir().glob(f"{short}*.png"):
+        try:
+            if _matching_copy(original, path) is not None:
+                return original.stem
+        except OSError:
+            continue
+    return None
 
 
 def _file_version(info: os.stat_result) -> tuple[int, ...]:
@@ -1047,18 +1141,23 @@ def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
 
 
 def _cached_copy_version(original: Path, path: str, info: os.stat_result):
-    return _LISTING.get(
-        ("chat_copy", str(original), path),
+    versions = (_file_version(original.stat()), _file_version(info))
+    # A write in the same clock tick keeps the version, so a file this new is compared again later.
+    fresh = time.time() - max(max(version[3:]) for version in versions) / 1e9 < _FRESH_SECONDS
+    return _COPIES.get(
+        (str(original), path),
         lambda: _matching_copy(original, path),
-        stamp = (_file_version(original.stat()), _file_version(info)),
+        stamp = (versions, fresh),
     )
 
 
-def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Optional[str]:
+def _listed_copy_fingerprint(
+    kind: str, record_id: str, sandbox_ref: str, eligible: Callable[[str], bool]
+) -> Optional[str]:
     try:
         original = _gallery(kind).resolve(record_id)
         if original is not None:
-            path = _sandbox_path(sandbox_ref)
+            path = _sandbox_path(sandbox_ref, eligible)
             info = os.lstat(path)
             if _cached_copy_version(original, path, info) == _file_version(info):
                 return _fingerprint(info)
@@ -1067,7 +1166,28 @@ def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Opt
     return None
 
 
-def _merge_chat_copies(items: list[dict]) -> list[dict]:
+def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
+    """The sandbox source is remembered for seconds, so a chat may be gone since."""
+
+    def live(item: dict) -> bool:
+        kind, _, ref = item["id"].partition(":")
+        return kind != "sandbox" or unquote(ref.partition(":")[0]) in sessions
+
+    return [item for item in items if live(item)]
+
+
+def _sandbox_session_ids(items: list[dict]) -> set[str]:
+    """Read once per listing; when unreadable, no chat file is listed."""
+    if not any(item["id"].startswith("sandbox:") for item in items):
+        return set()
+    try:
+        return {session.session_id for session in _sandbox_sessions()}
+    except Exception:
+        logger.warning("library.sandbox_sessions_failed", exc_info = True)
+        return set()
+
+
+def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     originals = {}
     for item in items:
         kind, _, ref = item["id"].partition(":")
@@ -1081,7 +1201,9 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
         original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
         if original:
             source_kind, _, source_ref = original["id"].partition(":")
-            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref)
+            copy_fingerprint = _listed_copy_fingerprint(
+                source_kind, source_ref, ref, sessions.__contains__
+            )
             if copy_fingerprint is None:
                 original = None
         if not original:
@@ -1323,6 +1445,10 @@ _MODEL_TTL_SECONDS = 60.0
 # Bounded, or sandboxes of chats and accounts never listed again would stay forever.
 _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
+# An answer counts only for the exact two file versions it compared.
+_COPIES = _Memo(size = 4096)
+# FAT stores times in steps of 2 seconds.
+_FRESH_SECONDS = 3.0
 
 
 def _model_stamp() -> tuple:
@@ -1373,6 +1499,7 @@ _SOURCES = (
 def list_items() -> list[dict]:
     """A failing source is skipped so one broken store cannot empty the whole Library."""
     generation = _LISTING.generation
+    pins_to_favorites()
     overlay = library_db.list_entries()
     items: list[dict] = []
     for source in _SOURCES:
@@ -1382,7 +1509,8 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
-    items = _merge_chat_copies(items)
+    sessions = _sandbox_session_ids(items)
+    items = _merge_chat_copies(_live_sandbox_items(items, sessions), sessions)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
     copies: list[tuple[str, str]] = []
@@ -1572,6 +1700,13 @@ def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
     if path is None or meta is None:
         raise LookupError(f"{kind}:{ref}")
     return path, str(meta.get("prompt") or "")
+
+
+def item_prompt(item_id: str) -> str:
+    kind, _, ref = item_id.partition(":")
+    if kind not in _GALLERIES:
+        raise LookupError(item_id)
+    return _gallery_file(kind, ref)[1].strip()
 
 
 def _open_owned(path: Path, item_id: str) -> BinaryIO:
@@ -2023,6 +2158,11 @@ def _refuse_overlap(target: Path, key: str, final: bool) -> None:
         raise ValueError("That folder is inside Unsloth's own folder. Choose one outside it.")
     if final and any(_inside(root, target) for root in (*others, current, home)):
         raise ValueError("That folder holds Unsloth's own folders. Choose another folder.")
+    if final:
+        from utils import backup_settings
+        backup = backup_settings.load()["folder"]
+        if backup and _inside(Path(backup), target):
+            raise ValueError("Choose a folder that does not contain your backups.")
 
 
 def _readable_size(size: int) -> str:
@@ -2238,7 +2378,10 @@ def _settle(
     only = None,
 ) -> None:
     deadline = time.monotonic() + _SETTLE_SECONDS
+    writing = wait and _writing_in(source)
     while True:
+        # A save seen writing before a pass can finish behind its back, so one more pass is needed.
+        was_writing = writing
         log = _MoveLog()
         try:
             _move_entries(source, target, log, only)
@@ -2246,7 +2389,7 @@ def _settle(
             logger.warning("library.move_straggler_failed: %s", source, exc_info = True)
             return
         writing = wait and _writing_in(source)
-        if not log.moved and not writing:
+        if not log.moved and not writing and not was_writing:
             return
         if time.monotonic() >= deadline:
             if writing:

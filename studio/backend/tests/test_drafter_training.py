@@ -808,7 +808,7 @@ def test_route_capability_probes_in_a_child_process(monkeypatch):
     assert drafter.drafter_capability("org/other")["supported"] is False
 
 
-def test_capability_child_process_runs_for_real(tmp_path):
+def test_capability_child_process_runs_for_real(tmp_path, monkeypatch):
     from core.training import drafter
 
     (tmp_path / "config.json").write_text(
@@ -826,6 +826,9 @@ def test_capability_child_process_runs_for_real(tmp_path):
         )
     )
     pytest.importorskip("unsloth_zoo.speculative.eagle3")
+    # The child starts in studio/backend, and unsloth_zoo refuses to import where unsloth is not found.
+    paths = [str(_BACKEND_DIR.parents[1]), *filter(None, [os.environ.get("PYTHONPATH")])]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
     drafter._CAPABILITY_CACHE.clear()
     cap = drafter.drafter_capability(str(tmp_path))
     assert cap["strategy"] == "eagle3" and cap["supported"], cap

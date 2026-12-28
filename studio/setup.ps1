@@ -676,20 +676,12 @@ function Get-PathDenialDetail {
 
     if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
 
-    # Read attributes through the filesystem API rather than Get-Item. Getting
-    # attributes needs only FILE_READ_ATTRIBUTES, which survives the ACLs that
-    # deny reading the directory itself, so Get-Item returns nothing in exactly
-    # the case this detail is meant to describe and the caller silently loses
-    # every hint below.
+    # GetAttributes, not Get-Item: it still works when ACLs deny reading the directory.
     $attrs = $null
     try { $attrs = [System.IO.File]::GetAttributes($Path) } catch { $attrs = $null }
     if ($null -eq $attrs) { return "" }
 
-    # Ordered by how much each one changes the fix. takeown/icacls cannot help
-    # with any of the first three, so name them before falling back to ACLs.
-    # On a directory this attribute only means new descendants are encrypted
-    # by default, so listing it never needs the key and a denial there is an
-    # ACL. Only a file's own streams are unreadable without the certificate.
+    # Check causes takeown/icacls cannot fix before ACLs; an EFS directory flag does not block listing.
     $isDirectory = ([int]$attrs -band [int][System.IO.FileAttributes]::Directory) -ne 0
     if (-not $isDirectory -and ($attrs -band [System.IO.FileAttributes]::Encrypted)) {
         return " (it is EFS-encrypted, so it stays unreadable even elevated unless the encrypting account or its recovery certificate is available)"
@@ -727,12 +719,7 @@ function Get-SecuritySoftwareNote {
     if ($mode -eq 1) {
         return "Controlled folder access is ON here, and it gates writes to protected folders whatever your privileges are, so where it is the cause takeown and icacls will not clear it: Windows Defender Operational events 1123 and 1124 say whether it stopped this path, and Virus & threat protection > Ransomware protection > Allow an app is where to allow Unsloth"
     }
-    # SecurityCenter2 is the registration every consumer antivirus makes, and
-    # it is absent on Server SKUs, so this stays best-effort. productState
-    # packs the running state in 0xF000: 0x1000 on, 0x2000 snoozed, 0 off.
-    # A product that is not running cannot be holding the folder and naming it
-    # sends the user to the wrong console; a state we cannot read proves
-    # nothing either way, so it is kept.
+    # Best-effort (no SecurityCenter2 on Server); skip stopped products (0xF000), keep unreadable state.
     $others = @()
     try {
         $others = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop |
@@ -776,8 +763,6 @@ function Write-PathAccessDenied {
     substep "takeown /F `"$Path`" /R /D Y" "Yellow"
     substep "icacls `"$Path`" /reset /T" "Yellow"
     substep "Antivirus or Controlled folder access can deny this path too; allow or exclude it, then retry" "Yellow"
-    # After the generic line, since this one either confirms it or rules it
-    # out, and an empty answer must leave the generic advice standing.
     $securitySoftware = Get-SecuritySoftwareNote
     if ($securitySoftware) { substep $securitySoftware "Yellow" }
     if ($UserSupplied) {
@@ -873,13 +858,9 @@ function Invoke-ManagedLlamaCppPreflight {
     $dir = Get-ManagedLlamaCppDir -StagingRoot $StagingRoot
     if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     Write-StudioLine ""
-    # A denied custom home cannot be claimed as an Unsloth-managed cache. Computed rather
-    # than read off $RuntimeRootIsCustom: this runs beside the line that defines it.
+    # A denied custom home isn't our cache. Not $RuntimeRootIsCustom: this runs beside the line defining it.
     $homeIsCustom = (Test-StudioHomeIsCustom) -or [bool](Get-MasterRootOverride)
-    # Preserve user-supplied wording when either override names this tree, or
-    # names a build inside it: moving or deleting this folder takes that build
-    # with it, and the later --with-llama-cpp-dir check then aborts on a path
-    # we made disappear.
+    # Keep user-supplied wording if an override names this tree or a build in it: moving it takes the build.
     $suppliedDir = if ($WithLlamaCppDir) { $WithLlamaCppDir } else { $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR }
     # Walking the ancestors beats comparing the two canonical strings: an
     # override that does not exist yet cannot be resolved, so a prefix test
@@ -942,7 +923,6 @@ function Invoke-ManagedLlamaCppPreflight {
             $moved = $true
         } catch {
             # Expected when the denial covers the rename; fall through to guidance.
-            # Nothing to clean up: Directory.Move creates nothing when it throws.
         }
         if ($moved) {
             step "permissions" "llama.cpp install at $dir could not be read, so it was moved aside" "Yellow"
@@ -951,9 +931,7 @@ function Invoke-ManagedLlamaCppPreflight {
             Write-StudioLine ""
             return $null
         }
-        # This runs before the install lock, so a second run can have moved
-        # the folder in between. Re-probe rather than report a denial for a
-        # path that is no longer there and stop an install that can proceed.
+        # No install lock yet: a second run may have moved the folder, so probe again.
         if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     }
 
@@ -4410,7 +4388,11 @@ $_rocmWheelArches = @(
 $AmdHasGpuWheels = [bool]($script:ROCmGfxArch -and ($_rocmWheelArches -contains $script:ROCmGfxArch))
 if ($script:ProbeAmdBesideNvidia) {
     # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
-    if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
+    $useAmd = $AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)
+    $keepCuda = $useAmd -and -not $nvMaskHidesAll -and $script:ShadowingIntegratedGfx -contains $script:ROCmGfxArch -and
+        -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+        -not (Test-VenvTorchIsRocm -VenvPath $VenvDir)
+    if ($useAmd -and -not $keepCuda) {
         # Treat as an AMD host, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
         $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
@@ -4422,7 +4404,9 @@ if ($script:ProbeAmdBesideNvidia) {
             Write-CudaMaskHidesAmdWarning
         }
     } else {
-        if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
+        if ($keepCuda -and $env:SKIP_STUDIO_BASE -ne "1") {
+            substep "Keeping CUDA rather than switching to the integrated GPU $script:ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$script:ROCmGfxArch to select it." "Cyan"
+        } elseif ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
             substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -5193,11 +5177,14 @@ $PackagedFrontend = Test-PackagedFrontend `
     -LocalInstall "$($env:STUDIO_LOCAL_INSTALL)" `
     -IndexPath (Join-Path $DistDir "index.html") `
     -ProjectFilePath (Join-Path $PackageDir "pyproject.toml")
+# A wheel brings the finished pages and no source: a build there can only fail.
+$NothingToBuild = (Test-Path -LiteralPath (Join-Path $DistDir "index.html") -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $FrontendDir "src") -PathType Container)
 $NeedFrontendBuild = $true
 if ($SkipFrontend) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (Tauri)"
-} elseif ($IsPipInstall -or $PackagedFrontend) {
+} elseif ($IsPipInstall -or $PackagedFrontend -or $NothingToBuild) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (pip install)"
 } elseif (Test-Path $DistDir) {
@@ -6860,6 +6847,7 @@ function Assert-VenvActivated {
 }
 
 # A version bump must update all 3 hashes and each Wheel/WheelSha256, as in install.ps1.
+# Hashes: https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
 $UvPinnedVersion = "0.13.5"
 $UvPinnedAssets = @{
     "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
@@ -9622,6 +9610,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $WhisperCppDir "Container")) {
             Mark-StudioOwned -Path $WhisperCppDir
         }
+    } elseif ($whisperExit -eq 3 -and -not (Test-PathQuiet $WhisperCppDir "Container")) {
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($whisperExit -eq 3) {
         step "whisper.cpp" "install busy; keeping existing runtime" "Yellow"
     } elseif ($whisperExit -eq 2) {
@@ -9643,6 +9633,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     }
 }
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 $AudioCppDir = Join-Path $UnslothHome "audio.cpp"
 $AudioCppInstaller = Join-Path $PSScriptRoot "install_audio_cpp_prebuilt.py"
 if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
@@ -9686,16 +9677,23 @@ if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
         } else {
             step "audio.cpp" "prebuilt installed"
         }
+        if ($audioCppOutput -match "audio\.cpp: (audio runs on the CPU: [^\r\n]+)") {
+            step "audio.cpp" $Matches[1] "Yellow"
+        }
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $AudioCppDir "Container")) {
             Mark-StudioOwned -Path $AudioCppDir
         }
+    } elseif ($audioCppExit -eq 3 -and -not (Test-PathQuiet $AudioCppDir "Container")) {
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($audioCppExit -eq 3) {
         step "audio.cpp" "install busy; keeping existing runtime" "Yellow"
+    } elseif ($audioCppOutput -match "keeping the installed runtime") {
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "Yellow"
     } elseif ($audioCppOutput -match "cannot be read by this account") {
         # An elevated run left it Administrator-owned (#14052); only an elevated shell can remove it.
         step "audio.cpp" "$AudioCppDir is unreadable (left by an elevated run); in an elevated PowerShell run Remove-Item -Recurse -Force `"$AudioCppDir`", then unsloth studio update" "Yellow"
     } else {
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "Yellow"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "Yellow"
     }
 }
 
@@ -10372,6 +10370,16 @@ if (($script:SetupVenvChanged -or $env:UNSLOTH_SETUP_RERUN -eq '1') -and $_pycOp
     $ErrorActionPreference = 'Continue'
     try { & $_pycPython -I $_pycHelper } catch { } finally { $ErrorActionPreference = $_pycPrevEAP }
     $global:LASTEXITCODE = $_pycPrevExit
+}
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+$_uvcHelper = Join-Path $PSScriptRoot 'clean_uv_cache.py'
+if ((Test-Path -LiteralPath $_pycPython -PathType Leaf) -and (Test-Path -LiteralPath $_uvcHelper -PathType Leaf)) {
+    $_uvcPrevExit = $global:LASTEXITCODE
+    $_uvcPrevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $_pycPython -I $_uvcHelper --studio-home $StudioHome } catch { } finally { $ErrorActionPreference = $_uvcPrevEAP }
+    $global:LASTEXITCODE = $_uvcPrevExit
 }
 
 # Footer

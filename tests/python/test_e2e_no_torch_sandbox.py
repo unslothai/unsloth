@@ -24,7 +24,6 @@ INSTALL_PY = STUDIO_DIR / "install_python_stack.py"
 
 DATA_COLLATORS = DATASETS_DIR / "data_collators.py"
 CHAT_TEMPLATES = DATASETS_DIR / "chat_templates.py"
-HARDWARE_PY = HARDWARE_DIR / "hardware.py"
 
 STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
@@ -38,6 +37,14 @@ sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
 for _name in ("format_detection", "model_mappings", "iterable"):
     if _name in sys.modules:
         sys.modules["shipped." + _name] = sys.modules[_name]
+"""
+
+# Bare package for hardware.py's relative imports; the folder's __init__ never runs.
+_LOAD_HARDWARE = f"""
+import importlib, types
+sys.modules["shipped_hardware"] = types.ModuleType("shipped_hardware")
+sys.modules["shipped_hardware"].__path__ = [{str(HARDWARE_DIR)!r}]
+ns = vars(importlib.import_module("shipped_hardware.hardware"))
 """
 
 
@@ -73,11 +80,12 @@ def _run_in_sandbox(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
+    # Studio's real modules answer whatever a test does not stub.
     return subprocess.run(
         [str(py), "-c", code],
         capture_output = True,
         timeout = timeout,
-        env = env,
+        env = env or {**os.environ, "PYTHONPATH": str(BACKEND_DIR)},
     )
 
 
@@ -132,7 +140,9 @@ def _write_structlog_stub(sandbox: Path) -> None:
 def _write_hardware_stub(sandbox: Path) -> None:
     hw_dir = sandbox / "utils" / "hardware"
     hw_dir.mkdir(parents = True, exist_ok = True)
-    (sandbox / "utils" / "__init__.py").write_text("", encoding = "utf-8")
+    (sandbox / "utils" / "__init__.py").write_text(
+        f"__path__.append({str(BACKEND_DIR / 'utils')!r})\n", encoding = "utf-8"
+    )
     (hw_dir / "__init__.py").write_text(
         "def dataset_map_num_proc(n=None): return n\n",
         encoding = "utf-8",
@@ -306,7 +316,6 @@ class TestBeforeAfterImportChain:
                 from .data_collators import (
                     DataCollatorSpeechSeq2SeqWithPadding,
                     DeepSeekOCRDataCollator,
-                    VLMDataCollator,
                 )
                 from .vlm_processing import generate_smart_vlm_instruction
             """),
@@ -321,7 +330,6 @@ class TestBeforeAfterImportChain:
                 DEFAULT_ALPACA_TEMPLATE,
                 DataCollatorSpeechSeq2SeqWithPadding,
                 DeepSeekOCRDataCollator,
-                VLMDataCollator,
                 generate_smart_vlm_instruction,
             )
             assert 'Instruction' in DEFAULT_ALPACA_TEMPLATE
@@ -359,22 +367,6 @@ class TestDataclassInstantiation:
             obj = DeepSeekOCRDataCollator(tokenizer=None, model=None)
             assert obj.image_size == 640 and obj.base_size == 1024 and obj.crop_mode is True
             assert obj.ignore_index == -100
-            print("OK")
-        """)
-        result = _run_in_sandbox(no_torch_venv, code)
-        assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
-
-    def test_vlm_collator_instantiate(self, no_torch_venv):
-        code = textwrap.dedent(f"""\
-            import sys, types
-            loggers = types.ModuleType('loggers')
-            loggers.get_logger = lambda n: None
-            sys.modules['loggers'] = loggers
-            exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = VLMDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.max_length == 2048
-            assert obj.mask_input_tokens is True
             print("OK")
         """)
         result = _run_in_sandbox(no_torch_venv, code)
@@ -442,9 +434,7 @@ class TestEdgeCasesBrokenTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             result = ns['detect_hardware']()
             assert result == ns['DeviceType'].CPU, f"Expected CPU, got {{result}}"
             print("OK: detect_hardware returned CPU")
@@ -476,9 +466,7 @@ class TestEdgeCasesBrokenTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             result = ns['detect_hardware']()
             assert result == ns['DeviceType'].CPU, f"Expected CPU, got {{result}}"
             print("OK: detect_hardware returned CPU with fake torch (no CUDA)")
@@ -542,9 +530,7 @@ class TestHardwareDetectionNoTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             device = ns['detect_hardware']()
             assert device == ns['DeviceType'].CPU
             assert ns['CHAT_ONLY'] is True
@@ -561,9 +547,7 @@ class TestHardwareDetectionNoTorch:
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(HARDWARE_PY)!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             versions = ns['get_package_versions']()
             assert versions['torch'] is None, f"Expected torch=None, got {{versions['torch']}}"
             assert versions['cuda'] is None, f"Expected cuda=None, got {{versions['cuda']}}"
@@ -578,17 +562,10 @@ class TestHardwareDetectionNoTorch:
         _write_structlog_stub(sandbox_dir)
         _write_hardware_stub(sandbox_dir)
 
-        hw_sandbox = sandbox_dir / "hw_pkg"
-        hw_sandbox.mkdir()
-        (hw_sandbox / "__init__.py").write_text("", encoding = "utf-8")
-        shutil.copy2(HARDWARE_PY, hw_sandbox / "hardware.py")
-
         code = textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(sandbox_dir)!r})
-            source = open({str(hw_sandbox / 'hardware.py')!r}, encoding = "utf-8").read()
-            ns = {{'__name__': '__test__'}}
-            exec(source, ns)
+            exec({_LOAD_HARDWARE!r})
             assert callable(ns['detect_hardware'])
             assert callable(ns['get_package_versions'])
             assert callable(ns['is_apple_silicon'])
@@ -797,7 +774,7 @@ class TestInstallPythonStackFiltering:
         filtered_text = result_path.read_text(encoding = "utf-8").lower()
         result_path.unlink()
 
-        must_survive = ["scikit-learn", "loguru", "tiktoken", "einops"]
+        must_survive = ["loguru", "tiktoken", "einops"]
         original_text = extras.read_text(encoding = "utf-8").lower()
         for pkg in must_survive:
             if pkg in original_text:

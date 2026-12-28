@@ -46,6 +46,8 @@ def _load(*names, **env):
         "raise_if_merging_mistral_format_view": lambda model, save_method: None,
         "raise_if_merging_inkling2": lambda model, save_method: None,
         "raise_if_merging_nemochonk": lambda model, save_method: None,
+        "is_nemochonk": lambda model: False,
+        "nemochonk_merge_base": lambda model, token = None: None,
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
@@ -56,6 +58,7 @@ def _load(*names, **env):
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        "_refuse_offloaded_gguf_experts": lambda model: None,
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         "_move_aside_lora_adapter": _no_adapter_to_move_aside,
         "_refuse_merged_4bit_on_quantized_base": lambda model: None,
@@ -240,6 +243,8 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",
         "_untie_merged_checkpoint",
+        "_is_new_or_empty_folder",
+        "_move_merged_model",
         "_shard_bytes",
     }
 )
@@ -297,6 +302,8 @@ def _routing_environment(monkeypatch, model, **overrides):
         _mtp_head_tensor_names = lambda model: [],
         _untied_trained_vocab = lambda model: None,
         _untie_merged_checkpoint = _not_reached,
+        _is_new_or_empty_folder = _not_reached,
+        _move_merged_model = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
         _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
@@ -975,15 +982,19 @@ def test_the_sentence_transformer_normaliser_is_otherwise_unchanged(spelling, ex
 def test_the_docstrings_describe_none_as_the_stronger_safetensors_request():
     from pathlib import Path
 
-    save_py = Path(__file__).resolve().parents[2] / "unsloth" / "save.py"
-    source = save_py.read_text(encoding = "utf-8")
+    from unsloth import save as save_module
+
+    source = Path(save_module.__file__).read_text(encoding = "utf-8")
 
     assert (
         "`None` is accepted and means the same thing" not in source
     ), "a docstring still equates None with the default True"
-    assert (
-        source.count("`None` is stronger than the default") == 4
-    ), "all four save_method docstrings have to describe None the same way"
+    for name in ("save_pretrained_merged", "push_to_hub_merged"):
+        language = getattr(save_module, f"unsloth_{name}").__doc__
+        assert "`None` is stronger than the default" in language, name
+        # Generic variants have no few-CPU pickle downgrade for `None` to beat.
+        generic = getattr(save_module, f"unsloth_generic_{name}").__doc__
+        assert "`None` means the same" in generic, name
     assert "elif safe_serialization and (n_cpus <= 2) and not _keeps_mtp_head:" in source
     assert "if _force_safe_serialization:" in source
 

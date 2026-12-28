@@ -467,6 +467,70 @@ def test_qwen35_projector_from_another_quantizer_pairs_by_function(
     assert mmproj_matches_model_family(str(model), str(projector)) == paired
 
 
+@pytest.mark.parametrize("projection_dim, paired", [(3840, True), (2560, False)])
+def test_gemma4_12b_unified_projector_pairs_by_function(tmp_path, projection_dim, paired):
+    model = _gguf_with_general(
+        tmp_path / "gemma-4-12B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        {
+            "general.architecture": "gemma4",
+            "general.name": "Gemma 4 12B It Qat Q4_0 Unquantized Heretic",
+            "general.basename": "gemma-4",
+            "general.base_model.0.repo_url": (
+                "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-unquantized"
+            ),
+            "gemma4.embedding_length": 3840,
+        },
+    )
+    projector = _gguf_with_general(
+        tmp_path / "mmproj-BF16.gguf",
+        {
+            "general.architecture": "clip",
+            "general.type": "mmproj",
+            "general.name": "Gemma-4-12B-It",
+            "general.basename": "Gemma-4-12B-It",
+            "general.base_model.0.repo_url": "https://huggingface.co/google/gemma-4-12b-it",
+            "clip.vision.projector_type": "gemma4uv",
+            "clip.vision.projection_dim": projection_dim,
+        },
+    )
+    assert detect_mmproj_file(str(model)) == (str(projector.resolve()) if paired else None)
+    assert mmproj_matches_model_family(str(model), str(projector)) == paired
+
+
+@pytest.mark.parametrize("arch", ["qwen3vl", "qwen3vlmoe"])
+@pytest.mark.parametrize(
+    "projector_name, deepstack, paired",
+    [
+        ("Qwen3-Vl-2B-Instruct", [False, True], True),
+        ("Qwen3-Vl-30B-A3B-Instruct", [False, True], False),
+        ("Qwen3.5-2B", [False, False], False),
+    ],
+)
+def test_qwen3vl_pairs_only_with_a_deepstack_projector_of_its_size(
+    tmp_path, arch, projector_name, deepstack, paired
+):
+    model = _gguf_with_general(
+        tmp_path / "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+        {
+            "general.architecture": arch,
+            "general.basename": "qwen3vl",
+            f"{arch}.embedding_length": 2048,
+        },
+    )
+    projector = _gguf_with_general(
+        tmp_path / "mmproj-F16.gguf",
+        {
+            "general.architecture": "clip",
+            "general.type": "mmproj",
+            "general.basename": projector_name,
+            "clip.projector_type": "qwen3vl_merger",
+            "clip.vision.projection_dim": 2048,
+            "clip.vision.is_deepstack_layers": deepstack,
+        },
+    )
+    assert detect_mmproj_file(str(model)) == (str(projector.resolve()) if paired else None)
+
+
 @pytest.mark.parametrize("weight_name", ["Qwen_Qwen3.5 35B A3B", "Qwen3.5 Uncensored"])
 def test_qwen35_same_width_projector_of_another_size_is_not_picked(tmp_path, weight_name):
     """Another Qwen3.5 size shares width 2048 with the weight, so width alone is not proof."""

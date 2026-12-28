@@ -4,38 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
+import { reloadedValue } from "../src/features/generation-presets/preset-policy.ts";
+import { videoDefaultsFor as defaultsFor } from "../src/features/media-catalog/recipes.ts";
 import { readText } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
 
-const VIDEO = readText("../src/features/video/video-page.tsx");
-
-function sliceFrom(start: string, end: string): string {
-  const from = VIDEO.indexOf(start);
-  assert.ok(from >= 0, `${start} must exist`);
-  const to = VIDEO.indexOf(end, from);
-  assert.ok(to > from, `${end} must follow ${start}`);
-  return VIDEO.slice(from, to);
-}
-
-const defaultsFor = (() => {
-  const source = [
-    sliceFrom("const DEFAULT_GEN", "\n"),
-    sliceFrom("const MODEL_DEFAULTS", "];") + "];",
-    sliceFrom("function defaultsFor", "\n}\n") + "\n}",
-  ]
-    .join("\n")
-    .replace(/: Array<\{[^}]*\}>/, "")
-    .replace(/\(repoId: string, family\?: string\): \{[^}]*\}/, "(repoId, family)")
-    .replace(/\((\w+): string\)/g, "($1)");
-  const pick = new Function("modelPathIdentity", `${source}\nreturn defaultsFor;`)(modelPathIdentity) as (
-    repoId: string,
-    family?: string,
-  ) => { steps: number; guidance: number };
-  return (repoId: string, family?: string) => {
-    const { steps, guidance } = pick(repoId, family);
-    return { steps, guidance };
-  };
-})();
+seedServerRecipes();
 
 test("every Wan2.1 14B spelling seeds the 14B recipe, every 1.3B spelling the 1.3B one", () => {
   for (const id of [
@@ -63,8 +37,12 @@ test("the other families keep their recipes", () => {
     ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", 20, 5],
     ["MiniMaxAI/MiniMax-H3", 20, 1],
     ["MiniMaxAI/MiniMax_H3", 20, 1],
-    ["Lightricks/LTX-2.3", 40, 4],
+    ["Lightricks/LTX-2.3", 30, 4],
+    ["Lightricks/LTX-2", 40, 4],
     ["Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors", 8, 1],
+    ["unsloth/LTX-2.3-GGUF/ltx-2.3-22b-dev-Q4_K_M.gguf", 30, 4],
+    ["someone/LTX-2.3/ltx-2-19b-dev.safetensors", 40, 4],
+    ["someone/LTX-2/ltx-2.3-22b-dev.safetensors", 30, 4],
     ["Lightricks/LTX-2.5-Diffusers", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors", 30, 3],
@@ -83,7 +61,7 @@ test("the other families keep their recipes", () => {
     ["/models/LTX-2.5/ltx-2.5+sft.safetensors", 30, 3],
     // Only the file and its repo count, not folders further up.
     ["/models/LTX-2.3-archive/LTX-2.5-dev/model.safetensors", 30, 3],
-    ["/models/LTX-2.5-archive/LTX-2.3/model.safetensors", 40, 4],
+    ["/models/LTX-2.5-archive/LTX-2.3/model.safetensors", 30, 4],
     ["/models/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
     // The file decides over the repo, and "distilled" wins inside one name.
     ["someone/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
@@ -96,13 +74,13 @@ test("the other families keep their recipes", () => {
     ["/models/ltx25_dev.safetensors", 30, 3],
     ["someone/LTX-2.4-Diffusers", 8, 1],
     ["someone/LTX2", 40, 4],
-    ["someone/ltx-2.3-dev", 40, 4],
+    ["someone/ltx-2.3-dev", 30, 4],
     ["someone/LTX-2.6", 40, 4],
     ["hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["someone/unknown-model", 8, 1],
     ["wan21-lab/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["/home/wan2.1/models/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
-    ["wan-lab/LTX-2.3", 40, 4],
+    ["wan-lab/LTX-2.3", 30, 4],
     ["QuantStack/Wan2.1_T2V_14B_FusionX-GGUF/Wan2.1_T2V_14B_FusionX-Q4_K_M.gguf", 8, 1],
     ["fusionx-lab/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["/models/FusionX/wan2.1-t2v-14b-Q4_K_M.gguf", 20, 6],
@@ -166,4 +144,13 @@ test("every Cosmos3 spelling seeds the recipe its backend family reports: Nano 3
 test("a folder above a local video model does not pick its recipe", () => {
   assert.deepEqual(defaultsFor("/data/distilled/LTX-2"), { steps: 40, guidance: 4 });
   assert.deepEqual(defaultsFor("D:\\ltx videos\\HunyuanVideo-1.5"), { steps: 20, guidance: 6 });
+});
+
+test("the same model with a few-step LoRA moves only a value still at the former default", () => {
+  assert.equal(reloadedValue(20, 20, 4), 4);
+  assert.equal(reloadedValue(4, 4, 20), 20);
+  assert.equal(reloadedValue(6, 20, 4), 6);
+  assert.equal(reloadedValue(6, 4, 20), 6);
+  assert.equal(reloadedValue<number | null>(12, 12, 6), 6);
+  assert.equal(reloadedValue<number | null>(null, null, null), null);
 });

@@ -20,7 +20,6 @@ const { exportVariantLabels, loraOptionLabel } = await import(
 function localRow(over: Record<string, unknown> = {}) {
   return {
     id: "/models/demo",
-    // biome-ignore lint/style/useNamingConvention: API schema
     display_name: "demo",
     path: "/models/demo",
     source: "models_dir",
@@ -87,8 +86,9 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
   assert.match(picker, /\{row\.variant \? \(\s*<span[^>]*>\s*\{row\.variant\}/);
   assert.match(
     picker,
-    /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
+    /\{chipVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
+  assert.match(picker, /const chipVariant = ownModel \? \(ownModel\.variant \?\? ownRow\?\.variant\) : chosenVariant;/);
   assert.equal(
     enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),
     "Deleted Run · Q4_K_M",
@@ -111,9 +111,7 @@ test("an LM Studio pick shows the model folder, not the publisher", () => {
     localRow({
       id: "N:\\AI Models\\Qwen\\Qwen3.6-40B-Deck-Opus",
       source: "lmstudio",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_id: "Qwen/Qwen3.6-40B-Deck-Opus",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "Qwen3.6-40B-Deck-Opus",
     }),
   ]);
@@ -127,9 +125,7 @@ test("an Ollama pick keeps the slashes in its repo name", () => {
     localRow({
       id: "ollama-manifest:%2Fhome%2Fu%2F.ollama%2Fmanifests%2Fhf.co%2Funsloth",
       source: "ollama",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_format: "gguf",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M (qwen3 Q4_K_M)",
     }),
   ]);
@@ -144,9 +140,7 @@ test("an Ollama pick keeps the slashes in its repo name", () => {
     localRow({
       id: "ollama-manifest:%2Fhome%2Fu%2F.ollama%2Fmanifests%2Fsomeuser",
       source: "ollama",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_format: "gguf",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "someuser/mymodel:latest",
     }),
   ])[0];

@@ -25,8 +25,10 @@ import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
   folderSession,
+  isLaterVersion,
   isSandboxToolResult,
   sandboxFilePath,
+  sideSession,
 } from "@/components/assistant-ui/sandbox-files";
 
 import {
@@ -36,6 +38,7 @@ import {
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { translate } from "@/i18n";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
@@ -71,6 +74,7 @@ import {
 import { toast } from "sonner";
 import {
   type PromptEntry,
+  type PromptKind,
   type PromptListEntry,
   bulkSavePromptEntries,
   bulkSavePromptLists,
@@ -633,14 +637,12 @@ async function loadConversationForHtml(
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
-  const thread =
-    title === undefined || format === "pdf"
-      ? await getStoredChatThread(threadId).catch(() => undefined)
-      : undefined;
+  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const side = thread?.pairId ? threadId : undefined;
   const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
-        content: takeDataImages(await withSandboxImages(msg.content), images),
+        content: takeDataImages(await withSandboxImages(msg.content, side), images),
         attachments: msg.attachments?.map((attachment) => ({
           content: takeDataImages(attachment?.content, images),
         })),
@@ -676,7 +678,7 @@ async function loadConversationForHtml(
   };
 }
 
-async function withSandboxImages(content: unknown): Promise<unknown> {
+async function withSandboxImages(content: unknown, side?: string): Promise<unknown> {
   if (!Array.isArray(content)) return content;
   const parts = await Promise.all(
     content.map(async (part) => {
@@ -690,10 +692,11 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
         return [part];
       }
       const { images } = result as typeof result & { images: unknown[] };
+      const session = side ? sideSession(folderSession(result), side) : folderSession(result);
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(folderSession(result), name)),
+          .map((name) => sandboxImageMarkdown(session, name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),
@@ -706,13 +709,15 @@ const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
   const alt = name.replace(/[\\[\]]/g, "\\$&");
-  const blob = await authFetch(sandboxFilePath(sessionId, name))
-    .then((response) => (response.ok ? response.blob() : null))
-    .catch(() => null);
+  const textBlock = (label: string) => renderConversationBlocks([{ kind: "attachment", label }], "html");
+  const response = await authFetch(sandboxFilePath(sessionId, name)).catch(() => null);
+  const blob = response?.ok ? await response.blob().catch(() => null) : null;
   const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
-  return isDataImage(src)
-    ? `![${alt}](${src})`
-    : renderConversationBlocks([{ kind: "attachment", label: `[image: ${name}]` }], "html");
+  if (!isDataImage(src)) return textBlock(`[image: ${name}]`);
+  const picture = `![${alt}](${src})`;
+  return response && isLaterVersion(response)
+    ? `${picture}\n\n${textBlock(translate("linkMenu.versionNotKept", { name }))}`
+    : picture;
 }
 
 function blobDataUrl(blob: Blob): Promise<string> {
@@ -2583,16 +2588,25 @@ function NewPromptListForm({
 
 type Tab = "prompts" | "lists";
 
+const KIND_LABEL: Record<PromptKind, string> = {
+  image: "Image",
+  video: "Video",
+  audio: "Speech",
+  music: "Music",
+};
+
 export function PromptStorageDialog({
   open,
   onOpenChange,
   onUse,
   onRunList,
+  kind = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUse: (text: string) => void;
   onRunList?: (items: string[]) => void;
+  kind?: PromptKind | null;
 }): ReactElement {
   const [activeTab, setActiveTab] = useState<Tab>("prompts");
   const [showNewPrompt, setShowNewPrompt] = useState(false);
@@ -2699,8 +2713,12 @@ export function PromptStorageDialog({
   );
 
   const refreshEntries = useCallback(async () => {
-    try { setPromptEntries(await listPromptEntries()); } catch {}
-  }, []);
+    try {
+      const entries = await listPromptEntries();
+      const away = (entry: PromptEntry) => Number((entry.kind ?? null) !== kind);
+      setPromptEntries(entries.sort((a, b) => away(a) - away(b)));
+    } catch {}
+  }, [kind]);
   const refreshLists = useCallback(async () => {
     try { setPromptLists(await listPromptLists()); } catch {}
   }, []);
@@ -3027,6 +3045,7 @@ export function PromptStorageDialog({
                       key={entry.id}
                       title={entry.name}
                       preview={entry.text.replace(/\s+/g, " ").trim()}
+                      badge={entry.kind ? KIND_LABEL[entry.kind] : undefined}
                       selected={!showNewPrompt && entry.id === selectedPromptId}
                       current={entry.id === selectedPromptId}
                       dirty={promptDrafts.has(entry.id)}

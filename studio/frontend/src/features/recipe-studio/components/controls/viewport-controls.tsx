@@ -43,6 +43,7 @@ export function ViewportControls({
   return (
     <Panel
       position="bottom-left"
+      data-bottom-bar=""
       className="m-3 flex items-center gap-2 @max-[48rem]/canvas:flex-col-reverse"
     >
       <Button

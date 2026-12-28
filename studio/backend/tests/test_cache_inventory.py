@@ -59,6 +59,7 @@ def isolated_caches(tmp_path, monkeypatch):
         ("CUDA_CACHE_PATH", "cuda"),
         ("NUMBA_CACHE_DIR", "numba"),
         ("VLLM_CACHE_ROOT", "vllm"),
+        ("UNSLOTH_FP8_CACHE_DIR", "fp8"),
         ("npm_config_cache", "npm"),
         ("BUN_INSTALL_CACHE_DIR", "bun"),
     ):
@@ -98,6 +99,23 @@ def test_hardlinked_blobs_are_counted_once(tmp_path, isolated_caches):
     os.link(blob, root / "snapshots" / "model.bin")
     entry = describe_cache(definition_for("uv"))
     assert entry["size_bytes"] == 500
+
+
+def test_fp8_copies_are_listed_and_cleared_except_those_in_use(tmp_path, isolated_caches):
+    copies = cache_inventory._fp8_copies()
+    root = cache_inventory._fp8_copy_dirs()[0]
+    assert root.parent == tmp_path / "fp8"
+    used, idle = root / "m-fp8-row-1", root / "n-fp8-row-2"
+    for folder in (used, idle):
+        _write(folder / "pytorch_model.bin", "w" * 100)
+    entry = describe_cache(definition_for("unsloth_fp8"))
+    assert entry["size_bytes"] == 200 and entry["purgeable"] is True and entry["group"] == "models"
+    assert copies.hold(str(used))
+    result = cache_inventory.purge_cache("unsloth_fp8")
+    assert used.is_dir() and not idle.exists()
+    assert result["freed_bytes"] == 100 and used.name in result["errors"][0]
+    copies._HELD.pop(str(used)).close()
+    assert cache_inventory.purge_cache("unsloth_fp8")["errors"] == [] and not used.exists()
 
 
 def test_an_absent_cache_reports_no_paths(tmp_path, isolated_caches):
@@ -1889,24 +1907,12 @@ def test_system_cache_accounting_matches_system_volume_when_studio_is_elsewhere(
 
     system = Path(os.path.abspath(os.sep))
     studio = tmp_path / "studio-on-another-disk"
-    real_stat = Path.stat
-
-    def stat(path, *args, **kwargs):
-        if path == system:
-            return SimpleNamespace(st_dev = 1)
-        if path == studio:
-            return SimpleNamespace(st_dev = 2)
-        return real_stat(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "stat", stat)
-        patch.setattr(storage_roots, "studio_root", lambda: studio)
-        assert cache_inventory._system_disk_device() == 1
+    monkeypatch.setattr(storage_roots, "studio_root", lambda: studio)
+    device = system.stat().st_dev
 
     ledger = cache_inventory._OccupancyLedger()
-    ledger.add(SimpleNamespace(st_dev = 1, st_ino = 10, st_size = 100), system / "old-model")
-    ledger.add(SimpleNamespace(st_dev = 2, st_ino = 20, st_size = 200), studio / "new-model")
-    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: 1)
+    ledger.add(SimpleNamespace(st_dev = device, st_ino = 10, st_size = 100), system / "old-model")
+    ledger.add(SimpleNamespace(st_dev = device + 1, st_ino = 20, st_size = 200), studio / "new-model")
     monkeypatch.setattr(
         cache_inventory.shutil,
         "disk_usage",
@@ -1919,11 +1925,15 @@ def test_distinct_device_ids_in_the_same_pool_still_count_as_system_storage(tmp_
     from types import SimpleNamespace
 
     system = Path(os.path.abspath(os.sep))
+    device = system.stat().st_dev
     ledger = cache_inventory._OccupancyLedger()
-    ledger.add(SimpleNamespace(st_dev = 1, st_ino = 10, st_size = 100), system / "cached")
-    ledger.add(SimpleNamespace(st_dev = 2, st_ino = 20, st_size = 200), tmp_path / "data" / "cached")
-    ledger.add(SimpleNamespace(st_dev = 3, st_ino = 30, st_size = 300), tmp_path / "unknown" / "cached")
-    monkeypatch.setattr(cache_inventory, "_system_disk_device", lambda: 1)
+    ledger.add(SimpleNamespace(st_dev = device, st_ino = 10, st_size = 100), system / "cached")
+    ledger.add(
+        SimpleNamespace(st_dev = device + 1, st_ino = 20, st_size = 200), tmp_path / "data" / "cached"
+    )
+    ledger.add(
+        SimpleNamespace(st_dev = device + 2, st_ino = 30, st_size = 300), tmp_path / "unknown" / "cached"
+    )
 
     def usage(path):
         if Path(path) == tmp_path / "unknown":

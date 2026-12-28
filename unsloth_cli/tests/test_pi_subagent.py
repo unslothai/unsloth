@@ -482,3 +482,90 @@ test("concurrent tool calls share the four-agent cap", async () => {{
     assert completed.returncode == 0, completed.stdout + completed.stderr
     observed = [int(value) for value in peaks.read_text().splitlines()]
     assert max(observed) == 4
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX driver script")
+@pytest.mark.parametrize("level", ["", "off"])
+def test_pi_subagent_passes_on_the_reasoning_settings(tmp_path, level):
+    bun = shutil.which("bun")
+    if bun is None:
+        pytest.skip("Bun is required to execute the bundled Pi extension")
+
+    reasoning = {"reasoning": True, "thinkingLevelMap": {"off": "none"}, "thinkingLevel": level}
+    config = tmp_path / "subagent.json"
+    config.write_text(
+        json.dumps(
+            {
+                "baseUrl": "http://127.0.0.1:8000/v1",
+                "apiKey": "private-token",
+                "model": "local-model",
+                "contextWindow": 32768,
+                "maxTokens": 8192,
+                **(reasoning if level else {}),
+            }
+        ),
+        encoding = "utf-8",
+    )
+    driver = tmp_path / "pi-driver.js"
+    driver.write_text(
+        """
+const args = process.argv;
+const text = args.includes("--thinking") ? args[args.indexOf("--thinking") + 1] : "unset";
+console.log(JSON.stringify({
+    type: "message_end",
+    message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] },
+}));
+""",
+        encoding = "utf-8",
+    )
+    extension = Path(__file__).parents[1] / "pi_subagent.ts"
+    test_file = tmp_path / "pi-reasoning.test.ts"
+    test_file.write_text(
+        f"""
+import {{ expect, mock, test }} from "bun:test";
+import {{ pathToFileURL }} from "node:url";
+
+mock.module("typebox", () => ({{
+    Type: {{
+        Object: (value) => value,
+        String: (value) => value,
+        Optional: (value) => value,
+        Array: (value) => value,
+    }},
+}}));
+
+test("reasoning settings reach the provider and the child", async () => {{
+    process.env.UNSLOTH_PI_SUBAGENT_CONFIG = {str(config)!r};
+    process.argv[1] = {str(driver)!r};
+
+    const loaded = await import(pathToFileURL({str(extension)!r}).href);
+    let tool;
+    let provider;
+    loaded.default({{
+        registerProvider(_name, value) {{ provider = value; }},
+        registerTool(value) {{ tool = value; }},
+    }});
+    const level = {json.dumps(level)};
+    expect(provider.models[0].reasoning).toBe(level !== "");
+    expect(provider.models[0].thinkingLevelMap).toEqual(level ? {{ off: "none" }} : undefined);
+    const result = await tool.execute(
+        "call",
+        {{ task: "go" }},
+        undefined,
+        undefined,
+        {{ cwd: {str(tmp_path)!r} }},
+    );
+    expect(result.content[0].text).toBe(level || "unset");
+}}, 10_000);
+""",
+        encoding = "utf-8",
+    )
+
+    completed = subprocess.run(
+        [bun, "test", str(test_file)],
+        capture_output = True,
+        text = True,
+        timeout = 15,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
