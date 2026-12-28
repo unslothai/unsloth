@@ -1276,7 +1276,6 @@ async def lifespan(app: FastAPI):
     _cloud_resume = asyncio.create_task(resume_cloud_videos())
     yield
     _cloud_resume.cancel()
-    await _cloud_clips.before_exit(10.0)
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
@@ -1293,6 +1292,7 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)

@@ -19,8 +19,25 @@ if [ -n "${STUDIO_INDICATOR_FRONTEND:-}" ]; then
 fi
 
 mkdir -p "$artifact_dir"
+
+# On Windows a killed server can hold auth.db: "Device or resource busy".
+wipe_auth() {
+  local tries=0
+  until rm -rf "$studio_home/auth" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "${STUDIO_AUTH_WIPE_TRIES:-30}" ]; then
+      if rm -rf "$studio_home/auth"; then
+        return 0
+      fi
+      echo "::error::$studio_home/auth is still held open after $((tries + 1)) tries; a server on this home did not exit" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 # Wipe rather than reset: the boot must mint a fresh .bootstrap_password.
-rm -rf "$studio_home/auth"
+wipe_auth
 UNSLOTH_API_ONLY=1 unsloth studio -H 127.0.0.1 -p "$port" "$@" \
   >"$server_log" 2>&1 &
 studio_pid=$!

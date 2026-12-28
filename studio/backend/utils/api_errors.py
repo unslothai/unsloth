@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from loggers.job_errors import log_job_error
 from storage.db_repair import DAMAGED_DETAIL, is_corruption_error, request_check_everywhere
+from utils.encryption_support import EncryptionUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +316,16 @@ def install_api_error_handlers(app) -> None:
             else {"detail": DAMAGED_DETAIL}
         )
         return JSONResponse(status_code = 500, content = content)
+
+    @app.exception_handler(EncryptionUnavailable)
+    def _handle_encryption_unavailable(request, exc):
+        path = request.url.path
+        content = (
+            error_body_for_path(path, str(exc), status = 503)
+            if wants_api_error_envelope(path)
+            else {"detail": str(exc)}
+        )
+        return JSONResponse(status_code = 503, content = content)
 
     @app.exception_handler(StarletteHTTPException)
     async def _handle_http_exception(request, exc):
