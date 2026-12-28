@@ -580,8 +580,11 @@ def test_gemini_http_date_retry_after_is_honoured(monkeypatch):
 def test_gemini_transient_retry_keeps_the_penalty_rewrite(monkeypatch):
     monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
 
-    async def fake_sleep(delay):
-        pass
+    real_sleep = asyncio.sleep
+
+    # Yields, so another thread's polling loop does not spin.
+    async def fake_sleep(delay, *args, **kwargs):
+        return await real_sleep(0, *args, **kwargs)
 
     monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
     bodies: list[dict] = []
