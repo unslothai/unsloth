@@ -1136,6 +1136,11 @@ export const zhCN = {
     showPrompt: "显示提示词",
     hidePrompt: "隐藏提示词",
   },
+  gpuMemoryNotice: {
+    title: "模型速度变慢了",
+    description:
+      "另一个程序正在占用显卡内存。关闭该程序即可恢复全速。",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "聊天选项",

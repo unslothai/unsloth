@@ -286,6 +286,31 @@ def test_the_status_keeps_a_lora_at_0(files, ask):
     assert all(torch.equal(a, b) for a, b in zip(_b(pipe.transformer), _b(_fresh(held))))
 
 
+def test_a_lora_that_another_account_left_in_the_model_has_no_name(files, ask, monkeypatch):
+    from core.inference import diffusion_lora
+    from utils.account_context import AccountContext, run_as
+
+    alice = AccountContext("a" * 32, "alice")
+    monkeypatch.setattr(diffusion_lora, "may_use", lambda lora_id: lora_id == "id0")
+    held = [(files[0], 1.0), (files[1], 0.8)]
+    pipe = _pipe(_fresh(held), held)
+    backend = _backend(pipe)
+    seen = run_as(alice, video_lora.visible_loras, pipe)
+    assert (seen["baked_loras"], seen["baked_lora_specs"], seen["switchable_loras"]) == (
+        ["l0", diffusion_lora.HIDDEN_LORA],
+        [{"id": "id0", "weight": 1.0}],
+        ["id0"],
+    )
+    for account in (None, alice):
+        weight = 0.6 if account else 0.5
+        change = [(files[0], weight)]
+        assert run_as(account, ask, backend, change) if account else ask(backend, change)
+        assert video_lora.visible_loras(pipe)["switchable_loras"] == ["id0", "id1"]
+        seen = run_as(alice, video_lora.visible_loras, pipe)
+        assert seen["baked_lora_specs"] == [{"id": "id0", "weight": weight}]
+        assert (seen["baked_loras"], seen["switchable_loras"]) == (["l0"], ["id0"])
+
+
 def test_a_failed_change_loads_the_model(files, ask, monkeypatch):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
