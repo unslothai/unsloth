@@ -63,6 +63,7 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  strata_local_only?: boolean;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";

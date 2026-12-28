@@ -32,6 +32,12 @@ async def list_engines():
     return await asyncio.to_thread(rows)
 
 
+@router.get("/strata/cached-models")
+def list_cached_strata_models() -> list[dict[str, str]]:
+    from core.inference.engine_strata import cached_catalog_models
+    return cached_catalog_models()
+
+
 @router.post("/{engine}/install", dependencies = [Depends(policy.require_owner)])
 async def install(engine: Engine, repair: bool = True):
     try:

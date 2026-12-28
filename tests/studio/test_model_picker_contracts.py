@@ -841,10 +841,10 @@ def test_chat_autoload_scopes_variant_lookup_to_cached_repo_path():
     src = _read("features/chat/api/chat-adapter.ts")
     sources = src.split("function buildAutoLoadSources", 1)[1]
     sources = sources.split("function rememberedMatch", 1)[0]
-    assert sources.count("preferLocalCache: true") == 2
-    assert "localPath: repo.load_id || repo.cache_path" in sources
+    assert "preferLocalCache: true" in sources
+    assert "variantsFor(repo.repo_id, repo.load_id || repo.cache_path)" in sources
     assert "loadId: repo.load_id || repo.repo_id" in sources
-    assert "localPath: row.path" in sources
+    assert "variantsFor(row.path, row.path)" in sources
 
     chat_api = _read("features/chat/api/chat-api.ts")
     variants_fn = chat_api.split("export async function listGgufVariants", 1)[1]
@@ -2996,7 +2996,7 @@ def test_a_blank_batch_still_caps_the_micro_batch_at_the_llama_default():
 def test_autoload_sees_every_on_device_inventory_and_fails_closed():
     src = _read("features/chat/api/chat-adapter.ts")
     auto_load = src.split("async function autoLoadSmallestModel", 1)[1]
-    discovery = auto_load.split("for (const source of sources)", 1)[0]
+    discovery = auto_load.split("\n    for (const ", 1)[0]
     assert "listLocalModels()" in discovery
     assert "listCachedGguf(options?.abortSignal)" in discovery
     assert "listCachedModels(hfToken, options?.abortSignal)" in discovery
@@ -3126,7 +3126,8 @@ def test_download_cancel_survives_the_pending_start_window():
 
 def test_a_failed_quant_is_marked_tried_so_the_repo_continues():
     src = _read("features/chat/api/chat-adapter.ts")
-    cascade = src.split("for (const source of sources)", 1)[1]
+    cascade = src.split("async function autoLoadSmallestModel", 1)[1]
+    cascade = cascade.split("\n    for (const ", 1)[1]
     cascade = cascade.split("    try {\n      const rt = useChatRuntimeStore.getState();", 1)[0]
     assert_guard_holds(
         cascade,
@@ -3173,7 +3174,7 @@ def test_variant_scans_take_the_run_signal():
     src = _read("features/chat/api/chat-adapter.ts")
     build = src.split("function buildAutoLoadSources", 1)[1]
     build = build.split("function rememberedMatch", 1)[0]
-    assert build.count("signal,") == 2
+    assert "localPath,\n        signal," in build
     assert "options?.abortSignal,\n      )," in src
 
 

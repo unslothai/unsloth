@@ -43,6 +43,7 @@ async function requestFor(
     ...engines,
     ...launch,
     llamaServerLoadFields,
+    lastLoaded: candidate,
     autoLoadCancelled: false,
     loadAttempts: 0,
     validateFailures: 0,
@@ -104,6 +105,7 @@ test("a GGUF saved for Strata auto-loads on Strata with its launch settings", as
     chatTemplateOverride: "{{ custom }}",
   });
   assert.equal(request.engine, "strata");
+  assert.equal(request.strata_local_only, true);
   assert.equal(request.engine_mtp, "on");
   assert.equal(request.engine_parallel_requests, 2);
   assert.equal(request.load_in_4bit, false);
