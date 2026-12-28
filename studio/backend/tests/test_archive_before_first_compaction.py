@@ -726,3 +726,58 @@ def test_an_archive_that_cannot_be_written_is_refused_without_a_load(conn, cold,
     monkeypatch.setattr(archive, "_UNREACHABLE", False)
     monkeypatch.setattr(rag_db, "get_connection", ReadOnly)
     assert not archive.reachable() and cold == []
+
+
+def test_vectors_given_between_two_queries_show_no_turn_twice(conn, cold):
+    turns = _chat(800)
+    _save_thread("cold", turns)
+    evicted = (turns, None, None)
+    archive.note_branch("cold", turns, evicted = evicted)
+    archive.archive_turns("cold", *evicted, rest_later = True)
+
+    _, sources = archive.recall(
+        "cold", "question zebra", extra_queries = ["What was fact2x7 about?"], top_k = 8
+    )
+    texts = [source["text"] for source in sources]
+    assert cold and len(texts) == len(set(texts))
+
+
+def test_a_failed_copy_by_words_is_remembered(conn, cold, monkeypatch):
+    def full(*_args, **_kwargs):
+        raise RuntimeError("database or disk is full")
+
+    monkeypatch.setattr(archive, "_INGEST_FAILED", False)
+    monkeypatch.setattr(store, "add_lexical_chunks", full)
+    turns = _chat(800)
+    _save_thread("cold", turns)
+    assert archive.archive_turns("cold", turns, rest_later = True) == 0
+    assert archive.degraded() and cold == []
+
+
+def test_new_turns_of_a_long_archive_with_vectors_get_theirs_for_a_question(conn, cold):
+    turns = [m for n in range(80) for m in _turn(f"point {n}", f"item{n} " * 12)]
+    _save_thread("cold", turns)
+    archive.archive_turns("cold", turns[:-4])
+    cold.clear()
+    evicted = (turns, None, None)
+    archive.note_branch("cold", turns, evicted = evicted)
+    archive.archive_turns("cold", *evicted, rest_later = True)
+    assert cold == [] and archive.LEXICAL_ONLY_IDENTITY in store.embedding_models(
+        conn, store.conversation_archive_scope("cold")
+    )
+
+    archive.recall("cold", "Please repeat zebra xylophone.", top_k = 4)
+    assert archive.LEXICAL_ONLY_IDENTITY not in store.embedding_models(
+        conn, store.conversation_archive_scope("cold")
+    )
+
+
+def test_a_resting_embedder_is_not_loaded_for_a_question(conn, cold, monkeypatch):
+    turns = _chat(800)
+    _save_thread("cold", turns)
+    evicted = (turns, None, None)
+    archive.note_branch("cold", turns, evicted = evicted)
+    archive.archive_turns("cold", *evicted, rest_later = True)
+    monkeypatch.setattr(archive, "_resting", lambda: True)
+    archive.recall("cold", "Please repeat zebra xylophone.", top_k = 4)
+    assert cold == []

@@ -1534,6 +1534,7 @@ def _archive_turns_lexically(
             )
         return written
     except Exception:
+        globals()["_INGEST_FAILED"] = True
         logger.warning(
             "conversation_archive.lexical_ingest_failed thread_id=%s", thread_id, exc_info = True
         )
@@ -2968,7 +2969,7 @@ def _has_vectors(conn, scope: str, model: str) -> bool:
     )
 
 
-def _give_vectors(thread_id: str) -> bool:
+def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
     """For a search by meaning in a request that kept its removed turns by words alone: loads the
     embedder and gives them the vectors it can make while a question waits."""
     from utils.account_context import current_account
@@ -2976,10 +2977,11 @@ def _give_vectors(thread_id: str) -> bool:
     with _gap:
         job = _noted_branches.get((current_account().account_id, thread_id))
     evicted = job and job[5]
-    # More turns than that go to the gap worker, loaded or not.
-    if not evicted or (
-        sum(message.get("role") == "user" for message in evicted[0]) > _QUESTION_MAX_TURNS
-    ):
+    if not evicted or _resting():
+        return False
+    # So many go to the gap worker, unless most have vectors already.
+    many = sum(message.get("role") == "user" for message in evicted[0]) > _QUESTION_MAX_TURNS
+    if many and not _has_vectors(conn, scope, model):
         return False
     archive_turns(thread_id, *evicted, job[3], rest_later = True, load = True)
     return True
@@ -3576,6 +3578,8 @@ def _recall(
         merged: list = []
         selected_rows = {} if forced else None
         seen_ids: set = set()
+        model = config.effective_embedding_model()
+        cold = not _loaded(model)
         for index, one in enumerate(reversed(queries)):
             room = limit - len(merged) if index == len(queries) - 1 else share
             if room <= 0:
@@ -3602,6 +3606,16 @@ def _recall(
             for source in fresh[:room]:
                 seen_ids.add(source["chunkId"])
                 merged.append(source)
+        if cold and _loaded(model):
+            # Turns that got vectors on the way have new ids, so one could be shown twice.
+            return _recall(
+                thread_id,
+                query,
+                top_k = top_k,
+                branch_messages = branch_messages,
+                extra_queries = extra_queries,
+                forced = forced,
+            )
         if not merged:
             return None
         if config.CONVERSATION_RECALL_ORDER == "chronological":
@@ -3641,7 +3655,7 @@ def _recall(
             not by_words
             and not _loaded(model)
             and len(_focused_lexical(conn, scope, query, model, most)[:most]) < most
-            and _give_vectors(thread_id)
+            and _give_vectors(conn, thread_id, scope, model)
         ):
             session = _active_session()
         rows: dict = {}
