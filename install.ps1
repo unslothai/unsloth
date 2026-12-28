@@ -5352,12 +5352,7 @@ exit 0
             if ((Test-SmartAppControlOn) -and
                 (Test-Path -LiteralPath $ShortcutShimExe -PathType Leaf) -and
                 (Test-UnslothCmdShimFile -Path (Join-Path $ShortcutShimDir "unsloth.cmd"))) {
-                try {
-                    Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction Stop
-                } catch {
-                    # "unsloth studio update" runs from it: Windows renames a running file but does not delete it.
-                    Move-Item -LiteralPath $ShortcutShimExe -Destination "$ShortcutShimExe.old" -Force -ErrorAction SilentlyContinue
-                }
+                Remove-Item -LiteralPath $ShortcutShimExe -Force -ErrorAction SilentlyContinue
             }
             if ($StudioRedirectMode -ne 'env') {
                 if (Add-ToUserPath -Directory $ShortcutShimDir -Position 'Prepend') {
