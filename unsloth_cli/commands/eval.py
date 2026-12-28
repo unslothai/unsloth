@@ -1384,6 +1384,12 @@ def evaluate(
         try:
             with _silence(engine_log) as ui:
                 from rich.status import Status
+                if backend == "unsloth":
+                    eval_kwargs["model"]._on_sharing_fallback = lambda reason: ui.print(
+                        f"Note: Using lm-eval without prompt sharing ({reason}).",
+                        markup = False,
+                        soft_wrap = True,
+                    )
                 with Status(f"Evaluating {', '.join(task_names)}…", console = ui, spinner = "dots"):
                     results = lm_eval.simple_evaluate(**eval_kwargs)
         except Exception:

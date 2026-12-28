@@ -11,9 +11,14 @@ _CACHE_TOKENS = 16384  # about the most shared tokens in memory at once
 _MAX_DRIFT = 0.05
 
 
+class _CannotShare(ValueError):
+    """A reason for falling back that is safe to show in the CLI."""
+
+
 def share_prompts(HFLM):
     class _SharedPromptLM(HFLM):
         _share_prompts = True
+        _on_sharing_fallback = None
 
         def _loglikelihood_tokens(
             self,
@@ -26,9 +31,15 @@ def share_prompts(HFLM):
             if self._share_prompts and causal and override_bs is None:
                 try:
                     return _score(self, requests)
-                except Exception:
+                except Exception as error:
                     # not every model can continue from a cache
                     self._share_prompts = False
+                    if self._on_sharing_fallback is not None:
+                        # Model errors can include input text.
+                        reason = (
+                            str(error) if isinstance(error, _CannotShare) else type(error).__name__
+                        )
+                        self._on_sharing_fallback(reason)
             return super()._loglikelihood_tokens(
                 requests, disable_tqdm = disable_tqdm, override_bs = override_bs
             )
@@ -197,12 +208,13 @@ def _score_batch(lm, rows, batch, shared, starts, cache, check):
         logits_to_keep = torch.tensor(places) - shared,
         **{name: _select(value, own) for name, value in cache.items()},
     ).logits
-    assert logits.shape[:2] == (len(batch), len(places))
+    if logits.shape[:2] != (len(batch), len(places)):
+        raise _CannotShare("unexpected logits shape")
     if check:
         # the median: bfloat16 can round one place badly
         drift = ((logits[0, :3].float() - whole).std(-1) / whole.std(-1)).median().item()
         if not drift <= _MAX_DRIFT:
-            raise ValueError(f"continuing from the cache changes the logits by {drift:.0%}")
+            raise _CannotShare(f"logit drift {drift:.1%}, limit {_MAX_DRIFT:.0%}")
 
     scores = []
     for r, text in enumerate(batch):

@@ -177,17 +177,27 @@ class _TakesNoCache(_Model):
         return super().forward(input_ids)
 
 
-@pytest.mark.parametrize("model_cls", [_IgnoresCache, _IgnoresSelection, _TakesNoCache])
-def test_models_that_cannot_share_use_lm_eval(model_cls):
+@pytest.mark.parametrize(
+    "model_cls, reason",
+    [
+        (_IgnoresCache, "logit drift"),
+        (_IgnoresSelection, "unexpected logits shape"),
+        (_TakesNoCache, "TypeError"),
+    ],
+)
+def test_models_that_cannot_share_use_lm_eval(model_cls, reason):
     model = model_cls()
     requests = _requests(model)
     lm = share_prompts(_PlainLM)(model)
+    notes = []
+    lm._on_sharing_fallback = notes.append
     got = lm._loglikelihood_tokens(requests)
     assert lm.plain_runs == 1
     _assert_same(got, _PlainLM(model)._loglikelihood_tokens(requests))
     model.shapes.clear()
     lm._loglikelihood_tokens(requests)
     assert len(model.shapes) == len(requests), "the second task must not try to share again"
+    assert len(notes) == 1 and reason in notes[0]
 
 
 def test_ignored_positions_are_noticed_after_the_self_check():
@@ -241,8 +251,11 @@ def test_out_of_memory_shrinks_auto_batches(batch_size, plain_runs):
     model = _SmallGPU()
     requests = _requests(model)
     lm = share_prompts(_PlainLM)(model, batch_size)
+    notes = []
+    lm._on_sharing_fallback = notes.append
     got = lm._loglikelihood_tokens(requests)
     assert lm.plain_runs == plain_runs
+    assert len(notes) == plain_runs
     _assert_same(got, _PlainLM(model)._loglikelihood_tokens(requests))
 
 

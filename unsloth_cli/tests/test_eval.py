@@ -673,6 +673,29 @@ def test_unsloth_backend_writes_results(env, tmp_path):
     assert saved["results"]["gsm8k"]["exact_match,strict"] == 0.42
 
 
+def test_prompt_sharing_fallback_is_visible_once(env, tmp_path, monkeypatch, capfd):
+    from unsloth_cli import _shared_prompts
+
+    def fail(*args):
+        raise TypeError("private model input\nsecond line")
+
+    def evaluate(model, **kwargs):
+        model.backend = "causal"
+        for _ in range(2):
+            assert model._loglikelihood_tokens([]) == []
+        return {"results": {}}
+
+    hf = sys.modules["lm_eval.models.huggingface"].HFLM
+    hf._loglikelihood_tokens = lambda self, requests, **kw: []
+    monkeypatch.setattr(_shared_prompts, "_score", fail)
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", evaluate)
+    result = _run("fake/model", "--tasks", "mmlu", "-o", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    out, err = capfd.readouterr()
+    assert (out + result.output).count("Using lm-eval without prompt sharing (TypeError)") == 1
+    assert "private model input" not in out + err + result.output
+
+
 def test_eval_dataset_before_yaml_with_same_task_name(env, tmp_path):
     data = tmp_path / "qa.jsonl"
     data.write_text("{}\n")
