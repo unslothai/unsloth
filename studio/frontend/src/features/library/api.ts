@@ -62,6 +62,9 @@ export interface LibraryAudio {
   model: string;
   mode: string | null;
   variation: number | null;
+  voiceName?: string | null;
+  style?: string | null;
+  sourceClipId?: string | null;
 }
 
 export interface LibraryModel {

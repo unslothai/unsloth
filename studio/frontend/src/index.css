@@ -19,6 +19,29 @@
 		@slot;
 	}
 }
+@custom-variant beside {
+	@container (width >= 44rem) {
+		@slot;
+	}
+	@media (max-height: 30rem) {
+		@container (36rem <= width < 44rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant under {
+	@media (min-height: 30.01rem) {
+		@container (width < 44rem) {
+			@slot;
+		}
+	}
+	@media (max-height: 30rem) {
+		@container (width < 36rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant low (@media (max-height: 30rem));
 @custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events so clicks don't select text behind; hover skips them. */
 @custom-variant hover {
@@ -5554,6 +5577,26 @@ html.force-reduced-motion .sidebar-section-drop-line {
 
 .dark *::-webkit-scrollbar-thumb {
 	background: oklch(0.67 0 0 / 0.5);
+}
+
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
+	width: 8px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+	margin-block: 12px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	border: 2px solid transparent;
+	background: rgb(99 99 99 / calc(0.3 * var(--contrast-wash-gain, 1))) padding-box;
+}
+.dark [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	background: rgb(164 164 164 / calc(0.36 * var(--contrast-wash-gain, 1))) padding-box;
+}
+@supports selector(::-webkit-scrollbar) {
+	[data-slot="dropdown-menu-viewport"] {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
 }
 
 /* Unlayered, so the global 8px rule cannot win. */
