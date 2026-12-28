@@ -118,5 +118,4 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(
         for start in ("base", "sft"):
             for how, resumed in r[start + "_resumed"].items():
                 assert resumed == pytest.approx(r[start], rel = 1e-3), (start, how, r)
-        # TRL below 1.8 has no copy for KTO.
         assert r["kept_ref"] == r["had_ref"] and not r["base_has_ref"], r

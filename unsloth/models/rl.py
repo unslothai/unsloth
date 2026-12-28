@@ -5343,7 +5343,6 @@ _BASE_REFERENCE_MARKER = "unsloth_base_reference"
 
 
 def _mark_base_reference(trainer, folder):
-    """Records in a checkpoint that its reference is the base model."""
     # transformers >= 5.23 calls _save on every rank.
     if not getattr(trainer.args, "should_save", True):
         return
@@ -5356,7 +5355,6 @@ def _mark_base_reference(trainer, folder):
 
 
 def _refuse_other_reference(trainer, checkpoint):
-    """Tensor, pipeline and expert parallel resumes load the policy only: another reference must not pass silently."""
     was_base = getattr(trainer, "_unsloth_base_reference", None)
     if was_base is None or getattr(trainer, "ref_model", None) is not None:
         return
@@ -5393,7 +5391,6 @@ def _patch_base_reference_resume(cls):
         folder = str(output_dir or self.args.output_dir)
         if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
             _mark_base_reference(self, folder)
-            # A sharded model cannot drop the unused copy, and other tools would take it for the reference.
             if (
                 getattr(self, "_unsloth_base_reference", False)
                 and getattr(self.args, "should_save", True)
@@ -5412,7 +5409,6 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
-        # FSDP passes its own model and cannot drop an adapter.
         was_base = getattr(self, "_unsloth_base_reference", None)
         configs = getattr(self.model, "peft_config", None)
         if (
@@ -5476,12 +5472,11 @@ def _add_frozen_adapter(model, name, folder):
     config.inference_mode = True
     trainable = [p for p in model.parameters() if p.requires_grad]
     model.add_adapter(name, config)
-    for p in trainable:  # PEFT freezes the active adapter here
+    for p in trainable:
         p.requires_grad_(True)
 
 
 def _reference_digest(model):
-    """Hash of the "ref" adapter, the same on every rank."""
     import hashlib
 
     from accelerate.utils import gather_object

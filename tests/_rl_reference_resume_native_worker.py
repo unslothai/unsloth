@@ -78,7 +78,6 @@ def run(
     adapter = None,
     resume = None,
 ):
-    """Four DPO / KTO updates, a checkpoint every two; `adapter` is loaded as the model, else a new LoRA."""
     torch.manual_seed(1)
     model, tok = FastLanguageModel.from_pretrained(
         adapter or fixture, max_seq_length = 128, dtype = torch.float32, load_in_4bit = False

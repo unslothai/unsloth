@@ -263,7 +263,7 @@ def test_a_sharded_model_keeps_its_adapters(sharded, tmp_path):
     setattr(trainer.model, _NATIVE_FLAG, sharded)
     trainer._load_from_checkpoint(str(tmp_path))
     assert ("ref" in trainer.model.peft_config) is sharded
-    assert trainer._unsloth_base_reference is True  # a sharded model keeps the copy, unused
+    assert trainer._unsloth_base_reference is True
 
 
 @pytest.mark.parametrize("case", ["own copy", "no copy", "another folder"])
@@ -287,7 +287,7 @@ def test_only_the_saving_rank_writes_the_marker(tmp_path):
     _, trainer = _stand_in()
     trainer._unsloth_base_reference = True
     trainer.args.should_save = False
-    trainer._save(str(tmp_path / "checkpoint-2"))  # Not created yet on this rank.
+    trainer._save(str(tmp_path / "checkpoint-2"))
     trainer.args.should_save = True
     (tmp_path / "checkpoint-2").mkdir()
     trainer._save(str(tmp_path / "checkpoint-2"))

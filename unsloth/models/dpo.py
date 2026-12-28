@@ -801,7 +801,6 @@ def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
 
 
 def _reference_adapter(trainer, peft_model):
-    """None scores with the adapters off: the base model is the reference."""
     if getattr(trainer, "_unsloth_base_reference", False):
         return None
     return "ref" if "ref" in peft_model.peft_config else None

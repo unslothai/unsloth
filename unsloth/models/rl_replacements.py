@@ -1288,7 +1288,6 @@ def preference_trainer_private_reference_scores(function_name, function):
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
     if function_name != "__init__":
-        # A sharded model cannot drop the "ref" copy, so a resumed run whose reference is the base passes it by.
         return re.sub(
             r"(adapter_name\s*=\s*[\"']ref[\"'] if )(?=[\"']ref[\"'] in )",
             r'\1not getattr(self, "_unsloth_base_reference", False) and ',
@@ -13282,7 +13281,6 @@ def _unsloth_fused_pass_logps(
     n = min(hidden_states.shape[1], width)
     weight, bias = head.weight, head.bias
     if hasattr(weight, "full_tensor") and not hasattr(hidden_states, "full_tensor"):
-        # Native FSDP2 may shard the head again between the forward and this call.
         weight = weight.full_tensor()
         bias = None if bias is None else bias.full_tensor()
     with torch.set_grad_enabled(grad and torch.is_grad_enabled()):
