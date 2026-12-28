@@ -5613,6 +5613,35 @@ def _mask_hash_in_strings(source):
     return source
 
 
+def _stop_rollouts_on_every_eos(source):
+    """TRL below 1.15 ends an answer only at the tokenizer's EOS; newer releases have `self.eos_token_ids`."""
+    if "self.eos_token_ids =" in source:
+        return source
+    owner = r"(self\._tokenizer|tokenizer|self)\.eos_token_id"
+    generated, given = re.subn(
+        rf'"eos_token_id": {owner},',
+        r'"eos_token_id": _unsloth_rollout_stop_ids(self, \1, model),',
+        source,
+    )
+    trimmed, cut = re.subn(
+        rf"is_eos = completion_ids == {owner}",
+        r"self.eos_token_ids = _unsloth_rollout_stop_ids(self, \1); "
+        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(self.eos_token_ids))",
+        generated,
+    )
+    if (given, cut) != (1, 1):
+        return source
+    trimmed = re.sub(
+        rf"eos_and_pad = \[{owner},",
+        r"eos_and_pad = [*_unsloth_rollout_stop_ids(self, \1),",
+        trimmed,
+    )
+    return (
+        "from unsloth.models.rl_replacements import rollout_stop_ids as _unsloth_rollout_stop_ids\n"
+        + trimmed
+    )
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5916,6 +5945,8 @@ def patch_functions(
     RLTrainer_source = RLTrainer_source.replace(
         f"class {RLTrainer_name}", f"class _Unsloth{RLTrainer_name}", 1
     )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
     return RLTrainer_source
 
 

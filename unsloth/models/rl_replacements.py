@@ -8601,6 +8601,25 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
     return token_id if token_id in added else None
 
 
+def rollout_stop_ids(
+    trainer,
+    tokenizer,
+    model = None,
+):
+    """Every id that ends an answer: what `generate` was given, else the model's own list and the tokenizer's EOS."""
+    import os
+
+    ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
+    if ids is None:
+        ids = [tokenizer.eos_token_id]
+        if os.environ.get("UNSLOTH_RL_MODEL_STOPS", "1") != "0":
+            config = getattr(trainer.model if model is None else model, "generation_config", None)
+            own = getattr(config, "eos_token_id", None)
+            ids += own if isinstance(own, (list, tuple)) else [own]
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    return list(dict.fromkeys(i for i in ids if i is not None))
+
+
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):
     """Add the chat template's end-of-turn id as a stop, since TRL <= 1.19 stops only on EOS ids."""
     import os
