@@ -24,6 +24,10 @@ sync_api = types.SimpleNamespace(Error = _Error, TimeoutError = _TimeoutError)
 
 DRIVER_PATH = Path(__file__).resolve().parent / "playwright_multi_account.py"
 ABORTED = "Page.goto: net::ERR_ABORTED at http://127.0.0.1:8000/login"
+INTERRUPTED = (
+    'Page.goto: Navigation to "http://127.0.0.1:8000/login" is interrupted by another navigation'
+    ' to "http://127.0.0.1:8000/login"'
+)
 
 
 def _driver(monkeypatch):
@@ -45,9 +49,15 @@ def _driver(monkeypatch):
 class ScriptedPage:
     """goto outcomes: None loads /login, a str redirects, an exception raises."""
 
-    def __init__(self, base_url: str, outcomes: list):
+    def __init__(
+        self,
+        base_url: str,
+        outcomes: list,
+        message: str = ABORTED,
+    ):
         self.base_url = base_url
         self.outcomes = list(outcomes)
+        self.message = message
         self.url = f"{base_url}/chat"
         self.gotos = 0
 
@@ -71,7 +81,7 @@ class ScriptedPage:
             return
         if isinstance(outcome, str):
             self.url = f"{self.base_url}{outcome}"
-            raise sync_api.Error(ABORTED)
+            raise sync_api.Error(self.message)
         raise outcome("Page.goto: Timeout 30000ms exceeded.")
 
 
@@ -81,8 +91,9 @@ def driver(monkeypatch):
     return _driver(monkeypatch)
 
 
-def test_a_redirect_that_already_loaded_login_is_used(driver):
-    page = ScriptedPage(driver.BASE_URL, ["/login"])
+@pytest.mark.parametrize("message", [ABORTED, INTERRUPTED], ids = ["aborted", "interrupted"])
+def test_a_redirect_that_already_loaded_login_is_used(driver, message):
+    page = ScriptedPage(driver.BASE_URL, ["/login"], message)
     driver.open_login(page)
     assert page.gotos == 1 and page.url.endswith("/login")
 

@@ -694,11 +694,13 @@ _STDIO_STDERR: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
     "_STDIO_STDERR", default = None
 )
 _STDERR_TAIL_CHARS = 600
+_STDERR_LOG_CHARS = 4000
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class StdioStderr:
     tail = ""
+    log = ""
 
 
 @contextmanager
@@ -729,7 +731,10 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         from utils.native_path_leases import redact_native_paths
 
         # Redact first: whitespace folding or truncation can split a registered path.
-        text = " ".join(redact_native_paths(text).split())
+        text = redact_native_paths(text)
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        captured.log = "\n".join(lines)[-_STDERR_LOG_CHARS:]
+        text = " ".join(text.split())
         if len(text) > _STDERR_TAIL_CHARS:
             text = "..." + text[-_STDERR_TAIL_CHARS:]
         captured.tail = text
@@ -859,14 +864,18 @@ def connection_error_detail(
     fallback: str = "Could not connect. Try again.",
 ) -> str:
     from fastapi import HTTPException
+    from utils.code_integrity import refused_library_message
+    from utils.encryption_support import EncryptionUnavailable
     from utils.utils import safe_curated_detail
 
     chain = _error_chain(error)
     for item in chain:
-        if isinstance(item, (McpAccessRefused, McpSignInRequired)):
+        if isinstance(item, (McpAccessRefused, McpSignInRequired, EncryptionUnavailable)):
             return str(item)
         if isinstance(item, HTTPException) and isinstance(item.detail, str):
             return item.detail
+    if (refused := refused_library_message(error, "Using MCP servers")) is not None:
+        return refused
     if is_stdio(url):
         return _local_error_detail(chain, url) or safe_curated_detail(error, fallback)
     parts = urlsplit(url)
@@ -940,6 +949,18 @@ def parse_server_headers(server: dict) -> Optional[dict]:
     except (json.JSONDecodeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def connection_headers(server: dict) -> Optional[dict]:
+    from storage.mcp_servers_db import require_readable
+    require_readable(server)
+    return parse_server_headers(server)
+
+
+def may_be_local(server: dict) -> bool:
+    """An address that cannot be read can be a command, so it keeps the rules of one."""
+    from storage.mcp_servers_db import UNREADABLE_ADDRESS
+    return is_stdio(server["url"]) or server["url"] == UNREADABLE_ADDRESS
 
 
 def _oauth_store():

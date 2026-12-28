@@ -55,6 +55,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "confirm_paid_images",
         "create_image_server",
         "temporary_chat",
+        "temporary_chat_draft",
         "run_tools_locally",
     }
 )

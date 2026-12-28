@@ -5,9 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  referenceLengthHint,
   shouldAutoTranscribeReference,
 } from "../src/features/audio/clone-policy.ts";
+import {
+  REFERENCE_MAX_SECONDS,
+  referenceLengthNote,
+} from "../src/features/audio/audio-run-request.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const ready = {
@@ -50,16 +53,16 @@ test("the clone hook runs the gate with the page's downloaded STT model", () => 
   );
 });
 
-test("the reference length hint", () => {
-  const hint = (seconds: number | null) =>
-    referenceLengthHint(seconds, [5, 15]);
-  assert.equal(hint(4.21), "4.2 s. 5 to 15 s of one clear voice clones best.");
-  for (const fine of [5, 15, null]) assert.equal(hint(fine), null);
-  assert.equal(hint(22), "Longer than needed; 5 to 15 s works best.");
-  assert.match(
-    readSrc("features/audio/pages/clone-page.tsx"),
-    /idealSeconds=\{\[5, 15\]\}/,
+test("a voice's recording says when it is very short, or only partly used", () => {
+  assert.match(referenceLengthNote(4.21) ?? "", /^Very short\./);
+  for (const fine of [5, 15, 30.2, null])
+    assert.equal(referenceLengthNote(fine), null);
+  assert.equal(
+    referenceLengthNote(45),
+    `Only the first ${REFERENCE_MAX_SECONDS} seconds are used.`,
   );
+  const boxes = readSrc("features/audio/simple/tool-boxes.tsx");
+  assert.equal(boxes.match(/note=\{referenceLengthNote\}/g)?.length, 2);
 });
 
 test("auto-transcribe runs only while Audio is visible on the Clone page", () => {

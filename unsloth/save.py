@@ -3908,7 +3908,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -3916,7 +3915,6 @@ language:
 # Uploaded {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth)
@@ -6604,8 +6602,17 @@ def _packed_gguf_requant_note(
     if not is_gguf_packed_model(model):
         return None
     of_the_base = {"q8_0": 8, "fast_quantized": 8, "q6_k": 14}
-    adapted = [getattr(m, "base_layer", None) for m in model.modules()]
-    base_types = {getattr(m, "ggml_type", None) for m in adapted}
+    base_types = set()
+    for m in model.modules():
+        base = (
+            m.get_base_layer() if hasattr(m, "get_base_layer") else getattr(m, "base_layer", None)
+        )
+        if getattr(base, "ggml_type", None) is not None:
+            base_types.add(base.ggml_type)
+        param = getattr(base, getattr(m, "parameter_name", "") or "", None)
+        if getattr(param, "packed_format", None) == "gguf":
+            from unsloth.models.gguf_packed import _stack_types
+            base_types.update(_stack_types(param.ggml_type))
 
     def loses(method):
         if same_types:
@@ -11216,6 +11223,12 @@ def _unsloth_save_compressed_tensors(
         # An explicit token=False scrubs the child's token, it does not merely withhold it.
         env = os.environ.copy()
         _apply_token_to_child_env(env, token, explicit = token_is_explicit)
+
+        # Transformers 5.25+ loads Hub kernels by default; disable unless the model uses them (older versions warn).
+        if not getattr(model, "use_kernels", False) and (
+            _shadow_pythonpath is not None or Version(_tf_ver) >= Version("5.25.0")
+        ):
+            env.setdefault("USE_HUB_KERNELS", "0")
 
         # Set PYTHONPATH to the shadow dir only: dropping the inherited one removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:

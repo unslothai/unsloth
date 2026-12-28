@@ -48,7 +48,7 @@ logger = get_logger(__name__)
 
 _GENERATE_TIMEOUT_SECONDS = 3600.0
 _DEFAULT_MUSIC_SECONDS = 30.0
-_MAX_MUSIC_SECONDS = 240.0
+_MAX_MUSIC_SECONDS = 600.0
 
 
 def _raise_if_cancelled(cancel_event) -> None:
@@ -183,6 +183,8 @@ def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> Aud
 _READS_TOP_LEVEL_LANGUAGE = frozenset({"voxcpm1", "audio8_tts", "supertonic"})
 # voxcpm2 takes no instruct option; it reads a leading (description) on the text.
 _DESCRIPTION_IN_TEXT = frozenset({"voxcpm2"})
+# session.cpp ignores both, whatever the spec accepts.
+_READS_NO_DESCRIPTION = frozenset({"pocket_tts"})
 # Supertonic's tokenizer refuses anything but a bare ISO code.
 _LANGUAGE_CODE_FAMILIES = frozenset({"supertonic"})
 # Languages Supertonic reads (model_specs/supertonic.json).
@@ -234,12 +236,14 @@ def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
         },
         "audio_options_by_workflow": options_by_workflow(model, primary),
         # Null when the spec takes any option; else the request fields it declares.
-        "audio_request_inputs": None
+        "audio_request_inputs": []
+        if model.family in _READS_NO_DESCRIPTION
+        else None
         if model.request_keys is None
         else sorted(
             n
             for n in ("instruct", "instruction", "language")
-            if n in model.request_keys
+            if (n in model.request_keys and (model.family, n) != ("ming3_tts", "instruct"))
             or (n == "language" and model.family in _READS_TOP_LEVEL_LANGUAGE)
         ),
         "audio_workflow_tasks": audio_cpp_convert.workflow_tasks(model),
@@ -993,6 +997,14 @@ class AudioCppBackend:
         voice = chosen.pop("voice", None)
         if voice:
             body["voice"] = voice
+        described = bool(instructions and str(instructions).strip())
+        if model.family == "ming3_tts":
+            # ming3_tts/session.cpp: no voice without its template, and a description replaces it.
+            named = body.pop("voice", None)
+            if described:
+                default_options["template_name"] = "voice_design"
+            elif named:
+                default_options.update(template_name = "ip", voice_id = named)
         default_options.update(chosen)
         requested: dict[str, Any] = {}
         # A strict contract refuses undeclared options; the retry would then drop the description too.

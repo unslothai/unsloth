@@ -53,7 +53,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { BulbIcon } from "@/lib/bulb-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { TextToSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo, useDeferredValue, useMemo } from "react";
@@ -306,8 +306,8 @@ const TASK_ICONS: Record<string, IconSvgElement> = {
   "text-to-video": Video01Icon,
   "image-to-video": Video01Icon,
   "automatic-speech-recognition": Mic01Icon,
-  "text-to-speech": TextToSpeechIcon,
-  "text-to-audio": TextToSpeechIcon,
+  "text-to-speech": AiSpeechIcon,
+  "text-to-audio": AiSpeechIcon,
   "audio-to-audio": AudioWave01Icon,
   "audio-text-to-text": AudioWave01Icon,
   translation: TranslateIcon,
