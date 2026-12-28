@@ -12,6 +12,7 @@ export interface WallSpot {
 
 const DEFAULT_COLUMNS = 4;
 const NARROW = 560;
+const WIDE = 1700;
 
 export function columnCount(
   size: number,
@@ -19,7 +20,8 @@ export function columnCount(
   width: number,
 ): number {
   const count = (DEFAULT_COLUMNS * usual) / size;
-  return Math.max(1, Math.round(width < NARROW ? count / 2 : count));
+  if (width < NARROW) return Math.max(1, Math.round(count / 2));
+  return Math.max(1, Math.round(count * Math.max(1, width / WIDE)));
 }
 
 export function columnSpots(
@@ -37,24 +39,6 @@ export function columnSpots(
     width: cell,
     height: heights[index],
   }));
-}
-
-export function gridSpots(
-  count: number,
-  width: number,
-  cellWidth: number,
-  height: number,
-  gap: number,
-): WallSpot[] {
-  if (width <= 0) return [];
-  const columns = Math.max(1, Math.floor((width + gap) / (cellWidth + gap)));
-  return columnSpots(Array(count).fill(1), width, columns, gap).map(
-    (spot, index) => ({
-      ...spot,
-      top: Math.floor(index / columns) * (height + gap),
-      height,
-    }),
-  );
 }
 
 export const wallHeight = (spots: readonly WallSpot[]) =>
@@ -107,6 +91,3 @@ export function tabStop(
   const first = spots.findIndex(({ top }) => top >= scrollTop);
   return first < 0 ? spots.findIndex(drawn) : first;
 }
-
-export const wideScale = (width: number) =>
-  Math.min(1.6, Math.max(1, Math.sqrt(width / 1400)));

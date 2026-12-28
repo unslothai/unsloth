@@ -94,7 +94,7 @@ export const CONVERT_SOURCE_MISSING = "Add the recording to convert.";
 export const CONVERT_TARGET_MISSING = "Add the target voice.";
 export const CONVERT_BUILTIN_MISSING = "Pick a built-in voice.";
 export const CONVERT_SINGING_UNSUPPORTED =
-  "This model does not convert singing. Switch to Speech.";
+  "This model changes someone talking, not singing.";
 export const CONVERT_SOURCE_TEXT_MISSING = "Add what's said in the recording.";
 export const CONVERT_INPUTS_MISSING =
   "Add the recording to convert and the target voice.";
@@ -224,7 +224,7 @@ export function convertSwitchNotice(
     ? "the new engine"
     : input.nextTask === "svc"
       ? "singing"
-      : "Convert";
+      : "talking";
   const seconds = input.family
     ? CONVERT_RELOAD_SECONDS[input.family]
     : undefined;

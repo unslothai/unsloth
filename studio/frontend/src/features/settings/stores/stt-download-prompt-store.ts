@@ -8,6 +8,7 @@ export interface SttDownloadRequest {
   model: SttModel;
   ggufVariant?: string | null;
   selectLocalEngine?: boolean;
+  note?: string;
 }
 
 interface SttDownloadPromptState {

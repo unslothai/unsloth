@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import struct
 from types import SimpleNamespace
 
 import numpy as np
@@ -784,6 +785,19 @@ def test_automatic_bos_eos_must_match_the_header():
     assert "merges" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values)
 
 
+def test_gemma_4_leaves_bos_to_its_template():
+    # Its GGUF always says add_bos_token, also when the converter writes it from this same tokenizer.
+    tokens = [f"t{i}" for i in range(_VOCAB)]
+    values = {
+        "tokenizer.ggml.model": "gemma4",
+        "tokenizer.ggml.tokens": tokens,
+        "tokenizer.ggml.add_bos_token": True,
+    }
+    assert sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values) is None
+    values["tokenizer.ggml.add_bos_token"] = False
+    assert "BOS" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens, bos = True), values)
+
+
 def test_bpe_merges_are_compared():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
@@ -796,6 +810,25 @@ def test_bpe_merges_are_compared():
     values["tokenizer.ggml.merges"] = ["b a"]
     assert "merges" in sm._tokenizer_mismatch(tokenizer, values)
     assert sm._bpe_merge_lines(tokenizer) == [b"a b"]
+
+
+def test_merges_with_newlines_are_compared():
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"a": 0, "\n": 1, "\n\n": 2, "a\n\n": 3}
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab, [("\n", "\n"), ("a", "\n\n")]))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend)
+
+    def mismatch(merges):
+        strings = [merge.encode("utf-8") for merge in merges]
+        header = b"".join(struct.pack("<Q", len(s)) + s for s in strings)
+        span = (len(strings), 0, len(header), [len(s) for s in strings])
+        layout = {"header": header, "arrays": {"tokenizer.ggml.merges": span}}
+        return sm._tokenizer_mismatch(tokenizer, {"tokenizer.ggml.tokens": list(vocab)}, layout)
+
+    assert mismatch(["\n \n", "a \n\n"]) is None
+    assert "merges" in mismatch(["a \n\n", "\n \n"])
 
 
 def test_source_rewritten_after_planning_falls_back(tmp_path):

@@ -59,6 +59,7 @@ const REFERENCE_TEXT_MODES: ReadonlySet<string> = new Set([
 
 export function audioModelContextFor(
   status: {
+    active_model?: string | null;
     audio_type?: string | null;
     audio_family?: string | null;
     audio_workflows?: readonly string[] | null;
@@ -80,6 +81,7 @@ export function audioModelContextFor(
   return {
     audioType: status?.audio_type ?? null,
     audioFamily: status?.audio_family ?? null,
+    ...(status?.active_model ? { modelId: status.active_model } : {}),
     musicGeneration: page.musicGeneration,
     cudaMusicGeneration: page.cudaMusicGeneration,
     musicNeedsDescription: page.musicNeedsDescription,

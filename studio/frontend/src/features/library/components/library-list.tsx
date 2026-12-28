@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { itemTitle } from "@/features/audio/records/use-record";
+import { ItemWave } from "@/features/audio/simple/item-wave";
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
@@ -12,7 +14,8 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
-import { modelLabelKey } from "../file-kind";
+import { fileKind, modelLabelKey } from "../file-kind";
+import { streamsPreview } from "../file-name";
 import { currentDay, formatActivityTime, formatCardTime, formatItemCount, formatSize } from "../format";
 import type { LibrarySortKey, LibrarySortState } from "../settings-store";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
@@ -159,7 +162,7 @@ function Row({
         className="flex min-w-0 flex-1 items-center gap-4 rounded-md py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {tile}
-        <span className="flex min-w-0 items-center gap-2 text-ui-14 text-foreground">{name}</span>
+        <span className="flex min-w-0 flex-1 items-center gap-2 text-ui-14 text-foreground">{name}</span>
         {activity !== null ? (
           <span className={cn(ACTIVITY_COLUMN, CELL, "ml-auto")}>{activity}</span>
         ) : (
@@ -204,6 +207,8 @@ const BuiltItemRow = memo(function BuiltItemRow({
   const t = useT();
   const actions = useLibraryActions();
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
+  const summary = audioSummary(item);
+  const onPhone = item.audio?.workflow === "separate" ? summary.length - 1 : 0;
   return (
     <Row
       target={target}
@@ -214,7 +219,7 @@ const BuiltItemRow = memo(function BuiltItemRow({
       tile={<ItemTile item={item} />}
       name={
         <>
-          <span className="truncate">{item.name}</span>
+          <span className="truncate">{itemTitle(item)}</span>
           {item.unfinished && (
             <span className="shrink-0 text-muted-foreground text-sm" title={t("imageEdit.unfinishedHint")}>
               {t("imageEdit.unfinished")}
@@ -227,7 +232,12 @@ const BuiltItemRow = memo(function BuiltItemRow({
           )}
           {item.audio && (
             <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
-              {audioSummary(item).join(" · ")}
+              {summary.map((part, i) => (
+                <span key={part} className={cn(i !== onPhone && "max-sm:hidden")}>
+                  {i > 0 && <span className="max-sm:hidden"> · </span>}
+                  {part}
+                </span>
+              ))}
             </span>
           )}
           {favoriteMarks && item.favorite && (
@@ -237,6 +247,9 @@ const BuiltItemRow = memo(function BuiltItemRow({
               strokeWidth={1.75}
               className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
             />
+          )}
+          {fileKind(item) === "audio" && streamsPreview(item.id, "audio") && (
+            <ItemWave item={item} height={22} className="ml-auto w-44 shrink-0 pl-4 max-lg:w-32 max-sm:w-20 max-sm:pl-1" />
           )}
         </>
       }
