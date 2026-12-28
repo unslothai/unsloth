@@ -109,6 +109,7 @@ def test_the_callers_ignore_list_wins(tmp_path):
     step = trainer.prediction_step
     batch = _collate(ROWS[:2])
     assert step(trainer.model, batch, False, ignore_keys = ["logits", "past_key_values"])[1] == ()
+    assert step(trainer.model, batch, False)[1].shape == (2, 3)
 
 
 def test_text_prompts_are_still_tokenized(tmp_path):

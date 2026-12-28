@@ -477,7 +477,13 @@ def PatchRL(FastLanguageModel):
     from transformers.trainer_pt_utils import nested_detach
 
     @torch.no_grad()
-    def unsloth_prediction_step(self, model, inputs, prediction_loss_only, ignore_keys):
+    def unsloth_prediction_step(
+        self,
+        model,
+        inputs,
+        prediction_loss_only,
+        ignore_keys = None,
+    ):
         has_labels = (
             False
             if len(self.label_names) == 0
@@ -497,7 +503,7 @@ def PatchRL(FastLanguageModel):
                 inputs = {**inputs, "use_cache": False}
         if ignore_keys is None:
             if hasattr(self.model, "config"):
-                # The KV cache is no prediction: past_key_values in transformers 4, cache in 5.
+                # The KV cache is no prediction; newer transformers 5 calls it cache.
                 ignore_keys = getattr(
                     self.model.config,
                     "keys_to_ignore_at_inference",
