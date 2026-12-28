@@ -5075,7 +5075,7 @@ def _managed_llama_dir_ignoring_the_override() -> Path:
     """The desktop scrubs the studio home variables, so restore the inferred root or the legacy tree is graded."""
     from studio.install_llama_prebuilt import default_managed_llama_dir
 
-    # Master root first: runtimes sit beside studio/, which default_managed_llama_dir does not see.
+    # Master root first: runtimes sit beside studio/.
     master_dir = _master_root_llama_dir()
     if master_dir is not None:
         return master_dir
