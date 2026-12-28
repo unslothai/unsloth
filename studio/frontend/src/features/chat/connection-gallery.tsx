@@ -122,7 +122,6 @@ export function buildConnectionGallery(
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [
     { id: "popular", label: "Popular", items: popular.filter(matches) },
-    { id: "local", label: "Local", items: local.filter(matches) },
     {
       id: "more",
       label: "More providers",
@@ -133,6 +132,7 @@ export function buildConnectionGallery(
       label: "Even more",
       items: hosted.filter((item) => folded(item) && matches(item)),
     },
+    { id: "local", label: "Local", items: local.filter(matches) },
   ];
   return groups.filter((group) => group.items.length > 0);
 }

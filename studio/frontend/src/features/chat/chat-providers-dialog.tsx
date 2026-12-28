@@ -379,7 +379,7 @@ function shouldShowProviderApiType(providerType: string): boolean {
 }
 
 const PROVIDERS_INTRO =
-  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image or video models also work in Images and Video.";
+  "Use cloud providers, your own servers or other computers running Unsloth in chat, Images and Video.";
 
 type FormCheck =
   | { state: "checking" }
@@ -3687,32 +3687,12 @@ export function ChatProvidersSettings({
 
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
-        <div className="flex min-w-0 flex-col gap-1">
+      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pe-8 group-data-stacked/settings:pe-0">
           <h1 className="text-xl font-semibold font-heading">Model providers</h1>
-          <p className="text-xs text-muted-foreground">
-            {PROVIDERS_INTRO}
-            {isAccountOwner && (
-              <button
-                type="button"
-                className="ms-1 underline underline-offset-2 hover:text-foreground"
-                onClick={() => {
-                  if (onClose) onClose();
-                  else useSettingsDialogStore.getState().closeDialog();
-                  void navigate({ to: "/api-monitor", hash: "connected-models" });
-                }}
-              >
-                Manage API access
-              </button>
-            )}
-          </p>
-        </div>
-        {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
-        <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
-          <label className="flex h-9 shrink-0 items-center gap-4 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
+          <label className="flex shrink-0 items-center gap-2.5 text-xs font-medium text-foreground">
             <span>Enable model providers</span>
             <Switch
-              className="scale-[0.88]"
               checked={connectionsEnabled}
               onCheckedChange={setConnectionsEnabled}
               aria-label="Enable model providers"
@@ -3720,12 +3700,33 @@ export function ChatProvidersSettings({
             />
           </label>
         </div>
+        <p className="text-xs text-muted-foreground">
+          {PROVIDERS_INTRO}{" "}
+          {isAccountOwner && (
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => {
+                if (onClose) onClose();
+                else useSettingsDialogStore.getState().closeDialog();
+                void navigate({ to: "/api-monitor", hash: "connected-models" });
+              }}
+            >
+              Manage API access
+            </button>
+          )}
+        </p>
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
         <SettingsSection
           title="Your providers"
-          description={`${connectionCount} ${connectionCount === 1 ? "provider" : "providers"} · ${totalModels} ${totalModels === 1 ? "model" : "models"}`}
+          description={
+            connectionCount > 0
+              ? `${connectionCount} ${connectionCount === 1 ? "provider" : "providers"} · ${totalModels} ${totalModels === 1 ? "model" : "models"}`
+              : undefined
+          }
+          actionAlign="center"
           action={
             providers.length > 0 ? (
               <Button
@@ -3752,18 +3753,11 @@ export function ChatProvidersSettings({
           }
         >
           {listedProviders.length === 0 ? (
-            <div className="py-3">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium text-foreground">
-                  No providers yet
-                </span>
-                <span className="text-xs leading-snug text-muted-foreground">
-                  {syncingProviders
-                    ? "Loading your providers"
-                    : "Pick a provider below."}
-                </span>
-              </div>
-            </div>
+            <p className="py-1 text-sm text-muted-foreground">
+              {syncingProviders
+                ? "Loading your providers"
+                : "No providers yet. Pick one below."}
+            </p>
           ) : (
             listedProviders.map(({ provider, enabled }) => {
               const registryEntry = registryByType.get(provider.providerType);

@@ -209,23 +209,23 @@ test("the gallery leads with popular providers and always offers the self-hosted
   const groups = buildConnectionGallery(REGISTRY);
   assert.deepEqual(
     groups.map((group) => group.id),
-    ["popular", "local", "more", "even-more"],
+    ["popular", "more", "even-more", "local"],
   );
   assert.deepEqual(
     groups[0].items.map((item) => item.providerType),
     ["openai_codex", "openai", "anthropic", "deepseek", "unsloth_studio", "custom"],
   );
   assert.deepEqual(
-    groups[1].items.map((item) => item.providerType),
+    groups[3].items.map((item) => item.providerType),
     ["llama_cpp", "vllm", "sglang", "ollama"],
   );
   assert.deepEqual(
-    groups[2].items.map((item) => item.name),
+    groups[1].items.map((item) => item.name),
     ["OpenCode", "Amazon Bedrock"],
   );
   // Folded behind a click in the UI.
   assert.deepEqual(
-    groups[3].items.map((item) => item.name),
+    groups[2].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
   );
 });
