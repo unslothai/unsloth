@@ -384,7 +384,6 @@ def create_persona(
     is_default: bool = False,
     character_id: Optional[str] = None,
 ) -> dict:
-    """With *character_id*, the persona already made from that character is updated instead."""
     persona_id = uuid.uuid4().hex
     now = now_ms()
     with _connect("BEGIN IMMEDIATE") as conn:

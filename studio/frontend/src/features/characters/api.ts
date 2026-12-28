@@ -199,7 +199,6 @@ export async function listPersonas(): Promise<Persona[]> {
   return result.personas;
 }
 
-/** With characterId, the persona already made from that character is updated instead. */
 export async function createPersona(input: {
   name: string;
   description?: string;

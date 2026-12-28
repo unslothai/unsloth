@@ -1547,7 +1547,7 @@ def _ensure_character_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # No foreign key: an imported persona may name a character this library lacks.
+    # No foreign key: deleting a character leaves personas that still name it.
     if "character_id" not in {row[1] for row in conn.execute("PRAGMA table_info(personas)")}:
         conn.execute("ALTER TABLE personas ADD COLUMN character_id TEXT")
     conn.execute(
