@@ -99,7 +99,9 @@ test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas",
 test("a keyframe selects Match source only where it does not keep the canvas", () => {
   assert.match(page, /const autoMatchSource = keyframeSelectsMatchSource\(status\?\.defaults\);/);
   assert.match(page, /setMatchSource\(has && autoMatchSource && !\(keepsCanvas && restoredSizeRef\.current\)\);/);
-  assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned\);/);
+  assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned && video\.width && video\.height\);/);
+  // A cloud model never renders at the page's size.
+  assert.match(page, /const startStretch =\s*!hosted && keepsCanvas && /);
   assert.match(page, /restoredClip\.current = null;\s*restoredSizeRef\.current = false;/);
   assert.match(page, /\(\) => requestCanvas\(sourceSized, matchedResolution, videoSize, keepsCanvas\),/);
   assert.match(page, /\.\.\.generateCanvas,/);

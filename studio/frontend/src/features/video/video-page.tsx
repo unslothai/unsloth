@@ -2344,7 +2344,7 @@ function VideoGenerator({
 
   const autoMatchSource = keyframeSelectsMatchSource(status?.defaults);
   const startStretch =
-    keepsCanvas && firstFrame && keyframeAspect && !sourceSized ? stretchFactor(keyframeAspect, videoSize) : 1;
+    !hosted && keepsCanvas && firstFrame && keyframeAspect && !sourceSized ? stretchFactor(keyframeAspect, videoSize) : 1;
   // Memoised so handleGenerate never sends a stale matchedResolution.
   const generateCanvas = useMemo(
     () => requestCanvas(sourceSized, matchedResolution, videoSize, keepsCanvas),
@@ -3193,7 +3193,7 @@ function VideoGenerator({
       setCropPictureIndex(null);
       setRestoreGeneration((n) => n + 1);
       const conditioned = CONDITIONING_INPUTS[video.conditioning ?? ""];
-      restoredSizeRef.current = Boolean(conditioned);
+      restoredSizeRef.current = Boolean(conditioned && video.width && video.height);
       toast.success(
         conditioned
           ? `Settings restored. Add ${conditioned} again to reproduce this clip.`
