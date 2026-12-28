@@ -223,7 +223,7 @@ def render_conversation_sources(
         later = {turns.get(chunk_id) for chunk_id in (changed_by or {}).get(s.get("chunkId"), ())}
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{_quoted(text)}\n</chunk>{_may_change(turn, sorted(later - {None}))}'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>{_may_change(turn, sorted(later - {None, turn}))}'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
