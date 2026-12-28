@@ -1641,6 +1641,7 @@ def _run_claimed_job(phases: list[dict], release_chat: Callable[[], None]) -> No
 def _start_llama_job(backend_request: Optional[str] = None) -> dict:
     # The install unloads the chat model, so a sweep refuses it and none starts until it ends.
     from routes.benchmarks import admit_chat_eviction
+
     try:
         release_chat = admit_chat_eviction()
     except RuntimeError as exc:
