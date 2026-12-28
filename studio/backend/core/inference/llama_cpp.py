@@ -16743,6 +16743,10 @@ def _card24_one_key(
         return False
 
 
+# On a free RTX 4090 it left 125 MiB at a full context. An RTX 3090 and the other files are not measured.
+_QWEN4_Q4_K_M = "qwen4-35b-a3b-ud-q4_k_m"
+
+
 def _card24_reserve_mib(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16763,18 +16767,19 @@ def _card24_reserve_mib(
     have_free = free_mib[0] if len(free_mib or ()) == 1 else 0
     if ubatch != _CARD24_DFLASH_UBATCH:
         free = (0, 0)
-    if sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    timed = model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+    if timed and sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
         for room, size, target in _CARD24_SM86_DESKTOP:
             if ubatch == size and room[0] < have_free <= room[1]:
                 free, want = room, target
-    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if free == (0, 0) and env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS:
         # The longer drafts need the same room with any other micro-batch.
         free = _KV_LEND_FREE_MIB_24
         want = _CARD24_DFLASH_FIT_TARGETS.get(ubatch, _CARD24_DFLASH_FIT_TARGET_MIB)
     if (
         arch not in _QWEN4_ARCHS
-        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or not (timed or fused and model.startswith(_QWEN4_Q4_K_M))
         or ctx <= _CARD24_DFLASH_MIN_CTX
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
@@ -18117,6 +18122,15 @@ def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Other files have no measured reserve, and the longer drafts need up to 80 MiB of a nearly full card.
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
+
+
+def _qwen4_copy_drafts_q4_k_m(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_Q4_K_M)
+        and env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
+        and _dflash_beside_moe_cache(cmd, env)
+    )
 
 
 def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21172,6 +21186,7 @@ _PIN_OPT_INS = (
         )
         for sms, free, when in (
             (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
+            (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_q4_k_m),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
