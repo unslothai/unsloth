@@ -3,6 +3,7 @@
 
 import os
 import platform as platform_module
+import signal
 import subprocess
 import sys
 import threading
@@ -364,11 +365,70 @@ def test_workers_never_ask(monkeypatch, kind):
     if kind == "forked":
         pc.ns["_PROCESS"] = os.getpid() + 1
     else:
-        module = types.SimpleNamespace(parent_process = lambda: object())
+        worker = types.SimpleNamespace(name = "SpawnPoolWorker-1")
+        module = types.SimpleNamespace(current_process = lambda: worker)
         monkeypatch.setitem(sys.modules, kind, module)
     pc.ns["ask_windows_early"]()
     assert pc.spare() == pytest.approx(24 * GB, abs = 2)
     assert pc.asked == 0
+
+
+_PROCESSES = """
+import multiprocessing, runpy, sys
+commit = runpy.run_path(sys.argv[1], run_name = "windows_commit")
+
+def say(who):
+    print(who, commit["_is_worker"](), flush = True)
+
+class Rows:
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, index):
+        say("loader")
+        return index
+
+if __name__ == "__mp_main__":
+    say("import")
+if __name__ == "__main__":
+    say("main")
+    spawn = multiprocessing.get_context("spawn")
+    training = spawn.Process(target = say, args = ("training",), daemon = True)
+    training.start()
+    training.join()
+    with spawn.Pool(1) as pool:
+        pool.map(say, ["pool"])
+    from torch.utils.data import DataLoader
+    list(DataLoader(Rows(), num_workers = 1, multiprocessing_context = "spawn"))
+"""
+
+
+def test_a_spawned_training_asks_and_real_workers_do_not(tmp_path):
+    """Studio trains in a spawned daemon process, which also has a parent."""
+    script = tmp_path / "script.py"
+    script.write_text(_PROCESSES, encoding = "utf-8")
+    done = subprocess.run(
+        [sys.executable, str(script), SOURCE], capture_output = True, text = True, timeout = 300
+    )
+    assert done.returncode == 0, done.stderr
+    assert set(done.stdout.splitlines()) == {
+        "main False",
+        "import True",
+        "training False",
+        "pool True",
+        "loader True",
+    }
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason = "needs fork")
+def test_a_fork_never_touches_a_lock_it_copied(monkeypatch):
+    pc = _WSL(monkeypatch)
+    with pc.tracker.lock, pc.tracker.answered._cond:
+        child = os.fork()
+        if child == 0:
+            signal.alarm(20)
+            os._exit(0 if pc.spare() == pytest.approx(24 * GB, abs = 2) and pc.asked == 0 else 1)
+    assert os.waitpid(child, 0)[1] == 0
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason = "needs fork")

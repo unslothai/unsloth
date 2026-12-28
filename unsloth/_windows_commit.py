@@ -58,12 +58,17 @@ def _vm_used_bytes():
 
 
 def _is_worker():
-    """A forked process, or one a pool or data loader started: only the training process asks Windows."""
+    """A fork, a worker of a data loader or pool, or a spawned process that still imports the script. A spawned process
+    that trains is none of them: Studio starts one for each training."""
     if os.getpid() != _PROCESS:
         return True
+    loader = getattr(sys.modules.get("torch.utils.data"), "get_worker_info", None)
+    if loader is not None and loader() is not None:
+        return True
     for name in ("multiprocessing.process", "multiprocess.process"):
-        parent = getattr(sys.modules.get(name), "parent_process", None)
-        if parent is not None and parent() is not None:
+        current = getattr(sys.modules.get(name), "current_process", None)
+        process = current() if current is not None else None
+        if "PoolWorker" in getattr(process, "name", "") or getattr(process, "_inheriting", False):
             return True
     return False
 
@@ -145,9 +150,8 @@ class _WindowsFromWSL:
         device,
         older_than = REFRESH,
     ):
-        if _is_worker():  # before the lock: a fork may have copied it while it was held
+        if _is_worker():  # before any lock: a fork may have copied it while it was held
             self.failed = True
-            self.answered.set()
             return
         with self.lock:
             now = time.monotonic()
