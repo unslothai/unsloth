@@ -19126,12 +19126,11 @@ _QWEN4_STEP_CARDS = (
 )
 
 
-# RTX 50 (120), timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
+# Timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
 _QWEN4_STEP_RTX50_KERNELS = (
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
-    # The block selection past 2,048 tokens of chat, and the projections beside it.
     "GGML_CUDA_QSA_INDEX_STEP",
     "GGML_CUDA_QSA_STEP_SELECT",
     "GGML_CUDA_MIXER_STREAM_PAD",
@@ -19146,6 +19145,7 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         not _is_wsl()
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and not _moe_cache_on(cmd, env)
+        and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
         and _qwen4_step_kernels(cmd, env)
     )
 
@@ -45567,6 +45567,13 @@ class LlamaCppBackend:
         if margin is not None:
             rows = tuple(
                 r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
+            )
+        if getattr(self, "_n_layers", None) and self._partially_offloads_layers(
+            cmd, _env, fit_implies_partial = False
+        ):
+            whole = {*_QWEN4_STEP_RTX50_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
+            rows = tuple(
+                r for r in rows if r.env not in whole or r.free_mib != _QWEN4_STEP_RTX50_FREE_MIB
             )
         # Typed-target clause is CUDA-only: on ROCm the drafter would stay without its room.
         if margin is not None or (
