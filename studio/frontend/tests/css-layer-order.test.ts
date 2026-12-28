@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -17,7 +16,7 @@ test("a style sheet of its own that uses layers starts with Tailwind's layer ord
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => file.endsWith(".css") && file !== "index.css");
   const index = read("index.css");
-  const separate = files.filter((file) => !index.includes(`/${basename(file)}"`) && firstLayer(read(file)));
+  const separate = files.filter((file) => !index.includes(`"./${file}"`) && firstLayer(read(file)));
   assert.ok(separate.includes("features/create/create.css"), "the search finds the files");
   const tailwind = readFileSync(createRequire(import.meta.url).resolve("tailwindcss/index.css"), "utf8");
   const order = firstLayer(tailwind);
