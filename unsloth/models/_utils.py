@@ -230,6 +230,10 @@ try:
 except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
     _block_swap_wrapper_bytes = None
 try:
+    from unsloth_zoo.block_swap import _stays_in_ram, _swappable
+except ImportError:  # unsloth_zoo predates layers on disk
+    _stays_in_ram = _swappable = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -13661,6 +13665,20 @@ def _block_swap_shaped_fallback(swapper):
                 p.data = e
 
 
+def _check_layers_on_disk(state):
+    """A weight replaced after its layer went to disk is made from a placeholder: never train on that."""
+    if _swappable is None:
+        return
+    for i in sorted(getattr(state, "disk", ())):
+        weights = [p for _, p in _swappable(state.layers[i]) if not _stays_in_ram(p)]
+        if weights and all(getattr(p, "_unsloth_disk", None) is None for p in weights):
+            raise RuntimeError(
+                f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
+                "small for it, and a later load step then replaced its weights. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM."
+            )
+
+
 def finish_block_swap_load(
     model,
     state,
@@ -13670,6 +13688,7 @@ def finish_block_swap_load(
     """Call once the loader is done patching: the slot pool streams the layers' host copies."""
     if state is None or getattr(state, "layers", None) is None or not state.indices:
         return None
+    _check_layers_on_disk(state)
     head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None and weight.device.type == "cuda" else None
