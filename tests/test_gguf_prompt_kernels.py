@@ -13,6 +13,7 @@ K, N = 64, 32
 
 @pytest.fixture(params = [True, False], ids = ["timed", "other"])
 def ops(request, monkeypatch):
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
     calls = []
 
@@ -77,3 +78,64 @@ def test_dense_weight_in_inference_mode(ops):
     weight = torch.randn(N, K)
     with torch.inference_mode():
         assert torch.equal(gp._cached_weight(weight, 12, (N, K), torch.float32, None, 5), weight)
+
+
+@pytest.mark.parametrize("traced", [False, True], ids = ["before torch 2.14", "torch 2.14"])
+def test_nvidia_takes_the_eager_kernels_where_they_cannot_be_traced(monkeypatch, traced):
+    ops = types.SimpleNamespace(name = "kernels" if traced else "reference")
+    eager = types.SimpleNamespace(name = "eager")
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: ops)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: eager)
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: device.type == "cuda")
+    assert gp._inference_ops(torch.device("cuda", 0)) is (ops if traced else eager)
+    assert gp._inference_ops(torch.device("cpu")) is ops
+
+
+@pytest.mark.parametrize("triton", [True, False])
+def test_nvidia_without_triton_keeps_the_torch_decode(monkeypatch, triton):
+    kernels = pytest.importorskip("unsloth_zoo.gguf_kernels")
+    monkeypatch.setattr(kernels.ops, "_HAS_TRITON", triton)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    launch = gp._nvidia_kernels_launch.__wrapped__
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    assert launch(torch.device("cuda", 0)) is triton
+    assert launch(torch.device("cpu")) is False
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    assert launch(torch.device("cuda", 0)) is False
+
+
+@pytest.mark.parametrize("launch", [True, False])
+def test_every_layer_of_a_chain_takes_the_same_path(monkeypatch, launch):
+    calls = []
+
+    def make(name):
+        def linear(
+            x,
+            packed,
+            ggml_type,
+            shape,
+            bias = None,
+        ):
+            calls.append(name)
+            return gp._reference_linear(x, packed, ggml_type, shape, bias)
+
+        return types.SimpleNamespace(name = name, linear = linear)
+
+    reference, eager = make("reference"), make("eager")
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: eager)
+    monkeypatch.setattr(gp, "_gguf_route", lambda packed: True)
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: launch)
+    blocks = torch.zeros(K, K // 32 * 34, dtype = torch.uint8)
+    layers = [
+        gp.UnslothGGUFLinear.from_packed(blocks, 8, K, K, compute_dtype = torch.float32).eval()
+        for _ in range(5)
+    ]
+    for rows in (1, 7):
+        x = torch.randn(1, rows, K)
+        with torch.inference_mode():
+            for layer in layers:
+                x = layer(x)
+    assert calls == ["eager" if launch else "reference"] * 10

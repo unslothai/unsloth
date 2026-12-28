@@ -383,7 +383,8 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
 
 @pytest.mark.parametrize("size, split", [(0.002, 1), (0.006, 2), (0.012, None)])
 def test_a_lora_at_a_high_strength_is_split_as_a_load_at_that_strength(monkeypatch, size, split):
-    m, x = _attn(size = 0.01), _x()
+    # 0.013: two copies with room to spare; the random factors differ between torch versions
+    m, x = _attn(size = 0.013), _x()
     linears, fresh = tuple(getattr(m, t) for t in QKV), _attn(size = size)
     set_strength = _pinned(m, monkeypatch)
     with torch.no_grad():

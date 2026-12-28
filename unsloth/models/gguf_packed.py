@@ -235,6 +235,20 @@ def _packed_matmul(
 ):
     ops = ops or gguf_ops()
     if inverse is None:
+        if not torch.compiler.is_compiling():
+            window = _dequant_cache._WINDOW_GGUF
+            if (
+                window is not None
+                and x.dtype == _compute_dtype(x)
+                and (bias is None or x.dim() == 2)
+            ):
+                weight = window.weight(x, packed, ggml_type, shape, ops)
+                if weight is not None:
+                    if transposed:
+                        return x @ weight
+                    return torch.nn.functional.linear(
+                        x, weight, None if bias is None else bias.to(x.dtype)
+                    )
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
@@ -262,8 +276,24 @@ def _timed_radeon(device):
     return arch.split(":")[0].strip().lower() in _TIMED_RADEON
 
 
+@functools.cache
+def _nvidia_kernels_launch(device):
+    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
+    if _ON_ROCM or device.type != "cuda":
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return gguf_kernels_available(device)
+
+
 def _inference_ops(device):
-    return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
+    """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
+    ops = gguf_ops()
+    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+        return gguf_eager_ops()
+    return ops
 
 
 @functools.cache
@@ -7400,7 +7430,8 @@ def patch_peft_for_gguf_packed_linears():
                 return original_merge(self, *args, **kwargs)
             _densify_in_place(base)
             try:
-                return original_merge(self, *args, **kwargs)
+                # From the outermost patch again: lora_merge's rounding, which keeps a small LoRA, needs a dense base.
+                return LoraLinear.merge(self, *args, **kwargs)
             finally:
                 if not self.merged_adapters:
                     _restore_packed_in_place(base)

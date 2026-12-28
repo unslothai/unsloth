@@ -225,7 +225,7 @@ export function VoicePicker({
                       />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" className="create-menu">
                     <DropdownMenuItem onClick={() => setEditing(voice)}>
                       <HugeiconsIcon
                         icon={PencilEdit02Icon}

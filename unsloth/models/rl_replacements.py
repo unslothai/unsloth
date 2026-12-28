@@ -1270,6 +1270,21 @@ def rl_trainer_drop_trainer_reference(call_args, extra_args):
     return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
+def preference_trainer_private_reference_scores(function_name, function):
+    """Every rank reads the scores, so the first rank of each distinct cache path must write them, not just rank 0."""
+    if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
+        return function
+    if "cache_file_name" not in function:  # TRL 1.6 - 1.8: the writer picks another private path
+        path = "new_fingerprint=fingerprint, cache_file_name=cache_file,"
+        function = function.replace("new_fingerprint=fingerprint,", path)
+    return re.sub(
+        r"(?m)^([ \t]*)if self\.accelerator\.is_main_process:(?=\s+def add_ref_logps\()",
+        r"\1from accelerate.utils import gather_object\n"
+        r"\1if gather_object([cache_file]).index(cache_file) == self.accelerator.process_index:",
+        function,
+    )
+
+
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
@@ -1379,6 +1394,7 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_private_reference_scores)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
 for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
     RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
@@ -8089,6 +8105,11 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
+    if isinstance(getattr(head, "token_adapter", None), torch.nn.Module):
+        # Its `.weight` writes the trained rows into a copy of the table, which fails on an FSDP2 shard.
+        for _unit in (model, head):  # accelerate shards the head outside the root's unit
+            if callable(getattr(_unit, "unshard", None)):
+                _unit.unshard()
     weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
@@ -8578,6 +8599,41 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
         # No chat template, or a template that needs more than a plain user / assistant turn.
         return None
     return token_id if token_id in added else None
+
+
+def _paged_generation_takes_id_lists():
+    try:
+        from transformers.generation.continuous_batching import RequestState
+    except ImportError:
+        return False
+    return "_eos_token_ids" in getattr(RequestState, "__dataclass_fields__", {})
+
+
+def rollout_stop_ids(
+    trainer,
+    tokenizer,
+    model = None,
+):
+    import os
+
+    ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
+    if ids is None:
+        ids = [tokenizer.eos_token_id]
+        if os.environ.get("UNSLOTH_RL_MODEL_STOPS", "1") != "0":
+            config = getattr(trainer.model if model is None else model, "generation_config", None)
+            own = getattr(config, "eos_token_id", None)
+            ids += own if isinstance(own, (list, tuple)) else [own]
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    if model is None:
+        # The loss masks read this on every route, vLLM included.
+        trainer.eos_token_ids = ids
+        return ids
+    if len(ids) < 2:
+        return ids[0] if ids else None
+    if getattr(trainer, "use_transformers_paged", False) and not _paged_generation_takes_id_lists():
+        return tokenizer.eos_token_id
+    return ids
 
 
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):
@@ -10397,26 +10453,7 @@ def kto_trainer_align_completion_logps(function_name, function):
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_align_completion_logps)
 
 
-# Backport TRL #7707 before neighbouring answers become KTO's KL pairs.
-def kto_trainer_shuffle_rows_once(function_name, function):
-    if "dataset.shuffle(" in function:
-        return function
-    if function_name == "__init__":
-        shuffle = "train_dataset = train_dataset.shuffle(seed = args.seed)"
-    elif function_name == "_prepare_dataset":
-        shuffle = (
-            'if dataset_name == "train" and isinstance(dataset, Dataset): '
-            "dataset = dataset.shuffle(seed = args.seed)"
-        )
-    else:
-        return function
-    return re.sub(
-        r"(?m)^([ \t]+)if self\.calculate_KL:",
-        rf"\g<1>{shuffle}\n\g<0>",
-        function,
-        count = 1,
-    )
-
+from .._kto_row_order import kto_trainer_shuffle_rows_once
 
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_shuffle_rows_once)
 
@@ -13869,6 +13906,30 @@ RL_PRE_ITEMS["kto_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_logprobs = None\n"
 )
+
+
+class _unsloth_no_grad_pass(torch.no_grad):
+    """The weights autocast cast in this pass have no gradient: older torch reuses them in the pass that trains."""
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self.prev:
+            torch.clear_autocast_cache()
+
+
+def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
+        return function
+    return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
 
 
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.

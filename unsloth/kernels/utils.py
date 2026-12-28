@@ -81,14 +81,36 @@ else:
         return x.to(dtype)
 
 
-@functools.lru_cache(1)
-def is_cdna():
-    return is_hip() and triton.runtime.driver.active.get_current_target().arch in (
-        "gfx940",
-        "gfx941",
-        "gfx942",
-        "gfx950",  # CDNA4 (MI350/MI355X)
-    )
+_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
+    torch._dynamo, "assume_constant_result", lambda fn: fn
+)
+
+
+@functools.cache
+@_assume_constant_result
+def _hip_warp_settings_at(index):
+    # Dynamo guards the tensor's device index but cannot trace the driver query.
+    try:
+        with torch.cuda.device(index):
+            target = triton.runtime.driver.active.get_current_target()
+            cdna = target.arch in ("gfx940", "gfx941", "gfx942", "gfx950")
+            return cdna, 32 if target.warp_size == 32 else 16
+    except Exception:
+        # An unknown target may be wave64 (1024 threads per block).
+        return False, 16
+
+
+def _hip_warp_settings(device):
+    if isinstance(device, str):
+        device = torch.device(device)
+    index = getattr(device, "index", device)
+    if index is None:
+        index = torch.cuda.current_device()
+    return _hip_warp_settings_at(index)
+
+
+def is_cdna(device = None):
+    return is_hip() and _hip_warp_settings(device)[0]
 
 
 @functools.lru_cache(1)
@@ -117,15 +139,11 @@ def is_rdna():
     )
 
 
-@functools.lru_cache(1)
-def max_num_warps():
-    # 1024 threads per block: 16 warps on every wave64 AMD arch, including gfx906 / gfx90a.
-    if not is_hip():
-        return 32
-    try:
-        return 1024 // int(triton.runtime.driver.active.get_current_target().warp_size)
-    except Exception:
-        return 16
+def max_num_warps(device = None):
+    return _hip_warp_settings(device)[1] if is_hip() else 32
+
+
+is_cdna.cache_clear = max_num_warps.cache_clear = _hip_warp_settings_at.cache_clear
 
 
 def calculate_settings(
@@ -2879,12 +2897,7 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
-# Folded at trace time: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
-_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
-    torch._dynamo, "assume_constant_result", lambda fn: fn
-)
-
-
+# torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
 @_assume_constant_result
 def _autocast_available(device_type):
     check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)

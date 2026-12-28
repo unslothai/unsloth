@@ -231,6 +231,10 @@ setx UNSLOTH_STUDIO_PROXY_HOSTS studio.example.com              # Windows
 ```
 Forward the allowed hostname in `Host` or `X-Forwarded-Host`. In cloudflared, leave the HTTP Host Header override unset. Sign in with the password under `Settings > Remote access > Remote password`.
 
+For **proxy sign-in**, set `UNSLOTH_STUDIO_TRUSTED_USER_HEADER` (for example `Remote-User`) and `UNSLOTH_STUDIO_TRUSTED_PROXY_SECRET` (a long random value shared only with the proxy). After authenticating the user, the proxy must **overwrite** both the identity header and `X-Unsloth-Proxy-Secret` with the verified username and shared secret. Only use a trusted identity provider that controls username assignment, including `unsloth` and the owner's sign-in alias.
+
+Serve Studio over HTTPS and preserve the browser's `Sec-Fetch-Site` header. Only same-origin requests can use proxy sign-in. The web login page offers **Continue as _username_** for an existing active Studio account that has finished setup. Names match without regard to case. This does not create accounts or disable password sign-in.
+
 For HTTPS with your own certificate, set both variables before `unsloth studio` (Docker or systemd). Either `--ssl-certfile` or `--ssl-keyfile` overrides both.
 ```bash
 UNSLOTH_STUDIO_SSL_CERTFILE=/path/to/full-chain.pem \
@@ -248,6 +252,10 @@ UNSLOTH_STUDIO_PASSWORD='your-strong-password' unsloth studio --secure   # via e
 Reset your password:
 ```bash
 unsloth studio reset-password
+```
+Remove a forgotten token limit password (`Settings > Account > Token limit`):
+```bash
+unsloth studio reset-token-limit-password
 ```
 
 #### Developer, Nightly, Uninstall

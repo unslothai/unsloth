@@ -1489,14 +1489,23 @@ _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 def _rocm_short_rows_to_sdpa():
     if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
         return False
-    if _flex_large_head_dim_override() is True:
-        return False
+    return _flex_large_head_dim_override() is not True
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_card_allows_sdpa(index):
     try:
         from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
-        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        arch = torch.cuda.get_device_properties(index).gcnArchName
         return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
     except Exception:
         return False
+
+
+# Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
+@torch.compiler.assume_constant_result
+def _rocm_card_takes_short_rows(index):
+    return _rocm_card_allows_sdpa(index)
 
 
 def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
@@ -1531,7 +1540,7 @@ def _rocm_training_block_mask(query, key, value, args, kwargs):
 
 def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
     tokens = query.shape[2]
-    if tokens > _ROCM_SHORT_ROW_TOKENS:
+    if tokens > _ROCM_SHORT_ROW_TOKENS or not _rocm_card_takes_short_rows(query.device.index):
         return None
     block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
     if block_mask is None:
@@ -5218,6 +5227,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._ddp_defaults import patch_trainer_evaluation_before_train
+
+patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
+
 # Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
 from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
 
@@ -6571,6 +6584,7 @@ def _unsloth_load_begins():
         apply_cudnn_sdpa_for_unsloth_load()
     except Exception:
         pass
+    before_load()
 
 
 def _mark_unsloth_model(model):
@@ -13842,7 +13856,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
-from .._windows_card_limit import plan_margin
+from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
 from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
@@ -15795,6 +15809,7 @@ def _retry_step_on_oom(training_step):
         if getattr(window, "passthrough", False):
             # One of several interleaved micro-batches: the window undoes a failed one itself.
             return training_step(self, *args, **kwargs)
+        warn_if_too_large(self)
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
         if not isinstance(planner, _AutoCheckpointSkip):
             planner = None

@@ -31,6 +31,7 @@ from models.auth import (
     CreateApiKeyResponse,
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
+    ProxyLoginRequest,
     RefreshTokenRequest,
     SessionListResponse,
     SessionResponse,
@@ -39,6 +40,7 @@ from models.auth import (
 )
 from models.users import Token
 from auth import storage, hashing, policy
+from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
@@ -441,8 +443,8 @@ async def allowed_model_references(
 
 
 # Mutating routes stay on the event loop to keep their sequences atomic.
-@router.get("/status", response_model = AuthStatusResponse)
-def auth_status() -> AuthStatusResponse:
+@router.get("/status", response_model = AuthStatusResponse, response_model_exclude_unset = True)
+def auth_status(request: Request = None, response: Response = None) -> AuthStatusResponse:
     """Auth initialization state; ``default_username`` is exposed for first-boot UI prefill only."""
     from auth.bootstrap_timeout import bootstrap_deadline_remaining_seconds
 
@@ -453,7 +455,7 @@ def auth_status() -> AuthStatusResponse:
     )
     from auth.policy import installation_has_managed_accounts, login_mode
 
-    return AuthStatusResponse(
+    result = AuthStatusResponse(
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -463,6 +465,10 @@ def auth_status() -> AuthStatusResponse:
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if request is not None and (account := proxy_account(request)):
+        response.headers["Cache-Control"] = "no-store"
+        result.proxy_username = account["username"]
+    return result
 
 
 def _login_failure_detail() -> str:
@@ -686,6 +692,20 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
         token_type = "bearer",
         must_change_password = False,
         account_id = _account_id_of(username),
+    )
+
+
+@router.post("/proxy-login", response_model = Token)
+def proxy_login(payload: ProxyLoginRequest, request: Request) -> Token:
+    """Sign in only if the proxy still names the account shown on the login page."""
+    account = proxy_account(request)
+    if not account or payload.username != account["username"]:
+        raise HTTPException(
+            status_code = status.HTTP_401_UNAUTHORIZED,
+            detail = "Proxy sign-in is unavailable. Reload the page or sign in with a password.",
+        )
+    return _issue_tokens(
+        account["username"], secret = account["jwt_secret"], user_agent = _user_agent(request)
     )
 
 
