@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from unsloth_pwsh_runner import run_pwsh
 
 STUDIO = Path(__file__).resolve().parents[3] / "studio"
 OLD = 1_577_836_800
@@ -98,5 +99,6 @@ def test_only_a_checkout_builds_the_pages(tmp_path, script, name):
     }
     env.pop("SKIP_STUDIO_FRONTEND", None)
     run = [shell, str(code)] if script == "setup.sh" else [shell, "-NoProfile", "-File", str(code)]
-    done = subprocess.run(run, env = env, capture_output = True, text = True, timeout = 120)
+    start = subprocess.run if script == "setup.sh" else run_pwsh
+    done = start(run, env = env, capture_output = True, text = True, timeout = 120)
     assert done.stdout.split() == [f"build={str(build).lower()}"], done.stdout + done.stderr

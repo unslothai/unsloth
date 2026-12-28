@@ -897,9 +897,17 @@ def _group_host_copy(go: Any, t: Any, low_cpu_mem_usage: bool) -> Any:
     """``ModuleGroup._to_cpu``; diffusers 0.36 (the Python < 3.10 pin) inlines it in ``_init_cpu_param_dict``."""
     to_cpu = getattr(go.ModuleGroup, "_to_cpu", None)
     if to_cpu is not None:
-        return to_cpu(t, low_cpu_mem_usage)
+        try:
+            return to_cpu(t, low_cpu_mem_usage)
+        except RuntimeError as exc:
+            from .diffusion_memory import pin_refused
+            if low_cpu_mem_usage or not pin_refused(exc):
+                raise
+            return to_cpu(t, True)
+    from .diffusion_offload_prefetch import _pin_or_pageable
+
     host = t.data.cpu()
-    return host if low_cpu_mem_usage else host.pin_memory()
+    return host if low_cpu_mem_usage else _pin_or_pageable(host)
 
 
 def _rebuild_streamed(model: Any, restored: list) -> set:

@@ -59684,8 +59684,14 @@ async def _input_image_memory_remedies(
     return remedies
 
 
-def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) -> str:
+def _generate_failure_detail(
+    message: str | BaseException, memory_remedies: Sequence[str] = ()
+) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    if isinstance(message, BaseException):
+        from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
+        if ran_out_of_host_memory(message):
+            return f"{_GENERATE_FAILURE_FALLBACK} {HOST_MEMORY_DETAIL}"
     text = str(message or "").lower()
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
@@ -61029,14 +61035,12 @@ async def _generate_diffusion_image_run(
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, msg)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
-            raise HTTPException(
-                status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
-            )
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
 
     if detailer is not None:
         # Hold "active" through the persist so recovery never sees the run finished early.
@@ -64316,7 +64320,7 @@ async def _generate_openai_images(
                 )
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc))
 
     generation_seconds = time.perf_counter() - generation_started
     # A local-directory load puts the host path in repo_id, and the monitor row is tunnelled.

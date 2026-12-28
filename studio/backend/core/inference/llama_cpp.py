@@ -755,9 +755,6 @@ from core.inference.tool_call_parser import (
     repeated_result_message as _repeated_result_message,
     starved_result_message as _starved_result_message,
     reprompt_to_act_message as _reprompt_to_act_message,
-    MAX_UNREAD_CALLS as _MAX_UNREAD_CALLS,
-    UNREAD_CALL_MESSAGE as _UNREAD_CALL_MESSAGE,
-    unread_call as _unread_call,
     reasoning_cap_spent_message as _reasoning_cap_spent_message,
     thinking_exhausted_message as _thinking_exhausted_message,
     unfinished_thought_progress as _unfinished_thought_progress,
@@ -5305,6 +5302,19 @@ def _pick_dflash_sidecar(
         ),
     )
     return files[0] if files else None
+
+
+def _dflash_beside_wanted(
+    model_path: str, total_mib: Optional[float], cuda_sm: Callable[[], Optional[int]]
+) -> bool:
+    switch = _moe_switch(_DFLASH_BESIDE_ENV)
+    if switch in ("on", "off"):
+        return switch == "on"
+    name = os.path.basename(model_path or "").lower()
+    return not (sys.platform == "win32" or _is_wsl()) and any(
+        name.startswith(model) and low <= (total_mib or 0) <= high and cuda_sm() == sm
+        for model, sm, (low, high) in _DFLASH_BESIDE_TIMED
+    )
 
 
 def _small_dflash_beside(path: str) -> Optional[str]:
@@ -10546,6 +10556,12 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 # A Qwen4 whole on one NVIDIA card keeps its context: the 4-bit DFlash2 file uses the 3% Auto keeps free.
 _DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
+# Only where it was timed: (model, CUDA compute capability, MiB of the card), on Linux. "on" adds the rest.
+_DFLASH_BESIDE_TIMED = (
+    ("qwen4-35b-a3b-ud-iq2_m", 120, (15 * 1024, 17 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 86, (23 * 1024, 25 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 89, (23 * 1024, 25 * 1024)),
+)
 # Elsewhere the 4-bit file is priced like the 8-bit one, so no plan changes.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
 _DFLASH_BESIDE_MIN_FREE_MIB = 256
@@ -56801,7 +56817,11 @@ class LlamaCppBackend:
                         and _vram_frac == _CTX_FIT_VRAM_FRACTION
                         and self._is_qwen4_model(model_path)
                         and self._dflash_draft_gpu_backend(binary) == "cuda"
-                        and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
+                        and _dflash_beside_wanted(
+                            model_path,
+                            total_by_idx.get(gpus[0][0]),
+                            lambda: self._single_cuda_gpu_sm(gpus[0][0]),
+                        )
                         and not _oom_headroom_mib
                     ):
                         _beside_batch = n_batch
@@ -74241,7 +74261,6 @@ class LlamaCppBackend:
         _reprompt_count = 0
         # Budgeted apart from _reprompt_count so a pre-tool nudge can't spend it.
         _post_tool_reprompts = 0
-        _unread_calls = 0
         # Browser tasks span many steps: nudge budget is one per tool turn, not per request.
         _browser_turns = any(
             ((tool.get("function") or {}).get("name") in STEPWISE) for tool in (tools or [])
@@ -74358,31 +74377,6 @@ class LlamaCppBackend:
             return _tokens + _reply_floor(self._effective_context_length) <= (
                 self._effective_context_length
             )
-
-        def _asks_again(text: str) -> bool:
-            """A call nobody could read is asked for again: its values are neither guessed nor run."""
-            nonlocal _unread_calls, _extra, _accumulated_completion_tokens
-            words = (
-                auto_heal_tool_calls
-                and active_tools
-                and _unread_calls < _MAX_UNREAD_CALLS
-                and _iter_finish_reason not in ("length", "content_filter")
-                and _unread_call(text)
-            )
-            if not words:
-                return False
-            _unread_calls += 1
-            _extra += 1
-            append_assistant_turn(
-                conversation,
-                {"role": "assistant", "content": words},
-                continue_final_message = continue_final_message,
-            )
-            conversation.append(LoopNotice(role = "user", content = _UNREAD_CALL_MESSAGE))
-            _spent = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
-            _accumulated_completion_tokens += _spent.get("completion_tokens", 0)
-            _prior_passes.append(_iter_timings or {})
-            return True
 
         def _loop_budget_left(spent_this_attempt: int) -> "Optional[int]":
             """What is left of the caller's max_tokens; None when unset or equal to the window, meaning no limit."""
@@ -76109,10 +76103,6 @@ class LlamaCppBackend:
                         enabled_tool_names = _enabled_tool_names,
                     )
                     if not _safety_tc:
-                        if _asks_again(content_accum):
-                            yield {"type": "status", "text": ""}
-                            yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
-                            continue
                         _visible_raw = content_accum.strip()
                         _visible = (
                             _strip_tool_markup(content_accum, final = True).strip()
@@ -76593,9 +76583,6 @@ class LlamaCppBackend:
                                     "provenance": provisional_tool_provenance(_pname),
                                 }
                         yield {"type": "status", "text": ""}
-                        if _asks_again(content_accum):
-                            yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
-                            continue
                         if content_accum:
                             content_accum = _strip_tool_markup(content_accum, final = True)
                         if content_accum and active_tools and auto_heal_tool_calls:
@@ -78092,7 +78079,6 @@ class LlamaCppBackend:
                     # MCP loads don't count; a budget of one could never call what it found.
                     if decision.tool_name != "mcp_tool_search":
                         _turn_executed_real_tool = True
-                        _unread_calls = 0
                     _forced_choice_resolved = True
                     _tool_end = completion.tool_end_event()
                     yield _tool_end
