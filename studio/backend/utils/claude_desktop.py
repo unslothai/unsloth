@@ -376,12 +376,11 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
-# A closed window only hides Claude in the Windows tray, so what is left after this is ended.
 _TRAY_GRACE_S = 5
 
 
 def quit_app(timeout: float = 30) -> bool:
-    """Only after the user agreed: it ends the app, with anything they haven't sent."""
+    """Call only after the user agrees to lose unsent work."""
     running = pids()
     if not running:
         return True
@@ -389,19 +388,21 @@ def quit_app(timeout: float = 30) -> bool:
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
     else:
         # Not AppleScript on macOS: it needs an Automation permission Unsloth Desktop can't request.
-        command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
+        main = _linux_main_pid(running) if sys.platform != "darwin" else None
+        command = ["kill", "-TERM", str(main or running[0])]
     started = time.monotonic()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         _run(command, timeout)
-    ended = os.name != "nt"
+    pending = set(running) if os.name == "nt" else set()
     while time.monotonic() < started + timeout:
         running = pids()
         if not running:
             return True
-        if not ended and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
-            ended = True
-            # The tree: a Code session's own claude.exe would go on with a revoked key.
-            command = ["taskkill", "/F", "/T", *(a for pid in running for a in ("/PID", str(pid)))]
+        # Only force tray survivors, never a new launch during the grace period.
+        pending.intersection_update(running)
+        if pending and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
+            command = ["taskkill", "/F", "/T", *(a for pid in pending for a in ("/PID", str(pid)))]
+            pending.clear()
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 _run(command, timeout)
         time.sleep(0.3)

@@ -10,7 +10,6 @@ import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from own_thread_clock import patch_own_clock
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -560,31 +559,40 @@ def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkey
     assert desktop.state()["key_id"] == 2
 
 
-@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
-@pytest.mark.parametrize("closes", [True, False])
-def test_quit_ends_an_app_that_only_hid_in_the_windows_tray(monkeypatch, platform, closes):
+@pytest.mark.parametrize(
+    "platform,after_close",
+    [
+        (system, remaining)
+        for system in ("win32", "darwin", "linux")
+        for remaining in ([], [91000001])
+    ]
+    + [("win32", [91000002])],
+)
+def test_quit_only_forces_the_original_windows_app(monkeypatch, platform, after_close):
     commands, clock = [], [0]
     windows = platform == "win32"
     monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt" if windows else "posix"))
     monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = platform))
     monkeypatch.setattr(desktop, "_linux_main_pid", lambda running: running[0])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
-    patch_own_clock(monkeypatch, desktop.time, "monotonic", lambda: clock[0])
 
     def sleep(_):
         clock[0] += 1
 
     def pids():
         forced = any("/F" in command for command in commands)
-        return [] if forced or (closes and commands) else [4242]
+        if not commands:
+            return [91000001]
+        return [] if forced else after_close
 
-    monkeypatch.setattr(desktop.time, "sleep", sleep)
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: clock[0], sleep = sleep))
     monkeypatch.setattr(desktop, "pids", pids)
 
-    assert desktop.quit_app(30) is (closes or windows)
-    asked = ["taskkill", "/PID", "4242"] if windows else ["kill", "-TERM", "4242"]
-    forced = ["taskkill", "/F", "/T", "/PID", "4242"]
-    assert commands == ([asked, forced] if windows and not closes else [asked])
+    tray = windows and after_close == [91000001]
+    assert desktop.quit_app(30) is (not after_close or tray)
+    asked = ["taskkill", "/PID", "91000001"] if windows else ["kill", "-TERM", "91000001"]
+    forced = ["taskkill", "/F", "/T", "/PID", "91000001"]
+    assert commands == ([asked, forced] if tray else [asked])
     assert clock[0] >= (desktop._TRAY_GRACE_S if len(commands) == 2 else 0)
 
 
