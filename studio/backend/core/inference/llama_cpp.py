@@ -13830,6 +13830,13 @@ _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
 
+# While the screen is off, Windows moves an idle model out of the graphics memory of an AMD integrated GPU, because
+# llama.cpp takes memory there that the CPU sees too. "2" takes memory only the GPU sees, for the same large buffers.
+_VULKAN_APU_GPU_MEMORY_ENV = "GGML_VK_UMA_DEVICE_LOCAL"
+_VULKAN_APU_GPU_MEMORY_SWITCH_ENV = "UNSLOTH_VULKAN_APU_GPU_MEMORY"
+# Measured with 96 GiB of fixed graphics memory; less than this was not measured.
+_VULKAN_APU_GPU_MEMORY_MIN_MIB = 16 * 1024
+
 
 # Without a kept shader file, llama.cpp translates the Vulkan shaders again in each start and first answer.
 _VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
@@ -44966,6 +44973,31 @@ class LlamaCppBackend:
             for r in rows
         )
 
+    def _windows_apu_gpu_memory(
+        self, env: Mapping[str, str], binary: Optional[str], model_path: Optional[str]
+    ) -> bool:
+        """Whether this Vulkan launch asks for memory that only the GPU sees: Windows, an AMD APU whose
+        fixed graphics memory holds the weights, and a build that has the switch."""
+        if (
+            sys.platform != "win32"
+            or not (binary and model_path)
+            or _VULKAN_APU_GPU_MEMORY_ENV in env
+            or _moe_switch(_VULKAN_APU_GPU_MEMORY_SWITCH_ENV) == "off"
+        ):
+            return False
+        try:
+            if not _lib_reads_env(
+                _llama_lib_dir(binary), ("ggml-vulkan.dll",), _VULKAN_APU_GPU_MEMORY_ENV
+            ) or not self._vulkan_targets_are_amd_igpus(binary):
+                return False
+            fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
+            return fixed_mib >= _VULKAN_APU_GPU_MEMORY_MIN_MIB and fixed_mib > (
+                self._gguf_read_bytes(model_path) / 1024**2
+            )
+        except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
+            logger.debug("Vulkan APU memory: could not read this PC: %s", e)
+            return False
+
     def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
         """Key for one --ctx-checkpoints 0 respawn: Windows Vulkan AMD dGPU with checkpoints on crashed before any reply."""
         code = getattr(proc, "returncode", None)
@@ -63655,6 +63687,15 @@ class LlamaCppBackend:
                         _VULKAN_KERNEL_CACHE_SWITCH_ENV,
                     )
 
+                if is_vulkan_backend and self._windows_apu_gpu_memory(env, binary, model_path):
+                    env[_VULKAN_APU_GPU_MEMORY_ENV] = "2"
+                    logger.info(
+                        "Vulkan on an AMD integrated GPU: launching with %s=2, so Windows keeps an "
+                        "idle model in graphics memory while the screen is off (%s=off to skip).",
+                        _VULKAN_APU_GPU_MEMORY_ENV,
+                        _VULKAN_APU_GPU_MEMORY_SWITCH_ENV,
+                    )
+
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
                     cmd,
                     env,
@@ -80249,6 +80290,7 @@ _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))
 )
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
+_binary_scan.register(("ggml-vulkan.dll",), _env_marker(_VULKAN_APU_GPU_MEMORY_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
