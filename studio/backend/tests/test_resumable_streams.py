@@ -294,3 +294,110 @@ def test_a_resumable_streams_stop_reads_as_a_disconnect_to_its_generation():
         return dropped, await request.is_disconnected()
 
     assert asyncio.run(run()) == (False, True)
+
+
+@pytest.mark.parametrize("comes_back", [False, True])
+def test_an_approval_nobody_can_answer_ends_soon_after_the_page_closed(monkeypatch, comes_back):
+    from state import tool_approvals
+
+    monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.8)
+    decided = []
+
+    async def waits_for_approval():
+        approval_id = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("sess", approval_id)
+        yield approval_id
+        decided.append(
+            await asyncio.to_thread(tool_approvals.wait_tool_decision, slot, approval_id)
+        )
+        decided.append(tool_approvals.decision_reason(slot))
+
+    async def run():
+        sid = _id("q")
+        assert resumable_streams.reserve(sid, OWNER)
+        page = _attach(sid, waits_for_approval())
+        approval_id = (await page.__anext__()).decode()
+        # An open page may take its time.
+        reading = asyncio.ensure_future(page.__anext__())
+        await asyncio.sleep(1.6)
+        assert decided == []
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions = True)
+        stream = resumable_streams._STREAMS[sid]
+        if comes_back:
+            again = asyncio.ensure_future(
+                resumable_streams.resume(sid, OWNER, stream.end).__anext__()
+            )
+            await asyncio.sleep(1.6)
+            assert tool_approvals.resolve_tool_decision(approval_id, "allow", session_id = "sess")
+            await asyncio.gather(again, return_exceptions = True)
+        await asyncio.wait_for(stream.task, 5)
+
+    asyncio.run(run())
+    assert decided == (["allow", "answered"] if comes_back else ["deny", "expired"])
+
+
+def test_time_away_before_the_question_does_not_count(monkeypatch):
+    from state import tool_approvals
+
+    monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.8)
+
+    async def run():
+        sid = _id("v")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams._STREAMS[sid].left_at -= 60
+        approval_id = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("sess", approval_id)
+        waiting = asyncio.ensure_future(
+            asyncio.to_thread(tool_approvals.wait_tool_decision, slot, approval_id)
+        )
+        await asyncio.sleep(0.7)
+        answered = tool_approvals.resolve_tool_decision(approval_id, "allow", session_id = "sess")
+        return answered, await waiting
+
+    answered, decision = asyncio.run(run())
+    assert answered and decision == "allow"
+
+
+def test_a_closed_connection_is_noticed_while_the_reply_says_nothing():
+    from routes.inference import _SameTaskStreamingResponse
+
+    async def run():
+        sid = _id("w")
+        assert resumable_streams.reserve(sid, OWNER)
+        go_on, closed, sent = asyncio.Event(), asyncio.Event(), []
+
+        async def body():
+            yield "one"
+            await go_on.wait()
+            yield "two"
+
+        async def receive():
+            await closed.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        response = resumable_streams.wrap(
+            sid,
+            _SameTaskStreamingResponse(
+                body(), media_type = "text/event-stream", headers = {"X-A": "b"}
+            ),
+        )
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}}
+        served = asyncio.ensure_future(response(scope, receive, send))
+        await asyncio.sleep(0.1)
+        stream = resumable_streams._STREAMS[sid]
+        assert stream.readers == 1
+        closed.set()
+        await asyncio.wait_for(served, 5)
+        assert stream.readers == 0 and not stream.done
+        go_on.set()
+        await asyncio.wait_for(stream.task, 5)
+        return sent, bytes(stream.data)
+
+    sent, kept = asyncio.run(run())
+    headers = dict(sent[0]["headers"])
+    assert headers[b"x-a"] == b"b" and headers[b"content-type"].startswith(b"text/event-stream")
+    assert kept == b"onetwo"

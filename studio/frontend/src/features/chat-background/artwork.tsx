@@ -34,7 +34,13 @@ function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
 		signal.addEventListener("abort", cancel);
 		worker.onerror = cancel;
 		worker.onmessage = ({ data }: MessageEvent<Blob | null>) => finish(data);
-		worker.postMessage(job, [job.image]);
+		// Copied: WebKitGTK 2.50 transfers arrive empty when it paints on the GPU.
+		try {
+			worker.postMessage(job);
+		} catch {
+			cancel();
+		}
+		job.image.close();
 	});
 }
 
@@ -94,7 +100,7 @@ type Props = {
 	bakeable: boolean;
 };
 
-/** A baked blur costs nothing per scroll frame; the live filter stays only while a bake is pending. */
+/** A baked blur costs nothing per scroll frame. */
 export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }: Props) {
 	const el = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState<{ w: number; h: number } | null>(null);

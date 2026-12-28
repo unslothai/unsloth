@@ -235,6 +235,7 @@ def test_a_plan_made_beside_a_loaded_model(monkeypatch, base, training, resident
 
 def test_a_lora_still_gets_the_full_size_denoiser(monkeypatch):
     monkeypatch.setattr(V.video_lora, "load_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(V.video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     dense, hosted, _ = _load(monkeypatch, LTX, loras = [{"id": "a", "weight": 1.0}])
     assert (dense, hosted) == (True, [])
 

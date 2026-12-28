@@ -85,7 +85,7 @@ def _make_backend(
     inst = LlamaCppBackend.__new__(LlamaCppBackend)
     inst._port = port
     inst._stdout_lines = []
-    # __new__ skips __init__; _auth_headers reads this for --api-key servers.
+    # _auth_headers reads this for --api-key servers.
     inst._api_key = api_key
     inst._effective_context_length = effective_ctx
     inst._context_length = 262144
@@ -111,9 +111,9 @@ def _stub_props(
         assert url.endswith("/props")
 
         assert trust_env is False
-        # Shared context: httpx otherwise parses the CA bundle on every /props read.
+        # Shared context: else httpx parses the CA bundle on every read.
         assert verify is llama_cpp_mod._local_ssl_context()
-        # /props needs the api-key when set; no key means no header, not 'Bearer None'.
+        # No key means no header, not 'Bearer None'.
         assert headers is None or headers == {"Authorization": "Bearer test-key"}
         if exc is not None:
             raise exc
@@ -297,7 +297,7 @@ _CAPS_NONE = {"supports_kv_unified": False, "supports_fit_ctx": False}
 
 
 def test_kv_unified_added_for_multi_slot():
-    """Explicit --parallel N disables the kv-unified default, splitting -c into N windows."""
+    """Explicit --parallel N turns kv-unified off, splitting -c into N windows."""
     flags = LlamaCppBackend._ctx_integrity_flags(4, False, False, 98304, 98304, _CAPS_ALL)
     assert "--kv-unified" in flags
 

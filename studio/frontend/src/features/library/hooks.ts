@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { MAX_DOCUMENT_PREVIEW_BYTES } from "@/components/file-viewer";
-import { decodePeaks } from "@/features/audio/components/waveform-decode";
 import { translate } from "@/i18n";
 import { subscribeLayoutScale } from "@/lib/layout-scale";
 import { type RefObject, useEffect, useState } from "react";
@@ -27,7 +26,7 @@ async function previewSource(
     try {
       return { url: await fetchLibraryStreamUrl(item), streamed: true };
     } catch {
-      // An older server lacks the route: the blob below still plays it.
+      // Older servers lack the route.
     }
   }
   const tooLarge = () => new Error(translate("library.preview.tooLargeToPreview"));
@@ -64,7 +63,7 @@ export function useLibraryPreviewUrl(
       cancelled = true;
       void next.then(({ url, streamed }) => !streamed && URL.revokeObjectURL(url), () => {});
     };
-    // `key` covers identity and version; the item object changes on every refresh.
+    // The item object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const current = body && state?.key === key ? state : null;
@@ -108,28 +107,6 @@ export function useLibraryDocument(
   return { file: current?.file ?? null, error: current?.error ?? null };
 }
 
-const MAX_PEAKS_BYTES = 60 * 1024 * 1024;
-
-export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): number[] | null {
-  const key = itemVersion(item);
-  const [state, setState] = useState<{ key: string; peaks: number[] | null } | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    fetchLibraryBlob(item, item.contentType, MAX_PEAKS_BYTES)
-      .then(decodePeaks)
-      .then(
-        ({ peaks }) => !cancelled && setState({ key, peaks }),
-        () => !cancelled && setState({ key, peaks: null }),
-      );
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled]);
-  return enabled && state?.key === key ? state.peaks : null;
-}
-
 export function useLibraryThumbnail(
   item: LibraryItem,
   enabled: boolean,
@@ -139,7 +116,7 @@ export function useLibraryThumbnail(
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    const { url: next, release } = acquireObjectUrl(key, () => fetchLibraryThumbnail(item));
+    const { url: next, release } = acquireObjectUrl(key, (signal) => fetchLibraryThumbnail(item, signal));
     next.then(
       (url) => !cancelled && setState({ key, url }),
       () => !cancelled && setState({ key, url: null }),

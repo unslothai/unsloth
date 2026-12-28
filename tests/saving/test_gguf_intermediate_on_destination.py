@@ -256,8 +256,60 @@ def test_projector_and_shards_are_all_placed_and_staging_removed(monkeypatch, tm
     assert {os.path.dirname(os.path.dirname(f)) for f in written} == {
         os.path.abspath(gguf_directory)
     }
-    assert sorted(os.listdir(gguf_directory)) == sorted(os.path.basename(f) for f in written)
+    assert sorted(os.listdir(gguf_directory)) == [
+        "MyModel.BF16-00001-of-00002.gguf",
+        "MyModel.BF16-00002-of-00002.gguf",
+        "mmproj-MyModel.BF16.gguf",
+    ]
+    assert sorted(os.path.basename(f) for f in files) == sorted(os.listdir(gguf_directory))
     assert os.listdir(cwd) == []
+
+
+def test_quantized_vlm_export_ends_with_a_prefixed_projector(monkeypatch, tmp_path):
+    _, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
+
+    def _convert(**kwargs):
+        names = [f"{kwargs['model_name']}.BF16.gguf", f"{kwargs['model_name']}.BF16-mmproj.gguf"]
+        for name in names:
+            with open(name, "wb") as handle:
+                handle.write(b"GGUF")
+        return names, True
+
+    quantized = []
+    _wire(monkeypatch, _convert, quantized)
+    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    for _ in range(2):
+        files, _, _ = save_mod.save_to_gguf(
+            model_name = "MyModel",
+            model_type = "llama",
+            model_dtype = "bfloat16",
+            model_directory = str(model_directory),
+            quantization_method = ["q4_k_m", "q8_0"],
+            is_vlm = True,
+        )
+    assert not any("mmproj" in os.path.basename(source) for source, _ in quantized)
+    # The printed example command uses [0] as the model and [-1] as the projector.
+    assert [os.path.basename(f) for f in files] == [
+        "MyModel.Q8_0.gguf",
+        "MyModel.Q4_K_M.gguf",
+        "mmproj-MyModel.BF16.gguf",
+    ]
+    assert sorted(os.listdir(gguf_directory)) == sorted(os.path.basename(f) for f in files)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("A.BF16-mmproj.gguf", "mmproj-A.BF16.gguf"),
+        ("A.F16-mmproj-00001-of-00002.gguf", "mmproj-A.F16-00001-of-00002.gguf"),
+        ("mmproj-A.BF16.gguf", "mmproj-A.BF16.gguf"),
+        ("a-mmproj-model.BF16.gguf", "a-mmproj-model.BF16.gguf"),
+    ],
+)
+def test_prefix_mmproj_names(tmp_path, name, expected):
+    (tmp_path / name).write_bytes(b"GGUF")
+    assert save_mod._prefix_mmproj_names([str(tmp_path / name)]) == [str(tmp_path / expected)]
+    assert os.listdir(tmp_path) == [expected]
 
 
 def test_interrupted_conversion_removes_the_staging_folder(monkeypatch, tmp_path):

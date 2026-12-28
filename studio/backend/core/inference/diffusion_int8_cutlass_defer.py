@@ -42,7 +42,7 @@ _PRICE_FLOOR = 0.005
 _FIRST_WAIT_MAX_S = 60.0
 _IDLE_S = 2.0
 _IDLE_MAX_S = 600.0
-# 0 = never drain into a back-to-back render, which would stall that render.
+# 0 = never drain into a back-to-back render, which would stall it.
 _MAX_RENDERS = 0
 _PER_RENDER = 1
 # how long a render waits for a resumable quota unit before that unit stops
@@ -148,7 +148,7 @@ def huge_pace_after() -> int:
 
 
 def first_wait_seconds() -> float:
-    """How long the render after the first image may wait for an eager race, from that image's end; 0 = never."""
+    """Longest wait of the render after the first image for an eager race, from that image's end; 0 = never."""
     raw = (os.environ.get(FIRST_WAIT_ENV) or "").strip()
     try:
         value = float(raw) if raw else _FIRST_WAIT_S
@@ -219,9 +219,8 @@ class _Job:
         promote_after: int = 0,
     ) -> None:
         self.index = index
-        # its units keep their finished steps when stopped (``schedule``)
         self.resumable = False
-        # its units start right after a render ends and give way to the next one (``eager``)
+        # units start right after a render ends and give way to the next one
         self.eager = False
         self.waited = False
         # units that gave way to a render in a row; past ``_PACE_YIELDS`` the job is ``paced``
@@ -256,7 +255,7 @@ _JOBS: dict = {}
 _STATE: dict = {
     "active": 0,
     "last_end": None,
-    "rendered": False,  # a render ended since the jobs were scheduled
+    "rendered": False,
     "running": False,
     "job": None,
     "refresh": False,  # winners landed since the last render began: it re-records its graphs
@@ -383,7 +382,6 @@ def hold(
     owner: Any = None,
     give_way: bool = False,
 ) -> None:
-    """give_way: the units yield to the first render."""
     if owner is None:
         owner = current_owner() or 0
     with _COND:
@@ -574,7 +572,7 @@ def _check_end(
     tri, cut_ = _CHECK["t"].get(key) or [], _CHECK["c"][key]
     if len(tri) < _CHECK_RENDERS or len(cut_) < _CHECK_RENDERS:
         return None
-    # the faster render of each side: what slows one render (a compile, a stalled host) is not the kernel
+    # each side's faster render: what slows one render (a compile, a stalled host) is not the kernel
     t_s, c_s = min(tri), min(cut_)
     fns = _CHECK["fn"]
     _check_clear()
@@ -725,7 +723,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
         paced = _paced_job() if job is None and not _STATE["active"] else None
         _STATE["waiting"] += 1
         if paced is not None:
-            # Wait for one whole unit: a unit cut at a budget starts over and may never end.
+            # Wait for one whole unit: one cut at a budget starts over and may never end.
             target = paced.finished + 1
             budget = entered + _FIRST_WAIT_MAX_S
             priced_wait = _paid(paced)
@@ -931,7 +929,7 @@ def render_end(
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
-            # Never pace while the check times its CUTLASS side: pacing skews it.
+            # Pacing skews the check's CUTLASS timings.
             check_on = _check_timing()
             eager_left, busy_now, gave_up = _eager_jobs(), _busy(), _STATE["gave_up"]
             for job in _JOBS.values():
@@ -1088,7 +1086,7 @@ class _SliceStop:
 
 
 def unit_stop() -> Any:
-    """None for units a render waits for: a stop adds syncs to the timings."""
+    """None for units a render waits for: a stop adds syncs to timings."""
     job = _STATE["job"]
     if race_idle() and _STATE["trickle"] and not _STATE["drain"]:
         return _SliceStop() if job is not None and job.resumable else None
@@ -1103,7 +1101,7 @@ def rendering() -> bool:
 
 
 def huge_unit_should_yield() -> bool:
-    """Paced 16384-row units run to the end: cut, they start over and never finish."""
+    """Paced 16384-row units run to the end: cut, they restart and never finish."""
     job = _STATE["job"]
     if job is not None and job.pace_after and job.drain and not job.cancelled:
         return False
@@ -1225,7 +1223,6 @@ def _worker() -> None:
                             (i for i, u in enumerate(job.units) if not _priced_out(job, u)), 0
                         )
                     unit = job.units.pop(at)
-                    # the last unit's quota passes to the finalizer
                     owed = (
                         job.drain
                         and unit is not job.before
@@ -1286,7 +1283,7 @@ def _worker() -> None:
                         job.gave_way = 0
                         job.finished += 1
                         if job.priced.pop(unit, None) and _STATE["waiting"]:
-                            # Charged before the next unit is picked on the same credit.
+                            # Charge before picking the next unit on the same credit.
                             job.credit -= took
                             job.charged = True
                 if not job.cancelled:
@@ -1362,7 +1359,7 @@ def _finish(job: _Job) -> None:
                 and not _CHECK["won"]
                 and not any(j.eager for j in _JOBS.values())
             ):
-                # Clear the check, or a later refresh times renders against these stale Triton samples and judges the plan.
+                # Clear the check, or a later refresh times renders against stale Triton samples and judges the plan.
                 _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _release_staged()

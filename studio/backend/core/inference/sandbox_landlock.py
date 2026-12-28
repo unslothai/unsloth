@@ -15,7 +15,7 @@ _NR_LANDLOCK_CREATE_RULESET = 444
 _NR_LANDLOCK_RESTRICT_SELF = 446
 _LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
 _LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET = 1 << 0
-# An older kernel answers E2BIG to this size.
+# Older kernels answer E2BIG to this size.
 _RULESET_ATTR = struct.pack("=QQQ", 0, 0, _LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET)
 _PR_SET_NO_NEW_PRIVS = 38
 _RULESET_ATTR_BUFFER = ctypes.create_string_buffer(_RULESET_ATTR, len(_RULESET_ATTR))
@@ -34,7 +34,7 @@ except (OSError, TypeError, AttributeError):  # pragma: no cover
 
 @functools.lru_cache(maxsize = 1)
 def abstract_scope_supported() -> bool:
-    """Probed in a child because restrict_self is irreversible."""
+    """Probed in a child: restrict_self is irreversible."""
     if _libc is None:
         return False
     if not _abi_reports_scope():
@@ -145,7 +145,7 @@ def with_abstract_scope(preexec_fn: "Callable[[], None] | None") -> "Callable[[]
 
 
 def scoped_preexec(preexec_fn: "Callable[[], None] | None") -> "Callable[[], None] | None":
-    """Queries the ABI live: a cached probe timeout would report False where the scope applies."""
+    """Queries the ABI live: a cached probe timeout would wrongly report False."""
     if not _abi_reports_scope():
         return preexec_fn
     return with_abstract_scope(preexec_fn)

@@ -198,10 +198,10 @@ test("retained block and sandbox changes move Streamdown's render identity", () 
   assert.ok(streamdown, "chat <Streamdown> is missing");
   assert.equal(
     jsxAttribute(streamdown, "key")?.initializer?.getText(source),
-    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${cut}`}",
+    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${citations?.numbers.join() ?? \"\"}:${cut}`}",
   );
   assert.match(
     source.getText(),
-    /const sandboxSession =\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\);/,
+    /const sandboxSession = useSideSession\(\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\),\s*\);/,
   );
 });

@@ -505,7 +505,7 @@ test("a stalled reply is reported to the prompt queue, which nothing else would 
   );
   assert.match(
     readText("../src/features/chat/runtime-provider.tsx"),
-    /if \(followStalled\) notifyPromptQueueRunFailed\(threadId\);/,
+    /if \(followStalled \|\| tokenLimit\) notifyPromptQueueRunFailed\(threadId\);/,
   );
 });
 

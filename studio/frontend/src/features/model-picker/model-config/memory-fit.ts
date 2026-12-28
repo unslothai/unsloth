@@ -572,7 +572,7 @@ export function resolveKvNote(estimate: {
 }, tr: MemoryTranslate): string {
   return [
     estimate.cacheTypeKv ?? "f16",
-    // Off the wire: toLocaleString() on null throws and would take the panel down.
+    // Off the wire: toLocaleString() on null would crash the panel.
     tr("modelConfigPage.memoryEstimate.notes.tokens", {
       count: Number.isFinite(estimate.nCtx) ? Math.max(0, estimate.nCtx).toLocaleString() : "0",
     }),

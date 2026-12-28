@@ -10,6 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 
+from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_adaln_precompute as ap  # noqa: E402
 
 DTYPES = [torch.float32, torch.bfloat16]
@@ -501,6 +502,189 @@ def test_baked_lora_load_declines():
     pipe = _keep(_Pipe(torch.linspace(1000.0, 30.0, 4)))
     pipe._unsloth_loras = (("a", "x.safetensors", 1.0),)
     assert ap.install(model, pipe, requested = ap.MODE_ON) is False
+
+
+def _int8_with_loras(
+    build,
+    targets,
+    dora = False,
+    quantize = True,
+):
+    peft = pytest.importorskip("peft")
+    quant = pytest.importorskip("torchao.quantization")
+    model = build().to(torch.bfloat16)
+    for seed, name in enumerate(("a", "b")):
+        cfg = peft.LoraConfig(r = 2, lora_alpha = 4, target_modules = targets, use_dora = dora)
+        model.add_adapter(cfg, adapter_name = name)
+        torch.manual_seed(seed)
+        for m in model.modules():
+            if name in getattr(m, "lora_B", {}):
+                torch.nn.init.normal_(m.lora_B[name].weight, std = 0.2)
+    model.set_adapters(["a", "b"], [1.0, 0.5])
+    if quantize:
+        quant.quantize_(
+            model,
+            quant.Int8DynamicActivationInt8WeightConfig(),
+            filter_fn = lambda m, n: type(m) is torch.nn.Linear
+            and ".attn.to_" in n
+            and "lora" not in n,
+        )
+    pipe = _pipe(4)
+    pipe.transformer = model.eval()
+    pipe.components = {"transformer": model}
+    pipe._unsloth_loras = (("a", "a.safetensors", 1.0), ("b", "b.safetensors", 0.5))
+    pipe._unsloth_loras_baked = True
+    return model, pipe
+
+
+_LORA_FLUX = r".*\.(to_q|to_k|norm1\.linear|norm\.linear|proj_mlp)"
+_LORA_QWEN = r".*\.(to_q|to_k|img_mod\.1|txt_mod\.1)"
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_quantized_load_with_loras_frees_the_modulation_layers(family):
+    build, targets, calls = (
+        (_flux, _LORA_FLUX, _flux_calls(torch.bfloat16))
+        if family == "flux"
+        else (_qwen, _LORA_QWEN, _qwen_calls(torch.bfloat16))
+    )
+    stock, stock_pipe = _int8_with_loras(build, targets)
+    model, pipe = _int8_with_loras(build, targets)
+    full = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert ap.install(model, pipe, offloaded = True)
+    left = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert left < 0.8 * full
+    lora = [n for n, _p in model.named_parameters() if "lora_B" in n]
+    assert lora == [n for n, _p in stock.named_parameters() if "lora_B" in n]
+    before = ap.COUNTS["rows_computed"]
+    for m, p in ((stock, stock_pipe), (model, pipe)):
+        assert D._pin_baked_lora_scales(p, "cpu") == len(lora)
+    seen = []
+    for weights in ({"a": 1.0, "b": 0.5}, {"a": 0.3, "b": 0.0}, {}, {"a": 0.8, "b": 1.2}):
+        for p in (stock_pipe, pipe):
+            assert D._set_pinned_lora_scales(p, weights)
+            D._bypass_zero_baked_loras(p, weights)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+    assert ap.COUNTS["rows_computed"] - before == 4  # one per step: the rows hold no adapter
+    assert ap.uninstall(model)
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_loras_that_keep_the_modulation_layers(monkeypatch):
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    assert ap.install(model, pipe, offloaded = True, resident = True) is False
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX, quantize = False)
+    assert ap.install(model, pipe, offloaded = True) is False
+    model, pipe = _int8_with_loras(_flux, r".*(to_q|timestep_embedder\.linear_1)")
+    assert ap.install(model, pipe, offloaded = True) is False
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    monkeypatch.setenv(ap.LORA_ENV, "0")
+    assert ap.install(model, pipe, offloaded = True) is False
+
+
+def test_the_loader_tells_which_plans_keep_the_denoiser_resident():
+    import ast
+    import inspect
+
+    from core.inference import diffusion_memory as dm
+
+    calls = [
+        n
+        for n in ast.walk(ast.parse(inspect.getsource(D)))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "adaln_precompute.install"
+    ]
+    assert len(calls) == 1
+    passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+    assert passed["resident"] == "plan_keeps_transformer_resident(plan)"
+    target = types.SimpleNamespace(supports_model_cpu_offload = True)
+    for total, resident in ((32607, True), (24564, False), (16303, False)):
+        plan = dm.plan_diffusion_memory(
+            target = target,
+            device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", total - 1000, total),
+            model_dense_mib = 22019,
+            companion_dense_mib = 9536,
+            text_encoder_dense_mib = 9346,
+            runtime_headroom_mib = 8192,
+        )
+        assert plan.offload_policy == dm.OFFLOAD_GROUP
+        assert dm.plan_keeps_transformer_resident(plan) is resident
+
+
+def test_only_a_new_prompt_moves_the_modulation_weights():
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    _run(model, calls)
+    passes = ap.COUNTS["weight_passes"]
+    _run(model, calls)
+    assert ap.COUNTS["weight_passes"] == passes
+    _run(model, [{**c, "pooled_projections": c["pooled_projections"] + 1} for c in calls])
+    assert ap.COUNTS["weight_passes"] > passes
+
+
+@pytest.mark.parametrize("loras", [False, True])
+def test_an_install_that_fails_halfway_puts_the_layers_back(monkeypatch, loras):
+    if loras:
+        model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    else:
+        model, pipe = _flux().to(torch.bfloat16), _pipe(4)
+    calls = _flux_calls(torch.bfloat16)
+    ref, names = _run(model, calls), [n for n, _m in model.named_modules()]
+    real, left = ap._to_host, [2]
+
+    def full(mod, pin):
+        if not left[0]:
+            raise RuntimeError("not enough memory")
+        left[0] -= 1
+        return real(mod, pin)
+
+    monkeypatch.setattr(ap, "_to_host", full)
+    with pytest.raises(RuntimeError, match = "not enough memory"):
+        ap.install(model, pipe, offloaded = True)
+    assert [n for n, _m in model.named_modules()] == names
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_lokr_wrappers_on_a_lora_layer_stay_live():
+    from core.inference import diffusion_lora_files as lf
+
+    built = [_int8_with_loras(_flux, _LORA_FLUX) for _ in range(2)]
+    krons = []
+    for model, _p in built:
+        layer = model.transformer_blocks[0].norm1.linear
+        base = layer.get_base_layer()
+        gen = torch.Generator().manual_seed(3)
+        w1 = torch.randn(2, 2, generator = gen)
+        w2 = torch.randn(base.out_features // 2, base.in_features // 2, generator = gen)
+        krons.append(lf.KronAdapter(model, layer, w1, w2, 0.5))
+    (stock, _sp), (model, pipe) = built
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    wrapper = model.transformer_blocks[0].norm1.linear
+    assert isinstance(wrapper.base_layer.base_layer, ap.AdaLNTable)
+    seen = []
+    for strength in (1.0, 0.0, 0.4):
+        for kron in krons:
+            kron.set_weight(strength)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+
+
+def test_dora_modulation_layers_stay_live():
+    stock, _p = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    assert not isinstance(model.transformer_blocks[0].norm1.linear.base_layer, ap.AdaLNTable)
+    assert isinstance(model.transformer_blocks[0].norm1_context.linear, ap.AdaLNTable)
+    assert all(torch.equal(a, b) for a, b in zip(_run(stock, calls), _run(model, calls)))
 
 
 def test_sequential_cpu_offload_restore_keeps_weights_and_renders():

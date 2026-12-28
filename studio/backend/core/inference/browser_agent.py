@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from loggers import get_logger
+from utils import network_firewall
 
 logger = get_logger(__name__)
 
@@ -703,17 +704,22 @@ def _read_inside(full: str, workdir: str) -> Optional[bytes]:
 
 
 def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
+    from utils.paths.path_utils import is_share_outside
+
     from .tools import resolve_sandbox_workdir
 
-    workdir = os.path.realpath(resolve_sandbox_workdir(session_id))
+    named = resolve_sandbox_workdir(session_id)
+    workdir = os.path.realpath(named)
     expanded = os.path.expanduser(path)
-    full = os.path.realpath(
-        expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
-    )
-    try:
-        inside = os.path.commonpath([workdir, full]) == workdir
-    except ValueError:
-        inside = False
+    inside = not is_share_outside(expanded, named, workdir, pathmod = os.path)
+    if inside:
+        full = os.path.realpath(
+            expanded if os.path.isabs(expanded) else os.path.join(workdir, expanded)
+        )
+        try:
+            inside = os.path.commonpath([workdir, full]) == workdir
+        except ValueError:
+            inside = False
     if not inside:
         raise ValueError(
             f"{path} is outside the workspace, and the browser opens only files in it "
@@ -779,6 +785,10 @@ def normalize_navigation_url(
     problem = _host_problem(host)
     if problem:
         raise ValueError(f"{problem}, and the browser only opens public sites.")
+    if network_firewall.decide(hostname) == "deny":
+        raise ValueError(
+            f"{hostname} is not an allowed website (Settings > Security), so the browser can't open it."
+        )
     parsed = urlsplit(url)
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     ok, reason, _ips = _validate_and_resolve_host(hostname, port)
@@ -1018,9 +1028,11 @@ def format_result(
                 f"Error: the page went to {problem}, so its content is withheld. "
                 "Navigate to a public site."
             )
-    if url.lower().startswith(("http://", "https://")) and website_policy:
+    if url.lower().startswith(("http://", "https://")) and (
+        website_policy or network_firewall.blocked_domains() or network_firewall.confines_code()
+    ):
         allowed, _reason, host = check_url_access(url, website_policy)
-        if not allowed:
+        if not allowed or network_firewall.decide(host) == "deny":
             return (
                 f"Error: the page went to {host or 'a site'}, which the website access policy "
                 "disallows, so its content is withheld. Navigate somewhere else."
@@ -1162,8 +1174,13 @@ def execute_browser_tool(
                     "id": action_id,
                     "session_id": session_id or "",
                     **request,
-                    "allowed_domains": list(policy["allowedDomains"]),
-                    "blocked_domains": list(policy["blockedDomains"]),
+                    "allowed_domains": network_firewall.panel_allowed_domains(
+                        policy["allowedDomains"]
+                    ),
+                    "blocked_domains": [
+                        *policy["blockedDomains"],
+                        *network_firewall.blocked_domains(),
+                    ],
                     # The tab drops an unanswered question once this side stops waiting, so a late Allow can't run.
                     "timeout_s": wait,
                 }

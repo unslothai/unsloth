@@ -32,6 +32,9 @@ _WS = "_unsloth_decode_working_set"
 # On the swap: (working set, KV rows at the end) of the running generate, for before_cache_growth.
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
+_RETURN = "_unsloth_layers_return"
+# Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
+_RETURN_PAYBACK = 5
 
 
 def _enabled():
@@ -305,6 +308,34 @@ def _lift_shortfall(swapper, budget):
     return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
 
 
+def _layers_fit_again(swapper, room):
+    experts = swapper._experts
+    layers = getattr(experts, "layers", None)
+    if (
+        not layers
+        or getattr(swapper, "_disk_tier", None) is not None
+        or len(getattr(experts, "scratch_stacks", ())) != 1
+        or not hasattr(swapper, "lift")
+    ):
+        return False
+    stacks = [sum(e.experts * sum(e.row_bytes) for e in entry) for entry in layers]
+    held = sum(t.numel() * t.itemsize for entry in layers for e in entry for t in e.cache)
+    ((_, scratch),) = experts.scratch_stacks.items()
+    return sum(stacks) <= room + held + scratch * max(stacks)
+
+
+def _return_layers(swapper, room):
+    """The first return is free; later ones wait, or large and small generates in turn copy all layers each time."""
+    fits = _layers_fit_again(swapper, room)
+    state = swapper.__dict__.get(_RETURN)
+    if state is None:
+        return fits
+    state["small"] = fits
+    if not fits:
+        state["waited"] = 0.0
+    return fits and state["waited"] >= _RETURN_PAYBACK * state["cost"]
+
+
 def _promote(
     model,
     swapper,
@@ -316,6 +347,10 @@ def _promote(
     lift_need = need if lift_need is None else min(need, lift_need)
     torch.cuda.empty_cache()
     free = _usable_bytes(model, device)
+    if _caches_experts(swapper) and _return_layers(swapper, free - lift_need):
+        swapper.__dict__[_RETURN] = {"cost": 0.0, "waited": 0.0, "began": time.perf_counter()}
+        demote_for_training(model)
+        free = _usable_bytes(model, device)
     if free < need and _caches_experts(swapper):
         # The cache of experts goes first: the other weights stay for this generate.
         swapper._experts.drop_cache()
@@ -416,6 +451,32 @@ def _lift_experts(swapper, budgets):
     return lift(budgets) if lift is not None and _expert_cache_on() else 0
 
 
+def _park_for_expert_cache(swapper, experts, rows, new_tokens):
+    make_room = swapper.__dict__.get("_unsloth_make_room")
+    if (
+        not make_room
+        or rows < 4
+        or new_tokens < 64
+        or getattr(swapper, "_disk_tier", None) is not None
+        or os.environ.get("UNSLOTH_PARK_FOR_EXPERT_CACHE", "1") == "0"
+        or len(getattr(experts, "per_slot", ())) != 1
+        or experts.cached
+    ):
+        return None
+    ((device, per_slot),) = experts.per_slot.items()
+    count = experts.first.experts
+    if count < 64 or any(e.experts != count for entry in experts.layers for e in entry):
+        return None
+    key = (rows, new_tokens, per_slot, count)
+    previous, traffic = swapper.__dict__.pop("_unsloth_expert_reads", (None, 0))
+    # A slot holds one expert in each layer. Two optimizer transfers pay off only after a rollout with many reads.
+    if previous == key and traffic >= 12 * 16 * per_slot:
+        room = experts.spare(device)
+        if 0 <= room <= per_slot * (count // 4):
+            make_room(16 * per_slot, max_bytes = min(traffic // 12, per_slot * (count // 2)))
+    return key, experts.stats["bytes"] + per_slot * count
+
+
 def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
     kv = _kv_bytes(model, rows, prompt_len + new_tokens) - _kv_bytes(model, rows, prompt_len)
     return lambda device: _usable_bytes(model, device) - int((kv + floor) * _MARGIN)
@@ -460,6 +521,12 @@ def demote_for_training(model):
         # GRPO sizes its mini-batches by the card's free bytes, which exclude blocks the allocator caches.
         torch.cuda.empty_cache()
     return moved, nbytes
+
+
+def whole_layers_for_export(model):
+    """While experts are cached, their stacks hold other layers' rows, which an older unsloth_zoo exports."""
+    if isinstance(model, torch.nn.Module) and cached_experts(model) is not None:
+        demote_for_training(model)
 
 
 def _after_out_of_memory(swapper):
@@ -603,6 +670,10 @@ def generate_with_decode_promote(generate, for_training = None):
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need)
+        returned = swapper.__dict__.get(_RETURN) or {}
+        if "began" in returned:
+            returned["cost"] = time.perf_counter() - returned.pop("began")
+        waits = time.perf_counter() if returned.pop("small", False) else None
         if moved:
             _demote_on_train(self)
             still = sum(getattr(b, "disk", None) is not None for b in swapper.blocks)
@@ -617,6 +688,7 @@ def generate_with_decode_promote(generate, for_training = None):
                 self, rows, prompt_len, new_tokens, _floor_bytes(swapper)
             )
             experts.prompt_peak = 0
+            sample = _park_for_expert_cache(swapper, experts, rows, new_tokens)
         base = torch.cuda.memory_allocated(device)
         peak = [base]
         # The allocator's high-water mark counts for this call only if it set a new one.
@@ -677,10 +749,19 @@ def generate_with_decode_promote(generate, for_training = None):
             if rng is not None:
                 _set_rng_state(rng)
             return generate(self, *args, **kwargs)
+        if waits is not None:
+            returned["waited"] += time.perf_counter() - waits
         if promoted and _eager_redos() > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
         if experts is not None:
+            if sample is not None:
+                # Discount a full prefill. Keep only scalars, never the reader or an optimizer reference.
+                shape, start_bytes = sample
+                swapper._unsloth_expert_reads = (
+                    shape,
+                    max(0, experts.stats["bytes"] - start_bytes),
+                )
             # The cache of experts grew into what the prompt left: only the prompt's own peak counts.
             if experts.prompt_peak <= prior_peak:
                 return output

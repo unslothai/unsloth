@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""VLM DPO on TRL < 0.29: legacy rows drop patch rows and image_grid_thw."""
-
 from __future__ import annotations
 
 import ast

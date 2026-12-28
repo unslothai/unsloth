@@ -31,7 +31,7 @@ function readEfforts(storage: EffortStorage | null): Record<string, string> {
       );
     }
   } catch {
-    // A broken legacy map must not hide newer entries.
+    // Bad legacy map: keep newer entries.
   }
   try {
     for (let index = 0; index < storage.length; index += 1) {
@@ -44,7 +44,7 @@ function readEfforts(storage: EffortStorage | null): Record<string, string> {
       else delete efforts[modelId];
     }
   } catch {
-    // Keep entries already read when storage becomes unavailable.
+    // Keep those read.
   }
   return efforts;
 }
@@ -65,10 +65,10 @@ export function createModelReasoningEffortStore(storage: EffortStorage | null) {
         if (effort) Object.assign(next, { [modelId]: effort });
         else delete next[modelId];
         try {
-          // Per-model keys keep writes from erasing pins; empty entries stop a legacy pin returning.
+          // Per-model keys stop writes erasing pins; empty ones block a legacy pin.
           storage?.setItem(`${MODEL_KEY_PREFIX}${modelId}`, effort ?? "");
         } catch {
-          // Keep the choice for this session.
+          // Keep for this session.
         }
         return { effortByModel: next };
       }),

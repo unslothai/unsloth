@@ -9,14 +9,16 @@ import re
 import shlex
 import sys
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Mapping, Optional
-from urllib.parse import urlsplit
+from typing import Mapping, NamedTuple, Optional
+from urllib.parse import quote, urlsplit
 
 from core.inference.mcp_client import join_stdio_command, parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
 
-_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
-_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.S)
+# An unclosed string or comment is kept whole: failing there would rescan the rest from every quote.
+_STRING = r'"(?:\\.|[^"\\])*(?:"|\\?\Z)'
+_COMMENT = re.compile(rf"//[^\n]*|/\*.*?\*/|({_STRING}|/\*.*)", re.S)
+_TRAILING_COMMA = re.compile(rf"({_STRING})|,(?=\s*[}}\]])", re.S)
 _ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 _NOT_A_NAME = frozenset({"mcp", "server", "servers", "mcp-server", "latest", "sse", "api", "www"})
 _UNREADABLE = (
@@ -54,8 +56,15 @@ def _load_toml(text: str) -> Optional[dict]:
     return _codex_servers(config, []) if isinstance(config.get("mcp_servers"), dict) else None
 
 
+def _host(link: str) -> str:
+    try:
+        return urlsplit(link).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _name_from_url(url: str) -> str:
-    host = urlsplit(url).hostname or "App"
+    host = _host(url) or "App"
     if ":" in host or re.fullmatch(r"[\d.]+", host):
         return host
     labels = [label for label in host.split(".") if label not in _NOT_A_NAME]
@@ -118,17 +127,108 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
     return (positional[0] if positional else None), positional[1:], env, headers
 
 
-def program(url: str, local: bool) -> str:
-    if not local:
-        return urlsplit(url).hostname or url
+_RUNNERS = {
+    "npx": (1, "npm"),
+    "bunx": (1, "npm"),
+    "npm exec": (2, "npm"),
+    "npm x": (2, "npm"),
+    "pnpm dlx": (2, "npm"),
+    "yarn dlx": (2, "npm"),
+    "bun x": (2, "npm"),
+    "uvx": (1, "PyPI"),
+    "uv tool run": (3, "PyPI"),
+    "pipx run": (2, "PyPI"),
+    "docker run": (2, "Docker"),
+    "podman run": (2, "Docker"),
+}
+_NAMES_PACKAGE = {"npm": {"--package", "-p"}, "PyPI": {"--from", "--spec"}, "Docker": set()}
+_TAKES_VALUE = {
+    "npm": set("--registry --cache -c --call -w --workspace".split()),
+    "PyPI": set(
+        "-w --with --with-editable --with-requirements -p --python --index --default-index -i "
+        "--index-url --extra-index-url -f --find-links --env-file --cache-dir --config-file "
+        "--directory --project --prerelease --resolution --exclude-newer --pip-args".split()
+    ),
+    "Docker": set(
+        "-e --env --env-file -v --volume --mount --name --network --net -p --publish -u --user "
+        "-w --workdir --entrypoint --platform --pull -l --label --memory -m --cpus --add-host "
+        "--gpus --device --cap-add --cap-drop --security-opt --shm-size --tmpfs -h --hostname "
+        "--restart --runtime --dns --ulimit --log-driver".split()
+    ),
+}
+_OTHER_SOURCE = set(
+    "--registry --index --default-index -i --index-url --extra-index-url -f --find-links".split()
+)
+_ALONE = {
+    "npm": set(
+        "-y --yes --no-install -q --quiet --silent --prefer-offline --offline --bun".split()
+    ),
+    "PyPI": set("-q --quiet -v --verbose --isolated --no-cache --refresh --offline -U".split()),
+    "Docker": set(
+        "-i --interactive -t --tty -it -ti --rm -d --detach --init --read-only --privileged".split()
+    ),
+}
+
+
+def package(url: str) -> tuple[Optional[str], Optional[str]]:
     try:
         argv = parse_stdio_command(url)
-        return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, _name_from_command(argv))))
+    except ValueError:
+        return None, None
+    words = [re.sub(r"\.(exe|cmd)$", "", PureWindowsPath(argv[0]).name.lower())] + argv[1:]
+    length, registry = next(
+        (_RUNNERS[key] for n in (3, 2, 1) if (key := " ".join(words[:n])) in _RUNNERS), (0, None)
+    )
+    if registry is None:
+        return None, None
+    rest, source = iter(words[length:]), registry
+    for word in rest:
+        flag, joined, value = word.partition("=")
+        if flag in _NAMES_PACKAGE[registry]:
+            word = value if joined else next(rest, "")
+        elif word.startswith("-"):
+            if not joined and flag in _TAKES_VALUE[registry]:
+                value = next(rest, "")
+            elif not joined and word not in _ALONE[registry]:
+                break
+            if registry != "Docker" and flag in _OTHER_SOURCE:
+                source = _host(value) or source
+            continue
+        return re.sub(r"//[^/@]*@", "//", word) or None, source
+    return None, source
+
+
+def program(url: str, local: bool) -> str:
+    if not local:
+        return _host(url) or url
+    try:
+        argv = parse_stdio_command(url)
     except (ValueError, IndexError):
         return ""
+    name = package(url)[0] or _name_from_command(argv)
+    # Shown in lists: a link can hold a key, and a folder is private.
+    if "://" in name:
+        name = _host(name)
+    elif re.match(r"[./~\\]|[A-Za-z]:[\\/]|file:", name):
+        name = re.split(r"[\\/]", name.rstrip("\\/"))[-1]
+    return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
+
+
+_PACKAGE_PAGES = (
+    (r"(?:www\.)?npmjs\.com/package/((?:@[\w.-]+/)?[\w.-]+)(?:/v/([\w.+-]+))?", "npx -y ", "@"),
+    (r"pypi\.org/(?:project|p)/([\w.-]+)(?:/([\w.+!-]+))?", "uvx ", "=="),
+)
+
+
+def _package_page(text: str) -> str:
+    for page, command, pinned in _PACKAGE_PAGES:
+        if match := re.fullmatch(rf"https?://{page}/?(?:[?#]\S*)?", text, re.I):
+            return command + match[1] + (pinned + match[2] if match[2] else "")
+    return text
 
 
 def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
+    text = _package_page(text)
     if re.fullmatch(r"https?://\S+", text, re.I):
         return ParsedMcpEntry(_name_from_url(text), text, None, False)
     argv = _split_command(text)
@@ -149,7 +249,7 @@ def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
 
 
 _PLACEHOLDER = re.compile(
-    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b.*)|x{4,}|\.{3}|(?i:YOUR_\w+|\w+_HERE)"
+    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b)|x{4}|\*{3}|\.{3}|(?i:YOUR_\w|\w_HERE)"
 )
 
 
@@ -170,12 +270,97 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
     return entry
 
 
+_REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
+_SETS_NAME = re.compile(r'"([A-Z][A-Z0-9_]*)(?=")|(?m:^|[{,])[^\S\n]*([A-Z][A-Z0-9_]*)(?=\s*=)')
+
+# "KEY": "${KEY}" sets nothing.
+_SELF_REFERENCE = re.compile(r"""(\b([A-Z][A-Z0-9_]*)"?\s*[:=]\s*["'][^"']*?)\$\{(?:env:)?\2\}""")
+
+
+def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
+    text = _SELF_REFERENCE.sub(
+        lambda match: match[0] if match[2] in env else f"{match[1]}<{match[2]}>", text
+    )
+    known = {match[1] or match[2] for match in _SETS_NAME.finditer(text)}
+    return _REFERENCE.sub(
+        lambda match: match[0] if match[1] in env or match[1] in known else f"<{match[1]}>", text
+    )
+
+
+class Blank(NamedTuple):
+    text: str
+    kind: str
+
+
+_BLANK_FOLDER = (
+    r"(?:(?:(?:(?<!\w)[A-Z]:|~|\.{1,2})?[\\/]|(?<![\w.\\/-]))(?:[\w.-]{1,64}[\\/]){0,8}?path[\\/]to[\\/]"
+    r"|(?:[A-Z]:[\\/]Users|/Users|/home)[\\/](?:username|you\b|your[\w-]*|<[^<>]+>))"
+)
+_BLANK_PATH = re.compile(
+    rf"(?:^|(?<==)){_BLANK_FOLDER}(?:[^\s,:;\"']| (?!-))*|{_BLANK_FOLDER}[^\s,:;\"']*", re.I
+)
+_BLANK_VALUE = re.compile(r"<[^<>\s=][^<>]*>|\$?\{[A-Za-z][\w-]*\}|(?<![\w-])your[_-][\w-]+", re.I)
+_FOLDER_WORDS = re.compile(r"folder|dir|path|repo(?!rt)|workspace|vault", re.I)
+
+
+def _blanks_in(text: str) -> list[Blank]:
+    found = []
+    web = re.search(r"://[^/]", text)
+    for match in () if web else _BLANK_PATH.finditer(text):
+        last = re.split(r"[\\/]", match[0].rstrip("\\/"))[-1]
+        found.append(Blank(match[0], "path" if re.search(r"\.\w{1,5}$", last) else "folder"))
+    rest = text if web else _BLANK_PATH.sub(" ", text)
+    for match in _BLANK_VALUE.finditer(rest):
+        found.append(Blank(match[0], "folder" if _FOLDER_WORDS.search(match[0]) else "value"))
+    return found
+
+
+def blanks(entry: ParsedMcpEntry) -> list[Blank]:
+    try:
+        program, *parts = parse_stdio_command(entry.url) if entry.is_stdio else ["", entry.url]
+    except ValueError:
+        return []
+    own = {f"${{{name}}}" for name in entry.headers or {}} if entry.is_stdio else set()
+    # The program is a file, never a folder to choose.
+    found = {
+        blank.text: blank._replace(kind = "path") if blank.kind == "folder" else blank
+        for blank in _blanks_in(program)
+    }
+    for blank in (blank for part in parts for blank in _blanks_in(part)):
+        found.setdefault(blank.text, blank)
+    return [blank for text, blank in found.items() if text not in own]
+
+
+def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
+    wanted = {
+        blank.text: values[blank.text].strip()
+        for blank in blanks(entry)
+        if values.get(blank.text, "").strip()
+    }
+    if not wanted:
+        return entry
+    names = re.compile("|".join(map(re.escape, sorted(wanted, key = len, reverse = True))))
+
+    def filled(part: str, encode: bool = False) -> str:
+        return names.sub(
+            lambda match: quote(wanted[match[0]], safe = ":") if encode else wanted[match[0]], part
+        )
+
+    if entry.is_stdio:
+        entry.url = join_stdio_command([*map(filled, parse_stdio_command(entry.url))])
+    else:
+        entry.url = filled(entry.url, encode = True)
+    return entry
+
+
 def parse_paste(
     text: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
-    text = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", text or "").strip().lstrip("\ufeff")
+    text = re.sub(r"^\s*```[\w-]*\s*\n|\n[^\S\n]*```\s*$", "", text or "").strip().lstrip("\ufeff")
     if not text:
         return [], []
+    if env is not None:
+        text = ask_for_unset(text, env)
     config = _load_json(text) if re.match(r"[{\"/]", text) else None
     if config is None and "mcp_servers" in text:
         config = _load_toml(text)

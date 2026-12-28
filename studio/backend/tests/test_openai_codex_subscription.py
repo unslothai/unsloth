@@ -1501,7 +1501,7 @@ def test_persisting_a_new_account_drops_the_plan_catalog(monkeypatch):
     monkeypatch.setattr(
         codex_auth.credential_secrets,
         "get_secret",
-        lambda _kind, provider_id: stored.get(provider_id),
+        lambda _kind, provider_id, **_: stored.get(provider_id),
     )
 
     def _bundle(account_id):

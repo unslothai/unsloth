@@ -1415,6 +1415,17 @@ def test_prose_citations_without_code_are_unchanged():
     )
 
 
+@pytest.mark.parametrize("gap", ["", " ", "\n"])
+def test_a_cube_root_is_not_a_citation(gap):
+    sources = [{"url": f"https://{name}.com", "title": name} for name in "abc"]
+    root = r"$\sqrt" + gap + "[3]{V}$"
+    report = f"The radius is {root} [3], and \\[ d = \\sqrt[2]{{A}} \\] holds [2]."
+    assert _validate_report_sources(report, sources) == (
+        f"The radius is {root} [c](https://c.com), "
+        "and \\[ d = \\sqrt[2]{A} \\] holds [b](https://b.com)."
+    )
+
+
 def _install_probe_backends(monkeypatch, llama, native) -> None:
     """Pass an exception as a backend to make its probe raise."""
 
@@ -3272,8 +3283,11 @@ def _send_attempts(
     attempts, waits = [], []
     clock, waited = {"t": 0.0}, {"t": 0.0}
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
     async def _sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         if delay and delay > 0.25:
             if on_wait is not None:
                 on_wait(clock["t"])

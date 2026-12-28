@@ -15,10 +15,18 @@ from core.inference import llama_cpp, tools
 from core.inference.context_window import (
     Shortened,
     compact_completed_tool_arguments,
+    compact_newest_tool_arguments,
     evicted_messages,
 )
 from core.rag import conversation_archive
 from state import tool_policy
+from state.tool_approvals import (
+    DECISION_ANSWERED,
+    DECISION_CONNECTION_CHANGED,
+    DECISION_EXPIRED,
+    DECISION_UNATTENDED,
+    denied_tool_message,
+)
 from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _sse, _tool_call_sse
 from test_turn_record import loop
 
@@ -69,7 +77,15 @@ def _count(messages, *_args, **_kwargs):
     return 300 + sum(len(json.dumps(m)) // 4 for m in messages)
 
 
-def _loop(monkeypatch, streams, messages, window, result, **kwargs):
+def _loop(
+    monkeypatch,
+    streams,
+    messages,
+    window,
+    result,
+    context_overflow = "truncate_oldest",
+    **kwargs,
+):
     archived, payloads = [], []
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
     monkeypatch.setattr(llama_cpp, "_search_recall", lambda *_a, **_k: None)
@@ -89,7 +105,7 @@ def _loop(monkeypatch, streams, messages, window, result, **kwargs):
         backend.generate_chat_completion_with_tools(
             messages = messages,
             tools = [tools.PYTHON_TOOL],
-            context_overflow = "truncate_oldest",
+            context_overflow = context_overflow,
             thread_id = "t",
             max_tool_iterations = 12,
             **kwargs,
@@ -207,3 +223,120 @@ def test_the_notes_after_a_reset_show_a_declined_long_call_in_short(monkeypatch)
     assert "new-0" not in code, "never reset"
     assert "refused before it ran" in code["new-2"] and _CODE not in code["new-2"]
     assert any("did not run" in str(m.get("content")) for m in sent if m["role"] == "tool")
+
+
+def _declined(
+    monkeypatch,
+    code,
+    window,
+    verdict = "deny",
+):
+    verdicts = iter([verdict])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [_round(("new-0", code)), _round(("new-1", "print(1)")), _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        window,
+        "1",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    return [_code(payload["messages"])["new-0"] for payload in payloads[1:]]
+
+
+def test_a_declined_call_stays_whole_while_there_is_room(monkeypatch):
+    # The marker in its place came back as the next command of a small model.
+    assert _declined(monkeypatch, _CODE, 32768) == [_CODE, _CODE]
+
+
+def test_a_declined_call_without_room_is_shortened(monkeypatch):
+    first, second = _declined(monkeypatch, _CODE * 3, 4096)
+    assert "refused before it ran" in first and first == second
+
+
+def test_a_declined_call_gives_way_once_later_results_fill_the_window(monkeypatch):
+    verdicts = iter(["deny"])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    code = _CODE + _CODE[:2200]
+    streams = [_round((f"new-{n}", f"print({n})" if n else code)) for n in range(8)]
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [*streams, _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        4096,
+        "record\n" * 250,
+        context_overflow = "error",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    assert _code(payloads[1]["messages"])["new-0"] == code
+    assert "refused before it ran" in _code(payloads[-1]["messages"])["new-0"]
+    assert max(_count(payload["messages"]) for payload in payloads) <= 4096
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [DECISION_ANSWERED, DECISION_EXPIRED, DECISION_UNATTENDED, DECISION_CONNECTION_CHANGED],
+)
+def test_a_call_that_was_not_allowed_is_never_shown_as_run(reason):
+    pair = _exchange("one", _CODE, denied_tool_message(reason))
+    assert compact_completed_tool_arguments(pair) == (pair, 0)
+    shown, count = compact_completed_tool_arguments(pair, declined = True)
+    assert count == 1 and "refused before it ran" in _code(shown)["one"]
+
+
+def test_finished_calls_give_way_before_a_declined_one():
+    messages = [
+        *_exchange("ran", _CODE, "Three records."),
+        *_exchange("declined", _CODE, denied_tool_message(DECISION_ANSWERED)),
+    ]
+    sizes = []
+
+    def fits(shown):
+        sizes.append(sum(len(code) > 1000 for code in _code(shown).values()))
+        return sizes[-1] <= 1
+
+    shown, count = compact_newest_tool_arguments(messages, tokens_to_free = 1, fits = fits)
+    assert count == 1 and _code(shown)["declined"] == _CODE != _code(shown)["ran"]
+
+
+def test_the_notes_show_a_short_declined_call_whole(monkeypatch):
+    code = "print('records')  # " + "x" * 300
+    verdicts = iter(["allow", "allow", "deny"])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    streams = [_round((f"new-{n}", code if n == 2 else f"print({n})")) for n in range(6)]
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [*streams, _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        4096,
+        "record 17 of the set\n" * 102,
+        context_policy = "checkpoint",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    shown = [_code(payload["messages"]) for payload in payloads]
+    after_reset = [c for c in shown if "new-0" not in c and "new-2" in c]
+    assert after_reset, "never reset"
+    assert all(c["new-2"] == code for c in after_reset)
+
+
+def test_a_model_that_sends_one_declined_call_for_ever_has_to_answer(monkeypatch):
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: "deny")
+    streams = [*(_round((f"new-{n}", _CODE)) for n in range(10)), _ANSWER]
+    _, payloads, events = _loop(
+        monkeypatch,
+        streams,
+        [{"role": "user", "content": "Extract all."}],
+        32768,
+        "1",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    assert len(payloads) == 11 and payloads[-1].get("tool_choice") in (None, "none")
+    assert sum(event.get("type") == "tool_end" for event in events) == 10

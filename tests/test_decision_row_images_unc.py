@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models"
 
 def _row_images(fake_zoo):
     tree = ast.parse((ROOT / "_decision_common.py").read_text(encoding = "utf-8"))
-    wanted = {"_row_images", "_parsed"}
+    wanted = {"_row_images", "_parsed", "_turn_upright"}
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     ns = {"json": json}
     exec(compile(ast.Module(body = body, type_ignores = []), "_decision_common.py", "exec"), ns)

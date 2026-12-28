@@ -39,6 +39,7 @@ export type FrameCommand =
   | { command: "go"; delta: -1 | 1 }
   | { command: "zoom"; value: number }
   | { command: "mute"; on: boolean }
+  | { command: "pause"; on: boolean }
   | { command: "clearStorage" }
   | {
       command: "storageSync";
@@ -141,7 +142,7 @@ export function sendFrameCommand(tabId: string, command: FrameCommand): boolean 
   return true;
 }
 
-/** Without the userActivation API, focus opens a tab but never the system browser. */
+/** Without userActivation, focus opens a tab but never the system browser. */
 function userActive(frame: HTMLIFrameElement, message: FrameMessage): boolean {
   if (document.activeElement !== frame) return false;
   const active = navigator.userActivation?.isActive;
