@@ -219,6 +219,18 @@ def _reader(path: str) -> dict[str, str]:
     return {"backend": "pread"} if pread else {}
 
 
+def _drop_cached_file(path: str) -> None:
+    """The weights are in pinned RAM now: their 5 GB in the file cache made Linux swap the server out."""
+    try:
+        with open(path, "rb") as file:
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (
+        AttributeError,
+        OSError,
+    ):  # not Linux, or refused: Linux drops the pages when it needs the RAM
+        pass
+
+
 def load_h3_hosted_vae(
     path: str,
     config: dict,
@@ -255,7 +267,9 @@ def load_h3_hosted_vae(
             if logger is not None:
                 logger.warning("video.h3_hosted_vae: read into ordinary RAM: %s", exc)
             in_pinned = False
-    if not in_pinned:
+    if in_pinned:
+        _drop_cached_file(path)
+    else:
         state = read()
     vae.load_state_dict(state, strict = True, assign = True)
     vae.requires_grad_(False)
