@@ -4635,7 +4635,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       // Local live runs are excluded from backend history recovery.
       queueThreads.set(id, source);
       useChatSplitStore.setState({ mirroredThreadId: id });
-      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
+      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun(), { fallback: true });
       const releaseIfIdle = () => {
         if (unsubscribeMirror && !source.getState().isRunning) {
           unsubscribeMirror();

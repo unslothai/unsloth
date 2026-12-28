@@ -67,6 +67,18 @@ test("Stop reaches the run a recovery is replaying, and only while it is", () =>
   assert.equal(stopRecoveredRun("thread-a"), false, "a finished recovery leaves nothing to stop");
 });
 
+test("a mirror never replaces the recovered server stop", () => {
+  const stopped: string[] = [];
+  const server = registerRecoveredRunStop("B", () => stopped.push("server"));
+  const mirror = registerRecoveredRunStop("B", () => stopped.push("local"), { fallback: true });
+  assert.equal(stopRecoveredRun("B"), true);
+  mirror();
+  assert.equal(stopRecoveredRun("B"), true);
+  server();
+  assert.deepEqual(stopped, ["server", "server"]);
+  assert.equal(stopRecoveredRun("B"), false);
+});
+
 test("the composer Stop and the recovery are wired to that handle", () => {
   const provider = readText("../src/features/chat/runtime-provider.tsx");
   const recovery = provider.slice(

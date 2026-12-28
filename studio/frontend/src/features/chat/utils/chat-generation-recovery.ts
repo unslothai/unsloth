@@ -859,7 +859,9 @@ const recoveredRunStops = new Map<string, () => void>();
 export function registerRecoveredRunStop(
   threadId: string,
   stop: () => void,
+  options?: { fallback: boolean },
 ): () => void {
+  if (options?.fallback && recoveredRunStops.has(threadId)) return () => {};
   recoveredRunStops.set(threadId, stop);
   return () => {
     if (recoveredRunStops.get(threadId) === stop) {
