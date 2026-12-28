@@ -134,7 +134,7 @@ test("a desktop research run opens as a side panel tab beside the chat's pages, 
   assert.doesNotMatch(page, /showEditorPreview/);
   assert.match(
     page,
-    /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !chatActive\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
+    /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !mainHost\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
   );
   assert.match(page, /<ResearchActivitySheet\s+runId=\{openResearchRunId\}\s+open=\{chatActive && isMobile\}/);
 });

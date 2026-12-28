@@ -987,11 +987,11 @@ const SingleContent = memo(function SingleContent({
   }, [showContextPanel]);
 
   useEffect(() => {
-    if (!researchMatchesThread || !openResearchRunId || isMobile || browserOverlaid || !chatActive) return;
+    if (!researchMatchesThread || !openResearchRunId || isMobile || browserOverlaid || !mainHost) return;
     useBrowserStore.getState().openSurface({ surface: "research", runId: openResearchRunId });
     closeResearchPanel();
     useChatRuntimeStore.getState().setSettingsPanelOpen(false);
-  }, [researchMatchesThread, openResearchRunId, isMobile, browserOverlaid, chatActive, closeResearchPanel]);
+  }, [researchMatchesThread, openResearchRunId, isMobile, browserOverlaid, mainHost, closeResearchPanel]);
 
   // Leaving Chat closes only this chat's browser; hidden under Compare, the panel may be another chat's.
   const browserChat = useBrowserStore((state) => state.chat);
