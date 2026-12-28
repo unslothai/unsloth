@@ -304,8 +304,14 @@ def update_entry(
         conn.close()
 
 
-def favorite_ids() -> set[str]:
-    return {item_id for item_id, entry in list_entries().items() if entry["favorite"]}
+def favorite_fingerprints() -> dict[str, Optional[str]]:
+    conn = get_connection()
+    try:
+        return dict(
+            conn.execute("SELECT item_id, fingerprint FROM library_entries WHERE favorite != 0")
+        )
+    finally:
+        conn.close()
 
 
 def add_favorites(item_ids: list[str]) -> None:

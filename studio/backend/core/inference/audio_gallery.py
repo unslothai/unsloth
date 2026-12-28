@@ -186,7 +186,7 @@ def _prune_to_cap() -> int:
             if _under_caps(directory, cap, byte_cap):
                 return 0
             gallery_flags.pins_to_favorites(directory, "audio")
-            favorites = library_db.favorite_ids()
+            favorites = library_db.favorite_fingerprints()
             listed = _list_audio_entries(directory = directory, include_held = True)
             # By age, not display order: a dragged clip is not older.
             entries = [e for e in listed if f"audio:{e[0]['id']}" not in favorites]
@@ -222,11 +222,13 @@ def _prune_to_cap() -> int:
                 and not gallery_flags.is_archived(flags, record["id"])
             ]
             in_use = _sources_in_use(directory, set(victims))
-            # A star does not wait for this lock, so one may have come in while the sidecars were read.
-            favorites = library_db.favorite_ids()
+            # A new favorite can also protect its siblings and original. Replan on the next save.
+            current = library_db.favorite_fingerprints()
+            if any(f"audio:{item_id}" in current for item_id in victims):
+                return 0
             pruned: list[str] = []
             for audio_id in victims:
-                if audio_id in in_use or f"audio:{audio_id}" in favorites:
+                if audio_id in in_use:
                     continue
                 path = audio_path(audio_id, directory)
                 if path is None or _read_meta(_sidecar_path(audio_id, directory)) is None:
