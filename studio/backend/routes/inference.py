@@ -60859,6 +60859,7 @@ async def list_gallery_images(
 async def save_gallery_copy(
     request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
 ):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
     from core.inference import image_gallery, image_sources, temporary_media
     from core.inference.diffusion import decode_b64_image
 
