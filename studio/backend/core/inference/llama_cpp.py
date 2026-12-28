@@ -13687,7 +13687,6 @@ _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
-# A drafter picked by hand: 1024 instead of 512 for about 6% of the Auto context.
 _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE = 0.92
 # Unified memory the raise leaves unused inside a Mac's budget.
 _METAL_MOE_UBATCH_SPARE_MIB = 1024
