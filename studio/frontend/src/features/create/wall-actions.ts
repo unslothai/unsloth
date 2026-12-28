@@ -108,7 +108,7 @@ const setArchived = (
 
 const idsOf = (items: readonly LibraryItem[]) => items.map(({ id }) => id);
 
-// Deletes not confirmed before the page closed: the browser drops part of the last requests, and those pictures would stay archived.
+// Deletes unconfirmed at page close: the browser can drop the last requests, leaving those pictures archived.
 const UNFINISHED_KEY = "unsloth_create_unfinished_deletes";
 
 const readUnfinished = (): string[] => {
@@ -166,7 +166,6 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
         const doomed = gone.filter((id) => !kept.has(id));
         const remove = (id: string) =>
           send(id, "DELETE", { keepalive: leaving, mayBeGone: true });
-        // A closing page runs nothing later, so all of them go out now.
         if (leaving) {
           keepUnfinished([...readUnfinished(), ...doomed]);
           await Promise.all(doomed.map(remove));

@@ -27,7 +27,7 @@ export function MediaTitle({
 }) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
-  // Taking the box away blurs it, which must not save a second time.
+  // Unmounting the input blurs it; don't save twice.
   const done = useRef(false);
   useEffect(() => {
     if (!editing) return;

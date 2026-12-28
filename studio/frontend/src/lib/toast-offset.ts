@@ -171,7 +171,7 @@ function cardStack(rail: HTMLElement): { left: number; right: number; height: nu
   };
 }
 
-/** Lifts the corner cards above the composer they would cover; cards with no room above an open `menu` wait. */
+/** With an open `menu`, corner cards hide while they have no room above the composer. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,

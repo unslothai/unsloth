@@ -11,7 +11,6 @@ import type { WallOrigin } from "./wall-items";
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
-/** The tools at the side: named while pointed at, always, or never. */
 export type ToolMenu = "hover" | "open" | "closed";
 
 interface CreateView {

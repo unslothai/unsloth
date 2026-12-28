@@ -74,7 +74,6 @@ export function acquireObjectUrl(
       released = true;
       held.users -= 1;
       if (held.users > 0) return;
-      // Nobody waits for it any more: a fast scroll would queue hundreds before the ones in view.
       if (held.resolved === undefined && objectUrls.get(key) === held) {
         evict(key);
         held.request.abort();

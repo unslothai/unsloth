@@ -14,7 +14,6 @@ test("the side menu can stay expanded or collapsed", () => {
   for (const value of ["hover", "open", "closed"])
     assert.match(layout, new RegExp(`value: "${value}", label:`));
   assert.match(store, /toolMenu: "hover",/);
-  // Kept between visits.
   assert.match(store.slice(store.indexOf("partialize")), /toolMenu,[\s\S]*toolMenu,/);
 });
 

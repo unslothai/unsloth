@@ -50,7 +50,7 @@ export function DimensionSelect({
   options: number[];
   snap: (value: number) => number;
 }) {
-  // Not the page's: the panel and prompt bar both show these, and a menu opened by the hidden one closes the popover.
+  // Per instance: a hidden copy's open menu would otherwise close the visible popover.
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const chevron = useRef<HTMLButtonElement>(null);

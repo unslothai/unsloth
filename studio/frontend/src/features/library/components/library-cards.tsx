@@ -123,7 +123,6 @@ function ImageThumb({
   );
 }
 
-/** The three dots on a card without a picture. */
 const PLAIN_MENU = "size-7 [&_svg]:size-4";
 
 function CardFrame({
@@ -159,7 +158,6 @@ function CardFrame({
         }
         className={cn(
           "block w-full overflow-hidden rounded-2xl text-left outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-          // A plain card shows it by its tint and tick alone.
           selected && glass && "ring-2 ring-foreground",
           className,
           selected && SELECTED_TINT,
@@ -180,7 +178,6 @@ function CardFrame({
             OVERLAY_CONTROL,
             "absolute rounded-full border-0 opacity-0 transition-opacity group-hover/library-card:opacity-100 focus-visible:opacity-100 data-checked:bg-white data-checked:text-foreground dark:data-checked:bg-neutral-200 dark:data-checked:text-neutral-900",
             "bottom-4 right-4",
-            // On pictures it is as big as the one in the gallery.
             glass ? "size-4 [&_svg]:size-2.5" : "size-5 [&_svg]:size-3.5",
             glass && GLASS_CONTROL,
             // The hover outline is lost on a dimmed selected card, so a checked one draws it darker.
@@ -366,7 +363,6 @@ const FolderCard = memo(function FolderCard({
 });
 
 const CARD_ROW_GAP = "gap-y-6";
-// gap-5 (Masonry), gap-x-5 (CardGrid) and gap-2 (pictures) at 100%.
 const CARD_COLUMN_GAP_PX = 20;
 const PICTURE_GAP_PX = 8;
 

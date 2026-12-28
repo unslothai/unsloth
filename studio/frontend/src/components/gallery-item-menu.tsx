@@ -114,7 +114,7 @@ export function GalleryItemMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        // Focus back on a tile would ring its button and hold its icons in view after the pointer has left.
+        // Pointer-opened: returning focus would ring the tile and keep its icons in view.
         onCloseAutoFocus={(event) => {
           if (overlay && !byKeyboard.current) event.preventDefault();
           byKeyboard.current = false;

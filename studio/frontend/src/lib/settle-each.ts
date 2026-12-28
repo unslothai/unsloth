@@ -3,7 +3,7 @@
 
 const AT_ONCE = 12;
 
-/** Promise.allSettled for one request per item, a few at a time: a browser drops requests past about a thousand. */
+/** At most AT_ONCE requests in flight: a browser drops requests past about a thousand. */
 export async function settleEach<T>(
   items: readonly T[],
   request: (item: T) => Promise<unknown>,

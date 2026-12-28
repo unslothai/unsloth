@@ -410,7 +410,6 @@ function LibraryView({
     status === "ready" && !folderId && !filtersActive(filters),
     (example) => nameMatches(example, terms),
   );
-  // The list is made anew on every draw; its names are not.
   const exampleKeys = examples.map(({ id }) => exampleSelectKey(id)).join();
   const orderedKeys = useMemo(
     () => [
@@ -653,7 +652,6 @@ function LibraryView({
     }
   }
 
-  // Examples go with the files they were selected with, once those are confirmed.
   const examplesToDelete = useRef<readonly string[]>([]);
   const requestDelete = (targets: LibraryTarget[], withExamples: readonly string[] = []) => {
     examplesToDelete.current = withExamples;

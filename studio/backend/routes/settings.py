@@ -719,8 +719,6 @@ def delete_custom_generation_preset(
 
 
 class MediaModelSettings(BaseModel):
-    """The steps, guidance and size a user keeps for one model."""
-
     model_config = ConfigDict(extra = "forbid")
 
     steps: int = Field(ge = 1, le = 100)

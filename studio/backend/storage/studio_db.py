@@ -1601,7 +1601,6 @@ def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
     }
 
 
-# kind and item_id keep their stored value when a save omits them.
 _UPSERT_PROMPT_ENTRY = """
     INSERT INTO prompt_entries (id, name, text, created_at, updated_at, kind, item_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1793,7 +1792,6 @@ def get_connection(
                     try:
                         _ensure_schema(conn)
                     except sqlite3.OperationalError as exc:
-                        # Another server that starts on this home now added the same column or trigger.
                         if not re.search("duplicate column|already exists", str(exc)):
                             raise
                         conn.rollback()

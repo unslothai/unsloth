@@ -6,7 +6,6 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect } from "react";
 const FADE_PX = 104;
 const FADE_SHARE = 0.2;
 
-/** `reach`: how much longer the fade is than what is scrolled past, so a small scroll does not cut sharply. */
 export function useEdgeFades(ref: RefObject<HTMLElement | null>, content: unknown, reach = 1): () => void {
   const measure = useCallback(() => {
     const el = ref.current;

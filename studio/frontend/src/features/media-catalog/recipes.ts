@@ -168,7 +168,6 @@ export function defaultSizeFor(repoId: string): Size | null {
   return hit ? { width: hit.width, height: hit.height } : null;
 }
 
-// FLUX.3 base/distilled share names: explicit pick wins; backend refuses a wrong variant.
 const FAMILY_NAMES_THE_VARIANT = new Set(["flux.3-klein", "flux.3-klein-base"]);
 
 const DISTILLED_CHECKPOINT_FAMILY: Readonly<Record<string, string>> = {
@@ -206,10 +205,8 @@ export function imageDefaultsKeyFor(
   const family = explicitFamily(familyOverride);
   if (family && FAMILY_NAMES_THE_VARIANT.has(family)) return family;
   if (ggufFilename && imageRow(ggufFilename)) return ggufFilename;
-  // A base file in a Turbo / Flash folder or repo: the backend reports that file's recipe once loaded.
   if (ggufFilename && fileNamesOtherCheckpoint(repoId, ggufFilename))
     return family ?? ggufFilename;
-  // "-Lightning-4step" says how fast, not which model: keep both names. A plain Anima file is not its repo's fast build.
   const fileDecides =
     ggufFilename &&
     (imageFastSteps(ggufFilename) !== null ||
@@ -225,7 +222,6 @@ export function imageDefaultsKeyFor(
 
 const videoRows = () => currentMediaCatalog().recipes?.video.rows ?? [];
 
-/** A key must not follow a letter, so swan-video does not match wan. */
 function keyStartsWord(key: string, text: string): boolean {
   for (let at = text.indexOf(key); at >= 0; at = text.indexOf(key, at + 1)) {
     if (at === 0 || !/[a-z]/.test(text[at - 1])) return true;
@@ -264,7 +260,6 @@ function ltxMinor(text: string): number | undefined {
   return undefined;
 }
 
-/** As the backend: a file name comes before its folders, the pick before its repo. */
 function ltxNamedMinor(ids: readonly string[]): number | undefined {
   return ids
     .flatMap((id) => modelPathIdentity(id).toLowerCase().split(/[\\/]/).reverse())
@@ -272,7 +267,7 @@ function ltxNamedMinor(ids: readonly string[]): number | undefined {
     .find((minor) => minor !== undefined);
 }
 
-/** As the backend: the first of file, then repo leaf that names a variant decides, distill before dev, full or sft. */
+/** As the backend: the first of file, then repo leaf naming a variant decides; distill beats dev. */
 function ltx25Variant(
   path: string,
   family?: string,

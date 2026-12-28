@@ -30,7 +30,7 @@ interface SavedPrompts {
 
 let session = 0;
 let turn = 0;
-// A list read while one of these is under way may lack it.
+// A list read while a write is in flight may lack that write.
 const writes = new Set<Promise<unknown>>();
 
 function write<T>(run: () => Promise<T>): Promise<T> {

@@ -18,7 +18,6 @@ def _setting_key(kind: MediaGenerationKind) -> str:
 
 
 def _change(key: str, change: Callable[[dict], dict]) -> dict:
-    """Reads again when another server on this home saved in between, so neither loses the other's."""
     from storage.studio_db import compare_and_set_app_setting, get_app_setting
     with _settings_lock:
         while True:

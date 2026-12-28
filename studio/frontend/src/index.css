@@ -2569,8 +2569,7 @@ html[data-chat-font] .aui-root {
 	.sidebar-row-action-glyph > svg.size-3\.5 {
 		--glyph-icon: calc(var(--spacing) * 3.5);
 	}
-	/* Drop the facing paddings so the pin's glyph box meets the options button's at 27px; moving the
-	   pin instead would slide it under the later options button, which takes the clicks. */
+	/* Pin and options glyph boxes meet at 27px; moving the pin would slide it under the later options button, which takes the clicks. */
 	.sidebar-row-action.is-unpin-action {
 		right: calc(1.6875rem * var(--ui-space-scale, 1));
 		padding-right: calc(0.125rem * var(--ui-space-scale, 1));
@@ -5995,7 +5994,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	backdrop-filter: none;
 }
 
-/* The viewer's edit bar reaches the corner where these cards sit; they would cover Send and Stop. */
 body[data-edit-bar-open] [data-overlay-rail] {
 	visibility: hidden;
 }
@@ -8815,7 +8813,7 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* A lit row shell and its button would stack two translucent pills. Spell the classes out, not [class*=] (class-attribute-ancestors.test.ts). */
+/* A lit row shell and its button would stack two translucent pills. List ancestor classes in :is(), not [class*=] (class-attribute-ancestors.test.ts). */
 html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
 html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;

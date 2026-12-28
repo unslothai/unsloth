@@ -363,7 +363,6 @@ export function useAudioGallery({
     [dropClip, refreshGallery],
   );
 
-  // The last drag of each id, so a stale response cannot undo a later one.
   const moveAttempt = useRef(new Map<string, number>());
   const moveSeq = useRef(0);
 

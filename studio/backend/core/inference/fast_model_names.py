@@ -38,7 +38,6 @@ _STEP_COUNT = re.compile(
     r"(?<![a-z0-9.])([1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d))"
 )
 _NEGATED = re.compile(r"(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$")
-# "Hyper" and "Flash" are also plain words (Hyper-Realistic, flash photo).
 _PLAIN_WORDS = ("hyper", "flash")
 _NAME_ENDS = (
     r"(?=[^a-z0-9]*$|[^a-z0-9]+"
@@ -56,7 +55,6 @@ _NAME_PATTERNS = {name: _name_pattern(name) for rows in FAST_NAMES.values() for 
 
 
 def _name_segments(identifier: Optional[str]) -> list[str]:
-    """File, then folders or repo name; a Hub owner says nothing about the checkpoint."""
     text = identifier or ""
     parts = [part for part in re.split(r"[/\\]+", model_identity(text)) if part]
     local = _LOCAL_PATH.match(text) and "models--" not in text.lower()

@@ -205,7 +205,7 @@ def _finite(value: Any) -> Optional[float]:
 
 
 def pins_to_favorites(directory: Path, kind: str) -> None:
-    """The pin goes only after its favorite is stored, so a failure here is tried again."""
+    """Drop a pin only after its favorite is stored, so a failure is retried."""
     if not any("pinned_at" in entry for entry in read(directory).values()):
         return
     from storage import library_db
@@ -316,7 +316,6 @@ def set_flags_locked(
     *,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
-    # A write repairs the store, so bad entries stop making clear() refuse.
     data = _load_repaired(directory)
     items = data["items"]
     entry = dict(_entry(items, item_id))

@@ -553,7 +553,6 @@ const WallTile = memo(function WallTile({
           <span
             className={cn(
               "pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1 @max-[13rem]/tile:group-hover/tile:hidden",
-              // They make room for the star, and for the button beside it.
               visual && "transition-transform motion-reduce:transition-none",
               visual && favorite && "translate-x-8 translate-y-1",
               visual &&
@@ -656,7 +655,6 @@ export interface WallAction {
 export interface ExamplePick {
   on: boolean;
   ticked: boolean;
-  /** Whether the press was a selection, rather than an opening. */
   press: (event: MouseEvent<HTMLElement>) => boolean;
   onPick: (event: MouseEvent<HTMLElement>) => void;
 }
@@ -1017,7 +1015,6 @@ export function MediaWall({
   const navigate = useNavigate();
   const page = useRef({ action, onEnhance, menuItems });
   page.current = { action, onEnhance, menuItems };
-  // One function for good, or every tile would draw again with each progress tick.
   const tileMenu = useCallback(
     (item: LibraryItem) => page.current.menuItems?.(item),
     [],

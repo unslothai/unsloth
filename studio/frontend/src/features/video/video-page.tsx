@@ -4292,7 +4292,7 @@ function VideoGenerator({
           onOpenChange={(o) => setSelectorOpen(active && o)}
         />
       )}
-      {/* Beside the selector, not inside it: its eject is hidden while a first load runs. Say "load", never "download": that Cancel stops another job. */}
+      {/* Outside the selector: its eject is hidden during a first load. Say "load", never "download": that Cancel stops another job. */}
       {stoppingLoad && busy === "unloading" && (
         <Button
           type="button"

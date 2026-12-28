@@ -70,7 +70,6 @@
     var(--ui-space-scale, 1)
   );
 }
-/* A shade darker than elsewhere: on these white pages the fields have no other edge. */
 html:not(.dark) :is([data-media-rail-root], .create-popover) {
   --border: color-mix(in srgb, var(--foreground) 6%, var(--input));
 }

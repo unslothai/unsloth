@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The image and video model updates, starter cards and recipes the Images and Video pages merge into their lists."""
-
 from __future__ import annotations
 
 from typing import Any

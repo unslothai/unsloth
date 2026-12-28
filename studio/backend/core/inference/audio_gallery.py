@@ -188,7 +188,6 @@ def _prune_to_cap() -> int:
             gallery_flags.pins_to_favorites(directory, "audio")
             favorites = library_db.favorite_fingerprints()
             listed = _list_audio_entries(directory = directory, include_held = True)
-            # By age, not display order: a dragged clip is not older.
             entries = [e for e in listed if f"audio:{e[0]['id']}" not in favorites]
             starred_groups = {
                 r["group_id"]

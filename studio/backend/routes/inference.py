@@ -61045,7 +61045,6 @@ async def move_gallery_image(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one image to just after ``after_id``."""
     from core.inference import image_gallery
 
     try:
@@ -61092,7 +61091,6 @@ async def update_gallery_image_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Archive or restore one image. Omitted fields are left alone."""
     from core.inference import image_gallery
 
     try:
@@ -61304,7 +61302,6 @@ async def move_gallery_audio(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one clip to just after ``after_id``."""
     from core.inference import audio_gallery
 
     try:

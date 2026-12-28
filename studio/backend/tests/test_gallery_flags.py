@@ -179,7 +179,6 @@ def test_exclusive_serializes_against_set_flags(gdir):
 
 
 def test_forget_locked_does_not_deadlock_inside_exclusive(gdir):
-    # The cross-process lock is per descriptor, so nested forget() would self-deadlock; use forget_locked.
     flags.set_flags(gdir, "a", archived = True)
     with flags.exclusive(gdir):
         flags.forget_locked(gdir, ["a"])

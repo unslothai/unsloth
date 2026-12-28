@@ -31,7 +31,6 @@ export function subscribeSavedSettings(listener: () => void): () => void {
 const QUANT =
   /[-_.](?:ud-)?(?:i?q\d+(?:_[a-z0-9]+)*|b?f(?:16|32)|fp\d+)(?=\.gguf$)/i;
 
-/** One spelling per checkpoint: a file is picked by its own path, then reported as folder plus file name. */
 export function savedModelId(repoId: string, filename?: string | null): string {
   const slashed = (text: string) =>
     text.trim().replace(/\\/g, "/").replace(/\/+$/, "");
