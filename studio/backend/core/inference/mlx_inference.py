@@ -7816,8 +7816,10 @@ class MLXInferenceBackend:
         )
 
     def _count_text(self, prompt, whole):
-        # mlx-lm wraps the tokenizer.
-        tokenizer = getattr(self._tokenizer, "_tokenizer", self._tokenizer)
+        # mlx-lm wraps the tokenizer; for mlx-vlm, _tokenizer would be the Rust one.
+        tokenizer = self._tokenizer
+        if not callable(tokenizer):
+            tokenizer = getattr(tokenizer, "_tokenizer", tokenizer)
         counter = getattr(self, "_prompt_counter", None)
         if counter is None or counter.tokenizer is not tokenizer:
             counter = self._prompt_counter = PromptCounter(tokenizer)

@@ -144,3 +144,28 @@ def test_a_short_prompt_does_not_look_at_the_special_tokens():
     assert not counter._looked
     counter.count("<|im_start|>user\nhi<|im_end|>\n" * 200, whole)
     assert counter._looked and counter._marks
+
+
+class _Wrapper:
+    """As mlx-lm wraps a tokenizer."""
+
+    def __init__(self, tokenizer):
+        self._tokenizer = tokenizer
+
+    def __getattr__(self, name):
+        return getattr(self._tokenizer, name)
+
+
+@pytest.mark.parametrize("wrap", [_Wrapper, lambda tokenizer: tokenizer], ids = ["mlx-lm", "mlx-vlm"])
+def test_mlx_finds_the_special_tokens_of_both_kinds_of_model(wrap):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    tokenizer = _TOKENIZERS["bos"]()
+    backend = MLXInferenceBackend.__new__(MLXInferenceBackend)
+    backend._tokenizer = wrap(tokenizer)
+    prompt = "<|im_start|>user\nthe boats<|im_end|>\n" * 200
+    for text in (prompt, prompt + prompt, "<s>" + prompt):
+        whole = len(backend._encode_prompt(text))
+        assert backend._count_text(text, lambda part: len(backend._encode_prompt(part))) == whole
+    assert backend._prompt_counter.tokenizer is tokenizer
+    assert backend._prompt_counter._marks
