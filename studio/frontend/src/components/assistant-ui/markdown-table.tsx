@@ -13,6 +13,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
+  type MouseEvent,
   type ReactNode,
   useContext,
   useLayoutEffect,
@@ -28,9 +29,9 @@ import {
   defaultTranslations,
 } from "streamdown";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
+import { copyableTable } from "./markdown-table-copy";
 
-// Streamdown's table glyphs are swapped for ours so icons match elsewhere; `strokeWidth` is
-// dropped, as SVG types it string or number while HugeiconsIcon wants a number.
+// strokeWidth is dropped: SVG allows a string, HugeiconsIcon wants a number.
 function streamdownIcon(icon: typeof Copy01Icon) {
   return function StreamdownIcon({
     size,
@@ -43,14 +44,17 @@ function streamdownIcon(icon: typeof Copy01Icon) {
 export const MARKDOWN_TABLE_ICONS = {
   CopyIcon: streamdownIcon(Copy01Icon),
   DownloadIcon: streamdownIcon(Download01Icon),
-  // Streamdown's key for the table's enlarge control.
   Maximize2Icon: streamdownIcon(ExpandArrowsIcon),
 } satisfies NonNullable<StreamdownProps["icons"]>;
 
-// Streamdown's copy and download find the table through this attribute, so the wrapper keeps it.
+// Streamdown's copy and download find the table by this attribute.
 const TABLE_WRAPPER = "table-wrapper";
 
-// Flags the edges hiding columns (CSS fades them) and the scrollbar height the fade stops above.
+const LINE_BREAKS: Record<string, string> = {
+  [defaultTranslations.tableFormatCsv]: "\n",
+  [defaultTranslations.tableFormatMarkdown]: "<br>",
+};
+
 function TableScroll({
   children,
   className,
@@ -97,7 +101,6 @@ function TableScroll({
   );
 }
 
-// rgb()/rgba() and the modern `/ alpha` syntax; anything else is taken as opaque.
 const SLASH_ALPHA = /\/\s*([\d.]+%?)\s*\)$/;
 const RGBA_ALPHA = /^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/;
 function isOpaque(color: string): boolean {
@@ -110,8 +113,7 @@ function isOpaque(color: string): boolean {
     : Number(alpha) >= 1;
 }
 
-// The controls sit over the header, so they paint whatever is behind the table: every background
-// up to the first opaque one, stacked. Chat, the Hub, the browser panel and dialogs all differ.
+// Controls sit over the header, so stack backgrounds up to the first opaque one.
 function paintSurface(wrapper: HTMLElement): void {
   const layers: string[] = [];
   for (let el = wrapper.parentElement; el; el = el.parentElement) {
@@ -139,12 +141,21 @@ export function MarkdownTable({
   const [expanded, setExpanded] = useState(false);
   const label = defaultTranslations.viewFullscreen;
   const wrapper = useRef<HTMLDivElement>(null);
+  const copy = useRef<HTMLTableElement>(null);
+  // Streamdown copies the wrapper's first table, so the readable copy goes first.
+  const placeCopy = ({ target }: MouseEvent<HTMLDivElement>) => {
+    const table = wrapper.current?.querySelector("table");
+    if (table) {
+      const format = (target as Element).textContent ?? "";
+      copy.current = copyableTable(table, LINE_BREAKS[format] ?? " ");
+      wrapper.current?.prepend(copy.current);
+    }
+  };
   useLayoutEffect(() => {
     if (wrapper.current) {
       paintSurface(wrapper.current);
     }
   }, []);
-  // Repainted on each approach, so a theme switch since mount is picked up.
   const repaint = (event: { currentTarget: HTMLDivElement }) =>
     paintSurface(event.currentTarget);
   return (
@@ -158,7 +169,11 @@ export function MarkdownTable({
       <TableScroll className={className} props={props}>
         {children}
       </TableScroll>
-      <div className="aui-md-table-actions">
+      <div
+        className="aui-md-table-actions"
+        onClickCapture={placeCopy}
+        onClick={() => copy.current?.remove()}
+      >
         <TableCopyDropdown />
         <TableDownloadDropdown />
         <button
@@ -177,7 +192,6 @@ export function MarkdownTable({
           aria-describedby={undefined}
           overlayClassName="bg-black/70"
           overlayTone="dense"
-          // The whole window below the desktop titlebar, so a click beside the panel closes it.
           className="top-[var(--studio-window-chrome-top,0px)] right-0 bottom-0 left-0 flex h-auto max-h-none w-auto max-w-none translate-none items-center justify-center gap-0 overflow-hidden rounded-none bg-transparent p-4 ring-0 sm:max-w-none sm:p-16 max-sm:h-auto"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
@@ -210,7 +224,6 @@ export function MarkdownTable({
   );
 }
 
-// For markdown shown inside another control: the same table, without controls.
 export function StaticMarkdownTable({
   children,
   className,

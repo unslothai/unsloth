@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Regression tests for denied setup.ps1 install trees: chmod on POSIX, icacls deny on Windows.
 $ErrorActionPreference = "Stop"
 $script:failures = 0
@@ -48,8 +49,6 @@ Check "the source-build .git probe stops on a denied checkout" (
 Check "the ownership guard stops on a denied root instead of returning" (
     $setupText -match '\$pathState = Get-PathState -Path \$Path -PathType Container' -and
     $setupText -match '\$isCustomRoot -and \$pathState -eq "Denied"')
-# The guard takes the flag as a parameter (master-root runtime children are owned even with
-# a legacy home); the default must still be the script-level flag.
 Check "the guard's flag defaults to the script-level one" (
     $setupText -match '\$isCustomRoot = \$StudioHomeIsCustom' -and
     $setupText -match 'if \(\$null -ne \$IsCustom\) \{ \$isCustomRoot = \[bool\]\$IsCustom \}')
@@ -127,8 +126,6 @@ try {
     Remove-Item -Recurse -Force -LiteralPath $root -ErrorAction SilentlyContinue
 }
 
-# A missing child of a denied Windows dir looks absent, so the listing must catch it.
-# POSIX mode 111 is the same shape.
 $bareRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("uns_bare_" + [guid]::NewGuid().ToString("N"))
 $bareLocked = Join-Path $bareRoot "llama.cpp"
 New-Item -ItemType Directory -Force -Path (Join-Path $bareLocked "build") | Out-Null
@@ -155,8 +152,7 @@ foreach ($mode in $bareModes) {
 }
 Remove-Item -Recurse -Force -LiteralPath $bareRoot -ErrorAction SilentlyContinue
 
-# A marker-only probe would call this Readable. Windows denies ReadData; POSIX mode 111
-# keeps the named child stat-able.
+# Deny listing only, so the named marker stays stat-able.
 $listRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("uns_list_" + [guid]::NewGuid().ToString("N"))
 $listLocked = Join-Path $listRoot "llama.cpp"
 New-Item -ItemType Directory -Force -Path $listLocked | Out-Null
@@ -459,8 +455,7 @@ foreach ($fn in $preflightFns) {
     Check "install.ps1 defines $fn" ($null -ne $src)
     if ($src) { $preflightSrc += $src }
 }
-# A missing lifted helper kills the child silently. Check "install.ps1 defines it", not
-# "resolvable here": Get-SecuritySoftwareNote needs Windows-only cmdlets.
+# A missing lifted helper kills the child silently, so check install.ps1 defines it.
 $harnessStubs = @("step", "substep", "Write-StudioLine")
 $preflightCalls = @()
 foreach ($src in $preflightSrc) {
@@ -575,8 +570,7 @@ else { chmod 755 `$dir 2>`$null }
     if ($out -notmatch "CAN_DENY: True") {
         Write-Host "  SKIP  cannot deny access on this host (running as root/admin?) -- preflight denial checks skipped" -ForegroundColor Yellow
     } else {
-        # On Windows any read deny refuses the rename (it needs SYNCHRONIZE), so recovery cannot
-        # fire here; on POSIX it only needs write+execute on the parent.
+        # Windows read deny also blocks rename (needs SYNCHRONIZE); POSIX needs only parent write+exec.
         if ($onWindows) {
             Check "a denied cache that cannot be renamed is reported, not moved aside" (
                 $out -match "DENIED_VERDICT: stop")

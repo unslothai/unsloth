@@ -8,13 +8,11 @@ import { useEffect } from "react";
 import { checkDiskSpace, setLowDiskNotifier } from "../low-disk-check";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
-/** Decimal GB like /api/system; the copy interpolates the unit bare. */
 function formatGb(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "?";
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} GB`;
 }
 
-/** Owner only: "resources" is in OWNER_ONLY_SETTINGS_TABS, so others could not act on it. */
 export function useLowDiskNotice(): void {
   const t = useT();
   const isOwner = useIsAccountOwner();
@@ -40,7 +38,7 @@ export function useLowDiskNotice(): void {
         },
       );
     });
-    // force: a disk already full before Studio started is exactly who this is for.
+    // force: a disk already full before Studio started must still notify.
     void checkDiskSpace({ force: true });
     return () => setLowDiskNotifier(null);
   }, [isOwner, openDialog, t]);

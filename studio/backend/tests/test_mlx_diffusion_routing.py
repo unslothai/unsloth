@@ -291,6 +291,31 @@ def test_after_a_fallback_that_did_not_fit_txt2img_stays_on_diffusers(rig):
     assert "load the model again" in routing_status["last_reason"]
 
 
+def test_load_again_returns_to_mlx_once_a_fallback_unloaded_it(rig):
+    from core.inference import media_load_ids
+
+    def kept():
+        return media_load_ids.rejoin("diffusion", rig.engine, None, lambda *_: True)
+
+    media_load_ids._reset_for_tests()
+    try:
+        media_load_ids.admitted("diffusion", rig.engine, "tab", None, key = "same settings")
+        _txt2img(rig.engine)
+        assert kept()
+        _img2img(rig.engine)
+        assert not kept()
+        prior = rig.engine._state
+        rig.engine.begin_load("unsloth/Z-Image-Turbo-GGUF")
+        media_load_ids.admitted("diffusion", rig.engine, "tab", prior, key = "same settings")
+        assert _txt2img(rig.engine)["engine"] == "mlx" and kept()
+        rig.fit["coexist"] = True
+        assert rig.engine._second_resident is None
+        _img2img(rig.engine)
+        assert kept() and rig.engine._second_resident is rig.diffusers
+    finally:
+        media_load_ids._reset_for_tests()
+
+
 def test_when_both_fit_both_stay_resident_and_txt2img_returns_to_mlx(rig):
     rig.fit["coexist"] = True
     assert _img2img(rig.engine)["engine"] == "diffusers"
@@ -451,13 +476,15 @@ def test_the_real_fit_check_reads_the_mlx_plan_and_the_budget(tmp_path, monkeypa
     assert big._engines_fit_together() is True
 
 
-def test_a_failed_fallback_reports_the_error_and_restores_mlx(rig):
+def test_a_failed_fallback_reports_the_error_and_restores_mlx(rig, monkeypatch):
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     rig.diffusers.fail_next_load = "does not fit"
     with pytest.raises(RuntimeError, match = "does not fit"):
         _img2img(rig.engine)
     assert rig.log == [("mlx", "unload"), ("diffusers", "load"), ("mlx", "load")]
     assert rig.engine.status()["engine_routing"]["resident"] == ["mlx"]
-    assert _txt2img(rig.engine)["engine"] == "mlx"
+    assert _txt2img(rig.engine)["engine"] == "mlx" and forgotten == []
 
 
 def test_cancel_during_the_fallback_load_stops_it(rig):
@@ -584,8 +611,7 @@ def test_a_conditional_unload_refused_by_the_mlx_recheck_keeps_the_fallback_mode
 
 
 def test_the_routed_load_epoch_survives_the_fallback(rig):
-    # media_load_ids reads _load_token as the load's epoch: a diffusers fallback serves the same load,
-    # so the epoch must not jump to the other engine's own counter.
+    # media_load_ids reads _load_token as the load's epoch.
     from core.inference import media_load_ids
     from hub.services.models import account_access
 

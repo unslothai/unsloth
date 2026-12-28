@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every audio.cpp model in the Audio catalog, one at a time: the options each workflow offers, the
-recommended value each one starts from, and that a request with nothing set sends those values.
-
-The specs are the ones embedded in the published GGUFs (``fixtures/audio_cpp_catalog_specs.json``),
-read with no runtime ``model_specs/``, as a prebuilt runtime runs them."""
+"""Reads the specs embedded in the GGUFs, never the runtime's model_specs/ folder."""
 
 import json
 import re
@@ -38,7 +34,6 @@ WORKFLOWS = ("speak", "clone", "edit", "convert", "music")
 
 @pytest.fixture
 def catalog_hub(tmp_path, monkeypatch):
-    """A fake HF cache holding every catalog model's files, each GGUF carrying its embedded spec."""
     root = tmp_path / "hub"
     root.mkdir()
     monkeypatch.setattr(acm, "_hub_cache", lambda: root)
@@ -63,7 +58,6 @@ def catalog_hub(tmp_path, monkeypatch):
 
 
 def _models():
-    """(model id, variant key) for every variant of every TTS and music catalog model."""
     out = []
     for model_id, entry in sorted(SPECS.items()):
         if entry["task"] == "sep":
@@ -192,8 +186,7 @@ MAGPIE = f"{acm.AUDIO_CPP_REPO}/MagpieTTS-Multilingual-357M-GGUF"
 
 
 def _stale_magpie():
-    """MagpieTTS as resolved before its download: options read from the ``orig`` file's header,
-    which names the speaker option ``speaker`` where the served Q8_0 says ``voice_id``."""
+    """Pre-download options from the orig file's header, which names the option speaker, not voice_id."""
     served = acm.resolve(MAGPIE, network = False)
     speaker = {
         "name": "speaker",
@@ -228,12 +221,11 @@ def test_a_load_that_downloads_fills_the_served_files_options(catalog_hub, monke
         assert "voice_id" in filled and "speaker" not in filled
         assert filled == acm.filled_options(served, "speak", {})
     else:
-        # Nothing was fetched, so the files on disk did not change: the model is kept as given.
+        # Nothing was fetched, so files on disk are unchanged and the model is kept as given.
         assert "speaker" in filled
 
 
 def test_each_cached_quantization_offers_its_own_files_options(catalog_hub):
-    """With both MagpieTTS files cached, each variant's options come from the file it serves."""
     q8 = SPECS[MAGPIE]["spec"]
     orig = json.loads(json.dumps(q8))
     for option in orig["options"]["request"]:
@@ -277,7 +269,6 @@ ACE_STEP = f"{acm.AUDIO_CPP_REPO}/ACE-Step1.5-GGUF"
     ],
 )
 def test_ace_step_variant_follows_the_file_name_like_the_runtime(catalog_hub, tmp_path, name, base):
-    """audio.cpp picks base/SFT from "base" or "sft" in the GGUF name, wherever it is stored."""
     path = tmp_path / name
     path.parent.mkdir(parents = True, exist_ok = True)
     path.write_bytes(_gguf_bytes(family = "ace_step", spec = SPECS[ACE_STEP]["spec"]))

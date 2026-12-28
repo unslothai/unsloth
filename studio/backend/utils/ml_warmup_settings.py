@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted, feature-specific opt-ins for loading ML libraries during startup."""
-
 from __future__ import annotations
 
 import os
@@ -22,7 +20,6 @@ _HARDWARE_DEPENDENTS = frozenset({"text", "media", "quantization"})
 
 
 def ml_warmup_disabled_by_env() -> bool:
-    """Preserve the existing operator override for every optional warmup stage."""
     return os.environ.get("UNSLOTH_STUDIO_DISABLE_TORCH_WARM") == "1"
 
 
@@ -54,7 +51,6 @@ def get_ml_warmup_features() -> frozenset[str]:
 
 
 def set_ml_warmup_features(features: Iterable[str]) -> frozenset[str]:
-    """Save explicit selections in canonical order; dependencies stay implicit."""
     selected = _validate_features(features)
     from storage.studio_db import upsert_app_settings
 

@@ -10,15 +10,15 @@ export interface GenerateGateInput {
   busy: string | null;
   presetsHydrated: boolean;
   loaded: boolean;
-  /** A model Generate can load first (the remembered one), or an external connection. */
   canRecallModel: boolean;
   external: boolean;
-  /** A model pick is planning or downloading: the resident model is about to be replaced. */
   switching: boolean;
-  /** Why the LoRA selection needs a reload first (lora-reload.ts), or null. */
   loraReload: string | null;
+  loraNote?: string | null;
   queueWaiting: boolean;
   canQueue: boolean;
+  computerProblem?: string | null;
+  missing?: string | null;
 }
 
 export interface GenerateGate {
@@ -29,6 +29,8 @@ export interface GenerateGate {
 }
 
 export function generateGate(input: GenerateGateInput): GenerateGate {
+  if (input.computerProblem)
+    return { disabled: true, action: "generate", label: "Generate", notice: input.computerProblem };
   const switching = input.switching && !input.external;
   const reload = !input.external && input.loaded ? input.loraReload : null;
   const action: GenerateGate["action"] = reload
@@ -36,7 +38,9 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     : input.queueWaiting && input.canQueue
       ? "queue"
       : "generate";
+  const missing = action === "reload" ? null : (input.missing ?? null);
   const disabled =
+    missing !== null ||
     input.busy !== null ||
     !input.presetsHydrated ||
     switching ||
@@ -45,12 +49,11 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     disabled,
     action,
     label: action === "reload" ? RELOAD_AND_GENERATE_LABEL : action === "queue" ? "Queue" : "Generate",
-    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload,
+    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload || missing || input.loraNote || null,
   };
 }
 
-/** A pick released by a page switch while still newest: nothing settles it, so the page takes it back (else Generate
- *  stays held forever). A newer claim or a cancel answers false: that owner settles it. */
+/** Take back a pick released while newest, else Generate stays held. */
 export function pickReleasedWhileNewest(
   guard: { holds(token: number): boolean; isLatest(token: number): boolean },
   token: number | undefined,

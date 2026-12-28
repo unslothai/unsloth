@@ -186,7 +186,7 @@ def test_replay_inkling_keeps_1m_at_ub_512(replay, group):
     argv = row["argv"]
     assert argv, row.get("error")
     assert _flag(argv, "-c") == "1048576"
-    assert _flag(argv, "--parallel") == "4"
+    assert _flag(argv, "--parallel") == "2"
     assert "--kv-unified" in argv
     assert _flag(argv, "--ubatch-size") is None, argv
     assert _flag(argv, "--spec-type") == "draft-dspark"

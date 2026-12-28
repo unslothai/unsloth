@@ -97,8 +97,7 @@ def test_rmsnorm_dw_uses_the_forward_rounding(path, dtype, cols):
 @pytest.mark.parametrize("gemma", [False, True])
 @pytest.mark.parametrize("cols", [128, 384])
 def test_rmsnorm_trainable_weight_dx_matches_frozen(gemma, cols):
-    """The trainable row loop may contract differently (Gemma's (W + 1), and plain rows on Blackwell): at most
-    a bf16 ulp apart."""
+    """The trainable row loop may contract differently: at most a bf16 ulp apart."""
     torch.manual_seed(3407)
     inputs = torch.randn(777, cols, device = "cuda", dtype = torch.bfloat16)
     weights = torch.rand(cols, device = "cuda", dtype = torch.bfloat16)

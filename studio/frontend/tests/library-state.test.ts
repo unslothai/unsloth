@@ -8,7 +8,9 @@ import type * as NativeFilesModule from "../src/lib/native-files.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
+import { settleEach } from "../src/lib/settle-each.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -191,6 +193,8 @@ function loadStore(
   session: { epoch: number } = { epoch: 0 },
   starsUndone: string[] = [],
   prepareChatAttachmentDeletion: (attachmentId: string) => Promise<void> = async () => {},
+  unstarred: string[] = [],
+  adopted: unknown[] = [],
 ) {
   return loadWithStubs<{
     useLibraryStore: zustand.UseBoundStore<
@@ -199,6 +203,7 @@ function loadStore(
         refresh: () => Promise<void>;
         removeItem: (id: string, fingerprint?: string) => Promise<void>;
         patchItem: (id: string, patch: Partial<Item>) => Promise<void>;
+        keepBeside: (id: string, from: string) => void;
       }>
     >;
   }>(new URL("../src/features/library/store.ts", import.meta.url), {
@@ -220,13 +225,21 @@ function loadStore(
     },
     "@/i18n": { translate: (key: string) => key },
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
+    "@/lib/keep-unchanged": { keepUnchanged },
     "./api": { errorMessage: String, ...api },
+    "./audio-playback": { stopLibraryAudio: () => {}, stopLibraryAudioOf: () => {} },
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({
           begin: () => ({}),
-          adopt: (_: unknown, ids: unknown) => ids,
-          mark: (id: string) => ({ settle: () => {}, undo: () => starsUndone.push(id) }),
+          adopt: (_: unknown, ids: unknown) => {
+            adopted.push(ids);
+            return ids;
+          },
+          mark: (id: string, favorite: boolean) => {
+            if (!favorite) unstarred.push(id);
+            return { settle: () => {}, undo: () => starsUndone.push(id) };
+          },
         }),
       },
     },
@@ -235,6 +248,24 @@ function loadStore(
 }
 
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, folderId: null });
+
+test("an edit is filed in the folder of the picture it was made from", async () => {
+  const filed: unknown[] = [];
+  const store = loadStore({
+    getLibrary: async () => ({
+      items: [{ ...item("image:a"), folderId: "trip" }, { ...item("upload:b"), folderId: "trip" }, item("image:c"), item("image:1"), item("image:2"), item("image:3")],
+      folders: [],
+    }),
+    updateLibraryItem: async (id: string, patch: object) => filed.push([id, patch]),
+  });
+  await store.getState().refresh();
+  const { keepBeside } = store.getState();
+  keepBeside("image:1", "a");
+  keepBeside("image:2", "upload:b");
+  keepBeside("image:3", "c");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(filed, [["image:1", { folderId: "trip" }], ["image:2", { folderId: "trip" }]]);
+});
 
 test("a failed edit is undone locally when the refresh meant to undo it fails too", async () => {
   let online = true;
@@ -326,6 +357,7 @@ test("undoing a mirrored star leaves a newer toggle of it alone", () => {
     zustand,
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT },
     "@/i18n": { translate: (key: string) => key },
+    "@/lib/settle-each": { settleEach },
     "@/lib/toast": { toast: {} },
     "./api": {},
   });
@@ -350,7 +382,10 @@ test("a sandbox file is deleted as the file it was listed as", async () => {
       items: [{ ...item("sandbox:t:a.png"), fingerprint }],
       folders: [],
     }),
-    deleteLibraryItem: async (...args: unknown[]) => void deleted.push(args),
+    deleteLibraryItem: async (...args: unknown[]) => {
+      deleted.push(args);
+      return [];
+    },
   });
   await store.getState().refresh();
   const shown = store.getState().items[0] as Item & { fingerprint: string };
@@ -374,19 +409,68 @@ test("deleting a fine-tune also drops its model picker pin", async () => {
   assert.deepEqual(unpinned, [path]);
 });
 
-test("deleting a chat attachment tells an open chat to drop it", async () => {
+test("deleting a chat attachment tells an open chat to drop every version of it", async () => {
   const emitted: unknown[] = [];
   const store = loadStore(
     {
       getLibrary: async () => ({ items: [item("attachment:m%3A1:content-part-x")], folders: [] }),
-      deleteLibraryItem: async () => {},
+      deleteLibraryItem: async (id: string) =>
+        id === "upload:a" ? [id] : [id, "attachment:m%3A2:content-part-x"],
     },
     emitted,
   );
   await store.getState().refresh();
   await store.getState().removeItem("attachment:m%3A1:content-part-x");
   await store.getState().removeItem("upload:a");
-  assert.deepEqual(emitted, [{ messageId: "m:1", attachmentId: "content-part-x" }]);
+  assert.deepEqual(emitted, [
+    { messageId: "m:1", attachmentId: "content-part-x" },
+    { messageId: "m:2", attachmentId: "content-part-x" },
+  ]);
+});
+
+test("deleting a newer version of a chat file drops the card and star of the oldest", async () => {
+  const unstarred: string[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [{ ...item("attachment:q1:a"), favorite: true }, item("attachment:q3:a")],
+        folders: [],
+      }),
+      deleteLibraryItem: async () => ["attachment:q1:a", "attachment:q2:a"],
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    unstarred,
+  );
+  await store.getState().refresh();
+  await store.getState().removeItem("attachment:q2:a");
+  assert.deepEqual(store.getState().items.map(({ id }) => id), ["attachment:q3:a"]);
+  assert.ok(unstarred.includes("attachment:q1:a"));
+});
+
+test("a refresh keeps the star on every version of a chat file", async () => {
+  const adopted: unknown[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [
+          { ...item("attachment:q1:a"), favorite: true, versions: ["attachment:q2:a"] },
+          { ...item("attachment:q1:b"), versions: ["attachment:q2:b"] },
+        ],
+        folders: [],
+      }),
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    [],
+    adopted,
+  );
+  await store.getState().refresh();
+  assert.deepEqual(adopted, [new Set(["attachment:q1:a", "attachment:q2:a"])]);
 });
 
 test("a chat attachment is not deleted when an open chat could not drop it afterwards", async () => {
@@ -402,6 +486,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
       }),
       deleteLibraryItem: async (id: string) => {
         deleted.push(id);
+        return [id];
       },
     },
     emitted,
@@ -457,6 +542,7 @@ function loadDownloads(
     "@/lib/api-base": { isTauri: options.native ?? false },
     "@/lib/image-fit": {},
     "@/stores/image-edit-handoff": {},
+    "@/stores/video-start-handoff": {},
     "@/lib/native-files": {
       downloadFile: options.save ?? (async (f: File | Blob) => saved.push(f)),
       downloadUrlStreaming: async (_url: string, name: string) => {

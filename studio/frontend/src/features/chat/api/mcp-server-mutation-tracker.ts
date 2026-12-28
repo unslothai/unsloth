@@ -68,7 +68,7 @@ export function broadcastMcpServerChange(): void {
 }
 
 export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
-  // The settlement promise always fulfills, so background waiters never add unhandled rejections.
+  // The settlement promise always fulfills, so waiters add no unhandled rejections.
   mcpServerMutationEpoch += 1;
   let succeeded = false;
   const settlement = mutation.then(
@@ -100,7 +100,6 @@ export async function readMcpServerMutationSnapshot<T>(
 }
 
 export async function waitForPendingMcpServerMutations(): Promise<void> {
-  // Re-snapshot until empty so a mutation starting mid-settlement is not missed.
   while (pendingMcpServerMutations.size > 0) {
     await Promise.all([...pendingMcpServerMutations]);
   }

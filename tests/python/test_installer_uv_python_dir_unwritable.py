@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A root-owned uv Python directory fails every Python download with os error 13 (#22156): after
-uv venv fails there, the installer retries with the Python inside the Studio home."""
+"""A root-owned uv Python dir breaks downloads (#22156); the installer retries inside Studio home."""
 
 from __future__ import annotations
 
@@ -171,7 +170,7 @@ def test_a_requested_managed_python_without_its_interpreter_is_reinstalled(tmp_p
     store = tmp_path / "my home" / "uv" / "python"
     broken = _build(store, "cpython-3.13.17-linux-x86_64-gnu", None)
     _build(store, "cpython-3.13.5-linux-x86_64-gnu", "python3.13")
-    _build(store, "cpython-3.12.12-linux-x86_64-gnu", None)  # another minor
+    _build(store, "cpython-3.12.12-linux-x86_64-gnu", None)
     _build(store, "cpython-3.13.17+freethreaded-linux-x86_64-gnu", "python3.13t")
     (store / "cpython-3.13-linux-x86_64-gnu").symlink_to(broken)
     out = _run(tmp_path, store, attempts = "2 0", uv_dir_text = f"{store}/")
@@ -222,12 +221,12 @@ ARM_1 = "cpython-3.13.1-linux-aarch64-gnu"
     [
         # A bare version matches every platform's build: at worst one extra download.
         ("3.13", [ARM_1, X64_1, X64_17]),
-        # _python_request's own range (PYTHON_SKIP=3.13.17): the patch it excludes is left.
+        # _python_request's own range: the excluded patch (PYTHON_SKIP=3.13.17) is left.
         (">=3.13,<3.14,!=3.13.17", [ARM_1, X64_1]),
         ("3.13.17", [X64_17]),
-        ("cpython-3.13-linux-x86_64-gnu", [X64_1, X64_17]),  # a key keeps its platform
+        ("cpython-3.13-linux-x86_64-gnu", [X64_1, X64_17]),
         (X64_17, [X64_17]),
-        ("/usr/bin/python3.13", []),  # a path is left to uv
+        ("/usr/bin/python3.13", []),
         (">=3.13,<3.13.10", []),  # a range _python_request did not write is left to uv
         (">=3.13,<3.14, !=3.13.17", []),
         (">=3.13.0,<3.14", []),
@@ -241,7 +240,6 @@ def test_the_request_picks_the_builds_reinstalled_one_at_a_time(
     for name in (ARM_1, X64_1, X64_17):
         _build(uv_dir, name, None)
     _build(uv_dir, "cpython-3.13.5-linux-x86_64-gnu", "python3.13")
-    # A failed reinstall moves on to the next build.
     out = _run(tmp_path, uv_dir, attempts = "2 0", env = {"REQUEST": request_, "REINSTALL_RC": "1"})
     calls = [line for line in out if line.startswith("uv ")]
     assert calls == [f"uv python install --reinstall --no-bin {key}" for key in reinstalled]

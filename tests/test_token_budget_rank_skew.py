@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BUDGET when DDP ranks need different chunk counts: a lighter rank cuts its batch at
-exact boundaries into as many chunks as the heaviest rank, so the heavy rank still splits. Gradients
-must equal the unsplit DDP step. Two CPU ranks over gloo with a real DistributedDataParallel."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -21,7 +17,6 @@ import pytest
 torch = pytest.importorskip("torch")
 dist = pytest.importorskip("torch.distributed")
 
-# Only the multi-process tests need gloo and fork; the plan / chunk unit tests run everywhere.
 _multi_process = pytest.mark.skipif(
     not dist.is_available() or not dist.is_gloo_available() or sys.platform != "linux",
     reason = "needs torch.distributed with gloo and the fork start method (Linux only)",
@@ -81,13 +76,13 @@ def _rows(rows, width, seed):
 
 
 _CASES = {
-    # rank 0 needs 2 chunks; rank 1 fits the budget but can be cut in 2 at a sequence boundary.
+    # Rank 1 fits the budget but can be cut in 2 at a sequence boundary.
     "packed": ([4096, 4096], [1024, 1024, 1024]),
-    # rank 0 needs 2 chunks of 2 rows; rank 1 has 2 rows that fit in one chunk.
+    # Rank 1's 2 rows fit in one chunk, while rank 0 needs 2 chunks.
     "rows": ((4, 2048), (2, 2048)),
-    # rank 1 is one sequence and cannot be cut, so every rank runs the step whole as before.
+    # Rank 1 is one uncuttable sequence, so every rank runs the step whole.
     "uncuttable": ([4096, 4096], [3072]),
-    # Both ranks fit: neither looks for cut points, every rank runs whole.
+    # Both ranks fit, so neither looks for cut points.
     "fits": ([2048, 2048], [1024, 1024, 1024]),
 }
 
@@ -210,14 +205,11 @@ def _run(case):
 def test_lighter_rank_cuts_to_the_heaviest_ranks_chunk_count(case):
     results = _run(case)
     for rank, result in results.items():
-        # Unsplit reference: one forward per rank, the heaviest holding 8192 tokens.
         assert len(result["ref_seen"]) == 1
-        # Split: both ranks run the same number of chunks, none over the budget.
         assert result["splits"] == 1, (rank, result)
         assert len(result["seen"]) == 2, (rank, result)
         assert max(result["seen"]) <= _BUDGET, (rank, result)
         assert sum(result["seen"]) == result["ref_seen"][0]
-        # Same loss and DDP-averaged gradients as the unsplit step.
         assert result["loss"] == pytest.approx(result["ref_loss"], rel = 1e-5)
         assert result["max_grad_diff"] < 1e-6, (rank, result)
 
@@ -280,8 +272,7 @@ def test_per_token_label_vectors_cut_only_where_every_entry_is_masked():
 
 @_multi_process
 def test_packed_batches_that_fit_on_every_rank_skip_the_cut_point_device_reads():
-    # A packed batch's cut points need device reads (labels at the cuts, position_ids); when every
-    # rank fits the budget nobody splits, so no rank should pay for them.
+    # Cut points need device reads, so no rank should pay for them when every rank fits.
     results = _run("fits")
     for rank, result in results.items():
         assert result["splits"] == 0, (rank, result)
@@ -290,8 +281,7 @@ def test_packed_batches_that_fit_on_every_rank_skip_the_cut_point_device_reads()
 
 
 def test_padding_zeros_in_position_ids_are_not_sequence_starts():
-    # A single padded row whose padding repeats position 0, no packed_seq_lengths: padding must not
-    # become sequences, else another rank's split can cut this row into an all-padding chunk.
+    # Repeated position 0 padding must not become sequences, else a cut yields an all-padding chunk.
     real = [4, 4]
     pad = 16
     total = sum(real) + pad

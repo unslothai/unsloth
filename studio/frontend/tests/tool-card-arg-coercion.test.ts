@@ -46,7 +46,6 @@ test("toolArgText survives an object that cannot be coerced", () => {
   );
 });
 
-// Only JSON is capped; capping a string would truncate legitimate `code`.
 test("toolArgText caps a serialised object but never a string", () => {
   const long = "x".repeat(500_000);
   assert.equal(toolArgText(long), long);
@@ -148,7 +147,7 @@ const COERCED: ReadonlyArray<
   [
     "tool-ui-image-generation.tsx",
     "ImageGenerationToolUIImpl",
-    // These come off the RESULT, so they are provider JSON and can be non-strings too.
+    // These come from the result: provider JSON that may not be strings.
     ["prompt", "resultPrompt", "size", "quality", "mime"],
   ],
   ["tool-fallback.tsx", "ToolFallbackTrigger", ["name"]],
@@ -182,7 +181,6 @@ const TYPEOF_GUARDED: ReadonlyArray<readonly [string, string]> = [
   ["tool-ui-render-html.tsx", "RenderHtmlToolUIImpl"],
 ];
 
-// Adding a new card must fail here until its argument handling is decided.
 test("no tool card escapes the coercion policy", () => {
   const present = readdirSync(
     fileURLToPath(new URL(CARDS_DIR, import.meta.url)),
@@ -193,7 +191,7 @@ test("no tool card escapes the coercion policy", () => {
     ...COERCED.map(([file]) => file),
     ...TYPEOF_GUARDED.map(([file]) => file),
   ]
-    // COERCED also covers tool-fallback.tsx, the card for every unknown tool.
+    // COERCED also lists tool-fallback.tsx, which is not a tool-ui file.
     .filter((file) => file.startsWith("tool-ui-"))
     .sort();
   assert.deepEqual(
@@ -266,7 +264,6 @@ test("the image card survives a result whose fields are not strings", () => {
   );
 });
 
-// A non-string tool name matches nothing in thread.tsx's by_name map, so it lands here.
 test("the fallback card survives a tool name that is not a string", () => {
   const source = readFileSync(
     fileURLToPath(new URL(`${CARDS_DIR}tool-fallback.tsx`, import.meta.url)),

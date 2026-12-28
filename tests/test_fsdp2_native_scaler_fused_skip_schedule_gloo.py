@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""accelerate reports optimizer_step_was_skipped only when optimizer.step was not called, and the Trainer
-advances the lr schedule otherwise. GradScaler leaves a foreach optimizer uncalled on inf grads but calls a
-fused one (its kernel skips on found_inf), so fused AdamW ran one schedule step ahead after every overflow.
-Native FSDP2 CPU offload switches adamw_torch to fused CPU AdamW, so offload on vs off trained with
-different lr from the first overflow (Qwen3-0.6B fp16 on 2 x T4: loss 11.034 vs 11.389 at step 3).
-On a gloo CPU world of 2 through the native scaler: fused and foreach skip the same steps, see the same lr
-and end at the same weights."""
+"""A fused optimizer is called even on inf grads; the lr schedule must still skip."""
 
 import multiprocessing
 import os
@@ -15,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -57,13 +51,13 @@ def _run(fused, inf_steps):
         torch.manual_seed(100 + step + 10 * rank)
         scaler.scale(model(torch.randn(4, 16)).pow(2).mean()).backward()
         if step in inf_steps and rank == 1:
-            model.weight.grad[0, 0] = float("inf")  # one rank overflows: every rank skips
+            model.weight.grad[0, 0] = float("inf")
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         lrs.append(opt.param_groups[0]["lr"])
         aopt.step()
         skipped.append(aopt.step_was_skipped)
-        if not aopt.step_was_skipped:  # transformers Trainer._inner_training_loop
+        if not aopt.step_was_skipped:  # Mirrors Trainer._inner_training_loop
             sched.step()
         aopt.zero_grad(set_to_none = True)
     return lrs, skipped, float(opt.state[model.weight]["step"]), model.weight.detach().clone()
@@ -83,7 +77,7 @@ def _worker(rank, world, port, out):
             for fused in (False, True):
                 try:
                     res[inf_steps, fused] = _run(fused, inf_steps)
-                except Exception as e:  # recorded, asserted in the parent
+                except Exception as e:
                     res[inf_steps, fused] = repr(e)
         torch.save(res, os.path.join(out, f"rank{rank}.pt"))
     finally:

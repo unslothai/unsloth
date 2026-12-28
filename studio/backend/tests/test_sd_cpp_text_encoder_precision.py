@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sd.cpp text-encoder precision: the default keeps the precision the released bf16 encoders had (and ComfyUI's
-templates load) wherever a quant measurably moves the render, and UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT trades it down."""
-
 import pytest
 
 from core.inference import diffusion_families as df
@@ -63,7 +60,6 @@ def test_env_trades_the_llm_encoder_down(monkeypatch, value, tag):
 
 
 def test_env_leaves_other_encoders_alone(monkeypatch):
-    """Only unsloth LLM GGUFs with all precisions are rewritten; other encoders are left alone."""
     monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "q4_k_m")
     for fam in df._FAMILIES:
         if fam.name in ("flux.2-klein", "flux.2-dev", "z-image"):
@@ -72,7 +68,7 @@ def test_env_leaves_other_encoders_alone(monkeypatch):
 
 
 def test_delete_guard_candidates_cover_every_precision():
-    """A load made under another UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT fetched that file, so the guard names them all."""
+    """A load under another quant setting fetched that file, so the guard names them all."""
     cands = {f for _r, f, _k in df.sd_cpp_text_encoder_candidates(_fam("flux.2-klein"))}
     for tag in ("BF16", "Q8_0", "Q4_K_M"):
         assert f"Qwen3-4B-{tag}.gguf" in cands and f"Qwen3-8B-{tag}.gguf" in cands

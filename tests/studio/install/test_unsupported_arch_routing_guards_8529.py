@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsupported arches gfx1010/1011/1012 and gfx803 must keep routing to CPU torch, not an AMD index."""
-
 import importlib.util
 import os
 import re
@@ -38,7 +36,6 @@ def _load_stack_module():
 stack_mod = _load_stack_module()
 
 
-# The arch the messaging table owns on every platform. Nothing here may produce an index.
 _UNSUPPORTED_ARCHES = ["gfx803"]
 # RDNA 1 (#11614): routed on Windows, still unrouted on Linux.
 _RDNA1_ARCHES = ["gfx1010", "gfx1011", "gfx1012"]
@@ -46,7 +43,7 @@ _RDNA1_ARCH_INPUTS = (
     _RDNA1_ARCHES + [a.upper() for a in _RDNA1_ARCHES] + [f"{a}:xnack-" for a in _RDNA1_ARCHES]
 )
 
-# The override is user-typed and may carry ':xnack-' features; prefix bypasses would take these.
+# User-typed overrides may carry ':xnack-' features; prefix bypasses would take these.
 _UNSUPPORTED_ARCH_INPUTS = (
     _UNSUPPORTED_ARCHES
     + [a.upper() for a in _UNSUPPORTED_ARCHES]
@@ -54,14 +51,13 @@ _UNSUPPORTED_ARCH_INPUTS = (
 )
 _LINUX_UNROUTED_ARCH_INPUTS = _UNSUPPORTED_ARCH_INPUTS + _RDNA1_ARCH_INPUTS
 
-# Must route, so 'no index' cannot pass when the table is renamed or emptied.
+# Positive control so 'no index' cannot pass on a renamed or emptied table.
 _ROUTABLE_ARCHES = [("gfx1030", "gfx103X-all"), ("gfx1100", "gfx110X-all")]
 
 
 @pytest.fixture(autouse = True)
 def _no_index_mirror():
-    """Both resolvers honour a mirror override that would return its URL, not repo.amd.com; clear
-    UNSLOTH_AMD_ROCM_MIRROR and UNSLOTH_ROCM_WINDOWS_MIRROR so tests check arch tables only."""
+    """Mirror overrides would change the returned URL."""
     with patch.dict(os.environ, {}, clear = False):
         for _v in ("UNSLOTH_AMD_ROCM_MIRROR", "UNSLOTH_ROCM_WINDOWS_MIRROR"):
             os.environ.pop(_v, None)
@@ -69,29 +65,21 @@ def _no_index_mirror():
 
 
 class TestPythonIndexResolversAreAskedDirectly:
-    """`_GFX_TO_AMD_INDEX_ARCH` is where the answer SHOULD come from, but the callers
-    go through `_amd_arch_index_url` / `_windows_rocm_index_url`, and only those two
-    decide what pip is pointed at. Ask them."""
-
     @pytest.mark.parametrize("arch", _UNSUPPORTED_ARCH_INPUTS)
     @pytest.mark.parametrize("is_windows", [False, True], ids = ["linux", "windows"])
     def test_no_unsupported_arch_gets_an_index_url(self, arch, is_windows):
-        # IS_WINDOWS is read inside _amd_arch_index_url, so both arms are reachable here.
         with patch.object(stack_mod, "IS_WINDOWS", is_windows):
             url = stack_mod._amd_arch_index_url(arch)
         assert url is None, f"{arch} was routed to {url!r}; it must fall through to CPU torch"
 
     @pytest.mark.parametrize("arch", _UNSUPPORTED_ARCH_INPUTS)
     def test_no_unsupported_arch_gets_a_windows_index_url(self, arch):
-        """The Windows resolver on its own: install_python_stack calls it directly at
-        the Windows torch site, not only through _amd_arch_index_url."""
         url = stack_mod._windows_rocm_index_url(arch)
         assert url is None, f"{arch} was routed to {url!r}"
 
     @pytest.mark.parametrize("arch", _UNSUPPORTED_ARCH_INPUTS)
     @pytest.mark.parametrize("is_windows", [False, True], ids = ["linux", "windows"])
     def test_no_unsupported_arch_reaches_repo_amd_com(self, arch, is_windows):
-        """Stated as consequence: a resolver returning another truthy non-index string fails."""
         with patch.object(stack_mod, "IS_WINDOWS", is_windows):
             url = stack_mod._amd_arch_index_url(arch) or ""
         assert "repo.amd.com" not in url, f"{arch} reaches an AMD wheel index: {url!r}"
@@ -99,7 +87,6 @@ class TestPythonIndexResolversAreAskedDirectly:
     @pytest.mark.parametrize("arch,family", _ROUTABLE_ARCHES)
     @pytest.mark.parametrize("is_windows", [False, True], ids = ["linux", "windows"])
     def test_a_covered_arch_still_gets_its_index(self, arch, family, is_windows):
-        """Positive control: without it, every assertion passes if the resolvers return None."""
         with patch.object(stack_mod, "IS_WINDOWS", is_windows):
             url = stack_mod._amd_arch_index_url(arch)
         assert url is not None, f"{arch} lost its wheel index"
@@ -114,7 +101,6 @@ class TestPythonIndexResolversAreAskedDirectly:
 
     @pytest.mark.parametrize("arch", _UNSUPPORTED_ARCHES)
     def test_no_unsupported_arch_is_a_key_of_the_family_map(self, arch):
-        """Table entry and code bypass are different mistakes; each should name itself."""
         assert arch not in stack_mod._GFX_TO_AMD_INDEX_ARCH
 
 
@@ -122,8 +108,6 @@ _MULTIARCH_HOST = "repo.amd.com/rocm/whl-multi-arch"
 
 
 class TestRdna1RoutesOnWindowsOnly:
-    """RDNA 1 arches route only via the Windows multi-arch index, and are never per-family map keys."""
-
     @pytest.mark.parametrize("arch", _RDNA1_ARCH_INPUTS)
     def test_windows_resolver_names_the_multiarch_index(self, arch):
         url = stack_mod._windows_rocm_index_url(arch)
@@ -148,7 +132,6 @@ class TestRdna1RoutesOnWindowsOnly:
         assert arch in stack_mod._WINDOWS_MULTIARCH_GFX
 
     def test_the_mirror_override_is_honoured(self, monkeypatch):
-        """Air-gapped hosts mirror the multi-arch index like they mirror repo.amd.com/rocm/whl."""
         monkeypatch.setenv(
             "UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR", "https://mirror.example/whl-multi-arch"
         )
@@ -161,7 +144,7 @@ class TestRdna1RoutesOnWindowsOnly:
 
 
 def _sh_function_body(source: str, name: str) -> str:
-    """Extracts the function verbatim so the shell evaluates shipped text, not a Python copy."""
+    """Extracts the shipped function so the shell evaluates it, not a Python copy."""
     needle = f"{name}() {{"
     start = source.find(needle)
     assert start != -1, f"{name}() not found"
@@ -196,10 +179,6 @@ def _run_sh_index_family(arch: str) -> "tuple[int, str]":
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "no POSIX sh on this host")
 class TestInstallShIndexFamilyRuns:
-    """install.sh picks the Linux AMD index from `_amd_arch_index_family_for_gfx`, and
-    its three call sites treat a non-zero return as "no AMD wheels, use CPU". An arm
-    added there is invisible to every Python-side assertion, so run the real case."""
-
     @pytest.mark.parametrize("arch", _LINUX_UNROUTED_ARCH_INPUTS)
     def test_no_unsupported_arch_yields_a_family(self, arch):
         rc, out = _run_sh_index_family(arch)
@@ -211,12 +190,10 @@ class TestInstallShIndexFamilyRuns:
 
     @pytest.mark.parametrize("arch,family", _ROUTABLE_ARCHES)
     def test_a_covered_arch_still_yields_its_family(self, arch, family):
-        """The positive control: proves the function was found, sourced and reached."""
         rc, out = _run_sh_index_family(arch)
         assert (rc, out) == (0, family), f"{arch} resolved to {out!r} (rc {rc})"
 
     def test_the_index_selector_is_still_the_function_under_test(self):
-        """Only valid while install.sh calls this function; else tests pass against dead code."""
         src = _INSTALL_SH.read_text(encoding = "utf-8").replace("\r\n", "\n")
         calls = len(
             re.findall(r"^\s*[^#\n]*_amd_arch_index_family_for_gfx \"\$", src, re.MULTILINE)
@@ -224,8 +201,7 @@ class TestInstallShIndexFamilyRuns:
         assert calls >= 3, f"install.sh calls the index-family selector {calls} times, expected 3"
 
 
-# Stubs model an AMD host with no NVIDIA and no ROCm userspace; the probe stub mirrors the
-# override arm of _probe_amd_gfx_arch.
+# Stubs model an AMD host with no NVIDIA and no ROCm userspace.
 _INDEX_URL_STUBS = """
 uname() { case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac; }
 _has_usable_nvidia_gpu() { return 1; }
@@ -238,10 +214,8 @@ _detect_rocm_version_tag() { [ -n "${_STUB_ROCM_TAG:-}" ] && printf '%s\\n' "$_S
 
 
 def _run_sh_get_torch_index_url(arch: str, rocm_tag: str = "") -> "tuple[str, str]":
-    """Run install.sh's real get_torch_index_url with UNSLOTH_ROCM_GFX_ARCH=arch."""
     src = _INSTALL_SH.read_text(encoding = "utf-8")
-    # The automatic generic arm in get_torch_index_url calls this production helper. Keep
-    # the isolated shell harness sourced from install.sh rather than copying its policy here.
+    # Keep the harness sourcing these helpers from install.sh, not copying its policy.
     bnb_floor_constant = re.search(r"^_ROCM_BNB_GENERIC_FLOOR_TAG=.*$", src, re.MULTILINE)
     bnb_floor_fn = _sh_function_body(src, "_rocm_bnb_compatible_generic_tag")
     assert bnb_floor_constant and bnb_floor_fn
@@ -266,7 +240,7 @@ def _run_sh_get_torch_index_url(arch: str, rocm_tag: str = "") -> "tuple[str, st
         + "\nget_torch_index_url\n"
     )
     env = dict(os.environ)
-    # The pins short-circuit the selector and a mirror override would rewrite the base.
+    # Pins short-circuit the selector and a mirror override would rewrite the base.
     for _v in (
         "UNSLOTH_TORCH_INDEX_URL",
         "UNSLOTH_TORCH_INDEX_FAMILY",
@@ -290,13 +264,6 @@ def _run_sh_get_torch_index_url(arch: str, rocm_tag: str = "") -> "tuple[str, st
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "no POSIX sh on this host")
 class TestInstallShIndexSelectorRuns:
-    """The case table above is only one of get_torch_index_url's decisions, and the
-    function is what install.sh actually calls. An arch test written straight into
-    the selector -- a `case "$_amd_gfx_probe" in gfx1010) ...` shortcut ahead of the
-    family lookup -- leaves the case table innocent and still routes the card. So ask
-    the selector itself, with the arch pinned the way a user of an uncovered card is
-    told to pin it."""
-
     @pytest.mark.parametrize("arch", _LINUX_UNROUTED_ARCH_INPUTS)
     def test_no_unsupported_arch_leaves_the_cpu_index(self, arch):
         url, err = _run_sh_get_torch_index_url(arch)
@@ -308,7 +275,6 @@ class TestInstallShIndexSelectorRuns:
         ), f"UNSLOTH_ROCM_GFX_ARCH={arch} reaches an AMD wheel index: {url!r}"
 
     def test_a_covered_arch_is_recognised_by_the_selector(self):
-        """Covered arches must reach the AMD handoff, or 'everything lands on CPU' would pass the bans."""
         covered, covered_err = _run_sh_get_torch_index_url("gfx1030")
         assert covered.endswith("/cpu"), f"gfx1030 selected {covered!r}"
         assert (
@@ -321,12 +287,11 @@ class TestInstallShIndexSelectorRuns:
             ), f"{arch} reaches the per-arch handoff, which reroutes to repo.amd.com"
 
     def test_the_selector_still_reaches_its_amd_branch(self):
-        """Positive control: readable ROCm on the stubbed host must reach the AMD branch."""
         url, _err = _run_sh_get_torch_index_url("gfx1030", rocm_tag = "rocm6.4")
         assert url.endswith("/rocm6.4"), f"the AMD branch was not reached: {url!r}"
 
 
-# The unsupported lookup is report-only; feeding it to _setup_gfx would ship --rocm-gfx gfx803.
+# The unsupported lookup is report-only; feeding _setup_gfx would ship --rocm-gfx gfx803.
 
 _SETUP_SH_UNSUPPORTED_HELPERS = ("_setup_unsupported_gfx_any", "_setup_unsupported_gfx_from_name")
 
@@ -345,7 +310,6 @@ def test_setup_sh_never_feeds_the_unsupported_lookup_into_a_routed_variable():
         for line in code
         if any(h in line for h in _SETUP_SH_UNSUPPORTED_HELPERS) and _SH_ASSIGN_TARGET.search(line)
     ]
-    # Positive control: the report-only capture is still there to be checked.
     assert captures, "studio/setup.sh no longer captures the unsupported lookup at all"
     for line in captures:
         for target in _SH_ASSIGN_TARGET.findall(line):
@@ -354,7 +318,6 @@ def test_setup_sh_never_feeds_the_unsupported_lookup_into_a_routed_variable():
                 f"That variable selects --rocm-gfx for the llama.cpp and whisper installers, "
                 f"so an uncovered card would be built for as if it had wheels"
             )
-    # Relaying via another variable is the same mutation.
     relayed = [
         line.strip()
         for line in code
@@ -371,7 +334,6 @@ def test_setup_sh_never_feeds_the_unsupported_lookup_into_a_routed_variable():
 
 @pytest.mark.parametrize("arch", _UNSUPPORTED_ARCHES)
 def test_setup_sh_never_assigns_an_unsupported_arch_to_the_routed_variable(arch):
-    """Reverse: no unsupported arch may be written into the variable that becomes --rocm-gfx."""
     src = _SETUP_SH.read_text(encoding = "utf-8").replace("\r\n", "\n")
     hits = [
         line.strip()
@@ -382,7 +344,6 @@ def test_setup_sh_never_assigns_an_unsupported_arch_to_the_routed_variable(arch)
 
 
 def _ps_block(source: str, header: str, opener: str, closer: str) -> str:
-    """The literal `@{...}` or `@(...)` that `header` opens, balanced."""
     start = source.find(header)
     assert start != -1, f"{header} not found"
     i = source.find(opener, start)
@@ -399,14 +360,13 @@ def _ps_block(source: str, header: str, opener: str, closer: str) -> str:
 
 
 def _ps_table_arches(path: Path, header: str, opener: str, closer: str) -> "list[str]":
-    """Arches in a PowerShell table, CRLF-normalised as install.ps1 and setup.ps1 ship CRLF."""
     return _ps_arches(
         _ps_block(path.read_text(encoding = "utf-8").replace("\r\n", "\n"), header, opener, closer)
     )
 
 
 def _ps_arches(block: str) -> "list[str]":
-    """Reads gfx arches in any quoting style; the guard keeps gfx103X-all from matching as gfx103."""
+    """The lookahead keeps gfx103X-all from matching as gfx103."""
     stripped = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
     keys = re.findall(r"""['"]?(gfx[0-9a-z]+)['"]?\s*=(?!=)""", stripped)
     if keys:
@@ -414,7 +374,7 @@ def _ps_arches(block: str) -> "list[str]":
     return re.findall(r"""['"]?(gfx[0-9a-z]+)(?![0-9a-zA-Z-])""", stripped)
 
 
-# Checked in its OWN file: parity stays green if all copies gain the same wrong arch.
+# Checked per file: parity stays green if all copies gain the same wrong arch.
 _PS_TABLES = [
     (_INSTALL_PS1, "$archFamilyMap = @{", "{", "}"),
     (_SETUP_PS1, "$archFamilyMap = @{", "{", "}"),
@@ -422,7 +382,6 @@ _PS_TABLES = [
 ]
 _PS_TABLE_IDS = [f"{p.name}:{h.split()[0][1:]}" for p, h, _o, _c in _PS_TABLES]
 
-# Every write form; reads deliberately do not match.
 _PS_MAP_WRITE = re.compile(
     r"\$archFamilyMap\s*(?:\[[^\]]*\]\s*=(?!=)|=(?!=)|\+=|\.\s*(?:Add|Remove|Clear|set_Item)\s*\()",
     re.IGNORECASE,
@@ -432,7 +391,6 @@ _PS_MAP_WRITE = re.compile(
 class TestPowerShellRoutingTables:
     @pytest.mark.parametrize("path,header,opener,closer", _PS_TABLES, ids = _PS_TABLE_IDS)
     def test_the_table_parses_and_still_routes_a_covered_arch(self, path, header, opener, closer):
-        """Positive control: the two bans below would otherwise pass on an empty parse."""
         arches = _ps_table_arches(path, header, opener, closer)
         assert arches, f"{path.name}: {header} parsed empty (moved or renamed?)"
         for _arch, _family in _ROUTABLE_ARCHES:
@@ -449,7 +407,6 @@ class TestPowerShellRoutingTables:
 
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1], ids = lambda p: p.name)
     def test_the_family_map_is_never_written_to_after_it_is_declared(self, path):
-        """Nothing may write to $archFamilyMap after its declaration, or the literal tests miss a route."""
         src = path.read_text(encoding = "utf-8").replace("\r\n", "\n")
         block = _ps_block(src, "$archFamilyMap = @{", "{", "}")
         assert _PS_MAP_WRITE.search(block), (
@@ -466,7 +423,6 @@ class TestPowerShellRoutingTables:
             f"{path.name}: $archFamilyMap is modified after its declaration ({writes}), "
             f"so the routing this file checks is not the routing the installer performs"
         )
-        # Positive control: the map is read below its declaration, so late writes are scanned.
         assert (
             "$archFamilyMap.ContainsKey" in rest
         ), f"{path.name}: nothing reads $archFamilyMap any more (renamed or removed?)"
@@ -474,9 +430,7 @@ class TestPowerShellRoutingTables:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "pwsh not available")
 class TestPowerShellMapEvaluated:
-    """The gate the installers actually run is `$archFamilyMap.ContainsKey($arch)`.
-    Let PowerShell answer it, so a row this file's regex misreads (a differently
-    quoted key, a splatted addition) is not silently treated as absent."""
+    """PowerShell evaluates the real gate, which the regex might misread."""
 
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1], ids = lambda p: p.name)
     def test_containskey_is_false_for_every_unsupported_arch(self, path):
@@ -505,7 +459,6 @@ class TestPowerShellMapEvaluated:
         assert not routed, f"{path.name}: {routed} reach an AMD wheel index"
 
     def test_contains_is_false_for_every_unsupported_arch(self):
-        """Evaluate $_rocmWheelArches with -contains; a textual check misses members quoted another way."""
         src = _SETUP_PS1.read_text(encoding = "utf-8").replace("\r\n", "\n")
         block = _ps_block(src, "$_rocmWheelArches = @(", "(", ")")
         probes = ", ".join(f'"{a}"' for a in _UNSUPPORTED_ARCHES)
@@ -516,7 +469,7 @@ class TestPowerShellMapEvaluated:
             f"}}\n"
             f"if ($_rocmWheelArches -contains 'gfx1030') {{ 'CONTROL_OK' }}\n"
         )
-        # run_pwsh: a crashed interpreter prints nothing and looks like a missing control.
+        # run_pwsh: a crashed interpreter looks like a missing control.
         out = run_pwsh(
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
             stdout = subprocess.PIPE,
@@ -551,7 +504,6 @@ def test_the_strix_reroute_names_no_unsupported_arch(source_path, pattern, route
             f"{source_path.name}: {arch} reached the Strix per-arch reroute, which "
             f"builds a repo.amd.com URL without going through the family map"
         )
-    # Positive control: the arm really does name the arches it is supposed to route.
     assert routed in named, f"{source_path.name}: extraction matched nothing useful"
 
 
@@ -559,7 +511,6 @@ _SUMMARY_GUARD_ANCHOR = "_covered_disp_gfx=$(_infer_linux_amd_gfx_arch"
 
 
 def _summary_guard_snippet() -> str:
-    """The install.sh peer guard, extracted rather than retyped so gutting it fails here."""
     src = _INSTALL_SH.read_text(encoding = "utf-8").replace("\r\n", "\n")
     start = src.find(_SUMMARY_GUARD_ANCHOR)
     assert start != -1, "install.sh: the CPU summary's peer guard was not found"
@@ -569,7 +520,6 @@ def _summary_guard_snippet() -> str:
 
 
 def _run_summary_guard(tmp_path, lspci_lines: "list[str]") -> str:
-    """Which of the two CPU-summary arms wins on a host whose lspci says this."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     funcs = "\n".join(
         _sh_function_body(source, name)
@@ -585,7 +535,7 @@ def _run_summary_guard(tmp_path, lspci_lines: "list[str]") -> str:
             "_amd_gpu_present_via_pci",
         )
     )
-    # Only lspci describes this host; runner's files would add a covered gfx1151 beside it.
+    # Only lspci may describe this host; runner files would add a covered gfx1151.
     missing = (tmp_path / "missing").as_posix()
     for host_path in ("/proc/cpuinfo", "/proc/version", "/dev/dxg", "/sys/bus/pci/devices"):
         funcs = funcs.replace(host_path, missing + host_path)
@@ -629,14 +579,8 @@ _RX_7900 = (
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "no POSIX sh on this host")
 class TestInstallShCpuSummaryBlamesTheRightCard:
-    """The end-of-run summary reaches its lspci lookup even when the arch read fine, so
-    unlike the arm in get_torch_index_url it has no empty-probe gate. An RX 5700 beside
-    an RX 7900 lands on CPU whenever the 7900's ROCm is too old, and naming the 5700
-    there would replace the upgrade advice with advice false for the card at fault."""
-
     @pytest.mark.parametrize("lines", [[_RX_5700], [_RX_580]], ids = ["rx5700", "rx580"])
     def test_a_lone_uncovered_card_is_still_named(self, tmp_path, lines):
-        """The positive control, and the case the whole PR exists for."""
         verdict = _run_summary_guard(tmp_path, lines)
         assert verdict.startswith(
             "UNCOVERED"
@@ -670,7 +614,6 @@ def _run_setup_report(
     lspci_lines: "list[str]",
     mkt: str = "",
 ) -> str:
-    """setup.sh lookup on the KFD path, with no market name and a fallback to lspci."""
     source = _SETUP_SH.read_text(encoding = "utf-8")
     funcs = "\n".join(textwrap.dedent(_sh_function_body(source, name)) for name in _SETUP_SH_FUNCS)
     bin_dir = tmp_path / "bin"
@@ -698,11 +641,6 @@ def _run_setup_report(
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "no POSIX sh on this host")
 class TestSetupShReportBlamesTheRightCard:
-    """The KFD fallback detects the GPU with neither rocminfo nor amd-smi, so the report
-    reads lspci and takes the first uncovered adapter. On a host whose RX 5700 enumerates
-    before an RX 7900 that is the wrong card: selecting the 7900 and setting its arch
-    does reach the supported path, so "no override can help" is false there."""
-
     @pytest.mark.parametrize("lines", [[_RX_5700], [_RX_580]], ids = ["rx5700", "rx580"])
     def test_a_lone_uncovered_card_is_still_named(self, tmp_path, lines):
         assert _run_setup_report(tmp_path, lines).startswith("UNCOVERED")
@@ -723,13 +661,11 @@ class TestSetupShReportBlamesTheRightCard:
         ids = ["kfd-no-name", "generic-name", "vendor-only"],
     )
     def test_an_unmapped_market_name_still_reaches_the_lspci_scan(self, tmp_path, mkt):
-        """A nonempty rocminfo name that maps to nothing must not end the lookup before lspci."""
         assert _run_setup_report(tmp_path, [_RX_5700], mkt).startswith(
             "UNCOVERED"
         ), f"an unmapped market name ({mkt!r}) hides an uncovered card lspci can see"
 
     def test_a_mapped_market_name_short_circuits(self):
-        """The name still wins when it maps: no lspci call is needed or made."""
         source = _SETUP_SH.read_text(encoding = "utf-8")
         funcs = "\n".join(
             textwrap.dedent(_sh_function_body(source, name)) for name in _SETUP_SH_FUNCS
@@ -760,7 +696,6 @@ class TestSetupShReportBlamesTheRightCard:
         assert verdict == "GENERIC", f"a named hit skipped the covered-peer guard: {verdict!r}"
 
     def test_a_named_hit_survives_a_host_with_no_lspci(self, tmp_path):
-        """The guard must not silence a single-card host, which has no peer and must be told."""
         source = _SETUP_SH.read_text(encoding = "utf-8")
         funcs = "\n".join(
             textwrap.dedent(_sh_function_body(source, name)) for name in _SETUP_SH_FUNCS
@@ -780,7 +715,6 @@ class TestSetupShReportBlamesTheRightCard:
         assert out.stdout.strip() == "gfx1010"
 
     def test_the_supported_matcher_still_answers(self, tmp_path):
-        """Positive control: a matcher that never matches would also keep the report quiet."""
         source = _SETUP_SH.read_text(encoding = "utf-8")
         script = (
             textwrap.dedent(_sh_function_body(source, "_setup_supported_gfx_from_name"))
@@ -804,9 +738,7 @@ class TestSetupShReportBlamesTheRightCard:
     ids = ["unset", "spaces", "mixed-blank", "url", "family"],
 )
 def test_setup_sh_treats_a_blank_index_pin_as_unset(url, family, pinned):
-    """get_torch_index_url trims both variables and treats a blank one as unset, so a
-    blank value here must not suppress the CPU-only warning. The two lines that decide
-    it are taken from setup.sh rather than retyped."""
+    """setup.sh must treat a blank pin as unset, like get_torch_index_url does."""
     src = _SETUP_SH.read_text(encoding = "utf-8").replace("\r\n", "\n")
     start = src.index('_setup_unsup_pin="${UNSLOTH_TORCH_INDEX_URL')
     end = src.index('if [ -n "$_setup_unsup_pin" ]', start)
@@ -834,7 +766,6 @@ def test_setup_sh_treats_a_blank_index_pin_as_unset(url, family, pinned):
 
 
 _PARITY_NAMES = [
-    # RDNA 1 (Navi 10 / 12 / 14), the #8529 cluster
     "AMD Radeon RX 5700 XT",
     "AMD Radeon RX 5700",
     "AMD Radeon RX 5600 XT",
@@ -847,7 +778,6 @@ _PARITY_NAMES = [
     "AMD Radeon RX 5300",
     "AMD Radeon Pro W5500",
     "AMD Radeon Pro W5300",
-    # Polaris 10/20/30, the #8458 cluster
     "AMD Radeon RX 580",
     "AMD Radeon RX 570",
     "AMD Radeon RX 590",
@@ -909,7 +839,6 @@ def _ps_unsupported(path: Path, names):
         f"  Write-Output $hit\n"
         f"}}\n"
     )
-    # run_pwsh: an interpreter dying mid-list would look like table disagreement.
     out = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         stdout = subprocess.PIPE,
@@ -924,7 +853,6 @@ def _ps_unsupported(path: Path, names):
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX shell only")
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "no POSIX sh on this host")
 def test_the_five_unsupported_tables_agree_on_every_name():
-    """The five hand-kept table copies, compared by evaluation: a row added to one is caught."""
     names = _PARITY_NAMES
     answers = {
         "install_python_stack.py": _py_unsupported(names),
@@ -959,7 +887,6 @@ def test_the_five_unsupported_tables_agree_on_every_name():
     assert not disagreements, "the unsupported-arch tables have drifted apart:\n" + "\n".join(
         f"  {n!r}: {s}" for n, s in disagreements
     )
-    # Positive control: the corpus really does exercise the tables.
     ref = answers["install.sh"]
     assert ref[names.index("AMD Radeon RX 5700 XT")] == "gfx1010"
     assert ref[names.index("AMD Radeon RX 580")] == "gfx803"

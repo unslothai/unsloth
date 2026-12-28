@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cleanup must still run when the guarded body raises, now that the finally no longer returns."""
-
 from __future__ import annotations
 
 import faulthandler
@@ -23,13 +21,12 @@ DEADLINE = 30.0
 
 
 def _cleanup_explodes(session_id, delete_files):
-    """A plain function, since a generator throw() would reset __context__ and hide the tested error."""
+    """Not a generator: throw() would reset __context__ and hide the tested error."""
     raise OSError("disk gone")
 
 
 @pytest.fixture(autouse = True)
 def clean_lifecycle_state():
-    """Start and finish with the module maps empty, whatever the test did."""
     tools._active_sessions.clear()
     tools._pending_removals.clear()
     tools._removing_sessions.clear()
@@ -47,7 +44,6 @@ def assert_idle(message = ""):
 
 @pytest.fixture
 def removals(monkeypatch):
-    """Record every sandbox removal instead of touching the filesystem."""
     seen: list[str] = []
 
     def _remove(session_id, delete_files):
@@ -74,7 +70,6 @@ def test_an_exception_leaves_no_lifecycle_state(removals):
 
 
 def test_a_queued_delete_still_runs_once_when_the_body_raises(removals):
-    """The cleanup is the whole reason the finally exists. It must still fire."""
     queue_removal("doomed")
     with pytest.raises(ValueError):
         with tools._session_in_flight("doomed"):
@@ -84,7 +79,6 @@ def test_a_queued_delete_still_runs_once_when_the_body_raises(removals):
 
 
 def test_a_recreated_chat_keeps_its_folder_even_when_the_body_raises(monkeypatch):
-    """A chat recreated during the call owns the directory; skip the delete."""
     seen: list[str] = []
     monkeypatch.setattr(
         tools,
@@ -135,7 +129,6 @@ def test_case_variant_ids_share_one_lifecycle_key(removals):
 
 
 def test_a_failing_cleanup_still_releases_the_session(monkeypatch):
-    """A cleanup error must still release the session key, or every later call for that chat blocks."""
     monkeypatch.setattr(tools, "_remove_session_sandbox_locked", _cleanup_explodes)
     monkeypatch.setattr(tools, "_thread_exists", lambda *a, **k: False)
     queue_removal("cleanup-fails")
@@ -146,7 +139,7 @@ def test_a_failing_cleanup_still_releases_the_session(monkeypatch):
 
 
 def test_a_failing_cleanup_masks_the_tool_error_but_keeps_it_as_context(monkeypatch):
-    """A finally exception masks the in-flight one and keeps it as __context__; the policy is pinned."""
+    """Pins the policy: a cleanup error masks the tool error, kept as __context__."""
     monkeypatch.setattr(tools, "_remove_session_sandbox_locked", _cleanup_explodes)
     monkeypatch.setattr(tools, "_thread_exists", lambda *a, **k: False)
     queue_removal("masked")
@@ -159,7 +152,6 @@ def test_a_failing_cleanup_masks_the_tool_error_but_keeps_it_as_context(monkeypa
 
 
 def test_a_failing_cleanup_wakes_a_waiter_for_the_same_chat(monkeypatch):
-    """The condition variable must be notified on the error path too."""
     entered = threading.Event()
     release = threading.Event()
 
@@ -202,7 +194,7 @@ def test_a_failing_cleanup_wakes_a_waiter_for_the_same_chat(monkeypatch):
 
 
 def test_one_failing_delete_does_not_silently_drop_the_others(monkeypatch):
-    """One raising delete leaves the rest of the popped batch neither attempted nor queued (pinned)."""
+    """Pinned: after one delete raises, the rest of the batch is neither attempted nor queued."""
     attempted: list[str] = []
 
     def _remove(session_id, delete_files):
@@ -228,7 +220,7 @@ def test_one_failing_delete_does_not_silently_drop_the_others(monkeypatch):
 
 @pytest.mark.parametrize("seed", list(range(100)))
 def test_randomised_schedules_leave_no_lifecycle_state(seed, removals):
-    """Joins have a deadline and faulthandler is armed, so a deadlock leaves stacks, not a CI timeout."""
+    """The deadline and armed faulthandler make a deadlock leave stacks, not a CI timeout."""
     rng = random.Random(seed)
     ids = ["alpha", "Alpha", "beta", "BETA", "gamma"]
     errors: list[BaseException] = []

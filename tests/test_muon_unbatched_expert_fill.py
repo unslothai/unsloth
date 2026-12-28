@@ -37,9 +37,6 @@ def _muon():
 def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
     monkeypatch, nesterov, shape, momentum_8bit, ns_dtype
 ):
-    """batched = False: a 3-D expert stack steps like its matrices as separate 2-D weights, and the stack is filled
-    as each expert finishes (the last matmul writes into the slice), so no earlier expert result is alive while the
-    next one runs."""
     M = _muon()
     torch.manual_seed(0)
     data = torch.randn(shape)
@@ -72,8 +69,7 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
         stack.grad = g.clone()
         a.step()
     assert most[0] == 0
-    # Wide experts take the last product straight into their slice. A tall expert would write through a transposed
-    # view, which BLAS rounds differently (MKL's AVX2 path), so it is copied instead and stays bitwise equal.
+    # Tall experts are copied: BLAS may round a write through a transposed view differently (MKL AVX2).
     tall = shape[1] > shape[2]
     assert direct[0] == (0 if tall else len(grads) * (shape[0] - 1))
     monkeypatch.setattr(M, "_zeropower_2d", real)
@@ -89,8 +85,6 @@ def test_unbatched_expert_stack_matches_separate_matrices_and_keeps_one_result(
 
 @pytest.mark.parametrize("nesterov", [True, False])
 def test_unbatched_column_major_wide_experts_match_separate_matrices(monkeypatch, nesterov):
-    """A .mT expert stack has wide but column-major slices: writing the last product through them rounds
-    differently from a separate 2-D step on MKL's AVX2 path, so they take the copy and stay bitwise equal."""
     M = _muon()
     torch.manual_seed(0)
     data = torch.randn(3, 33, 19).mT
@@ -117,7 +111,6 @@ def test_unbatched_column_major_wide_experts_match_separate_matrices(monkeypatch
         for p, gi in zip(mats, g.unbind(0)):
             p.grad = gi.clone(**keep)
         b.step()
-    # Nesterov reuses the column-major update as the stack, so its slices must take the copy on every BLAS;
-    # without it a fresh contiguous stack is allocated and its slices take the direct write.
+    # Nesterov reuses the column-major update as the stack, so its slices must take the copy.
     assert direct[0] == (0 if nesterov else len(grads) * (data.size(0) - 1))
     assert torch.equal(stack.detach(), torch.stack([p.detach() for p in mats]))

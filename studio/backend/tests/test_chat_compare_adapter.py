@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import importlib
 import sys
 import threading
@@ -86,9 +87,6 @@ def _lora_backend():
             except AttributeError:
                 return getattr(self.model, name)
 
-        def disable_adapter_layers(self):
-            self.disabled = True
-
         def enable_adapter_layers(self):
             self.disabled = False
 
@@ -97,6 +95,14 @@ def _lora_backend():
             torch.nn.Module.__init__(self)
             self.base_model = _Lora(model)
             self.ran_without_lora = []
+
+        @contextlib.contextmanager
+        def disable_adapter(self):
+            self.base_model.disabled = True
+            try:
+                yield
+            finally:
+                self.base_model.disabled = False
 
         def generate(self, **kwargs):
             self.ran_without_lora.append(self.base_model.disabled)
@@ -160,3 +166,54 @@ def test_a_failed_base_pane_reply_still_turns_the_lora_back_on():
         _reply(backend, use_adapter = False)
 
     assert model.base_model.disabled is False
+
+
+@pytest.mark.parametrize("init", [True, "pissa", "olora"])
+def test_the_base_pane_answers_as_the_model_before_the_lora(init):
+    peft = pytest.importorskip("peft")
+    torch = pytest.importorskip("torch")
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    try:
+        from core.inference.inference import InferenceBackend
+        from unsloth.models._utils import snapshot_residual_lora_init
+    except (ImportError, RuntimeError, NotImplementedError) as exc:
+        pytest.skip(reason = f"needs Unsloth and the full backend ({type(exc).__name__}: {exc})")
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+    )
+    model = LlamaForCausalLM(config).eval()
+    ids = torch.arange(3, 15)[None]
+    with torch.no_grad():
+        base = model(ids).logits
+        lora = peft.LoraConfig(
+            r = 4, target_modules = ["q_proj", "v_proj", "up_proj"], init_lora_weights = init
+        )
+        model = peft.get_peft_model(model, lora).eval()
+        snapshot_residual_lora_init(model, init)
+        for name, weight in model.named_parameters():
+            if "lora_" in name:  # stands in for training
+                weight.add_(0.1 * torch.randn_like(weight))
+        backend = InferenceBackend.__new__(InferenceBackend)
+        backend.active_model_name = MODEL
+        backend.models = {MODEL: {"model": model}}
+        tuned = model(ids).logits
+        with backend._adapter_scope(False):
+            base_pane = model(ids).logits
+        after = model(ids).logits
+        flags = [p.requires_grad for p in model.parameters()]
+        with pytest.raises(RuntimeError, match = "stopped"), backend._adapter_scope(False):
+            raise RuntimeError("stopped")
+        after_error = model(ids).logits
+
+    assert (tuned - base).abs().max() > 0.01
+    torch.testing.assert_close(base_pane, base, atol = 1e-4, rtol = 0)
+    assert torch.equal(after, tuned)
+    assert torch.equal(after_error, tuned)
+    assert [p.requires_grad for p in model.parameters()] == flags

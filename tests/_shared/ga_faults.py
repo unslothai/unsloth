@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Known loss normalisation / gradient / update bugs, injected on purpose, to prove a parity test can fail.
-
-``UNSLOTH_TEST_GA_FAULT=<name>`` makes tests/test_parallel_ga_parity_gloo.py install one in every process it
-spawns (the one-process oracle and every rank) before ``import unsloth``. Each fault is a real regression class;
-the suite must fail under every one (the fault -> failing test map is in that file's docstring).
-
-A fault patches one function of one source file, matched by path, as that file is executed: also when a test
-loads the file under another module name. ``install_on_import`` arms it for files not imported yet and patches
-the ones already imported. Never imported by unsloth itself.
-"""
+"""UNSLOTH_TEST_GA_FAULT=<name> injects a known bug; the parity test must fail under it."""
 
 from __future__ import annotations
 
@@ -32,8 +23,6 @@ def _wrap_attr(owner, name, make):
 
 
 def _wrap_get_batch_samples(transform):
-    """unsloth.models._utils resolves _unsloth_get_batch_samples (unsloth_zoo's token count) at call time."""
-
     def patch(module):
         def make(original):
             @functools.wraps(original)
@@ -48,19 +37,16 @@ def _wrap_get_batch_samples(transform):
 
 
 def _drop_num_items(original, self, *args, **kwargs):
-    # Every micro-batch is then its own mean, divided by the accumulation steps (HF's fallback).
     batches, _ = original(self, *args, **kwargs)
     return batches, None
 
 
 def _per_rank_norm(original, self, *args, **kwargs):
-    # average_tokens_across_devices off: no count gather and no x world, so DDP averages per-rank means.
     self.args.average_tokens_across_devices = False
     return original(self, *args, **kwargs)
 
 
 def _skip_count_allreduce(original, self, *args, **kwargs):
-    # The count stays this rank's own while the loss is still scaled by the world (the gather was lost).
     was = self.args.average_tokens_across_devices
     self.args.average_tokens_across_devices = False
     try:
@@ -70,7 +56,6 @@ def _skip_count_allreduce(original, self, *args, **kwargs):
 
 
 def _cp_double_count(original, self, *args, **kwargs):
-    # Context parallel peers share their rows: a count not divided back by cp counts every token cp times.
     batches, n = original(self, *args, **kwargs)
     manager = getattr(self, "_context_parallel_manager", None)
     if manager is not None and n is not None:
@@ -79,9 +64,7 @@ def _cp_double_count(original, self, *args, **kwargs):
 
 
 def _micro_mean(module):
-    # The loss head ignores num_items_in_batch and returns its micro-batch's own mean, while the Trainer still
-    # treats the loss as normalised by the window's count (the remote code head regression): a mean of
-    # micro-batch means, GA times too large. Wraps every causal LM loss Unsloth installs.
+    # Fault: a micro-batch mean that the Trainer treats as window-normalised.
     from transformers.loss import loss_utils
 
     def wrap_mapping():
@@ -114,7 +97,6 @@ def _micro_mean(module):
 
 
 def _count_padding(module):
-    # Counts every shifted position, padding and masked labels included, instead of real target tokens.
     def make(original):
         def count_batch_items(labels, *args, **kwargs):
             _, short, degenerate = original(labels, *args, **kwargs)
@@ -126,9 +108,7 @@ def _count_padding(module):
 
 
 def _tp_double_count(original, self, *args, **kwargs):
-    # Tensor parallel peers hold the same rows. The count is gathered over the world and the loss scaled by the
-    # world, which cancels; counting the dp replicas only (pipeline parallel's convention) while still scaling
-    # by the world weighs every token tp times.
+    # Counts only dp replicas while still scaling by the world, weighing every token tp times.
     batches, n = original(self, *args, **kwargs)
     layout = self.accelerator.__dict__.get("_unsloth_tp_data")
     if layout is not None and n is not None:
@@ -152,12 +132,10 @@ def _world_gather(data):
 
 
 def _pp_world_count(module):
-    # Pipeline stages hold the same rows: gathering over the world counts each token pp times.
     _wrap_attr(module, "_dp_gather", lambda original: lambda accelerator, stage: _world_gather)
 
 
 def _sr_skip_dtensor(module):
-    # Before stochastic rounding covered FSDP2 / TP shards: every DTensor weight rounds to nearest.
     def make(original):
         def _tracked(p, dtensor = False):
             return False if module._is_dtensor(p) else original(p, dtensor)
@@ -168,7 +146,6 @@ def _sr_skip_dtensor(module):
 
 
 def _sr_skip_bnb_dtensor(module):
-    # The bitsandbytes route only (8-bit AdamW): DTensor shards step without rounding, plain weights still round.
     def make(original):
         def _wrap_bitsandbytes(optimizer, tracked, *args, **kwargs):
             shards = {
@@ -183,7 +160,6 @@ def _sr_skip_bnb_dtensor(module):
 
 
 def _ep_double_expert_grads(module):
-    # An expert gradient counted twice (a token dispatched to its expert twice, or the 1 / world scale lost).
     def make(original):
         def _ep_params(model):
             out = list(original(model))
@@ -199,7 +175,6 @@ def _ep_double_expert_grads(module):
 
 
 def _aux_unscaled(module):
-    # The MoE router aux loss added once per micro-batch at full weight, not by its share of the window's tokens.
     _wrap_attr(module, "unsloth_ga_scale_aux_loss", lambda original: lambda aux, *a, **k: aux)
 
 
@@ -226,8 +201,6 @@ def _matches(origin, target):
 
 
 class _PatchOnExec(importlib.abc.MetaPathFinder):
-    """Patches the target file's module right after it executes, whatever name it is imported under."""
-
     def __init__(self, target, patch):
         self.target, self.patch = target, patch
 
@@ -262,7 +235,6 @@ def _arm(spec, target, patch):
 
 
 def install_on_import(name = None):
-    """Arms the fault named by ``name`` (default: $UNSLOTH_TEST_GA_FAULT). Returns its name, or None."""
     name = os.environ.get(ENV, "") if name is None else name
     if not name:
         return None
@@ -273,7 +245,7 @@ def install_on_import(name = None):
         if _matches(getattr(module, "__file__", None), target):
             patch(module)
     sys.meta_path.insert(0, _PatchOnExec(target, patch))
-    # Tests that load a source file by path (spec_from_file_location) bypass the import system's finders.
+    # spec_from_file_location loads bypass the import system's finders.
     import importlib.util
 
     by_path = importlib.util.spec_from_file_location

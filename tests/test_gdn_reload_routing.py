@@ -1,11 +1,4 @@
-"""A second load in the same process must route its GatedDeltaNet kernels like the first one.
-
-transformers < 5.23 copies `causal_conv1d_fn` and `chunk_gated_delta_rule` into each GatedDeltaNet
-instance at __init__. The block compiler's GDN routing ran once per process, at the first block call,
-so the first model kept the raw conv (built before the module global was routed) and a later model kept
-the raw chunk kernel (its loader re-bound the global). Each load then trained a different graph, and the
-first load's LoRA grads differed from a second identical load (qwen3next, 0.0227 vs a 0.02 tolerance).
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import os
@@ -15,7 +8,7 @@ import types
 import pytest
 from gdn_op_fake_surface import (
     fake_surface_gaps,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 torch = pytest.importorskip("torch")
 
@@ -23,7 +16,7 @@ _DIR = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models")
 
 
 def _load():
-    # By file path: importing the unsloth package needs an accelerator.
+    # Importing unsloth needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "_ugdn_reload._block_compile", os.path.join(_DIR, "_block_compile.py")
     )
@@ -38,18 +31,15 @@ def _depthwise(x, w):
 
 
 def _install_fakes(monkeypatch):
-    """A fake fla chunk module, a fake `_gdn_op` sibling and a fake modeling module with a GDN class."""
     pkg = types.ModuleType("_ugdn_reload")
     pkg.__path__ = []
     gdn_op = types.ModuleType("_ugdn_reload._gdn_op")
     gdn_op._causal_depthwise_conv = _depthwise
-    # The real `_gdn_op` surface _prepare_gdn imports: the packed layout is checked first and the
-    # dense check reports done (dense_ok True, nothing pending), as after a dense first batch.
     gdn_op._fla_ops = lambda make_inputs, packed = False: True
     gdn_op.varlen_ok = lambda: False
     gdn_op.dense_ok = lambda make_inputs = None: True
     gdn_op.dense_pending = lambda: False
-    # A fake behind the real surface makes _prepare_gdn's catch-all turn routing off; say which name instead.
+    # A stale fake would make _prepare_gdn's catch-all turn routing off.
     assert not fake_surface_gaps(gdn_op), fake_surface_gaps(gdn_op)
     fla = types.ModuleType("_ugdn_fake.fla.ops.gated_delta_rule.chunk")
 
@@ -110,7 +100,6 @@ def test_second_load_routes_gdn_like_the_first(monkeypatch):
     raw = fla.chunk_gated_delta_rule
     hidden = torch.zeros(1, 4, 8)
 
-    # Load 1: the instance is built before the process-wide self-check routes anything.
     first = modeling.Layer()
     M._prepare_gdn(first, hidden)
     assert M._GDN_OP[0] is True
@@ -118,7 +107,6 @@ def test_second_load_routes_gdn_like_the_first(monkeypatch):
     assert _routed(gdn1.__dict__["chunk_gated_delta_rule"]), "first load: chunk kernel not routed"
     assert _routed(gdn1.__dict__["causal_conv1d_fn"]), "first load: conv kept the raw kernel"
 
-    # Load 2: its loader re-binds the module global to the raw fla kernel before building the model.
     modeling.chunk_gated_delta_rule = raw
     second = modeling.Layer()
     pending = (
@@ -129,7 +117,7 @@ def test_second_load_routes_gdn_like_the_first(monkeypatch):
     gdn2 = second.linear_attn
     assert _routed(gdn2.__dict__["chunk_gated_delta_rule"]), "second load: chunk kernel not routed"
     assert _routed(gdn2.__dict__["causal_conv1d_fn"]), "second load: conv not routed"
-    # Both loads now trace the same code: Dynamo guards the instance kernels' __code__.
+    # Dynamo guards the instance kernels' __code__.
     for name in ("chunk_gated_delta_rule", "causal_conv1d_fn"):
         assert gdn1.__dict__[name].__code__ is gdn2.__dict__[name].__code__, name
     assert not M._gdn_setup_pending(second) and not M._gdn_setup_pending(first)
@@ -150,7 +138,7 @@ def test_packing_wrapped_conv_stays_outermost(monkeypatch):
 
 
 def _packing_scan_wrapper(scan_orig, module, calls):
-    # The shape of utils/packing.py's per-instance scan wrapper: @wraps copies fla's __module__.
+    # @wraps copies fla's __module__.
     from functools import wraps
 
     @wraps(scan_orig)
@@ -170,7 +158,7 @@ def _packing_scan_wrapper(scan_orig, module, calls):
 
 @pytest.mark.parametrize("first_load", [True, False])
 def test_packing_wrapped_scan_stays_outside_the_chunk_adapter(monkeypatch, first_load):
-    # Hybrid packing wraps an instance's kernels before the first compiled forward; the adapter must go under it.
+    # The adapter must go under packing's kernel wrappers.
     M = _load()
     M.__package__ = "_ugdn_reload"
     monkeypatch.setattr(M, "_GDN_OP", [None if first_load else True])

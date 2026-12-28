@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 full optimizer save (fsdp2_native.native_save_optimizer, what the Trainer checkpoint calls) with
-UNSLOTH_OFFLOAD_OPTIMIZER_STATE host-backed state, two NCCL ranks on two GPUs.
-
-The offloader keeps each DTensor state's local shard in host memory under its device wrapper, so torch's full state
-gather handed NCCL host tensors and the save failed. Now the saved state equals the state before offloading, the
-state stays host-backed afterwards, the optimizer still steps, and the file loads back. gloo cannot show this (it
-gathers host tensors), hence two GPUs."""
+"""Needs two NCCL GPUs: gloo gathers host tensors, so it cannot show the failure."""
 
 import multiprocessing
 import os
@@ -86,7 +80,7 @@ def _worker(rank, port, tmp):
         model(input_ids = ids, labels = ids).loss.backward()
         optimizer.step()
         optimizer.zero_grad()
-        want = native_save_optimizer(model, optimizer)  # before offloading: device state
+        want = native_save_optimizer(model, optimizer)
         res = {"offloaded": offload_optimizer_state(optimizer) is not None}
         res["before"] = _state_devices(optimizer)
         path = os.path.join(tmp, "optimizer.pt")

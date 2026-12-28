@@ -74,7 +74,7 @@ test("the Unsloth tools gear stays neutral on an enabled row", () => {
 
 test("preset MCP servers show their logos in Connected apps", () => {
   const layout = readSrc("features/connectors/connector-layout.tsx");
-  assert.match(layout, /"https:\/\/huggingface\.co\/mcp": "huggingface",\s*"https:\/\/unsloth\.ai\/docs\/~gitbook\/mcp": "unsloth-docs",\s*"https:\/\/mcp\.context7\.com\/mcp": "context7",/);
+  assert.match(layout, /=== "https:\/\/huggingface\.co\/mcp" \? "huggingface" : \(pickForUrl\(url\)\?\.id \?\? null\)/);
   assert.match(readSrc("features/connectors/connectors-page.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
   assert.match(readSrc("features/connectors/connector-detail.tsx"), /connectorId=\{serverLogoId\(server\.url, entry\?\.id\)\}/);
 });

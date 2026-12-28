@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Whether this page is composited in software: no WebGL at all, or WebGL on a software rasterizer
- * (SwiftShader, llvmpipe, softpipe, Microsoft Basic Render Driver). There every frame redraws the whole
- * window and recomputes every backdrop-filter on screen, which is what glass-motion.ts pauses. With a GPU
- * the blur is cheap and the pause would only change the look, so glass keeps it.
- * Checked once per page and cached. For testing, `window.__UNSLOTH_SOFTWARE_COMPOSITING__ = true | false`
- * or localStorage `unsloth_software_compositing` = "1" | "0" overrides the probe.
- */
+/* Software compositing recomputes each blur every frame. */
 
 export const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|basic render/i;
 export const SOFTWARE_OVERRIDE_KEY = "unsloth_software_compositing";
@@ -17,13 +10,10 @@ export const SOFTWARE_OVERRIDE_GLOBAL = "__UNSLOTH_SOFTWARE_COMPOSITING__";
 type GL = Pick<WebGLRenderingContext, "getExtension" | "getParameter" | "RENDERER">;
 
 export interface CompositingEnv {
-  /** A WebGL context, or null when none can be created. */
   webgl(): GL | null;
-  /** The test override: true / false, or null for none. */
   override(): boolean | null;
 }
 
-/** The WebGL renderer string, unmasked when the browser allows it. */
 export function rendererOf(gl: GL): string {
   const info = gl.getExtension("WEBGL_debug_renderer_info") as { UNMASKED_RENDERER_WEBGL: number } | null;
   const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
@@ -43,7 +33,7 @@ export function detectSoftwareCompositing(env: CompositingEnv): boolean {
   try {
     return SOFTWARE_RENDERER.test(rendererOf(gl));
   } finally {
-    // Give the context back now: browsers cap live WebGL contexts per page.
+    // Release now: browsers cap live WebGL contexts.
     (gl.getExtension("WEBGL_lose_context") as { loseContext(): void } | null)?.loseContext();
   }
 }
@@ -73,13 +63,11 @@ export const browserCompositingEnv: CompositingEnv = {
 
 let cached: boolean | undefined;
 
-/** Software compositing on this page; probed on the first call only. */
 export function softwareCompositing(env: CompositingEnv = browserCompositingEnv): boolean {
   if (cached === undefined) cached = detectSoftwareCompositing(env);
   return cached;
 }
 
-/** Forget the cached answer (tests). */
 export function resetSoftwareCompositing(): void {
   cached = undefined;
 }

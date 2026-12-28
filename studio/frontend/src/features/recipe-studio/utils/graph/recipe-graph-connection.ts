@@ -402,8 +402,7 @@ export function applyRecipeConnection(
     nextBaseEdges,
   );
   if (source.kind === "model_provider" && target.kind === "model_config") {
-    // Local providers need an explicit load id, never the legacy "local" placeholder; external
-    // relinks clear local-only GGUF metadata.
+    // Local providers need an explicit load id, never the legacy "local" placeholder.
     const isSourceLocal = source.is_local === true;
     const isLegacyLocalPlaceholder =
       target.model.trim().toLowerCase() === "local";
@@ -491,7 +490,8 @@ export function applyRecipeConnection(
     source.kind !== "seed" &&
     source.kind !== "model_provider" &&
     source.kind !== "model_config" &&
-    source.kind !== "validator"
+    source.kind !== "validator" &&
+    source.kind !== "image"
   ) {
     const ref = `{{ ${source.name} }}`;
     const next = {
@@ -507,7 +507,8 @@ export function applyRecipeConnection(
     source.kind !== "model_provider" &&
     source.kind !== "model_config" &&
     source.kind !== "tool_config" &&
-    source.kind !== "validator"
+    source.kind !== "validator" &&
+    source.kind !== "image"
   ) {
     const ref = `{{ ${source.name} }}`;
     const next = {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused-CE label smoothing vs stock Trainer LabelSmoother (oracle): same loss and grads, CPU fp64."""
-
 import importlib.util
 import os
 import pathlib
@@ -34,7 +32,7 @@ class _Config:
 
 
 class LlamaForCausalLM(torch.nn.Module):
-    """Named like a causal LM so Trainer's LabelSmoother shifts. Labels: fused CE, empty logits (as llama.py)."""
+    """Named like a causal LM so Trainer's LabelSmoother shifts."""
 
     def __init__(self, fused = True):
         super().__init__()
@@ -106,8 +104,8 @@ def _batch():
     g = torch.Generator().manual_seed(1)
     ids = torch.randint(0, VOCAB, (3, 9), generator = g)
     labels = ids.clone()
-    labels[0, :4] = -100  # uneven prompt mask
-    labels[1, :] = -100  # fully ignored row
+    labels[0, :4] = -100
+    labels[1, :] = -100
     labels[2, -2:] = -100
     return {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": labels}
 
@@ -173,7 +171,7 @@ def test_not_engaged_outside_training(tmp_path):
 
 
 def test_opt_out_env_set_after_import_is_honored(tmp_path, monkeypatch):
-    # llama.py imports this module with unsloth, so the flag must be read at dispatch, not import.
+    # llama.py imports this module with unsloth, so the flag must be read at dispatch.
     model = LlamaForCausalLM()
     trainer = _trainer(_FusedTrainer, model, 0.1, tmp_path)
     monkeypatch.setenv("UNSLOTH_FUSED_LABEL_SMOOTHING", "0")
@@ -195,8 +193,7 @@ def test_sft_compute_loss_routes_through_fused_label_smoothing():
 
 
 def test_forward_with_own_labels_is_not_smoothed(tmp_path):
-    # A parent compute_loss that never hands the label-free forward to LabelSmoother: its labeled forward keeps
-    # the plain loss, and no-grad forwards are never given labels.
+    # This parent never hands the label-free forward to LabelSmoother, so the loss stays plain.
     model = LlamaForCausalLM()
     trainer = _trainer(Trainer, model, 0.1, tmp_path)
     batch = _batch()

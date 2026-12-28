@@ -143,6 +143,7 @@ test("Delete all deletes the history only after the in-app confirmation", async 
       deleteTranscript: async (...args: unknown[]) => {
         deletes.push(args);
       },
+      useCreateView: () => "",
       listTranscripts: async () => ({ transcripts: [], next_cursor: null }),
       toast: { error: (message: string) => assert.fail(message) },
     });
@@ -156,14 +157,13 @@ test("Delete all deletes the history only after the in-app confirmation", async 
       { id: "a", title: "First", created_at: "2026-10-27T00:00:00Z" },
     ];
 
-    const clearAll = find(
+    const list = find(
       view(),
       (element) =>
-        (element.type as { name?: string }).name === "Button" &&
-        text(element) === "Delete all",
+        (element.type as { name?: string }).name === "SimpleTranscripts",
     );
-    assert.equal(clearAll.length, 1);
-    (clearAll[0].props.onClick as () => void)();
+    assert.equal(list.length, 1);
+    (list[0].props.onClear as () => void)();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(
       deletes,
@@ -199,6 +199,8 @@ test("the open transcript keeps its archive and delete actions on the top row", 
   let stateIndex = 0;
   let refIndex = 0;
   const deletes: unknown[][] = [];
+  const archives: unknown[][] = [];
+  const offers: { undo: () => Promise<void>; commit: (leaving: boolean) => Promise<void> }[] = [];
   const menus: unknown[] = [];
   const record = { id: "a", title: "Only", text: "hi", archived: false, created_at: "2026-10-27T00:00:00Z" };
   const render = galleryRenderer({
@@ -235,6 +237,11 @@ test("the open transcript keeps its archive and delete actions on the top row", 
     deleteTranscript: async (...args: unknown[]) => {
       deletes.push(args);
     },
+    archiveTranscript: async (...args: unknown[]) => {
+      archives.push(args);
+    },
+    offerUndoDelete: (_message: string, offer: (typeof offers)[number]) => offers.push(offer),
+    useCreateView: () => "",
     listTranscripts: async () => ({ transcripts: [], next_cursor: null }),
     toast: { error: (message: string) => assert.fail(message) },
   });
@@ -258,5 +265,11 @@ test("the open transcript keeps its archive and delete actions on the top row", 
   assert.equal(listMenus.length, 1);
   (remove.props.onClick as () => void)();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(deletes, [["a"]]);
+  assert.deepEqual(archives, [["a", true]]);
+  assert.deepEqual(deletes, []);
+  assert.ok(state.some((value) => Array.isArray(value) && value[0] === "a"));
+  await offers[0].undo();
+  assert.deepEqual(archives, [["a", true], ["a", false]]);
+  await offers[0].commit(true);
+  assert.deepEqual(deletes, [["a", { keepalive: true }]]);
 });

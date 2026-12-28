@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 
@@ -210,7 +208,8 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        fallback_sources.append(list(failed_cmd))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:
             backend._cancel_event.set()
         available = (
@@ -955,6 +954,18 @@ def test_confirmed_projector_signal_retry_keeps_gpu_init_diagnosis(monkeypatch, 
             first_output = "projector-incompatible",
             mmproj_from_argv = True,
             cpu_fallback_available = False,
+        )
+
+
+def test_a_vision_load_out_of_windows_commit_is_not_a_driver_crash(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match = "Windows ran out of virtual memory"):
+        _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [0xC0000017] * 6,
+            mmproj_from_argv = True,
+            cpu_fallback_available = False,
+            platform = "win32",
         )
 
 

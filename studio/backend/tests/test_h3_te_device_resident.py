@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: MiniMax-H3 conditioner device share takes only leftover budget and yields before any block demotes."""
-
 from __future__ import annotations
 
 import logging
@@ -22,8 +20,6 @@ class _Stream:
 
 
 class _TeGroup:
-    """A diffusers-style streamed leaf group: onload gives the weights new storage, offload re-points at the host copy."""
-
     def __init__(
         self,
         leaf,
@@ -166,16 +162,14 @@ def test_budget_fits_every_block_then_a_conditioner_prefix(monkeypatch):
 
 
 def test_nothing_for_the_conditioner_unless_every_block_is_resident(monkeypatch):
-    """12 / 16 GB: the denoiser keeps a block prefix, and the leftover (smaller than a block) is not handed out."""
     te_module = _TE()
     share, _ = _share(monkeypatch, te_module)
     r = _residency([4096] * 4)
     r.te_share = share
     r.fit(3 * r.block_bytes[0] + r.block_bytes[0] - 1, initial = True)
     assert r.resident_blocks() == 3
-    assert share.plan(r.block_bytes[0] - 1) > 0  # it would fit the leftover
+    assert share.plan(r.block_bytes[0] - 1) > 0
     assert share.resident_count() == 0 and share.resident_bytes() == 0
-    # a streamed top-level group, or one block short: nothing either
     r2 = _residency([4096] * 2, top_bytes = 8192)
     assert r2.te_budget(10**9, False, len(r2.blocks)) == 0
     assert r2.te_budget(10**9, True, len(r2.blocks) - 1) == 0
@@ -192,7 +186,6 @@ def test_a_bigger_request_takes_the_share_back_before_demoting_a_block(monkeypat
     r.fit(full + sum(share.planned), initial = True)
     assert share.resident_count() == len(share.groups) and r.resident_blocks() == 4
     events.clear()
-    # exactly the denoiser's bytes: the share goes, every block stays
     r.fit(full)
     assert share.resident_count() == 0 and r.resident_blocks() == 4
     assert all(kind == "off" and not tag.startswith("b") for kind, tag in events), events
@@ -200,7 +193,6 @@ def test_a_bigger_request_takes_the_share_back_before_demoting_a_block(monkeypat
     r.fit(full + sum(share.planned[:2]))
     assert share.resident_count() == 2
     events.clear()
-    # one byte short: the share is given back first, then the last block
     r.fit(full - 1)
     offs = [tag for kind, tag in events if kind == "off"]
     assert offs[-1] == "b3" and all(not t.startswith("b") for t in offs[:-1]), offs
@@ -222,7 +214,7 @@ def test_resident_groups_keep_the_side_stream_sync_and_skip_the_moves(monkeypatc
     assert "onload_" not in g.__dict__ and "offload_" not in g.__dict__
     assert g.where == "cpu" and g.off == 1
     for p, host in g.cpu_param_dict.items():
-        assert p.data.data_ptr() == host.data_ptr()  # back on the host copy it never dropped
+        assert p.data.data_ptr() == host.data_ptr()
 
 
 def test_output_is_bit_identical_resident_or_streamed(monkeypatch):
@@ -261,7 +253,6 @@ def test_the_budget_counts_the_share_as_demotable(monkeypatch):
 
 
 def test_randomized_requests_keep_the_denoiser_and_the_device_peak_of_the_base(monkeypatch):
-    """Simulated card: denoiser residency matches base at every request and never overcommits the card."""
     rng = random.Random(7)
     for trial in range(40):
         blocks = [rng.choice([4096, 8192]) for _ in range(rng.randint(1, 5))]

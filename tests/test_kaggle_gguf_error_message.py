@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""The Kaggle 20GB message fires only on disk-related GGUF failures, not on every conversion error."""
 
 import os
 import shutil
@@ -32,7 +19,6 @@ _Usage = namedtuple("_Usage", ("total", "used", "free"))
 
 @pytest.fixture
 def plenty_of_free_space(monkeypatch):
-    """Report ample free space so the 2GiB headroom check cannot flip the not-a-disk-problem tests."""
     real_disk_usage = shutil.disk_usage
     ample = _Usage(total = 100 * 1024**3, used = 1 * 1024**3, free = 99 * 1024**3)
 
@@ -69,7 +55,6 @@ def test_the_check_is_case_insensitive():
 
 @pytest.mark.usefixtures("plenty_of_free_space")
 def test_an_unconvertible_architecture_is_not_a_disk_problem():
-    """The bert_classification case."""
     exc = NotImplementedError("Model ModernBertForSequenceClassification is not supported")
     assert _looks_like_disk(exc, os.getcwd()) is False
 
@@ -99,7 +84,6 @@ def test_an_exception_with_no_message_does_not_raise():
 
 
 def test_the_kaggle_branch_is_gated_on_the_check():
-    """Source-level, because reaching the branch needs a real conversion."""
     import ast
 
     src = Path(save.__file__).read_text(encoding = "utf-8")
@@ -115,7 +99,6 @@ def test_the_kaggle_branch_is_gated_on_the_check():
 
 
 def test_the_real_error_survives_either_way():
-    """Both branches must carry the original error text."""
     src = Path(save.__file__).read_text(encoding = "utf-8")
     i = src.index("GGUF conversion failed in Kaggle environment")
     window = src[i - 200 : i + 900]
@@ -134,18 +117,14 @@ if __name__ == "__main__":
 
 
 def test_sigkill_is_recognised_from_the_message():
-    """subprocess renders it as text, which is all Unsloth re-raises."""
     from unsloth.save import _gguf_child_was_oom_killed
-
     exc = RuntimeError("Command '[...]' died with <Signals.SIGKILL: 9>.")
     assert _gguf_child_was_oom_killed(exc)
 
 
 @pytest.mark.parametrize("code", [-9, 137])
 def test_sigkill_is_recognised_from_the_returncode(code):
-    """CalledProcessError uses -9; a shell wrapper reports 137."""
     from unsloth.save import _gguf_child_was_oom_killed
-
     class _Called(Exception):
         returncode = code
 
@@ -153,7 +132,7 @@ def test_sigkill_is_recognised_from_the_returncode(code):
 
 
 def test_a_shell_wrapped_137_is_recognised():
-    """With shell = True, a SIGKILLed child shows as exit 137, and the re-raise drops returncode."""
+    """shell = True reports SIGKILL as exit 137; the re-raise drops returncode."""
     from unsloth.save import _gguf_child_was_oom_killed
 
     exc = RuntimeError(
@@ -165,8 +144,6 @@ def test_a_shell_wrapped_137_is_recognised():
 
 
 def test_a_chained_cause_is_inspected():
-    """`raise RuntimeError(...) from e` keeps the CalledProcessError, and its
-    returncode is a stronger signal than any wording."""
     import subprocess
 
     from unsloth.save import _gguf_child_was_oom_killed
@@ -178,11 +155,9 @@ def test_a_chained_cause_is_inspected():
 
 
 def test_an_implicit_context_is_inspected():
-    """Layers that re-raise without `from` still leave __context__ behind."""
     import subprocess
 
     from unsloth.save import _gguf_child_was_oom_killed
-
     try:
         try:
             raise subprocess.CalledProcessError(-9, "convert_hf_to_gguf.py ...")
@@ -193,16 +168,13 @@ def test_an_implicit_context_is_inspected():
 
 
 def test_the_quantize_wrapper_chains_its_cause():
-    """build-llama.cpp must chain too, else the 137 is unreachable from the outer handler."""
     src = Path(save.__file__).read_text(encoding = "utf-8")
     i = src.index("You might have to compile llama.cpp yourself")
     assert "from e" in src[i : i + 900]
 
 
 def test_an_ordinary_converter_failure_is_not_called_an_oom():
-    """A converter that fails on its own must keep its own message."""
     from unsloth.save import _gguf_child_was_oom_killed
-
     exc = RuntimeError("NotImplementedError: Unknown tensor name audio_tower.x")
     assert not _gguf_child_was_oom_killed(exc)
 
@@ -213,7 +185,6 @@ def test_a_disk_failure_is_not_called_an_oom():
 
 
 def test_the_oom_branch_runs_before_the_kaggle_disk_branch():
-    """A SIGKILL on Kaggle must not be reported as a disk problem; the OOM branch runs first."""
     import inspect
     from unsloth import save as _s
 
@@ -224,7 +195,6 @@ def test_the_oom_branch_runs_before_the_kaggle_disk_branch():
 
 
 def test_the_message_says_host_ram_not_gpu_or_disk():
-    """SIGKILL names no resource; the first guess is VRAM, so the message must say host RAM."""
     import inspect
     from unsloth import save as _s
 
@@ -245,9 +215,7 @@ def test_it_chains_the_original():
 
 
 def test_no_kaggle_disk_message_is_left_ungated():
-    """The outer gate cannot undo a disk explanation already baked into the
-    inner RuntimeError's message, so save_to_gguf's own missing-output and
-    quantize handlers have to make the same check. unslothai/unsloth#835."""
+    """unslothai/unsloth#835: inner RuntimeError messages need the disk check too."""
     import ast
 
     src = Path(save.__file__).read_text(encoding = "utf-8")
@@ -268,7 +236,6 @@ def test_no_kaggle_disk_message_is_left_ungated():
 
 @pytest.mark.usefixtures("plenty_of_free_space")
 def test_a_broken_quantizer_is_not_a_disk_problem():
-    """The failure the inner quantize handler used to blame on disk."""
     exc = RuntimeError("llama-quantize: unknown quantization type")
     assert _looks_like_disk(exc, os.getcwd()) is False
 
