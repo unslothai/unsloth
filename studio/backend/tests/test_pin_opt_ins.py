@@ -241,6 +241,7 @@ ALL = (
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -1057,6 +1058,37 @@ def test_qwen36_prompt_groups_stop_sooner(tmp_path, monkeypatch, args, free, wan
     assert value() is None
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert value() is None
+
+
+def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp_path, monkeypatch):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+
+    def value(
+        slots = "2",
+        more = (),
+        fit = "off",
+        **kw,
+    ):
+        args = [*(["--parallel", slots] if slots else []), "--fit", fit, *more]
+        return _run(binary, args, **{"arch": "qwen4exp", **kw})[1].get(name)
+
+    assert value() == value("4") == value(n_gpus = 2) == "64"
+    assert value("1") is value("") is None
+    assert value("", env = {"LLAMA_ARG_N_PARALLEL": "4"}) == "64"
+    assert value(env = {name: "0"}) == "0"
+    assert value(arch = "gemma4") is None
+    assert (
+        value(fit = "on")
+        is value(more = CACHE)
+        is value(more = CPU_EXPERTS)
+        is value(more = ["--cpu-moe"])
+        is None
+    )
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert value(backend = backend) is None
+    monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
     assert value() is None
 
 
