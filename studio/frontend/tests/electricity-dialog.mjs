@@ -15,6 +15,188 @@ import assert from "node:assert/strict";
 const base = mkdtempSync(join(tmpdir(), "studio-system-"));
 const output = process.env.SCREEN_DIR;
 if (output) mkdirSync(output, { recursive: true });
+// Runs in the same page as the real collector and authenticated fetch wrapper.
+const activityTests = String.raw`
+  const usageCalls=[];
+  let hold=false, releaseUsage, fault, revision=1;
+  let today="2026-03-01", mark=0;
+  const retired=()=>translate("electricity.retired",{},getLocale());
+  function usageResponse(url,init) {
+    const query=Object.fromEntries(url.searchParams);
+    usageCalls.push({query,signal:init.signal});
+    if(typeof fault==="number") {
+      const status=fault;
+      fault=undefined;
+      if(status===409)revision++;
+      return new Response("",{status});
+    }
+    const rows=query.period==="custom"?[
+      {label:capture?"alex":"=SUM(1,2)",kind:"user",tokens:234,seconds:6.25},
+      {label:"mira",kind:"user",tokens:1078,seconds:32.75},
+      {label:"never-display",kind:"retired",tokens:31,seconds:0.125},
+    ]:[{label:query.period,kind:"user",tokens:123+mark,seconds:4.125}];
+    const data={today,timezone:"Europe/Moscow",revision,rows,incomplete:!capture,...fault};
+    if(hold)return new Promise(resolve=>{releaseUsage=()=>resolve(Response.json(data));});
+    return Response.json(data);
+  }
+  async function checkActivity() {
+    const panel=container.querySelector(".energy-usage");
+    const find=selector=>panel.querySelector(selector);
+    const check=(ok,name)=>{if(!ok)throw Error(name)};
+    const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+    const until=async(test,name)=>{
+      for(let i=0;i<80;i++){if(test())return;await frame()}
+      throw Error(name);
+    };
+    const change=async(el,value)=>{
+      const proto=el instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto,"value").set.call(el,value);
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+      el.dispatchEvent(new Event("change",{bubbles:true}));
+      await frame();
+    };
+    const select=value=>change(find("select"),value);
+    const csv=()=>[...panel.querySelectorAll("button")].find(b=>b.textContent.includes("CSV"));
+    const has=name=>find("tbody")?.innerText.includes(name);
+    const tick=()=>document.dispatchEvent(new Event("visibilitychange"));
+    check(!usageCalls.length && find("select").value==="all" && csv(),"unexpected initial fetch");
+    check(panel.innerText.includes("Europe/Moscow"),"meter zone");
+    if(!capture) {
+      // Advance the periodic revalidation independently of the live power poll.
+      const interval=window.setInterval.bind(window);
+      let revalidate;
+      window.setInterval=(callback,ms,...args)=>{
+        if(ms===30000)revalidate=callback;
+        return interval(callback,ms,...args);
+      };
+      hold=true;
+      await select("today");
+      await until(()=>usageCalls.length===1,"today request");
+      check(!csv()&&!find("table")&&!!find("output"),"stale rows during load");
+      hold=false;
+      await select("month");
+      await until(()=>has("month"),"month rows");
+      check(usageCalls[0].signal.aborted,"late request cancellation");
+      releaseUsage();
+      tick();
+      await frame(); await frame();
+      check(has("month")&&!has("today")&&usageCalls.length===2,"late response or repeated read");
+      check(usageCalls.every(({query},i)=>query.period===(i?"month":"today")&&
+        query.expected==="1"&&Object.keys(query).length===2),"bound presets");
+      mark=1;tick();
+      await until(()=>has("124"),"refresh activity");
+      check(usageCalls.length===3,"activity refresh count");
+      today="2026-03-02";tick();
+      await until(()=>usageCalls.length===4&&has("month"),"meter midnight");
+      revision=2;tick();
+      await until(()=>usageCalls.at(-1)?.query.expected==="2"&&has("month"),"revision change");
+      check(find("output")&&csv(),"incomplete known rows");
+      const n=usageCalls.length;
+      hold=true;fault={incomplete:false};
+      revalidate();revalidate();
+      await frame();
+      check(usageCalls.length===n+1&&has("month")&&csv().disabled,"duplicate refresh or flicker");
+      releaseUsage();hold=false;
+      await until(()=>has("month")&&!find("output")&&!csv().disabled,"coverage change without new totals");
+      Object.defineProperty(document,"hidden",{configurable:true,value:true});
+      tick();revalidate();
+      await frame();
+      check(usageCalls.length===n+1,"read in hidden tab");
+      delete document.hidden;fault=undefined;
+      tick();
+      await until(()=>usageCalls.length===n+2&&find("output"),"visible tab did not revalidate");
+      window.setInterval=interval;
+      fault=503;
+      await select("today");
+      await until(()=>find("[role=alert] button"),"server error");
+      check(!csv()&&!find("table"),"stale export on failure");
+      for (fault of [{revision:1},{timezone:"UTC"},{today:"2026-03-01"},{rows:[{label:"hidden"}]}]) {
+        const calls=usageCalls.length;
+        hold=true;
+        find("[role=alert] button").click();
+        await until(()=>usageCalls.length>calls&&find("output"),"retry loading");
+        hold=false;releaseUsage();
+        await until(()=>find("[role=alert] button"),"bad usage accepted");
+        check(!csv()&&!find("table"),"invalid response exported");
+      }
+      fault=409;
+      find("[role=alert] button").click();
+      await until(()=>has("today")&&usageCalls.at(-1)?.query.expected==="3","retry after revision conflict");
+      await select("all");
+      await until(()=>has("example_really_long_account_name"),"restore all");
+    }
+    await select("custom");
+    const [first,last]=panel.querySelectorAll("input[type=date]");
+    check(first.value===today&&last.value===first.value,"browser clock used");
+    if(!capture) {
+      find("button").click();
+      await until(()=>has("mira")&&csv(),"default custom dates");
+      const calls=usageCalls.length;
+      today="2026-03-03";tick();
+      await until(()=>usageCalls.length>calls&&has("mira")&&csv(),"custom midnight refresh");
+      const fixed=usageCalls.at(-1).query;
+      check(first.value===fixed.first&&last.value===fixed.last&&fixed.first==="2026-03-02"&&
+        fixed.last===fixed.first,"applied dates drifted at midnight");
+      await change(last,"2026-03-01");
+      await change(first,"2026-03-02");
+      check(find("[role=alert]")&&find("button").disabled,"reversed range");
+      await change(first,"");
+      check(find("button").disabled,"empty date");
+    }
+    const before=usageCalls.length;
+    await change(first,"2026-02-27");
+    check(!find("table")&&!csv()&&usageCalls.length===before,"draft fetch");
+    find("button").click();
+    await until(()=>has("mira")&&csv(),"custom results");
+    const {query}=usageCalls.at(-1);
+    check(query.period==="custom"&&query.first==="2026-02-27"&&query.last==="2026-03-01"&&
+      query.expected===String(revision)&&usageCalls.length===before+1,"inclusive query");
+    check(!panel.innerText.includes("never-display")&&panel.innerText.includes(retired())&&
+      container.querySelector("select").value==="Generation","private fields or shared period");
+    await document.fonts.ready;
+    if(capture)return;
+    for(const width of [320,390,540,768,1024,1366]) {
+      container.style.width=width+"px";
+      await frame();
+      check([panel,...panel.querySelectorAll("input,button,select,table")].every(el=>
+        el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=width+1),"usage overflow "+width);
+    }
+    let file,filename;
+    const createUrl=URL.createObjectURL;
+    URL.createObjectURL=blob=>{file=blob;return createUrl.call(URL,blob)};
+    document.addEventListener("click",event=>{
+      if(event.target instanceof HTMLAnchorElement){
+        event.preventDefault();
+        filename=event.target.download;
+      }
+    },true);
+    csv().focus();
+    check(document.activeElement===csv(),"export keyboard focus");
+    csv().click();
+    await until(()=>file&&filename,"download");
+    check(filename==="unsloth-activity-2026-02-27-2026-03-01.csv"&&
+      (await file.text())==='username,output_tokens,active_seconds\r\n"\'=SUM(1,2)",234,6.25\r\n"mira",1078,32.75\r\n"'+
+      retired()+'",31,0.125\r\n'&&usageCalls.length===before+1,"filtered download");
+    await change(first,"2026-03-01");
+    check(!csv()&&!find("table"),"edited dates leave stale export");
+    hold=true;
+    find("button").click();
+    await until(()=>usageCalls.length===before+2,"single day request");
+    find("summary").click();
+    await until(()=>usageCalls.at(-1).signal.aborted,"collapse cancellation");
+    releaseUsage();tick();
+    await frame();await frame();
+    check(!find("table")&&usageCalls.length===before+2,"read while collapsed");
+    find("summary").click();
+    await until(()=>usageCalls.length===before+3,"reopen period");
+    localStorage.removeItem("unsloth_auth_token");
+    window.dispatchEvent(new Event("unsloth:auth-session-cleared"));
+    await until(()=>usageCalls.at(-1).signal.aborted,"logout cancellation");
+    releaseUsage();
+    await frame();await frame();
+    check(!container.querySelector(".energy-usage")&&!usePower.getState().host,"logout leak");
+  }
+`;
 // Headless Edge exposes a fine pointer. Substitute only the form's coarse
 // pointer media condition. The viewport and all container sizes remain real.
 // Render the owner-visible tab with a local display identity and no remote backend.
@@ -37,23 +219,25 @@ localStorage.setItem("unsloth_auth_token","fixture."+btoa(JSON.stringify({
 if(location.search.includes("server")) {
   const language=location.search.includes("ru")?"ru":"en";
   const capture=location.search.includes("capture");
+  ${activityTests}
   let sampled=false, waiting=true, stage=0;
   const stats={...empty(),seconds:3600,kwh:1,gpu:1,cost:12.34,estimated:true};
-  window.fetch=async input=>{
+  window.fetch=async (input,init)=>{
     const url=new URL(input.url??input,location.href);
+    if(url.pathname==="/api/energy/usage"&&!member)return usageResponse(url,init);
     if(url.pathname !== "/api/energy") {sampled=true;return new Response("",{status:500});}
     const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270};
     return Response.json({
-      initialized:true,canImport:false,revision:1,session:"test",history:{...book(),pending:waiting},
+      initialized:true,canImport:false,revision,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
       ownerOnly:member,
       host:{rows:[
-        {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735,seconds:18.25},
+        {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735+mark,seconds:18.25},
         {label:"mira",kind:"user",tokens:1208,seconds:36.5},
         {label:"",kind:"retired",tokens:64,seconds:0.125}]},
       totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
-      rate:4,timezone:"Europe/Moscow",today:"2026-03-01",
+      rate:4,timezone:"Europe/Moscow",today,
     });
   };
   const container=document.querySelector("#root");
@@ -64,7 +248,7 @@ if(location.search.includes("server")) {
     createRoot(container).render(<><EnergyCollector/><EnergyCard/>{member&&<ElectricitySettings/>}</>)
   );
   let tries=0;
-  const timer=setInterval(()=>{
+  const timer=setInterval(async()=>{
     // Deliberately divergent client clock, price and empty local history.
     const text=document.querySelector("#root").innerText.replaceAll(",",".");
     const warning=text.includes(translate("electricity.estimated",{},getLocale()));
@@ -113,7 +297,11 @@ if(location.search.includes("server")) {
       const range=document.createRange();
       if(price)range.selectNodeContents(price);
       document.title=getLocale()===language&&usage&&price&&range.getClientRects().length===1&&
-        container.scrollWidth<=container.clientWidth+1?"server":"layout";
+        container.scrollWidth<=container.clientWidth+1?"testing":"layout";
+      clearInterval(timer);
+      if(document.title==="testing") {
+        try {await checkActivity();document.title="server"} catch(e) {document.title=e.message}
+      }
     } else if(++tries<60)return;
     else document.title="failed";
     clearInterval(timer);
@@ -208,12 +396,13 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  for(let i=0;i<60&&!archive.querySelector("time");i++)await frame();
  // Restrict the click to the nested day. A plain "details summary" also
  // matches the summary of the outer archive disclosure itself.
- archive.querySelector(":scope > div details > summary")?.click();
+ const dayActivity=archive.querySelector(":scope > div details");
+ dayActivity?.querySelector("summary")?.click();
  for(let i=0;i<60&&!archive.innerText.includes("history_test_user");i++)await frame();
- const activity=archive.querySelector("details table");
+ const activity=dayActivity?.querySelector("table");
  if(!activity?.innerText.includes("history_test_user")||!activity.innerText.includes("161")||
     !activity.innerText.replaceAll(",",".").includes("5.25")||/EUR|Wh/.test(activity.innerText)||
-    !archive.querySelector("details [role=status]")||
+    !dayActivity.querySelector("output")||dayActivity.querySelector("button,input,select")||
     archive.querySelector("time")?.textContent!=="2026-01-03"||archive.scrollWidth>archive.clientWidth+1)
    throw Error("archive display or overflow");
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
@@ -298,6 +487,7 @@ const server = createServer((req, res) => {
 try {
   const result = await build({
     logLevel: "error",
+    cacheDir: join(base, "vite-cache"),
     plugins: [
       {
         name: "settings-test",
@@ -412,7 +602,7 @@ try {
           assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
             language + " server totals, waiting generation, narrow prices and owner usage");
           if (output) await run(process.env.CHROMIUM, [
-            ...args.filter(x => !x.startsWith("--window-size=")), "--window-size=900,570",
+            ...args.filter(x => !x.startsWith("--window-size=")), "--window-size=900,760",
             "--screenshot=" + join(output, "usage-" + language + ".png"),
             new URL("/test?server&capture&" + language, url).href,
           ], options);

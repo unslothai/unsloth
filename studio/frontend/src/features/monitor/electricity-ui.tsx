@@ -69,7 +69,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             {t(s.ownerOnly ? "electricity.archives" : "electricity.setup")}
           </button>
         )}
-        {s.host && <UserActivity {...s.host} />}
+        {s.host && <UserActivity host={s.host} />}
       </div>
     );
   const now = Date.now();
@@ -217,7 +217,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         {message} {warnings && <>{partial && "* "}{warnings} · </>}
         {server && !s.ownerOnly && <>{t("electricity.personal")} </>}{t("electricity.info")}
       </p>
-      {s.host && <UserActivity {...s.host} />}
+      {s.host && <UserActivity host={s.host} />}
     </section>
   );
 }

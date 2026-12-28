@@ -1,4 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+.energy-usage :is(button, select, input) {
+  min-height: max(2.4em, 32px);
+}
+.dark .energy-usage input[type="date"] {
+  color-scheme: dark;
+}
+@media (pointer: coarse) {
+  .energy-usage :is(button, select, input, summary) {
+    min-height: 44px;
+  }
+}
 .energy-form {
   container: tariffs / inline-size;
   overflow-wrap: anywhere;
