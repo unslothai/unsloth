@@ -95,7 +95,6 @@ async function request(
     try {
       localStorage.setItem(CHANGE_KEY, String(Date.now()));
     } catch {
-      // A failed cross-tab notification must not turn a save into an error.
     }
   } else if (started !== revision) {
     return limit;

@@ -64,7 +64,6 @@ function AmountRow({
 }) {
   const t = useT();
   const locale = useLocale();
-  // Spelled out: a decimal point or the wrong unit is easy to miss.
   const tokens = tokensOf(amount);
   const total = tokens
     ? t("generationStats.tokens", { count: formatFullNumber(tokens, locale) })

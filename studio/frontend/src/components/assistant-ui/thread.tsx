@@ -8665,7 +8665,6 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // A Gemini ledger replays its own rounds, so only other cut-short turns get split.
   const cutShort =
     stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(
@@ -8805,7 +8804,6 @@ const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, on
       ) : (
         <QueueResumeIcon className="size-3.5" />
       )}
-      {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
       <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
     </Button>
   );

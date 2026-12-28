@@ -88,7 +88,6 @@ async def _change(
             raise HTTPException(
                 429, f"Too many tries. Wait {wait} seconds.", headers = {"Retry-After": str(wait)}
             )
-        # Counted before the check, so a burst cannot all pass.
         auth._record_login_failure(tries)
     try:
         standing = await usage_cap.on_ledger(action, *args)

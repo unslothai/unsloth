@@ -1507,7 +1507,6 @@ def encode_with_identity(
     _served_by.backend = None
     _served_by.llama_identity = None
     name = model_name or config.effective_embedding_model()
-    # Connections meter each provider batch, including partial runs.
     local = len(texts) and usage_cap.enabled() and not config.is_connection_model(name)
     meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts}) if local else nullcontext()
     with meter as call:

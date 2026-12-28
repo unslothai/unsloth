@@ -54,7 +54,6 @@ export function SidebarLimit(): ReactElement | null {
       ? summary(meter)
       : `${t("tokenLimit.title")} · ${summary(meter)}`;
   const show = (next: LimitDialog) => {
-    // Focus the trigger first: the dialog returns focus to whatever was focused when it opened.
     trigger.current?.focus();
     setShown(false);
     setDialog(next);

@@ -40,7 +40,6 @@ export function LimitBanner({
   threadId,
   checkpoints,
 }: {
-  /** None in a comparison: one extra reply would be half of it. */
   threadId?: string;
   checkpoints?: readonly string[];
 }): ReactElement | null {

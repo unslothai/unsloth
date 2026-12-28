@@ -62,7 +62,6 @@ export function DialogForm({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            // Keep the submit from reaching the dialog this one was opened from.
             event.stopPropagation();
             onSubmit();
           }}

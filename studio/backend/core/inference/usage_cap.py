@@ -46,7 +46,6 @@ _MEDIA_TOKENS = 1000
 _MESSAGE_TOKENS = 4
 _LONGEST_PLAIN_RUN = 4096
 
-# One thread, in order: a tool loop's next check always sees what its last step used.
 _ledger = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "usage-cap")
 _off_until: dict[Any, float] = {}
 _limited: set[Any] = set()
@@ -331,7 +330,6 @@ def _open_charge(
             _limited.discard(_account_key())
             return None
         slot = int(now // db.SLOT_SECONDS)
-        # Charged before it runs, so calls started together see each other.
         db.add_use(conn, slot, source, input, new_input, 0)
         if extra:
             db.write(conn, extra_reply = reply.id)
@@ -640,7 +638,6 @@ def _is_off() -> bool:
         with connection() as conn:
             row = db.read(conn)
     except sqlite3.Error as exc:
-        # A limit nobody set must not stop a chat; one already seen is in _limited.
         logger.warning("usage_cap.unreadable", error = str(exc))
         return True
     if row is not None and row["active"]:

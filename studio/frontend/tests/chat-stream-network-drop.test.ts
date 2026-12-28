@@ -404,7 +404,6 @@ test("a refusal at the token limit ends a chat reply with a notice, any other 42
   for (const refuse of [before, during]) {
     assert.deepEqual(await refuse("token_limit_reached"), [{ token_limit: true }]);
     await assert.rejects(refuse("rate_limit_exceeded"));
-    // Translate and titles have no notice of their own.
     await assert.rejects(refuse("token_limit_reached", (chunks) => chunks as never));
   }
 });
