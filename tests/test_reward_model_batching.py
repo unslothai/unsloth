@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU checks for length-sorted reward-model scoring (unsloth/models/_reward_model_batching.py)."""
-
 import importlib.util
 import os
 
@@ -66,7 +64,6 @@ def test_scores_match_one_padded_batch(budget):
         got = rmb.length_sorted_forward(model.forward, budget)(input_ids = ids, attention_mask = mask)
     assert got.logits.shape == want.shape and got.logits.dtype == want.dtype
     torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
-    # Each row scored alone also matches: the trimmed columns were padding only.
     with torch.inference_mode():
         alone = torch.cat(
             [
@@ -104,9 +101,7 @@ def test_passes_through_when_it_cannot_or_need_not_split():
         wrapped(input_ids = left_ids, attention_mask = left_mask)  # left padding
         wrapped(input_ids = ids[:1, :37], attention_mask = mask[:1, :37])  # within the budget
         wrapped(input_ids = ids, attention_mask = mask, output_hidden_states = True)  # unknown argument
-    wrapped(
-        input_ids = ids, attention_mask = mask
-    )  # grad enabled: training a reward model, not scoring
+    wrapped(input_ids = ids, attention_mask = mask)  # grad enabled means training, not scoring
     assert calls == [left_ids.shape, (1, 37), ids.shape, ids.shape]
     with torch.inference_mode():
         off = rmb.length_sorted_forward(forward, 0)
@@ -177,7 +172,6 @@ def test_unpadded_row_over_an_explicit_budget_runs_alone():
 
 
 def test_bf16_error_no_worse_than_the_padded_batch():
-    # Against an fp64 oracle, sorted micro-batches carry bf16 rounding only (no masked padding columns).
     oracle = _tiny_rm(torch.float64)
     model = _tiny_rm(torch.bfloat16)
     ids, mask = _batch(LENGTHS)
@@ -212,7 +206,7 @@ def test_wrap_reward_models_wraps_modules_once(monkeypatch):
 
 
 def test_collective_reward_model_forwards_are_not_split(monkeypatch):
-    # Sharded reward models (FSDP / ZeRO-3 / EP / TP) all-gather per forward: a rank-local chunk count would hang.
+    # Sharded reward models all-gather per forward, so rank-local chunk counts would hang.
     import sys
     import types
 
@@ -235,7 +229,7 @@ def test_collective_reward_model_forwards_are_not_split(monkeypatch):
     with torch.inference_mode():
         rmb.length_sorted_forward(forward, 64, module = model)(input_ids = ids, attention_mask = mask)
     assert calls == [ids.shape]
-    # Data parallel with replicated reward models: rank-local forwards are fine, so it still splits.
+    # Replicated data-parallel reward models run rank-local forwards, so splitting is fine.
     zoo.grpo_forwards_are_collective = lambda m: False
     calls.clear()
     with torch.inference_mode():

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""eval_loss is the mean over the tokens the loss scores: padded evaluation batches were divided by one token too many
-per row, so eval_loss came out below the train loss of the same rows."""
+"""eval_loss is the mean over scored tokens, not one extra token per padded row."""
 
 from __future__ import annotations
 
@@ -121,7 +120,7 @@ def test_eval_loss_is_the_mean_over_scored_tokens(loss, masked, metrics, tmp_pat
 
 
 def test_labels_on_padding_are_counted_as_the_loss_scores_them(tmp_path):
-    # A collator that copies the padding into the labels: the loss scores those tokens, whatever attention_mask says.
+    # This collator copies padding into labels, so the loss scores it despite attention_mask.
     model = _causal_model().eval()
     trainer = _trainer(model, tmp_path)
     ids = torch.tensor([[5, 6, 7, 8], [9, 10, 0, 0]])

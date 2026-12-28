@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video LoRAs in the community layout (fused attn.qkv_proj, gated mlp.fc1) bake into the diffusers
-denoiser. The row map is checked against real rows of the released weights (tests/fixtures/h3_community_lora_rows.json:
-the first 64 columns of block 0 / 30 rows from the community-layout bf16 file and from the diffusers shards)."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +28,7 @@ def _index_lora(
     suffix = ".lora_{}.weight",
     alpha = False,
 ):
-    """Rank-1 LoRA whose B column holds each row's own index, so a mapped B says where every target row came from."""
+    """Each row of B holds its own index, so a mapped B shows each target row's source."""
     st = {}
     for module, rows in shapes.items():
         st[prefix + module + suffix.format("A")] = torch.ones(1, 8)
@@ -54,10 +50,10 @@ def _sources(deltas, target):
 @pytest.mark.parametrize(
     "prefix, suffix, alpha",
     [
-        ("diffusion_model.", ".lora_{}.weight", False),  # trainer / ai-toolkit exports
-        ("diffusion_model.", ".lora_{}.weight", True),  # generic LoRA with .alpha keys
+        ("diffusion_model.", ".lora_{}.weight", False),
+        ("diffusion_model.", ".lora_{}.weight", True),
         ("", ".lora_{}.weight", False),  # unprefixed export of the original module names
-        # ``.default`` (DiffSynth per-head qkv): test_video_lora_h3_diffsynth_qkv.py
+        # .default (DiffSynth per-head qkv): test_video_lora_h3_diffsynth_qkv.py
     ],
 )
 def test_community_rows_map_bit_equal_to_the_released_weights(tmp_path, prefix, suffix, alpha):
@@ -87,7 +83,7 @@ def test_community_rows_map_bit_equal_to_the_released_weights(tmp_path, prefix, 
 
 
 def test_identity_row_map_does_not_match_the_released_weights():
-    # The trap the test above guards: fc1 and ff.net.0.proj share a shape, so an unswapped (or unsplit) map loads silently.
+    # fc1 and ff.net.0.proj share a shape, so an unswapped or unsplit map loads silently.
     fx = _rows()
     for blk in (0, 30):
         for name, src_name, rows in (
@@ -193,7 +189,7 @@ def test_community_bake_equals_the_converted_peft_bake(tmp_path):
         community[f"diffusion_model.blocks.0.{m}.lora_B.weight"] = b[m]
     cpath = tmp_path / "community.safetensors"
     save_file(community, str(cpath))
-    # the same adapter hand-converted to diffusers names: q / k / v thirds, fc1 halves swapped
+    # Hand-converted to diffusers names: q / k / v thirds, fc1 halves swapped.
     q, k, v = b["attn.qkv_proj"].split(4)
     gate, value = b["mlp.fc1"].split(6)
     peft = {}

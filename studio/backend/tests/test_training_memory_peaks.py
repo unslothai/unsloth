@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-process memory peaks: measured in the training worker, forwarded on progress / complete
-events, kept on the status API and persisted on the run record."""
-
 from __future__ import annotations
 
 import sys
@@ -54,9 +51,6 @@ def _fake_resource(monkeypatch, maxrss):
     fake.RUSAGE_SELF = 0
     fake.getrusage = lambda who: SimpleNamespace(ru_maxrss = maxrss)
     monkeypatch.setitem(sys.modules, "resource", fake)
-
-
-# ---------------------------------------------------------------- helper
 
 
 def test_linux_ru_maxrss_is_kib(monkeypatch):
@@ -151,9 +145,6 @@ def test_merge_keeps_the_max_and_ignores_junk():
     assert pmp.merge_memory_peaks(merged, None) is merged
 
 
-# ---------------------------------------------------------------- forwarding + record
-
-
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -190,7 +181,6 @@ def test_progress_and_complete_events_carry_peaks_into_status_and_record(backend
     )
     assert backend._progress.memory_peaks["gpu_peak_reserved_bytes"] == 8 * GIB
 
-    # A later, larger host peak arrives with the terminal event; GPU peak stays the max.
     backend._handle_event(
         {
             "type": "complete",
@@ -242,7 +232,7 @@ def test_old_database_gains_nullable_columns_and_old_rows_load(tmp_path, monkeyp
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    # Build a pre-change training_runs table holding one old row.
+    # Old training_runs schema with one row.
     conn = studio_db.get_connection()
     try:
         conn.execute("DROP TABLE IF EXISTS training_metrics")
@@ -280,7 +270,6 @@ def test_old_database_gains_nullable_columns_and_old_rows_load(tmp_path, monkeyp
 
 
 def test_worker_sends_peaks_on_progress_and_complete():
-    """The worker is the process that trains, so it must be the one that samples."""
     import inspect
 
     import core.training.worker as worker
@@ -326,7 +315,7 @@ def test_stamping_queue_samples_every_terminal_event(monkeypatch):
         None,
         "not a dict",
     ]
-    q.close()  # other queue methods pass through
+    q.close()
     assert inner.closed
 
 

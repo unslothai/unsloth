@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Nothing the sandboxed tool code can write decides what runs, or where, outside the sandbox."""
-
 from __future__ import annotations
 
 import errno
@@ -119,7 +117,7 @@ def test_the_empty_proc_layout_binds_nothing_from_host_proc(tmp_path, monkeypatc
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the bubblewrap backend is Linux only")
 def test_assets_are_bound_from_the_real_hf_home_and_datasets_are_not_shared(tmp_path, monkeypatch):
-    """HF_HUB_CACHE=/mnt/models makes the display home the hub itself, which the jail can write."""
+    """With HF_HUB_CACHE=/mnt/models the display home is the jail-writable hub."""
     from core.inference import sandbox_linux
     import utils.hf_cache_settings as cache_settings
 
@@ -145,12 +143,11 @@ def test_assets_are_bound_from_the_real_hf_home_and_datasets_are_not_shared(tmp_
     binds = sandbox_linux._model_cache_binds(str(tmp_path / "session"))
     assert binds["hub"] == str(hub)
     assert binds["assets"] == str(real_home / "assets")
-    # Studio memory-maps its datasets cache's prepared Arrow files: the jail gets no view of it.
+    # Studio memory-maps its datasets cache's Arrow files, so the jail gets no view.
     assert "datasets" not in binds
 
 
 def test_a_portable_assets_cache_is_bound_where_it_points(tmp_path, monkeypatch):
-    """Portable installs set HF_DATASETS_CACHE / HF_ASSETS_CACHE under their root and leave HF_HOME alone."""
     from core.inference import sandbox_linux
     import utils.hf_cache_settings as cache_settings
 
@@ -219,9 +216,8 @@ def test_a_probe_out_of_resources_refuses_rather_than_running_on_the_host(
     for _ in range(2):
         with pytest.raises(os_sandbox.SandboxBuildError, match = "OS_ISOLATION_UNAVAILABLE"):
             os_sandbox.prepare_tool_launch(_auto_plan(tmp_path))
-    # Undecided verdicts are not cached: the next call checks again.
+    # Undecided verdicts are not cached.
     assert len(calls) == 2
-    # tools.py does not turn it into a host launch either.
     with pytest.raises(os_sandbox.SandboxBuildError):
         tools._prepare_tool_launch(_auto_plan(tmp_path))
 
@@ -254,8 +250,6 @@ def test_a_host_without_a_sandbox_still_falls_back_in_auto(
 
 
 class _FailingLauncher:
-    """A backend whose launcher starts, then exits with *message* on stderr."""
-
     def __init__(self, message):
         self.message = message
 
@@ -278,7 +272,7 @@ class _FailingLauncher:
     [
         (f"bwrap: Creating new namespace failed: {os.strerror(errno.EAGAIN)}", True),
         (f"bwrap: Creating new namespace failed: {os.strerror(errno.ENOMEM)}", True),
-        # The payload itself filling the disk says nothing about the backend.
+        # The payload filling the disk says nothing about the backend.
         (f"OSError: [Errno 28] {os.strerror(errno.ENOSPC)}: 'work/x'", True),
         # bwrap reports a user-namespace limit as ENOSPC: no sandbox only when the quota is zero.
         (f"bwrap: Creating new namespace failed: {os.strerror(errno.ENOSPC)}", "quota"),
@@ -293,7 +287,7 @@ def test_a_launcher_that_exits_out_of_resources_is_undecided(message, undecided,
         # A quota other launches used up is exhaustion, not a host without a sandbox.
         monkeypatch.setattr(sandbox_probe, "_user_namespaces_disabled", lambda: False)
         undecided = True
-    # bwrap forks inside the namespace it made; running out there is an exit, not an exception.
+    # bwrap running out inside its namespace is an exit, not an exception.
     launcher = _FailingLauncher(message)
     available, reason = sandbox_probe._run_probe(launcher, "bubblewrap", ToolLaunchPlan)
     assert available is False
@@ -320,7 +314,7 @@ def test_dedicated_cache_paths_are_expanded(tmp_path, monkeypatch):
             source = "environment",
         ),
     )
-    # os.path.expanduser reads USERPROFILE on Windows, not HOME.
+    # expanduser reads this on Windows
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(
         sandbox_linux,
@@ -355,7 +349,6 @@ def test_the_stale_ipc_sweep_cannot_be_redirected_onto_the_host(tmp_path, monkey
     monkeypatch.setattr(os_sandbox, "_ipc_endpoint_is_dead", swap_then_report_dead)
     os_sandbox.clear_stale_tool_ipc(str(workdir))
     assert (host / "sock").read_text(encoding = "utf-8") == "host data"
-    # The socket the walk actually saw is the one removed.
     assert not os.path.lexists(scratch / "moved" / "sock")
 
 

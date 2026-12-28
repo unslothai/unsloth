@@ -67,7 +67,7 @@ const { StudioDictationAdapter } = loadWithStubs<{
     },
     "../stores/external-providers-store": {
       useExternalProvidersStore: {
-        getState: () => ({ connectionsEnabled: false, providers: [] }),
+        getState: () => ({ providers: [] }),
       },
     },
     "@/lib/audio-utils": { maxAudioFilesFor: () => 0 },

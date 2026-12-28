@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The first-boot banner prints the generated password only when nothing else will."""
-
 PASSWORD = "CorrectHorseBatteryStaple"
 PATH = "/opt/unsloth-studio/auth/.bootstrap_password"
 
@@ -45,7 +43,6 @@ def test_every_banner_names_the_account_and_what_to_do_next():
 
 
 def _banner_guard():
-    """The `if` in the lifespan whose body prints the banner."""
     import ast
     from pathlib import Path
 
@@ -91,9 +88,7 @@ class _State:
 
 
 def test_the_launch_wins_over_a_stale_api_only_environment_variable():
-    """run_server sets UNSLOTH_API_ONLY and never clears it, and an embedded host may call
-    run_server() again in the same process. Reading the variable would treat that second,
-    normal UI launch as having no autofill and print the password into its log."""
+    """run_server never clears UNSLOTH_API_ONLY, so a later in-process UI launch would read it stale."""
     from main import banner_autofill_available
 
     state = _State()
@@ -132,9 +127,7 @@ def test_a_suppressed_injection_has_no_autofill():
 
 
 def test_a_direct_uvicorn_launch_falls_back_to_the_environment():
-    """Nothing set app.state here, so the variable is all there is."""
     from main import banner_autofill_available
-
     assert banner_autofill_available(_State(), {"UNSLOTH_API_ONLY": "1"}) is False
     assert banner_autofill_available(_State(), {}) is True
 

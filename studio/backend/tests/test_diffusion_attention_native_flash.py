@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto attention on cards where native flash measured faster than the cuDNN pin: native SDPA when torch's own
-dispatch picks FLASH at every DiT head dim; the pin on every other card, for an explicit request and with the kill
-switch."""
+"""Auto keeps native SDPA only on measured cards that pick FLASH at every head dim."""
 
 from __future__ import annotations
 
@@ -35,7 +33,7 @@ def _target(dtype = torch.bfloat16):
 
 @pytest.fixture
 def ampere(monkeypatch):
-    """An NVIDIA SM80 card whose native dispatch picks FLASH up to head_dim 256 (torch 2.14 / A100)."""
+    """Fake SM80 card: native dispatch picks FLASH up to head_dim 256."""
     att._NATIVE_DISPATCH_CACHE.clear()
     att._NATIVE_FLASH_CACHE.clear()
     monkeypatch.delenv(att.NATIVE_FLASH_ATTN_ENV, raising = False)
@@ -126,7 +124,7 @@ def test_mixed_head_dims_need_flash_at_every_one(ampere):
     one = types.SimpleNamespace(transformer = _Dit(64))
     assert att._native_flash_measured_faster(one, _target()) is True
     assert att._native_flash_measured_faster(one, _target()) is True
-    assert ampere["asked"] == [(torch.bfloat16, 64)]  # cached per (device, dtype, head_dim)
+    assert ampere["asked"] == [(torch.bfloat16, 64)]
 
 
 def test_an_unaskable_probe_keeps_the_pin(ampere, monkeypatch):

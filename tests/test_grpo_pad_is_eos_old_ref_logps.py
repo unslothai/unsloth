@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO old / ref logps score the completion EOS when pad == eos, like the zoo loss mask.
-
-With ``tokenizer.pad_token = tokenizer.eos_token`` the EOS that ends a completion has the pad id.
-The zoo loss keeps that slot (``grpo_pad_is_eos_rows``) only when the old / ref logps cover it,
-which ``_get_per_token_logps_and_entropies`` promises through ``_unsloth_grpo_logps_cover_eos``.
-The packed path used to drop every pad-id token and leave 0 there. These tests run the real
-scoring tail (left packing, packed and padded forwards) on CPU, then the real zoo loss, and
-compare the per-token ratio and KL at the EOS slot with an unpacked per-row reference.
-"""
+"""With pad == eos, old / ref logps must score the completion EOS, like the zoo loss mask."""
 
 from __future__ import annotations
 
@@ -45,18 +37,12 @@ KEEP = 4
 
 @pytest.fixture(autouse = True)
 def _restore_hidden_states_env(monkeypatch):
-    # The scoring tail and the zoo loss set UNSLOTH_RETURN_HIDDEN_STATES for their forwards;
-    # monkeypatch puts the caller's value back so later tests do not inherit it.
+    # Restores UNSLOTH_RETURN_HIDDEN_STATES, which the scoring tail and zoo loss set.
     monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "sentinel")
     monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES")
 
 
 class _CausalModel(torch.nn.Module):
-    """Hidden state = tanh(running mean of the embeddings it attends to), causal per sequence.
-
-    Honours attention_mask (padded forward) and packed_seq_lengths (packed forward), so a slot
-    that is dropped or misplaced changes every later logprob in its row."""
-
     def __init__(self, seed):
         super().__init__()
         torch.manual_seed(seed)
@@ -103,8 +89,6 @@ class _CausalModel(torch.nn.Module):
 
 
 def _scoring_tail_source():
-    """The real scoring tail of _get_per_token_logps_and_entropies, from ``all_logprobs_list = []``
-    to its return, found by AST so the shipped code is what runs."""
     text = _SOURCE.read_text(encoding = "utf-8")
     tree = ast.parse(text)
     factory = next(
@@ -182,10 +166,7 @@ def _score(
     monkeypatch = None,
     stale_cache = False,
 ):
-    """Run the real scoring tail; returns the [B, KEEP + max_left_pad] logprobs.
-
-    stale_cache: the generated trainer's copied-in mask helper predates eos_rows while the
-    installed zoo has the EOS helper (a cache kept across a zoo upgrade)."""
+    """stale_cache: the copied-in mask helper predates eos_rows but the installed zoo has the EOS helper."""
     if old_zoo:
         monkeypatch.delattr(zoo, "grpo_pad_is_eos_rows", raising = False)
         monkeypatch.delattr(zoo, "grpo_real_token_mask", raising = False)
@@ -215,7 +196,7 @@ def _score(
         "detect_logit_transforms": None,
         "_unsloth_get_final_logit_softcapping": lambda m: 0.0,
         "_unsloth_resolve_logit_scales": lambda c: (0.0, 0.0),
-        # A PrefixGrouper capability probe: must not even be asked for a pad == eos batch.
+        # PrefixGrouper capability probe: must not even be asked for a pad == eos batch.
         "_pg_enabled_fn": lambda m: trainer.__dict__.setdefault("pg_asked", True) and False,
         "UNSLOTH_GRPO_PREFIX_GROUPER_ON": True,
         "UNSLOTH_GRPO_PREFIX_GROUPER_VLLM_ON": True,
@@ -250,7 +231,6 @@ def _batch(pad):
 
 
 def _reference(model, ids, att):
-    """Unpacked per-row logprob of every kept completion token, [B, KEEP] in TRL's layout."""
     out = torch.zeros(ids.shape[0], KEEP)
     with torch.no_grad():
         for r in range(ids.shape[0]):
@@ -266,7 +246,6 @@ def _reference(model, ids, att):
 
 
 def _to_trl_layout(packed, mask):
-    """Packed [B, W] row values at their mask slots -> TRL's right-padded [B, KEEP]."""
     out = torch.zeros(packed.shape[0], KEEP)
     for r in range(packed.shape[0]):
         vals = packed[r][mask[r].bool()]
@@ -275,7 +254,6 @@ def _to_trl_layout(packed, mask):
 
 
 def _zoo_loss_inputs(trainer, policy, ids, att, cm, old, ref):
-    """Run the real zoo loss; capture what reaches UnslothEfficientGRPO."""
     seen = {}
 
     class _Capture:
@@ -326,7 +304,6 @@ def test_pad_is_eos_old_and_ref_logps_score_the_eos_slot(packing):
     old_model, ref_model = _CausalModel(1), _CausalModel(2)
     old = _score(trainer, old_model, ids, att, packing)
     ref = _score(trainer, ref_model, ids, att, packing)
-    # The scorer's own output holds the EOS logprob at the zoo's EOS slot (not 0).
     lp = zoo.calculate_pad_tokens_in_prompt(ids, KEEP, EOS)
     w = KEEP + int(lp.max())
     packed_ids = zoo.left_pack_padding(ids, EOS)
@@ -347,7 +324,6 @@ def test_pad_is_eos_old_and_ref_logps_score_the_eos_slot(packing):
 
     seen = _zoo_loss_inputs(trainer, _CausalModel(3), ids, att, cm, old, ref)
     mask = seen["mask"].bool()
-    # The zoo mask now keeps each EOS, exactly TRL's completion_mask.
     assert mask.sum(1).tolist() == cm.sum(1).tolist()
 
     ref_old, ref_ref = _reference(old_model, ids, att), _reference(ref_model, ids, att)
@@ -361,7 +337,6 @@ def test_pad_is_eos_old_and_ref_logps_score_the_eos_slot(packing):
     eos_slot = (ids[:, -KEEP:] == EOS) & m
     assert eos_slot.sum() == 3
     assert (got_old[eos_slot] != 0).all() and (got_ref[eos_slot] != 0).all()
-    # Per-token ratio and k3 KL at the EOS slot equal the unpacked reference.
     ratio, ratio_ref = torch.exp(got_new - got_old), torch.exp(ref_new - ref_old)
     kl = torch.exp(got_ref - got_new) - (got_ref - got_new) - 1
     kl_ref = torch.exp(ref_ref - ref_new) - (ref_ref - ref_new) - 1
@@ -375,8 +350,7 @@ def test_pad_is_eos_old_and_ref_logps_score_the_eos_slot(packing):
 def test_pad_is_not_eos_is_bitwise_unchanged(packing, monkeypatch):
     ids, att, _cm = _batch(DISTINCT_PAD)
     head = _score(_trainer(DISTINCT_PAD), _CausalModel(1), ids, att, packing)
-    # The same tail with the eos path unavailable runs exactly the pre-change code. A fresh,
-    # identical model, so both arms run the first-use per-row verifier.
+    # A fresh model, so both arms run the first-use per-row verifier.
     base = _score(
         _trainer(DISTINCT_PAD),
         _CausalModel(1),
@@ -397,7 +371,6 @@ def test_zoo_without_the_helper_keeps_todays_behaviour(pad, packing, monkeypatch
     model = _CausalModel(1)
     got = _score(trainer, model, ids, att, packing, old_zoo = True, monkeypatch = monkeypatch)
     assert not getattr(trainer, "_unsloth_grpo_logps_cover_eos", False)
-    # Today's rule: the id mask, with pad-id slots left out of the packed forward (0 there).
     lp = zoo.calculate_pad_tokens_in_prompt(ids, KEEP, pad)
     w = KEEP + int(lp.max())
     packed_ids = zoo.left_pack_padding(ids, pad)
@@ -412,7 +385,6 @@ def test_zoo_without_the_helper_keeps_todays_behaviour(pad, packing, monkeypatch
 
 
 def _stop_string_batch():
-    """_batch(EOS) with row 1 stopped by a stop string: no EOS, then pad-id (== EOS) padding."""
     ids, att, cm = _batch(EOS)
     ids[1, -KEEP:] = torch.tensor([17, 18, EOS, EOS])
     cm[1] = torch.tensor([1, 1, 0, 0])
@@ -429,7 +401,6 @@ def test_right_padding_without_eos_stays_out_of_the_loss(packing):
     ref = _score(trainer, _CausalModel(2), ids, att, packing)
     seen = _zoo_loss_inputs(trainer, _CausalModel(3), ids, att, cm, old, ref)
     kept = seen["mask"].sum(dim = 1).tolist()
-    # The stop-string row keeps its 2 sampled tokens, never the unsampled padding slot.
     assert kept[1] == 2
     assert all(k <= n for k, n in zip(kept, cm.sum(dim = 1).tolist())), (kept, cm.sum(dim = 1))
     if _HAS_MASK_HELPER:
@@ -459,8 +430,7 @@ def test_helper_without_completion_mask_keeps_todays_behaviour(packing, monkeypa
 @needs_mask_helper
 @pytest.mark.parametrize("packing", [True, False])
 def test_prefix_grouper_is_asked_when_no_row_ends_on_the_pad_id(packing):
-    # pad 2 is an EOS id, but every completion stopped on the other EOS id 3 (Qwen-style
-    # pad <|endoftext|>, stop <|im_end|>): there is no EOS slot to keep, so nothing changes.
+    # pad 2 is an EOS id, but every completion stops on EOS 3: there is no EOS slot to keep.
     other = 3
     ids, att, _cm = _batch(DISTINCT_PAD)
     comps = torch.tensor(
@@ -497,7 +467,6 @@ needs_real_mask = pytest.mark.skipif(
 
 
 def _multi_turn_batch():
-    """pad == eos == the turn end, real inside the prompt and inside tool-calling completions."""
     prompts = [[EOS, EOS, 5, EOS], [7, EOS, 9, 10]]
     prompt_mask = [[0, 0, 1, 1], [1, 1, 1, 1]]
     comps = [[15, EOS, 3, EOS, 16, EOS, EOS, EOS], [17, 18, EOS, 4, EOS, 19, EOS, EOS]]
@@ -510,9 +479,7 @@ def _multi_turn_batch():
 @needs_real_mask
 @pytest.mark.parametrize("packing", [True, False])
 def test_pad_is_eos_real_tokens_match_the_zoo_layout(packing, monkeypatch):
-    # Old / ref logps and the zoo loss must lay rows out alike when pad-id tokens are real
-    # (prompt turn ends, EOS inside a multi-turn completion), so every ratio and KL term
-    # compares the same token.
+    # Old / ref logps and the zoo loss must lay rows out alike when pad-id tokens are real.
     ids, att, cm = _multi_turn_batch()
     monkeypatch.setattr(sys.modules[__name__], "KEEP", cm.shape[1])
     trainer = _trainer(EOS)

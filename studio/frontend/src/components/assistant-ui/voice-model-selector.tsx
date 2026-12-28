@@ -9,7 +9,6 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { usePlatformStore } from "@/config/env";
 import { audioModelsForTask } from "@/features/audio/catalog";
-import { VoicePicker } from "@/features/audio/components/voice-picker";
 import { pageModels } from "@/features/audio/page-models";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
@@ -155,14 +154,22 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
             >
               Model's own voice
             </button>
-            <VoicePicker
-              selectedId={savedVoiceId || null}
-              onSelect={(voice) => {
-                setSavedVoiceId(voice.id);
-                setVoiceOpen(false);
-              }}
-              onDeselect={() => setSavedVoiceId("")}
-            />
+            {savedVoices.map((voice) => (
+              <button
+                key={voice.id}
+                type="button"
+                onClick={() => {
+                  setSavedVoiceId(voice.id);
+                  setVoiceOpen(false);
+                }}
+                className={cn(
+                  "mb-0.5 flex w-full items-center rounded-full px-2 py-1.5 text-left text-ui-13 transition-colors hover:bg-accent",
+                  savedVoiceId === voice.id && "bg-muted",
+                )}
+              >
+                <span className="min-w-0 truncate">{voice.name}</span>
+              </button>
+            ))}
           </PopoverContent>
         </Popover>
       )}

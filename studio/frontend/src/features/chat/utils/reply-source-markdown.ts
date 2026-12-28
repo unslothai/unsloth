@@ -6,7 +6,6 @@ import {
   renderConversationBlocks,
 } from "./conversation-markdown";
 
-/** Includes reasoning, tool calls and citations, which getCopyText() would drop. */
 export function replySourceMarkdown(
   content: unknown,
   normalizeToolResult?: (result: unknown, toolName?: string) => unknown,

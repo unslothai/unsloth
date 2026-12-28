@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A resident ROCm RDNA int8 build (quantised on the card at every load) is cached and read back like the
-forced-offload native build, keyed on the act flag the build itself used."""
-
 from __future__ import annotations
 
 import itertools
@@ -71,7 +68,7 @@ def cache_root(tmp_path, monkeypatch):
 
 @pytest.fixture
 def rdna(monkeypatch):
-    """A ROCm torch whose RDNA explicit W8A8 table measured this family; the NVIDIA act flag is off (ROCm)."""
+    """A ROCm torch whose RDNA explicit W8A8 table measured this family; NVIDIA act flag off."""
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch = None: True)
     monkeypatch.setattr(D, "native_int8_act", lambda target: False)
     monkeypatch.setattr(D, "rdna_auto_w8a8_reason", lambda target, family: None)
@@ -129,7 +126,7 @@ def _read(base_dir, **kw):
 def test_resident_rdna_build_round_trips_under_its_own_act_flag(base_dir, rdna):
     act = _act()
     assert act is True
-    # the act flag the load's in-place build uses is the one the read keys on
+    # The load's in-place build and the read must key on the same act flag.
     assert (
         D._native_build_act_int8(
             ROCM,
@@ -215,6 +212,8 @@ def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
     assert files(True) == ordinary
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
     monkeypatch.setattr(fl.sys, "platform", "win32")
+    assert files(True) == [str(encoder), str(vae), saved]
+    monkeypatch.setattr(fl.sys, "platform", "darwin")
     assert files(True) == ordinary
     monkeypatch.setattr(fl.sys, "platform", "linux")
     monkeypatch.setenv(RESIDENT_ENV, "0")
@@ -222,6 +221,49 @@ def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
     monkeypatch.delenv(RESIDENT_ENV)
     C.note_rejected(saved)
     assert files(True) == ordinary
+
+
+def test_the_windows_page_list_and_card_room_hold_the_stored_build(base_dir, rdna, monkeypatch):
+    """Krea-2 on a Ryzen AI Max, second start: the open page read the 24.5 GB of 16-bit shards the load never opens."""
+    import json
+    from core.inference import card_room_ahead, page_read_ahead
+    from core.inference import diffusion_fast_load as fl
+
+    monkeypatch.setattr(fl, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.delenv(fl.PREFETCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH", raising = False)
+    monkeypatch.setattr(C, "_REJECTED", set())
+    root = Path(base_dir)
+    (root / "model_index.json").write_text(
+        json.dumps({"transformer": ["diffusers", "FluxTransformer2DModel"]})
+    )
+    dense = str(root / "transformer" / "diffusion_pytorch_model.safetensors")
+    saved = NC.save(
+        _build(base_dir, True),
+        _fam(),
+        NC.native_spec("int8", FAMILY, act_int8 = True),
+        base_repo = BASE,
+        source_base = base_dir,
+    )
+    rooms = []
+    monkeypatch.setattr(
+        card_room_ahead, "start", lambda paths, device, logger = None: rooms.append((paths, device))
+    )
+    load = page_read_ahead._Load("images", "me")
+    token = page_read_ahead._mine.set(load)
+    try:
+        fl.start_load_prefetch(
+            _fam(),
+            base_dir,
+            prequant_base_repo = BASE,
+            native_resident_act = True,
+            target = types.SimpleNamespace(device = "cuda", torch_device = "cuda:0"),
+            resident_with = ("te.safetensors",),
+        )
+    finally:
+        page_read_ahead._mine.reset(token)
+    assert load.files == [str(Path(saved).resolve())] and dense not in load.files
+    assert rooms == [([saved, "te.safetensors"], "cuda:0")]
 
 
 def test_weight_only_resident_build_keys_apart(base_dir, rdna, monkeypatch):
@@ -246,7 +288,6 @@ def test_weight_only_resident_build_keys_apart(base_dir, rdna, monkeypatch):
 def test_resident_cache_gates(rdna, monkeypatch):
     assert _act() is True
     assert _act(rdna_explicit_int8 = None, rdna_auto_w8a8 = "auto row") is True
-    # nothing outside the compiled resident RDNA int8 tiers
     assert _act(rdna_explicit_int8 = None) is None
     assert _act(forced_offload = True) is None
     assert _act(lora_active = True) is None
@@ -259,7 +300,7 @@ def test_resident_cache_gates(rdna, monkeypatch):
     monkeypatch.setenv(RESIDENT_ENV, "0")
     assert _act() is None
     monkeypatch.delenv(RESIDENT_ENV)
-    # NVIDIA keeps today's behaviour (its resident builds are torchao or hosted)
+    # NVIDIA resident builds are torchao or hosted.
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch = None: False)
     assert _act() is None
 
@@ -316,7 +357,7 @@ def test_plan_check_prices_the_whole_card_and_never_raises(monkeypatch):
         )
     assert seen["free_mib"] == 98304
 
-    # Whole card fits but the memory free now does not: the later replan would offload, so no read.
+    # The whole card fits but free memory does not: the later replan would offload, so no read.
     backend._seeded_pipeline_plan = lambda *a, **k: (
         "offload" if k["device_memory_override"].free_mib == 1000 else "resident"
     )

@@ -261,21 +261,3 @@ test("both observers go when the last listener goes", (t) => {
   assert.deepEqual(connected(), []);
   assert.equal(getViewportBackdropOpen(), false);
 });
-
-test("the update screen over an open popup lights the titlebar until it closes", (t) => {
-  reset();
-  t.after(subscribeViewportBackdrop(() => undefined));
-  const overlay = viewportBackdrop("open");
-  overlay.setAttribute("data-viewport-backdrop-tone", "strong");
-  mount(overlay);
-  assert.equal(getViewportBackdropOpen(), true);
-
-  const updateScreen = new FakeElement({ "data-blocking-screen": "", "data-state": "open" });
-  mount(updateScreen);
-  assert.equal(getViewportBackdropOpen(), false);
-  assert.equal(getViewportBackdropTone(), null);
-
-  unmount(updateScreen);
-  assert.equal(getViewportBackdropOpen(), true);
-  assert.equal(getViewportBackdropTone(), "strong");
-});

@@ -16,8 +16,7 @@ _PATH = os.path.join(_ROOT, "unsloth", "optimizers", "state_offload.py")
 _SR_PATH = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_stochastic_rounding.py")
 
 needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
-# The overlapped staging ring and element ranges are CUDA only: state_offload._ring_tensors keeps ROCm on the
-# serial path, so a ROCm build steps whole weights with no overlap (as test_stochastic_rounding_segments_match_whole_weights).
+# The staging ring and element ranges are CUDA only; ROCm stays serial.
 _HIP = bool(getattr(torch.version, "hip", None))
 needs_ring = pytest.mark.skipif(
     _HIP, reason = "the staging ring and element ranges are CUDA only (serial on ROCm)"

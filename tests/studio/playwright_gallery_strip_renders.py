@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Render counts while the Images and Video strips page in and their thumbnails arrive.
-
-A thumbnail arriving or a page being appended must re-render only the cards it changes, not the
-actions menu of every card already in the strip. Then a card from a later page is deleted through
-its own menu, which must remove that card and only that card. Counts come from a React DevTools
-hook installed before the page loads, using DevTools' rule for which fibers rendered.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,6 +16,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _playwright_robust import (  # noqa: E402
     chromium_launch_args,
+    library_media_item,
     start_vite,
     stop_process,
     wait_for_smoke_page,
@@ -32,7 +25,6 @@ from _playwright_robust import (  # noqa: E402
 PORT = int(os.environ.get("SMOKE_PORT", "5219"))
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
-# Six pages of 50, so the strip appends five times while thumbnails stream in.
 ITEMS = 300
 
 RENDER_COUNTER = r"""
@@ -136,12 +128,10 @@ def _video(i: int) -> dict:
 
 
 class MockApi:
-    """Paged galleries that honour deletes, so a refill after a delete sees the shorter shelf."""
-
     def __init__(self) -> None:
         self.images = [_image(i) for i in range(ITEMS)]
         self.videos = [_video(i) for i in range(ITEMS)]
-        self.deleted: list[str] = []
+        self.archived: set[str] = set()
 
     def handle(self, route) -> None:
         request = route.request
@@ -170,18 +160,24 @@ class MockApi:
             return self._json(
                 route, {"video_supported": True, "gpu": {"gpu_name": "Mock", "vram_total_gb": 24}}
             )
-        if path.startswith("/api/inference/images/gallery/file/") or path.startswith("/v1/videos/"):
+        if path == "/api/library/items/thumbnail":
             return route.fulfill(status = 200, content_type = "image/png", body = PNG)
+        if path == "/api/library":
+            items = [
+                library_media_item(kind, {**record, "archived": record["id"] in self.archived})
+                for kind, records in (("image", self.images), ("video", self.videos))
+                for record in records
+            ]
+            return self._json(route, {"items": items, "folders": []})
         for prefix, items, key in (
             ("/api/inference/images/gallery", self.images, "images"),
             ("/api/inference/video/gallery", self.videos, "videos"),
         ):
             if path == prefix and request.method == "GET":
                 return page(items, key)
-            if path.startswith(prefix + "/") and request.method == "DELETE":
-                item_id = path.rsplit("/", 1)[1]
-                self.deleted.append(item_id)
-                items[:] = [item for item in items if item["id"] != item_id]
+            if path.startswith(prefix + "/") and request.method in {"PATCH", "DELETE"}:
+                if request.method == "DELETE" or request.post_data_json.get("archived"):
+                    self.archived.add(path.rsplit("/", 1)[1])
                 return self._json(route, {})
         route.fulfill(status = 404, content_type = "application/json", body = "{}")
 
@@ -190,68 +186,71 @@ class MockApi:
         route.fulfill(status = 200, content_type = "application/json", body = json.dumps(payload))
 
 
-# A card's menu renders about twice as it pages in (once settling after mount, once when its
-# thumbnail lands). Re-rendering every card per page append or per thumbnail is many times this.
+# Each card's menu renders about three times as the wall scrolls past; re-rendering every card per step exceeds this.
 MENU_RENDER_BOUND = 4 * ITEMS
+TILE = "[data-wall-id]"
 
 
-def open_strip(page, route: str, tiles: str) -> None:
+def open_wall(page, route: str) -> None:
     page.goto(f"{BASE}{route}", timeout = 120_000)
     page.wait_for_function(
-        f"() => document.querySelectorAll('{tiles}').length >= 50", timeout = 120_000
-    )
-    page.wait_for_function(
-        f"() => document.querySelectorAll('{tiles} img').length >= 10", timeout = 60_000
+        f"() => document.querySelectorAll('{TILE} img').length >= 10", timeout = 120_000
     )
 
 
-def check_strip(page, api: MockApi, *, route: str, tile_attr: str, noun: str, victim: str) -> int:
-    tiles = f"[{tile_attr}]"
-    open_strip(page, route, tiles)
+def check_wall(page, api: MockApi, *, route: str, kind: str, noun: str, victim: str) -> int:
+    open_wall(page, route)
     page.wait_for_timeout(1000)
-    page.evaluate("() => { window.__renders = {}; }")
-    for _ in range(600):
-        count, left = page.evaluate(
+    page.evaluate("() => { window.__renders = {}; window.__seen = new Set(); }")
+    steps = 0
+    for steps in range(1, 601):
+        left = page.evaluate(
             f"""() => {{
-              const strip = document.querySelector('{tiles}')?.parentElement;
-              if (!strip) return [0, 1];
-              strip.scrollLeft += 600;
-              return [document.querySelectorAll('{tiles}').length,
-                      strip.scrollWidth - strip.scrollLeft - strip.clientWidth];
+              const wall = document.querySelector('[data-testid="media-wall"]');
+              for (const tile of document.querySelectorAll('{TILE}')) window.__seen?.add(tile.dataset.wallId);
+              wall.scrollTop += 200;
+              return wall.scrollHeight - wall.scrollTop - wall.clientHeight;
             }}"""
         )
         page.wait_for_timeout(30)
-        if count >= ITEMS and left < 2:
+        if left < 2:
             break
     page.wait_for_timeout(1000)
-    counts = page.evaluate(
-        "() => { const c = window.__renders; window.__renders = null; return c; }"
+    counts, seen, mounted = page.evaluate(
+        f"""() => {{
+          const c = window.__renders; window.__renders = null;
+          const tiles = [...document.querySelectorAll('{TILE}')];
+          for (const tile of tiles) window.__seen?.add(tile.dataset.wallId);
+          return [c, window.__seen?.size ?? 0, tiles.length];
+        }}"""
     )
     # A reload mid-measure (vite re-optimizing dependencies) resets the counter to null.
     assert counts is not None, f"{route}: the page reloaded while it was being measured"
-    total = page.evaluate(f"() => document.querySelectorAll('{tiles}').length")
-    loaded = page.evaluate(f"() => document.querySelectorAll('{tiles} img').length")
     menus = counts.get("GalleryItemMenu", 0)
     info(
-        json.dumps({"route": route, "tiles": total, "thumbnails": loaded, "GalleryItemMenu": menus})
+        json.dumps(
+            {
+                "route": route,
+                "steps": steps,
+                "seen": seen,
+                "mounted": mounted,
+                "MediaWall": counts.get("MediaWall", 0),
+                "GalleryItemMenu": menus,
+            }
+        )
     )
-    # Fails the run, not the bound, when the strip never paged or nothing loaded.
-    assert total == ITEMS, f"{route}: the strip shows {total} of {ITEMS} items after scrolling"
-    assert loaded >= 50, f"{route}: only {loaded} thumbnails loaded, so little was measured"
-    # A card from the last page, after five appends: its own menu must delete it and only it.
-    card = page.locator(f"[{tile_attr}='{victim}']")
+    assert seen == ITEMS, f"{route}: the wall showed {seen} of {ITEMS} items while scrolling"
+    assert mounted < ITEMS, f"{route}: all {mounted} cards stay mounted"
+    assert counts.get("MediaWall", 0) >= 20, f"{route}: {counts}"
+    card = page.locator(f"[data-wall-id='{kind}:{victim}']")
     card.scroll_into_view_if_needed()
+    card.hover()
     card.get_by_role("button", name = f"More actions for this {noun}").click()
     page.get_by_role("menuitem", name = "Delete").click()
-    page.wait_for_function(
-        f"() => !document.querySelector(\"[{tile_attr}='{victim}']\")", timeout = 30_000
-    )
-    page.wait_for_timeout(500)
-    assert api.deleted[-1:] == [
-        victim
-    ], f"{route}: the menu deleted {api.deleted[-1:]}, not {victim}"
-    left = page.evaluate(f"() => document.querySelectorAll('{tiles}').length")
-    assert left == ITEMS - 1, f"{route}: {left} cards left after deleting one of {ITEMS}"
+    card.wait_for(state = "detached", timeout = 30_000)
+    page.get_by_role("button", name = "Undo", exact = True).wait_for(state = "visible")
+    assert api.archived == {victim}, f"{route}: the menu deleted {api.archived}, not {victim}"
+    api.archived.clear()
     return menus
 
 
@@ -265,10 +264,6 @@ def main() -> int:
             browser = playwright.chromium.launch(headless = True, args = chromium_launch_args())
             try:
                 api = MockApi()
-                # Two adjacent images share a prompt; the next changes only near its end.
-                api.images[0]["prompt"] = "a detailed prompt " * 20 + "at sunrise"
-                api.images[1]["prompt"] = api.images[0]["prompt"]
-                api.images[2]["prompt"] = "a detailed prompt " * 20 + "at sunset"
                 context = browser.new_context(viewport = {"width": 1280, "height": 900})
                 context.add_init_script(
                     "localStorage.setItem('unsloth_auth_token','x.eyJleHAiOjk5OTk5OTk5OTl9.y');"
@@ -281,47 +276,27 @@ def main() -> int:
                 page = context.new_page()
                 errors: list[str] = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                # A first visit to each page lets the dev server finish optimizing dependencies, whose
-                # reload would otherwise land in the middle of a measurement.
-                open_strip(page, "/images", "[data-image-id]")
-                assert (
-                    page.locator("[data-image-id='img00000'] [data-prompt-boundary]").count() == 0
-                )
-                assert (
-                    page.locator("[data-image-id='img00001'] [data-prompt-boundary]").count() == 0
-                )
-                assert (
-                    page.locator("[data-image-id='img00002'] [data-prompt-boundary]").count() == 1
-                )
-                open_strip(page, "/video", "[data-clip-id]")
+                # First visits let vite finish optimizing dependencies, so its reload misses the measurement.
+                open_wall(page, "/images")
+                open_wall(page, "/video")
                 page.wait_for_timeout(2000)
                 menus = {
-                    "/images": check_strip(
-                        page,
-                        api,
-                        route = "/images",
-                        tile_attr = "data-image-id",
-                        noun = "image",
-                        victim = "img00287",
+                    "/images": check_wall(
+                        page, api, route = "/images", kind = "image", noun = "image", victim = "img00297"
                     ),
-                    "/video": check_strip(
-                        page,
-                        api,
-                        route = "/video",
-                        tile_attr = "data-clip-id",
-                        noun = "video",
-                        victim = "vid00287",
+                    "/video": check_wall(
+                        page, api, route = "/video", kind = "video", noun = "video", victim = "vid00297"
                     ),
                 }
             finally:
                 browser.close()
-        # Endpoints this check does not mock answer 404, which the app reports and moves past.
+        # Unmocked endpoints answer 404, which the app reports and moves past.
         unexpected = [error for error in errors if not error.startswith("Request failed (404)")]
         assert not unexpected, unexpected
         over = {route: count for route, count in menus.items() if count > MENU_RENDER_BOUND}
         assert not over, (
-            f"card menus rendered {over} times while {ITEMS} cards paged in (bound "
-            f"{MENU_RENDER_BOUND}): a thumbnail or page append is re-rendering every card"
+            f"card menus rendered again {over} times while the wall scrolled past {ITEMS} cards "
+            f"(bound {MENU_RENDER_BOUND}): a scroll step is re-rendering every card in view"
         )
         info("ok")
         return 0

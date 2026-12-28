@@ -485,9 +485,7 @@ def test_what_a_running_reply_writes_after_the_move_comes_along(app, monkeypatch
         (app.folder("c1") / "late.md").write_text("late\n")
         time.sleep(0.05)
         assert not (app.folder("project-p1") / "late.md").exists()
-    deadline = time.monotonic() + 10
-    while not (app.folder("project-p1") / "late.md").exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_late_copies()
     assert (app.folder("project-p1") / "late.md").read_text() == "late\n"
     assert (app.folder("project-p1") / "a.md").read_text() == "finished\n"
 

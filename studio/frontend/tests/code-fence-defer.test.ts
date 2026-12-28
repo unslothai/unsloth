@@ -8,7 +8,7 @@ import test from "node:test";
 import { markdownBlockFallback } from "../src/components/assistant-ui/markdown-block-fallback.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-/** Pins that the reach latch never reverts; a two-way viewport gate measured slower. */
+/** The reach latch never reverts; a two-way viewport gate measured slower. */
 
 const SOURCE = readSrc("components/assistant-ui/code-fence-defer.tsx");
 
@@ -44,7 +44,7 @@ test("a completing stream cannot downgrade a fence that was highlighted while it
 });
 
 test("the observer is rooted at the nearest SCROLLING ancestor, found not named", () => {
-  // `root: null` makes rootMargin useless, and matching known selectors skips the reasoning pane.
+  // `root: null` makes rootMargin useless, and known selectors miss the reasoning pane.
   assert.ok(
     /const near = scrollerOf\(node\);/.test(SOURCE) && /\{ root, rootMargin: REACH_MARGIN \}/.test(SOURCE),
     "the observer root must be the fence's own scrolling ancestor",
@@ -65,7 +65,7 @@ test("the observer is rooted at the nearest SCROLLING ancestor, found not named"
 });
 
 test("the pre-paint gate re-runs when the roots are rebound", () => {
-  // The pre-paint effect must re-run on the generation bump, or a shell is painted on screen.
+  // The pre-paint effect must re-run on the generation bump, or a shell is painted.
   const prepaint = SOURCE.slice(
     SOURCE.indexOf("THE FIRST FRAME, which the observer cannot cover"),
     SOURCE.indexOf("// The one-way edge."),
@@ -105,7 +105,7 @@ test("the observer disconnects itself on the upgrade", () => {
 });
 
 test("a nested scroller is gated by the outermost one as well", () => {
-  // Rooting at an inner pane over-reports fences, so the observer roots at the outermost scroller.
+  // Rooting at an inner pane over-reports fences.
   const walk = SOURCE.slice(SOURCE.indexOf("const outermostScrollerOf"));
   assert.ok(
     walk.slice(0, 260).includes("found = el") && !walk.slice(0, 260).includes("return el;"),
@@ -216,7 +216,7 @@ test("the shell trims trailing newlines the way streamdown does", () => {
     "an untrimmed shell is one blank line taller than the block it stands in for",
   );
 
-  // Streamdown renders an empty body as one line box, so an empty body maps to "\n".
+  // Streamdown renders an empty body as one line box.
   const body = (source: string): string => (trim(source) === "" ? "\n" : trim(source));
   assert.equal(body(""), "\n");
   assert.equal(body("\n\n\n"), "\n");
@@ -256,7 +256,6 @@ test("the tokenize arm is measurement only and is not reachable from a boolean f
 });
 
 test("a print upgrades the whole document, and never puts it back", () => {
-  // latchNow must warm then flush twice, or printed fences fall back to raw output.
   for (const door of ["beforeprint", 'matchMedia?.("print")']) {
     assert.ok(
       SOURCE.includes(door),
@@ -277,7 +276,7 @@ test("a print upgrades the whole document, and never puts it back", () => {
     !/setLatched\(false\)|latched = false/.test(SOURCE),
     "nothing anywhere may hand a reached fence back its plain shell",
   );
-  // Printing must not be a session-wide switch that disables deferral for later mounts.
+  // Printing must not disable deferral for fences mounted later.
   assert.ok(
     /const reached = !enabled \|\| !CAN_OBSERVE \|\| streaming \|\| latched;/.test(SOURCE),
     "no print state may be folded into a fence's reached: a fence mounted after a print was not " +
@@ -374,7 +373,6 @@ test("a settled alternative fence is not marked incomplete", () => {
 });
 
 test("the fence language is a language, not the whole info string", () => {
-  // Only the first word of the info string names the grammar; the rest is metadata.
   assert.ok(
     /const languageToken = language\?\.trim\(\)\.split\(\/\\s\+\/\)\[0\] \|\| null;/
       .test(MARKDOWN_TEXT),
@@ -402,7 +400,7 @@ test("the fence language is a language, not the whole info string", () => {
 });
 
 test("token coalescing was measured at zero and is not carried as code", () => {
-  // Shiki tokens are already maximally coalesced, so a coalescing flag would only add cache skew.
+  // Shiki tokens are already maximally coalesced; a coalescing flag only adds cache skew.
   for (const gone of ["coalesceTokens", "coalesceLine", "mergeable", "__UNSLOTH_COALESCE_TOKENS__",
                       "VITE_UNSLOTH_COALESCE_TOKENS"]) {
     assert.ok(
@@ -425,7 +423,7 @@ test("token coalescing was measured at zero and is not carried as code", () => {
 });
 
 test("the idle pre-warm drives the tokenizer over real text, not an empty string", () => {
-  /* A real-text warm is required; warming with "" leaves the first-run cost on scroll. */
+  /* Warming with "" leaves the first-run cost on scroll. */
   const warm = SOURCE.slice(SOURCE.indexOf("const warmGrammars"));
   const body = warm.slice(0, warm.indexOf("\n};"));
   assert.ok(
@@ -446,7 +444,7 @@ test("the idle pre-warm drives the tokenizer over real text, not an empty string
 });
 
 test("a speculative warm is capped, and the cap is the shared one", () => {
-  /* The speculative warm is capped by MAX_HIGHLIGHT_CHARS; the demanded latch is not. */
+  /* The speculative warm is capped; the demanded latch is not. */
   assert.match(
     SOURCE,
     /import \{ MAX_HIGHLIGHT_CHARS \} from "@\/lib\/markdown-plugins";/,
@@ -460,7 +458,7 @@ test("a speculative warm is capped, and the cap is the shared one", () => {
     /gate\.chars === 0 \|\| gate\.chars > MAX_HIGHLIGHT_CHARS/.test(SOURCE),
     "the warm must consult the fence's size before tokenizing it",
   );
-  // An empty fence teaches the grammar nothing but would still mark the language warmed.
+  // An empty fence teaches the grammar nothing but would mark the language warmed.
   assert.match(
     SOURCE,
     /if \(gate\.chars === 0 \|\| gate\.chars > MAX_HIGHLIGHT_CHARS\) continue;/,
@@ -479,7 +477,7 @@ test("a speculative warm is capped, and the cap is the shared one", () => {
 });
 
 test("the idle warm yields between languages", () => {
-  /* Tokenizing warms must yield per language; grammar loads must not be yielded. */
+  /* Tokenizing warms must yield per language; grammar loads must not yield. */
   const warm = SOURCE.slice(SOURCE.indexOf("const warmGrammars"));
   const body = warm.slice(0, warm.indexOf("\n};"));
   assert.match(
@@ -487,7 +485,6 @@ test("the idle warm yields between languages", () => {
     /gate\.warm\(true\);[\s\S]*scheduleGrammarWarm\(\);[\s\S]*return;/,
     "one tokenization per task: warm, re-schedule, and leave the rest to the next idle slot",
   );
-  // Everything before the second loop, which is the one that tokenizes.
   const loadPass = body.slice(body.indexOf("for (const gate of unreached)"), body.indexOf("grammarsWarmed.has"));
   assert.ok(
     !loadPass.includes("scheduleGrammarWarm") && !loadPass.includes("return;"),
@@ -504,7 +501,7 @@ test("the idle warm yields between languages", () => {
 });
 
 test("the warm dedupes on the grammar, not on the spelling", async () => {
-  /* grammarsWarmed must key the normalized language, or aliases warm the same grammar twice. */
+  /* Keying grammarsWarmed on the raw tag would warm aliases twice. */
   const { normalizeLanguage } = await import(
     "../src/components/assistant-ui/code-plugin.ts"
   );

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Pre-sm89 block FP8 dequant decodes e4m3fn bytes in triton; it must match the torch fallback bit for bit."""
 
 import os
 import subprocess
@@ -19,14 +18,13 @@ needs_cuda = pytest.mark.skipif(not CUDA, reason = "needs CUDA")
 
 @pytest.fixture
 def pre_sm89(monkeypatch):
-    # Real pre-sm89 cards take this path anyway; newer ones are told they are an A100.
+    # Newer cards are told they are an A100.
     fp8._fp8_device_lacks_kernel.cache_clear()
     fp8._rocm_bytes_dequant_arch.cache_clear()
     if CUDA and torch.version.hip is None and torch.cuda.get_device_capability() >= (8, 9):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
     elif CUDA and torch.version.hip is not None:
-        # ROCm routes on the gfx arch + triton version, not the capability: a gfx arch with fp8e4nv
-        # (gfx1151 on triton 3.5+) would otherwise take the fp8 GEMM instead of the dequant path.
+        # ROCm routes on gfx arch and triton version, not capability, so force the fp8 kernel gate off.
         monkeypatch.setattr(fp8, "_rocm_fp8e4nv_kernel_supported", lambda device: False)
     yield
     fp8._fp8_device_lacks_kernel.cache_clear()
@@ -40,7 +38,6 @@ def _weight(
     seed = 0,
 ):
     g = torch.Generator(device = "cpu").manual_seed(seed)
-    # Every byte value, incl. subnormals, -0.0 and both NaNs, then a realistic spread.
     raw = torch.randint(0, 256, (m, n), generator = g, dtype = torch.uint8)
     raw.view(-1)[: min(256, m * n)] = torch.arange(min(256, m * n), dtype = torch.uint8)
     return raw.view(torch.float8_e4m3fn).to(device)
@@ -64,7 +61,7 @@ def _same_bits(a, b):
     assert a.shape == b.shape and a.dtype == b.dtype
     nan = torch.isnan(a)
     assert torch.equal(nan, torch.isnan(b))
-    # NaN payloads may differ between the two casts; everything else (incl. -0.0) must match exactly.
+    # NaN payloads may differ between casts; all else, incl. -0.0, must match.
     ai = a.masked_fill(nan, 0).contiguous().view(-1).view(torch.uint8)
     bi = b.masked_fill(nan, 0).contiguous().view(-1).view(torch.uint8)
     assert torch.equal(ai, bi)
@@ -121,9 +118,7 @@ def test_transposed_and_strided(pre_sm89, shape):
     w = _weight(m, n, "cuda")
     s = _scale(m, n, block, torch.float32, "cuda")
     ref = fp8._torch_blockwise_dequant(w, s, block, torch.float16)
-    # weight_dequant on a transposed view (fast_lora backward's W.t()).
     _same_bits(fp8.weight_dequant(w.t(), s, torch.float16), ref.t())
-    # Transposed weight with transposed scale grid (FP8_fbgemm_block_linear's re-orientation).
     wt, st = w.t(), s.t()
     _same_bits(
         fp8._blockwise_weight_dequant_any_shape(wt, st, block, torch.float16),
@@ -151,7 +146,6 @@ def test_real_shapes_and_peak_memory(pre_sm89, shape):
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - before
     _same_bits(out, ref)
-    # Only the output is allocated (the chunked fallback adds float32 scratch on top).
     assert peak <= del_ref_bytes + (1 << 20), peak
 
 
@@ -211,8 +205,6 @@ def test_routes_to_bytes_kernel_on_nvidia(monkeypatch):
     assert route((7, 5)) == "bytes"
     assert route((8, 0)) == "bytes"
     assert route((8, 6)) == "bytes"
-    # sm89+ keeps the native fp8 kernel for even tiles; ragged e4m3fn weights take the byte decoder
-    # there too (bit-identical to the torch loop), ragged e5m2 keeps the torch loop.
     assert route((8, 9)) == "triton_fp8"
     assert route((9, 0)) == "triton_fp8"
     assert route((9, 0), weight = _weight(130, 256, "cuda")) == "bytes"
@@ -221,13 +213,13 @@ def test_routes_to_bytes_kernel_on_nvidia(monkeypatch):
     assert route((9, 0), weight = _weight(130, 256, "cuda"), out_dtype = torch.float16) == "bytes"
     assert route((9, 4), hip = "6.4.0") == "torch"
     assert route((11, 5), hip = "6.4.0", arch = "gfx1151") == "bytes"
-    # e5m2 weights are compiled natively before sm89 and never reach the byte decoder.
+    # e5m2 is compiled natively before sm89 and never reaches the byte decoder.
     assert route((8, 0), weight = w.float().to(torch.float8_e5m2)) == "triton_fp8"
 
 
 ROCM_ROUTES = [
     # (gcnArchName, triton, route, route with UNSLOTH_FP8_HIP_BYTES_DEQUANT=0).
-    ("gfx1151", "3.6.0", "triton_fp8", "triton_fp8"),  # Strix Halo
+    ("gfx1151", "3.6.0", "triton_fp8", "triton_fp8"),
     ("gfx1151", "3.4.0", "bytes", "torch"),
     ("gfx1100", "3.3.1", "bytes", "torch"),
     ("gfx1030", "3.5.0", "triton_fp8", "triton_fp8"),
@@ -243,7 +235,6 @@ ROCM_ROUTES = [
 
 
 def test_hip_bytes_dequant_takes_fp16_once_its_rounding_is_exact(monkeypatch):
-    """fp16 joins bf16 / fp32 on the gfx11 byte decoder only under the integer fp16 rounding."""
     monkeypatch.setattr(fp8, "_HIP_FP8_BYTES_DEQUANT", True)
     monkeypatch.setattr(fp8, "_rocm_bytes_dequant_arch", lambda device: True)
     monkeypatch.setenv("UNSLOTH_FP8_EXACT_F16_ROUND", "1")
@@ -266,7 +257,6 @@ def test_rocm_routes(monkeypatch, arch, triton_version, expected, old):
     assert (
         route((11, 5), weight = _weight(130, 200, "cuda"), out_dtype = torch.float32, **hip) == ragged
     )
-    # fp16: byte decoder with the integer rounding (ROCm default), torch loop without it.
     fp16 = dict(weight = _weight(130, 200, "cuda"), out_dtype = torch.float16, **hip)
     monkeypatch.setenv("UNSLOTH_FP8_EXACT_F16_ROUND", "1")
     assert route((11, 5), **fp16) == ragged
@@ -289,8 +279,7 @@ def test_rocm_kill_switch_restores_old_routes(monkeypatch, arch, triton_version,
 
 
 def test_kill_switch_env_is_read_at_import():
-    # A fresh interpreter has no conftest spoof, so on a CPU-only box `import unsloth` raises
-    # "cannot find any torch accelerator" before the switch is ever read; install the CI spoof.
+    # A fresh interpreter has no conftest spoof, so `import unsloth` fails on CPU-only boxes.
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     code = (
         "import sys, torch\n"
@@ -374,8 +363,7 @@ def test_fp8_block_linear_forward_backward_unchanged(pre_sm89):
 
 
 def _compile_dtype():
-    # Inductor skips (SkipFrame) a graph with a bf16 output on a card without native bf16 (T4), and Dynamo then
-    # traces the op body as its own frame, so fullgraph fails there. fp16 is what Unsloth runs on such cards.
+    # Inductor skips bf16-output graphs without native bf16 (T4), which breaks fullgraph.
     try:
         native = torch.cuda.is_bf16_supported(including_emulation = False)
     except TypeError:  # torch without the argument
@@ -406,7 +394,7 @@ def test_cpu_keeps_torch_path(monkeypatch):
 
 @needs_cuda
 def test_past_int32_offsets(pre_sm89):
-    # 2**31 + 128 * 512 elements: int32 offsets would wrap; spot-check the last rows against the torch loop.
+    # int32 offsets would wrap past 2**31 elements.
     m, n = (2**31) // 4096 + 128, 4096
     if torch.cuda.mem_get_info()[0] < 8 * 1024**3:
         pytest.skip("needs 8 GB free GPU memory")
@@ -427,7 +415,6 @@ def test_past_int32_offsets(pre_sm89):
     "shape, block", [((130, 256), [128, 128]), ((300, 520), [128, 128]), ((256, 384), [128, 64])]
 )
 def test_real_device_ragged_or_rectangular_takes_bytes_bit_exact(monkeypatch, shape, block):
-    # Unmocked: every NVIDIA arch sends ragged / rectangular e4m3fn blocks to the byte decoder.
     calls = []
     orig = fp8._e4m3fn_bytes_dequant
     monkeypatch.setattr(

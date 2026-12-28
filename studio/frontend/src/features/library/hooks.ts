@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { MAX_DOCUMENT_PREVIEW_BYTES } from "@/components/file-viewer";
-import { decodePeaks } from "@/features/audio/components/waveform-decode";
 import { translate } from "@/i18n";
 import { subscribeLayoutScale } from "@/lib/layout-scale";
 import { type RefObject, useEffect, useState } from "react";
@@ -27,7 +26,7 @@ async function previewSource(
     try {
       return { url: await fetchLibraryStreamUrl(item), streamed: true };
     } catch {
-      // An older server without the route: the blob below still plays it.
+      // Older servers lack the route.
     }
   }
   const tooLarge = () => new Error(translate("library.preview.tooLargeToPreview"));
@@ -64,7 +63,7 @@ export function useLibraryPreviewUrl(
       cancelled = true;
       void next.then(({ url, streamed }) => !streamed && URL.revokeObjectURL(url), () => {});
     };
-    // `key` carries the item's identity and version; the object changes on every refresh.
+    // The item object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const current = body && state?.key === key ? state : null;
@@ -108,34 +107,6 @@ export function useLibraryDocument(
   return { file: current?.file ?? null, error: current?.error ?? null };
 }
 
-/** decodePeaks' own cap: past it the decode is skipped, so the bytes are not worth fetching. */
-const MAX_PEAKS_BYTES = 60 * 1024 * 1024;
-
-/** Waveform peaks; null while decoding or when the clip cannot decode (flat bars). */
-export function useLibraryAudioPeaks(item: LibraryItem, enabled: boolean): number[] | null {
-  const key = itemVersion(item);
-  const [state, setState] = useState<{ key: string; peaks: number[] | null } | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    fetchLibraryBlob(item, item.contentType, MAX_PEAKS_BYTES)
-      .then(decodePeaks)
-      .then(
-        ({ peaks }) => !cancelled && setState({ key, peaks }),
-        () => !cancelled && setState({ key, peaks: null }),
-      );
-    return () => {
-      cancelled = true;
-    };
-    // `key` carries the item's identity and version; the object itself changes on every refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled]);
-  return enabled && state?.key === key ? state.peaks : null;
-}
-
-/** A card's picture once `enabled`: a bounded thumbnail of the image, or a video's first frame,
- *  never the original, whose decoded size has no limit. Cached, and held while the card shows it;
- *  `failed` once it cannot load, so the card can fall back to the type icon. */
 export function useLibraryThumbnail(
   item: LibraryItem,
   enabled: boolean,
@@ -145,7 +116,7 @@ export function useLibraryThumbnail(
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    const { url: next, release } = acquireObjectUrl(key, () => fetchLibraryThumbnail(item));
+    const { url: next, release } = acquireObjectUrl(key, (signal) => fetchLibraryThumbnail(item, signal));
     next.then(
       (url) => !cancelled && setState({ key, url }),
       () => !cancelled && setState({ key, url: null }),
@@ -154,14 +125,12 @@ export function useLibraryThumbnail(
       cancelled = true;
       release();
     };
-    // `key` carries the item's identity and version; the object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled]);
   const current = enabled && state?.key === key ? state : null;
   return { url: current?.url ?? null, failed: current !== null && current.url === null };
 }
 
-/** `baseGap` is the gap at 100%, so `minColumnWidth` scales with interface zoom and text size. */
 export function useColumnCount(
   ref: RefObject<HTMLElement | null>,
   minColumnWidth = 200,
@@ -184,7 +153,7 @@ export function useColumnCount(
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    // A zoom step can change the gap without resizing the container.
+    // Zoom can change the gap without a resize.
     const unsubscribe = subscribeLayoutScale(measure);
     return () => {
       observer.disconnect();
