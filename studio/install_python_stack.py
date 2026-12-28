@@ -288,6 +288,8 @@ _ROCM_MULTIARCH_BROKEN_TAGS = frozenset({"rocm7.14.1"})
 _ROCM_MULTIARCH_TORCH_VERSION = "2.11.0"
 _ROCM_MULTIARCH_TORCHVISION_VERSION = "0.26.0"
 _ROCM_MULTIARCH_TORCHAUDIO_VERSION = "2.11.0"
+_ROCM_MULTIARCH_BUILD = f"{_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG}"
+_PACK_DOWNLOAD_TRIES = 3
 # Deliberately no gfx1033: it is in _ROCM_MISCOMPUTING_GFX.
 _WINDOWS_MULTIARCH_GFX: "frozenset[str]" = frozenset(
     {
@@ -1858,12 +1860,33 @@ def _windows_amd_adapter_names() -> "list[str] | None":
     return _healthy or _all_names
 
 
+def _pack_failures_file() -> Path:
+    return Path(sys.prefix) / ".unsloth-amd-pack-failures"
+
+
+def _failed_pack_downloads() -> list[str]:
+    """One "<arch> <torch build>" line per failed download."""
+    try:
+        return _pack_failures_file().read_text(encoding = "utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+
+
 def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
     """Arches of this PC's other discrete AMD cards that still lack their kernel pack.
 
     torch numbers the cards in HIP's order, not WMI's, so the card without a pack can be cuda:0 (#27136)."""
     if not _windows_routes_multiarch(gfx_arch):
         return []
+    try:
+        from importlib import metadata
+
+        # Packs match one torch build: adding ours to another build would replace that torch.
+        if metadata.version("torch") != _ROCM_MULTIARCH_BUILD:
+            return []
+    except Exception:  # noqa: BLE001 - without a readable torch there is nothing to add to
+        return []
+    failed = _failed_pack_downloads()
     try:
         arches = _hipinfo_gfx_arches()
     except Exception:  # noqa: BLE001 - the adapter names can still answer
@@ -1878,28 +1901,33 @@ def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
         arch
         for arch in dict.fromkeys(arches)
         if arch != _bare_gfx(gfx_arch)
-        and arch not in _SHADOWING_INTEGRATED_GFX
+        and arch not in _SHADOWING_INTEGRATED_GFX | _STRIX_APU_GFX
         and _is_windows_multiarch_gfx(arch)
+        and failed.count(f"{arch} {_ROCM_MULTIARCH_BUILD}") < _PACK_DOWNLOAD_TRIES
         and not _multiarch_device_pack_installed(arch)
     ]
 
 
 def _install_packs_of_other_windows_cards(gfx_arch: "str | None") -> None:
-    others = _other_windows_cards_without_packs(gfx_arch)
-    if not others:
-        return
-    extras = ",".join(f"device-{arch}" for arch in others)
-    if not pip_install_try(
-        f"ROCm kernels for this PC's other AMD GPUs ({', '.join(others)})",
-        "--index-url",
-        _windows_rocm_index_url(gfx_arch),
-        f"torch[{extras}]=={_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG}",
-        f"torchvision[{extras}]=={_ROCM_MULTIARCH_TORCHVISION_VERSION}+{_ROCM_MULTIARCH_TAG}",
-        constrain = False,
-    ):
+    # One install per card, so a pack that fails does not hold back the next.
+    for arch in _other_windows_cards_without_packs(gfx_arch):
+        if pip_install_try(
+            f"ROCm kernels for this PC's other AMD GPU ({arch})",
+            "--index-url",
+            _windows_rocm_index_url(gfx_arch),
+            *_windows_multiarch_torch_pkg_specs(arch)[:2],
+            constrain = False,
+        ):
+            continue
+        try:
+            with open(_pack_failures_file(), "a", encoding = "utf-8") as fh:
+                fh.write(f"{arch} {_ROCM_MULTIARCH_BUILD}\n")
+        except OSError:
+            pass
         _safe_print(
-            f"   Warning: no ROCm kernels for {', '.join(others)}; PyTorch runs on {gfx_arch} only. "
-            "Re-run 'unsloth studio update' later to retry."
+            f"   Warning: no ROCm kernels for {arch}; PyTorch keeps running on {gfx_arch}. "
+            f"'unsloth studio update' tries {_PACK_DOWNLOAD_TRIES} times in all; after that, set "
+            f"UNSLOTH_ROCM_GFX_ARCH={arch} to install them."
         )
 
 

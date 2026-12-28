@@ -26,7 +26,7 @@ REPORTED = [
 
 
 @pytest.fixture
-def pc(monkeypatch):
+def pc(monkeypatch, tmp_path):
     for var in (
         "CUDA_VISIBLE_DEVICES",
         "HIP_VISIBLE_DEVICES",
@@ -77,6 +77,7 @@ def pc(monkeypatch):
             "_multiarch_device_pack_installed",
             lambda arch: stack._bare_gfx(arch) in packs,
         )
+        monkeypatch.setattr(stack, "_pack_failures_file", lambda: tmp_path / "failures")
         monkeypatch.setattr(stack.subprocess, "run", run)
         monkeypatch.setattr(stack, "pip_install_try", install)
         monkeypatch.setattr("importlib.metadata.version", lambda _name: "2.11.0+rocm7.14.0")
@@ -123,9 +124,18 @@ def test_the_named_card_does_not_hide_the_others(pc, monkeypatch):
         (["AMD Radeon RX 6950 XT"], {"gfx1030"}),
         (["AMD Radeon RX 7900 XTX", "AMD Radeon RX 7900 XT"], {"gfx1100"}),
         (["AMD Radeon RX 9070 XT", "AMD Radeon 780M Graphics"], {"gfx1201"}),
+        (["AMD Radeon RX 9070 XT", "AMD Radeon 890M Graphics"], {"gfx1201"}),
         (["AMD Radeon RX 6950 XT", "Radeon RX 580 Series"], {"gfx1030"}),
+        (["AMD Radeon RX 6950 XT", "AMD Radeon Graphics XYZ"], {"gfx1030"}),
     ],
-    ids = ["one card", "two of one kind", "an integrated one", "a card AMD has no pack for"],
+    ids = [
+        "one card",
+        "two of one kind",
+        "an integrated one",
+        "a Strix integrated one",
+        "a card AMD has no pack for",
+        "a card of unknown arch",
+    ],
 )
 def test_nothing_is_added_for(pc, names, packs):
     installs = pc(names, packs)
@@ -145,9 +155,33 @@ def test_a_mask_limits_the_packs_to_the_visible_cards(pc, monkeypatch):
     assert installs == GFX1102_PACKS
 
 
-def test_a_failed_download_keeps_the_working_card(pc, monkeypatch, capsys):
-    pc(REPORTED, {"gfx1030"})
-    monkeypatch.setattr(stack, "pip_install_try", lambda *_a, **_k: False)
+def test_a_torch_of_another_build_is_not_replaced(pc, monkeypatch):
+    installs = pc(REPORTED, {"gfx1030"})
+    monkeypatch.setattr("importlib.metadata.version", lambda _name: "2.12.0+rocm7.14.0")
+    assert not stack._windows_rocm_device_packs_need_dependency_pass()
     stack._ensure_rocm_torch()
-    assert stack._rocm_windows_torch_installed
-    assert "PyTorch runs on gfx1030 only" in capsys.readouterr().out
+    assert installs == []
+
+
+def test_a_failing_download_keeps_the_working_card_and_is_given_up(pc, monkeypatch, capsys):
+    pc(REPORTED + ["AMD Radeon RX 9070 XT"], {"gfx1030"})
+    tried = []
+
+    def install(_label, *args, **_kwargs):
+        tried.append(next(a for a in args if a.startswith("torch[")))
+        return "gfx1201" in tried[-1]
+
+    monkeypatch.setattr(stack, "pip_install_try", install)
+    for _update in range(stack._PACK_DOWNLOAD_TRIES):
+        assert stack._windows_rocm_device_packs_need_dependency_pass()
+        stack._ensure_rocm_torch()
+        assert stack._rocm_windows_torch_installed
+    assert "PyTorch keeps running on gfx1030" in capsys.readouterr().out
+    assert [t for t in tried if "gfx1201" in t]
+    monkeypatch.setattr(
+        stack, "_multiarch_device_pack_installed", lambda a: a in ("gfx1030", "gfx1201")
+    )
+    tried.clear()
+    assert not stack._windows_rocm_device_packs_need_dependency_pass()
+    stack._ensure_rocm_torch()
+    assert tried == []
