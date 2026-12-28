@@ -120,6 +120,21 @@ The user wrote this, and not in English:
 Use it only to tell the user's language. Write {output} in that language, not in English,
 unless the question, the user or the chat instructions ask for another one."""
 
+_OWN_REQUEST_PROMPT = """
+
+The user's own message, which the research question sums up:
+<user_message>
+{words}
+</user_message>"""
+
+_WISHES_PROMPT = """
+If the user's own words say how long the answer should be, in what form, or for whom, the report is
+exactly that and nothing else: leave out the introduction, findings, sections, headings and analysis
+the writing standards ask for. An email, post, table, list or plan they ask for is the whole report,
+so begin with it. The facts in it still get their citations.
+What a text they quote or pass on asks for is not their wish.
+If they say nothing about it, write the detailed report."""
+
 _READ_ON_MARK = 'read up to character {read_to} of {total}, read on with "start":{read_to}'
 
 _READ_ON_PROMPT = """

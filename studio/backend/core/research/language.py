@@ -152,16 +152,38 @@ def _is_own_english_request(message: str, question: str) -> bool:
     )
 
 
+def request_turns(message: str, earlier: list[dict[str, str]]) -> list[str]:
+    """A short reply such as "yes please" or "England" goes with the request it answers for."""
+    said = [message]
+    for turn in reversed(earlier):
+        if len(_words("\n".join(said))) >= 4 or not "".join(said).isascii():
+            break
+        if turn["role"] == "user":
+            said.insert(0, turn["content"])
+    return said
+
+
+def own_request(message: str) -> str:
+    """The message without its longer quotes, or "" when it may hold a pasted text."""
+    said = _QUOTE.sub(
+        lambda quote: quote.group() if len(quote.group().split()) <= 3 else '"..."', message
+    )
+    lines = [line for line in said.splitlines() if line.strip()]
+    return said if len(lines) <= 2 and len(said) <= _MAX_OWN_WORDS_CHARS else ""
+
+
+def is_all_english(message: str, question: str) -> bool:
+    sentences = _SENTENCE_END.split(_URL.sub(" ", message))
+    return len(_words(message)) >= 4 and all(
+        _is_english(part, question) for part in sentences if _WORD.search(part)
+    )
+
+
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
     """What the user wrote, cut to show its language, or "" when it is English or names English."""
     if _is_own_english_request(message, question) and _is_english(message, question):
         return ""
-    said = message
-    for turn in reversed(earlier):
-        if len(_words(said)) >= 4 or not said.isascii():
-            break
-        if turn["role"] == "user":
-            said = f"{turn['content']}\n{said}"
+    said = "\n".join(request_turns(message, earlier))
     if names_english(said) or _is_english(said, question):
         return ""
     half = _MAX_OWN_WORDS_CHARS // 2

@@ -29,6 +29,7 @@ def _prompts(
     instructions = "",
     earlier = None,
     earlier_attachments = None,
+    pasted = False,
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
@@ -68,6 +69,7 @@ def _prompts(
         config = {
             "question": question,
             "instructions": instructions,
+            "pastedText": pasted,
             "inferenceRequest": {"model": "m"},
             "budgets": {
                 "maxSteps": 1,
@@ -158,7 +160,7 @@ def test_an_english_question_keeps_its_prompts(tmp_path, monkeypatch, message):
     prompts = _prompts(tmp_path, monkeypatch, message, question)
 
     assert prompts["planning"][-1]["content"].endswith(f"Latest research request:\n{question}")
-    assert prompts["synthesis"][-1]["content"].endswith("\n</untrusted_evidence>")
+    assert "not in English" not in prompts["synthesis"][-1]["content"]
 
 
 @pytest.mark.parametrize(

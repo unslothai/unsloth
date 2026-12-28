@@ -76,7 +76,13 @@ from core.research.citations import (
     _trim_url_tail,
     _validate_report,
 )
-from core.research.language import names_english, own_words
+from core.research.language import (
+    is_all_english,
+    names_english,
+    own_request,
+    own_words,
+    request_turns,
+)
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
@@ -85,12 +91,14 @@ from core.research.prompts import (
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _NO_REPLY_PROMPT,
+    _OWN_REQUEST_PROMPT,
     _PAGE_PART_LABEL,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _WISHES_PROMPT,
     _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
@@ -442,6 +450,26 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     )
     words = own_words(typed, question, json.loads(earlier)) if typed else ""
     return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+
+
+def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
+    # A pasted mail can say how to answer it, which is not the user's wish.
+    if run["config"].get("pastedText"):
+        return ""
+    _, earlier, typed = _research_question_context(
+        run["threadId"], run["userMessageId"], "", _typed_text
+    )
+    turns = request_turns(typed, json.loads(earlier))
+    asked = [own_request(turn) for turn in turns]
+    if not typed or not all(asked):
+        return ""
+    if language_prompt or typed == question:
+        return _WISHES_PROMPT if asked == turns else ""
+    said = "\n".join(asked)
+    # Words in another language would pull an English report into it.
+    if not is_all_english(said, question):
+        return ""
+    return _OWN_REQUEST_PROMPT.format(words = _shield_untrusted(said)) + _WISHES_PROMPT
 
 
 def _cut_messages(context: str) -> str:
@@ -4003,6 +4031,7 @@ class ResearchSupervisor:
         language_prompt = await asyncio.to_thread(
             _language_prompt, run, question, "the whole report"
         )
+        language_prompt += await asyncio.to_thread(_wishes_prompt, run, question, language_prompt)
         report_scaffold_chars = (
             len(report_system)
             + len(language_prompt)

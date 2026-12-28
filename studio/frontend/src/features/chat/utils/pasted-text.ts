@@ -429,3 +429,9 @@ export function pasteLongTextAsFile(
   }
   return true;
 }
+
+/** A paste with nothing typed around it is the request itself. */
+export function holdsInlinePaste(text: string): boolean {
+  const parts = splitInlinePastes(text);
+  return parts.some((part) => part.pasted) && parts.some(isTypedPart);
+}
