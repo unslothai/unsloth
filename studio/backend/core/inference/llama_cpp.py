@@ -19798,7 +19798,6 @@ _PIN_OPT_INS = (
         )
         for when, free_mib, sms, rows in (
             (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
-            # 11,774 MiB free, IQ3: RTX 5070 8K prompts 1.35x, 27K 1.24x, RTX 3060 1.14x, 1.10x (2026-12-27).
             (_qwen4_iq3_xxs_prompts, _QWEN4_IQ3_12GB_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
