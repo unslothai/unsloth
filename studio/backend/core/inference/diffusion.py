@@ -1442,30 +1442,48 @@ def _record_lora_accounts(pipe: Any, specs: Any, entries: Any) -> None:
     ids = [str(i) for (i, weight) in specs or () if i and float(weight)]
     brought = {e[1]: (i, current_account_id()) for i, e in zip(ids, entries or ()) if len(e) > 1}
     if brought:
-        held = getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) or {}
-        setattr(pipe, _LORA_ACCOUNTS_ATTR, {**held, **brought})
+        setattr(pipe, _LORA_ACCOUNTS_ATTR, {**_lora_accounts(pipe), **brought})
 
 
-def _visible_baked_loras(pipe: Any, everybody: bool = False) -> tuple[list, list]:
-    """Names and specs for this account, or for a record that several share; a hidden LoRA keeps its place."""
+def _lora_accounts(pipe: Any) -> dict:
+    return getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) or {}
+
+
+def _names_without(pipe: Any, names: list, ids: set) -> list:
+    """A hidden LoRA keeps its place."""
+    if not ids or not names:
+        return names
+    from core.inference.diffusion_lora import HIDDEN_LORA
+
+    brought = _lora_accounts(pipe)
+    # an entry without a file is one that a failed change left half written
+    files = [e[1] for e in pipe._unsloth_loras if e[0]]
+    return [
+        name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
+        for name, file in zip(names, files)
+    ]
+
+
+def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
+    """Names and specs for this account."""
     from core.inference.diffusion_lora import HIDDEN_LORA, hidden_loras
 
     names, specs = _baked_lora_names(pipe), _baked_lora_specs(pipe)
-    brought = getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) if names else None
-    if everybody and brought:
-        # who shares a batch may use the load's
-        ids = {i for i, _account in brought.values()} - {s["id"] for s in _default_lora_specs(pipe)}
-    else:
-        ids = hidden_loras((brought or {}).values())
+    ids = hidden_loras(_lora_accounts(pipe).values()) if names else set()
     if ids:
-        # an entry without a file is one that a failed change left half written
-        files = [e[1] for e in pipe._unsloth_loras if e[0]]
-        names = [
-            name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
-            for name, file in zip(names, files)
-        ]
         specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
-    return names, specs
+    return _names_without(pipe, names, ids), specs
+
+
+def _recorded_baked_loras(pipe: Any) -> dict:
+    """For the recipe; accounts that share one batch record only the names of the load's, which they may all use."""
+    from core.inference.diffusion_lora import hidden_loras
+
+    names, brought = _baked_lora_names(pipe), _lora_accounts(pipe)
+    mine = _names_without(pipe, names, hidden_loras(brought.values()) if names else set())
+    load = {spec["id"] for spec in _default_lora_specs(pipe)}
+    shared = _names_without(pipe, names, {i for i, _account in brought.values()} - load)
+    return {"baked_loras": mine, **({"baked_loras_shared": shared} if shared != mine else {})}
 
 
 def _baked_lora_names(pipe: Any) -> list:
@@ -22955,9 +22973,7 @@ class DiffusionBackend:
                         "transformer_cache": state.transformer_cache,
                         "cpu_offload": state.cpu_offload,
                         # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                        "baked_loras": _visible_baked_loras(state.pipe)[0],
-                        # what the accounts that share one batch record
-                        "baked_loras_shared": _visible_baked_loras(state.pipe, everybody = True)[0],
+                        **_recorded_baked_loras(state.pipe),
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
