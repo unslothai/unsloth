@@ -20818,7 +20818,7 @@ _PIN_OPT_INS = (
             _LLAMA_COMMON_LIB_GLOBS,
             _QWEN4_ARCHS,
             when = _dflash_beside_moe_cache,
-            # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+            # On Windows new text was 2% slower.
             host = _x86_64_linux,
             value = _DFLASH_COPY_DRAFTS,
             free_mib = free,
