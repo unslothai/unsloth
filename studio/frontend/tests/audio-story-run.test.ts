@@ -170,6 +170,17 @@ test("a new voice in one chapter leaves the finished ones alone", async () => {
   assert.deepEqual(state().clips.map(({ id, part }) => [id, part]), [["story1", 0], ["story2", 1]]);
 });
 
+test("a finished chapter is joined again when its pauses change", async () => {
+  const chapters = (gap: number) => job([{ ...line("a", "One."), gap }, line("b", "Two.")], [line("c", "Three.")]);
+  failing = (text) => (text === "Three." ? "No." : null);
+  readTheStory(chapters(0.5));
+  await until("trouble");
+  failing = () => null;
+  readTheStory(chapters(1.3));
+  await until("done");
+  assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 1", "Part 2"]);
+});
+
 test("another model stops the reading before it changes voice", async () => {
   hold = (text) => {
     if (text === "Two.") storyModelIs("other");
