@@ -16,6 +16,7 @@ __all__ = [
     "shared_input_rounding",
 ]
 
+# Off by default: a LoRA trained with the rounding is worse once merged to 16 bit.
 _ENABLED = os.environ.get("UNSLOTH_LORA_ACTIVATION_ROUNDING", "").strip() == "1"
 _NOTED = [False]
 _CACHE = "_unsloth_input_rounding"
@@ -81,6 +82,7 @@ def _find(base):
             base.weight.dtype in (torch.bfloat16, torch.float16, torch.float32)
             or values.get("_unsloth_compressed_tensors_fp8", False)
         )
+        # NVFP4 trains and answers without activation rounding.
         or _name(args.strategy) == "tensor_group"
     ):
         return None
@@ -111,6 +113,7 @@ def _find(base):
     return False
 
 
+# None: reads its input as it is. False: only compressed-tensors' own forward can round it. Else: apply_rounding().
 def input_rounding(base):
     values = getattr(base, "__dict__", ())
     if not _ENABLED or "quantization_scheme" not in values:
