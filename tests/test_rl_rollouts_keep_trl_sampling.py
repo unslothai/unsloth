@@ -147,6 +147,7 @@ def test_end_token_still_comes_from_the_model():
 
 @pytest.mark.parametrize("trainer_bans", [None, [7]], ids = ["tokenizer", "processor"])
 def test_rows_without_a_token_are_never_sampled(trainer_bans):
+    """With a processor TRL passes `suppress_tokens = [image_token_id]`."""
     tokenizer_utils = pytest.importorskip("unsloth_zoo.tokenizer_utils")
     model = _model()
     tokenizer_utils._suppress_padded_rows(model, 100, 128)
