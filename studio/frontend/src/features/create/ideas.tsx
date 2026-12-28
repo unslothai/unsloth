@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { insertSavedPromptAtCaret } from "@/features/chat";
 import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { fullPrompt } from "@/features/library/api";
@@ -215,8 +216,9 @@ export function usePromptIdeas({
     setView("picture");
   };
   const reuse = (text: string, saved = false, note?: string) => {
-    mine.current = new Set([prompt]);
-    put(text);
+    // A native Undo back to the draft should clear the Undo offer too.
+    mine.current = new Set([text]);
+    setPrompt(text);
     setWritten(
       prompt.trim() && prompt !== text
         ? { source: null, saved, note, before: prompt, writing: false }
@@ -785,6 +787,25 @@ export function IdeasButton({
   const items = useLibraryStore((s) => s.items);
   const { view, setView, writers, prompt, kind } = ideas;
   const saveAs = kind === "edit" ? "image" : kind;
+  const pickSaved = (text: string) => {
+    if (saveAs !== "image") {
+      return ideas.reuse(text, true);
+    }
+    const input = promptBox(button.current);
+    if (!input) {
+      return ideas.reuse(prompt ? `${prompt}\n\n${text}` : text, true);
+    }
+    const draft = input.value;
+    setView(null);
+    // Let the picker release focus before editing the selection.
+    requestAnimationFrame(() => {
+      if (!input.isConnected || input.value !== draft) {
+        return;
+      }
+      const fallback = insertSavedPromptAtCaret(input, text);
+      ideas.reuse(fallback ?? input.value, true);
+    });
+  };
   const past = useMemo(
     () =>
       view === null || again === false || saveAs === "music"
@@ -929,7 +950,7 @@ export function IdeasButton({
     saved: () => (
       <SavedPrompts
         kind={saveAs}
-        onPick={(text) => ideas.reuse(text, true)}
+        onPick={pickSaved}
         onManage={() => {
           setView(null);
           setManaging(true);
@@ -945,7 +966,7 @@ export function IdeasButton({
           <PromptManager
             open={true}
             onOpenChange={setManaging}
-            onUse={(text) => ideas.reuse(text, true)}
+            onUse={pickSaved}
             kind={saveAs}
           />
         </Suspense>
