@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { dropoutKey, dropoutTime, shownDropouts } from "../src/components/gpu-dropout-times.ts";
@@ -21,4 +22,9 @@ test("a drop from another day carries its date", () => {
   const seconds = at.getTime() / 1000;
   assert.doesNotMatch(dropoutTime(seconds, new Date(2026, 11, 26, 14, 0)), /26/);
   assert.match(dropoutTime(seconds, new Date(2026, 11, 27, 1, 0)), /26/);
+});
+
+test("a lost card does not hide the ones PyTorch cannot use from the Monitor page", () => {
+  const page = readFileSync(new URL("../src/features/monitor/monitor-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /dropouts\.length === 0 \|\| unusableGpuNames\(system\)\.length > 0/);
 });

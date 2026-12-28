@@ -1587,7 +1587,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       element: <GpuDropoutCard drop={drop} />,
     });
   }
-  if (gpus.length === 0 && dropouts.length === 0) {
+  if (gpus.length === 0 && (dropouts.length === 0 || unusableGpuNames(system).length > 0)) {
     widgets.push({
       id: "gpu",
       title: "GPU",
