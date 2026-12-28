@@ -3675,7 +3675,7 @@ class UnslothTrainer:
             f"samples={len(dataset)}\n"
         )
 
-        # Whisper hears one fixed window. Half a second over is a rounding of the clip, not lost speech.
+        # Up to half a second over is rounding, not lost speech.
         window = getattr(self.tokenizer.feature_extractor, "n_samples", None)
         too_long = 0
 
