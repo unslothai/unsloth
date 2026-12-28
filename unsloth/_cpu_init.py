@@ -244,7 +244,6 @@ def _patch_cpu_rms_norms(model):
 
 
 def _patch_cpu_mamba_lora(model):
-    """As on GPU: transformers 5.16+ Mamba mixers read dt_proj.weight, which skips an adapter on it."""
     _load_by_file("_cpu_mamba_lora", "models", "_mamba_lora.py").patch_mamba_fused_lora(model)
 
 

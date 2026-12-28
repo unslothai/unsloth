@@ -2216,7 +2216,6 @@ def _native_class_refuses_sdpa(model_class):
     # transformers raises on sdpa for its own classes without _supports_sdpa; remote code keeps the zoo's guess.
     module = getattr(model_class, "__module__", None) or ""
     if module.startswith("unsloth_compiled_module"):
-        # Unsloth's compiled copy of a class: its config still says where the original comes from.
         module = getattr(getattr(model_class, "config_class", None), "__module__", None) or ""
     if not (module == "transformers" or module.startswith("transformers.")):
         return False

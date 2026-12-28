@@ -23,7 +23,6 @@ ARCHS = {
 
 
 def _fused_name(arch):
-    """The training kernel's global: transformers 5.0 to 5.14 renamed Falcon Mamba's, 5.25 dropped it."""
     modeling = importlib.import_module(f"transformers.models.{arch}.modeling_{arch}")
     mixer_cls = getattr(modeling, ARCHS[arch][2])
     forward = getattr(mixer_cls, "cuda_kernels_forward", None) or mixer_cls.forward
@@ -52,9 +51,7 @@ def force_kernel_path(
     fused = True,
     forward_kwargs = False,
 ):
-    """transformers up to 5.10 runs cuda_kernels_forward only on CUDA with mamba_ssm: always run it."""
     path = "cuda_kernels_forward" if fused else "slow_forward"
-    # 4.x passes cache_position, transformers 5.5 / 5.10 do not.
     signature = inspect.signature(mixer_cls.slow_forward)
     taken = set(signature.parameters)
 
@@ -64,7 +61,6 @@ def force_kernel_path(
         return getattr(self, path)(hidden_states, *args, **kwargs)
 
     if forward_kwargs:
-        # transformers 5.5 / 5.10: the dispatching forward takes **kwargs, slow_forward does not.
         extra = inspect.Parameter("kwargs", inspect.Parameter.VAR_KEYWORD)
         signature = signature.replace(parameters = [*signature.parameters.values(), extra])
     forward.__signature__ = signature
