@@ -1206,6 +1206,7 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
         moved.append((length, end))
         return end
 
+    # Tags inside the arguments of a JSON or Gemma call are its data.
     covered = marker_coverage(content)
     ends = list(itertools.accumulate((end for _start, end in covered), max))
     pos = 0
@@ -1234,6 +1235,7 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
             depth = 0
             closed = quotes = False
             for tag in _VALUE_TAG_RE.finditer(content, at):
+                # A value that quotes calls keeps every tag it holds.
                 quotes = quotes or content.find("<parameter", at, tag.start()) >= 0
                 at = tag.end()
                 if tag.group() != _PARAM_CLOSE_TAG:
