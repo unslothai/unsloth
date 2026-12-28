@@ -387,16 +387,10 @@ def create_persona(
     persona_id = uuid.uuid4().hex
     now = now_ms()
     with _connect("BEGIN IMMEDIATE") as conn:
-        # An identical persona without a link was made before links were stored.
-        made = (
-            character_id
-            and conn.execute(
-                "SELECT id FROM personas WHERE character_id = ?"
-                " OR (character_id IS NULL AND name = ? AND description = ?)"
-                " ORDER BY character_id IS NULL, updated_at DESC LIMIT 1",
-                (character_id, name, description),
-            ).fetchone()
-        )
+        made = conn.execute(
+            "SELECT id FROM personas WHERE character_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (character_id,),
+        ).fetchone()
         if made:
             if is_default:
                 conn.execute("UPDATE personas SET is_default = 0")

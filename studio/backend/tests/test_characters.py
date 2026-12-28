@@ -504,19 +504,18 @@ def test_use_as_persona_keeps_one_persona_per_character_and_makes_it_the_default
     ]
 
 
-def test_personas_from_before_the_character_link_are_adopted_not_duplicated(client):
-    first = db.create_persona("Alex", "1.7m")
-    latest = db.create_persona("Alex", "1.85m")
+def test_personas_from_before_the_character_link_are_never_taken_over(client):
+    old = db.create_persona("Alex")
     with studio_db.get_connection() as conn:
         conn.execute("ALTER TABLE personas DROP COLUMN character_id")
         conn.commit()
     studio_db.reset_schema_state_for_tests()
-    body = {"name": "Alex", "description": "1.85m", "isDefault": True, "characterId": "a"}
-    assert client.post("/api/characters/personas", json = body).json()["id"] == latest["id"]
-    body["description"] = "1.9m"
-    client.post("/api/characters/personas", json = body)
+    body = {"name": "Alex", "isDefault": True, "characterId": "a"}
+    made = client.post("/api/characters/personas", json = body).json()
+    again = client.post("/api/characters/personas", json = {**body, "description": "1.9m"}).json()
+    assert again["id"] == made["id"] != old["id"]
     personas = {p["id"]: (p["description"], p["isDefault"]) for p in db.list_personas()}
-    assert personas == {first["id"]: ("1.7m", False), latest["id"]: ("1.9m", True)}
+    assert personas == {old["id"]: ("", False), made["id"]: ("1.9m", True)}
 
 
 def test_deleting_a_persona_moves_its_chats_to_the_default(client):
