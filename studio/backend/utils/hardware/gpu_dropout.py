@@ -100,14 +100,15 @@ def _record(result: subprocess.CompletedProcess) -> None:
             )
 
 
-def check(timeout: float = 5) -> None:
+def check(timeout: float = 5) -> bool:
+    """False: this host has no nvidia-smi."""
     global _next_check
     if not _checking.acquire(blocking = False):
-        return
+        return True
     try:
         now = time.monotonic()
         if now < _next_check:
-            return
+            return True
         _next_check = now + _CHECK_EVERY_S
         result = nvidia.run_smi(
             "--query-gpu=index,uuid,pci.bus_id,name",
@@ -119,10 +120,13 @@ def check(timeout: float = 5) -> None:
             _record(result)
     except subprocess.TimeoutExpired:
         _next_check = now + _HUNG_BACKOFF_S
+    except FileNotFoundError:
+        return False
     except OSError as e:
         logger.debug("Could not check for missing GPUs: %s", e)
     finally:
         _checking.release()
+    return True
 
 
 def dropouts() -> list[dict[str, Any]]:
@@ -136,11 +140,11 @@ def dropouts() -> list[dict[str, Any]]:
 
 
 def _watch(stop: threading.Event) -> None:
-    check(timeout = 20)
-    while not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
+    present = check(timeout = 20)
+    while present and not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
         # nvidia-smi wakes a sleeping laptop GPU.
         if _most_listed != 1:
-            check(timeout = 20)
+            present = check(timeout = 20)
 
 
 def start_watch() -> threading.Event:

@@ -164,10 +164,13 @@ def test_a_hung_nvidia_smi_is_not_started_again_each_minute(poll, monkeypatch):
     assert len(started) == 1
 
 
-def test_a_missing_nvidia_smi_is_silent(monkeypatch, poll):
+def test_a_host_without_nvidia_smi_ends_the_watch(poll, monkeypatch):
+    tried = []
+
     def absent(*args, **kwargs):
+        tried.append(args)
         raise FileNotFoundError("nvidia-smi")
 
     monkeypatch.setattr(nvidia, "run_smi", absent)
-    gpu_dropout.check()
-    assert gpu_dropout.dropouts() == []
+    _watch_reads(poll, monkeypatch)
+    assert (len(tried), gpu_dropout.dropouts()) == (1, [])
