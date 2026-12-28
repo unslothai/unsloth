@@ -6,6 +6,7 @@ import importlib
 import contextlib
 import os
 import sys
+import threading
 import triton
 import ctypes
 
@@ -2485,7 +2486,7 @@ def _shim_remember(X, W, quant_state, bias):
             kept[X.numel()] = plan
 
 
-_UNPACK_SMALL = False
+_UNPACK_SMALL = None  # the thread that is about to record
 
 
 @contextlib.contextmanager
@@ -2494,11 +2495,11 @@ def small_layers_unpacked():
     On an RTX 5060 Ti the recorded steps of SmolLM2-360M with 8 prompts are 6% faster after it. The recorded kernels
     are the same, an RTX 3060 shows no difference, and the reason is not known."""
     global _UNPACK_SMALL
-    before, _UNPACK_SMALL = _UNPACK_SMALL, True
+    _UNPACK_SMALL = threading.get_ident()
     try:
         yield
     finally:
-        _UNPACK_SMALL = before
+        _UNPACK_SMALL = None
 
 
 def shim_one_launch_again(
@@ -2860,7 +2861,8 @@ def fast_linear_forward(
     if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
         # Only where the one launch is ready: a recording must not build its kernel.
         unpack = (
-            _UNPACK_SMALL
+            _UNPACK_SMALL is not None
+            and _UNPACK_SMALL == threading.get_ident()
             and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
             and in_dim * W_quant.shape[0] <= 1 << 22
         )
