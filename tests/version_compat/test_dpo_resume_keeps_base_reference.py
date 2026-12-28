@@ -165,9 +165,10 @@ def test_a_new_run_from_a_trained_adapter_still_gets_its_own_reference(tmp_path)
     assert _largest_change(whole, resumed) == 0.0
 
 
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
 @pytest.mark.parametrize("precompute", [False, True])
 @pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
-def test_resume_with_a_new_lora_restores_the_saved_reference(trainer_name, precompute, tmp_path):
+def test_resume_restores_the_saved_reference(trainer_name, precompute, restart, tmp_path):
     if not _uses_ref_copy(trainer_name):
         pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
     _run(trainer_name, tmp_path / "start")
@@ -178,7 +179,11 @@ def test_resume_with_a_new_lora_restores_the_saved_reference(trainer_name, preco
     checkpoint = tmp_path / "first" / "checkpoint-2"
     assert (checkpoint / "ref").is_dir()
     again, resumed = _run(
-        trainer_name, tmp_path / "again", resume = str(checkpoint), precompute = precompute
+        trainer_name,
+        tmp_path / "again",
+        adapter = str(checkpoint) if restart == "loaded_checkpoint" else None,
+        resume = str(checkpoint),
+        precompute = precompute,
     )
     assert "ref" in again.model.peft_config
     assert len(first.logged) == len(again.logged) == 4
@@ -186,6 +191,26 @@ def test_resume_with_a_new_lora_restores_the_saved_reference(trainer_name, preco
         assert a == pytest.approx(b, abs = 2e-6)
     assert _largest_change(whole, resumed) <= 1e-5
     assert not (tmp_path / "again" / "checkpoint-4" / MARKER).exists()
+
+
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
+def test_the_ref_folder_of_an_older_run_is_not_the_reference(restart, tmp_path):
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "start")
+    _run("DPOTrainer", tmp_path / "run", adapter = str(tmp_path / "start" / "checkpoint-2"))
+    first, whole = _run("DPOTrainer", tmp_path / "run")
+    checkpoint = tmp_path / "run" / "checkpoint-2"
+    assert (checkpoint / "ref").is_dir() and (checkpoint / MARKER).is_file()
+    again, resumed = _run(
+        "DPOTrainer",
+        tmp_path / "again",
+        adapter = str(checkpoint) if restart == "loaded_checkpoint" else None,
+        resume = str(checkpoint),
+    )
+    assert "ref" not in again.model.peft_config
+    assert first.logged == again.logged
+    assert _largest_change(whole, resumed) == 0.0
 
 
 def _stand_in():
@@ -239,3 +264,20 @@ def test_a_sharded_model_keeps_its_adapters(sharded, tmp_path):
     trainer._load_from_checkpoint(str(tmp_path))
     assert ("ref" in trainer.model.peft_config) is sharded
     assert trainer._unsloth_base_reference is True  # a sharded model keeps the copy, unused
+
+
+@pytest.mark.parametrize("case", ["own copy", "no copy", "another folder"])
+def test_a_sharded_save_removes_only_the_copy_it_wrote(case, tmp_path):
+    from unsloth.models.fsdp2_native import _NATIVE_FLAG
+
+    _, trainer = _stand_in()
+    setattr(trainer.model, _NATIVE_FLAG, True)
+    trainer._unsloth_base_reference = True
+    trainer.args.output_dir = str(tmp_path / "run")
+    if case == "no copy":
+        del trainer.model.peft_config["ref"]
+    folder = tmp_path / ("elsewhere" if case == "another folder" else "run") / "checkpoint-2"
+    (folder / "ref").mkdir(parents = True)
+    trainer._save(str(folder))
+    assert (folder / MARKER).is_file()
+    assert (folder / "ref").is_dir() == (case != "own copy")

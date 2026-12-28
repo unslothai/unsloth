@@ -4,7 +4,8 @@ import json
 import os
 import sys
 
-out, root, arch, trainer_kind = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+out, root, arch, trainer_kind = sys.argv[1:5]
+precompute = sys.argv[5] == "precomputed"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["UNSLOTH_FORCE_CPU"] = "1"
 sys.path.insert(0, root)
@@ -108,6 +109,7 @@ def run(
         disable_tqdm = True,
         seed = 3,
         max_length = 64,
+        precompute_ref_log_probs = precompute,
         dataset_num_proc = 1,
     )
     if trainer_kind == "dpo":
@@ -141,6 +143,12 @@ def run(
     ]
 
 
+def has_ref(folder, step):
+    return os.path.isfile(
+        os.path.join(out, folder, f"checkpoint-{step}", "ref", "adapter_config.json")
+    )
+
+
 error = None
 result = {}
 try:
@@ -150,14 +158,19 @@ try:
     sft = run("sft", adapter = middle)
     result = dict(
         base = base,
-        base_resumed = run("base2", adapter = middle, resume = middle),
-        sft = sft,
-        sft_resumed = run("sft2", resume = saved),
-        ref_saved = os.path.isfile(
-            os.path.join(out, "sft2", "checkpoint-4", "ref", "adapter_config.json")
+        base_resumed = dict(
+            same = run("base2", resume = middle),
+            loaded = run("base3", adapter = middle, resume = middle),
         ),
-        had_ref = os.path.isdir(os.path.join(saved, "ref")),
-        no_ref = not os.path.isdir(os.path.join(out, "base2", "checkpoint-4", "ref")),
+        sft = sft,
+        sft_resumed = dict(
+            same = run("sft2", adapter = middle, resume = saved),
+            new_lora = run("sft3", resume = saved),
+            loaded = run("sft4", adapter = saved, resume = saved),
+        ),
+        had_ref = has_ref("sft", 2),
+        kept_ref = has_ref("sft3", 4),
+        base_has_ref = has_ref("base3", 4),
     )
 except Exception:
     import traceback

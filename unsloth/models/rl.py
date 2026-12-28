@@ -5363,9 +5363,13 @@ def _patch_base_reference_resume(cls):
             if getattr(self, "_unsloth_base_reference", False):
                 with open(path, "w", encoding = "utf-8") as f:
                     f.write("1\n")
-                if is_native_fsdp2(
-                    self.model
-                ):  # its unused copy must not come back as the reference
+                # The unused copy this save wrote must not pass for the reference in another tool.
+                if (
+                    is_native_fsdp2(self.model)
+                    and "ref" in self.model.peft_config
+                    and os.path.dirname(os.path.realpath(folder))
+                    == os.path.realpath(self.args.output_dir)
+                ):
                     shutil.rmtree(os.path.join(folder, "ref"), ignore_errors = True)
             elif os.path.isfile(path):
                 os.remove(path)
@@ -5378,43 +5382,54 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
-        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
-        native = is_native_fsdp2(self.model)
-        # This run took the base as reference, but the checkpoint has its own: SFT was trained before.
-        saved_ref = os.path.join(resume_from_checkpoint, "ref")
-        saved_ref = (
-            model is None
-            and getattr(self, "_unsloth_base_reference", None) is True
-            and getattr(self, "ref_model", None) is None
-            and os.path.isfile(os.path.join(saved_ref, "adapter_config.json"))
-            and saved_ref
-        )
-        if saved_ref and "ref" not in self.model.peft_config:
-            # Loading fills the adapters it knows; transformers 4 would even skip the policy beside an unknown one.
-            _add_frozen_adapter(self.model, "ref", saved_ref)
-        result = load(self, resume_from_checkpoint, model = model, **kwargs)
-        if saved_ref:
-            self._unsloth_base_reference = False
-            trainer_ref = True
-            _rescore_base_reference(self, "-unsloth-saved-ref-" + _file_hashes(saved_ref))
-        if trainer_ref:
-            self.model._unsloth_trainer_ref = True
-        # FSDP passes its own model and cannot drop an adapter; native FSDP2 keeps an unused copy.
+        # FSDP passes its own model and cannot drop an adapter.
+        was_base = getattr(self, "_unsloth_base_reference", None)
+        configs = getattr(self.model, "peft_config", None)
         if (
-            model is None
-            and getattr(self, "_unsloth_base_reference", None) is False
-            and getattr(self, "ref_model", None) is None
-            and "ref" in getattr(self.model, "peft_config", {})
-            and os.path.isfile(os.path.join(resume_from_checkpoint, marker))
-            and not os.path.isdir(os.path.join(resume_from_checkpoint, "ref"))
+            model is not None
+            or was_base is None
+            or not configs
+            or getattr(self, "ref_model", None) is not None
         ):
-            if not native:
-                self.model.delete_adapter("ref")
+            return load(self, resume_from_checkpoint, model = model, **kwargs)
+        native = is_native_fsdp2(self.model)
+        folder = os.path.join(resume_from_checkpoint, "ref")
+        saved = os.path.isfile(os.path.join(folder, "adapter_config.json"))
+        # With the marker, "ref/" is left from an older run in the same output_dir.
+        base = os.path.isfile(os.path.join(resume_from_checkpoint, marker)) or (
+            was_base and not saved
+        )
+        had_ref = "ref" in configs
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
+        added = saved and not had_ref and not (native and base)
+        if added:
+            # Loading fills the adapters it knows; transformers 4 would even skip the policy beside an unknown one.
+            _add_frozen_adapter(self.model, "ref", folder)
+        before = None
+        if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
+            before = _reference_digest(self.model)
+        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if added or trainer_ref:
+            self.model._unsloth_trainer_ref = True
+        if base:
             self._unsloth_base_reference = True
-            _rescore_base_reference(self)
-            logger.info(
-                "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
-            )
+            if "ref" in self.model.peft_config and not native:
+                self.model.delete_adapter("ref")
+            if had_ref:
+                _rescore_base_reference(self)
+                logger.info(
+                    "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
+                )
+        elif saved:
+            self._unsloth_base_reference = False
+            after = before and _reference_digest(self.model)
+            if added and after == before:
+                raise RuntimeError(
+                    f"Unsloth: could not load the reference adapter this run was trained against from {folder}. "
+                    "Start from the adapter the first run started from, then resume."
+                )
+            if after != before:
+                _rescore_base_reference(self, "-unsloth-saved-ref-" + after)
         return result
 
     _load_from_checkpoint._unsloth_base_resume = True
@@ -5435,16 +5450,19 @@ def _add_frozen_adapter(model, name, folder):
         p.requires_grad_(True)
 
 
-def _file_hashes(folder):
+def _reference_digest(model):
+    """Hash of the "ref" adapter, the same on every rank."""
     import hashlib
 
+    from accelerate.utils import gather_object
+
     digest = hashlib.sha256()
-    for name in sorted(os.listdir(folder)):
-        if name.startswith("adapter_"):
-            with open(os.path.join(folder, name), "rb") as f:
-                for piece in iter(lambda: f.read(1 << 24), b""):
-                    digest.update(piece)
-    return digest.hexdigest()
+    for name, param in model.named_parameters():
+        if ".ref." in name or name.endswith(".ref"):
+            digest.update(name.encode())
+            _hash_in_pieces(digest, param.to_local() if hasattr(param, "to_local") else param)
+    ranks = gather_object([digest.hexdigest()])
+    return hashlib.sha256("".join(ranks).encode()).hexdigest()
 
 
 def _rescore_base_reference(trainer, reference = "-unsloth-base"):

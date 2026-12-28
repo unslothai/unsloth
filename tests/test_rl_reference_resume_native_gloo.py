@@ -45,8 +45,9 @@ _CPU_FSDP2 = pytest.mark.skipif(
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @_CPU_FSDP2
+@pytest.mark.parametrize("scores", ["live", "precomputed"])
 @pytest.mark.parametrize("trainer", ["dpo", "kto"])
-def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trainer):
+def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trainer, scores):
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"the generated RL trainers need {name}")
     env = dict(
@@ -89,6 +90,7 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trai
             ROOT,
             "Qwen3",
             trainer,
+            scores,
         ],
         env = env,
         cwd = str(tmp_path),
@@ -106,9 +108,8 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trai
         pytest.skip(reason = f"needs the CPU backend; this host selected {result['device_type']}")
     for r in results:
         assert r["error"] is None, r["error"]
-        # Started from a new LoRA (the base is the reference), and from a trained one (its copy is).
-        assert r["base_resumed"] == pytest.approx(r["base"], rel = 1e-3), r
-        assert r["sft_resumed"] == pytest.approx(r["sft"], rel = 1e-3), r
-        assert (
-            r["ref_saved"] == r["had_ref"] and r["no_ref"]
-        ), r  # TRL below 1.8 has no copy for KTO
+        for start in ("base", "sft"):
+            for how, resumed in r[start + "_resumed"].items():
+                assert resumed == pytest.approx(r[start], rel = 1e-3), (start, how, r)
+        # TRL below 1.8 has no copy for KTO.
+        assert r["kept_ref"] == r["had_ref"] and not r["base_has_ref"], r
