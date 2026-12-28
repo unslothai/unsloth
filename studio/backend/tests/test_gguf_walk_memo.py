@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF string array is walked once per process: later walks of the same unchanged file seek
-to the remembered end. Every way the file can change must force a fresh walk."""
-
 from __future__ import annotations
 
 import io
@@ -37,7 +34,7 @@ def _entries(n: int, marker: bytes = b"<|im_start|>") -> list[bytes]:
 def _fresh_memo(monkeypatch):
     memo = getattr(gm, "_WALK_MEMO", {})
     memo.clear()
-    # Files written by the test are seconds old; let them be remembered unless a test says otherwise.
+    # Freshly written test files must still be remembered by the memo.
     monkeypatch.setattr(gm, "_WALK_MEMO_SETTLE_NS", 0, raising = False)
     yield
     memo.clear()
@@ -100,7 +97,7 @@ def test_hits_return_what_a_fresh_walk_returns(tmp_path, walks):
     take2 = _take(path, len(entries))
     skip2 = _skip(path, len(entries))
     assert take1 == take2 and skip1 == skip2
-    # Stopped at the long entry, so a skip result is not derived from the take: two walks, then none.
+    # The take stopped at the long entry, so it cannot answer the skip.
     assert walks == {"skip": 1, "take": 1}
     assert take1[0] == skip1[0] == 20000
     gm._WALK_MEMO.clear()
@@ -142,7 +139,7 @@ def test_same_size_rewrite_with_the_old_mtime_restored_is_walked_again(tmp_path,
     _make_old(path)
     old = os.stat(path)
     assert _skip(path, 3000)[0] == 3000
-    # Same size, same mtime (cp -p / rsync -t / tar style), different lengths inside.
+    # Same size and mtime (as after cp -p or rsync -t), different lengths inside.
     size = old.st_size
     rewritten = b"HEAD" + struct.pack("<Q", gm._STRING_SCAN_MAX + 10)
     rewritten += b"\0" * (size - len(rewritten))
@@ -283,7 +280,6 @@ def test_concurrent_walks_agree(tmp_path):
 
 
 def test_llama_reader_and_metadata_reader_share_the_walk(tmp_path, walks):
-    """A cold load reads the header with both modules; the tokens array is walked once."""
     tokens = _entries(5000)
     kv = [
         (b"general.architecture", 8, _entry(b"llama")),
@@ -315,7 +311,6 @@ def test_rename_replacement_with_the_old_mtime_is_walked_again(tmp_path, walks):
     _make_old(path)
     old = os.stat(path)
     assert _skip(path, 3000)[0] == 3000
-    # A download or copy lands next to the file and is renamed over it, timestamps preserved.
     staged = tmp_path / "m.gguf.incomplete"
     rewritten = b"HEAD" + struct.pack("<Q", gm._STRING_SCAN_MAX + 10)
     staged.write_bytes(rewritten + b"\0" * (old.st_size - len(rewritten)))
@@ -326,7 +321,7 @@ def test_rename_replacement_with_the_old_mtime_is_walked_again(tmp_path, walks):
 
 
 def test_in_place_rewrite_is_walked_again_when_ctime_is_creation_time(tmp_path, monkeypatch, walks):
-    """Windows reports the creation time as st_ctime, so only mtime moves on a rewrite."""
+    """Windows reports creation time as st_ctime, so only mtime moves on a rewrite."""
     path = tmp_path / "m.gguf"
     path.write_bytes(_array(_entries(3000)))
     _make_old(path)

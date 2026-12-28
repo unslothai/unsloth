@@ -84,7 +84,7 @@ test("a character deleted in another tab leaves an open temporary chat", async (
     {
       zustand,
       "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "cleared" },
-      "./api": { listCharacters: () => Promise.resolve(list) },
+      "./api": { listCharactersSince: () => Promise.resolve({ characters: list, etag: null }) },
       "./meta": { mergeCharacters },
       "./temporary-chat": { applyScenePatch },
     },
@@ -154,7 +154,7 @@ for (const edited of [false, true]) {
         server = applyScenePatch(server ?? scene([], { threadId }), patch);
         return Promise.resolve(server);
       },
-      listCharacters: () => Promise.resolve([]),
+      listCharactersSince: () => Promise.resolve({ characters: [], etag: null }),
     };
     const { useCharactersStore } = loadWithStubs<{ useCharactersStore: Store }>(
       new URL("../src/features/characters/store.ts", import.meta.url),

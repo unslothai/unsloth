@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The audio.cpp STT sidecar against a fake ``audiocpp_server`` that records requests."""
-
 import json
 import math
 import sys
@@ -42,6 +40,12 @@ FAKE_SERVER = textwrap.dedent(
     entry = cfg["models"][0]
     with open(os.path.join(here, "starts.jsonl"), "a", encoding="utf-8") as log:
         log.write(json.dumps({"backend": cfg["backend"], "entry": entry}) + "\n")
+    fits = os.path.join(here, "gpu_fits.txt")
+    if cfg["backend"] != "cpu" and os.path.exists(fits):
+        offloaded = "nemotron_transcribe.disk_experts" in (entry.get("session_options") or {})
+        if open(fits).read() != "offloaded" or not offloaded:
+            print("alloc_tensor_range: failed to allocate CUDA0 buffer of size 20798916608", flush=True)
+            sys.exit(1)
 
     SPANS = [(1920, 16000, "Hello there.", "S01"), (17600, 32000, "General Kenobi.", "S02")]
     MOSS = {
@@ -104,6 +108,7 @@ FAKE_SERVER = textwrap.dedent(
             self.reply(200, payload)
 
     class S(ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"  # with it, Windows says "forbidden", not "in use"
         # HTTPServer.server_bind reverse-resolves the host via getfqdn, ~35 s per start on macOS runners.
         def server_bind(self):
             socketserver.TCPServer.server_bind(self)
@@ -144,7 +149,11 @@ class Fake:
         return [json.loads(line) for line in (self.root / name).read_text("utf-8").splitlines()]
 
     bodies = property(lambda self: [r["json"] for r in self.log("requests.jsonl")])
-    starts = property(lambda self: self.log("starts.jsonl"))
+
+    @property
+    def starts(self):
+        """One entry per load: a start again on a new port, after a lost one, keeps its model id."""
+        return list({start["entry"]["id"]: start for start in self.log("starts.jsonl")}.values())
 
 
 @pytest.fixture
@@ -215,7 +224,7 @@ def test_bytes_go_as_json_naming_a_temp_file_removed_after_success_or_error(fake
     assert record["path"] == "/v1/audio/transcriptions/details"
     assert audio.is_absolute() and audio.parent == stt._stt_tmp_dir() and audio.suffix == ".wav"
     assert record["audio_existed"] and not list(audio.parent.glob("*.wav"))
-    # Qwen3-ASR prompts with the language's name; the result keeps the code the caller gave.
+    # Qwen3-ASR prompts with the language's name; the result keeps the caller's code.
     assert (body["language"], body["model"]) == ("English", fake.starts[0]["entry"]["id"])
     assert "options" not in body
     with pytest.raises(stt.SttEngineUnavailableError):
@@ -239,7 +248,7 @@ ABSENT = object()
         ("yue", "Cantonese"),
         ("fil", "Filipino"),
         ("cmn", "Chinese"),
-        # Not in Qwen3-ASR's list: the model detects it rather than reading a stray code.
+        # Not in Qwen3-ASR's list, so the model detects the language itself.
         ("sw", ABSENT),
         ("he", ABSENT),
         ("auto", ABSENT),
@@ -256,7 +265,7 @@ def test_qwen3_gets_the_language_name_it_prompts_with(fake, side, source, langua
 @pytest.mark.parametrize(
     ("language", "sent"),
     [
-        # The prompt dictionary has no bare key for these; the spec locale is the only one.
+        # The prompt dictionary has no bare key for these, only the spec locale.
         ("ja", "ja-JP"),
         ("zh", "zh-CN"),
         ("zh-TW", "zh-CN"),
@@ -266,7 +275,6 @@ def test_qwen3_gets_the_language_name_it_prompts_with(fake, side, source, langua
         ("th", "th-TH"),
         ("mt", "mt-MT"),
         ("de", "de-DE"),
-        # A locale the model lists goes as it is.
         ("en-GB", "en-GB"),
         ("EN_us", "en-US"),
         ("pt-BR", "pt-BR"),
@@ -280,7 +288,7 @@ def test_qwen3_gets_the_language_name_it_prompts_with(fake, side, source, langua
         ("pt", "pt"),
         ("no", "no"),
         ("no-NO", "no"),
-        # Outside the model's locales: its default prompt (auto) rather than a refused request.
+        # Outside the model's locales, use its default (auto) prompt, not a refused request.
         ("sw", ABSENT),
         ("id", ABSENT),
         ("auto", ABSENT),
@@ -323,7 +331,7 @@ def test_the_transcribe_timeout_grows_with_long_audio(
 def test_parakeet_switches_to_bounded_windows_on_long_audio(fake, side, source):
     side.transcribe_path(source, PARAKEET, None)
     (start,) = fake.starts
-    # Full context below the encoder ceiling: the windows lose words on clips it can encode whole.
+    # Full context below the encoder ceiling, because windowing loses words.
     assert start["entry"]["session_options"] == {
         "parakeet_tdt.offline_mode": "auto",
         "parakeet_tdt.audio_chunk_threshold_sec": "390",
@@ -478,8 +486,6 @@ def test_qwen3_aligner_is_downloaded_loaded_once_and_kept(fake, side, source, hu
 
 
 def test_stop_during_the_aligner_download_cancels_it(fake, side, source, hub, monkeypatch):
-    """Stop while "Downloading the timing aligner" only cancelled the transcription that never
-    started; the download itself read no cancel event and kept streaming."""
     import threading
 
     from core.inference.audio_cpp_backend import AudioCppRequestCancelledError
@@ -521,8 +527,6 @@ def test_stop_during_the_aligner_download_cancels_it(fake, side, source, hub, mo
 
 
 def test_the_aligner_preflight_carries_the_request_cancel(fake, side, source, hub, monkeypatch):
-    """The route's preflight (``ensure_aligner``) is the call that does the first 1.1 GB download;
-    without the event it ran uncancellable and the forwarding in ``load`` came too late."""
     import threading
 
     from core.inference.audio_cpp_backend import AudioCppBackend as backend_cls
@@ -553,8 +557,7 @@ def test_the_aligner_preflight_carries_the_request_cancel(fake, side, source, hu
 
 
 def test_stop_mid_file_returns_before_the_download_finishes(monkeypatch):
-    """The aligner is one 1.1 GB file, so a check between files never fires while it streams. The
-    download runs on its own thread and the caller returns on Stop while the file is still coming."""
+    """The aligner is one 1.1 GB file, so a check between files never fires while it streams."""
     import threading
     from types import SimpleNamespace
 
@@ -580,8 +583,7 @@ def test_stop_mid_file_returns_before_the_download_finishes(monkeypatch):
 
 
 def test_a_retry_joins_the_download_that_stop_left_running(monkeypatch):
-    """Stop then retry: the file is still missing, so without sharing the retry would start a second
-    transfer of the same 1.1 GB and each cycle would leave another thread behind."""
+    """A retry must share the running download, or it starts a second 1.1 GB transfer."""
     import threading
     from types import SimpleNamespace
 
@@ -616,8 +618,7 @@ def test_a_retry_joins_the_download_that_stop_left_running(monkeypatch):
 
 
 def test_a_retry_into_a_relocated_cache_starts_its_own_download(monkeypatch):
-    """Joining is keyed by cache root too: after Stop, a retry with the Hub cache moved in Settings
-    would otherwise wait on a transfer writing into the old cache and report the new one filled."""
+    """Download joining is keyed by cache root too, since Settings can move the Hub cache."""
     import threading
     from pathlib import Path
     from types import SimpleNamespace
@@ -702,7 +703,6 @@ def test_an_unreadable_source_is_a_decode_error(fake, side, tmp_path):
 def test_training_moves_the_server_only_when_its_placement_changes(
     fake, side, monkeypatch, gpu_visible
 ):
-    """A GPU build with no visible GPU already runs on the CPU, so training starting or ending keeps it."""
     monkeypatch.setattr(
         srv,
         "select_backend",
@@ -715,6 +715,16 @@ def test_training_moves_the_server_only_when_its_placement_changes(
         training[0] = active
         side.transcribe(wav_bytes(), QWEN3, "en")
     assert len(fake.starts) == (3 if gpu_visible else 1)
+
+
+def test_dictation_starts_on_the_cpu_when_the_vulkan_build_finds_no_gpu(fake, side, monkeypatch):
+    monkeypatch.setattr(
+        srv, "select_backend", lambda binary, force_cpu: "cpu" if force_cpu else "vulkan"
+    )
+    monkeypatch.setattr(stt, "runtime_runs_on_cpu", lambda: True)
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    assert [s["backend"] for s in fake.starts] == ["cpu"] and side.device == "cpu"
 
 
 def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypatch, tmp_path):
@@ -730,3 +740,81 @@ def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypa
     studio_db.upsert_app_settings({"stt_device": "auto"}, read_back = False)
     side.transcribe(wav_bytes(), QWEN3, "en")
     assert side.device == "cpu" and len(fake.starts) == 1
+
+
+def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypatch):
+    real_reserve, blockers = srv._reserve_free_port, []
+
+    def reserve():
+        reservation, port = real_reserve()
+        if not blockers:
+            reservation.listen()
+            blockers.append(reservation.dup())
+        return reservation, port
+
+    monkeypatch.setattr(srv, "_reserve_free_port", reserve)
+    try:
+        side.transcribe(wav_bytes(), QWEN3, "en")
+        side.transcribe(wav_bytes(), QWEN3, "en")
+    finally:
+        for blocker in blockers:
+            blocker.close()
+    assert len(fake.log("starts.jsonl")) >= 2 and len(fake.starts) == 1
+
+
+def _placements(fake):
+    return [(s["backend"], s["entry"].get("session_options")) for s in fake.starts]
+
+
+ON_DISK = {"nemotron_transcribe.disk_experts": True}
+
+
+def _moe(monkeypatch):
+    monkeypatch.setattr(stt, "offload_options", lambda model: ["disk_experts", "pin_experts"])
+
+
+def test_a_moe_model_too_big_for_the_gpu_reads_its_experts_from_disk(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("offloaded")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", ON_DISK)]
+    assert side.device == "cuda"
+
+
+def test_a_model_the_gpu_cannot_hold_falls_back_to_the_cpu_and_stays_loaded(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", ON_DISK), ("cpu", None)]
+    assert side.device == "cpu"
+
+
+def test_a_dense_model_goes_straight_to_the_cpu(fake, side, source):
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    side.transcribe_path(source, QWEN3, "en")
+    assert _placements(fake) == [("cuda", None), ("cpu", None)]
+
+
+def test_a_start_that_fails_for_another_reason_is_not_retried(fake, side, source, monkeypatch):
+    starts = []
+
+    def start(
+        model,
+        path,
+        *,
+        force_cpu = False,
+        **_kwargs,
+    ):
+        starts.append(force_cpu)
+        raise srv.AudioCppUnavailableError("The audio runtime did not start in time.")
+
+    monkeypatch.setattr(srv.AudioCppServer, "start", start)
+    with pytest.raises(stt.SttEngineUnavailableError, match = "did not start in time"):
+        side.transcribe_path(source, QWEN3, "en")
+    assert starts == [False]

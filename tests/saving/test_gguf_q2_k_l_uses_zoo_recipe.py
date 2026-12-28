@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# save_pretrained_gguf(quantization_method = "q2_k_l") must run the exact llama-quantize
-# command unsloth_zoo's quantize_gguf builds for the Q2_K_L preset, so the recipe has one
-# source of truth. A fake llama-quantize records its argv and writes the output file.
-
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +43,7 @@ def _read_argv(log):
 
 
 def _flags(argv):
-    # Drop the positional tail (input, output) and the thread count, which differ per call.
+    # Drop input, output and thread count, which differ per call.
     *flags, _input, _output, ftype, _threads = argv
     return flags, ftype
 
@@ -137,6 +133,6 @@ def test_save_q2_k_l_runs_the_zoo_recipe(tmp_path, monkeypatch, use_imatrix):
     zoo_flags, zoo_ftype = _flags(_read_argv(zoo_log))
     assert save_ftype == zoo_ftype == "q2_k"
     assert save_flags == zoo_flags
-    # Pin the preset itself, so a silent fallback to plain q2_k cannot match on both sides.
+    # Pin the preset so a silent fallback to plain q2_k cannot match on both sides.
     assert "--token-embedding-type" in save_flags
     assert ("--imatrix" in save_flags) == use_imatrix

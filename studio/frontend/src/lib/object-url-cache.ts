@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Auth-fetched blobs bypass the browser cache; entries a card still shows are never evicted.
+// Auth-fetched blobs bypass the browser cache; entries still shown are never evicted.
 
 const MAX_CACHED_URLS = 300;
 const MAX_CACHED_BYTES = 128 * 1024 * 1024;
@@ -11,6 +11,7 @@ interface Entry {
   bytes: number;
   users: number;
   resolved?: string;
+  request: AbortController;
 }
 
 const objectUrls = new Map<string, Entry>();
@@ -43,14 +44,14 @@ function trim(): void {
 
 export function acquireObjectUrl(
   key: string,
-  load: () => Promise<Blob>,
+  load: (signal: AbortSignal) => Promise<Blob>,
 ): { url: Promise<string>; release: () => void } {
   let entry = objectUrls.get(key);
   if (entry) {
     objectUrls.delete(key);
   } else {
-    const created: Entry = { url: Promise.resolve(""), bytes: 0, users: 0 };
-    created.url = load().then((blob) => {
+    const created: Entry = { url: Promise.resolve(""), bytes: 0, users: 0, request: new AbortController() };
+    created.url = load(created.request.signal).then((blob) => {
       if (objectUrls.get(key) === created) {
         created.bytes = blob.size;
         cachedBytes += blob.size;
@@ -72,12 +73,15 @@ export function acquireObjectUrl(
       if (released) return;
       released = true;
       held.users -= 1;
-      if (held.users === 0) trim();
+      if (held.users > 0) return;
+      if (held.resolved === undefined && objectUrls.get(key) === held) {
+        evict(key);
+        held.request.abort();
+      } else trim();
     },
   };
 }
 
-/** The URL already loaded for `key`, so a remounting reader can show it before paint; hold it with acquireObjectUrl. */
 export function peekObjectUrl(key: string): string | undefined {
   return objectUrls.get(key)?.resolved;
 }

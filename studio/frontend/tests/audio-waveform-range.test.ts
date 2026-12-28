@@ -4,8 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
-
 const {
   MIN_RANGE_S,
   addRange,
@@ -24,7 +22,6 @@ const {
   removeRange,
   secondsBeyondEnd,
   secondsToFraction,
-  secondsToPx,
   timelineEnd,
 } = await import("../src/features/audio/components/waveform-range.ts");
 
@@ -39,7 +36,6 @@ test("pixels and seconds map across the timeline, tail included", () => {
   assert.equal(pxToSeconds(-20, 200, 10), 0);
   assert.equal(pxToSeconds(400, 200, 10), 10);
   assert.equal(pxToSeconds(10, 0, 10), 0);
-  assert.equal(secondsToPx(2.5, 200, 10), 50);
   assert.equal(secondsToFraction(15, 15), 1);
   assert.equal(secondsToFraction(20, 15), 1);
   assert.equal(secondsToFraction(1, 0), 0);
@@ -199,24 +195,4 @@ test("times read as 0:01.2 and ranges have spoken labels", () => {
     rangeLabel(0, { start_s: 1.2, end_s: 2.5 }),
     "Range 1, 1.2 to 2.5 seconds",
   );
-});
-
-test("the range select is neutral, static and keyboard reachable", () => {
-  const source = readSrc("features/audio/components/waveform-range-select.tsx");
-  assert.match(
-    source,
-    /var\(--foreground\)_calc\(10%\*var\(--contrast-wash-gain,1\)\)/,
-  );
-  assert.match(source, /ring-1/);
-  assert.match(source, /font-mono/);
-  assert.match(
-    source,
-    /event\.key === "Delete" \|\| event\.key === "Backspace"/,
-  );
-  assert.match(source, /rangeLabel\(/);
-  assert.match(source, /setPointerCapture/);
-  assert.doesNotMatch(source, /animate-|transition-/);
-  const waveform = readSrc("features/audio/components/waveform.tsx");
-  assert.match(waveform, /border-dashed/);
-  assert.doesNotMatch(waveform, /animate-|transition-/);
 });

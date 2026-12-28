@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Round base + LoRA to a quantized format without losing the LoRA.
-
-A model trained on quantized weights sits exactly on the grid of its format. A LoRA usually moves a weight by less than
-half a step, so round to nearest gives the base back. Here the base keeps its scales, and each weight goes one code up
-or down by chance, in proportion to the part of a step that is left over: every weight is right on average, so the LoRA
-survives, and the file size does not change. The chance comes from the position of the weight and the name of the
-tensor: the same input gives the same file on every device and for every chunk size.
-
-Moving only the codes that carry most of the LoRA adds less error, but always in the same input columns: on a trained
-LoRA in Q5_K that kept half of the learned answers, rounding by chance nearly all of them."""
+"""Nearest rounding loses a small LoRA; chance keyed by position and tensor name keeps it, reproducibly."""
 
 import functools
 import json
@@ -25,14 +16,17 @@ __all__ = [
     "keep_lora_enabled",
     "merge_bnb_4bit",
     "merge_bnb_8bit",
+    "keep_lora_for_requant",
     "merge_gguf_rows",
     "nearest_keeps_16bit",
     "nearest_keeps_gguf",
     "round_16bit",
+    "chance_16bit",
     "sample_rows",
     "keep_lora_in_torchao",
     "round_merged_on_grid",
     "GGUF_CODE_TYPES",
+    "GGUF_16BIT_TYPES",
 ]
 
 KEEP_LORA_ENV = "UNSLOTH_MERGE_ROUNDING"
@@ -71,12 +65,16 @@ def nearest_keeps_gguf(packed, ggml_type, delta):
     """`_nearest_keeps` for some rows of a GGUF tensor: they stand for the whole tensor."""
     from ..kernels.gguf_reference import GGML_BLOCK
 
+    dtype = GGUF_16BIT_TYPES.get(int(ggml_type))
+    if dtype is not None:
+        base = packed.contiguous().view(dtype).float()
+        return nearest_keeps_16bit(base, base + delta, dtype)
     blocks = packed.reshape(-1, GGML_BLOCK[int(ggml_type)][1])
     return _nearest_keeps(_gguf_steps(blocks, int(ggml_type), tuple(delta.shape))[2], delta)
 
 
 def _hash32(x):
-    """murmur3's 32-bit finalizer in int64: products wrap alike on every device, and the mask keeps their low half."""
+    """murmur3's 32-bit finalizer in int64: products wrap alike on every device; the mask keeps the low half."""
     x = (x ^ (x >> 16)) * 0x85EBCA6B & 0xFFFFFFFF
     x = (x ^ (x >> 13)) * 0xC2B2AE35 & 0xFFFFFFFF
     return x ^ (x >> 16)
@@ -121,6 +119,17 @@ def _ldexp(x, exponent):
 def round_16bit(merged, before, dtype, key):
     if nearest_keeps_16bit(before, sample_rows(merged), dtype):
         return merged.to(dtype)
+    return chance_16bit(merged, dtype, key)
+
+
+@torch.no_grad()
+def chance_16bit(
+    merged,
+    dtype,
+    key,
+    first_row = 0,
+):
+    """`first_row`: row offset into `key`, so parts round like the whole tensor."""
     out = torch.empty(merged.shape, dtype = dtype, device = merged.device)
     bits, lowest = (8, -133) if dtype == torch.bfloat16 else (11, -24)
     step = max(1, (_CHUNK_ELEMENTS >> 2) // merged.shape[1])
@@ -130,14 +139,14 @@ def round_16bit(merged, before, dtype, key):
         exponent = torch.frexp(part).exponent.sub_(bits).clamp_(min = lowest)
         steps = _ldexp(part.abs(), -exponent)
         steps.add_(
-            _chance(key, start, *part.shape, merged.device).clamp_(max = 1 - 2.0**-12)
+            _chance(key, first_row + start, *part.shape, merged.device).clamp_(max = 1 - 2.0**-12)
         ).floor_()
         out[start : start + step] = _ldexp(steps, exponent).copysign_(part)
     return out
 
 
 def _round_uneven(codes, base, delta, values, scale, chance):
-    """New codes for base + delta on the grid `values * scale`, for formats with uneven steps. `values` ascends."""
+    """`values` ascends; the steps between them are uneven."""
     want = base + delta
     below = torch.searchsorted(values, want / torch.where(scale > 0, scale, 1.0), right = True) - 1
     below = below.clamp_(0, len(values) - 2)
@@ -162,17 +171,60 @@ def _nf4_nearest_is_better(base, delta, values, scale, block):
     return bool((total > 0) & ((nearest >= _NEAREST_KEEPS * total) | (nearest > held)))
 
 
-# Mean distance of the base from the nearest value of the target grid, in steps: weights that were never on it have 0.25.
-# The 16-bit copy and a row maximum the LoRA moved leave weights that were on it below 0.1.
+# Mean distance from the grid in steps: off-grid weights have 0.25, weights that were on it below 0.1.
 _ON_GRID = 0.15
 
-# A grid of codes: bits behind the leading one (None: even steps), smallest step, lowest and highest value.
+# Grid: bits behind the leading one (None: even steps), smallest step, lowest and highest value.
 FP8_GRID = (3, 2.0**-9, -448.0, 448.0)
 FP4_GRID = (1, 0.5, -6.0, 6.0)
 
 
 def int_grid(bits):
     return (None, 1.0, -(2.0 ** (bits - 1)), 2.0 ** (bits - 1) - 1)
+
+
+@torch.no_grad()
+def int4_scales(merged, delta, size):
+    """INT4 scale per group of `size` weights: NaN if not INT4, 0 for zeros. `delta` is the LoRA's part of `merged`, or None."""
+    want = merged.float()
+    base = want if delta is None else want - delta
+    want, base = (x.reshape(len(x), -1, size) for x in (want, base))
+    # Half a bf16 step, plus one after a chance-rounding LoRA merge; 2**-23 is two fp16 steps near 0. Other training is further off.
+    slack = want.abs() * ((0.51 if delta is None else 1.51) / 128) + 2.0**-23
+    top = base.abs().amax(2, keepdim = True)
+    scale = torch.full_like(top, math.nan)
+    for largest in (7, 8):
+        codes = (base * (largest / top)).nan_to_num_(nan = 0.0).round_()
+        low = ((base.abs() - slack) / codes.abs()).amax(2, keepdim = True)
+        high = ((base.abs() + slack) / codes.abs()).amin(2, keepdim = True)
+        found = (low <= high) & (codes.amax(2, keepdim = True) < 8)
+        squares = codes.square().sum(2, keepdim = True).clamp_(min = 1)
+        fit = (base * codes).sum(2, keepdim = True) / squares
+        scale = torch.where(found, fit.clamp(low, high), scale)
+    return scale[..., 0]
+
+
+@torch.no_grad()
+def keep_int4_scales(merged, delta_rows, scale):
+    """Base's INT4 scales put back into `scale` where they fit; None if not INT4. The quantizer's 7.5 divisor reaches no code: 7% off the grid."""
+    rows, cols = merged.shape
+    out = scale.clone()
+    low, high = int_grid(4)[2:]
+    step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
+    for start in range(0, rows, step):
+        part = slice(start, min(start + step, rows))
+        delta = delta_rows(part.start, part.stop).to(merged.device) if delta_rows else None
+        old = int4_scales(merged[part], delta, cols // scale.shape[1]).to(scale.dtype)
+        if start == 0 and old.isnan().float().mean() > 0.1:
+            return None
+        lowest, highest = merged[part].float().reshape(*old.shape, -1).aminmax(dim = 2)
+        needed = torch.maximum(lowest / low, highest / high)
+        # A fractional step past an endpoint always clips, even under stochastic rounding.
+        fits = (lowest / old).round() >= low
+        fits &= (highest / old).round() <= high
+        adjusted = torch.where(needed > old.float() * (1 + 0.51 / 128), needed, old)
+        out[part] = torch.where((old > 0) & fits, adjusted, scale[part])
+    return out
 
 
 def _step(values, grid):
@@ -185,12 +237,11 @@ def _step(values, grid):
 
 @torch.no_grad()
 def round_merged_on_grid(merged, delta_rows, scale, grid, key):
-    """`merged` = base + LoRA, a 2-D weight, on `grid` times `scale`, or None where round to nearest keeps the LoRA: a base
-    that is not on that grid, or a large LoRA. A quantizer that rounds the result to nearest returns it."""
+    """None where nearest keeps the LoRA: a base off the grid, or a large LoRA. `merged` is base + LoRA."""
     rows, cols = merged.shape
     low, high = grid[2:]
     out = torch.empty_like(merged)
-    # Fits a CPU's caches; the first rows decide for the tensor, so it is the same on every device.
+    # The first rows decide for the tensor, so the step is the same on every device.
     step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
     for start in range(0, rows, step):
         part = slice(start, min(start + step, rows))
@@ -227,7 +278,7 @@ def round_merged_on_grid(merged, delta_rows, scale, grid, key):
 
 
 def _checkpoint_key(name, keys):
-    """The key of module `name`'s weight: Gemma 3 and Qwen2.5-VL files keep older prefixes than the live modules."""
+    """Gemma 3 and Qwen2.5-VL files keep older key prefixes than the live modules."""
     if f"{name}.weight" in keys:
         return f"{name}.weight"
     parts = name.split(".")
@@ -244,9 +295,7 @@ def _checkpoint_key(name, keys):
 
 @torch.no_grad()
 def keep_lora_in_torchao(model, checkpoint, factors):
-    """Round torchao's FP8 / INT8 Linear weights of `model` again where the base was already on their grid, so that the
-    LoRA in the safetensors file `factors` survives. `checkpoint`: folder of the merged 16-bit weights they were made
-    from. Returns how many layers that were."""
+    """`checkpoint` is the merged 16-bit folder the weights were made from, `factors` the LoRA safetensors file."""
     from safetensors import safe_open
 
     index = os.path.join(checkpoint, "model.safetensors.index.json")
@@ -310,9 +359,7 @@ def merge_bnb_4bit(
     key,
     shape = None,
 ):
-    """Packed NF4 bytes of a bitsandbytes weight plus a LoRA, on the block scales it already has. `delta_rows(start,
-    stop)` gives float32 rows of the update; `shape`: rows and columns, when the weight is not a matrix. None where the
-    sum is better quantized again: the first rows stand for the whole tensor."""
+    """Keeps the block scales; None where the sum is better quantized again, judged by the first rows."""
     rows, cols = shape or state.shape
     absmax, block = _bnb_absmax(state), state.blocksize
     values = torch.tensor(NF4_VALUES, dtype = torch.float32, device = weight.device)
@@ -349,8 +396,7 @@ def _round_steps(codes, step, change, chance):
 
 @torch.no_grad()
 def merge_bnb_8bit(weight, scb, delta_rows, key):
-    """(int8 codes, scb) of a bitsandbytes 8-bit weight (row maximum `scb` at 127) plus a LoRA, on the row scales it has; a
-    row that outgrows its scale by more than a code gets a new one. None for a LoRA that survives round to nearest: new scales then hold it best."""
+    """Keeps a row's scale unless it outgrows it by more than a code; None where nearest keeps the LoRA."""
     rows, cols = weight.shape
     out = torch.empty_like(weight)
     scb = scb.clone()
@@ -376,7 +422,7 @@ def merge_bnb_8bit(weight, scb, delta_rows, key):
     return out, scb
 
 
-# GGUF code fields: (block, bytes) uint8 -> (block, codes) int16 and back. Only the codes change, never the scales.
+# GGUF code fields: (block, bytes) uint8 -> (block, codes) int16 and back; scales never change.
 
 
 def _nibbles(b, groups):
@@ -489,6 +535,8 @@ GGUF_CODE_TYPES = {
     14: (16, 0, 63, _get_q6_k, _set_q6_k),
 }
 
+GGUF_16BIT_TYPES = {1: torch.float16, 30: torch.bfloat16}
+
 
 def _gguf_steps(blocks, ggml_type, shape):
     """(values, codes, value change per code) of GGUF blocks, one row per output row."""
@@ -507,6 +555,50 @@ def _gguf_steps(blocks, ggml_type, shape):
     return values, codes.reshape(shape), torch.where(top.reshape(shape), -step, step)
 
 
+def _grid_steps(values):
+    runs = values.reshape(-1, 16).sort(dim = 1).values
+    gaps = runs.diff(dim = 1)
+    step = gaps.masked_fill_(gaps <= 0, math.inf).amin(dim = 1, keepdim = True)
+    return step.nan_to_num_(posinf = 0.0).expand(-1, 16).reshape(values.shape)
+
+
+@torch.no_grad()
+def keep_lora_for_requant(
+    weight,
+    delta_rows,
+    key,
+    largest_step = math.inf,
+):
+    """Chance-round decoded GGUF weights so a second quantization keeps the LoRA, which nearest rounding would drop."""
+    cols = weight.shape[-1]
+    rows = weight.numel() // max(1, cols)
+    if cols % 16 or not rows:
+        return weight
+    flat = weight.reshape(rows, cols)
+    # The first 64 rows decide for the whole tensor.
+    part = flat[:64].float()
+    step = _grid_steps(part)
+    if step.mean() > largest_step * part.square().mean().sqrt():
+        return weight
+    if delta_rows is not None and _nearest_keeps(step, delta_rows(0, len(part))):
+        return weight
+    out = torch.empty_like(flat)
+    chunk = max(1, (_CHUNK_ELEMENTS >> 2) // cols)
+    for start in range(0, rows, chunk):
+        part = flat[start : start + chunk].float()
+        step, chance = _grid_steps(part), _chance(key, start, *part.shape, part.device)
+        if delta_rows is None:
+            move = chance.sub(0.5).mul_(step)
+        else:
+            delta = delta_rows(start, start + len(part))
+            move = _round_steps(0, step, delta, chance).mul_(step).sub_(delta)
+            move.masked_fill_(
+                step == 0, 0
+            )  # 16 equal weights show no grid: they take the LoRA as it is
+        out[start : start + chunk] = move.add_(part)
+    return out.view_as(weight)
+
+
 def merge_gguf_rows(
     packed,
     ggml_type,
@@ -514,9 +606,7 @@ def merge_gguf_rows(
     key,
     first_row = 0,
 ):
-    """`packed` GGUF rows (uint8) plus the float32 `delta`, in the same type. Blocks keep their scales, so the base stays
-    as it was; a block with a LoRA on a scale of 0, or a value more than a code out of reach, is quantized again. `first_row`: where
-    in the tensor `key` the rows start."""
+    """Keeps block scales; requantizes a block whose scale is 0 or cannot reach a value. `first_row`: offset in `key`."""
     from ..kernels.gguf_reference import GGML_BLOCK
     from .gguf_requant import REQUANT_TYPES, quantize_rows
 

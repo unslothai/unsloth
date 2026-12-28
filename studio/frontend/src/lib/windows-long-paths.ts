@@ -4,7 +4,7 @@
 export type LongPathsStatus = "enabled" | "disabled" | "unsupported";
 export type EnableLongPathsOutcome = "enabled" | "declined" | "failed";
 
-// Only a definite "disabled" prompts; an error installs as before.
+// An error must not prompt.
 export async function windowsLongPathsNeedPrompt(): Promise<boolean> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");

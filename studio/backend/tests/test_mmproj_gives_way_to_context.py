@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def test_projector_placement_over_free_vram(tmp_path):
     )
     below, at, headless, full, user_ctx, edge_kept = (_plan(got[c]) for c in q36)
     user_kept = _plan(resident[q36[-1]])
-    # On the GPU these three would leave under 65,536 tokens, so the projector moves to the CPU.
+    # On the GPU these three would leave under 65,536 tokens.
     for p in (below, at, headless):
         assert p["cpu"] and p["ctx"] >= 65536, p
     assert below["ctx"] <= at["ctx"] <= headless["ctx"]
@@ -52,8 +53,84 @@ def test_projector_placement_over_free_vram(tmp_path):
     assert not user_ctx["cpu"] and user_ctx["ctx"] == 8192, user_ctx
     assert not user_kept["cpu"] and user_kept["ctx"] < 65536, user_kept
     assert not edge_kept["cpu"] and edge_kept["ctx"] >= 65536, edge_kept
-    # A smaller projector file goes first: it keeps pictures on the GPU.
     muse = _plan(got[MUSE + "f21500"])
     assert not muse["cpu"] and muse["ctx"] >= 65536 and "BF16" not in muse["mmproj"], muse
     unified = _plan(got[GB10])
     assert not unified["cpu"] and unified["ctx"] < 65536, unified
+
+
+KV_TYPES = ("auto", "f16", "q8_0", "q4_0")
+TWO_CARDS = H.PROFILES["rtx4070tis+rtx3060"]
+VULKAN_32 = "vulkan-linux|muse_glimmer_q4kxl|v32|g4|r64|"
+DRAFT_Q8 = ["--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0"]
+
+
+@pytest.mark.parametrize(
+    "cell, profile, frees",
+    [
+        (MUSE, CARD, (21200, 21280, 21560, 22040, 22080, 23760, 23800, 24120, 24500)),
+        (MUSE.replace("cuda", "rocm"), CARD, (21280, 21560, 22080, 23800, 24120)),
+        (MUSE, {**CARD, "spec": "off"}, (21100, 23600, 23700, 23800, 24500)),
+        (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15885, 15887)),
+        # On Vulkan the drafter's cache follows the main type. One set by hand must not move the file.
+        (VULKAN_32, {}, (26683, 26740, 26801)),
+        (VULKAN_32, {"extra_args": DRAFT_Q8}, (26683, 26740, 26801)),
+    ],
+    ids = ["cuda", "rocm", "no_drafter", "two_cards", "vulkan", "vulkan_draft_q8"],
+)
+def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
+    profiles = {
+        f"{kv}{f}": {**profile, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
+        for f in frees
+        for kv in KV_TYPES
+    }
+    (got,) = H.plan_variants(tmp_path, [([cell + p for p in profiles], {})], profiles = profiles)
+    for f in frees:
+        plans = [_plan(got[f"{cell}{kv}{f}"]) for kv in KV_TYPES]
+        auto, f16, q8, q4 = (p["ctx"] for p in plans)
+        assert max(auto, f16) <= q8 <= q4, (f, auto, f16, q8, q4)
+        assert not any(p["cpu"] for p in plans), (f, plans)
+
+
+@pytest.mark.parametrize(
+    "profile, frees", [({}, (18200, 18300)), ({"spec": "dflash"}, (20560, 20680, 20800))]
+)
+def test_lighter_cache_follows_f16_to_the_cpu_projector(tmp_path, profile, frees):
+    profiles = {
+        f"{kv}{f}": {**CARD, **profile, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
+        for f in frees
+        for kv in KV_TYPES
+    }
+    profiles["typed_ctx"] = {**CARD, **profile, "free_mib": frees[-1], "kv": "q4_0", "ctx": 32768}
+    fits = {"free_mib": 20800, "spec": "dflash", "kv": "f16", "extra_args": DRAFT_Q8}
+    profiles["f16_draft_q8"] = {**CARD, **fits}
+    (got,) = H.plan_variants(tmp_path, [([MUSE + p for p in profiles], {})], profiles = profiles)
+    assert not _plan(got[MUSE + "f16_draft_q8"])["cpu"]
+    for f in frees:
+        plans = [_plan(got[f"{MUSE}{kv}{f}"]) for kv in KV_TYPES]
+        auto, f16, q8, q4 = (p["ctx"] for p in plans)
+        assert 65536 < max(auto, f16) <= q8 <= q4, (f, auto, f16, q8, q4)
+        assert all(p["cpu"] for p in plans), (f, plans)
+    typed = _plan(got[MUSE + "typed_ctx"])
+    assert not typed["cpu"] and typed["ctx"] == 32768, typed
+
+
+def test_smaller_projector_keeps_the_chat_slots(tmp_path):
+    cell = MUSE.replace("v24", "v32")
+    profiles = {f"q4{f}": {"total_mib": 32607, "free_mib": f, "kv": "q4_0"} for f in (25800, 26400)}
+    (got,) = H.plan_variants(tmp_path, [([cell + p for p in profiles], {})], profiles = profiles)
+    for p in profiles:
+        row = got[cell + p]
+        assert H.flag(row[2], "--parallel", "-np") == "4" and "dflash" in row[1], row[1]
+        assert _plan(row)["ctx"] > 900_000 and "BF16" not in _plan(row)["mmproj"], row[1]
+
+
+def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
+    profiles = {"small": {**CARD, "free_mib": 21701, "image_cap_lib": True}}
+    log = {**os.environ, "LAUNCH_PLAN_LOG_LEVEL": "INFO"}
+    H.plan_variants(tmp_path, [([MUSE + "small"], {}, log)], profiles = profiles)
+    text = "".join(p.read_text() for p in tmp_path.rglob("studio.log"))
+    assert (
+        "up to 2048 tokens each with mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf, "
+        "in place of 4096 with mmproj-Muse-Glimmer-1.5-30B-BF16.gguf" in text
+    ), text[-3000:]

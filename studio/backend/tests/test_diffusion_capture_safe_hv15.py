@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rewritten HunyuanVideo-1.5 forward matches stock bit for bit and reads no device value on host."""
-
 from __future__ import annotations
 
 import pytest
@@ -88,7 +86,6 @@ def _inputs(
 
 
 def _trimmed(model, kw):
-    """The kwargs Studio's eager trim pre-hook hands the forward (empty t2v image, trimmed text)."""
     from core.inference import diffusion_attention as da
 
     _, out = da._hunyuan_trim_pre_hook(model, (), dict(kw))
@@ -315,7 +312,7 @@ def test_hv15_stock_forward_does_not_capture(fresh_cache):
         _capture(lambda **k: _CLS.forward(model, **k), kw, pool = pool)
     # capture_end raises before leaving the capture stream, so restore the stream for later tests.
     torch.cuda.set_stream(stream)
-    # torch leaves the CUDA generators in capture mode after an invalidated capture; later tests draw from them
+    # Torch leaves CUDA generators in capture mode after an invalidated capture, breaking later draws.
     cg._heal_generators()
     # Also stop allocating into the dead capture's pool, or later empty_cache frees nothing.
     cg._abandon_capture_pool(pool)

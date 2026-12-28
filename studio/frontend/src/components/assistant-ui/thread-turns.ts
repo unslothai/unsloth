@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export type TurnMessage = { readonly id: string; readonly role: string };
+import { isHiddenRoleplayTurn } from "../../features/characters/meta.ts";
+
+export type TurnMessage = {
+  readonly id: string;
+  readonly role: string;
+  readonly metadata?: unknown;
+};
+
+/** A character chat's hidden turns open nothing: they have no row to jump to. */
+export function opensTurn(message: TurnMessage): boolean {
+  return message.role === "user" && !isHiddenRoleplayTurn(message);
+}
 
 export interface ThreadTurns {
   readonly openerIds: readonly string[];
@@ -9,7 +20,7 @@ export interface ThreadTurns {
   readonly turnAt: Int32Array;
 }
 
-// keyed on array identity: selectors run on every store write, so they share one o(n) pass
+// Selectors run on every store write, so share one O(n) pass.
 const turnsByMessages = new WeakMap<object, ThreadTurns>();
 
 export function threadTurns(messages: readonly TurnMessage[]): ThreadTurns {
@@ -21,7 +32,7 @@ export function threadTurns(messages: readonly TurnMessage[]): ThreadTurns {
   const turnAt = new Int32Array(messages.length);
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (opensTurn(message)) {
       openerIds.push(message.id);
     }
     turnAt[index] = openerIds.length;

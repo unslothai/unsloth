@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Tells WebView2 when nobody can see the main window: unlike the macOS and Linux webviews, it does not follow it.
-//! Minimised or hidden, the page is hidden too. Covered by other windows it stays shown, and only holds its
-//! decorations still (features/holiday/window-cover.ts), so uncovering it never shows an empty window.
+//! WebView2, unlike the macOS and Linux webviews, does not follow window visibility.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +64,6 @@ impl Rect {
     }
 }
 
-/// Whether the windows `above` leave nothing of `window` in sight.
 fn covered_by(window: Rect, above: impl IntoIterator<Item = Rect>) -> bool {
     let mut free = vec![window];
     for rect in above {
@@ -106,6 +103,19 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Opens or closes a picture of the page; true if it opens a hidden page that has yet to paint.
+#[cfg(windows)]
+pub async fn picture<R: tauri::Runtime>(webview: &tauri::Webview<R>, begins: bool) -> bool {
+    let Ok(window) = webview.window().hwnd().map(|window| window.0 as isize) else {
+        return false;
+    };
+    let (sender, drawn) = tokio::sync::oneshot::channel();
+    let asked = webview.with_webview(move |_| {
+        let _ = sender.send(follower::picture(window as _, begins));
+    });
+    asked.is_ok() && drawn.await.unwrap_or(false)
+}
+
 #[cfg(windows)]
 mod follower {
     use std::{cell::Cell, sync::atomic::Ordering};
@@ -128,12 +138,12 @@ mod follower {
         },
         UI::{
             Input::KeyboardAndMouse::GetFocus,
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW,
                 IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GWL_STYLE,
-                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY,
-                WM_SETFOCUS, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
+                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, SIZE_MINIMIZED, WA_INACTIVE, WM_ACTIVATE,
+                WM_NCDESTROY, WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -143,8 +153,7 @@ mod follower {
     use super::{covered_by, Page, Rect, COVERED, COVERED_EVENT};
 
     const SUBCLASS_ID: usize = 0x756e_736c;
-    /// Nothing tells a window that others cover it, so an inactive one looks: once a second in sight, and four
-    /// times while covered, so its decorations move again as soon as it can be seen.
+    /// Nothing tells a window that others cover it, so an inactive one polls, faster while covered.
     const COVER_TIMER: usize = SUBCLASS_ID;
     const COVER_CHECK_MS: u32 = 1000;
     const COVERED_CHECK_MS: u32 = 250;
@@ -154,6 +163,7 @@ mod follower {
     struct Follower {
         controller: ICoreWebView2Controller,
         page: Cell<Page>,
+        pictures: Cell<u32>,
         app: AppHandle,
     }
 
@@ -162,6 +172,7 @@ mod follower {
         let follower = Box::into_raw(Box::new(Follower {
             controller,
             page: Cell::new(Page::Starting),
+            pictures: Cell::new(0),
             app,
         }));
         // SAFETY: `follower` lives until WM_NCDESTROY, the last message the window gets.
@@ -173,6 +184,15 @@ mod follower {
             }
             // It may start behind other windows; the first check ends the timer if it is active.
             SetTimer(parent, COVER_TIMER, COVER_CHECK_MS, None);
+        }
+    }
+
+    pub fn picture(window: HWND, begins: bool) -> bool {
+        let mut follower = 0;
+        // SAFETY: a window that still has the subclass still has its `Follower`.
+        unsafe {
+            GetWindowSubclass(window, Some(window_proc), SUBCLASS_ID, &mut follower) != 0
+                && (*(follower as *const Follower)).picture(begins)
         }
     }
 
@@ -220,7 +240,7 @@ mod follower {
         {
             return false;
         }
-        // Overlays, whose see-through parts no style tells (Chromium ignores every popup for that).
+        // Overlays have see-through parts that no style tells.
         if GetWindowLongW(window, GWL_STYLE) as u32 & WS_POPUP != 0
             && style & (WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP) != 0
         {
@@ -272,6 +292,13 @@ mod follower {
             (*(follower as *const Follower)).look_for_cover(window);
             return 0;
         }
+        let lparam = if message == WM_SIZE && wparam == SIZE_MINIMIZED as usize {
+            (*(follower as *const Follower))
+                .page_size()
+                .unwrap_or(lparam)
+        } else {
+            lparam
+        };
         let result = DefSubclassProc(window, message, wparam, lparam);
         match message {
             WM_ACTIVATE => {
@@ -291,6 +318,24 @@ mod follower {
     }
 
     impl Follower {
+        /// A minimised window's WM_SIZE is its title bar's size; pictures need the page's own.
+        unsafe fn page_size(&self) -> Option<LPARAM> {
+            let mut bounds = Default::default();
+            self.controller.Bounds(&mut bounds).ok()?;
+            let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            Some((((height & 0xffff) << 16) | (width & 0xffff)) as LPARAM)
+        }
+
+        unsafe fn picture(&self, begins: bool) -> bool {
+            let others = self.pictures.get().saturating_sub(u32::from(!begins));
+            self.pictures.set(others + u32::from(begins));
+            let hidden = self.page.get() == Page::Hidden;
+            if hidden && others == 0 {
+                let _ = self.controller.SetIsVisible(begins);
+            }
+            hidden && begins
+        }
+
         unsafe fn activated(&self, window: HWND, active: bool) {
             if active {
                 self.tell_covered(false);
@@ -319,7 +364,6 @@ mod follower {
             }
         }
 
-        /// Returns whether that is news.
         fn tell_covered(&self, covered: bool) -> bool {
             if COVERED.swap(covered, Ordering::SeqCst) == covered {
                 return false;
@@ -344,9 +388,10 @@ mod follower {
                 return;
             }
             let shown = page == Page::Shown;
-            if let Err(error) = self.controller.SetIsVisible(shown) {
+            let drawn = shown || self.pictures.get() > 0;
+            if let Err(error) = self.controller.SetIsVisible(drawn) {
                 self.page.set(was);
-                warn!("Could not tell the page it is shown={shown}: {error}");
+                warn!("Could not tell the page it is shown={drawn}: {error}");
                 return;
             }
             let level = if shown {
@@ -468,7 +513,6 @@ mod tests {
         ] {
             assert!(!covered_by(own, [one_px_short]), "{one_px_short:?}");
         }
-        // Together, in any order, and with a third one that does not matter.
         let (left, right) = (rect(0, 0, 500, 1800), rect(500, 0, 2880, 1800));
         assert!(covered_by(own, [left, rect(3000, 0, 3100, 10), right]));
         assert!(covered_by(own, [right, left]));

@@ -620,6 +620,52 @@ def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     benchmarks_routes.refuse_chat_eviction()
 
 
+def test_training_and_llama_installs_cannot_evict_chat_mid_sweep(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+
+    from core.inference import model_slots
+    from routes import llama as llama_routes
+    from routes import training_vram
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
+        training_vram.free_chat_models_for_training("test")
+    slot = SimpleNamespace(
+        orchestrator = SimpleNamespace(active_model_name = None),
+        llama = SimpleNamespace(model_identifier = "kept"),
+    )
+    monkeypatch.setattr(model_slots, "slots", [slot])
+    unloaded = []
+    monkeypatch.setattr(model_slots, "unload_extra_models", lambda **_: unloaded.append(1))
+    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
+        training_vram.free_kept_models_for_training("test")
+    assert not unloaded
+    started = []
+    for name in ("start_update", "start_backend_switch"):
+        monkeypatch.setattr(
+            llama_routes, name, lambda *a: started.append(a) or {"started": True, "job": {}}
+        )
+    installs = lambda: [
+        asyncio.run(llama_routes.llama_update(current_subject = "unsloth")),
+        asyncio.run(
+            llama_routes.llama_backend_switch(
+                llama_routes.LlamaBackendRequest(backend = "cpu"), current_subject = "unsloth"
+            )
+        ),
+    ]
+    assert [(r.started, r.reason) for r in installs()] == [(False, "benchmark_running")] * 2
+    assert not started
+    client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
+    assert all(r.started for r in installs())
+    assert training_vram.free_kept_models_for_training("test") == ["kept:kept"]
+
+
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):
     import time
     from pathlib import Path

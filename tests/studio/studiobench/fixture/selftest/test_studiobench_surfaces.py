@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks registry entries run, coverage excludes unreached surfaces, and failure rows give a reason."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -35,7 +33,7 @@ def test_every_surface_declares_a_reach_a_restore_and_a_root():
             f"{surface.id} declares no reach, so it must also declare no restore: a surface that "
             f"is reached by doing nothing cannot need undoing"
         )
-        # Navigating surfaces must declare how to get back, or the next surface starts from unknown state.
+        # A surface that opens something needs a restore, or the next starts from unknown state.
         opens = any(step[0] in {"goto", "click", "fill", "press"} for step in surface.reach)
         assert not opens or surface.restore, f"{surface.id} opens something and never closes it"
 
@@ -104,7 +102,7 @@ def test_the_registry_covers_every_major_group(group):
 
 
 def test_the_settings_dialog_covers_every_shipped_tab():
-    # Panels are lazy chunks; pinned so a new panel without a surface shows as a missing id.
+    # Pinned so a new lazy panel without a surface shows as a missing id.
     shipped = {
         "general",
         "profile",
@@ -228,7 +226,6 @@ def test_surface_rows_land_in_their_own_payload_section(tmp_path):
     )
     payload = assemble_rows(path)
     assert len(payload["surfaces"]) == 1
-    # unknown_rows would carry a new row type through the report unread.
     assert payload["unknown_rows"] == []
 
 
@@ -273,7 +270,6 @@ def test_a_conditional_miss_is_counted_apart_from_a_hard_miss():
     manifest = surface_sweep.build_manifest(_rows_for(entries, set()), entries, {"scoped": True})
     assert manifest["not_reached_hard"] == 1
     assert manifest["not_reached_conditional"] == 1
-    # Coverage is against what this host could render.
     assert manifest["coverage_pct"] == 0.0
     assert manifest["coverage_pct_of_registered"] == 0.0
 
@@ -295,7 +291,7 @@ def test_every_volatile_surface_states_its_mechanism():
 
 
 def test_the_measured_volatile_surfaces_are_declared():
-    # Surfaces that disagreed across repeated sweeps; drop a flag once its settle condition is fixed.
+    # Surfaces that disagreed across sweeps; drop a flag once its settle condition is fixed.
     declared = {s.id for s in surfaces.surfaces() if s.volatile}
     assert {
         "route:chat",
@@ -362,7 +358,7 @@ def test_an_unscoped_sweep_says_so_in_the_rendered_manifest():
 
 
 class _FakePage:
-    """Scripted stand-in for Playwright; reach_ok=False makes every click raise, like a broken selector."""
+    """reach_ok=False makes every click raise, like a broken selector."""
 
     def __init__(
         self,
@@ -498,7 +494,7 @@ def test_the_sweep_streams_rows_to_a_recorder_as_it_goes():
 
 
 def test_the_sweep_returns_to_the_known_state_before_every_surface():
-    # Reset before each surface: an after-only reset trusts each surface's own restore.
+    # An after-only reset would trust each surface's own restore.
     page = _FakePage()
     surface_sweep.sweep(page, "http://x")
     assert surfaces.KNOWN_STATE_PATH == "/chat"

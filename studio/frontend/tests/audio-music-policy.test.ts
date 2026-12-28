@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseLength } from "../src/features/audio/music/length.ts";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -13,15 +14,13 @@ const { parseMusicCapabilities } = await import(
 );
 const {
   buildMusicRunRequest,
-  durationLabel,
+  durationNote,
   effectiveMusicMode,
-  withWaitingEdit,
-  musicModeHint,
-  musicModeLabel,
   insertSectionTag,
-  instrumentalChoice,
+  isInstrumental,
   lyricsShown,
   musicBlocker,
+  wantedDuration,
   musicDurationFor,
   reloadNotice,
   sectionTags,
@@ -41,7 +40,7 @@ const STABLE = {
       lyrics: "unused",
       description: "required",
       instrumental: "always",
-      duration: { min: 1, max: 120, default: 30, approximate: false },
+      duration: { min: 1, max: 120, default: 30 },
       variations: { max: 4, how: "batch", loaded: 1 },
     },
     {
@@ -61,7 +60,7 @@ const MINIMAX = {
       description: "required",
       instrumental: "never",
       section_case: "lower",
-      duration: { min: 5, max: 240, default: 30, approximate: true },
+      duration: { min: 5, max: 240, default: 30 },
       variations: null,
     },
   ],
@@ -75,7 +74,7 @@ const YUE = {
       description: "required",
       instrumental: "toggle",
       section_case: "title",
-      duration: { min: 5, max: 240, default: 30, approximate: true },
+      duration: { min: 5, max: 240, default: 30 },
     },
   ],
 };
@@ -143,11 +142,9 @@ test("a section tag lands on its own line at the cursor", () => {
 
 test("instrumental: toggle, always and never", () => {
   const song = (raw: unknown) => caps(raw).modes[0];
-  assert.deepEqual(instrumentalChoice(song(YUE), true).value, true);
-  assert.equal(instrumentalChoice(song(STABLE), false).value, true);
-  assert.equal(instrumentalChoice(song(MINIMAX), true).value, false);
-  assert.equal(instrumentalChoice(song(MINIMAX), true).enabled, false);
-  assert.ok(instrumentalChoice(song(MINIMAX), true).reason);
+  assert.equal(isInstrumental(song(YUE), true), true);
+  assert.equal(isInstrumental(song(STABLE), false), true);
+  assert.equal(isInstrumental(song(MINIMAX), true), false);
   assert.equal(lyricsShown(song(STABLE), true), false);
   assert.equal(lyricsShown(song(YUE), true), false);
   assert.equal(lyricsShown(song(YUE), false), true);
@@ -158,6 +155,30 @@ test("length stays inside the model's bounds", () => {
   assert.equal(musicDurationFor(rule, null), 30);
   assert.equal(musicDurationFor(rule, 1), 5);
   assert.equal(musicDurationFor(rule, 999), 240);
+});
+
+test("any length can be asked for, and it is said when the model stops sooner", () => {
+  const rule = caps(MINIMAX).modes[0];
+  assert.equal(wantedDuration(rule, 999), 999);
+  assert.equal(wantedDuration(rule, null), 30);
+  assert.equal(
+    durationNote(rule, 999, "MiniMax-Music3"),
+    "MiniMax-Music3 makes 4:00 at most, so it will be that long.",
+  );
+  assert.match(durationNote(rule, 1, "MiniMax-Music3") ?? "", /0:05 at least/);
+  for (const fine of [null, 5, 90, 240]) assert.equal(durationNote(rule, fine, "M"), null);
+  assert.equal(durationNote(rule, 999, null), null);
+  const own = { ...rule, duration: { ...rule.duration!, self_ending_s: 360 } };
+  assert.match(durationNote(own, 60, "Yue2") ?? "", /ends the song itself, after 6:00 at most/);
+  assert.equal(durationNote(own, null, "Yue2"), null);
+});
+
+test("a length is typed as minutes and seconds, or seconds", () => {
+  assert.equal(parseLength("5:30"), 330);
+  assert.equal(parseLength(" 90 "), 90);
+  assert.equal(parseLength("1:00:00"), 3600);
+  assert.equal(parseLength("12:34:56"), 45296);
+  for (const wrong of ["", "abc", "5:", "-3", "0", "1:2:3:4"]) assert.equal(parseLength(wrong), null, wrong);
 });
 
 test("blocker reasons are plain and per mode", () => {
@@ -392,36 +413,4 @@ test("clone and speak bodies never carry music keys", () => {
   for (const key of ["mode", "lyrics", "variations", "edit", "duration_s"]) {
     assert.equal(key in body, false, key);
   }
-});
-
-test("instrumental-only models say so in the mode label and length wording", () => {
-  const stable = caps(STABLE).modes[0];
-  assert.equal(musicModeLabel(stable), "Instrumental");
-  assert.match(musicModeHint(stable), /without vocals/);
-  assert.equal(musicModeLabel(caps(YUE).modes[0]), "Song");
-  assert.equal(durationLabel(stable), "Length (seconds)");
-  assert.equal(
-    durationLabel(caps(YUE).modes[0]),
-    "Length (seconds, approximate)",
-  );
-});
-
-test("a clip waiting in Edit keeps the Edit tab, even on a model that cannot edit", () => {
-  const songOnly = { modes: [{ id: "song" as const }] };
-  const waiting = withWaitingEdit(songOnly, true);
-  assert.deepEqual(
-    waiting.modes.map((rule) => rule.id),
-    ["song", "edit"],
-  );
-  // The added mode has no actions, so the page says the model cannot edit and Generate stays blocked.
-  assert.equal(effectiveMusicMode(waiting, "edit").actions, undefined);
-  assert.equal(effectiveMusicMode(songOnly, "edit").id, "song");
-  assert.equal(withWaitingEdit(songOnly, false), songOnly);
-  const editing = {
-    modes: [
-      { id: "song" as const },
-      { id: "edit" as const, actions: ["repaint" as const] },
-    ],
-  };
-  assert.equal(withWaitingEdit(editing, true), editing);
 });

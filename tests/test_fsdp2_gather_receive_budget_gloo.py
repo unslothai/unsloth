@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded-load table rebuild: one slice's receive buffers, all ranks together, stay within
-_GATHER_SLICE_BYTES (at least one row per rank), and the output is exact."""
-
 import multiprocessing
 import os
 
@@ -26,12 +23,12 @@ WORLD = 2
 # (rows, cols, dtype, slice budget in bytes)
 CASES = [
     (25, 6, torch.float32, 96),
-    (25, 6, torch.float32, 1),  # below one row per rank: one row per rank
+    (25, 6, torch.float32, 1),
     (7, 3, torch.bfloat16, 4096),
-    (1, 5, torch.float32, 64),  # fewer rows than ranks
+    (1, 5, torch.float32, 64),
     (0, 4, torch.float32, 64),
-    (33, 8, "float8_e4m3fn", 40),  # byte-gathered dtype
-    (40, 16, torch.float32, 1 << 20),  # one slice
+    (33, 8, "float8_e4m3fn", 40),
+    (40, 16, torch.float32, 1 << 20),
 ]
 
 

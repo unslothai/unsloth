@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp with ggml-org/llama.cpp#33007 attends to one Qwen4 slot's QSA selection through K/V row lists, so its
-reserve holds no cell-wide KQ mask; the QSA scorer scratch stays. Only a plan named as one proven card takes it."""
+"""ggml-org/llama.cpp#33007: QSA K/V row lists need no KQ mask."""
 
 from __future__ import annotations
 
@@ -59,7 +58,7 @@ def _ctx_bytes(
 @pytest.mark.parametrize("card", [0, 1])
 @pytest.mark.parametrize("ub", [512, 2048])
 def test_one_proven_card_drops_only_the_kq_mask(ub, card):
-    # The f16 mask is 2 bytes per cell per ub token; the QSA scorer scratch is unchanged.
+    # The f16 mask is 2 bytes per cell per ub token.
     assert _ctx_bytes(False, ub, card) - _ctx_bytes(True, ub, card) == 2 * ub * _CTX
     assert _ctx_bytes(True, ub) == _qwen4(True)._qsa_compute_bytes_per_cell(ub, n_parallel = 1) * _CTX
 
@@ -104,11 +103,8 @@ def test_the_marker_probe(tmp_path, content, env, expected):
     "caps, sms, expected",
     [
         ({0: 89, 1: 86}, frozenset({75, 80, 86, 89}), {0, 1}),
-        # A V100 has no Turing MMA; an unreadable card is absent from caps.
         ({0: 89, 1: 70}, frozenset({70, 75, 80, 86, 89}), {0}),
-        # An Ada card running a legacy bundle built for sm_50 / sm_61 runs sm_61 code.
         ({0: 89}, frozenset({50, 52, 60, 61}), set()),
-        # An unknown SM list proves nothing about the bundle.
         ({0: 89}, None, set()),
     ],
 )

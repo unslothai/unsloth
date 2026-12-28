@@ -6,6 +6,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 const stub = `
+  export const inPicture = (take) => take();
   export const isTauri = true, apiUrl = String, cropTargets = () => null, hasNativeView = () => false;
   export const whenNativeViewShown = async () => true, requestFrameSnapshot = async () => null;
   export const currentEntry = () => ({ kind: "file" });

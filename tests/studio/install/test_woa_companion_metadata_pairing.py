@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stable win_arm64 torchvision pairs with the torch its own METADATA admits, not by a version offset.
-
-The out-of-tree index ships torch 2.15.0+cu135 beside torchvision 0.29.2+cu135, whose METADATA says
-``Requires-Dist: torch>=2.14.0``. The offset rule (torchvision 0.(M+15) for torch 2.M) rejected that pair
-and the installer walked back to torch 2.14.0+cu134. The listings under fixtures/woa_torch_index are
-recorded pages of that index; every wheel download is served from a zip built here, so nothing reaches
-the network."""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +30,6 @@ from woa_ps_harness import (
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures" / "woa_torch_index"
 METADATA = FIXTURES / "metadata"
 
-# What the native route lifts out of install.ps1 to run the real probe against served pages.
 PROBE_LIFTS = (
     "Test-WoaWheelTags",
     "Test-WoaWheelTagsUsable",
@@ -55,7 +46,7 @@ def _ps_str(value: str) -> str:
 
 
 def _pages(indexes: dict) -> str:
-    """Invoke-RestMethod serving recorded project pages, keyed by the project URL the probe builds."""
+    """Fakes Invoke-RestMethod with recorded pages, keyed by the project URL the probe builds."""
     rows = []
     for index_url, folder in indexes.items():
         for project in ("torch", "torchvision", "torchaudio"):
@@ -72,7 +63,6 @@ def _pages(indexes: dict) -> str:
 
 
 def _http(wheels: dict, *, fail: bool = False) -> str:
-    """Invoke-WebRequest -OutFile serving local files, by wheel (or .metadata) file name."""
     rows = "; ".join(f"{_ps_str(name)} = {_ps_str(str(path))}" for name, path in wheels.items())
     return _script(
         "$script:HttpCalls = @()",
@@ -91,7 +81,7 @@ def _http(wheels: dict, *, fail: bool = False) -> str:
 
 
 def _filler(size: int) -> bytes:
-    """Deterministic incompressible bytes, so the archive's directory sits where a real wheel's does."""
+    """Incompressible filler keeps the archive's directory where a real wheel's would be."""
     out = bytearray()
     seed = b"woa"
     while len(out) < size:
@@ -107,7 +97,7 @@ def _wheel(
     *,
     entries: int = 8,
 ) -> pathlib.Path:
-    """A wheel laid out like the real one: dist-info METADATA early, payload after, directory last."""
+    """Mimics the real wheel layout: METADATA early, payload after, zip directory last."""
     version = name.split("-")[1]
     path = directory / name
     with zipfile.ZipFile(path, "w", compression = zipfile.ZIP_DEFLATED) as zf:
@@ -173,7 +163,7 @@ class TestTheRecordedIndexPairsTheNewestTorch:
         assert out["INDEX"] == NV_GA
         assert (out["TORCH"], out["VISION"]) == ("2.15.0+cu135", "0.29.2+cu135"), out["MSG"]
         assert "trying torch" not in out["MSG"]
-        # Only the one companion that shares torch's build tag is read, never a torch wheel.
+        # Only the companion sharing torch's build tag is read, never a torch wheel.
         assert out["HTTP"] and "torch-2." not in out["HTTP"]
         assert all(
             "torchvision-0.29.2%2Bcu135" in u or "0.29.2+cu135" in u for u in out["HTTP"].split()
@@ -221,7 +211,7 @@ class TestTheRecordedIndexPairsTheNewestTorch:
     def test_unreadable_metadata_falls_back_to_the_offset_rule(self, tmp_path):
         out = _native({NV_GA: "stable"}, _stable_wheels(tmp_path), fail = True)
         assert out["HTTP"], "the metadata read was never attempted"
-        # torchvision 0.29.2 is the build for torch 2.15 and later, so the pair is found without its metadata.
+        # torchvision 0.29.2 is the build for torch 2.15+, so the pair needs no metadata.
         assert (out["TORCH"], out["VISION"]) == ("2.15.0+cu135", "0.29.2+cu135"), out["MSG"]
 
 
@@ -415,8 +405,7 @@ def test_the_repair_probe_in_setup_pairs_the_same_way(tmp_path, folder, expected
 
 
 def test_the_repair_keeps_an_installed_pair_its_own_metadata_admits():
-    """setup.ps1 keeps the installed trio when the index pairs nothing; that check reads the installed
-    torchvision's torch requirement too, or torch 2.15.0 + torchvision 0.29.2 is never kept."""
+    """setup.ps1's keep-installed check must read torchvision's torch requirement, or valid pairs are dropped."""
     start = SETUP_SRC.index("$_woaInstalledPair = (& (Join-Path $VenvDir")
     line = SETUP_SRC[start : SETUP_SRC.index("\n", start)]
     code = line.split('-c "', 1)[1].rsplit('" 2>$null', 1)[0]
@@ -444,7 +433,7 @@ def test_the_repair_keeps_an_installed_pair_its_own_metadata_admits():
 
 
 def test_the_torch_ceiling_follows_the_flash_attn_releases():
-    """install.ps1 and setup.ps1 stop below the first torch minor with no win_arm64 flash-attn."""
+    """The torch ceiling is the first minor with no win_arm64 flash-attn."""
     wheel_utils = PACKAGE_ROOT / "studio" / "backend" / "utils" / "wheel_utils.py"
     table = wheel_utils.read_text(encoding = "utf-8")
     default = re.search(r'NVIDIA_WOA_FLASH_ATTN_TORCH_MM = "2\.(\d+)"', table).group(1)
@@ -465,7 +454,6 @@ def test_the_torch_ceiling_follows_the_flash_attn_releases():
     ],
 )
 def test_the_update_path_in_setup_picks_the_same_torch(tmp_path, index, folder, expected):
-    """setup.ps1's own block, run over the recorded pages."""
     block = slice_between(
         SETUP_SRC, "        # Same ceiling as install.ps1", "            $_woaBacktracks = 0"
     )

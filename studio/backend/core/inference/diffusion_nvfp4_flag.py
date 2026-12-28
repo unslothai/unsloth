@@ -10,10 +10,7 @@ from typing import Iterable, Optional
 
 NVFP4_DIFFUSION_ENV = "UNSLOTH_NVFP4_DIFFUSION"
 
-# Off until the hosted *-NVFP4 repos are public. Runtime NVFP4 stays behind it too: every reviewed gate record
-# (nvfp4_gate_record.json) is a hosted per-layer checkpoint on B200 flashinfer, nothing gates a whole-model runtime
-# build, and FLUX.2 klein 4B's runtime build on a G4 (sm120, 16 renders) scored LPIPS-vgg 0.30 vs bf16 against fp8's
-# 0.15: +0.15 (CI95 0.13..0.17), three times the gate's 0.05 bar over fp8.
+# Off until the hosted *-NVFP4 repos are public.
 NVFP4_DIFFUSION_DEFAULT = False
 
 NVFP4_SCHEME = "nvfp4"
@@ -23,7 +20,6 @@ _FALSY = frozenset({"0", "false", "no", "off"})
 
 
 def nvfp4_diffusion_enabled() -> bool:
-    """Whether NVFP4 may be used; unrecognised values take ``NVFP4_DIFFUSION_DEFAULT``."""
     raw = os.environ.get(NVFP4_DIFFUSION_ENV)
     if raw is None:
         return NVFP4_DIFFUSION_DEFAULT
@@ -42,12 +38,10 @@ def is_nvfp4(value: Optional[str]) -> bool:
 
 
 def nvfp4_blocked(scheme: Optional[str]) -> bool:
-    """True when ``scheme`` is NVFP4 and the switch is off: the one test every gate asks."""
     return is_nvfp4(scheme) and not nvfp4_diffusion_enabled()
 
 
 def nvfp4_repo_blocked(repo_id: Optional[str]) -> bool:
-    """True for a hosted ``*-NVFP4`` repo while the switch is off (Hub-helper backstop)."""
     if nvfp4_diffusion_enabled() or not repo_id:
         return False
     return str(repo_id).strip().rstrip("/").lower().endswith("-nvfp4")
@@ -69,7 +63,7 @@ def nvfp4_disabled_message(control: str = "transformer_quant") -> str:
 def refuse_disabled_nvfp4(
     *, transformer_quant: Optional[str] = None, text_encoder_quant: Optional[str] = None
 ) -> None:
-    """Raise ``ValueError`` (400) for NVFP4 while off, before any silent fallback could swap it."""
+    """Call before any silent fallback could swap the scheme."""
     if nvfp4_diffusion_enabled():
         return
     if is_nvfp4(transformer_quant):
@@ -79,7 +73,6 @@ def refuse_disabled_nvfp4(
 
 
 def nvfp4_checkpoint_disabled_message() -> str:
-    """The refusal a load or plan of an NVFP4 checkpoint gets while the switch is off."""
     return (
         "model_path could not be used: it is an NVFP4 checkpoint and NVFP4 is disabled in this "
         f"build. Pick another model, or set {NVFP4_DIFFUSION_ENV}=1 on the Unsloth backend to "
@@ -87,12 +80,25 @@ def nvfp4_checkpoint_disabled_message() -> str:
     )
 
 
-def refuse_disabled_nvfp4_checkpoint(*model_paths: Optional[str]) -> None:
-    """Raise ``ValueError`` (400) for an NVFP4 checkpoint model path while off; it bypasses the scheme gates."""
+def refuse_disabled_nvfp4_checkpoint(
+    model_path: Optional[str],
+    base_repo: Optional[str] = None,
+    filename: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    allow_network: bool = False,
+) -> None:
+    """An NVFP4 checkpoint path bypasses the scheme gates."""
     if nvfp4_diffusion_enabled():
         return
     from .diffusion_prequant import declares_nvfp4_checkpoint
 
-    for path in model_paths:
-        if path and declares_nvfp4_checkpoint(path):
+    if declares_nvfp4_checkpoint(model_path, filename) or declares_nvfp4_checkpoint(base_repo):
+        raise ValueError(nvfp4_checkpoint_disabled_message())
+    if allow_network and filename and "nvfp4" in f"{model_path}/{filename}".lower():
+        # A mirror of Unsloth's file that is not downloaded yet: only its header tells.
+        from .diffusion_compat import single_file_pick_refusal
+        if (
+            single_file_pick_refusal(str(model_path or "").strip(), filename, hf_token)
+            == nvfp4_checkpoint_disabled_message()
+        ):
             raise ValueError(nvfp4_checkpoint_disabled_message())

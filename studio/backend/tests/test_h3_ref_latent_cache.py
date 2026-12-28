@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the MiniMax-H3 condition latent cache on a tiny random H3 VAE."""
-
 from __future__ import annotations
 
 import pytest
@@ -51,7 +49,7 @@ def _stock_encode():
 
 
 class _Counted:
-    """Counts encoder forwards through a forward hook (kept out of the key: hooks are not attributes)."""
+    """Counts encoder forwards with a hook, which stays out of the cache key."""
 
     def __init__(self, vae):
         self.n = 0
@@ -89,18 +87,14 @@ def test_same_inputs_hit_and_are_bit_identical(encode, monkeypatch, frames):
     with torch.no_grad():
         first = encode(vae, _pixels(frames))
         n_first = counted.n
-        second = encode(
-            vae, _pixels(frames)
-        )  # a fresh tensor with the same bytes, as a new request makes
-    assert n_first > 0 and counted.n == n_first  # no encoder forward on the hit
+        second = encode(vae, _pixels(frames))
+    assert n_first > 0 and counted.n == n_first
     assert torch.equal(first, second) and second.dtype == torch.float32
     assert ref_cache.stats()["hits"] >= 1
-    # the hit is a copy: the caller mutating it never reaches the cache
     second.add_(1.0)
     with torch.no_grad():
         third = encode(vae, _pixels(frames))
     assert torch.equal(first, third)
-    # and equal to the encode with the cache off, bit for bit
     monkeypatch.setenv(ref_cache.H3_REF_LATENT_CACHE_ENV, "0")
     with torch.no_grad():
         uncached = encode(vae, _pixels(frames))
@@ -116,7 +110,7 @@ def test_sampled_posterior_hit_is_exact(encode, monkeypatch):
         n_first = counted.n
         second = encode(vae, _pixels(22))
         other_seed = encode(vae, _pixels(22), seed = 7)
-    assert counted.n > n_first  # a different encode seed missed
+    assert counted.n > n_first
     assert torch.equal(first, second)
     assert not torch.equal(first, other_seed)
 
@@ -157,7 +151,7 @@ def test_key_changes_miss(encode, name, change):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float64])
 def test_vae_dtype_changes_the_key(dtype):
-    # a CPU encode in half precision is not runnable here, so the key itself is checked
+    # A half-precision CPU encode cannot run here, so the key itself is checked.
     vae, pixels = _vae(), _pixels(22)
     before = ref_cache.condition_key(vae, pixels, _MEAN, _STD, 42, ("mean", True, 0))
     assert before == ref_cache.condition_key(
@@ -232,15 +226,15 @@ def test_lru_bound(encode, monkeypatch):
             encode(vae, _pixels(1, seed = seed))
         assert ref_cache.stats()["entries"] == 2
         n = counted.n
-        encode(vae, _pixels(1, seed = 3))  # most recent: kept
+        encode(vae, _pixels(1, seed = 3))
         assert counted.n == n
-        encode(vae, _pixels(1, seed = 1))  # oldest: evicted
+        encode(vae, _pixels(1, seed = 1))
         assert counted.n > n
     monkeypatch.setenv(ref_cache.H3_REF_LATENT_CACHE_MB_ENV, "0")
     ref_cache.clear("test")
     with torch.no_grad():
         encode(vae, _pixels(1, seed = 4))
-    assert ref_cache.stats()["entries"] == 0  # over the byte bound: not kept
+    assert ref_cache.stats()["entries"] == 0
 
 
 def test_large_pixels_tree_digest_is_exact():
@@ -254,7 +248,7 @@ def test_large_pixels_tree_digest_is_exact():
 def test_decode_bookkeeping_between_renders_still_hits(encode):
     import types
 
-    # Studio's decode side writes counters / last-tile / canvas state on the shared VAE every render
+    # Studio's decode side writes these attributes on the shared VAE every render.
     vae = _vae()
     counted = _Counted(vae)
     with torch.no_grad():
