@@ -796,7 +796,7 @@ def _saved_connection_client(run: dict) -> ExternalProviderClient | None:
     client = ExternalProviderClient(
         provider_type = provider["provider_type"],
         base_url = validate_provider_base_url(provider["base_url"]),
-        api_key = credential_secrets.get_provider_api_key(provider_id) or "",
+        api_key = credential_secrets.resolve_provider_api_key(provider_id, None),
         api_type = provider.get("api_type", "chat_completions"),
         **({"extra_headers": headers} if headers else {}),
     )
