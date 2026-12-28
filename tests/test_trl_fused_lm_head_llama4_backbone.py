@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's fused head on models whose decoder it does not find: Llama 4 (text and vision) and Nemotron 3 Omni."""
 
 from __future__ import annotations
 
@@ -200,7 +199,6 @@ def test_fused_calls_in_threads_and_on_a_copy_do_not_mix(make):
 
 @pytest.mark.parametrize("make", [_tiny_llama4, _tiny_llama4_vision])
 def test_router_loss_of_llama4(make):
-    # DPO and KTO always ask for it. Transformers 4's vision model returns no router logits: the loss counts as zero.
     from transformers.models.mixtral.modeling_mixtral import load_balancing_loss_func
 
     model = make().eval()

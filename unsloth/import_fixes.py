@@ -7099,7 +7099,7 @@ def _fused_head_backbone_attr(model):
         return None
     decoder = model._modules.get("model")
     if decoder is None:
-        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`, a causal LM of its own.
+        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`.
         inner = model._modules.get("language_model")
         try:
             if isinstance(inner, PreTrainedModel) and inner.get_output_embeddings() is not None:
@@ -7116,7 +7116,7 @@ _NESTED_CAUSAL_LM = "_unsloth_nested_causal_lm"
 
 
 class _FusedHeadModel:
-    """The `self` of TRL's fused forward: only it sees the other backbone, so nothing is set on the model."""
+    """The `self` of TRL's fused forward, so that nothing is set on the model."""
 
     def __init__(
         self,
@@ -7127,14 +7127,13 @@ class _FusedHeadModel:
         # Transformers 4: TRL reads `.model` of a vision model.
         self._model, self.base_model, self.model = model, backbone, backbone
         if head is not None:
-            self.get_output_embeddings = lambda: head  # Nemotron 3 Omni has none of its own
+            self.get_output_embeddings = lambda: head
 
     def __getattr__(self, name):
         return getattr(self.__dict__["_model"], name)
 
 
 def _head_input_forward(head, forward, *args, **kwargs):
-    """The model's own forward, plus the input of its head as last_hidden_state."""
     import torch
 
     found, caller = [], threading.get_ident()
