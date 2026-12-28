@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Stand-in for missing or unloadable bitsandbytes, with or without a GPU (not for Intel GPUs, nor
-where MLX runs); always on Windows, where an installed one is never imported: Windows can refuse its
-unsigned libraries, with an error box per try. UNSLOTH_BNB_SHIM: "0" never, "1" always.
-UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only. Stdlib only at import:
-installed before transformers.
+"""Stand-in for missing or unloadable bitsandbytes. Windows never imports an installed one: it can refuse unsigned libraries.
+Stdlib only at import: installed before transformers.
 """
 
 import contextlib
@@ -77,7 +74,6 @@ def _mlx_serves():
 
 
 def replaces_missing():
-    """Whether install() puts the stand-in in the place of a package that is not there."""
     return _mode() == "auto" and not _real_installed() and _torch_not_intel() and not _mlx_serves()
 
 
@@ -484,10 +480,9 @@ def install():
     if mode == "auto" and not _real_installed():
         if not (replaces_missing() or _has_gpu()):
             return False
-        # Nothing is wrong, so nothing is printed. Python finds a leftover folder before the last finder.
+        # Python finds a leftover folder before the last finder.
         return _register("it is not installed", first = _leftover(), quiet = True)
     if mode == "auto":
-        # Without a GPU the probe has nothing to say: the package serves.
         if not _has_gpu() or not _real_unusable():
             return False
         reason = "its native library cannot load on this GPU"
@@ -535,7 +530,6 @@ def _spec():
 
 
 def _leftover():
-    """A folder without __init__.py, as an uninstall can leave behind: Python finds it, but nothing is in it."""
     spec = _spec()
     return spec is not None and getattr(spec, "origin", _NAME) is None
 
