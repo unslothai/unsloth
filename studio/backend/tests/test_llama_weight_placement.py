@@ -124,9 +124,10 @@ def test_moe_fit_that_stops_after_the_dense_only_fill_has_every_gpu_layer_spille
     assert parse_weight_placement(dense)["overflow_layers"] == 0, "a dense model's layers are full"
 
 
-def test_moe_cache_auto_puts_every_expert_in_ram():
+@pytest.mark.parametrize("wording", ["cache", "cache budget"])
+def test_moe_cache_auto_puts_every_expert_in_ram(wording):
     lines = [
-        "I common_params_fit_impl: moe cache auto: all routed experts in host RAM, cache 6144 MiB (margin 1024 MiB)",
+        f"I common_params_fit_impl: moe cache auto: all routed experts in host RAM, {wording} 6144 MiB (margin 1024 MiB)",
         "I common_fit_params: successfully fit params to free device memory",
         "I load_tensors: offloaded 31/31 layers to GPU",
         "I load_tensors:        CUDA0 model buffer size =  3900.00 MiB",

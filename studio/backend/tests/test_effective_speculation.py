@@ -74,7 +74,11 @@ def test_status_and_load_report_it_beside_the_request():
 
 def test_it_is_recorded_from_the_argv_that_answered_and_cleared_with_the_batch_sizes():
     load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-    assert "self._launched_speculation=_launched_speculation(_last_spawn_cmd,env)" in load
+    # The spawn can still raise the draft count, so the command as launched is the one to read.
+    assert (
+        "self._launched_speculation=_launched_speculation(self._launched_argvor_last_spawn_cmd,env)"
+        in load
+    )
     module = inspect.getsource(sys.modules[LlamaCppBackend.__module__])
     assert module.count("self._launched_speculation = (None, None)") == module.count(
         "self._launched_batch_sizes = None"

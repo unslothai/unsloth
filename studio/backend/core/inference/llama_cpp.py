@@ -1613,7 +1613,7 @@ _FIT_EXTRA_LAYER_RE = re.compile(
 )
 # With --moe-cache-mib auto (experts in host RAM, cache on GPU), --fit returns before any per-device line.
 _FIT_MOE_CACHE_RE = re.compile(
-    r"moe cache auto: all routed experts in host RAM, cache (?P<mib>\d+) MiB"
+    r"moe cache auto: all routed experts in host RAM, cache (?:budget )?(?P<mib>\d+) MiB"
 )
 
 
@@ -65529,7 +65529,9 @@ class LlamaCppBackend:
                     self._kv_cache_context_total,
                     causal = not self.is_embedding_gguf,
                 )
-                self._launched_speculation = _launched_speculation(_last_spawn_cmd, env)
+                self._launched_speculation = _launched_speculation(
+                    self._launched_argv or _last_spawn_cmd, env
+                )
 
                 # Commit only after a healthy start, so a failed one cannot poison the next inheritance check.
                 if extra_args is not None and not (gguf_lora_path and _caller_extra_args_none):
