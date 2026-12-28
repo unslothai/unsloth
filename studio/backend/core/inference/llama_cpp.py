@@ -18203,6 +18203,15 @@ def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
+def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        (_extra_args_n_parallel(cmd, env) or 1) > 1
+        and _planned_without_fit(cmd, env)
+        and not _moe_cache_on(cmd, env)
+        and not _argv_puts_moe_experts_on_cpu(cmd, env)
+    )
+
+
 def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         # With 8-bit K/V little is unused: 8K prompts were 0.98x of the smaller launch with lending, 1.13x without.
@@ -21372,6 +21381,19 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = _QWEN4_4090_FREE_MIB,
         cuda_sms = frozenset({89}),
+    ),
+    # A short prompt beside a chat with a long context took a mask over the whole chat memory: up to 1.8 GB in one
+    # step, kept until the server ends. 64 still covers a step of four chats with 7 drafts. ROCm builds do this alone.
+    # Not yet with a part of the model in RAM: the expert cache leaves room for the mask, and the speed is not known.
+    _PinOptIn(
+        "LLAMA_QSA_ALLFIT_MAX_TOKENS",
+        "UNSLOTH_QSA_ALLFIT_LIMIT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _several_chats_whole_on_the_card,
+        value = "64",
+        single_gpu = False,
+        gpu_only = True,
     ),
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
