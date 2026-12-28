@@ -503,7 +503,7 @@ def PatchRL(FastLanguageModel):
                 inputs = {**inputs, "use_cache": False}
         if ignore_keys is None:
             if hasattr(self.model, "config"):
-                # The KV cache is no prediction; newer transformers 5 calls it cache.
+                # transformers 5 names the KV cache "cache".
                 ignore_keys = getattr(
                     self.model.config,
                     "keys_to_ignore_at_inference",
