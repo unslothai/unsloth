@@ -1731,3 +1731,52 @@ def test_what_a_price_judged_is_not_judged_again_for_the_compaction(monkeypatch)
     prompt, _ = fit(branch, record)
     assert "Harbour fee: 412" in left(record, prompt)
     assert priced and len(judged) == priced
+
+
+def test_a_long_run_holds_only_the_last_judgement():
+    request = [{"role": "user", "content": "Which step has the lowest loss?"}]
+    branch, prompt = list(request), list(request)
+    record = TurnRecord(lambda: branch)
+    judged = set()
+    for number in range(8):
+        log = "\n".join(f"worker {number} step {n} loss 0.{n}{number}" for n in range(200))
+        steps = call(number, name = "terminal", body = log, command = f"job {number}")
+        branch += steps
+        prompt, _ = fit_checkpoint_context(
+            [*prompt, *steps],
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            checkpoint_source = request,
+            turn_record = record,
+        )
+        judged |= {hash(key) for key in record.judged}
+        assert len(record.judged) <= 1
+        assert all(len(found) == 1 for *_, found in record.judged.values())
+    assert len(judged) > 2
+
+
+def test_passages_share_words_only_where_the_rank_stays_the_same():
+    words = [f"berth{chr(97 + n % 26)}{chr(97 + n // 26)}" for n in range(60)]
+    draw, plain = random.Random(0), turn_record._plain
+    once = TurnRecord(lambda: []).once
+    texts = [" the ".join(draw.sample(words[n % 5 * 10 :][:18], 18)) for n in range(200)]
+    alone = [plain("", text, frozenset(words))[1] for text in texts]
+    shared = [once[plain]("", text, frozenset(words))[1] for text in texts]
+    assert list(map(list, shared)) == list(map(list, alone))
+    assert len({id(found) for found in shared}) == len(set(map(tuple, alone))) < 200
+    said = [once[turn_record._plain_words](text) for text in texts]
+    assert len({id(word) for own in said for word in own}) == 58
+
+
+def test_logs_that_read_alike_are_split_once_for_a_compaction():
+    logs = [
+        "\n".join([f"changed file {n}", *(f"case {k} of the suite passed" for k in range(50))])
+        for n in range(40)
+    ]
+    dropped = exchanged(*(call(n, name = "terminal", body = log) for n, log in enumerate(logs)))
+    once = TurnRecord(lambda: []).once
+    for _ in range(3):
+        turn_record._recent(dropped, list(range(40)), 8000, frozenset(), frozenset(), once)
+    assert once[turn_record._lines].cache_info().misses == 40
