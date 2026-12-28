@@ -31,6 +31,7 @@ def plans(tmp_path_factory):
         "auto3": {**seen, "n_parallel": 3},
         "auto4": {**seen, "n_parallel": 4},
         "auto5": {**seen, "n_parallel": 5},
+        "auto4_wsl": {**seen, "n_parallel": 4, "wsl": True},
         "auto8": {**seen, "n_parallel": 8},
         "auto16": {**seen, "n_parallel": 16},
         "q8_auto3": {**seen, "n_parallel": 3, "kv": "q8_0"},
@@ -73,7 +74,8 @@ def plans(tmp_path_factory):
     }
     ids["win"] = cell.format("win", q4, 32, "pick")
     ids.update({k: cell.format("win", q4, 32, k) for k in several})
-    ids["linux_auto4"] = cell.format("linux", q4, 32, "auto4")
+    for k in ("auto2", "auto4", "mtp_4", "q8_4", "q8_2", "f16_4", "auto4_wsl"):
+        ids["linux_" + k] = cell.format("linux", q4, 32, k)
     ids["iq3"] = cell.format("linux", iq3, 32, "pick")
     ids["iq3_auto4"] = cell.format("win", iq3, 32, "auto4")
     ids["iq3_24"] = cell.format("linux", iq3, 24, "small")
@@ -111,13 +113,16 @@ def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
         ("q8_4", 309248),
         ("f16_2", 205824),
         ("f16_4", 196608),
+        ("linux_auto4", 182784),
+        ("linux_mtp_4", 182784),
+        ("linux_q8_4", 312064),
     ],
 )
 def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
     new, old, no_limit = plans[cell]
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == str(ctx)
     more = ["--ubatch-size", "1024"]
-    if cell.startswith(("auto", "mtp")):
+    if "auto" in cell or "mtp" in cell:
         more += ["--spec-draft-n-ubatch", "512"]
     args = list(new[2])
     for flag, value in zip(more[::2], more[1::2]):
@@ -141,7 +146,8 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
             "auto16",
             "auto4_ub",
             "auto4_text",
-            "linux_auto4",
+            "linux_auto2",
+            "linux_auto4_wsl",
             "iq3_auto4",
         ),
         *("auto4_q8", "q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
@@ -155,7 +161,16 @@ def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
 
 
-@pytest.mark.parametrize("cell,ctx", [("f16_3", 189440), ("f16_5", 180480), ("q8_3", 292352)])
+@pytest.mark.parametrize(
+    "cell,ctx",
+    [
+        ("f16_3", 189440),
+        ("f16_5", 180480),
+        ("q8_3", 292352),
+        ("linux_q8_2", 303104),
+        ("linux_f16_4", 186624),
+    ],
+)
 def test_dflash_picked_for_other_launches_stays_as_it_was(plans, cell, ctx):
     new = plans[cell][0]
     assert (_ub(new), H.flag(new[2], "-c")) == ("1024", str(ctx))
