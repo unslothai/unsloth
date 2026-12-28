@@ -218,7 +218,13 @@ class TestEvaluate:
 
     @pytest.mark.parametrize(
         "command",
-        ['git "$(printf push)" origin', "git `echo push`", "git $X", "$CMD push", "g$(echo it) push"],
+        [
+            'git "$(printf push)" origin',
+            "git `echo push`",
+            "git $X",
+            "$CMD push",
+            "g$(echo it) push",
+        ],
     )
     def test_a_word_built_at_run_time_counts_when_it_could_finish_a_match(
         self, rules, owner, command
