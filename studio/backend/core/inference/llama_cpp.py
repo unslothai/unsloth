@@ -18126,6 +18126,11 @@ def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
 
 
+def _qwen4_copy_drafts_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Up to 65,536 tokens an RTX 3090 gets no larger reserve in WSL2, and the longer drafts need one.
+    return not (_is_wsl() and _card24_short_context(cmd)) and _qwen4_copy_drafts(cmd, env)
+
+
 def _qwen4_copy_drafts_q4_k_m(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
@@ -21187,7 +21192,8 @@ _PIN_OPT_INS = (
             cuda_sms = sms,
         )
         for sms, free, when in (
-            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
+            (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
+            (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_sm86),
             (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_q4_k_m),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),

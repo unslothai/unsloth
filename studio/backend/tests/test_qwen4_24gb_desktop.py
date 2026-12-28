@@ -49,6 +49,9 @@ def plans(tmp_path_factory):
     profiles["3090_low_typed"] = card("3090", 22200, extra_args = ["--fit-target", "1100"])
     profiles["3090_64k"] = card("3090", 21000)
     profiles["3090_free_64k"] = card("3090", 24080, extra_args = ["-c", "65536"])
+    for ctx in ("65536", "98304"):
+        given = ["-c", ctx]
+        profiles[f"3090_wsl_{ctx}"] = card("3090", 24080, wsl = True, extra_args = given)
     profiles["4090_64k"] = card("4090", 21000)
     profiles["4090_wsl"] = card("4090", 22200, wsl = True)
     profiles["3090_wsl"] = card("3090", 22200, wsl = True)
@@ -111,6 +114,14 @@ def test_a_free_3090_gets_the_reserve_with_65536_tokens(plans):
     assert H.flag(row[2], "-c") == "65536" and H.flag(row[2], "--fit-target") == "1344"
     assert _env(row)["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "448"
     assert "LLAMA_DFLASH2_P_CUM" in _env(row)
+
+
+def test_a_free_3090_in_wsl2_gets_the_longer_drafts_only_with_the_reserve(plans):
+    for ctx, target, drafts in (("65536", "1024", "3"), ("98304", "1344", "7")):
+        row = plans[f"3090_wsl_{ctx}"]
+        assert H.flag(row[2], "--fit-target") == target
+        assert H.flag(row[2], "--spec-draft-n-max") == drafts
+        assert ("LLAMA_DFLASH2_P_CUM" in _env(row)) == (drafts == "7")
 
 
 def test_what_the_user_set_stays(plans):
