@@ -1304,30 +1304,36 @@ def test_other_kv_types_and_cards_do_not_move(typed_kv, name):
 
 
 def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
-    asked, seen, free = [], [], [1000]
+    asked, seen, free, notes = [], [], [1000], []  # a trial swallows a failed assert
 
     @L._cards_once_for_trials
     def read(binary = None, *, for_llama_server = False):
         asked.append(for_llama_server)
         L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = for_llama_server
+        L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0] = free[0]
         return [(0, free[0], 16000)]
 
     def plan(self, _intent, **_kwargs):
         if L._AS_AUTO_PLAN.silent:
-            assert self._last_kill_monotonic == 0.0
+            notes.append(self._last_kill_monotonic)
             seen.append(read("server", for_llama_server = True)[0][1])
-            assert L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            notes.append(L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES)
+            notes.append(dict(L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB))
+            L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0] = 1
             read("server", for_llama_server = True).clear()
+            notes.append(dict(L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB))
             raise L._AsAutoFacts(None)
         read("server", for_llama_server = True)
         L._AS_AUTO_PLAN.cards.clear()  # as the load does behind its wait
         free[0] = 9000
         seen.append(read("server", for_llama_server = True)[0][1])
         read("server")
+        L.LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[0] = 1  # another thread read the cards
         L._AS_AUTO_PLAN.compare(SimpleNamespace(now = True, settle = lambda *_a: None))
         return "started"
 
     monkeypatch.setattr(L.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", None)
+    monkeypatch.setattr(L.LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {})
     monkeypatch.setattr(L, "_own_values_as_auto", lambda _intent: True)
     backend = SimpleNamespace(
         _last_kill_monotonic = 12.0,
@@ -1338,6 +1344,7 @@ def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
     )
     intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None)
     assert L._plan_again_as_auto(plan)(backend, intent) == "started"
+    assert notes == [0.0, True, {0: 9000}, {0: 9000}]
     assert seen == [9000, 9000] and asked == [True, True, False]
     assert backend._last_kill_monotonic == 12.0 and L._AS_AUTO_PLAN.cards is None
     read("server", for_llama_server = True)

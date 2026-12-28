@@ -847,6 +847,8 @@ def _cards_once_for_trials(read: Callable):
         "_SMI_UUID_ROWS",
         "_SMI_MIG_INDICES",
         "_NVML_ROWS",
+        "_WINDOWS_COMMIT_FIT_HEADROOM_MIB",
+        "_WINDOWS_COMMIT_FREE_MIB",
     )
 
     @functools.wraps(read)
@@ -855,11 +857,11 @@ def _cards_once_for_trials(read: Callable):
         if cards is not None and _AS_AUTO_PLAN.silent and key in cards:
             rows, noted = cards[key]
             for name, value in noted.items():
-                setattr(LlamaCppBackend, name, value)
+                setattr(LlamaCppBackend, name, copy.copy(value))
             return list(rows)
         rows = read(binary, for_llama_server = for_llama_server)
         if cards is not None:
-            noted = {name: getattr(LlamaCppBackend, name, None) for name in notes}
+            noted = {name: copy.copy(getattr(LlamaCppBackend, name, None)) for name in notes}
             cards[key] = list(rows), noted
         return rows
 
