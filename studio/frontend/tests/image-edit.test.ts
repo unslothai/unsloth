@@ -165,7 +165,7 @@ type Job = {
   fetchEditModel: (offer: object) => Model;
   startEdit: (ask: object) => Promise<boolean>;
   stopEdit: () => void;
-  setEditHost: (host: object) => void;
+  setEditHost: (host: object) => () => void;
   keepCopy: (key: string, copy: object) => Promise<boolean>;
 };
 const connectionRun = loadWithStubs(new URL("../src/features/images/connection-run.ts", import.meta.url), {
@@ -409,12 +409,14 @@ test("Stop on an edit a provider has frees the bar at once, and says that the pi
   await new Promise((done) => setTimeout(done, 0));
   assert.deepEqual(said.splice(0), ["images changed"], "the gallery lists it without a focus or a reload");
   ordered = 0;
+  const close = job.setEditHost({ key: "k", onEdited: () => said.push("shown") });
   const next = job.startEdit(ask);
   await new Promise((done) => setTimeout(done, 5));
+  close();
   job.stopEdit();
   await new Promise((done) => setTimeout(done, 1000));
   answer({ images: [{ id: "late" }] });
-  assert.deepEqual([await next, said], [true, []], "nothing was ordered yet, or it was done already");
+  assert.deepEqual([await next, said], [true, ["images changed"]], "a completed edit refreshes the gallery after closing");
 });
 
 test("leaving a tool drops what was painted for it and keeps the written notes", () => {

@@ -87,7 +87,6 @@ test("the page that comes back finishes the picture, also one that arrives later
         new URL("../src/features/images/edit-bar/edit-finish.ts", import.meta.url),
         {
           "@/i18n": { translate: (key: string) => key },
-          "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => calls.push(["changed", kind]) },
           "@/lib/toast": { toast: { info: (text: string) => calls.push(["said", text]) } },
           "../api": {
             getUnfinishedImages: async () => images(),
@@ -125,7 +124,6 @@ test("the page that comes back finishes the picture, also one that arrives later
       ],
       ["deleted", "raw"],
       ["said", "imageEdit.redrawn"],
-      ["changed", "images"],
       ["delivered", "image:original", "done"],
     ]);
     asked = 0;

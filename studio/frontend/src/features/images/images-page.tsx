@@ -8819,7 +8819,6 @@ export function ImagesPage({
                     setOlderVersion(image);
                     showInViewer(image.id);
                   }
-                  refreshLoadedGallery();
                 },
               }}
               actions={{
