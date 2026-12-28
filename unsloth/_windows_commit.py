@@ -13,8 +13,9 @@ import time
 __all__ = ["ask_windows_early", "on_windows_pc", "return_cached_memory", "spare_gpu_bytes"]
 
 _KEEP_FREE = 4 << 30
-# One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens).
-_RETURN_BELOW = _KEEP_FREE + (12 << 30)
+# One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens), and 13.2 without Triton, where a
+# step holds twice as much: half of what the largest step held counts too.
+_ROOM = 12 << 30
 _WORTH_RETURNING = 1 << 30
 _PROCESS = os.getpid()
 
@@ -76,8 +77,6 @@ class _WindowsFromWSL:
     REFRESH = 20.0
     FRESH = 2.0
     TIMEOUT = 60.0
-    # On top of _KEEP_FREE: the VM takes RAM of its own between two questions.
-    KEEP_MORE = 2 << 30
     # Of the memory CUDA reports (RAM plus what Windows may share again, 1.7 times the RAM on an RTX Spark).
     SHARE = 0.4
     COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
@@ -174,10 +173,10 @@ class _WindowsFromWSL:
         if self.reading is None:
             import torch
             free, total = torch.cuda.mem_get_info(device)
-            return int(self.SHARE * total) - (total - free) - _vm_used_bytes() - self.KEEP_MORE
+            return int(self.SHARE * total) - (total - free) - _vm_used_bytes()
         windows, held, vm = self.reading
         taken = self._held(device) - held + max(0, _vm_used_bytes() - vm)
-        return windows - taken - self.KEEP_MORE
+        return windows - taken
 
 
 _FROM_WSL = _WindowsFromWSL()
@@ -243,7 +242,8 @@ def return_cached_memory(device = None):
     try:
         import torch
 
-        if _windows_can_allocate(device) >= _RETURN_BELOW:
+        step = torch.cuda.max_memory_allocated(device) - torch.cuda.memory_allocated(device)
+        if _windows_can_allocate(device) >= _KEEP_FREE + max(_ROOM, step // 2):
             return False
         if (
             torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)

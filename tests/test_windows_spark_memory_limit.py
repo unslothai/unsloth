@@ -34,6 +34,7 @@ def pc(monkeypatch):
         props = types.SimpleNamespace(is_integrated = integrated)
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
         monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 30 * GB)
+        monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: 32 * GB)
         monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 24 * GB)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         ns["_windows_can_allocate"] = lambda device = None, fresh = False: 59 * GB
@@ -99,6 +100,17 @@ def test_unused_blocks_go_back_when_windows_runs_short(
     assert len(calls) == returned
 
 
+@pytest.mark.parametrize("peak, returned", [(48, False), (60, True)])
+def test_a_larger_step_needs_more_room(pc, monkeypatch, peak, returned):
+    """19 GB left: enough after steps of 24 GB, not after steps of 36 GB."""
+    calls, ns = [], pc().__globals__
+    ns["_windows_can_allocate"] = lambda device = None: 19 * GB
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: peak * GB)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(1))
+    assert ns["return_cached_memory"]() is returned
+    assert len(calls) == returned
+
+
 def test_the_switch_also_stops_giving_blocks_back(pc, monkeypatch):
     monkeypatch.setenv("UNSLOTH_WINDOWS_COMMIT_LIMIT", "0")
     ns = pc().__globals__
@@ -154,6 +166,7 @@ class _WSL:
             get_device_properties = lambda device = None: props,
             memory_reserved = lambda device = None: self.held,
             memory_allocated = lambda device = None: self.used,
+            max_memory_allocated = lambda device = None: 25 * GB,
             current_device = lambda: 0,
             mem_get_info = lambda device = None: (110 * GB - self.held, 110 * GB),
         )
@@ -161,7 +174,6 @@ class _WSL:
             monkeypatch.setattr(torch.cuda, name, value)
         self.ns["_vm_used_bytes"] = lambda: self.vm
         self.tracker = self.ns["_FROM_WSL"]
-        self.tracker.KEEP_MORE = 0
         monkeypatch.setattr(
             self.tracker,
             "_ask",
@@ -325,12 +337,6 @@ def test_memory_given_back_during_the_question_counts_once(monkeypatch):
 
     monkeypatch.setattr(pc.tracker, "_ask", ask, raising = False)
     assert pc.spare() == 26 * GB
-
-
-def test_the_vm_leaves_two_gigabytes_more(monkeypatch):
-    pc = _WSL(monkeypatch)
-    pc.tracker.KEEP_MORE = type(pc.tracker).KEEP_MORE
-    assert pc.spare() == 44 * GB
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/meminfo"), reason = "Linux")
