@@ -1210,8 +1210,15 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
         moved.append((length, end))
         return end
 
+    # Tags inside the arguments of a JSON or Gemma call are its data.
+    covered = marker_coverage(content)
+    ends = list(itertools.accumulate((end for _start, end in covered), max))
     pos = 0
     while (call := _CALL_OPEN_RE.search(content, pos)) is not None:
+        held = bisect.bisect_right(covered, (call.start(), sys.maxsize)) - 1
+        if held >= 0 and call.start() < ends[held]:
+            pos = ends[held]
+            continue
         at = call.end()
         opened = length + call.start() - done
         if not call.group(2):

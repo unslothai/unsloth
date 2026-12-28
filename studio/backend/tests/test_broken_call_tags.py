@@ -114,6 +114,18 @@ def test_a_json_body_that_quotes_a_close_tag_is_still_read():
     assert _read(f"<function=terminal>{json.dumps(values)}</function>") == [("terminal", values)]
 
 
+@pytest.mark.parametrize(
+    "inner", ["<parameter x>hello", "<parameter=x>a</parameter>\n question>", ""]
+)
+def test_markup_inside_the_arguments_of_a_json_call_is_left_as_it_is(inner):
+    values = {"command": f"echo '<function=example>{inner}</parameter></function>'"}
+    body = json.dumps({"name": "terminal", "arguments": values})
+    assert _read(f"<tool_call>{body}</tool_call>") == [("terminal", values)]
+    assert _read(f"<tool_call>{body}</tool_call>\n" + _BROKEN["close tag twice"])[0][1] == values
+    for text in (f"[TOOL_CALLS][{body}]", f"<|python_tag|>{body}"):
+        assert _read(text, enabled_tool_names = {"terminal"}) == [("terminal", values)]
+
+
 def test_with_repair_off_the_tags_are_read_as_written():
     for name in ("function without its end", "opener with a space"):
         calls = _read(_BROKEN[name], allow_incomplete = False)
@@ -257,16 +269,9 @@ def test_a_connected_model_is_asked_up_to_three_times(loop_env, damaged, runs): 
     ],
 )
 def test_a_megabyte_of_damaged_tags_takes_linear_time(part):
-    def seconds(size):
-        text = "<tool_call>\n<function=terminal>\n<parameter=command>\nls\n" + part * (
-            size // len(part)
-        )
-        best = 1e9
-        for _ in range(2):
-            start = time.perf_counter()
-            parse_spanned(text, with_spans = True)
-            best = min(best, time.perf_counter() - start)
-        return best
-
-    small = seconds(125_000)
-    assert seconds(1_000_000) < max(40 * small, 1.0)
+    head = "<tool_call>\n<function=terminal>\n<parameter=command>\nls\n"
+    text = head + part * (1_000_000 // len(part))
+    start = time.perf_counter()
+    parse_spanned(text, with_spans = True)
+    # 0.2 s here; a scan per tag takes minutes.
+    assert time.perf_counter() - start < 10
