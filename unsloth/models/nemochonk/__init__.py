@@ -38,13 +38,11 @@ def is_nemochonk(model):
 
 
 def _converted_base(model):
-    """(folder the weights were read from, Hub commit of the release or None), set by from_pretrained."""
     model = model.get_base_model() if hasattr(model, "get_base_model") else model
     return model.__dict__.get("_unsloth_converted_base")
 
 
 def raise_if_merging_nemochonk(model, save_method):
-    """Only the generic 16-bit merge can write this model. The rest is refused before any work."""
     if not is_nemochonk(model):
         return
     method = str(save_method).strip().lower()
@@ -66,8 +64,7 @@ def raise_if_merging_nemochonk(model, save_method):
 
 
 def nemochonk_merge_base(model, token = None):
-    """The released files name their tensors differently, so the merge reads the converted copy the model came from.
-    None when the model was loaded from a folder or repo with its own tensor names."""
+    """Converted copy to merge into, since released tensor names differ; None when the model's own folder is the base."""
     if not is_nemochonk(model) or _converted_base(model) is None:
         return None
     folder, commit = _converted_base(model)

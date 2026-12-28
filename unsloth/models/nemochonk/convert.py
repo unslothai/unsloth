@@ -334,7 +334,7 @@ def ensure_converted(name, **hub):
         print(f"Unsloth: converting the NemoChonk checkpoint once to {output}")
         source, commit = os.path.abspath(path), None
         if not os.path.isdir(str(name)):
-            source, commit = str(name), os.path.basename(path)  # hub/.../snapshots/<commit>
+            source, commit = str(name), os.path.basename(path)
         convert_checkpoint(path, folder, source = source, commit = commit)
 
     return _write_once(output, "config.json", write)

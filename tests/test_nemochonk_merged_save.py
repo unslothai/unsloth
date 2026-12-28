@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A NemoChonk model loaded from the released files is merged into the converted copy: every LoRA must arrive."""
-
 import json
 import os
 import shutil
@@ -72,12 +70,10 @@ def _with_lora(model, parameters):
 def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
     model = _with_lora(_load(released), parameters)
     assert model.config._name_or_path == released
-    # QAT and FSDP2 saves look for this name on every module.
     assert not any(_MERGE_BASE_HOOK in vars(module) for module in model.modules())
     merged = tmp_path / "merged"
     save.unsloth_generic_save(model, None, str(merged), save_method = "merged_16bit")
     config = json.loads((merged / "config.json").read_text())
-    # The experts stay packed unless they were trained, and nothing names the untrained release.
     assert config.get("unsloth_experts_format") == (None if parameters else "mxfp4")
     assert released not in json.dumps(config)
     again = _load(str(merged))
@@ -87,7 +83,6 @@ def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
     for name, value in want.items():
         assert got[name].dtype == value.dtype, name
         torch.testing.assert_close(got[name].float(), value.float(), rtol = 0, atol = 1e-2, msg = name)
-    # A merged model can be trained and merged again.
     second = tmp_path / "second"
     save.unsloth_generic_save(
         _with_lora(again, parameters), None, str(second), save_method = "merged_16bit"
