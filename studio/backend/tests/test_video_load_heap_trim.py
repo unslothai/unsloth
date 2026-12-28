@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video load gives the heap it freed back to the OS, as an image load does since #16934."""
-
 from __future__ import annotations
 
 import ast
@@ -95,7 +93,7 @@ def test_one_trim_per_finished_set_of_pins(events):
     pipe = types.SimpleNamespace(**{dm._PENDING_PINS_ATTR: [first, late]})
     assert dm.trim_host_heap_after_pins(pipe) is True
     assert dm.trim_host_heap_after_pins(pipe) is False
-    late.alive = False  # a second expert pins beside the first clip
+    late.alive = False
     assert dm.trim_host_heap_after_pins(pipe) is True
     assert dm.trim_host_heap_after_pins(pipe) is False
     assert events == ["trim", "trim"]
@@ -110,7 +108,6 @@ def test_nothing_pinned_is_nothing_to_trim(events, pins):
 
 
 def test_minimax_h3_sizes_its_encoder_copy_after_a_trim():
-    """keep_h3_te_resident reads the free RAM: the VAEs' pageable sources must be back at the OS by then."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(VideoBackend._load_h3_modular_pipeline)))
     calls = sorted(
         (node.lineno, node.func.id)
@@ -128,7 +125,6 @@ def test_minimax_h3_sizes_its_encoder_copy_after_a_trim():
     ]
 
 
-# RTX 5070 with 31 GB: 12 GB available once the freed heap is back, and a first clip took 4.56 GiB.
 PC_TOTAL, PC_AVAILABLE, PC_CLIP, H3_ENCODER = 31_998, 11_999, 4_670, 24_401
 
 
@@ -138,7 +134,6 @@ def _copied(
     available,
     target = None,
 ):
-    """MiB copied with ``available`` MiB free after a trim that returned ``freed``."""
     entries = [(None, None, torch.empty(64 << 20, dtype = torch.uint8, device = "meta"))] * (
         H3_ENCODER // 64
     )

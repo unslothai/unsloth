@@ -1399,7 +1399,6 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
 
 
 def trim_host_heap_after_video_load(logger: Any = None) -> int:
-    """MiB returned to the OS; Linux only, where the gain was measured."""
     if not sys.platform.startswith("linux"):
         return 0
     before = _rss_anon_mib()
@@ -1413,7 +1412,6 @@ _PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
 
 
 def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
-    """Background pins free their pageable sources after the load's own trim; one trim per finished set of pins."""
     try:
         pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
         done = sum(1 for p in pinners if p.pinned and p.join(0))
