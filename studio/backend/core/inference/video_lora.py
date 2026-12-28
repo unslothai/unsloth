@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.account_context import current_account_id
 
 from .diffusion_load_stop import raise_if_load_stopped
 
@@ -24,6 +25,7 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
+LOADED_BY_ATTR = "_unsloth_loras_loaded_by"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
@@ -1571,6 +1573,30 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
+    setattr(pipe, LOADED_BY_ATTR, current_account_id())
+
+
+def visible_loras(pipe: Any) -> dict[str, Any]:
+    """The status fields that name LoRAs, for this account. The model of another account shows them while a load
+    of this account still runs."""
+    from .diffusion_lora import HIDDEN_LORA, hidden_loras
+
+    specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
+    names, switchable = baked_lora_names(pipe), switchable_loras(pipe)
+    account = getattr(pipe, LOADED_BY_ATTR, None)
+    ids = hidden_loras((spec["id"], account) for spec in specs)
+    if ids:
+        baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
+        names = [HIDDEN_LORA if i in ids else name for i, name in zip(baked, names)]
+        specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
+        files = {i: file for i, file in files.items() if i not in ids}
+        switchable = [i for i in switchable if i not in ids]
+    return {
+        "baked_loras": names,
+        "baked_lora_specs": specs,
+        "baked_lora_files": files,
+        "switchable_loras": switchable,
+    }
 
 
 def baked_lora_names(pipe: Any) -> list[str]:

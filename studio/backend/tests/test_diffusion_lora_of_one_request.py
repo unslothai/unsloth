@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_account_inference_isolation import ALICE, OWNER, client_for  # noqa: E402
+from test_account_inference_isolation import ALICE, BOB, OWNER, client_for  # noqa: E402
 from test_diffusion_gguf_int8_real_load import DIM, _transformer, _write_base  # noqa: E402
 from test_diffusion_routes import client  # noqa: E402,F401
 from test_openai_images_generations_route import _make_client  # noqa: E402
@@ -30,6 +31,7 @@ from core.inference.diffusion_torchao_patches import (  # noqa: E402
 
 LAYERS = [f"layers.0.attention.to_{x}" for x in "qkv"]
 ONE, TWO = [("one", 1.0)], [("two", 1.0)]
+HIDDEN = "another account's LoRA"
 
 
 @pytest.fixture
@@ -246,9 +248,9 @@ def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, 
     names, specs, slots, text = seen(ALICE)
     assert '"two"' not in text
     # not the LoRA of the load, and there is still one: the page has to know both
-    assert (names, specs, slots) == ([d.HIDDEN_LORA], [(d.HIDDEN_LORA, 1.0)], 1)
+    assert (names, specs, slots) == ([HIDDEN], [(HIDDEN, 1.0)], 1)
     # switched off it stays part of the build that the recipe records
-    assert draw(ALICE) == [d.HIDDEN_LORA]
+    assert draw(ALICE) == draw(BOB) == [HIDDEN]
     assert seen(ALICE)[:2] == (names, specs)
     assert draw(ALICE, *ONE) == ["one"]
     assert seen(ALICE)[:3] == before[:3]
@@ -260,3 +262,52 @@ def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, 
     assert draw(ALICE, *ONE) == ["one"] and draw(ALICE, *TWO) == ["two"]
     monkeypatch.setattr(account_access, "require_model_access", allowed)
     assert seen(ALICE)[:2] == (["two"], TWO)
+
+
+def test_accounts_in_one_batch_do_not_record_the_leaders_lora_name(engine):
+    from core.inference.image_request_batching import _Member, _split
+
+    def batch(*owners):
+        members = [_Member(owner = o, seeds = [i], **rest) for i, o in enumerate(owners)]
+        return [part["baked_loras"] for part in _split(dict(result), members)]
+
+    fields = {f.name for f in dataclasses.fields(_Member)} - {"owner", "seeds"}
+    rest = {name: None for name in fields}
+    _draw(engine, TWO)
+    result = engine.generate(
+        prompt = "a cat", loras = [], width = 256, height = 256, steps = 2, seed = 0, batch_size = 2
+    )
+    assert batch("owner", "owner") == [["two"], ["two"]]
+    assert batch("owner", "alice") == [[HIDDEN]] * 2
+    _draw(engine, ONE)
+    result = engine.generate(
+        prompt = "a cat", loras = [], width = 256, height = 256, steps = 2, seed = 0, batch_size = 2
+    )
+    assert batch("owner", "alice") == [["one"], ["one"]]
+
+
+def test_a_load_over_another_accounts_model_does_not_name_its_lora(engine, monkeypatch):
+    """Until the new model is in, the status still describes the owner's, which was loaded with "one"."""
+    from core.inference import gpu_arbiter
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    def refuse(*_a, **_k):
+        raise HTTPException(status_code = 404, detail = "Model not found")
+
+    monkeypatch.setattr(dl, "list_loras", lambda **_: [])
+    monkeypatch.setattr(gpu_arbiter, "_owner", "diffusion")
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", ALICE.account_id)
+
+    def seen():
+        with client_for(ALICE) as c:
+            status = c.get("/api/inference/images/status")
+            offers = c.get("/api/inference/images/loaded-loras").json()["loras"]
+        return status.json()["baked_lora_specs"], [o["id"] for o in offers], status.text
+
+    monkeypatch.setattr(account_access, "require_model_access", lambda *_a, **_k: None)
+    assert seen()[:2] == ([{"id": "one", "weight": 1.0}], ["one"])
+    monkeypatch.setattr(account_access, "require_model_access", refuse)
+    specs, offers, text = seen()
+    assert (specs, offers) == ([{"id": HIDDEN, "weight": 1.0}], [])
+    assert '"one"' not in text

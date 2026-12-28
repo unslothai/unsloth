@@ -23747,13 +23747,10 @@ class VideoBackend:
             "precision_options_card": physical_gpu_id_for_ordinal(
                 state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
             ),
-            "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
-            "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
-            "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
+            **video_lora.visible_loras(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "lora_change_in_place": video_lora_swap.offered(state),
-            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

@@ -17,6 +17,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
@@ -315,6 +316,36 @@ def _account_allows():
         )
 
     return allows
+
+
+HIDDEN_LORA = "another account's LoRA"
+
+
+def may_use(lora_id: str) -> bool:
+    """The rule that a request with this LoRA has to pass, without asking the Hub."""
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    if not account_access.managed_account():
+        return True
+    pick = SimpleNamespace(loras = [SimpleNamespace(id = lora_id)])
+    try:
+        for reference in account_access.media_adapter_references(pick):
+            account_access.require_model_access(reference, offline = True)
+    except HTTPException:
+        return False
+    return True
+
+
+def hidden_loras(brought: Any) -> set[str]:
+    """Of (id, account that brought it) the ids whose names this account may not know."""
+    from hub.services.models import account_access
+    from utils.account_context import current_account_id
+
+    if not account_access.managed_account():
+        return set()
+    me = current_account_id()
+    return {i for i, account in set(brought) if account != me and not may_use(i)}
 
 
 def _open_pinned(path: Path):
