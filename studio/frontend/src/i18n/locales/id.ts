@@ -3162,7 +3162,7 @@ export const id = {
         engineLabel: "Engine TTS",
         engineSystemDescription: "Suara bawaan perangkat",
         engineStudioDescription:
-          "Berbicara dengan model yang dimuat di Audio › Teks ke Ucapan",
+          "Berbicara dengan model yang dimuat di Audio",
         engineSystem: "Suara sistem",
         engineStudio: "Model Unsloth",
         engineCustom: "Endpoint kustom",
@@ -3176,7 +3176,7 @@ export const id = {
           "Nama suara yang diharapkan endpoint; default-nya alloy",
         modelLabel: "Model TTS",
         modelDescription:
-          "Belum ada yang dimuat. Muat model di Audio › Teks ke Ucapan.",
+          "Belum ada yang dimuat. Muat model di Audio.",
         modelLoaded: "{model} telah dimuat",
         keepBothLabel: "Tetap muat model chat",
         keepBothDescription:
@@ -3433,6 +3433,9 @@ export const id = {
         sectionTitle: "Notifikasi",
         showLoadedModels: "Tampilkan kartu model yang dimuat",
         showLoadedModelsDescription: "Kartu kecil di sudut yang menampilkan model di memori, agar Anda bisa membongkar salah satunya dengan sekali klik.",
+        showMiniPlayer: "Tampilkan pemutar audio mini",
+        showMiniPlayerDescription:
+          "Kontrol untuk audio yang sedang diputar, di sudut setiap halaman. Suara tetap diputar saat ini dimatikan.",
         updateReminders: "Pengingat pembaruan",
         updateRemindersDescription:
           "Seberapa sering menawarkan versi baru saat tersedia.",
@@ -7339,7 +7342,7 @@ export const id = {
       unloadFailed: "Tidak dapat membongkar muat model ucapan",
       openAudio: "Buka Audio",
       voice: "Suara",
-      studioHint: "Suara tersimpan dari Audio › Teks ke Ucapan, atau klip pendek suara yang Anda inginkan. Memerlukan model ucapan yang mendukung kloning suara.",
+      studioHint: "Suara tersimpan dari Audio, atau klip pendek suara yang Anda inginkan. Memerlukan model ucapan yang mendukung kloning suara.",
       systemHint: "Salah satu suara perangkat ini.",
       customHint: "Suara yang ditawarkan koneksi. Pilih saran atau ketik nama yang diharapkan servernya, misalnya nova.",
       connection: "Penyedia",
@@ -7356,7 +7359,7 @@ export const id = {
       sampleUploading: "Menyimpan sampel…",
       sampleSaved: "Suara {name} disimpan",
       sampleFailed: "Tidak dapat menyimpan sampel suara",
-      sampleNoTranscript: "Kata-katanya tidak dapat ditranskripsi. Model yang memerlukannya tidak akan memakai suara ini sampai Anda menambahkannya di Audio › Teks ke Ucapan.",
+      sampleNoTranscript: "Kata-katanya tidak dapat ditranskripsi. Model yang memerlukannya tidak akan memakai suara ini sampai Anda menambahkannya di Audio.",
       speed: "Kecepatan",
       speedHint: "Seberapa cepat karakter ini berbicara.",
       pitch: "Nada",
@@ -7796,6 +7799,7 @@ export const id = {
       source: "Sumber",
       fileType: "Jenis file",
       unfiledOnly: "Hanya item di luar folder",
+      simpleAudioIcons: "Ikon audio sederhana",
       clearFilters: "Hapus filter",
       workflow: "Dibuat dengan",
       uploaded: "Diunggah",
@@ -7821,8 +7825,6 @@ export const id = {
       play: "Putar {name}",
       pause: "Jeda {name}",
       playFailed: "Tidak dapat memutar {name}",
-      fromRun: "Dari proses yang sama",
-      downloadRun: "Unduh semua",
     },
     create: {
       note: "Catatan",
@@ -10034,6 +10036,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
+      createTitle: "Gambar, audio, dan video, dengan wajah baru",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",

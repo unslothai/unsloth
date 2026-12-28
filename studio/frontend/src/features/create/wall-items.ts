@@ -34,14 +34,11 @@ export const wallMedia = (id: string): WallMedia | null => {
   return kind === "image" || kind === "video" || kind === "audio" ? kind : null;
 };
 
-const AUDIO_RATIO = 1.7;
-
 export function wallRatio(item: LibraryItem): number {
   const kind = wallMedia(item.id);
-  if (kind === "audio") return AUDIO_RATIO;
   const { width, height } = item.media ?? {};
   if (width && height) return width / height;
-  return kind === "video" ? 16 / 9 : 1;
+  return kind === "video" ? 16 / 9 : kind === "audio" ? 4 / 3 : 1;
 }
 
 export const finishedItem = (
@@ -72,12 +69,12 @@ export function wallName(item: LibraryItem): string {
     : item.name;
 }
 
-export const hasFavoriteImages = (
+export const hasFavorites = (
   items: readonly LibraryItem[],
   favorites: ReadonlySet<string>,
 ): boolean =>
   favorites.size > 0 &&
-  wallItems(items, { kind: "image", starred: favorites }).length > 0;
+  wallItems(items, { starred: favorites }).length > 0;
 
 export function pastPromptItems(
   items: readonly LibraryItem[],
@@ -102,7 +99,7 @@ export function pastPromptItems(
 }
 
 const NOUNS: Record<WallMedia, [one: string, many: string]> = {
-  image: ["picture", "pictures"],
+  image: ["image", "images"],
   video: ["video", "videos"],
   audio: ["clip", "clips"],
 };
@@ -197,6 +194,30 @@ export const tileMembers = (
     ? items.filter((other) => other.audio?.groupId === group && !other.archived)
     : [item];
 };
+
+export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
+  const members = tileMembers(item, items);
+  if (item.audio?.workflow === "separate") return { gone: members, next: null };
+  const next = members.find(({ id }) => id !== item.id)?.id ?? null;
+  return { gone: [item], next };
+}
+
+export function beside(
+  open: LibraryItem | null,
+  listed: readonly LibraryItem[],
+  before: readonly LibraryItem[],
+  items: readonly LibraryItem[],
+): readonly LibraryItem[] {
+  if (!open || listed.some(({ id }) => id === open.id)) return listed;
+  const now = new Map(items.map((item) => [item.id, item]));
+  const kept = before.flatMap(({ id }) => {
+    const item = now.get(id);
+    return item && !item.archived ? [item] : [];
+  });
+  return kept.length === 0 || kept.some(({ id }) => id === open.id)
+    ? kept
+    : [open, ...kept];
+}
 
 export const starredGroups = (
   items: readonly LibraryItem[],

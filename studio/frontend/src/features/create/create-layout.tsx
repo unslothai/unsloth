@@ -2,11 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  Album02Icon,
   ArrowExpand01Icon,
   AiMagicIcon,
   Cancel01Icon,
+  CenterFocusIcon,
   Edit03Icon,
+  FlimSlateIcon,
   GridViewIcon,
   ImageIcon,
   Layers01Icon,
@@ -45,7 +46,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { audioWorkflowTab } from "@/features/audio/workflows";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -61,60 +61,47 @@ import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
+  AiSpeechIcon,
   FilterHorizontalCircleIcon,
   StarPointedIcon,
 } from "@/lib/hugeicons-derived";
-import { NO_SELECTION } from "@/lib/strip-selection";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
-import { TILE_HEIGHT, type ToolMenu, useCreateView } from "./create-store";
+import { carryFavorites,
+  type SingleKind,
+  TILE_HEIGHT,
+  type ToolMenu,
+  useCreateView, useOnlyFavorites } from "./create-store";
 import type { ToolList } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
+import { SortByMenu } from "./sort-by";
 import { useWallStacks } from "./use-wall-stacks";
 import {
   type WallMedia,
   type WallOrigin,
-  hasFavoriteImages,
+  hasFavorites,
   originOn,
 } from "./wall-items";
+import { isNewestFirst } from "./wall-sort";
 
 const ORIGINS = [
-  { value: "all", label: "All", icon: ImageIcon },
-  { value: "created", label: "New", icon: AiMagicIcon },
-  { value: "edits", label: "Edited", icon: Edit03Icon },
+  { value: "all", label: "All images", icon: ImageIcon },
+  { value: "created", label: "Original images", icon: AiMagicIcon },
+  { value: "edits", label: "Edited images", icon: Edit03Icon },
 ] as const;
-const AUDIO_ORIGINS: {
-  value: WallOrigin;
-  label: string;
-  icon: IconSvgElement;
-}[] = [
-  { value: "all", label: "Every tool", icon: audioWorkflowTab("speak").icon },
-  ...(
-    [
-      ["speak", "Speech"],
-      ["clone", "Cloned voices"],
-      ["edit", "Edited speech"],
-      ["convert", "Converted"],
-      ["music", "Music"],
-      ["separate", "Separated"],
-    ] as const
-  ).map(([value, label]) => ({
-    value,
-    label,
-    icon: audioWorkflowTab(value).icon,
-  })),
-];
-const originName = (origin: WallOrigin, noun: string) => {
-  const picture = ORIGINS.find(({ value }) => value === origin);
-  return picture
-    ? `${picture.label} ${noun}`
-    : AUDIO_ORIGINS.find(({ value }) => value === origin)?.label;
-};
+const originName = (origin: WallOrigin) =>
+  ORIGINS.find(({ value }) => value === origin)?.label;
+const FAVORITES = [
+  { value: "all", label: "All favorites", icon: StarPointedIcon },
+  { value: "image", label: "Images", icon: ImageIcon },
+  { value: "video", label: "Videos", icon: FlimSlateIcon },
+  { value: "audio", label: "Audio", icon: AiSpeechIcon },
+] as const;
 
 export const COMPOSER_MODEL =
-  "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 @max-[30rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child:not([data-empty])]:hidden";
+  "!h-9 min-w-0 max-w-64 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[36rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child:not([data-empty])]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
   "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
@@ -122,28 +109,24 @@ const MEDIA: {
   value: MediaRailKind;
   label: string;
   all: string;
-  others: string;
   to: "/images" | "/video" | "/audio";
 }[] = [
   {
     value: "images",
     label: "Images",
     all: "images",
-    others: "videos and audio",
     to: "/images",
   },
   {
     value: "video",
     label: "Video",
     all: "videos",
-    others: "images and audio",
     to: "/video",
   },
   {
     value: "audio",
     label: "Audio",
     all: "audio",
-    others: "images and videos",
     to: "/audio",
   },
 ];
@@ -160,7 +143,7 @@ const WALL: Record<MediaRailKind, WallMedia> = {
 };
 
 const SWITCH_TAB =
-  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
+  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5 @max-[26rem]/header:px-1.5";
 
 function MediaSwitch({
   kind,
@@ -172,8 +155,7 @@ function MediaSwitch({
   const { marks } = useLoadedExampleMarks(true);
   const any = useMemo(
     () =>
-      Object.values(marks).includes("starred") ||
-      hasFavoriteImages(items, starred),
+      Object.values(marks).includes("starred") || hasFavorites(items, starred),
     [marks, items, starred],
   );
   const favorites = useCreateView((s) => s.favorites);
@@ -181,19 +163,26 @@ function MediaSwitch({
   useEffect(() => {
     if (favorites && !any) setFavorites(false);
   }, [favorites, any, setFavorites]);
-  const current = kind === "images" && favorites ? "favorites" : kind;
+  const current = favorites ? "favorites" : kind;
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
     const row = nav.current;
-    const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
-    if (row && tab && row.scrollWidth > row.clientWidth)
-      row.scrollLeft =
-        tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+    if (!row) return;
+    const show = () => {
+      const tab = row.querySelector<HTMLElement>("[aria-current=page]");
+      if (tab && row.scrollWidth > row.clientWidth)
+        row.scrollLeft =
+          tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+    };
+    show();
+    const observer = new ResizeObserver(show);
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [current, any]);
   const open = (value: MediaRailKind | "favorites") => {
     setFavorites(value === "favorites");
-    const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
-    if (page.value === kind) onAgain();
+    const page = MEDIA.find((entry) => entry.value === value);
+    if (!page || page.value === kind) onAgain();
     else void navigate({ to: page.to });
   };
   return (
@@ -226,7 +215,7 @@ function MediaSwitch({
           </button>
           <span
             aria-hidden={true}
-            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0"
+            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0 @max-[26rem]/header:mr-0"
           />
         </>
       )}
@@ -275,14 +264,11 @@ function TileSize() {
 
 function WallFilter({ kind }: { kind: MediaRailKind }) {
   const starred = useCreateView((s) => s.starred);
-  const origin = useCreateView((s) =>
-    originOn(s.everything ? null : WALL[kind], s.origin),
-  );
+  const origin = useCreateView((s) => originOn(WALL[kind], s.origin));
   const showNew = useCreateView((s) => s.showNew);
-  const noun = useCreateView((s) => (s.everything ? "media" : "images"));
   const shown = [
     starred && "Favorites",
-    origin !== "all" && originName(origin, noun),
+    origin !== "all" && originName(origin),
   ].filter(Boolean);
   if (shown.length === 0) return null;
   return (
@@ -303,7 +289,12 @@ function WallFilter({ kind }: { kind: MediaRailKind }) {
 }
 
 const HEADER_CIRCLE =
-  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground data-on:text-foreground";
+
+const ONE: Record<SingleKind, string> = {
+  image: "Focus on one image",
+  video: "Focus on one video",
+};
 
 const TOOL_MENU_SHOWN = "not (pointer: coarse), (max-height: 30rem)";
 
@@ -313,10 +304,11 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "closed", label: "Always collapsed" },
 ];
 
-export function ToolMenuChoice() {
+export function ToolMenuChoice({
+  menuKey = "toolMenu",
+}: { menuKey?: "toolMenu" | "audioToolMenu" }) {
   const { isMobile } = useSidebar();
-  const toolMenu = useCreateView((s) => s.toolMenu);
-  const setToolMenu = useCreateView((s) => s.setToolMenu);
+  const toolMenu = useCreateView((s) => s[menuKey]);
   if (isMobile || !matchMedia(TOOL_MENU_SHOWN).matches) return null;
   return (
     <DropdownMenuSub>
@@ -327,7 +319,9 @@ export function ToolMenuChoice() {
       <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
         <DropdownMenuRadioGroup
           value={toolMenu}
-          onValueChange={(value) => setToolMenu(value as ToolMenu)}
+          onValueChange={(value) =>
+            useCreateView.setState({ [menuKey]: value as ToolMenu })
+          }
         >
           {TOOL_MENUS.map(({ value, label }) => (
             <DropdownMenuRadioItem key={value} value={value}>
@@ -348,49 +342,56 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setStacked,
     fullWidth,
     setFullWidth,
-    starred,
-    setStarred,
-    everything,
-    setEverything,
-    setPicked,
-    favorites,
+    favorites: tab,
+    favoriteKind,
+    setFavorites,
+    setFavoriteKind,
+    sorts,
+    single,
+    setSingle,
   } = useCreateView();
   const { isMobile } = useSidebar();
-  const tab = favorites && kind === "images";
-  const origin = originOn(everything && !tab ? null : WALL[kind], asked);
+  const navigate = useNavigate();
+  const mixed = useOnlyFavorites();
+  const showFavorites = (value: WallMedia | "all") => {
+    if (value === "all") return setFavorites(true);
+    const to = MEDIA.find((entry) => WALL[entry.value] === value);
+    if (!to || to.value === kind) return setFavoriteKind(value);
+    carryFavorites();
+    void navigate({ to: to.to }).then(() => setFavoriteKind(value));
+  };
+  const origin = originOn(WALL[kind], asked);
   const shelf = SHELF[kind];
-  const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
-  return (
-    <StripMenu
-      active={true}
-      noun={everything && !tab ? "media" : (page?.all ?? "media")}
-      narrowed={starred || origin !== "all"}
-      shelf={shelf}
-      filter={origin}
-      filters={
-        kind === "images" || everything
-          ? ORIGINS.map((entry) => ({
-              ...entry,
-              label: `${entry.label} ${everything && !tab ? "media" : "images"}`,
-            }))
-          : kind === "audio"
-            ? AUDIO_ORIGINS
-            : []
+  const wall = WALL[kind];
+  const one = !mixed && wall !== "audio" && single[wall];
+  const kinds = tab
+    ? {
+        noun: "favorites",
+        filter: favoriteKind ?? "all",
+        filters: FAVORITES,
+        onFilter: showFavorites,
       }
-      onFilter={setOrigin}
-      toggles={[
-        ...(kind !== "images" || (everything && !tab)
-          ? [
-              {
-                label: "Favorites only",
-                icon: StarPointedIcon,
-                checked: starred,
-                onChange: setStarred,
-              },
-            ]
-          : []),
-        ...(!tab && (kind === "images" || everything)
+    : {
+        noun: page?.all ?? "media",
+        filter: origin,
+        filters: kind === "images" ? ORIGINS : [],
+        onFilter: setOrigin,
+      };
+  return (
+    <StripMenu<string>
+      active={true}
+      narrowed={
+        kinds.filter !== "all" || !isNewestFirst(sorts[WALL[kind]])
+      }
+      sort={<SortByMenu kind={WALL[kind]} />}
+      shelf={shelf}
+      noun={kinds.noun}
+      filter={kinds.filter}
+      filters={kinds.filters}
+      onFilter={kinds.onFilter as (value: string) => void}
+      toggles={
+        !tab && kind === "images"
           ? [
               {
                 label: "Group edits",
@@ -399,29 +400,26 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
                 onChange: setStacked,
               },
             ]
-          : []),
-        ...(tab
-          ? []
-          : [
-              {
-                label: `Include ${page?.others}`,
-                icon: Album02Icon,
-                checked: everything,
-                onChange: setEverything,
-              },
-            ]),
-      ]}
-      // Pictures and videos have a dot of their own for it.
-      onSelect={
-        kind === "audio" && any ? () => setPicked({ ...NO_SELECTION, on: true }) : undefined
+          : []
       }
-      onOpenArchive={() =>
-        useSettingsDialogStore.getState().openArchivedMedia(shelf)
+      onOpenArchive={
+        tab
+          ? undefined
+          : () => useSettingsDialogStore.getState().openArchivedMedia(shelf)
       }
       buttonClassName={HEADER_CIRCLE}
     >
-      <TileSize />
-      {kind !== "audio" && !isMobile && matchMedia(TOOL_MENU_SHOWN).matches && (
+      {!one && (mixed || wall !== "audio") && <TileSize />}
+      {!mixed && wall !== "audio" && (
+        <DropdownMenuCheckboxItem
+          checked={one}
+          onCheckedChange={(on) => setSingle(wall, on === true)}
+        >
+          <MenuIcon icon={CenterFocusIcon} />
+          {ONE[wall]}
+        </DropdownMenuCheckboxItem>
+      )}
+      {!(one || mixed) && kind !== "audio" && !isMobile && matchMedia(TOOL_MENU_SHOWN).matches && (
         <DropdownMenuCheckboxItem
           checked={fullWidth}
           onCheckedChange={(on) => setFullWidth(on === true)}
@@ -430,7 +428,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
           Full width
         </DropdownMenuCheckboxItem>
       )}
-      <ToolMenuChoice />
+      {!mixed && <ToolMenuChoice />}
     </StripMenu>
   );
 }
@@ -445,7 +443,7 @@ function SettingsButton() {
         <button
           type="button"
           aria-label={label}
-          aria-pressed={open}
+          data-on={open || undefined}
           data-settings-button=""
           onClick={() => setOpen(!open)}
           className={HEADER_CIRCLE}
@@ -475,23 +473,26 @@ export function WallControls({
   kind,
   wall = true,
   settings = true,
+  menu,
 }: {
   kind: MediaRailKind;
   wall?: boolean;
   settings?: boolean;
+  menu?: (className: string) => ReactNode;
 }) {
   const open = useCreateView((s) => s.panelOpen);
+  const mixed = useOnlyFavorites();
   return (
     <>
-      {wall && <WallFilter kind={kind} />}
-      {wall ? <WallMenu kind={kind} /> : NO_BUTTON}
-      {settings ? !open && <SettingsButton /> : NO_BUTTON}
+      {wall && !menu && <WallFilter kind={kind} />}
+      {menu ? menu(HEADER_CIRCLE) : wall ? <WallMenu kind={kind} /> : NO_BUTTON}
+      {mixed ? null : settings ? !open && <SettingsButton /> : NO_BUTTON}
     </>
   );
 }
 
 const HEADER_RIGHT =
-  "var(--create-edge) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
+  "max(4px, var(--create-edge) - 10px * var(--ui-space-scale, 1)) + var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px))";
 
 const SEARCHES: Record<MediaRailKind, string> = {
   images: "Search images",
@@ -501,15 +502,16 @@ const SEARCHES: Record<MediaRailKind, string> = {
 
 function WallSearch({
   kind,
+  name,
   onUse,
-}: { kind: MediaRailKind; onUse?: () => void }) {
+}: { kind: MediaRailKind; name?: string; onUse?: () => void }) {
   const { isMobile } = useSidebar();
   const query = useCreateView((s) => s.query);
   const setQuery = useCreateView((s) => s.setQuery);
-  const favorites = useCreateView((s) => s.favorites) && kind === "images";
+  const favorites = useCreateView((s) => s.favorites);
   const [open, setOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const label = favorites ? "Search favorites" : SEARCHES[kind];
+  const label = favorites ? "Search favorites" : (name ?? SEARCHES[kind]);
   const leave = () => {
     setQuery("");
     setOpen(false);
@@ -538,7 +540,7 @@ function WallSearch({
       <label
         className={cn(
           isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:min-w-24 @min-[52rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
@@ -585,6 +587,8 @@ export function CreateHeader({
   subject,
   onHome,
   back = false,
+  search = true,
+  searchName,
   children,
 }: {
   kind: MediaRailKind;
@@ -592,19 +596,24 @@ export function CreateHeader({
   subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
+  search?: boolean;
+  searchName?: string;
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
+  const favorites = useCreateView((s) => s.favorites);
   const title =
-    tools.tools.find((tool) => tool.id === tools.value)?.label ??
+    (favorites
+      ? "Favorites"
+      : tools.tools.find((tool) => tool.id === tools.value)?.label) ??
     (tools.value === tools.apart?.id ? tools.apart?.label : undefined) ??
     "Create";
   return (
     <div
       data-create-header={
-        isMobile || (!pinned && isTauri) ? "shared" : undefined
+        isMobile || (!pinned && isTauri) ? "shared" : ""
       }
-      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,376px),var(--create-panel-cap,0px))]"
+      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,336px),var(--create-panel-cap,0px))]"
     >
       <div
         style={{
@@ -621,7 +630,7 @@ export function CreateHeader({
         )}
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
-          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[5.2em] @max-[38rem]/header:mr-0">
+          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
               <span className="-ml-2 flex">
                 <HeaderButton
@@ -631,7 +640,7 @@ export function CreateHeader({
                 />
               </span>
             )}
-            <h1 className="whitespace-nowrap font-heading font-medium leading-none tracking-tight @max-[38rem]/header:hidden">
+            <h1 className="whitespace-nowrap pr-4 font-heading font-medium leading-none tracking-tight @max-[38rem]/header:hidden">
               {title}
             </h1>
           </div>
@@ -643,7 +652,7 @@ export function CreateHeader({
           >
             <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
           </div>
-          {!back && <WallSearch kind={kind} onUse={onHome} />}
+          {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
         <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
           {subject}
@@ -658,10 +667,12 @@ function HeaderButton({
   label,
   icon,
   onClick,
+  className = HEADER_ICON_BUTTON,
 }: {
   label: string;
   icon: IconSvgElement;
   onClick: () => void;
+  className?: string;
 }) {
   return (
     <Tooltip>
@@ -670,7 +681,7 @@ function HeaderButton({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className={HEADER_ICON_BUTTON}
+          className={className}
         >
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
         </button>
@@ -687,6 +698,7 @@ export function CreateDock({
   className,
 }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const none = useOnlyFavorites();
   const covered = useCreateView(
     (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
   );
@@ -717,6 +729,7 @@ export function CreateDock({
           "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
           covered && "invisible opacity-0",
           className,
+          none && "hidden",
         )}
       >
         {children}
@@ -798,9 +811,10 @@ export function RatioTiles({
   );
 }
 
-export const TOOL_STAGE_PANE = "[--dock-rail:0px]";
+export const TOOL_STRIP =
+  "beside:[--tool-strip:max(calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px)),calc(50%-55rem*var(--ui-space-scale,1)))]";
 export const TOOL_STRIP_PANE =
-  "[--dock-rail:0px] @[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px))]";
+  `[--dock-rail:0px] ${TOOL_STRIP}`;
 
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
@@ -823,7 +837,8 @@ export function CreatePanel({
   empty?: boolean;
 }) {
   const t = useT();
-  const open = useCreateView((s) => s.panelOpen) && !empty;
+  const mixed = useOnlyFavorites();
+  const open = useCreateView((s) => s.panelOpen) && !(empty || mixed);
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
@@ -865,9 +880,11 @@ export function CreatePanel({
     const panel = ref.current;
     if (!panel || !covering) return;
     const from = document.activeElement;
-    const behind = [...(panel.parentElement?.children ?? [])].filter(
-      (element) => element !== panel && !element.matches("[data-scrim]"),
-    );
+    const page = panel.closest(`[${MEDIA_RAIL_ROOT_ATTR}]`);
+    const behind = [
+      ...(page?.querySelectorAll("[data-create-header]") ?? []),
+      ...(panel.parentElement?.children ?? []),
+    ].filter((element) => element !== panel && !element.matches("[data-scrim]"));
     for (const element of behind) element.setAttribute("inert", "");
     panel.focus();
     return () => {
@@ -877,9 +894,7 @@ export function CreatePanel({
       const back =
         from instanceof HTMLElement && from.isConnected && from !== document.body
           ? from
-          : panel
-              .closest(`[${MEDIA_RAIL_ROOT_ATTR}]`)
-              ?.querySelector<HTMLElement>("[data-settings-button]");
+          : page?.querySelector<HTMLElement>("[data-settings-button]");
       back?.focus();
     };
   }, [covering]);
@@ -893,7 +908,7 @@ export function CreatePanel({
           data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
       <aside
@@ -915,7 +930,7 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",
@@ -960,6 +975,7 @@ export function CreatePanel({
               label={t("settings.apiKeys.audioApi.useViaApi")}
               icon={ApiIcon}
               onClick={onApi}
+              className={HEADER_CIRCLE}
             />
           )}
           <SettingsButton />

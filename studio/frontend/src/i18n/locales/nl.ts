@@ -3185,7 +3185,7 @@ export const nl = {
         engineLabel: "TTS-engine",
         engineSystemDescription: "Ingebouwde stemmen van het apparaat",
         engineStudioDescription:
-          "Spreekt met een model dat is geladen in Audio › Tekst naar spraak",
+          "Spreekt met een model dat is geladen in Audio",
         engineSystem: "Systeemstemmen",
         engineStudio: "Unsloth-model",
         engineCustom: "Aangepast eindpunt",
@@ -3199,7 +3199,7 @@ export const nl = {
           "Stemnaam die het eindpunt verwacht; standaard alloy",
         modelLabel: "TTS-model",
         modelDescription:
-          "Geen geladen. Laad er een in Audio › Tekst naar spraak.",
+          "Geen geladen. Laad er een in Audio.",
         modelLoaded: "{model} is geladen",
         keepBothLabel: "Chatmodel geladen houden",
         keepBothDescription:
@@ -3468,6 +3468,9 @@ export const nl = {
         sectionTitle: "Meldingen",
         showLoadedModels: "Kaart met geladen modellen tonen",
         showLoadedModelsDescription: "Een klein kaartje in de hoek met de modellen in het geheugen, zodat je er elk met één klik kunt ontladen.",
+        showMiniPlayer: "Mini-audiospeler tonen",
+        showMiniPlayerDescription:
+          "Bediening van wat er speelt, in de hoek van elke pagina. Het geluid speelt door als dit uit staat.",
         updateReminders: "Updateherinneringen",
         updateRemindersDescription:
           "Hoe vaak een nieuwe versie wordt aangeboden wanneer die klaarstaat.",
@@ -7385,7 +7388,7 @@ export const nl = {
       unloadFailed: "Kan het spraakmodel niet ontladen",
       openAudio: "Audio openen",
       voice: "Stem",
-      studioHint: "Een opgeslagen stem uit Audio › Tekst naar spraak, of een korte opname van de stem die je wilt. Vereist een spraakmodel met stemklonen.",
+      studioHint: "Een opgeslagen stem uit Audio, of een korte opname van de stem die je wilt. Vereist een spraakmodel met stemklonen.",
       systemHint: "Een van de stemmen van dit apparaat.",
       customHint: "Een stem die de verbinding aanbiedt. Kies een suggestie of typ de naam die de server verwacht, bijvoorbeeld nova.",
       connection: "Aanbieder",
@@ -7402,7 +7405,7 @@ export const nl = {
       sampleUploading: "Voorbeeld opslaan…",
       sampleSaved: "Stem {name} opgeslagen",
       sampleFailed: "Kan het stemvoorbeeld niet opslaan",
-      sampleNoTranscript: "De woorden konden niet worden getranscribeerd. Modellen die ze nodig hebben, gebruiken deze stem pas als je ze toevoegt in Audio › Tekst naar spraak.",
+      sampleNoTranscript: "De woorden konden niet worden getranscribeerd. Modellen die ze nodig hebben, gebruiken deze stem pas als je ze toevoegt in Audio.",
       speed: "Snelheid",
       speedHint: "Hoe snel dit personage spreekt.",
       pitch: "Toonhoogte",
@@ -7847,6 +7850,7 @@ export const nl = {
       source: "Bron",
       fileType: "Bestandstype",
       unfiledOnly: "Alleen items zonder map",
+      simpleAudioIcons: "Eenvoudige audiopictogrammen",
       clearFilters: "Filters wissen",
       workflow: "Gemaakt met",
       uploaded: "Geüpload",
@@ -7872,8 +7876,6 @@ export const nl = {
       play: "{name} afspelen",
       pause: "{name} pauzeren",
       playFailed: "Kan {name} niet afspelen",
-      fromRun: "Van dezelfde uitvoering",
-      downloadRun: "Alles downloaden",
     },
     create: {
       note: "Notitie",
@@ -10102,6 +10104,7 @@ export const nl = {
     },
     announcement: {
       title: "Maak kennis met het nieuwe zijpaneel",
+      createTitle: "Afbeeldingen, audio en video, opnieuw bedacht",
       learnMore: "Meer informatie",
       description: "Surf op het web, open bestanden en volg elke stap, direct naast je chat.",
       editsTitle: "Bekijk, commit en push",

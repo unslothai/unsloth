@@ -3169,7 +3169,7 @@ export const cs = {
         engineLabel: "Modul TTS",
         engineSystemDescription: "Vestavěné hlasy zařízení",
         engineStudioDescription:
-          "Mluví pomocí modelu načteného v části Zvuk › Převod textu na řeč",
+          "Mluví pomocí modelu načteného v části Zvuk",
         engineSystem: "Systémové hlasy",
         engineStudio: "Model Unsloth",
         engineCustom: "Vlastní koncový bod",
@@ -3183,7 +3183,7 @@ export const cs = {
           "Název hlasu, který koncový bod očekává; výchozí je alloy",
         modelLabel: "Model TTS",
         modelDescription:
-          "Žádný není načten. Načtěte ho v části Zvuk › Převod textu na řeč.",
+          "Žádný není načten. Načtěte ho v části Zvuk.",
         modelLoaded: "Načtený model: {model}",
         keepBothLabel: "Ponechat model chatu načtený",
         keepBothDescription:
@@ -3448,6 +3448,9 @@ export const cs = {
         sectionTitle: "Oznámení",
         showLoadedModels: "Zobrazit kartu načtených modelů",
         showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
+        showMiniPlayer: "Zobrazit mini přehrávač zvuku",
+        showMiniPlayerDescription:
+          "Ovládání přehrávaného zvuku v rohu každé stránky. Po vypnutí zvuk hraje dál.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:
           "Jak často nabízet novou verzi, když je k dispozici.",
@@ -7360,7 +7363,7 @@ export const cs = {
       unloadFailed: "Řečový model se nepodařilo uvolnit",
       openAudio: "Otevřít Zvuk",
       voice: "Hlas",
-      studioHint: "Uložený hlas ze sekce Zvuk › Převod textu na řeč nebo krátká nahrávka požadovaného hlasu. Vyžaduje řečový model s klonováním hlasu.",
+      studioHint: "Uložený hlas ze sekce Zvuk nebo krátká nahrávka požadovaného hlasu. Vyžaduje řečový model s klonováním hlasu.",
       systemHint: "Jeden z hlasů tohoto zařízení.",
       customHint: "Hlas, který připojení nabízí. Vyberte návrh nebo napište název, který server očekává, například nova.",
       connection: "Poskytovatel",
@@ -7377,7 +7380,7 @@ export const cs = {
       sampleUploading: "Ukládání ukázky…",
       sampleSaved: "Hlas {name} uložen",
       sampleFailed: "Ukázku hlasu se nepodařilo uložit",
-      sampleNoTranscript: "Slova v nahrávce se nepodařilo přepsat. Modely, které přepis potřebují, tento hlas nepoužijí, dokud ho nedoplníte v sekci Zvuk › Převod textu na řeč.",
+      sampleNoTranscript: "Slova v nahrávce se nepodařilo přepsat. Modely, které přepis potřebují, tento hlas nepoužijí, dokud ho nedoplníte v sekci Zvuk.",
       speed: "Rychlost",
       speedHint: "Jak rychle tato postava mluví.",
       pitch: "Výška hlasu",
@@ -7818,6 +7821,7 @@ export const cs = {
       source: "Zdroj",
       fileType: "Typ souboru",
       unfiledOnly: "Pouze položky mimo složky",
+      simpleAudioIcons: "Jednoduché ikony zvuku",
       clearFilters: "Vymazat filtry",
       workflow: "Vytvořeno pomocí",
       uploaded: "Nahrané",
@@ -7843,8 +7847,6 @@ export const cs = {
       play: "Přehrát: {name}",
       pause: "Pozastavit: {name}",
       playFailed: "Nepodařilo se přehrát: {name}",
-      fromRun: "Ze stejného běhu",
-      downloadRun: "Stáhnout vše",
     },
     create: {
       note: "Poznámka",
@@ -10048,6 +10050,7 @@ export const cs = {
     },
     announcement: {
       title: "Seznamte se s novým postranním panelem",
+      createTitle: "Obrázky, zvuk a video v novém pojetí",
       learnMore: "Další informace",
       description: "Procházejte web, otevírejte soubory a sledujte každý krok přímo vedle chatu.",
       editsTitle: "Zkontrolujte, commitněte a pushněte",

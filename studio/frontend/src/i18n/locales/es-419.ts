@@ -3181,7 +3181,7 @@ export const es419 = {
         engineLabel: "Motor de TTS",
         engineSystemDescription: "Voces integradas del dispositivo",
         engineStudioDescription:
-          "Habla con un modelo cargado en Audio › Texto a voz",
+          "Habla con un modelo cargado en Audio",
         engineSystem: "Voces del sistema",
         engineStudio: "Modelo de Unsloth",
         engineCustom: "Endpoint personalizado",
@@ -3195,7 +3195,7 @@ export const es419 = {
           "Nombre de la voz que espera el endpoint; el valor predeterminado es alloy",
         modelLabel: "Modelo de TTS",
         modelDescription:
-          "No hay ninguno cargado. Carga uno en Audio › Texto a voz.",
+          "No hay ninguno cargado. Carga uno en Audio.",
         modelLoaded: "{model} está cargado",
         keepBothLabel: "Mantener cargado el modelo del chat",
         keepBothDescription:
@@ -3464,6 +3464,9 @@ export const es419 = {
         sectionTitle: "Notificaciones",
         showLoadedModels: "Mostrar tarjeta de modelos cargados",
         showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
+        showMiniPlayer: "Mostrar minirreproductor de audio",
+        showMiniPlayerDescription:
+          "Controles de lo que se está reproduciendo, en la esquina de cada página. El sonido continúa si está desactivado.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription:
           "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",
@@ -7425,7 +7428,7 @@ export const es419 = {
       unloadFailed: "No se pudo descargar de memoria el modelo de voz",
       openAudio: "Abrir Audio",
       voice: "Voz",
-      studioHint: "Una voz guardada de Audio › Texto a voz, o un clip corto de la voz que quieras. Requiere un modelo de voz con clonación de voz.",
+      studioHint: "Una voz guardada de Audio, o un clip corto de la voz que quieras. Requiere un modelo de voz con clonación de voz.",
       systemHint: "Una de las voces de este dispositivo.",
       customHint: "Una voz que ofrece la conexión. Elige una sugerencia o escribe el nombre que espera su servidor, por ejemplo nova.",
       connection: "Proveedor",
@@ -7442,7 +7445,7 @@ export const es419 = {
       sampleUploading: "Guardando muestra…",
       sampleSaved: "Voz {name} guardada",
       sampleFailed: "No se pudo guardar la muestra de voz",
-      sampleNoTranscript: "Sus palabras no se pudieron transcribir. Los modelos que las necesitan no usarán esta voz hasta que las agregues en Audio › Texto a voz.",
+      sampleNoTranscript: "Sus palabras no se pudieron transcribir. Los modelos que las necesitan no usarán esta voz hasta que las agregues en Audio.",
       speed: "Velocidad",
       speedHint: "Qué tan rápido habla este personaje.",
       pitch: "Tono",
@@ -7882,6 +7885,7 @@ export const es419 = {
       source: "Origen",
       fileType: "Tipo de archivo",
       unfiledOnly: "Solo elementos sin carpeta",
+      simpleAudioIcons: "Íconos de audio simples",
       clearFilters: "Borrar filtros",
       workflow: "Creado con",
       uploaded: "Subidos",
@@ -7907,8 +7911,6 @@ export const es419 = {
       play: "Reproducir {name}",
       pause: "Pausar {name}",
       playFailed: "No se pudo reproducir {name}",
-      fromRun: "De la misma ejecución",
-      downloadRun: "Descargar todo",
     },
     create: {
       note: "Nota",
@@ -10130,6 +10132,7 @@ export const es419 = {
     },
     announcement: {
       title: "Conoce el nuevo panel lateral",
+      createTitle: "Imágenes, audio y video, reinventados",
       learnMore: "Más información",
       description: "Navega por la web, abre archivos y sigue cada paso, justo al lado de tu chat.",
       editsTitle: "Revisa, haz commit y push",

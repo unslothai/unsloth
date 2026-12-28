@@ -48,7 +48,6 @@ export interface SeedVcValue {
   length: number;
   steps: number;
   anonymize: boolean;
-  more?: boolean;
 }
 
 export const SEED_VC_LENGTH_RANGE = { min: 0.5, max: 2 } as const;
@@ -155,7 +154,6 @@ export const rvcLogic: AudioToolPanelLogic<RvcValue> = {
 export interface ChatterboxConvertValue {
   guidance: number;
   steps: number;
-  more?: boolean;
 }
 
 export const CHATTERBOX_CONVERT_GUIDANCE_RANGE = { min: 0, max: 3 } as const;
@@ -207,10 +205,3 @@ export const vevo2StyleLogic: AudioToolPanelLogic<Vevo2StyleValue> = {
     },
   }),
 };
-
-export const CONVERT_PANEL_LOGIC = [
-  seedVcLogic,
-  rvcLogic,
-  chatterboxConvertLogic,
-  vevo2StyleLogic,
-] as const;
