@@ -1398,6 +1398,32 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
         return False
 
 
+def trim_host_heap_after_video_load(logger: Any = None) -> int:
+    if not sys.platform.startswith("linux"):
+        return 0
+    before = _rss_anon_mib()
+    if not trim_host_heap_after_load(logger):
+        return 0
+    after = _rss_anon_mib()
+    return 0 if before is None or after is None else max(0, before - after)
+
+
+_PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
+
+
+def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
+    try:
+        pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+        done = sum(1 for p in pinners if p.pinned and p.join(0))
+        if done <= getattr(pipe, _PINS_TRIMMED_ATTR, 0):
+            return False
+        setattr(pipe, _PINS_TRIMMED_ATTR, done)
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+    trim_host_heap_after_video_load(logger)
+    return True
+
+
 # "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.
 LOW_VRAM_PROMOTE_ENV = "UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE"
 
