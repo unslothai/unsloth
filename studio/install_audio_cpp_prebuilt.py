@@ -303,8 +303,16 @@ def _nvidia_has_prebuilt_arch() -> Optional[bool]:
 
 
 def _nvidia_gpu_present() -> bool:
-    if shutil.which("nvidia-smi"):
-        return True
+    # nvidia-smi on PATH alone is not a card: the driver leaves it behind after the card is gone.
+    exe = shutil.which("nvidia-smi")
+    if exe:
+        try:
+            out = subprocess.run([exe, "-L"], capture_output = True, text = True, timeout = 15)
+            if any(line.startswith("GPU ") for line in (out.stdout or "").splitlines()):
+                return True
+        except (OSError, subprocess.SubprocessError):
+            # Hung or couldn't start: unknown, keep the CPU build. A listing with no GPU is absence.
+            return True
     try:
         return sys.platform.startswith("linux") and bool(os.listdir("/proc/driver/nvidia/gpus"))
     except OSError:
