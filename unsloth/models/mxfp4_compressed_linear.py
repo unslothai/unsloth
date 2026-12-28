@@ -809,8 +809,10 @@ def stack_packed_expert_linears(
                         blocks.copy_(linear.weight_packed.view(blocks.shape))
                         stacked_scales[e, rows].copy_(linear.weight_scale)
                         del linear._parameters["weight_packed"], linear._parameters["weight_scale"]
-            setattr(new, f"{target}_blocks", nn.Parameter(stacked_blocks, requires_grad = False))
-            setattr(new, f"{target}_scales", nn.Parameter(stacked_scales, requires_grad = False))
+            for kind, stack in (("blocks", stacked_blocks), ("scales", stacked_scales)):
+                param = nn.Parameter(stack, requires_grad = False)
+                param._is_hf_initialized = True
+                setattr(new, f"{target}_{kind}", param)
         block.experts = new.finalize()
         stacked.append(name)
     return stacked
@@ -853,6 +855,8 @@ def install_compressed_tensors_keep_packed() -> bool:
         return False
     if "_unsloth_keep_packed" in CompressedTensorsHfQuantizer.__dict__:
         return True
+    from .compressed_tensors_bnb import finish_layer_before_spill
+
     original_before = CompressedTensorsHfQuantizer._process_model_before_weight_loading
     original_after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
 
@@ -905,15 +909,33 @@ def install_compressed_tensors_keep_packed() -> bool:
         )
         if adopted:
             self._unsloth_mxfp4_blocks = [name for name, _, _, _ in plan.blocks]
+            self._unsloth_mxfp4_stacked = []
+        if adopted and self._unsloth_mxfp4_blocks:
+
+            def stack_layer(layer):
+                inside = {id(m) for m in layer.modules()}
+                names = [
+                    name
+                    for name in self._unsloth_mxfp4_blocks
+                    if id(model.get_submodule(name)) in inside
+                ]
+                self._unsloth_mxfp4_stacked += stack_packed_expert_linears(model, names)
+                self._unsloth_mxfp4_blocks = [
+                    n for n in self._unsloth_mxfp4_blocks if n not in names
+                ]
+
+            finish_layer_before_spill(model, "mxfp4", stack_layer)
         return result
 
     def _process_model_after_weight_loading(self, model, **kwargs):
         result = original_after(self, model, **kwargs)
         _unwrap_offload_after_lazy_decompress(model)
+        finish_layer_before_spill(model, "mxfp4", None)
         blocks = getattr(self, "_unsloth_mxfp4_blocks", None)
-        if blocks:
+        stacked = self.__dict__.pop("_unsloth_mxfp4_stacked", [])
+        if blocks or stacked:
             self._unsloth_mxfp4_blocks = []
-            stacked = stack_packed_expert_linears(model, blocks)
+            stacked = stacked + stack_packed_expert_linears(model, blocks)
             print(
                 f"Unsloth: Kept the MXFP4 weights packed ({len(stacked)} expert stacks); "
                 "they are dequantized on the fly."

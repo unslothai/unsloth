@@ -595,3 +595,25 @@ def test_the_macos_install_name_rule_matches_the_linux_one(tmp_path):
     assert ILP._payload_match_is_loadable(versionless) is False
     assert ILP._payload_match_is_loadable(install_name) is True
     assert ILP._payload_match_is_loadable(terminal) is False
+
+
+@pytest.mark.parametrize(
+    "variables, expected",
+    [
+        ({}, "home/.unsloth/llama.cpp"),
+        ({"UNSLOTH_STUDIO_HOME": "own"}, "own/llama.cpp"),
+        ({"UNSLOTH_HOME": "all"}, "all/llama.cpp"),
+        # setup.sh and setup.ps1 take UNSLOTH_HOME first too.
+        ({"UNSLOTH_HOME": "all", "UNSLOTH_STUDIO_HOME": "own"}, "all/llama.cpp"),
+        ({"UNSLOTH_HOME": "all", "UNSLOTH_LLAMA_CPP_PATH": "mine"}, "mine"),
+    ],
+)
+def test_the_managed_folder_is_the_one_the_installers_fill(
+    tmp_path, monkeypatch, variables, expected
+):
+    for name in ("UNSLOTH_HOME", "UNSLOTH_STUDIO_HOME", "STUDIO_HOME", "UNSLOTH_LLAMA_CPP_PATH"):
+        monkeypatch.delenv(name, raising = False)
+    for name, folder in variables.items():
+        monkeypatch.setenv(name, str(tmp_path / folder))
+    monkeypatch.setattr(ILP.Path, "home", lambda: tmp_path / "home")
+    assert ILP.default_managed_llama_dir() == tmp_path / expected

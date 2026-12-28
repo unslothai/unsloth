@@ -1588,6 +1588,7 @@ def stub_embeddings(monkeypatch):
 
     from core.rag import config, embeddings
 
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: True)
     monkeypatch.setattr(config, "EMBED_BACKEND", "sentence-transformers")
     dim = 32
 

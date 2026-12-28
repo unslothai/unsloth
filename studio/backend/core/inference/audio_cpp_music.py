@@ -103,6 +103,8 @@ def music_rules(model: AudioCppModel, max_batch: int = 1) -> Optional[dict[str, 
             "default": default,
             "approximate": mode.approximate,
         }
+        if music.self_ending_s:
+            entry["duration"]["self_ending_s"] = music.self_ending_s
         entry["variations"] = (
             {
                 "max": MUSIC_MAX_VARIATIONS,

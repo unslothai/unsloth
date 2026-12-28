@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 from core.inference import tools
 from utils.account_context import OWNER, AccountContext, run_as
@@ -74,7 +75,7 @@ def fetch(monkeypatch):
         return error, body, ""
 
     monkeypatch.setattr(tools, "_fetch_url_raw", fetch_url_raw)
-    monkeypatch.setattr(time, "sleep", waits.append)
+    monkeypatch.setattr(time, "sleep", own_thread_sleep(waits.append))
     return types.SimpleNamespace(calls = calls, answers = answers, waits = waits)
 
 

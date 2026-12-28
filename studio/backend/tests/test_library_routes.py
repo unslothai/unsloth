@@ -771,6 +771,7 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "promptCut": False,
         "draft": False,
         "edited": False,
+        "workflow": None,
         "sourceId": None,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
@@ -1629,6 +1630,9 @@ def test_separated_stems_are_named_by_stem_and_carry_their_run(client, monkeypat
         "model": "htdemucs",
         "mode": None,
         "variation": None,
+        "voiceName": None,
+        "style": None,
+        "sourceClipId": None,
     }
     assert items[upload]["audio"] is None
 

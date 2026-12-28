@@ -18,8 +18,8 @@ from .remote_images import (
     is_network_share,
     private_sources_allowed,
 )
+from .training_pictures import open_training_picture
 from loggers import get_logger
-from utils.upright import open_upright
 
 logger = get_logger(__name__)
 
@@ -606,7 +606,7 @@ _MAX_ROW_FETCH_WORKERS = 8
 def _fetch_row_image(url):
     from io import BytesIO
     fetch = fetch_opted_in_image_bytes if private_sources_allowed() else fetch_untrusted_image_bytes
-    return open_upright(BytesIO(fetch(url))).convert("RGB")
+    return open_training_picture(BytesIO(fetch(url)))
 
 
 def _settle_in_order(rows, task, record, num_workers):
@@ -790,7 +790,7 @@ def convert_to_vlm_format(
 
     def _fetch_repo_image(name):
         if name in _repo_files:
-            return open_upright(_repo_files[name]).convert("RGB")
+            return open_training_picture(_repo_files[name])
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -802,7 +802,7 @@ def convert_to_vlm_format(
             cache_dir = active_hf_hub_cache(),
         )
         _repo_files[name] = local_path
-        return open_upright(local_path).convert("RGB")
+        return open_training_picture(local_path)
 
     def _load_image(image_data, fetched = None):
         if isinstance(image_data, str):
@@ -810,7 +810,7 @@ def convert_to_vlm_format(
                 return fetched if fetched is not None else _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
                 return fetched if fetched is not None else _fetch_repo_image(image_data)
-            return open_upright(_own_image_path(image_data, account)).convert("RGB")
+            return open_training_picture(_own_image_path(image_data, account))
         if image_data is None:
             raise ValueError("Row has no image")
         return image_data
@@ -1639,15 +1639,15 @@ def convert_sharegpt_with_images_to_vlm_format(
                     cache_dir = active_hf_hub_cache(),
                 )
                 _repo_files[image_data] = local_path
-                return open_upright(local_path).convert("RGB")
+                return open_training_picture(local_path)
             else:
-                return open_upright(_own_image_path(image_data, account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data, account))
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
-                return open_upright(BytesIO(image_data["bytes"])).convert("RGB")
+                return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
-                return open_upright(_own_image_path(image_data["path"], account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data["path"], account))
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
@@ -1791,7 +1791,7 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return open_upright(_own_image_path(image, account)).convert("RGB")
+            return open_training_picture(_own_image_path(image, account))
         return image
 
     def _convert_single_sample(sample, index = None):
