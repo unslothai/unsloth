@@ -5342,7 +5342,10 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if trainer_ref:
+            self.model._unsloth_trainer_ref = True
         # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
@@ -5391,14 +5394,78 @@ def _rescore_base_reference(trainer):
         trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
+def _flat_pieces(tensor, size = 1 << 22):
+    """tensor.reshape(-1).split(size), without reshape's whole copy of a transposed or expanded tensor."""
+    if tensor.is_contiguous():
+        yield from tensor.reshape(-1).split(size)
+        return
+    rows = size // tensor[0].numel()
+    for part in tensor.split(rows) if rows else tensor:
+        yield from _flat_pieces(part, size) if part.numel() > size else (part.reshape(-1),)
+
+
+def _hash_in_pieces(digest, tensor):
+    """The bytes of TRL's hash_module, 16 MB at a time: TRL holds two whole 32-bit copies of each table in RAM."""
+    digest.update(str(tensor.dtype).encode())
+    widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
+    for piece in _flat_pieces(tensor.detach()):
+        piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+        if piece.numel():
+            digest.update(piece.numpy())
+
+
+def _state_dict_by_layer(module):
+    """state_dict() and its reader, which brings layers kept on disk back to RAM one at a time."""
+    swap = getattr(module, "_unsloth_block_swap", None)
+    if swap is None or os.environ.get("UNSLOTH_STREAM_REF_HASH", "1") == "0":
+        state = module.state_dict()
+        return state, state.__getitem__
+    from .gguf_packed import _deferred_swapped_reads
+
+    with _deferred_swapped_reads():
+        state = module.state_dict()
+    roots = {id(block.modules[0]) for block in swap.blocks if getattr(block, "modules", None)}
+    layers = {
+        name + ".": layer
+        for name, layer in module.named_modules(remove_duplicate = False)
+        if id(layer) in roots
+    }
+    held = {}
+
+    def read(name):
+        if not state[name].is_meta:
+            return state[name]
+        if name not in held:
+            held.clear()
+            prefix = next((p for p in layers if name.startswith(p)), None)
+            held.update(layers[prefix].state_dict(prefix = prefix))
+        if hasattr(held[name], "__tensor_flatten__"):
+            raise KeyError(name)
+        return held[name]
+
+    return state, read
+
+
 def _sharded_reference_hash(original, module):
+    import hashlib
+
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
     if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
+        state, read = _state_dict_by_layer(module)
+        digest = hashlib.sha256()
+        try:
+            # torchao's tensors have no single buffer to cut.
+            if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
+                raise KeyError
+            for name in sorted(state):
+                _hash_in_pieces(digest, read(name))
+            return digest.hexdigest()
+        except KeyError:  # also a layer whose names a hook of the model changed
+            del state, read
         return original(module)
 
-    import hashlib
     import torch.distributed as dist
     from .tp_native import _flag_device, _is_dtensor
 
@@ -5988,6 +6055,9 @@ def patch_trl_rl_trainers(when_asked = False):
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from .._kto_row_order import shuffle_rows_of_trl_kto
+
+    shuffle_rows_of_trl_kto()  # used when Unsloth's trainer cannot be built, and through trl.experimental
     from ._lazy_trainers import build_all, lazy_trainers_enabled
 
     lazy = when_asked and lazy_trainers_enabled()

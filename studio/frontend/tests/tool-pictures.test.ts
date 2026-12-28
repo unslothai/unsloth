@@ -182,6 +182,7 @@ function picturesOnPage(onPage: Record<string, Blob | "deleted">) {
       return new Blob(["now"]);
     },
     urlToBlob: async (url: string) => new Blob([url]),
+    temporaryChatOf: () => null,
     openImageViewer: (images: typeof viewer) => {
       viewer = images;
     },

@@ -48,13 +48,21 @@ DEFAULTS = [
         "-ngl -1",
         "--spec-draft-ngl=-1",
         "-ngl auto -ngld auto --spec-draft-p-min 0.5",
+        "-ctkd f16 -ctvd f16",
+        "--spec-draft-type-k=f16",
+        "-td 8 -tbd 8",
+        "--spec-draft-threads 8 -ctkd f16 -ngld auto",
     )
 ]
-OTHER = [a.split() for a in ("--spec-draft-n-max 2", "-ngl 99", "-ngld 0")]
+OTHER = [
+    a.split()
+    for a in ("--spec-draft-n-max 2", "-ngl 99", "-ngld 0", "-ctkd q8_0 -ctvd q8_0", "-td 4")
+]
 MIXED = "-ngl auto --spec-draft-ngl auto --spec-draft-p-min 0.5".split()
 ENV = {"LLAMA_ARG_N_GPU_LAYERS": "20", "LLAMA_ARG_N_GPU_LAYERS_DRAFT": "0"}
 PROFILES = {
     "auto": AUTO,
+    "draft_ubatch": {**AUTO, "extra_args": ["--spec-draft-n-ubatch", "0"]},
     **{
         f"{size}{kind}": {**AUTO, size: value, "extra_args": args}
         for size, value in (("n_batch", 3072), ("n_ubatch", 1536))
@@ -122,6 +130,15 @@ def test_draft_tuning_and_server_defaults_keep_autos_launch(plans, cell):
                 assert all(a in argv for a in args), args
 
 
+def test_the_default_micro_batch_of_the_drafter_counts_where_auto_has_it(plans):
+    for cell in CELLS:
+        auto, typed = plans[cell + "auto"], plans[cell + "draft_ubatch"]
+        size = H.flag(auto[2], "--spec-draft-n-ubatch")
+        same = _settings(auto[2]) == _settings(typed[2])
+        assert same == (cell == QWEN4_12) == (size is None), cell
+        assert same or H.flag(typed[2], "--spec-draft-n-ubatch") == "0", cell
+
+
 @pytest.mark.parametrize("cell", CELLS)
 @pytest.mark.parametrize("size", ["n_batch", "n_ubatch"])
 def test_server_defaults_beside_one_batch_size_change_nothing(plans, cell, size):
@@ -169,3 +186,41 @@ def test_only_real_defaults_count_as_defaults(monkeypatch):
         monkeypatch.setenv(name, "3")
         assert not args_repeat([flag, "auto"], ["llama-server"])
     assert args_set_by_hand(["--spec-draft-p-min"]) == ["--spec-draft-p-min"]
+
+
+def test_the_drafters_own_defaults(monkeypatch):
+    for name in ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"):
+        monkeypatch.delenv(name, raising = False)
+    mtp = ["llama-server", "--spec-type", "draft-mtp"]
+    assert args_repeat(["-ctkd", "f16", "--spec-draft-n-ubatch", "0"], mtp)
+    assert not args_repeat(["-ctkd", "q8_0"], mtp)
+    assert not args_repeat(["-ctkd", "f16"], [*mtp, "--spec-draft-type-k", "q8_0"])
+    assert not args_repeat(["--spec-draft-n-ubatch", "0"], [*mtp, "--spec-draft-n-ubatch", "64"])
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "q8_0")
+    assert not args_repeat(["-ctkd", "f16"], mtp)
+    assert args_repeat(["-td", "8", "-tbd", "8"], mtp, 8) and not args_repeat(["-td", "8"], mtp)
+    assert args_repeat(["-td", "4", "-tbd", "6"], [*mtp, "-t", "4", "-tb", "6"], 8)
+    assert args_repeat(["-tbd", "4"], [*mtp, "-t", "4"], 8)
+    assert not args_repeat(["-td", "8"], [*mtp, "-t", "4"], 8)
+    assert not args_repeat(["-td", "8"], ["llama-server", "--spec-type", "draft-dflash"], 8)
+
+
+def test_a_draft_count_set_by_hand_never_becomes_the_two_length_rule(tmp_path_factory):
+    H.needs_fork()
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|"
+    profiles = {"auto": AUTO}
+    for n in (3, 7):
+        profiles[f"typed{n}"] = {**AUTO, "extra_args": ["--spec-draft-n-max", str(n)]}
+        profiles[f"field{n}"] = {**AUTO, "depth": n}
+    plans = H.plan_variants(
+        tmp_path_factory.mktemp("draft_count"),
+        [([cell + p for p in profiles], {}, RELEASE)],
+        profiles,
+    )[0]
+    rule = {p: plans[cell + p][0]["env_added"].get("LLAMA_DFLASH2_P_CUM") for p in profiles}
+    assert rule.pop("auto") and not any(rule.values()), rule
+    for n in (3, 7):
+        for p in (f"typed{n}", f"field{n}"):
+            assert H.flag(plans[cell + p][2], "--spec-draft-n-max") == str(n), p
+    ctx = {p: H.flag(plans[cell + p][2], "-c") for p in profiles}
+    assert ctx["typed3"] == ctx["auto"], ctx

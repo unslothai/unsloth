@@ -3264,7 +3264,9 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
         return None  # from_pretrained reports what is wrong with the model
-    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    from ._uma_safetensors import cuda_mem_get_info
+
+    free = {card: cuda_mem_get_info(card)[0] for card in cards}
     if sum(free.values()) >= 1.15 * need:
         return None
     return max(free, key = free.get)
@@ -3307,8 +3309,10 @@ def _experts_split_in_host_ram(model, free = None):
         cards = {p.device for p in stacks if p.device.type == "cuda"}
         if not cards:
             return False
+        from ._uma_safetensors import cuda_mem_get_info
+
         free = min(
-            torch.cuda.mem_get_info(card)[0]
+            cuda_mem_get_info(card)[0]
             + torch.cuda.memory_reserved(card)
             - torch.cuda.memory_allocated(card)
             for card in cards
@@ -4081,26 +4085,73 @@ class _Float8TensorLinear(torch.autograd.Function):
 def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's backward-less path: an error beats a silently missing gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
-        return _Float8TensorLinear.apply(input, self.weight, self.bias)
+        out = _Float8TensorLinear.apply(input, self.weight, self.bias)
+        # Falcon adds to the result in place, which autograd refuses on a view.
+        return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
+def _torchao_storage(tensor):
+    if not hasattr(tensor, "__tensor_flatten__"):
+        return [(tensor.device, tensor.dtype, tensor.data_ptr())]
+    names = tensor.__tensor_flatten__()[0]
+    return [place for name in names for place in _torchao_storage(getattr(tensor, name))]
+
+
+def _torchao_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """Keep the torchao weight when nothing moves: torch refuses to swap it once a compiled graph holds a weak ref."""
+    from torchao.utils import TorchAOBaseTensor
+
+    weight = self._parameters.get("weight")
+    if not isinstance(weight, TorchAOBaseTensor):
+        return type(self)._apply(self, fn, recurse)
+    with torch.no_grad():
+        moved = fn(weight)
+    if (
+        type(moved) is not type(weight)
+        or moved.dtype != weight.dtype
+        or _torchao_storage(moved) != _torchao_storage(weight)
+    ):
+        return type(self)._apply(self, lambda t: moved if t is weight else fn(t), recurse)
+    self._parameters["weight"] = None
+    try:
+        return type(self)._apply(self, fn, recurse)
+    finally:
+        self._parameters["weight"] = weight
+
+
+# Pickle looks a method up by name: a loaded layer then has its own _apply.
+_torchao_apply.__name__ = "_apply"
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves
+    from ._mamba_lora import (
+        _is_torchao,
+        decode_raw_read_leaves,
+        forward_slot,
+        runs_as_plain_linear,
+    )
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if _is_torchao(module._parameters.get("weight")):
+            module._apply = types.MethodType(_torchao_apply, module)
+        if not runs_as_plain_linear(module):
+            continue
         weight = getattr(module, "weight", None)
-        if type(module) is torch.nn.Linear and isinstance(
-            getattr(weight, "data", weight), Float8Tensor
+        own_forward = type(module).forward is not torch.nn.Linear.forward
+        if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
+            own_forward and _is_torchao(weight)
         ):
-            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
-            slots = module.__dict__
-            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
-            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
+            forward = types.MethodType(_float8_tensor_linear_forward, module)
+            setattr(module, forward_slot(module), forward)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
