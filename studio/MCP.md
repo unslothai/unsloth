@@ -6,22 +6,30 @@ Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three ta
 **MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
-**Add** opens one short step for each kind: connect an app, add an MCP server, write a new
-skill, import skills from GitHub (a link or `owner/repo`), or import a file. **Add MCP server**
-takes whatever a guide gives you:
+Pick an app on the **Apps** tab to connect it. The **MCP servers** and **Skills** tabs each have a
+button to add your own, and so does the **Add** menu.
 
-- an app's address, such as `https://mcp.notion.com/mcp`;
-- a command, such as `npx -y @modelcontextprotocol/server-github`, or a whole
-  `claude mcp add …` line;
-- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex;
-- a GitHub link, a `SKILL.md` or a ZIP file for skills.
+**Add MCP** opens a form with a paste box on top. To fill it in yourself, for a server on this
+computer, give it a name and the program that starts it, such as `python3 /path/to/server.py`: a
+whole command line is split into the program and its arguments. The folder and environment variables
+are optional. For a remote server, choose **Remote address** and enter its address and sign-in.
+**Add** connects once and says why if it cannot.
 
-Pasting saves and runs nothing. A local command shows what it will run and waits for
-**Add**. Unsloth Studio then connects once and asks for whatever the app needs: a sign-in, an
-access token, or a value the guide left as a placeholder. Adding an app you already
-have, under the same name and address, replaces its saved key. **Fill in the
-details instead** opens the full form: the program, arguments, folder and environment variables of
-a server on this computer, or the address and sign-in of a remote one.
+The paste box reads what a guide gives you, and **Open a config file** reads a file:
+
+- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex
+- a command, such as `npx -y @playwright/mcp@latest`, or an app's address
+- a GitHub, npm or PyPI link, whose README is read for the setup. It is never filled in from this
+  computer's environment variables
+
+Pasting saves and runs nothing. A card shows the command and the full name of the package it
+downloads, and waits for **Connect**: check the name, since a lookalike can use a familiar one. If a
+command has a gap such as `/path/to/folder` or `YOUR_API_KEY`, Studio asks for it. A config with
+several servers opens as a list. A setup read from GitHub also has to be trusted with a tick first.
+Adding an app you already have, under the same name and address, replaces its saved key.
+
+**New skill** opens a form with a name, when to use it, and the instructions. **From GitHub** (a link
+or `owner/repo`) and **From a file** bring in skills that already exist.
 
 You can also ask in a chat: "connect Linear" or a pasted config shows a card with what will
 be added. Nothing is saved or started until you press the button on the card, and a key typed

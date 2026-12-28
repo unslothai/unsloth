@@ -124,12 +124,45 @@ def test_not_on_a_mac(monkeypatch):
 _REBUILD = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
 
 
+def _with_bitsandbytes(monkeypatch, platform, installed):
+    module = _module()
+    monkeypatch.setattr(module.sys, "platform", platform)
+    find = module.importlib.machinery.PathFinder.find_spec
+    monkeypatch.setattr(
+        module.importlib.machinery.PathFinder,
+        "find_spec",
+        lambda name, *args: (
+            (object() if installed else None) if name == "bitsandbytes" else find(name, *args)
+        ),
+    )
+    return module
+
+
 @pytest.mark.parametrize("env", [{}, {_REBUILD: ""}])
 def test_the_driver_patches_older_gpu_code(monkeypatch, env):
-    module = _module()
-    monkeypatch.setattr(module.sys, "platform", "linux")
+    module = _with_bitsandbytes(monkeypatch, "linux", False)
     assert module.patch_gpu_code_instead_of_rebuilding(env) is True
     assert env[_REBUILD] == "DISABLED"
+
+
+@pytest.mark.parametrize(
+    ("platform", "stand_in", "patched"),
+    [
+        ("linux", None, False),
+        ("linux", "0", False),
+        ("linux", "1", True),
+        ("win32", None, True),
+        ("win32", "auto", True),
+        ("win32", "0", False),
+    ],
+)
+def test_bitsandbytes_is_rebuilt_for_the_card_where_it_runs(
+    monkeypatch, platform, stand_in, patched
+):
+    module = _with_bitsandbytes(monkeypatch, platform, True)
+    env = {} if stand_in is None else {"UNSLOTH_BNB_SHIM": stand_in}
+    assert module.patch_gpu_code_instead_of_rebuilding(env) is patched
+    assert env.get(_REBUILD) == ("DISABLED" if patched else None)
 
 
 @pytest.mark.parametrize("value", ["DEFAULT", "FORCED", "DISABLED"])

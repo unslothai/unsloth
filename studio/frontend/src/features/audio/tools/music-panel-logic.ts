@@ -96,13 +96,10 @@ export const aceStepMusicalLogic: MusicPanelLogic<AceStepMusicalValue> = {
 
 export type YueCot = "off" | "melody" | "full";
 
-export const YUE_COT_LABELS: Record<YueCot, { label: string; hint: string }> = {
-  off: { label: "Off", hint: "Fastest. Writes the audio directly." },
-  melody: { label: "Melody", hint: "Plans the melody first." },
-  full: {
-    label: "Full",
-    hint: "Plans melody and arrangement first. Slowest, most structured.",
-  },
+export const YUE_COT_LABELS: Record<YueCot, string> = {
+  off: "No",
+  melody: "The melody",
+  full: "All of it",
 };
 
 export interface YueCompositionValue {

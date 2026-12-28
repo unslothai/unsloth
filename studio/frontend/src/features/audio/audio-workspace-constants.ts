@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const PAGE_SIZE = 50;
-export const MAX_PAGE_SIZE = 200;
 // = audio_inputs MAX_SECONDS
 export const RECORDING_MAX_SECONDS = 30 * 60;
 export const TTS_MAX_TOKENS = 8192;
