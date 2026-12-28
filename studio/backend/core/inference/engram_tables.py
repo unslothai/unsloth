@@ -11,16 +11,13 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
+
+from utils.gguf_names import ENGRAM_TABLE_FOLDERS, ENGRAM_TABLE_RE
 
 ENGRAM_FOLDER = "engram"
 
 _SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
-
-_TABLE_RE = re.compile(
-    r"^(?:.*/)?engram/[^/]+-engram-(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen = True)
@@ -32,17 +29,28 @@ class EngramTable:
 
 def engram_table_precision(filename: str) -> Optional[str]:
     """The precision label of a standalone Engram table file, or None for any other file."""
-    match = _TABLE_RE.match(str(filename).replace("\\", "/"))
+    match = ENGRAM_TABLE_RE.match(str(filename).replace("\\", "/"))
     return match.group("precision") if match else None
 
 
+def scoped_table_paths(backbone: str, names: Iterable[str]) -> set[str]:
+    by_scope: dict[str, set[str]] = {}
+    for name in names:
+        if engram_table_precision(name):
+            scope = name.rpartition("/")[0].rpartition("/")[0]
+            if not scope or backbone.startswith(scope + "/"):
+                by_scope.setdefault(scope, set()).add(name)
+    return by_scope[max(by_scope, key = len)] if by_scope else set()
+
+
 def engram_tables(files: Iterable[tuple[str, int]]) -> list[EngramTable]:
-    tables: dict[str, EngramTable] = {}
+    tables: dict[tuple[str, str], EngramTable] = {}
     for filename, size in files:
         precision = engram_table_precision(filename)
         if precision is None or not size:
             continue
-        tables.setdefault(precision.upper(), EngramTable(precision, filename, int(size)))
+        scope = filename.rpartition("/")[0].rpartition("/")[0]
+        tables.setdefault((scope, precision.upper()), EngramTable(precision, filename, int(size)))
     return sorted(tables.values(), key = lambda t: (-t.size_bytes, t.precision))
 
 
@@ -70,9 +78,12 @@ def _read_listings() -> dict:
 
 
 def remember_listing(
-    repo_id: str, tables: Sequence[EngramTable], own_by_quant: dict[str, Optional[str]]
+    repo_id: str,
+    tables: Sequence[EngramTable],
+    own_by_quant: dict[str, Optional[str]],
+    external: Optional[Iterable[str]] = None,
+    scopes: Optional[dict[str, str]] = None,
 ) -> None:
-    """Keeps the Hub answer for offline use; disk can't tell a quant's swapped table shard."""
     entry = {
         "tables": [
             {"precision": t.precision, "filename": t.filename, "size_bytes": t.size_bytes}
@@ -83,9 +94,20 @@ def remember_listing(
     key = repo_id.strip().lower()
     with _LISTING_LOCK:
         repos = _read_listings()
+        stored = repos.get(key) if isinstance(repos.get(key), dict) else {}
+        if scopes is None:
+            scopes = stored.get("scopes")
+        if scopes:
+            entry["scopes"] = scopes
+        kept = stored.get("external") if external is None else sorted({q.lower() for q in external})
+        if isinstance(kept, list) and kept:
+            entry["external"] = kept
         if repos.get(key) == entry:
             return
-        repos[key] = entry
+        if tables:
+            repos[key] = entry
+        elif repos.pop(key, None) is None:
+            return
         path = _listing_path(create = True)
         if path is None:
             return
@@ -102,7 +124,45 @@ def remember_listing(
                 pass
 
 
-def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
+def plan_tables(plans: Iterable) -> list[EngramTable]:
+    files = {f.path: f.size for plan in plans if plan for f in plan.engram_tables}
+    return engram_tables(files.items())
+
+
+def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
+    present = {q: p for q, p in plans.items() if p is not None}
+    tables = plan_tables(present.values())
+    if not tables:
+        remember_listing(repo_id, [], {})
+        return
+    from hub.utils.gguf import bare_quant_alias
+    from hub.utils.gguf_plan import plan_for_variant
+
+    for key, plan in list(present.items()):
+        if "/" in key and plan.engram_shard and engram_table_precision(plan.engram_shard.path):
+            alias = bare_quant_alias(key).lower()
+            if plan_for_variant(plans, alias) is plan:
+                present[alias] = plan
+    remember_listing(
+        repo_id,
+        tables,
+        {q: p.engram_precision for q, p in present.items()},
+        scopes = {
+            q.lower(): p.engram_tables[0].path.rpartition("/")[0]
+            for q, p in present.items()
+            if p.engram_tables and p.engram_tables[0].path.count("/") > 1
+        },
+        external = [
+            q
+            for q, p in present.items()
+            if p.engram_shard and engram_table_precision(p.engram_shard.path)
+        ],
+    )
+
+
+def remembered_listing(
+    repo_id: str, quant: Optional[str] = None
+) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
     entry = _read_listings().get(repo_id.strip().lower())
     if not isinstance(entry, dict):
         return None
@@ -110,24 +170,56 @@ def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[s
         tables = engram_tables(
             (str(t["filename"]), int(t["size_bytes"])) for t in entry.get("tables") or ()
         )
+        if quant:
+            folder = (entry.get("scopes") or {}).get(quant.lower())
+            if folder:
+                tables = [t for t in tables if t.filename.rpartition("/")[0] == folder]
+            else:
+                paths = scoped_table_paths(quant, (t.filename for t in tables))
+                tables = [t for t in tables if t.filename in paths]
         own = {str(q): str(p) for q, p in (entry.get("own") or {}).items() if p}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
     return (tables, own) if tables else None
 
 
-def cached_engram_tables(snapshot: Path) -> list[Path]:
-    """Standalone Engram tables in a local Hub snapshot."""
-    folder = snapshot / ENGRAM_FOLDER
-    try:
-        entries = list(folder.iterdir()) if folder.is_dir() else []
-    except OSError:
+def external_table_precisions(repo_id: str) -> dict[str, str]:
+    entry = _read_listings().get(repo_id.strip().lower())
+    if not isinstance(entry, dict):
+        return {}
+    external, own = entry.get("external"), entry.get("own")
+    if not isinstance(external, list) or not isinstance(own, dict):
+        return {}
+    return {q: str(own[q]) for q in external if isinstance(q, str) and own.get(q)}
+
+
+def external_table_precision(repo_id: Optional[str], quant: Optional[str]) -> Optional[str]:
+    if not repo_id or not quant:
+        return None
+    return external_table_precisions(repo_id).get(quant.strip().lower())
+
+
+def cached_engram_tables(snapshot: Path, backbone: str = "") -> list[Path]:
+    if "/" in backbone:
+        path = Path(backbone)
+        if path.anchor or ".." in path.parts:
+            return []
+        for parent in path.parents:
+            tables = cached_engram_tables(snapshot / parent)
+            if tables:
+                return tables
         return []
-    return [
-        entry
-        for entry in entries
-        if engram_table_precision(f"{ENGRAM_FOLDER}/{entry.name}") and entry.is_file()
-    ]
+    tables: list[Path] = []
+    for name in ENGRAM_TABLE_FOLDERS:
+        folder = snapshot / name
+        try:
+            entries = sorted(folder.iterdir()) if folder.is_dir() else []
+        except OSError:
+            continue
+        tables += [
+            entry for entry in entries if engram_table_precision(str(entry)) and entry.is_file()
+        ]
+    return tables
 
 
 def _gguf_tensor_count(path: Path) -> Optional[int]:
@@ -173,10 +265,27 @@ def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
     return _table_shard_in(snapshots, table)
 
 
-def _cached_shards(snapshots: Sequence[Path]) -> Iterable[tuple[str, int]]:
+def _checkpoint_folder(backbone: str) -> str:
+    from hub.utils.gguf import _is_quant_directory
+
+    folder = backbone.rpartition("/")[0]
+    while folder and _is_quant_directory(folder.rsplit("/", 1)[-1]):
+        folder = folder.rpartition("/")[0]
+    return folder
+
+
+def _cached_shards(
+    snapshots: Sequence[Path], scope: Optional[str] = None
+) -> Iterable[tuple[str, int]]:
     for snapshot in snapshots:
         for folder, _dirs, names in sorted(os.walk(snapshot)):
-            if Path(folder).name == ENGRAM_FOLDER and Path(folder).parent == Path(snapshot):
+            if Path(folder).name in ENGRAM_TABLE_FOLDERS:
+                continue
+            if (
+                scope is not None
+                and _checkpoint_folder((Path(folder) / "_").relative_to(snapshot).as_posix())
+                != scope
+            ):
                 continue
             for name in sorted(names):
                 if _SHARD_RE.match(name):
@@ -192,19 +301,23 @@ def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[s
     if table.size_bytes <= 0:
         return None
     wanted = table.precision.upper()
+    scope = table.filename.rpartition("/")[0].rpartition("/")[0]
     return next(
         (
             path
-            for path, size in _cached_shards(snapshots)
+            for path, size in _cached_shards(snapshots, scope)
             if size == table.size_bytes and _ple_table_type(path) == wanted
         ),
         None,
     )
 
 
-def _any_table_shard(snapshots: Sequence[Path]) -> bool:
+def _any_table_shard(snapshots: Sequence[Path], backbone: str) -> bool:
     from hub.utils.gguf_lookup_tables import ple_only_local
-    return any(ple_only_local(path) for path, _size in _cached_shards(snapshots))
+    return any(
+        ple_only_local(path)
+        for path, _size in _cached_shards(snapshots, _checkpoint_folder(backbone))
+    )
 
 
 def _ple_table_type(path: str) -> Optional[str]:
@@ -226,21 +339,44 @@ def _ple_table_type(path: str) -> Optional[str]:
         return None
 
 
-def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
+def has_cached_alternate(repo_id: str, snapshot: Path, missing: str) -> bool:
+    match = ENGRAM_TABLE_RE.match(missing)
+    if not match:
+        return False
+    prefix = missing[: match.start("precision")]
+    listing = remembered_listing(repo_id)
+    if not listing:
+        return False
+    sizes = {t.filename: t.size_bytes for t in listing[0]}
+    for path in cached_engram_tables((snapshot / missing).parent.parent):
+        name = path.relative_to(snapshot).as_posix()
+        table = ENGRAM_TABLE_RE.match(name)
+        if not table or name not in sizes or name[: table.start("precision")] != prefix:
+            continue
+        try:
+            if path.stat().st_size == sizes[name]:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _shard_tables(snapshots: Sequence[Path], scope: Optional[str] = None) -> dict[str, int]:
     """Tables cached only as some quant's shard, for loads with no Hub listing."""
     tables: dict[str, int] = {}
-    for path, size in _cached_shards(snapshots):
+    for path, size in _cached_shards(snapshots, scope):
         precision = _ple_table_type(path)
         if precision:
             stem = os.path.basename(path)[: -len(".gguf")]
-            tables.setdefault(f"{ENGRAM_FOLDER}/{stem}-engram-{precision}.gguf_file", size)
+            folder = f"{scope}/{ENGRAM_FOLDER}" if scope else ENGRAM_FOLDER
+            tables.setdefault(f"{folder}/{stem}-engram-{precision}.gguf_file", size)
     return tables
 
 
 def standalone_table_cached(repo_id: str, precision: str) -> bool:
     wanted = precision.strip().upper()
     return any(
-        (engram_table_precision(f"{ENGRAM_FOLDER}/{entry.name}") or "").upper() == wanted
+        (engram_table_precision(str(entry)) or "").upper() == wanted
         for snapshot in repo_snapshots(repo_id)
         for entry in cached_engram_tables(snapshot)
     )
@@ -248,16 +384,25 @@ def standalone_table_cached(repo_id: str, precision: str) -> bool:
 
 def builtin_table_precisions(repo_id: str) -> set[str]:
     listing = remembered_listing(repo_id)
-    own = {p.upper() for p in listing[1].values()} if listing else set()
+    external = external_table_precisions(repo_id) if listing else {}
+    own = {p.upper() for q, p in listing[1].items() if q not in external} if listing else set()
     shards = _shard_tables(repo_snapshots(repo_id))
     return own | {(engram_table_precision(name) or "").upper() for name in shards}
 
 
-def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
+def cached_sizes(
+    repo_id: str,
+    split: Sequence[str],
+    backbone: str = "",
+) -> dict[str, int]:
     sizes: dict[str, int] = {}
     snapshots = repo_snapshots(repo_id)
+    backbone = backbone or (split[0] if split else "")
     for snapshot in snapshots:
-        names = [*split, *(f"{ENGRAM_FOLDER}/{t.name}" for t in cached_engram_tables(snapshot))]
+        names = [
+            *split,
+            *(t.relative_to(snapshot).as_posix() for t in cached_engram_tables(snapshot, backbone)),
+        ]
         for name in names:
             if name not in sizes:
                 try:
@@ -265,7 +410,7 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
                 except OSError:
                     continue
     have = {(engram_table_precision(name) or "").upper() for name in sizes}
-    for name, size in _shard_tables(snapshots).items():
+    for name, size in _shard_tables(snapshots, _checkpoint_folder(backbone)).items():
         precision = (engram_table_precision(name) or "").upper()
         if precision not in have:
             have.add(precision)
@@ -282,7 +427,10 @@ def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
         return False
     repo_id = root.parent.parent.name[len("models--") :].replace("--", "/")
     snapshots = [root, *(s for s in repo_snapshots(repo_id) if s != root)]
-    if not any(map(cached_engram_tables, snapshots)) and not _any_table_shard(snapshots):
+    backbone = present[0].relative_to(root).as_posix()
+    if not any(cached_engram_tables(s, backbone) for s in snapshots) and not _any_table_shard(
+        snapshots, backbone
+    ):
         return False
     from utils.models.gguf_metadata import read_gguf_ints
 
@@ -300,11 +448,17 @@ def find_engram_table(
     return next((t for t in tables if t.precision.upper() == wanted), None)
 
 
-def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
-    listing = remembered_listing(repo_id)
+def estimate_table_bytes(
+    repo_id: str,
+    precision: str,
+    quant: Optional[str] = None,
+) -> Optional[int]:
+    listing = remembered_listing(repo_id, quant) if quant else remembered_listing(repo_id)
     table = find_engram_table(listing[0], precision) if listing else None
     if table is None:
-        table = find_engram_table(engram_tables(cached_sizes(repo_id, []).items()), precision)
+        table = find_engram_table(
+            engram_tables(cached_sizes(repo_id, [], quant or "").items()), precision
+        )
     return table.size_bytes if table else None
 
 

@@ -128,9 +128,15 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
+    external_table_precision,
     find_engram_table,
+    scoped_table_paths,
 )
-from core.inference.model_ids import hf_cache_repo_id, is_qwen3_instruct_2507
+from core.inference.model_ids import (
+    hf_cache_relative_path,
+    hf_cache_repo_id,
+    is_qwen3_instruct_2507,
+)
 from core.inference.lookup_tables import (
     HOST_FORCED_TABLE_ARCHS as _HOST_FORCED_TABLE_ARCHS,
     HOST_FORCED_TABLE_MARKER as _HOST_FORCED_TABLE_MARKER,
@@ -5213,7 +5219,7 @@ def _is_companion_gguf_path(path: str) -> bool:
         return False
     if "mmproj" in p:
         return True
-    if _gguf_names.is_imatrix_filename(p):
+    if _gguf_names.is_imatrix_filename(p) or _gguf_names.is_engram_table_path(path):
         return True
     return _gguf_names.is_mtp_drafter_path(path)
 
@@ -7156,6 +7162,48 @@ def _resolve_variant_gguf_files(
     return gguf_filename, gguf_extra_shards
 
 
+def _default_engram_precision(
+    hf_repo: Optional[str],
+    hf_variant: Optional[str],
+    gguf_path: Optional[str],
+    extra_args: Optional[Sequence[str]] = None,
+) -> Optional[str]:
+    if os.environ.get("LLAMA_ARG_SHARD") or _extra_args_set_any_flag(
+        extra_args, {"--ple", "--shard"}
+    ):
+        return None
+    repo = hf_repo or hf_cache_repo_id(gguf_path)
+    quant = hf_variant
+    if not quant and repo and gguf_path:
+        from utils.models.model_config import _gguf_variant_key
+        relative = hf_cache_relative_path(gguf_path)
+        quant = _gguf_variant_key(relative) if relative else None
+    precision = external_table_precision(repo, quant)
+    if precision or not repo or not gguf_path or not _SHARD_FULL_RE.match(gguf_path):
+        return precision
+
+    # A manually populated Hub snapshot may predate the first online listing.
+    from core.inference.engram_tables import cached_engram_tables
+    from utils.models.model_config import _engram_table_shard_skipped
+
+    snapshot = _snapshot_dir_of(gguf_path)
+    cached = (
+        cached_engram_tables(snapshot, hf_cache_relative_path(gguf_path) or "") if snapshot else []
+    )
+    if cached and _engram_table_shard_skipped(Path(gguf_path)):
+        try:
+            choices = engram_tables(
+                (p.relative_to(snapshot).as_posix(), p.stat().st_size)
+                for p in cached
+                if p.parent.name == "ngram"
+            )
+        except OSError:
+            return None
+        if choices:
+            return choices[0].precision
+    return None
+
+
 @dataclass(frozen = True)
 class EngramSwap:
     table: EngramTable
@@ -7288,6 +7336,7 @@ def _resolve_engram_swap(
         hf_repo, hf_variant, hf_token, files = listing
     )
     split = [gguf_filename, *shards] if gguf_filename else []
+    backbone = hf_cache_relative_path(load_path) or gguf_filename or ""
     if info is not None:
         sizes = {
             sibling.rfilename: int(getattr(sibling, "size", 0) or 0)
@@ -7295,8 +7344,9 @@ def _resolve_engram_swap(
             if sibling.rfilename in split or engram_table_precision(sibling.rfilename)
         }
     else:
-        sizes = cached_sizes(hf_repo, split)
-    tables = engram_tables(sizes.items())
+        sizes = cached_sizes(hf_repo, split, backbone)
+    scoped = scoped_table_paths(backbone, sizes)
+    tables = engram_tables((name, size) for name, size in sizes.items() if name in scoped)
     table = find_engram_table(tables, precision)
     if table is None:
         available = ", ".join(t.precision for t in tables)
@@ -7309,7 +7359,7 @@ def _resolve_engram_swap(
     bundled = bundled_table(((name, sizes.get(name, 0)) for name in split), tables)
     if bundled is not None and bundled[1].precision == table.precision:
         return None
-    if bundled is None and len(split) == 1:
+    if bundled is None and len(split) == 1 and not _SHARD_FULL_RE.match(split[0]):
         own = _single_file_bundled_table(
             hf_repo, hf_variant, split[0], sizes.get(split[0]), hf_token, tables, offline, load_path
         )
@@ -45760,6 +45810,12 @@ class LlamaCppBackend:
         engram_swap: Optional[EngramSwap] = None
         # A cached Hub quant loaded by path keeps its repo's tables.
         engram_repo = hf_repo or hf_cache_repo_id(intent.gguf_path)
+        if not engram_precision:
+            engram_precision = _default_engram_precision(
+                hf_repo, hf_variant, intent.gguf_path, intent.extra_args
+            )
+            if engram_precision:
+                intent = replace(intent, engram_precision = engram_precision)
         _fetched = getattr(_AS_AUTO_PLAN.plan, "fetched", None)
         if _fetched is not None:
             engram_swap = _fetched["engram_swap"]
@@ -67319,7 +67375,10 @@ class LlamaCppBackend:
         ):
             return False
         # Engram table is weight data; load_model already maps the quant's own table to none.
-        if (intent.engram_precision or "").upper() != (
+        wanted_engram = intent.engram_precision or _default_engram_precision(
+            intent.hf_repo, intent.hf_variant, intent.gguf_path, intent.extra_args
+        )
+        if (wanted_engram or "").upper() != (
             getattr(self, "_engram_precision", None) or ""
         ).upper():
             return False

@@ -26,6 +26,18 @@ def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 
 
+ENGRAM_TABLE_FOLDERS = ("engram", "ngram")
+ENGRAM_TABLE_RE = re.compile(
+    r"^(?:.*/)?(?P<folder>engram|ngram)/[^/]+-(?P=folder)-"
+    r"(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
+    re.IGNORECASE,
+)
+
+
+def is_engram_table_path(path: str) -> bool:
+    return ENGRAM_TABLE_RE.match(str(path).replace("\\", "/")) is not None
+
+
 IMATRIX_TOKEN_RE = re.compile(r"^imatrix(?:[._\-]|$)|[._\-]imatrix$", re.IGNORECASE)
 # A quant label before imatrix marks weights, not calibration files.
 IMATRIX_WEIGHTED_RE = re.compile(

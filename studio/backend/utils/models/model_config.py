@@ -2331,6 +2331,7 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
     for entry in tree_entries(directory) if recursive else folder_entries(directory):
         if (
             _is_gguf_filename(entry.name)
+            and not _gguf_names.is_engram_table_path(str(entry.path))
             and entry.is_file()
             and not is_appledouble_metadata(entry.path)
         ):
@@ -2952,6 +2953,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             _is_mmproj(p.name)
             or _is_local_mtp_drafter(p, root, rel)
             or _is_imatrix_path(p.name)
+            or _gguf_names.is_engram_table_path(rel)
             or _is_big_endian_gguf_path(rel, quant)
             # Identified positively so an unreadable file still reaches the lock window below.
             or is_appledouble_metadata(p)
@@ -3401,7 +3403,14 @@ def list_gguf_variants(
     from hub.utils.gguf import drop_shadowed_appledouble_siblings
 
     # Drop AppleDouble sidecars, else they are advertised as the variant at their size.
-    for sibling in drop_shadowed_appledouble_siblings(list(info.siblings)):
+    siblings = drop_shadowed_appledouble_siblings(list(info.siblings))
+    from core.inference.engram_tables import remember_plans
+    from hub.utils.gguf_plan import build_gguf_variant_plans
+
+    if siblings:
+        has_tables = any(_gguf_names.is_engram_table_path(s.rfilename) for s in siblings)
+        remember_plans(repo_id, build_gguf_variant_plans(siblings, repo_id) if has_tables else {})
+    for sibling in siblings:
         fname = sibling.rfilename
         if not fname.lower().endswith(".gguf"):
             continue
@@ -3412,7 +3421,7 @@ def list_gguf_variants(
             continue
         if _is_mtp_drafter(fname):
             continue
-        if _is_imatrix_path(fname):
+        if _is_imatrix_path(fname) or _gguf_names.is_engram_table_path(fname):
             continue
 
         label = _extract_quant_label(fname)
@@ -3891,6 +3900,7 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                     _is_mmproj(fname)
                     or _is_mtp_drafter(fname)
                     or _is_imatrix_path(fname)
+                    or _gguf_names.is_engram_table_path(fname)
                     or _is_big_endian_gguf_path(fname, quant)
                 ):
                     continue

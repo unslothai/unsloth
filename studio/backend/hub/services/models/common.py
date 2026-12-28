@@ -22,6 +22,7 @@ from hub.schemas.inventory import (
 )
 from hub.utils.gguf import (
     gguf_variant_key,
+    is_engram_table_path as _is_engram_table_path,
     is_gguf_filename as _is_gguf_filename,
     is_imatrix_filename as _is_imatrix_filename,
     is_mmproj_filename as _is_mmproj_filename,
@@ -85,11 +86,7 @@ def _is_model_directory(d: Path) -> bool:
         if suffix == ".safetensors":
             return True
         if suffix == ".gguf":
-            return (
-                "mmproj" not in f.name.lower()
-                and not _is_mtp_drafter_path(f.name)
-                and not _is_imatrix_filename(f.name)
-            )
+            return _is_main_gguf_file(f)
         if suffix == ".bin":
             name = f.name.lower()
             return (
@@ -730,7 +727,12 @@ def _is_main_gguf_filename(name: str) -> bool:
         and not _is_mmproj_filename(name)
         and not _is_mtp_drafter_path(name)
         and not _is_imatrix_filename(name)
+        and not _is_engram_table_path(name)
     )
+
+
+def _is_main_gguf_file(path: Path) -> bool:
+    return _is_main_gguf_filename(path.name) and not _is_engram_table_path(str(path))
 
 
 def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
@@ -773,7 +775,7 @@ def _iter_hf_cache_model_files(path: Path) -> list[Path]:
     if not scan_is_dir(path):
         return files
     if any(
-        _is_main_gguf_filename(entry.name)
+        _is_main_gguf_file(entry)
         or _is_transformers_safetensors_weight_file(entry)
         or _is_checkpoint_weight_file(entry)
         for entry in drop_appledouble_metadata(files)
@@ -810,7 +812,7 @@ def _main_gguf_files(path: Path, *, include_symlinks: bool = False) -> list[Path
     return [
         entry
         for entry in _iter_immediate_files(path, include_symlinks = include_symlinks)
-        if _is_main_gguf_filename(entry.name)
+        if _is_main_gguf_file(entry)
         and not is_appledouble_metadata(entry)
         and not is_image_lora_file(entry)
     ]
@@ -997,7 +999,7 @@ def _classify_local_path(
     # A loose mmproj, MTP drafter or imatrix is not a model of its own.
     if (
         _is_gguf_filename(scan_path.name)
-        and not _is_main_gguf_filename(scan_path.name)
+        and not _is_main_gguf_file(scan_path)
         and scan_path.is_file()
     ):
         return []

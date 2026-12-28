@@ -32,14 +32,24 @@ def _looks_like_path(identifier: str) -> bool:
     return False
 
 
-def hf_cache_repo_id(path: Optional[str]) -> Optional[str]:
+def _hf_cache_parts(path: Optional[str]) -> Optional[tuple[str, list[str]]]:
     if not path:
         return None
     parts = str(path).replace("\\", "/").split("/")
     for index, part in enumerate(parts):
         if part.startswith("models--") and parts[index + 1 : index + 2] == ["snapshots"]:
-            return part[len("models--") :].replace("--", "/")
+            return part[len("models--") :].replace("--", "/"), parts[index + 3 :]
     return None
+
+
+def hf_cache_repo_id(path: Optional[str]) -> Optional[str]:
+    found = _hf_cache_parts(path)
+    return found[0] if found else None
+
+
+def hf_cache_relative_path(path: Optional[str]) -> Optional[str]:
+    found = _hf_cache_parts(path)
+    return ("/".join(found[1]) or None) if found else None
 
 
 def public_model_id(identifier: Optional[str]) -> Optional[str]:

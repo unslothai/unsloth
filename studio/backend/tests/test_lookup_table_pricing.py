@@ -879,7 +879,7 @@ class TestEstimate:
         _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
         config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/engram-gguf")
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
-        sizes = {(config.gguf_cache_repo, "BF16"): 2 * FLASH_NEXT_TABLE}
+        sizes = {(config.gguf_cache_repo, "BF16", None): 2 * FLASH_NEXT_TABLE}
         monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
 
         def estimate(precision, *overrides):
@@ -897,6 +897,41 @@ class TestEstimate:
         assert estimate("BF16").gpu_bytes - quote.gpu_bytes == tensors["blk.0.attn_q.weight"]
         missing = estimate("Q8_0")
         assert not missing.available and missing.reason == "unsizable"
+
+    def test_estimate_memory_prices_the_default_table_of_an_external_quant(
+        self, breakdown, tmp_path, monkeypatch
+    ):
+        from core.inference import engram_tables
+        from core.inference import llama_cpp as lc
+        from models.inference import EstimateMemoryRequest
+
+        main = _flash_next(tmp_path)
+        tensors = ri.get_llama_cpp_backend()._gguf_tensor_table(main)
+        file_bytes = sum(tensors.values()) + os.path.getsize(main)
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / GIB)
+        _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
+        config = SimpleNamespace(
+            gguf_file = main,
+            is_gguf = True,
+            gguf_cache_repo = "org/ngram-gguf",
+            gguf_variant = "IQ3_XXS",
+        )
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        monkeypatch.setattr(
+            lc,
+            "external_table_precision",
+            lambda repo, quant: "BF16" if (repo, quant) == ("org/ngram-gguf", "IQ3_XXS") else None,
+        )
+        sizes = {("org/ngram-gguf", "BF16", "IQ3_XXS"): 2 * FLASH_NEXT_TABLE}
+        monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
+        request = EstimateMemoryRequest(
+            model_path = "org/ngram-gguf",
+            n_ctx = 4096,
+            llama_extra_args = ["--lazy-mode", "off", "--no-op-offload"],
+        )
+        quote = asyncio.run(ri.estimate_memory(request, current_subject = "test"))
+        assert quote.available
+        assert quote.lookup_table_bytes == 2 * FLASH_NEXT_TABLE
 
     def test_lazy_mode_off_keeps_it_resident_but_still_off_the_gpu(self, breakdown):
         b = breakdown(llama_extra_args = ["-lzm", "off"])

@@ -309,6 +309,7 @@ except ImportError:
         resolve_output_dir,
         resolve_export_dir,
     )
+from utils.gguf_names import is_engram_table_path as _is_engram_table_path
 
 from models import (
     CheckpointInfo,
@@ -2778,7 +2779,11 @@ def _delete_gguf_variant_files(
 
     weights: list[tuple[Path, str]] = []
     for path in root.rglob("*"):
-        if not path.is_file() or not _is_main_gguf_filename(path.name):
+        if (
+            not path.is_file()
+            or not _is_main_gguf_filename(path.name)
+            or _is_engram_table_path(str(path))
+        ):
             continue
         if is_appledouble_metadata(path):
             continue
@@ -4235,6 +4240,7 @@ def _is_main_gguf_filename(name: str) -> bool:
         and not _is_mmproj_filename(name)
         and not _is_mtp_drafter(name)
         and not _is_imatrix_path(name)
+        and not _is_engram_table_path(name)
     )
 
 

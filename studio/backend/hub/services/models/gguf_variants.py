@@ -28,7 +28,11 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
+    external_table_precisions,
+    plan_tables,
+    scoped_table_paths,
     remember_listing,
+    remember_plans,
     remembered_listing,
     standalone_table_cached,
 )
@@ -272,21 +276,36 @@ def _with_remembered_engram(
     if remembered is None:
         return response
     tables, own_by_quant = remembered
-    cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
+    external = external_table_precisions(repo_id)
+    cached = {t.filename: cached_table_path(repo_id, t) is not None for t in tables}
     # Without the Hub only a cached table or a quant's own one can load.
     on_disk = {(v.quant or "").lower() for v in response.variants if v.downloaded or v.partial}
     owns = {own_by_quant.get(q) for q in on_disk}
-    tables = [t for t in tables if cached[t.precision] or t.precision in owns]
+    tables = [t for t in tables if cached[t.filename] or t.precision in owns]
     variants = []
     for v in response.variants:
         own = own_by_quant.get((v.quant or "").lower())
         if own is None or v.engram_precision or (v.quant or "").lower() not in on_disk:
             variants.append(v)
             continue
-        ready = [p for p, hit in cached.items() if hit and p != own] if v.downloaded else []
-        if v.downloaded and _all_shards_cached(repo_id, v.filename, pinned_to):
+        paths = scoped_table_paths(v.filename, cached)
+        hits = [t.precision for t in tables if t.filename in paths and cached[t.filename]]
+        ready = [p for p in hits if p != own] if v.downloaded else []
+        if v.downloaded and (
+            own in hits
+            if v.quant.lower() in external
+            else _all_shards_cached(repo_id, v.filename, pinned_to)
+        ):
             ready.insert(0, own)
-        variants.append(v.model_copy(update = {"engram_precision": own, "engram_ready": ready}))
+        variants.append(
+            v.model_copy(
+                update = {
+                    "engram_precision": own,
+                    "engram_ready": ready,
+                    "engram_table_files": sorted(paths),
+                }
+            )
+        )
     return response.model_copy(
         update = {
             "variants": variants,
@@ -295,8 +314,9 @@ def _with_remembered_engram(
                     precision = t.precision,
                     filename = t.filename,
                     size_bytes = t.size_bytes,
-                    downloaded = cached[t.precision],
-                    deletable = standalone_table_cached(repo_id, t.precision),
+                    downloaded = cached[t.filename],
+                    deletable = "/" not in t.filename.rpartition("/")[0]
+                    and standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -732,7 +752,11 @@ def _local_main_gguf_blobs_by_quant(
                 continue
             if _is_imatrix_filename(normalized):
                 continue
-            if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
+            if (
+                engram_table_precision(normalized)
+                or _is_mmproj_filename(normalized)
+                or _is_mtp_drafter_path(normalized)
+            ):
                 companion_blobs.setdefault(normalized, set()).update(
                     str(blob) for blob in hashes if blob
                 )
@@ -775,6 +799,7 @@ def _variant_update_available_from_requirement(
         path = str(expected.path).replace("\\", "/")
         if not (
             is_main_gguf_variant_path(path, variant)
+            or (expected == requirement.engram_shard and path in local_by_posix)
             or _is_mmproj_filename(path)
             or _is_mtp_drafter_path(path)
         ):
@@ -2061,16 +2086,25 @@ async def _with_single_file_engram(
                 tasks[task] = index
             for task, value in zip(tasks, await asyncio.gather(*tasks)):
                 found[tasks[task]] = int(value or 0)
-        cached_tables = [t.precision for t in details if t.downloaded]
         own_by_quant: dict[str, str] = {}
         for index, table_bytes in found.items():
-            table = single_file_bundled_table(table_bytes, tables)
+            v = variants[index]
+            paths = scoped_table_paths(v.filename, (t.filename for t in tables))
+            table = single_file_bundled_table(
+                table_bytes, [t for t in tables if t.filename in paths]
+            )
             if table is None:
                 continue
-            v = variants[index]
+            cached_tables = [t.precision for t in details if t.downloaded and t.filename in paths]
             own = table.precision
             ready = [own, *(p for p in cached_tables if p != own)] if v.downloaded else []
-            variants[index] = v.model_copy(update = {"engram_precision": own, "engram_ready": ready})
+            variants[index] = v.model_copy(
+                update = {
+                    "engram_precision": own,
+                    "engram_ready": ready,
+                    "engram_table_files": sorted(paths),
+                }
+            )
             own_by_quant[str(v.quant or "").lower()] = own
         if not own_by_quant:
             return answer
@@ -2745,6 +2779,7 @@ async def get_gguf_variants_answer(
                         _is_mmproj_filename(f.name)
                         or _is_mtp_drafter_path(rel)
                         or _is_imatrix_filename(f.name)
+                        or engram_table_precision(rel)
                     ):
                         continue
                     q = gguf_variant_key(rel)
@@ -2752,7 +2787,6 @@ async def get_gguf_variants_answer(
                         continue
                     q = q.lower()
                     by_quant[q] = by_quant.get(q, 0) + size
-                # Standalone Engram tables are not .gguf, so the walk above skips them.
                 for f in cached_engram_tables(snap):
                     try:
                         by_filename[f.relative_to(snap).as_posix().lower()] = f.stat().st_size
@@ -2768,14 +2802,22 @@ async def get_gguf_variants_answer(
             )
             for v in variants
         }
-        if any(req is None for req in requirements_by_quant.values()):
+        refresh_tables = bool(siblings) and (
+            any(req and req.engram_tables for req in requirements_by_quant.values())
+            or any(engram_table_precision(getattr(s, "rfilename", "")) for s in siblings)
+        )
+        if refresh_tables or any(req is None for req in requirements_by_quant.values()):
             fetched_requirements = _gguf_all_variant_requirements(
                 repo_id, hf_token, siblings = siblings
             )
             for v in variants:
                 key = v.quant.lower()
-                if requirements_by_quant.get(key) is None:
+                if refresh_tables or requirements_by_quant.get(key) is None:
                     requirements_by_quant[key] = fetched_requirements.get(key)
+
+        repo_tables = plan_tables(requirements_by_quant.values())
+        if siblings and _is_valid_repo_id(repo_id):
+            remember_plans(repo_id, requirements_by_quant)
 
         def _filenames_cached_in_snapshot(
             by_filename: dict[str, int], filenames: frozenset[str], expected_size: int
@@ -2890,6 +2932,9 @@ async def get_gguf_variants_answer(
         def _is_fully_downloaded(variant) -> bool:
             quant = variant.quant.lower()
             requirement = requirements_by_quant.get(quant)
+            if requirement and requirement.engram_shard in requirement.engram_tables:
+                # The backbone alone meets the quant byte count even without a table.
+                return bool(_engram_ready(requirement, False))
             # Non-mmproj drafters must be present, else the loader fetches gigabytes with no Downloads row.
             companions = _non_mmproj_companions(requirement)
             if (
@@ -2953,6 +2998,8 @@ async def get_gguf_variants_answer(
             try:
                 requirement = requirements_by_quant.get(variant.quant.lower())
                 variant_hashes = requirement.main_hashes if requirement is not None else None
+                if requirement and requirement.engram_shard in requirement.engram_tables:
+                    variant_hashes = variant_hashes - {requirement.engram_shard.sha256}
                 if variant_hashes is None and incomplete_hashes:
                     variant_hashes = gguf_variant_blob_hashes(
                         repo_id,
@@ -3017,8 +3064,9 @@ async def get_gguf_variants_answer(
             own = requirement.engram_precision if requirement is not None else None
             if own is None:
                 return []
-            ready = [own] if downloaded else []
             shard = requirement.engram_shard
+            external = shard in requirement.engram_tables
+            ready = [own] if downloaded and not external else []
             rest = frozenset(name for name in requirement.main_filenames if name != shard.path)
             companions = _non_mmproj_companions(requirement)
             backbone = any(
@@ -3031,6 +3079,8 @@ async def get_gguf_variants_answer(
                 not requirement.mmproj_filenames or _any_mmproj_cached(requirement.mmproj_filenames)
             )
             if backbone:
+                if external and _table_cached(shard.path, shard.size):
+                    ready.append(own)
                 ready += [
                     precision
                     for table in requirement.engram_tables
@@ -3046,6 +3096,7 @@ async def get_gguf_variants_answer(
             return size > 0 and any(
                 r is not None
                 and r.engram_shard is not None
+                and any(t.path == table_path for t in r.engram_tables)
                 and (r.engram_precision or "").upper() == precision
                 and int(r.engram_shard.size or 0) == size
                 and any(
@@ -3219,13 +3270,10 @@ async def get_gguf_variants_answer(
                     requirement.engram_precision if requirement is not None else None
                 ),
                 engram_ready = engram_ready,
+                engram_table_files = [t.path for t in requirement.engram_tables]
+                if requirement and requirement.engram_tables
+                else None,
             )
-
-        engram_files = next(
-            (r.engram_tables for r in requirements_by_quant.values() if r and r.engram_tables),
-            (),
-        )
-        repo_tables = engram_tables((f.path, int(f.size or 0)) for f in engram_files)
 
         def _drafter_kinds() -> Optional[list[str]]:
             if siblings is None:
@@ -3236,12 +3284,6 @@ async def get_gguf_variants_answer(
                 found.update(separate_drafter_kinds(names, repo_id))
             return sorted(found)
 
-        if repo_tables and siblings is not None and _is_valid_repo_id(repo_id):
-            remember_listing(
-                repo_id,
-                repo_tables,
-                {q: r.engram_precision for q, r in requirements_by_quant.items() if r},
-            )
         return GgufVariantsResponse(
             repo_id = repo_id,
             variants = [_variant_detail(v) for v in variants],
@@ -3256,6 +3298,7 @@ async def get_gguf_variants_answer(
                     size_bytes = table.size_bytes,
                     downloaded = _table_cached(table.filename, table.size_bytes),
                     deletable = cache_reads_authorized
+                    and "/" not in table.filename.rpartition("/")[0]
                     and standalone_table_cached(repo_id, table.precision),
                 )
                 for table in repo_tables

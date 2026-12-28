@@ -79,6 +79,7 @@ class Manifest:
     version: int = _LEGACY_MANIFEST_VERSION
     commit_hash: Optional[str] = None
     metadata_derived: bool = False
+    default_engram_precision: Optional[str] = None
 
 
 class VariantState:
@@ -245,6 +246,7 @@ def _manifest_from_payload(
         version = version,
         commit_hash = commit_hash if metadata_derived else None,
         metadata_derived = metadata_derived,
+        default_engram_precision = _payload_text(data.get("default_engram_precision")),
     )
 
 
@@ -448,6 +450,7 @@ def write_manifest(
     hub_cache: Optional[str | Path] = None,
     commit_hash: Optional[str] = None,
     metadata_derived: bool = False,
+    default_engram_precision: Optional[str] = None,
     _schema_version: int = _LEGACY_MANIFEST_VERSION,
 ) -> bool:
     """Best-effort: callers must not treat False (write failure) as fatal."""
@@ -484,6 +487,8 @@ def write_manifest(
         "commit_hash": normalized_commit if metadata_attestation else None,
         "metadata_derived": metadata_attestation,
     }
+    if default_engram_precision:
+        payload["default_engram_precision"] = default_engram_precision
     return _atomic_write_json(path, payload)
 
 
@@ -899,6 +904,21 @@ def verify_against_disk(manifest: Manifest, snapshot_dir: Path) -> VerifyResult:
         ok = not missing and not mismatched,
         missing = tuple(missing),
         size_mismatched = tuple(mismatched),
+    )
+
+
+def cached_variant_complete(manifest: Manifest, snapshot: Path) -> bool:
+    """The inventory can use another table; transfer verification must stay exact."""
+    check = verify_against_disk(manifest, snapshot)
+    if check.ok or not getattr(manifest, "default_engram_precision", None):
+        return check.ok
+    if check.size_mismatched or len(check.missing) != 1:
+        return False
+    from core.inference.engram_tables import has_cached_alternate
+
+    missing = check.missing[0]
+    return expected_path_is_safe(missing) and has_cached_alternate(
+        manifest.repo_id, snapshot, missing
     )
 
 

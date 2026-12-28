@@ -73,6 +73,7 @@ test("only a deletable row that is not the selected table gets the trash button"
     page,
     /const deletable =\s*isAccountOwner &&\s*downloaded &&\s*e\.deletable === true &&\s*!sameEngramPrecision\(e\.precision, selected\);/,
   );
+  assert.match(page, /sameEngramPrecision\(e\.precision, own\)\s*&&\s*e\.deletable !== true/);
   assert.match(page, /aria-keyshortcuts=\{deletable \? "Delete" : undefined\}/);
   assert.match(page, /if \(ev\.key !== "Delete"\) return;[\s\S]{0,120}setPendingDelete\(e\);/);
   assert.match(page, /\{deletable && \(/);

@@ -362,13 +362,15 @@ def _repo_gguf_blob_map(
     snapshot_hashes = None,
 ) -> dict[str, set[str]]:
     """Keeps a SET of identities per file across revisions, old and new blobs both."""
+    from utils.gguf_names import is_engram_table_path
+
     blob_map: dict[str, set[str]] = {}
     repo_path = getattr(repo_info, "repo_path", None)
     for revision in repo_info.revisions:
         for f in cached_repo_files(revision):
             name = _cached_repo_file_name(f)
             if include_companions:
-                if not _is_gguf_filename(name):
+                if not (_is_gguf_filename(name) or is_engram_table_path(name)):
                     continue
             elif not _is_main_gguf_filename(name):
                 continue

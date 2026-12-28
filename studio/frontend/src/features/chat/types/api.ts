@@ -175,6 +175,7 @@ export interface GgufVariantDetail {
   dependency_key?: string | null;
   engram_precision?: string | null;
   engram_ready?: string[];
+  engram_table_files?: string[] | null;
 }
 
 export interface EngramTableDetail {

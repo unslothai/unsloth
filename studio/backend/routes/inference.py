@@ -204,6 +204,7 @@ from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
     _auto_dflash_enabled,
+    _default_engram_precision,
     _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
@@ -25751,15 +25752,24 @@ async def estimate_memory(
             pinned_gpu_ids, _cached_inference_devices(), tensor_parallel = tensor_split
         )
         engram_table_bytes = None
-        if request.engram_precision:
+        config_repo = getattr(config, "gguf_hf_repo", None) or getattr(
+            config, "gguf_cache_repo", None
+        )
+        table_variant = request.gguf_variant or getattr(config, "gguf_variant", None)
+        engram_precision = request.engram_precision or _default_engram_precision(
+            config_repo,
+            table_variant,
+            gguf_path,
+            request.llama_extra_args,
+        )
+        if engram_precision:
             from core.inference.engram_tables import estimate_table_bytes
+            from core.inference.model_ids import hf_cache_relative_path
 
-            repo = (
-                getattr(config, "gguf_hf_repo", None)
-                or getattr(config, "gguf_cache_repo", None)
-                or _snapshot_repo_or_self(model_identifier, require_cache = True)
+            repo = config_repo or _snapshot_repo_or_self(model_identifier, require_cache = True)
+            engram_table_bytes = estimate_table_bytes(
+                repo, engram_precision, hf_cache_relative_path(gguf_path) or table_variant
             )
-            engram_table_bytes = estimate_table_bytes(repo, request.engram_precision)
             if engram_table_bytes is None:
                 return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(
