@@ -16783,7 +16783,7 @@ def _card24_reserve_mib(
     if (
         arch not in _QWEN4_ARCHS
         or not (timed or fused and model.startswith(_QWEN4_Q4_K_M))
-        # A shorter context was timed on an RTX 4090 and on an RTX 3090 with at least 22 GiB free.
+        # A shorter context was timed on an RTX 4090 and on an RTX 3090 with over 22 GiB free.
         or ctx <= (0 if short else _CARD24_DFLASH_MIN_CTX)
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
