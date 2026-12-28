@@ -264,6 +264,40 @@ def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, 
     assert seen(ALICE)[:2] == (["two"], TWO)
 
 
+def test_a_status_read_during_a_change_never_names_the_old_lora(engine, monkeypatch):
+    from utils.account_context import run_as
+
+    _draw(engine, TWO)
+    check, asked = dl.hidden_loras, []
+
+    def meanwhile(brought):
+        ids = check(brought)
+        if not asked:
+            run_as(ALICE, _draw, engine, ONE)
+        asked.append(ids)
+        return ids
+
+    monkeypatch.setattr(dl, "may_use", lambda lora_id: lora_id == "one")
+    monkeypatch.setattr(dl, "hidden_loras", meanwhile)
+    status = run_as(ALICE, engine.status)
+    assert _used(engine) == ONE and asked[0] == {"two"}
+    assert (status["baked_loras"], status["baked_lora_specs"]) == (
+        [HIDDEN],
+        [{"id": HIDDEN, "weight": 1.0}],
+    )
+
+
+def test_a_folder_that_cannot_be_read_hides_the_name(engine, monkeypatch):
+    from utils.account_context import run_as
+
+    def broken(**_):
+        raise PermissionError("loras")
+
+    monkeypatch.setattr(dl, "list_loras", broken)
+    assert run_as(ALICE, engine.status)["baked_loras"] == [HIDDEN]
+    assert engine.status()["baked_loras"] == ["one"]
+
+
 def test_accounts_in_one_batch_do_not_record_the_leaders_lora_name(engine):
     from core.inference.image_request_batching import _Member, _split
 

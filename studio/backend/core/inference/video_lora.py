@@ -25,7 +25,8 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
-LOADED_BY_ATTR = "_unsloth_loras_loaded_by"
+# id -> account that brought it
+ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
@@ -1573,7 +1574,10 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
-    setattr(pipe, LOADED_BY_ATTR, current_account_id())
+    # A change in place can leave out a LoRA that another account brought; the model still holds it.
+    me = current_account_id()
+    brought = {i: me for (i, _w) in normalize_specs(specs)}
+    setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
 
 
 def visible_loras(pipe: Any) -> dict[str, Any]:
@@ -1583,12 +1587,15 @@ def visible_loras(pipe: Any) -> dict[str, Any]:
 
     specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
     names, switchable = baked_lora_names(pipe), switchable_loras(pipe)
-    account = getattr(pipe, LOADED_BY_ATTR, None)
-    ids = hidden_loras((spec["id"], account) for spec in specs)
+    baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
+    brought = getattr(pipe, ACCOUNTS_ATTR, {})
+    held = [*baked, *switchable, *(spec["id"] for spec in specs)]
+    ids = hidden_loras((i, brought.get(i)) for i in held)
     if ids:
-        baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
-        names = [HIDDEN_LORA if i in ids else name for i, name in zip(baked, names)]
-        specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
+        shown = [name for i, name in zip(baked, names) if i not in ids]
+        # Last, so that the others still line up with the specs, which the page selects for the next load.
+        names = shown + [HIDDEN_LORA] * (len(names) - len(shown))
+        specs = [spec for spec in specs if spec["id"] not in ids]
         files = {i: file for i, file in files.items() if i not in ids}
         switchable = [i for i in switchable if i not in ids]
     return {

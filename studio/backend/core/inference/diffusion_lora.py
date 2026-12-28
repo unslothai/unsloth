@@ -323,7 +323,6 @@ HIDDEN_LORA = "another account's LoRA"
 
 def may_use(lora_id: str) -> bool:
     """The rule that a request with this LoRA has to pass, without asking the Hub."""
-    from fastapi import HTTPException
     from hub.services.models import account_access
 
     if not account_access.managed_account():
@@ -332,7 +331,7 @@ def may_use(lora_id: str) -> bool:
     try:
         for reference in account_access.media_adapter_references(pick):
             account_access.require_model_access(reference, offline = True)
-    except HTTPException:
+    except Exception:  # noqa: BLE001 - a refusal, or a folder that cannot be read: neither may fail a status or a recipe
         return False
     return True
 

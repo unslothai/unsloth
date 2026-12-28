@@ -1449,56 +1449,68 @@ def _lora_accounts(pipe: Any) -> dict:
     return getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) or {}
 
 
-def _names_without(pipe: Any, names: list, ids: set) -> list:
+def _names_without(pipe: Any, loras: list, ids: set) -> list:
     """A hidden LoRA keeps its place."""
-    if not ids or not names:
-        return names
+    if not ids:
+        return [name for name, _file in loras]
     from core.inference.diffusion_lora import HIDDEN_LORA
 
     brought = _lora_accounts(pipe)
     # an entry without a file is one that a failed change left half written
-    files = [e[1] for e in pipe._unsloth_loras if e[0]]
     return [
         name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
-        for name, file in zip(names, files)
+        for name, file in loras
     ]
+
+
+def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
+    """Only of the LoRAs in the model now: each check reads the LoRA folders."""
+    from core.inference.diffusion_lora import hidden_loras
+
+    brought = _lora_accounts(pipe)
+    now = {spec["id"] for spec in specs} | {brought[f][0] for _name, f in loras if f in brought}
+    return hidden_loras(pair for pair in brought.values() if pair[0] in now)
 
 
 def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
     """Names and specs for this account."""
-    from core.inference.diffusion_lora import HIDDEN_LORA, hidden_loras
+    from core.inference.diffusion_lora import HIDDEN_LORA
 
-    names, specs = _baked_lora_names(pipe), _baked_lora_specs(pipe)
-    ids = hidden_loras(_lora_accounts(pipe).values()) if names else set()
+    # one read of each: a request may put other LoRAs in meanwhile
+    loras, specs = _baked_loras(pipe), _baked_lora_specs(pipe)
+    ids = _hidden_baked_loras(pipe, loras, specs)
     if ids:
         specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
-    return _names_without(pipe, names, ids), specs
+    return _names_without(pipe, loras, ids), specs
 
 
 def _recorded_baked_loras(pipe: Any) -> dict:
     """For the recipe; accounts that share one batch record only the names of the load's, which they may all use."""
-    from core.inference.diffusion_lora import hidden_loras
-
-    names, brought = _baked_lora_names(pipe), _lora_accounts(pipe)
-    mine = _names_without(pipe, names, hidden_loras(brought.values()) if names else set())
+    loras = _baked_loras(pipe)
+    mine = _names_without(pipe, loras, _hidden_baked_loras(pipe, loras, _baked_lora_specs(pipe)))
     load = {spec["id"] for spec in _default_lora_specs(pipe)}
-    shared = _names_without(pipe, names, {i for i, _account in brought.values()} - load)
+    brought = {i for i, _account in _lora_accounts(pipe).values()}
+    shared = _names_without(pipe, loras, brought - load)
     return {"baked_loras": mine, **({"baked_loras_shared": shared} if shared != mine else {})}
 
 
 def _baked_lora_names(pipe: Any) -> list:
-    """A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
+    return [name for name, _file in _baked_loras(pipe)]
+
+
+def _baked_loras(pipe: Any) -> list:
+    """(name, file). A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
         return []
-    names = []
+    loras = []
     for entry in getattr(pipe, "_unsloth_loras", ()) or ():
         try:
             name = entry[0]
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if name:
-            names.append(lora_slot.shown(pipe, str(name)))
-    return names
+            loras.append((lora_slot.shown(pipe, str(name)), entry[1] if len(entry) > 1 else ""))
+    return loras
 
 
 _BAKED_LORA_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -20642,7 +20654,7 @@ class DiffusionBackend:
             raise
         else:
             _record_lora_accounts(pipe, specs, desired)
-            pipe._unsloth_loras = now
+            # names first: the status must not show the old name for the new file
             setattr(
                 pipe,
                 lora_slot._SHOWN_ATTR,
@@ -20651,6 +20663,7 @@ class DiffusionBackend:
                     **{slot: names[path] for slot, path in taken.items()},
                 },
             )
+            pipe._unsloth_loras = now
             _record_baked_lora_specs(pipe, specs)
             resign_priced_loras(pipe)
             logger.info(

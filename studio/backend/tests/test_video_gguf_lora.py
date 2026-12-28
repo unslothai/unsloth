@@ -448,7 +448,7 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     hidden = "another account's LoRA"
     assert {k: seen["alice"][k] for k in names} == {
         "baked_loras": [hidden] if loras else [],
-        "baked_lora_specs": [{"id": hidden, "weight": 0.8}] if loras else [],
+        "baked_lora_specs": [],  # the page would select it for the next load
         "baked_lora_files": {},
         "switchable_loras": [],
     }
