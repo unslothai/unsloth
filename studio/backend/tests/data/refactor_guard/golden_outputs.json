@@ -105,6 +105,7 @@
     "is_short_intent_without_action": "648ad06698b3383bf1f0616e310d79f3534d21e05d7e4f665c12690560ace8cc",
     "leading_bare_gemma_call_is_promotable": "58b8501b87667c3aaa479e576b2cb0aa53592e058fce3f3ed0453a2e333effb4",
     "parse_tool_calls_from_text": "63f4ab5a03077d1224b2a898acf9a5571cf8bb7ad474a911d86f9b3ce4322868",
+    "plain_json_calls": "4e4809f7fbbe263955865d40c919e9ff2904a5447655b8fcf615c018a7251b06",
     "promotable_gemma_call_pos": "a837cddedf7924e4bfc4b2cb9628284f4eb6019e9c72ad6fb625d6851b940cb9",
     "reads_as_answer": "4ffb231e2a7de0cff974ddce921441ecbc323dcdb8515bad66e13172ddb3c5d5",
     "repeated_result_message": "1e32083c14434eb7a221c1ee6ef974e9ad057861e4fab4b75f807148bbf1ed42",

@@ -105,3 +105,51 @@ def test_a_load_error_read_by_a_placement_preview_reaches_the_load(monkeypatch):
         with pytest.raises(L.TextEncoderWorkerError) as err:
             client.wait_ready()
         assert "not in the cache" in str(err.value) and err.value.cache_miss
+
+
+@pytest.mark.parametrize(
+    "platform, resident, weights_mib, readable, handed",
+    [
+        ("win32", True, 32_000, True, {"windows_free_mib": 124_000, "server_takes_mib": 74_240}),
+        ("win32", True, None, True, {}),
+        ("win32", True, 32_000, False, {}),
+        ("win32", False, 32_000, True, {}),
+        ("linux", True, 32_000, True, {}),
+    ],
+)
+def test_the_worker_learns_what_the_server_takes_beside_it(
+    monkeypatch, platform, resident, weights_mib, readable, handed
+):
+    from core.inference import windows_free_pages
+
+    def status():
+        if not readable:
+            raise OSError("GlobalMemoryStatusEx failed")
+        return 100_000, 124_000
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", status)
+    monkeypatch.setattr(L, "ensure_text_encoder_sidecar", lambda: "/nonexistent/.venv_t5_510")
+    monkeypatch.setattr(L.Ltx25TextEncoderClient, "start", lambda self: None)
+    monkeypatch.setattr(L.sys, "platform", platform)
+    client = L.start_text_encoder(
+        repo = "Lightricks/LTX-2.5-Diffusers",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cuda:0",
+        dtype = "bfloat16",
+        resident = resident,
+        server_weights_mib = weights_mib,
+    )
+    assert {k: v for k, v in client.config.items() if k in _HANDED} == handed
+
+
+_HANDED = ("windows_free_mib", "server_takes_mib")
+
+
+def test_the_servers_share_is_the_plan_without_the_encoder():
+    plan = types.SimpleNamespace(estimates = {"model_dense_mib": 46_000})
+    assert L.server_weights_mib(plan, "int8") == 46_000 - int(13.1e9 / 2**20)
+    assert L.server_weights_mib(plan, None) == 46_000 - int(23.9e9 / 2**20)
+    for estimates in ({}, {"model_dense_mib": None}, {"model_dense_mib": 9_000}, None):
+        assert L.server_weights_mib(types.SimpleNamespace(estimates = estimates), "int8") is None

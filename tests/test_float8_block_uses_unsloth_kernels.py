@@ -3,7 +3,10 @@
 
 """load_in_fp8 = "block" layers run in fp8_linear like an FP8 repository, never in torchao's 48-variant kernel."""
 
+import copy
+import pickle
 import sys
+import weakref
 
 import pytest
 import torch
@@ -103,6 +106,78 @@ def test_the_codes_and_scales_are_those_of_an_fp8_repository(monkeypatch):
 def test_row_scales_stay_with_torchao(monkeypatch):
     W = _weight(monkeypatch, "row", 256, 512).weight
     assert U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W) is None
+
+
+def _placed_model(monkeypatch, layout):
+    if layout in ("row", "block"):
+        layer = _weight(monkeypatch, layout, 128, 256)
+    else:
+        import torchao.quantization as tq
+
+        layer = torch.nn.Linear(256, 128, bias = False, dtype = torch.bfloat16)
+        tq.quantize_(layer, getattr(tq, layout)())
+        layer.weight.requires_grad_(False)
+    layer.bias = torch.nn.Parameter(torch.zeros(128, dtype = torch.bfloat16))
+    model = torch.nn.Sequential(layer)
+    for _ in range(2):
+        loader_utils._enable_float8_tensor_backward(model)
+    return model
+
+
+LAYOUTS = pytest.mark.parametrize(
+    "layout", ["row", "block", "Int8WeightOnlyConfig", "IntxWeightOnlyConfig"]
+)
+
+
+@LAYOUTS
+def test_a_second_training_run_can_place_the_model_again(monkeypatch, layout):
+    model = copy.deepcopy(_placed_model(monkeypatch, layout))
+    layer = model[0]
+    layer.bias.grad = torch.ones_like(layer.bias)
+    weight, seen = layer.weight, weakref.ref(layer.weight)
+    assert model.to("cpu") is model
+    assert layer.weight is weight is seen()
+    del seen
+    model.to(torch.float16)
+    assert layer.weight is weight and not weight.requires_grad
+    assert layer.bias.dtype == layer.bias.grad.dtype == torch.float16 and layer.bias.requires_grad
+    assert list(layer._parameters) == list(layer.state_dict()) == ["weight", "bias"]
+
+    def fail_on_the_bias(t):
+        if t is layer.bias:
+            raise ValueError("no room")
+        return t.to("cpu")
+
+    with pytest.raises(ValueError, match = "no room"):
+        model._apply(fail_on_the_bias)
+    assert layer.weight is weight
+
+
+@LAYOUTS
+def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
+    model = _placed_model(monkeypatch, layout)
+    layer = model[0]
+    weight, dense, calls = layer.weight, layer.weight.dequantize(), []
+
+    def move(t):
+        calls.append(t is weight)
+        return t.clone()
+
+    before = loader_utils._torchao_storage(weight)
+    model._apply(move)
+    assert sum(calls) == 1 and layer.weight is weight
+    assert not set(before) & set(loader_utils._torchao_storage(weight))
+    assert torch.equal(weight.dequantize(), dense)
+    model.to("meta")
+    assert {place[0].type for place in loader_utils._torchao_storage(layer.weight)} == {"meta"}
+    assert layer.bias.is_meta and list(layer._parameters) == ["weight", "bias"]
+
+
+def test_a_placed_layer_can_still_be_pickled(monkeypatch):
+    model = _placed_model(monkeypatch, "Int8WeightOnlyConfig")
+    model[0].__dict__.pop("extra_repr", None)  # quantize_ adds a partial that pickle refuses
+    loaded = pickle.loads(pickle.dumps(model)).to("cpu")
+    assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
 
 
 def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):

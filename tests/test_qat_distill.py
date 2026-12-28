@@ -234,6 +234,30 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
     assert den > 0 and num / den < grad_tol, (num / den).item()
 
 
+@pytest.mark.parametrize(
+    "config",
+    [None, types.SimpleNamespace(tp_size = 2, cp_size = 1, sp_size = 1, non_data_parallel_size = 2)],
+)
+def test_tensor_parallel_ranks_give_the_loss_of_one_process(config):
+    from transformers import Trainer
+
+    student, _ = _student("int8", distill = 0.5)
+    x = _ids(2, 10)
+    inputs = {"input_ids": x, "labels": x.clone()}
+    trainer = Trainer.__new__(type("Counting", (Trainer,), {}))
+    trainer.model_accepts_loss_kwargs, trainer.compute_loss_func = True, None
+    trainer.model, trainer._loss_shifts_labels = types.SimpleNamespace(_tp_size = 2), False
+    trainer.is_deepspeed_enabled = False
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = True, world_size = 4, n_gpu = 1)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 4, gather = lambda count: count.repeat(4), parallelism_config = config
+    )
+    items = trainer._get_num_items_in_batch([inputs], torch.device("cpu"))
+    got = qd.qat_distill_compute_loss(trainer, student, inputs, num_items_in_batch = items)
+    want = qd.qat_distill_compute_loss(_Trainer(), student, inputs, num_items_in_batch = x.numel())
+    torch.testing.assert_close(got, want)
+
+
 def test_gradient_accumulation_is_exact_with_num_items():
     student, _ = _student("int8", distill = 0.5)
     student.train()

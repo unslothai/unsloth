@@ -129,6 +129,80 @@ def test_the_native_engine_offers_loras(family):
             "transformer_blocks.0.attn.to_gate",
             "transformer.transformer_blocks.0.attn.to_gate",
         ),
+        ("flux.2-klein", "transformer.transformer_blocks.0.attn.to_out.0", None),
+        ("flux.2-klein", "diffusion_model.double_blocks.0.img_attn.qkv", None),
+        ("qwen-image-2.1", "diffusion_model.img_in", None),
+        ("z-image", "diffusion_model.layers.0.attention.qkv", None),
+        (
+            "flux.2-klein",
+            "transformer.single_transformer_blocks.19.attn.to_qkv_mlp_proj",
+            "transformer.single_blocks.19.linear1",
+        ),
+        (
+            "flux.2-klein",
+            "single_transformer_blocks.47.attn.to_out",
+            "transformer.single_blocks.47.linear2",
+        ),
+        (
+            "flux.2-klein",
+            "transformer.transformer_blocks.4.ff.linear_in",
+            "transformer.double_blocks.4.img_mlp.0",
+        ),
+        (
+            "flux.2-klein",
+            "diffusion_model.transformer_blocks.4.ff_context.linear_out",
+            "transformer.double_blocks.4.txt_mlp.2",
+        ),
+        (
+            "flux.2-klein",
+            "base_model.model.double_blocks.0.img_attn.qkv",
+            "transformer.double_blocks.0.img_attn.qkv",
+        ),
+        ("flux.2-klein", "context_embedder", "transformer.txt_in"),
+        (
+            "flux.2-dev",
+            "transformer.time_guidance_embed.guidance_embedder.linear_2",
+            "transformer.guidance_in.out_layer",
+        ),
+        (
+            "flux.2-klein",
+            "transformer.single_stream_modulation.linear",
+            "transformer.single_stream_modulation.lin",
+        ),
+        (
+            "flux.2-klein",
+            "lycoris_single_transformer_blocks_9_attn_to_qkv_mlp_proj",
+            "transformer.single_blocks.9.linear1",
+        ),
+        ("qwen-image-2.1", "transformer.transformer_blocks.0.img_mlp.gate_layer", None),
+        ("qwen-image-2.1", "img_in", "transformer.img_in"),
+        ("qwen-image-2.1", "norm_out.linear", "transformer.norm_out.linear"),
+        (
+            "qwen-image-2.1",
+            "time_text_embed.timestep_embedder.linear_1",
+            "transformer.time_text_embed.timestep_embedder.linear_1",
+        ),
+        (
+            "qwen-image-2.1",
+            "lora_unet_transformer_blocks_3_img_mlp_gate_layer",
+            "transformer.transformer_blocks.3.img_mlp.gate_layer",
+        ),
+        ("z-image", "transformer.layers.0.attention.to_out.0", None),
+        (
+            "z-image",
+            "lora_unet_layers_12_feed_forward_w1",
+            "transformer.layers.12.feed_forward.w1",
+        ),
+        (
+            "z-image",
+            "lora_unet_noise_refiner_1_adaLN_modulation_0",
+            "transformer.noise_refiner.1.adaLN_modulation.0",
+        ),
+        (
+            "z-image",
+            "lora_unet__context_refiner_0_attention_to_out_0",
+            "transformer.context_refiner.0.attention.to_out.0",
+        ),
     ],
 )
 def test_published_names_reach_sdcpp(tmp_path, family, key, staged):
@@ -206,6 +280,30 @@ def test_the_final_adaln_rows_change_order_with_the_name(tmp_path, down, part):
     assert np.array_equal(tensors["diffusion_model.final_layer.image.linear.lora_B.weight"], want)
 
 
+@pytest.mark.parametrize(
+    "family, staged",
+    [
+        ("flux.1", "transformer.norm_out.linear"),
+        ("flux.1-kontext", "transformer.norm_out.linear"),
+        ("flux.2-klein", "transformer.final_layer.adaLN_modulation.1"),
+    ],
+)
+def test_the_final_rows_of_flux1_and_flux2_change_order_too(tmp_path, family, staged):
+    original = _pair("transformer.norm_out.linear", rows = 2 * H)
+    _linked, tensors = _staged(tmp_path, original, family)
+    scale, shift = np.split(
+        original["transformer.norm_out.linear.lora_B.weight"].astype(np.float32), 2
+    )
+    assert np.array_equal(tensors[f"{staged}.lora_B.weight"], np.concatenate([shift, scale]))
+
+
+def test_flux2_with_only_q_and_v_is_completed(tmp_path):
+    block = "transformer.transformer_blocks.0.attn."
+    original = {**_pair(f"{block}to_q"), **_pair(f"{block}to_v")}
+    _linked, tensors = _staged(tmp_path, original, "flux.2-klein")
+    assert not tensors[f"{block}to_k.lora_A.weight"].any()
+
+
 @pytest.mark.parametrize("names", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
 @pytest.mark.parametrize("prefix", ["transformer.", "diffusion_model.", ""])
 def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix, names):
@@ -222,7 +320,7 @@ def test_a_partly_targeted_fused_qkv_is_completed(tmp_path, prefix, names):
     assert np.array_equal(tensors[f"{lead}v.lora_B.weight"], want)
 
 
-@pytest.mark.parametrize("family", ["flux.2", "flux.3-klein", "moss-image", "z-image"])
+@pytest.mark.parametrize("family", ["flux.1", "flux.3-klein", "moss-image"])
 @pytest.mark.parametrize(
     "fields, scale",
     [
@@ -239,6 +337,12 @@ def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, scal
         key = "transformer.mode_blocks.image.0.attn.to_q"
         fields = {
             k: {"mode_blocks.image.0.attn.to_q": 6} if k == "alpha_pattern" else v
+            for k, v in fields.items()
+        }
+    elif family == "flux.1":
+        key = "transformer.transformer_blocks.0.attn.to_out.0"
+        fields = {
+            k: {"transformer_blocks.0.attn.to_out.0": 6} if k == "alpha_pattern" else v
             for k, v in fields.items()
         }
     linked, tensors = _staged(tmp_path, _pair(key), family, _config(**fields))
@@ -310,7 +414,133 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     assert _staged(
         tmp_path, {**_pair(good), "transformer.crepa_projector.0.weight": np.ones(H)}, family
     )
-    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
+    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "sdxl")[0]
+
+
+@pytest.mark.parametrize("family", ["flux.1", "flux.1-kontext"])
+def test_xlabs_names_reach_sdcpp(tmp_path, family):
+    want = {
+        "qkv_lora1": "img_attn.qkv",
+        "qkv_lora2": "txt_attn.qkv",
+        "proj_lora1": "img_attn.proj",
+        "proj_lora2": "txt_attn.proj",
+    }
+    rng, original, names = np.random.default_rng(0), {}, {}
+    for block in (0, 18):
+        for old, new in want.items():
+            rows = 3 * H if old.startswith("qkv") else H
+            for part, shape in (("down", (RANK, H)), ("up", (rows, RANK))):
+                key = f"double_blocks.{block}.processor.{old}.{part}.weight"
+                original[key] = rng.random(shape)
+                names[key] = f"transformer.double_blocks.{block}.{new}.lora_{part}.weight"
+    linked, tensors = _staged(tmp_path, original, family)
+    assert not linked and set(tensors) == set(names.values())
+    for key, name in names.items():
+        assert np.array_equal(tensors[name], original[key].astype(np.float32)), key
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "transformer.transformer_blocks.0.attn.to_q",
+        "transformer.single_transformer_blocks.0.attn.to_k",
+        "diffusion_model.double_blocks.0.img_attn.qkv",
+        "lora_unet_double_blocks_0_img_attn_qkv",
+        "lora_unet_single_blocks_0_linear1",
+        "lora_te3_encoder_block_0_layer_0_SelfAttention_k",
+        "text_encoder.text_model.encoder.layers.0.self_attn.q_proj",
+    ],
+)
+def test_a_flux1_file_the_engine_reads_keeps_its_names(key):
+    for part in ("lora_A.weight", "lora_down.weight", "alpha", "lokr_w1"):
+        assert dl.native_lora_key(f"{key}.{part}", "flux.1") == f"{key}.{part}"
+    dl._check_native_lora({f"{key}.lora_down.weight": {"shape": [RANK, H]}}, "flux.1", "a")
+
+
+def test_a_flux1_file_with_bare_or_peft_names_reaches_sdcpp():
+    for prefix in ("", "base_model.model."):
+        key = "double_blocks.0.img_attn.qkv.lora_A.weight"
+        assert dl.native_lora_key(prefix + key, "flux.1-kontext") == f"transformer.{key}"
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("lora_unet_final_layer_linear", "final_layer.linear"),
+        ("lora_unet_final_layer_adaLN_modulation_1", "final_layer.adaLN_modulation.1"),
+        ("lora_unet_guidance_in_in_layer", "guidance_in.in_layer"),
+        ("lora_unet_time_in_out_layer", "time_in.out_layer"),
+        ("lora_unet_img_in", "img_in"),
+        ("unet.double_blocks.0.img_attn.qkv", "double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_a_flux1_layer_the_engine_skipped_reaches_it(tmp_path, old, new):
+    pair = _pair(old, "lora_down.weight", "lora_up.weight")
+    tensors = _staged(tmp_path, {**pair, f"{old}.alpha": np.ones(())}, "flux.1-kontext")[1]
+    assert set(tensors) == {
+        f"transformer.{new}.{part}" for part in ("lora_down.weight", "lora_up.weight", "alpha")
+    }
+    for part in ("lora_down.weight", "lora_up.weight"):
+        assert np.array_equal(
+            tensors[f"transformer.{new}.{part}"], pair[f"{old}.{part}"].astype(np.float32)
+        )
+
+
+@pytest.mark.parametrize(
+    "layer, width",
+    [
+        ("transformer_blocks.19.attn.to_q", H),
+        ("lora_unet_transformer_blocks_59_attn_to_q", H),
+        ("double_blocks.19.img_attn.qkv", H),
+        ("single_blocks.38.linear1", H),
+        ("transformer_blocks.0.attn.to_q", H // 2),
+        ("diffusion_model.double_blocks.0.txt_attn.qkv", 2 * H),
+        ("single_transformer_blocks.0.attn.to_qkv_mlp_proj", H),
+        ("single_blocks.0.linear2", 4 * H),
+    ],
+)
+def test_a_file_of_another_model_with_flux1_block_names_is_refused(tmp_path, layer, width):
+    down = f"{layer}.{'lora_down' if layer.startswith('lora_') else 'lora_A'}.weight"
+    other = {**_pair("transformer.transformer_blocks.0.attn.to_k"), down: np.ones((RANK, width))}
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        _staged(tmp_path, other, "flux.1")
+
+
+def test_flux1s_last_blocks_and_widths_are_accepted():
+    for layer, width in (
+        ("transformer_blocks.18.attn.to_q", H),
+        ("single_transformer_blocks.37.attn.to_v", H),
+        ("single_transformer_blocks.37.proj_out", 5 * H),
+        ("lora_unet_single_blocks_37_linear2", 5 * H),
+        ("double_blocks.18.img_mlp.0", H),
+        ("img_in", 64),
+    ):
+        header = {f"{layer}.lora_down.weight": {"shape": [RANK, width]}}
+        dl._check_native_lora(header, "flux.1", "a")
+
+
+@pytest.mark.parametrize(
+    "keys, width, reason",
+    [
+        (["lora_unet_down_blocks_0_attentions_0_proj_in", "lora_te_text_model_encoder_layers_0_mlp_fc1"], H, "no LoRA weights"),
+        (["unet.input_blocks.4.1.transformer_blocks.0.attn1.to_q"], H, "no LoRA weights"),
+        (["diffusion_model.layers.0.attention.to_q"], H, "no LoRA weights"),
+        (["img_in", "double_blocks.0.img_mod.lin"], 128, "needs a depth or edge picture"),
+        (["x_embedder", "single_transformer_blocks.0.attn.to_k"], 128, "needs a depth or edge picture"),
+        (["base_model.model.img_in", "base_model.model.double_blocks.0.img_attn.proj"], 128, "another model"),
+        (["double_blocks.0.processor.proj_lora1", "single_blocks.1.processor.qkv_lora"], H, "single blocks as XLabs"),
+    ],
+)  # fmt: skip
+def test_a_flux1_file_that_cannot_work_is_refused(tmp_path, keys, width, reason):
+    down, up = (
+        ("down.weight", "up.weight")
+        if "processor" in keys[0]
+        else ("lora_A.weight", "lora_B.weight")
+    )
+    tensors = {f"{k}.{down}": np.ones((RANK, H if ".attn." in k else width)) for k in keys}
+    tensors |= {f"{k}.{up}": np.ones((H, RANK)) for k in keys}
+    with pytest.raises(dl.LoraSelectionError, match = reason):
+        _staged(tmp_path, tensors, "flux.1")
 
 
 @pytest.mark.parametrize(
@@ -319,10 +549,15 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
         ("qwen-image", "double_blocks.0.img_attn.qkv", "transformer_blocks.0.attn.to_q"),
         ("qwen-image-edit", "lora_unet_double_blocks_0_img_attn_qkv", "proj_out"),
         ("krea-2", "layers.0.attention.to_q", "last.linear"),
+        ("flux.2-klein", "layers.0.attention.to_q", "proj_out"),
+        ("qwen-image-2.1", "lora_unet_blocks_0_cross_attn_q", "proj_out"),
+        ("z-image", "transformer_blocks.0.attn.to_q", "cap_embedder.1"),
     ],
 )
 def test_a_file_for_another_model_or_kind_is_refused(tmp_path, family, other, whole):
-    good = "blocks.0.attn.wo" if family == "krea-2" else "transformer_blocks.0.attn.to_k"
+    good = {"krea-2": "blocks.0.attn.wo", "z-image": "layers.0.attention.to_k"}.get(
+        family, "transformer_blocks.0.attn.to_k"
+    )
     with pytest.raises(dl.LoraSelectionError, match = "no LoRA weights"):
         _staged(tmp_path, _pair(other), family)
     for mark in ("dora_scale", "lora_magnitude_vector", "magnitude"):
@@ -374,6 +609,7 @@ def test_a_file_whose_blocks_only_look_alike_is_refused(tmp_path, key):
         ("krea-2", "transformer.transformer_blocks.0.attn.to_k", 3072),
         ("qwen-image", "transformer.transformer_blocks.0.attn.to_k", 6144),
         ("qwen-image-edit", "lora_unet_transformer_blocks_0_attn_to_q", 2432),
+        ("qwen-image-2.1", "transformer.transformer_blocks.0.attn.to_k", 3072),
     ],
 )
 def test_a_file_of_another_width_is_refused(tmp_path, monkeypatch, family, key, refused):
@@ -404,7 +640,9 @@ def test_krea2_with_one_layer_for_q_k_and_v_is_refused(tmp_path, key):
         _staged(tmp_path, _pair(key, rows = 3 * H), "krea-2")
 
 
-@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-edit", "krea-2"])
+@pytest.mark.parametrize(
+    "family", ["qwen-image", "qwen-image-edit", "krea-2", "flux.2-klein", "qwen-image-2.1"]
+)
 def test_generate_hands_the_adapter_to_the_engine(tmp_path, monkeypatch, family):
     """The real generate path with a published key layout: main refuses here."""
     from PIL import Image
@@ -413,7 +651,11 @@ def test_generate_hands_the_adapter_to_the_engine(tmp_path, monkeypatch, family)
     from core.inference.diffusion_families import detect_family
     from core.inference.sd_cpp_args import SdCppModelFiles
 
-    key = "blocks.0.attn.wq" if family == "krea-2" else "transformer_blocks.0.attn.to_q"
+    key = {
+        "krea-2": "blocks.0.attn.wq",
+        "flux.2-klein": "single_transformer_blocks.0.attn.to_out",
+        "qwen-image-2.1": "img_in",
+    }.get(family, "transformer_blocks.0.attn.to_q")
     src = tmp_path / "speed.safetensors"
     _write_safetensors(src, {**_pair(key), f"{key}.alpha": np.ones(1)})
     seen = {}
@@ -468,7 +710,8 @@ def test_generate_hands_the_adapter_to_the_engine(tmp_path, monkeypatch, family)
         **(edit if fam.edit else {}),
     )
     assert len(out["images"]) == 1 and seen["weight"] == 0.8
-    names = {f"transformer.{key}.{part}" for part in ("lora_A.weight", "lora_B.weight", "alpha")}
+    layer = key.replace("single_transformer_blocks.0.attn.to_out", "single_blocks.0.linear2")
+    names = {f"transformer.{layer}.{part}" for part in ("lora_A.weight", "lora_B.weight", "alpha")}
     assert seen["tensors"] == names
 
 
@@ -530,7 +773,7 @@ def test_a_damaged_file_is_refused_and_leaves_nothing_behind(tmp_path, header):
     _raw(src, header, b"\0" * 64)
     with pytest.raises(dl.LoraSelectionError, match = "damaged or incomplete"):
         _stage(tmp_path, src, "flux.3-klein")
-    assert os.path.samefile(_stage(tmp_path, src, "flux.2")[0].path, src)
+    assert os.path.samefile(_stage(tmp_path, src, "flux.1")[0].path, src)
     assert not [p for p in tmp_path.rglob("*.partial")]
 
 
@@ -541,7 +784,7 @@ def test_a_header_larger_than_the_limit_is_not_read(tmp_path):
         _stage(tmp_path, src, "moss-image")
 
 
-@pytest.mark.parametrize("family", ["flux.2", "flux.3-klein"])
+@pytest.mark.parametrize("family", ["flux.1", "flux.3-klein"])
 def test_a_full_disk_is_reported_instead_of_using_the_uncorrected_file(
     tmp_path, monkeypatch, family
 ):
@@ -549,7 +792,8 @@ def test_a_full_disk_is_reported_instead_of_using_the_uncorrected_file(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     src = tmp_path / "a.safetensors"
-    key = "transformer.mode_blocks.image.0.attn.to_q"
+    key = "mode_blocks.image" if family == "flux.3-klein" else "transformer_blocks"
+    key = f"transformer.{key}.0.attn.to_add_out"
     _write_safetensors(src, _pair(key), _config(lora_alpha = 8, r = RANK))
     monkeypatch.setattr(dl.os, "replace", full)
     with pytest.raises(dl.LoraSelectionError, match = "No space left on device"):
@@ -669,3 +913,209 @@ def test_a_disabled_adapter_or_a_supported_family_still_loads(native_routes, rep
             call()
         assert "sd.cpp engine cannot apply" not in str(getattr(err.value, "detail", err.value))
         assert isinstance(err.value, _Reached) or getattr(err.value, "status_code", 0) == 500
+
+
+@pytest.mark.parametrize(
+    "key", ["transformer_blocks.0.attn.to_k", "transformer_blocks.0.img_mlp.out"]
+)
+def test_a_bare_qwen21_name_the_engine_reads_is_not_copied(tmp_path, key):
+    assert _staged(tmp_path, _pair(key), "qwen-image-2.1")[0]
+
+
+def test_the_final_rows_change_order_under_an_underscore_name_too(tmp_path):
+    original = _pair("lora_unet_norm_out_linear", "lora_down.weight", "lora_up.weight", 2 * H)
+    _linked, tensors = _staged(tmp_path, original, "flux.2-klein")
+    scale, shift = np.split(
+        original["lora_unet_norm_out_linear.lora_up.weight"].astype(np.float32), 2
+    )
+    got = tensors["transformer.final_layer.adaLN_modulation.1.lora_up.weight"]
+    assert np.array_equal(got, np.concatenate([shift, scale]))
+
+
+FLUX2_KEYS = [
+    "transformer.transformer_blocks.0.attn.to_q",
+    "transformer_blocks.3.attn.add_v_proj",
+    "transformer.single_transformer_blocks.0.attn.to_qkv_mlp_proj",
+    "diffusion_model.double_blocks.0.img_attn.qkv",
+    "base_model.model.single_blocks.0.linear1",
+    "lora_unet_double_blocks_0_txt_attn_qkv",
+]
+
+
+@pytest.mark.parametrize("key", FLUX2_KEYS)
+@pytest.mark.parametrize("width, made_for", [(4096, "FLUX.2-klein-9B"), (6144, "FLUX.2-dev")])
+def test_a_flux2_lora_of_another_size_is_refused(key, width, made_for):
+    header = {
+        f"{key}.lora_A.weight": {"shape": [4, width]},
+        f"{key}.lora_B.weight": {"shape": [width, 4]},
+    }
+    with pytest.raises(dl.LoraSelectionError, match = f"made for {made_for}.*not for .*klein-4B"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", width)
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", None)
+
+
+def test_a_flux2_lokr_of_another_size_is_refused_too():
+    q = "diffusion_model.single_blocks.0.linear1"
+    header = {f"{q}.lokr_w1": {"shape": [4, 4]}, f"{q}.lokr_w2": {"shape": [9216, 1024]}}
+    with pytest.raises(dl.LoraSelectionError, match = "made for FLUX.2-klein-9B"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 4096)
+
+
+@pytest.mark.parametrize("key", FLUX2_KEYS)
+def test_a_klein_lora_is_refused_on_dev_without_a_known_size(key):
+    for width in (3072, 4096):
+        header = {f"{key}.lora_A.weight": {"shape": [4, width]}}
+        with pytest.raises(dl.LoraSelectionError, match = "made for .*klein.*not for FLUX.2-dev"):
+            dl._check_native_lora(header, "flux.2-dev", "a.safetensors")
+    dl._check_native_lora({f"{key}.lora_A.weight": {"shape": [4, 6144]}}, "flux.2-dev", "a")
+
+
+@pytest.mark.parametrize("key", ["transformer.norm_out.linear", "lycoris_norm_out_linear"])
+def test_a_lokr_on_norm_out_is_refused_only_where_its_halves_must_swap(key):
+    header = {f"{key}.lokr_w1": {"shape": [4, 4]}, f"{key}.lokr_w2": {"shape": [9, 9]}}
+    with pytest.raises(dl.LoraSelectionError, match = "adapts norm_out"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors")
+    dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
+
+
+def test_a_flux2_block_is_not_taken_for_a_qwen21_one():
+    header = {
+        "img_in.lora_A.weight": {"shape": [4, 128]},
+        "transformer_blocks.0.attn.add_q_proj.lora_A.weight": {"shape": [4, 4096]},
+    }
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
+
+
+@pytest.mark.parametrize(
+    "family, shared, foreign",
+    [
+        ("z-image", "x_embedder", "transformer.single_transformer_blocks.0.attn.to_out"),
+        ("z-image", "final_layer.linear", "lora_unet_double_blocks_0_img_attn_qkv"),
+        ("flux.2-klein", "final_layer.linear", "diffusion_model.layers.0.attention.qkv"),
+        ("flux.2-klein", "transformer_blocks.0.attn.to_q", "single_transformer_blocks.0.proj_mlp"),
+        ("flux.2-klein", "transformer_blocks.0.attn.to_q", "transformer_blocks.0.img_mlp.out"),
+        ("flux.2-klein", "transformer_blocks.7.attn.to_q", "transformer_blocks.8.attn.to_q"),
+        ("z-image", "final_layer.linear", "base_model.model.double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_a_layer_name_both_models_share_does_not_let_a_file_through(family, shared, foreign):
+    shape = {"shape": [4, 3072]}
+    header = {f"{shared}.lora_A.weight": shape, f"{foreign}.lora_A.weight": shape}
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        dl._check_native_lora(header, family, "a.safetensors")
+    header = {f"{shared}.lora_A.weight": shape, "extra_projector.0.lora_A.weight": shape}
+    dl._check_native_lora(header, family, "a.safetensors")
+
+
+def test_a_flux1_lora_is_told_from_a_klein_4b_one_by_its_single_blocks():
+    q = "lora_unet_double_blocks_0_img_attn_qkv.lora_down.weight"
+    last = "lora_unet_single_blocks_0_linear2.lora_down.weight"
+    header = {q: {"shape": [4, 3072]}, last: {"shape": [4, 15360]}}
+    with pytest.raises(dl.LoraSelectionError, match = "made for another model"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    header[last] = {"shape": [4, 12288]}
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    with pytest.raises(dl.LoraSelectionError, match = "made for FLUX.2-klein-4B"):
+        dl._check_native_lora({last: header[last]}, "flux.2-klein", "a.safetensors", 4096)
+
+
+def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
+    import asyncio
+    import threading
+
+    from fastapi import HTTPException
+
+    from routes import inference
+
+    release = threading.Event()
+
+    async def ask():
+        try:
+            await inference._refuse_sd_cpp_loras_in_time(None, None)
+        finally:
+            release.set()
+
+    monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", lambda *_a: release.wait(30))
+    asyncio.run(ask())
+
+    def refuse(*_a):
+        raise HTTPException(status_code = 400, detail = "no")
+
+    monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 30)
+    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", refuse)
+    with pytest.raises(HTTPException, match = "no"):
+        asyncio.run(ask())
+
+
+def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"))
+    lora = [dl.ResolvedLora("me/a", "a", str(src), "safetensors", 1.0)]
+    dl.materialize_native_dir(lora, tmp_path / "same", family = "flux.2-klein", flux2_inner_dim = H)
+    with pytest.raises(dl.LoraSelectionError, match = "me/a was made for"):
+        dl.materialize_native_dir(
+            lora, tmp_path / "other", family = "flux.2-klein", flux2_inner_dim = 3072
+        )
+
+
+def test_a_lora_that_cannot_work_is_named_before_the_model_is_fetched(monkeypatch):
+    shapes = {}
+    monkeypatch.setattr(dl, "lora_sources", lambda loras, **_k: [("me/repo", i) for i, _w in loras])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda source, _token = None: shapes[source[1]])
+    q = "transformer.transformer_blocks.0.attn.to_q"
+    shapes["good.safetensors"] = {f"{q}.lora_A.weight": [4, 3072], f"{q}.lora_B.weight": [3072, 4]}
+    shapes["big.safetensors"] = {f"{q}.lora_A.weight": [4, 4096], f"{q}.lora_B.weight": [4096, 4]}
+    shapes["other.safetensors"] = {"diffusion_model.layers.0.attention.qkv.lora_A.weight": [4, 9]}
+    ask = lambda name, family = "flux.2-klein", dim = 3072: dl.native_lora_refusal(  # noqa: E731
+        [(name, 1.0)], family, None, dim
+    )
+    assert ask("good.safetensors") is None and ask("big.safetensors", dim = None) is None
+    assert "made for FLUX.2-klein-9B" in ask("big.safetensors")
+    assert "holds no LoRA weights" in ask("other.safetensors")
+    assert ask("other.safetensors", "z-image") is None and ask("big.safetensors", "sdxl") is None
+    assert ask("missing.safetensors") is None
+
+
+def test_two_repos_with_the_same_file_name_are_both_checked(monkeypatch):
+    q, name = "transformer.transformer_blocks.0.attn.to_q.lora_A.weight", "lora.safetensors"
+    width = {"me/big": 4096, "me/good": 3072}
+    monkeypatch.setattr(dl, "lora_sources", lambda loras, **_k: [(i, name) for i, _w in loras])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda source, _t = None: {q: [4, width[source[0]]]})
+    for order in (["me/big", "me/good"], ["me/good", "me/big"]):
+        reason = dl.native_lora_refusal([(i, 1.0) for i in order], "flux.2-klein", None, 3072)
+        assert reason.startswith("me/big was made for FLUX.2-klein-9B")
+
+
+def test_the_load_route_refuses_it(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core.inference import diffusion_compat
+    from routes import inference
+
+    asked = {}
+
+    def refusal(loras, *args):
+        asked["args"] = args
+        return "a.safetensors was made for another size."
+
+    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *_a: 3072)
+    monkeypatch.setattr(dl, "native_lora_refusal", refusal)
+    request = SimpleNamespace(
+        loras = [SimpleNamespace(id = "me/a", weight = 1.0)],
+        hf_token = "t",
+        model_path = "unsloth/FLUX.2-klein-4B-GGUF",
+        gguf_filename = "FLUX.2-klein-4B-Q4_K_M.gguf",
+    )
+    fam = SimpleNamespace(name = "flux.2-klein")
+    with pytest.raises(HTTPException, match = "another size"):
+        inference._refuse_sd_cpp_loras(request, fam)
+    assert asked.pop("args") == ("flux.2-klein", "t", 3072)
+    request.loras = [SimpleNamespace(id = "me/a", weight = 0)]
+    inference._refuse_sd_cpp_loras(request, fam)
+    assert not asked

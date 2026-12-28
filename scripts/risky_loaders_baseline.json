@@ -1051,6 +1051,14 @@
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
     },
     {
+      "file": "unsloth/kernels/dequant_cache.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
       "file": "unsloth/kernels/dora.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
