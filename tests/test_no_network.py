@@ -22,6 +22,11 @@ spec = importlib.util.spec_from_file_location(
 N = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(N)
 
+loads_models = pytest.mark.skipif(
+    not all(importlib.util.find_spec(name) for name in ("trl", "peft", "unsloth_zoo")),
+    reason = "needs trl, peft and unsloth_zoo",
+)
+
 V4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443))
 V6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0))
 FAILS = socket.gaierror(-3, "Temporary failure in name resolution")
@@ -329,6 +334,7 @@ def load(
     return json.loads(lines[0][4:]), out.stdout
 
 
+@loads_models
 @pytest.mark.parametrize("endpoint", ["https://huggingface.co", "https://mirror.example.org"])
 def test_the_load_asks_three_times_and_goes_on(tmp_path, endpoint):
     (looked, seconds, constant, variable, stamped, _), said = load(tmp_path, HF_ENDPOINT = endpoint)
@@ -337,6 +343,7 @@ def test_the_load_asks_three_times_and_goes_on(tmp_path, endpoint):
     assert "No network" in said
 
 
+@loads_models
 def test_a_proxy_that_answers_gets_the_requests(tmp_path):
     i = LOAD.index("socket.getaddrinfo = none")
     code = (
@@ -363,6 +370,7 @@ print("OUT " + json.dumps([looked, [line for line in reached if line][:1]]))
     assert reached == ["CONNECT huggingface.co:443 HTTP/1.1"]
 
 
+@loads_models
 @pytest.mark.parametrize("there", ["nothing", "no weights", "an adapter"])
 def test_a_model_that_is_not_on_disk_keeps_the_error_of_the_hub(tmp_path, there):
     code = LOAD.replace("t = time.time();", "time.sleep = lambda s: None; t = time.time();")
@@ -402,6 +410,7 @@ except Exception as error:
     assert expected in error and "HF_HUB_OFFLINE" not in error, error
 
 
+@loads_models
 def test_the_gpu_loaders_go_offline_for_one_load(monkeypatch, tmp_path):
     if sys.platform == "darwin":
         pytest.skip("on a Mac models load through MLX, and these loaders do not import")
@@ -431,6 +440,7 @@ def test_the_gpu_loaders_go_offline_for_one_load(monkeypatch, tmp_path):
     assert offline() == (False, None)
 
 
+@loads_models
 def test_the_repo_a_mapper_picks_counts_as_on_disk():
     if sys.platform == "darwin":
         pytest.skip("on a Mac models load through MLX, and these loaders do not import")
