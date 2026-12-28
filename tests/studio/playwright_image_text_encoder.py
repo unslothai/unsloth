@@ -204,7 +204,6 @@ def main():
         encoder = page.get_by_role("combobox", name = "Text encoder precision", exact = True)
         expect(encoder).to_have_text("Default")
 
-        # The composer shows a second one while a changed setting waits.
         reapply = page.get_by_test_id("create-panel").get_by_role(
             "button", name = "Reapply", exact = True
         )

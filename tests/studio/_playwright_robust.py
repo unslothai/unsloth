@@ -101,7 +101,6 @@ _FOLLOW_OS_MOTION_JS = """
 
 
 def library_media_item(kind: str, record: dict[str, Any]) -> dict[str, Any]:
-    """A gallery record as /api/library lists it; the wall of the Create pages draws these."""
     prompt = record.get("prompt") or ""
     created_ms = int(record["created_at"] * 1000)
     return {

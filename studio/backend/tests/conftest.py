@@ -108,7 +108,7 @@ os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
-# `import unsloth` under a faked GPU would leave its bitsandbytes stand-in to every later PEFT test.
+# `import unsloth` under a faked GPU would leak its bitsandbytes stand-in into later PEFT tests.
 if sys.platform != "win32":
     os.environ.setdefault("UNSLOTH_BNB_SHIM", "0")
 # Avoid real pip installs for attention backends.

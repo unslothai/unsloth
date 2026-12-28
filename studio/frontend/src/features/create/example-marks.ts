@@ -42,7 +42,6 @@ async function ask(init?: RequestInit): Promise<ExampleMarks> {
   });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   const { examples } = (await response.json()) as { examples?: ExampleMarks };
-  // Without this the whole Create page fails to draw.
   if (!examples) throw new Error("No examples in the answer");
   return examples;
 }

@@ -184,7 +184,6 @@ def klein_row(page):
 
 
 def open_advanced(page) -> None:
-    """The settings panel of Create and its Advanced part; the page remembers both, so only closed ones are clicked."""
     show = page.get_by_role("button", name = "Show settings", exact = True)
     panel = page.get_by_test_id("create-panel")
     show.or_(panel).first.wait_for(state = "visible", timeout = 30_000)

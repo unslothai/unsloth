@@ -175,7 +175,6 @@ class MockApi:
         ):
             if path == prefix and request.method == "GET":
                 return page(items, key)
-            # Delete archives at once; the file goes when the Undo offer ends.
             if path.startswith(prefix + "/") and request.method in {"PATCH", "DELETE"}:
                 if request.method == "DELETE" or request.post_data_json.get("archived"):
                     self.archived.add(path.rsplit("/", 1)[1])
@@ -187,7 +186,7 @@ class MockApi:
         route.fulfill(status = 200, content_type = "application/json", body = json.dumps(payload))
 
 
-# A card mounts, renders about twice more and leaves as the wall scrolls; every card per step is ten times that.
+# Each card's menu renders about three times as the wall scrolls past; re-rendering every card per step exceeds this.
 MENU_RENDER_BOUND = 4 * ITEMS
 TILE = "[data-wall-id]"
 
@@ -242,7 +241,6 @@ def check_wall(page, api: MockApi, *, route: str, kind: str, noun: str, victim: 
     )
     assert seen == ITEMS, f"{route}: the wall showed {seen} of {ITEMS} items while scrolling"
     assert mounted < ITEMS, f"{route}: all {mounted} cards stay mounted"
-    # Without wall renders the menu count proves nothing.
     assert counts.get("MediaWall", 0) >= 20, f"{route}: {counts}"
     card = page.locator(f"[data-wall-id='{kind}:{victim}']")
     card.scroll_into_view_if_needed()
