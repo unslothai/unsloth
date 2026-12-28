@@ -6187,7 +6187,7 @@ _pypi_unsloth_admits_torch() {
         esac
     fi
     _pua_out=$(_run_bounded --secs "$_pua_secs" "$VENV_DIR/bin/python" - "$@" 2>/dev/null <<'PY' || true
-import gzip, json, re, signal, sys, urllib.request
+import gzip, json, platform, re, signal, sys, urllib.request
 want, urls = sys.argv[1], sys.argv[2:]
 def rel(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
@@ -6207,8 +6207,16 @@ def fetch(url):
     finally:
         signal.alarm(0)
     return json.loads(gzip.decompress(body) if packed else body)
+def here(req):
+    # Unsloth can name one torch range per platform. A term this does not know counts as true.
+    env = {"sys_platform": sys.platform, "platform_machine": platform.machine()}
+    def term(text):
+        m = re.fullmatch(r"\s*(sys_platform|platform_machine)\s*(==|!=)\s*[\"']([^\"']+)[\"']\s*", text)
+        return m is None or (env[m.group(1)] == m.group(3)) == (m.group(2) == "==")
+    marker = req.partition(";")[2]
+    return not marker.strip() or any(all(map(term, re.split(r"\s+and\s+", g))) for g in re.split(r"\s+or\s+", marker))
 def admits(reqs):
-    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q]
+    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q and here(q)]
     if len(specs) != 1:
         raise ValueError(specs)
     ops = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
