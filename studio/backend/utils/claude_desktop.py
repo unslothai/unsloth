@@ -25,6 +25,12 @@ CACHE_ENV = {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
 }
+_PROFILE_FIXED = {
+    # Forces 3p: a 1p choice in claude_desktop_config.json otherwise overrides appliedId.
+    "deploymentMode": "3p",
+    # Auto mode needs a server judge for each command, which a local model can't run; keep it off.
+    "autoModeEnabled": False,
+}
 _BUNDLE = "com.anthropic.claudefordesktop"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _APP_BEHAVIOR_KEYS = {
@@ -100,19 +106,23 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
-def _library(path: Path) -> dict:
-    # A profile list that is there but unreadable is never written over.
-    try:
-        text = _retry(path.read_text, "utf-8")
-    except FileNotFoundError:
-        return {}
+def _load(path: Path) -> dict:
+    # A file that is there but unreadable is never written over.
+    text = _retry(path.read_text, "utf-8")
     try:
         data = json.loads(text)
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise OSError(f"Claude Desktop's profile list at {path} couldn't be read.")
+        raise OSError(f"Claude Desktop's settings at {path} couldn't be read.")
     return data
+
+
+def _library(path: Path) -> dict:
+    try:
+        return _load(path)
+    except FileNotFoundError:
+        return {}
 
 
 def _others(meta: dict) -> list:
@@ -178,12 +188,14 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            **_PROFILE_FIXED,
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
             "inferenceModels": [{"name": MODEL_NAME, "labelOverride": label}],
             "modelDiscoveryEnabled": False,
-            "toolSearchEnabled": False,
+            # Off, the Code tab sends every tool up front: 63k tokens before any text, against 29k.
+            "toolSearchEnabled": True,
             "inferenceStreamIdleTimeoutSec": 1800,
         },
     )
@@ -199,6 +211,21 @@ def adopt(expected: dict, studio: dict) -> bool:
         return False
     _write(_paths()[2], {**expected, "studio": studio})
     return True
+
+
+@_profile_lock()
+def set_model(expected: dict, label: str, window: int) -> None:
+    """For the next launch. The rest of the profile stays: the app may have sealed its key there."""
+    if state() != expected:
+        raise OSError("Claude Desktop session changed. Try again.")
+    profile, _, state_path = _paths()
+    try:
+        current = _load(profile)
+    except FileNotFoundError:
+        raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
+    models = [{"name": MODEL_NAME, "labelOverride": label}]
+    _write(profile, {**current, **_PROFILE_FIXED, "inferenceModels": models})
+    _write(state_path, {**expected, "model": label, "window": window})
 
 
 @_profile_lock()
@@ -349,22 +376,34 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
+_TRAY_GRACE_S = 5
+
+
 def quit_app(timeout: float = 30) -> bool:
+    """Call only after the user agrees to lose unsent work."""
     running = pids()
     if not running:
         return True
-    if sys.platform == "darwin":
-        command = ["osascript", "-e", f'quit app id "{_BUNDLE}"']
-    elif os.name == "nt":
+    if os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
     else:
-        command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
-    deadline = time.monotonic() + timeout
+        # Not AppleScript on macOS: it needs an Automation permission Unsloth Desktop can't request.
+        main = _linux_main_pid(running) if sys.platform != "darwin" else None
+        command = ["kill", "-TERM", str(main or running[0])]
+    started = time.monotonic()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         _run(command, timeout)
-    while time.monotonic() < deadline:
-        if not pids():
+    pending = set(running) if os.name == "nt" else set()
+    while time.monotonic() < started + timeout:
+        running = pids()
+        if not running:
             return True
+        pending.intersection_update(running)
+        if pending and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
+            command = ["taskkill", "/F", "/T", *(a for pid in pending for a in ("/PID", str(pid)))]
+            pending.clear()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _run(command, timeout)
         time.sleep(0.3)
     return False
 
@@ -413,7 +452,9 @@ def open_app(window: int) -> None:
 
 
 def _session_digest(record: dict) -> str:
-    return hashlib.sha256(json.dumps(record, sort_keys = True).encode()).hexdigest()
+    # Open can change the model within a session, and a waiting restore must still know it.
+    session = {k: v for k, v in record.items() if k not in ("model", "window")}
+    return hashlib.sha256(json.dumps(session, sort_keys = True).encode()).hexdigest()
 
 
 def restore_when_closed(record: dict, keep_key: bool = False) -> bool:

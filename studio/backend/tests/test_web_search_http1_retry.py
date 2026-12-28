@@ -9,6 +9,7 @@ import sys
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 from core.inference import tools
 
@@ -45,6 +46,12 @@ DNS_FAILURE = FakeDDGSException(
     "DNSError: DNSError('error sending request for url (https://x/) > error resolving DNS "
     "> DNS error: error response: Server Failure')"
 )
+
+WINDOWS_DNS = (
+    "DNSError: DNSError('error sending request for url (https://x/) > error resolving DNS "
+    "> %s (os error %d)')"
+)
+WINDOWS_DNS_FAILURE = FakeDDGSException(WINDOWS_DNS % ("a temporary error", 11002))
 
 
 def _install_fake_ddgs(monkeypatch, primp_response):
@@ -148,7 +155,11 @@ def fake_ddgs(monkeypatch, request):
     return fake
 
 
-@pytest.mark.parametrize("error", [RESET, DNS_FAILURE], ids = ["connection-reset", "dns"])
+@pytest.mark.parametrize(
+    "error",
+    [RESET, DNS_FAILURE, WINDOWS_DNS_FAILURE],
+    ids = ["connection-reset", "dns", "windows-dns"],
+)
 def test_web_search_returns_results_after_a_transport_error(monkeypatch, error):
     fake = _install_fake_ddgs(monkeypatch, WrappingResponse)
     fake.state["error"] = error
@@ -161,6 +172,12 @@ def test_web_search_returns_results_after_a_transport_error(monkeypatch, error):
     assert "Search failed" not in out
     assert "https://example.com/weather" in out
     assert len(fake.replays) == 1
+
+
+def test_a_failed_windows_lookup_points_at_dns_and_an_unknown_host_does_not():
+    assert "VPN DNS settings" in tools._search_failure_message(WINDOWS_DNS_FAILURE, 5)
+    unknown = FakeDDGSException(WINDOWS_DNS % ("No such host is known.", 11001))
+    assert tools._search_failure_message(unknown, 5) == f"Search failed: {unknown}"
 
 
 def test_reset_detection():
@@ -225,7 +242,7 @@ def test_primp_reset_replays_once_with_constructor_settings(fake_ddgs):
     assert fake_ddgs.state["calls"] == 1
     [(args, kwargs, config)] = fake_ddgs.replays
     assert args == ("POST", "https://x/") and kwargs == {"data": {"q": "weather"}}
-    assert 0 < config.pop("timeout") <= 4
+    assert 0 < config.pop("timeout").read <= 4
     assert config == {
         "headers": {"user-agent": "UA"},
         "cookies": None,
@@ -257,11 +274,12 @@ def test_dns_replay_keeps_the_connect_cap_and_remaining_budget(
     fake_ddgs.state["error"] = DNS_FAILURE
     client = fake_ddgs.HttpClient(timeout = budget)
     clock = iter([100.0, 102.0])
-    monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, tools.time, "monotonic", lambda: next(clock))
     client.request("GET", "https://x/")
     [(_, _, config)] = fake_ddgs.replays
     assert config["timeout"].connect == connect
-    assert config["timeout"].read == budget - 2
+    assert config["timeout"].read == min(budget - 2, 20)
+    assert config["timeout"].write == budget - 2
 
 
 def test_dns_replay_keeps_the_primp_session_proxy(fake_ddgs):
@@ -280,7 +298,7 @@ def test_duckduckgo_reset_replays_without_following_redirects(fake_ddgs):
     assert (resp.status_code, resp.text) == (200, "ok")
     [(_, kwargs, config)] = fake_ddgs.replays
     assert kwargs == {"method": "POST", "url": "https://html.duckduckgo.com/html/"}
-    assert 0 < config["timeout"] <= 6 and config["follow_redirects"] is False
+    assert 0 < config["timeout"].read <= 6 and config["follow_redirects"] is False
     assert config["cookies"] == {"kl": "us-en"}
 
 
@@ -288,7 +306,7 @@ def test_duckduckgo_reset_replays_without_following_redirects(fake_ddgs):
 def test_error_after_the_timeout_is_spent_is_not_replayed(fake_ddgs, monkeypatch, error):
     fake_ddgs.state["error"] = error
     clock = iter([100.0, 104.5])
-    monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, tools.time, "monotonic", lambda: next(clock))
     with pytest.raises(FakeDDGSException) as caught:
         fake_ddgs.HttpClient(timeout = 4).request("GET", "https://x/")
     assert caught.value is error

@@ -41,7 +41,7 @@ export type ReloadableModel = {
 
 function errorMessage(err: unknown, fallback: string): string | null {
   const runtime = useChatRuntimeStore.getState();
-  // A load that another pick replaced is not a failure to report.
+  // A load replaced by another pick did not fail.
   if (runtime.modelLoading || runtime.loadingModelPick) {
     return null;
   }
@@ -54,7 +54,6 @@ type ReloadSelection = LastLoadRecord & {
   nativePathExpiresAtMs?: number | null;
 };
 
-/** A file-picked GGUF is served under a display label; only the resident's file grant can load it. */
 function grantedTarget(resident: ResidentRunTarget): ReloadSelection {
   return {
     id: resident.checkpoint,
@@ -70,12 +69,10 @@ function servedTarget(model: ReloadableModel): LastLoadRecord {
   if (isStandaloneGgufPath(model.checkpoint)) {
     return { id: model.checkpoint, kind: "gguf", ggufVariant: null };
   }
-  // The checkpoint, not a kept slot's public alias; only the synthetic primary row's is its label.
   const { id, ggufVariant } = monitorSelection(model.name);
   const variant = model.quant ?? ggufVariant;
   const target = model.checkpoint === model.name ? id : model.checkpoint;
-  // MLX reports its precision folder as the quant but loads as a model. Status says MLX only for the
-  // primary; a kept row's folder is told by name, and names both formats use (bf16) by a GGUF repo.
+  // MLX reports its precision folder as quant but loads as a model.
   const mlxFolder =
     model.isMlx ||
     (variant != null && isPrecisionFolderName(variant) && !/gguf/i.test(target));
@@ -101,7 +98,6 @@ export function useApiModelReload({
   onSettled: () => void;
   residencyKey: string;
 }) {
-  // undefined while the record is read; null when there is none.
   const [lastLoadLabel, setLastLoadLabel] = useState<string | null | undefined>(
     undefined,
   );
@@ -136,7 +132,7 @@ export function useApiModelReload({
         );
         return resolved.remembered ? resolved.config : null;
       };
-      // As the picker does: /validate cannot resolve an NPU id, so these skip selectModel.
+      // /validate can't resolve NPU ids, so skip selectModel.
       if (isNpuModelId(target.id)) {
         await loadNpuModel(target.id, {
           forceReload: true,
@@ -196,7 +192,6 @@ export function useApiModelReload({
     [fileGrant],
   );
 
-  // A file-picked GGUF is listed by its bare file name; without a live grant nothing here can load it.
   const canReload = useCallback(
     (model: ReloadableModel): boolean =>
       model.active && fileGrant
@@ -211,7 +206,7 @@ export function useApiModelReload({
     [run, load, rowTarget],
   );
 
-  // Kept models first and the primary last, so the primary is still the most recent load.
+  // Primary goes last to stay the most recent load.
   const reloadAll = useCallback(
     (models: ReloadableModel[]) =>
       run("*", async () => {
@@ -231,7 +226,7 @@ export function useApiModelReload({
           .sort((a, b) => Number(a.active) - Number(b.active))) {
           const before = readModelLoadEpochs();
           await load(rowTarget(model));
-          // selectModel returns quietly on a Stop, a declined prompt or a newer pick; each load takes one intent.
+          // selectModel returns quietly on Stop, decline or newer pick.
           const after = readModelLoadEpochs();
           if (
             after.cancels !== before.cancels ||

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A same-host reverse proxy reaches the backend from loopback. When it marks the request as relayed,
-keyless `full` and `inference` must not read that as the local browser. With nginx's default `proxy_pass` it
-names nobody and Host is the upstream address, which this check cannot tell from a direct client."""
+"""nginx's default proxy_pass names no client, so it looks like a direct one."""
 
 import types
 

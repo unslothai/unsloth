@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline loads must use the mirror the online prefetch staged, not an upstream snapshot holding only a stray file."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -33,7 +31,7 @@ _PIPELINE = {
     "vae/diffusion_pytorch_model.safetensors": b"0",
 }
 
-# (upstream, mirror, what the stray download left in the upstream snapshot)
+# (upstream, mirror, stray files in the upstream snapshot)
 _CASES = [
     (
         "stabilityai/stable-diffusion-xl-base-1.0",

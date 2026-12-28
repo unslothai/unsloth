@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Tensor parallel plan for Gemma 4 (gemma4_unified): per-layer head counts and values computed from the keys.
-
-The text config is heterogeneous (sliding layers 2 key / value heads, the full attention layer 1 key / value head
-of width 512 and attention_k_eq_v, so no v_proj). A global config.num_key_value_heads read raises transformers'
-AmbiguousGlobalPerLayerAttributeError (not an AttributeError), which escaped derive_tp_plan as a crash; at tp = 2
-the full layer's single key head is replicated, and its values come from k_proj, so k_proj alone is replicated.
-CPU only, no process group."""
-
 import os
 import sys
 
@@ -52,7 +44,7 @@ def test_per_layer_config_read_does_not_escape():
     except AttributeError:
         pytest.skip("this transformers has no heterogeneous config guard")
     except Exception:
-        pass  # the guard this test is about
+        pass
     assert tpn._config_value(text, "num_key_value_heads") in (None, 2)
 
 
@@ -77,7 +69,6 @@ def test_gemma4_tp2_plan_replicates_the_one_global_key_head():
 
 
 def test_gemma4_tp4_shards_sliding_kv_by_replication_too():
-    # tp 4 > 2 sliding key heads: replicated there as well (separate k / v), and the full layer as at tp 2.
     plan = tpn.derive_tp_plan(_tiny(), 4)
     attn = [r for r in plan.regions if r.kind == "attention"]
     assert all(r.kv_replicated for r in attn)
@@ -86,6 +77,6 @@ def test_gemma4_tp4_shards_sliding_kv_by_replication_too():
 def test_missing_value_projection_without_k_eq_v_is_still_refused():
     model = _tiny()
     attn = model.model.layers[0].self_attn
-    del attn.v_proj  # neither a v_proj nor v_proj = None: values have no known source
+    del attn.v_proj  # Neither v_proj nor v_proj = None: values have no known source.
     with pytest.raises(ValueError, match = "no separate key and value projections"):
         tpn.derive_tp_plan(model, 4)

@@ -306,6 +306,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://docs.stripe.com/mcp",
     ),
     _work(
+        "sentry",
+        "Sentry",
+        "Look into errors, traces and releases.",
+        "https://mcp.sentry.dev/mcp",
+        "https://docs.sentry.io/product/sentry-mcp/",
+    ),
+    _work(
+        "cloudflare",
+        "Cloudflare",
+        "Manage Workers, storage and DNS.",
+        "https://mcp.cloudflare.com/mcp",
+        "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    ),
+    _work(
         "supabase",
         "Supabase",
         "Query and manage databases.",
@@ -447,8 +461,7 @@ def describe_search_page(
     if not isinstance(structured, dict) or "error" in structured:
         return body
     items = structured.get(key)
-    # Drive omits the repeated files field on an empty page. Don't infer zero
-    # from an unknown envelope, an error message or a continuation token.
+    # Drive omits the files field on an empty page; do not infer zero from any other body.
     if key == "files" and not structured and body.strip() == "{}":
         items = []
     if not isinstance(items, list):
@@ -940,8 +953,6 @@ async def start_sign_in(
                     "mcp_connectors.sign_in_failed", server_id = server["id"], error = str(exc)
                 )
                 flow.needs_client = registration_refused(exc)
-                # A Google sign-in contacts three different hosts. Only the last one
-                # is the configured MCP endpoint, which the user cannot edit.
                 if is_google(server.get("connector_id")) and server_unreachable(exc):
                     if flow.loading_tools:
                         reason = (
@@ -1039,7 +1050,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         list_tools_async,
         oauth_client_kwargs,
         oauth_sign_in_state,
-        parse_server_headers,
+        connection_headers,
         probe_timeout,
     )
 
@@ -1059,7 +1070,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     flow.loading_tools = True
     tools = await list_tools_async(
         url = url,
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         # Consent already happened for scoped and native sign-ins: discovery is a plain probe.
         timeout = probe_timeout(url, True, OAUTH_FLOW_WEB)
         if scoped or native

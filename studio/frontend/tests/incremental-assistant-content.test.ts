@@ -166,7 +166,6 @@ test("the incremental parse recovers when a suffix is removed", () => {
 });
 
 test("a rewritten prefix is reparsed rather than extended", () => {
-  // What `mergeContinuation` does; the cache is built with the fast path off for that case.
   const segmented = createSegmentedAssistantText({ trustAppends: false });
   segmented.appendText("<think>one</think>two");
   assert.deepEqual(
@@ -206,7 +205,6 @@ test("the parts a run hands out are not shared with its retained state", () => {
 });
 
 test("a tool call before any text leaves an empty run in front of it", () => {
-  // A tool call before any text sits at cursor 0; the empty run must contribute no parts.
   const segmented = createSegmentedAssistantText();
   assert.deepEqual(segmented.runs("", [0]), referenceRuns("", [0]));
   segmented.appendText("after the tool");

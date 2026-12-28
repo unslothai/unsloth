@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenAI ids must be servable on /v1/responses with stream: true; Anthropic's denylist is empty."""
-
 from core.inference.providers import PROVIDER_REGISTRY
 
 
 def _apply(provider_type: str, candidate_ids: list[str]) -> list[str]:
-    """Mirror the filter logic in ``routes/providers.list_models``."""
+    """Mirrors the filter logic in routes/providers.list_models."""
     info = PROVIDER_REGISTRY[provider_type]
     out = list(candidate_ids)
     allow = info.get("model_id_allowlist")
@@ -45,7 +43,7 @@ def test_openai_keeps_every_known_chat_family():
 
 
 def test_openai_drops_families_that_are_not_on_the_responses_endpoint():
-    # Studio serves every OpenAI turn from /v1/responses; models without it are unusable.
+    # Studio serves every OpenAI turn from /v1/responses.
     dropped = _apply(
         "openai",
         [
@@ -71,7 +69,7 @@ def test_openai_drops_families_that_are_not_on_the_responses_endpoint():
 
 
 def test_openai_drops_deep_research_models():
-    # Deep research rejects a request with no data source; default Studio turns send no tools.
+    # Deep research rejects requests with no data source; default Studio turns send no tools.
     dropped = _apply(
         "openai",
         ["o3-deep-research", "o4-mini-deep-research", "gpt-6-deep-research"],
@@ -139,7 +137,6 @@ def test_openai_realtime_translate_variants_are_dropped():
 
 
 def test_openai_legacy_instruct_completion_ids_are_dropped():
-    """*-instruct ids speak /v1/completions, which the chat/responses bridge cannot serve; drop them."""
     dropped = _apply(
         "openai",
         [
@@ -152,7 +149,6 @@ def test_openai_legacy_instruct_completion_ids_are_dropped():
 
 
 def test_openai_legacy_compact_snapshot_suffixes_are_dropped():
-    """Hide -MMDD snapshots behind canonical ids; the year-suffix rule must not catch gpt-4.5 or o3."""
     dropped = _apply(
         "openai",
         [
@@ -192,7 +188,6 @@ def test_openai_legacy_compact_snapshot_suffixes_are_dropped():
 
 
 def test_openai_legacy_completion_names_only_match_at_id_start():
-    # The `^(?:babbage|davinci|ada|curie)\b` anchor keeps future ids containing these names.
     kept = _apply(
         "openai",
         [

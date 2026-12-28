@@ -4,6 +4,7 @@
 import { takeReadSelection } from "../voice/read-aloud-selection";
 import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
+import { soundStarted } from "@/features/library/audio-playback";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -25,7 +26,6 @@ import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-mo
 import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
 
-/** "default" resolves to the platform's default voice; undefined lets the browser pick. */
 export function findTtsVoice(
   voiceURI: string,
   lang?: string,
@@ -39,7 +39,6 @@ export function findTtsVoice(
   return voices.find((voice) => voice.voiceURI === voiceURI);
 }
 
-// macOS novelty and legacy Eloquence voices that sound robotic and flood the picker.
 const LOW_QUALITY_VOICE_NAMES = new Set([
   "albert",
   "bad news",
@@ -78,7 +77,6 @@ function voiceBaseName(voice: SpeechSynthesisVoice): string {
   return name;
 }
 
-// Tie-breaker when the name has no quality hint, so basic voices are not just alphabetical.
 const PREFERRED_VOICE_NAMES = [
   "samantha",
   "alex",
@@ -162,7 +160,7 @@ export function curateSystemVoices(
     return a.name.localeCompare(b.name);
   });
 
-  // macOS lists some voices twice (compact + enhanced) under one name; keep one per name/language.
+  // macOS may list one voice twice (compact + enhanced).
   const keyOf = (voice: SpeechSynthesisVoice) =>
     `${voiceBaseName(voice)}|${voice.lang.toLowerCase()}`;
   const winners = new Map<string, string>();
@@ -189,7 +187,6 @@ export function curateSystemVoices(
   return curated;
 }
 
-/** The macOS browser default is often a robotic legacy voice; use the top curated one. */
 function defaultTtsVoice(): SpeechSynthesisVoice | undefined {
   if (typeof window === "undefined" || !window.speechSynthesis) {
     return undefined;
@@ -261,7 +258,6 @@ export function createConfiguredUtterance(
     utterance.voice = voice;
     utterance.lang = voice.lang;
   } else if (lang) {
-    // No voice of that language is listed (yet): the tag lets the browser choose one.
     utterance.lang = lang;
   }
   utterance.rate = override?.rate ?? ttsRate;
@@ -270,8 +266,7 @@ export function createConfiguredUtterance(
   return utterance;
 }
 
-/** Named because an unnamed request reaches the active (chat) model; null leaves it unnamed.
- *  Lists loaded models only: /v1/models rescans every downloaded model once its cache expires. */
+/** Name the model, or the chat model gets the request; /v1/models can rescan all downloads. */
 async function resolveReadAloudModel(
   wantsClone: boolean,
   signal?: AbortSignal,
@@ -318,19 +313,16 @@ function readAloudError(
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
     return new Error(
-      "No Unsloth speech model is loaded. Open Audio › Text to Speech and load one, then try again.",
+      "No Unsloth speech model is loaded. Open Audio and load one, then try again.",
     );
   }
-  // The named model was unloaded after the listing (an image or video load, or idle unload).
   if (model && /downloaded but not loaded|is not loaded/i.test(detail)) {
     return new Error(
-      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio › Text to Speech.",
+      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio.",
     );
   }
-  // Only this 404 is about the voice; another one (a model hidden from the account) must not
-  // drop the user's choice.
+  // Only this 404 is about the voice; another one must not drop the user's choice.
   if (voiceId && /saved voice no longer exists/i.test(detail)) {
-    // A character's own voice is fixed in its editor; the Settings choice stays.
     if (characterVoice) {
       return new Error("This character's saved voice no longer exists. Pick another one in the character's Voice section.");
     }
@@ -341,7 +333,7 @@ function readAloudError(
   }
   if (voiceId && /can clone a voice/i.test(detail)) {
     return new Error(
-      "The loaded model can't use saved voices. Load a voice-cloning model in Audio › Text to Speech, or choose Model's own voice in Settings → Voice.",
+      "The loaded model can't use saved voices. Load a voice-cloning model in Audio, or choose Model's own voice in Settings → Voice.",
     );
   }
   return new Error(detail);
@@ -358,7 +350,6 @@ async function postSpeech(
     body: JSON.stringify({
       messages: [{ role: "user", content: text }],
       stream: false,
-      // Read-aloud is not a Speak run; keep it out of Speak's history.
       persist: false,
       max_tokens: TTS_MAX_TOKENS,
       ...target,
@@ -405,7 +396,6 @@ export async function generateStudioTtsAudio(
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
-  // Read after the load: a voice picked meanwhile applies.
   const settings = useVoiceSettingsStore.getState();
   if (model && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
@@ -417,8 +407,7 @@ export async function generateStudioTtsAudio(
       voices,
       speechModel ? speechModel.path : model || settings.ttsStudioLastModel,
     );
-    // A character may name its model by a local load path; speakers are keyed by the public id,
-    // which is only known for sure when one speech model is loaded.
+    // Speakers are keyed by public id, known for sure from a load path only when one speech model is loaded.
     if (
       !builtinVoice &&
       speechModel &&
@@ -438,7 +427,6 @@ export async function generateStudioTtsAudio(
     signal,
   );
   if (!response.ok) {
-    // Some refusals nest the message ({detail: {error: {message}}}), so read it like other routes.
     const body: unknown = await response.json().catch(() => null);
     throw readAloudError(
       formatApiErrorBody(body) ?? `HTTP ${response.status}`,
@@ -472,15 +460,10 @@ export async function generateCustomTtsAudio(
   override?: CustomTtsOverride | null,
 ): Promise<string> {
   const providersState = useExternalProvidersStore.getState();
-  if (!providersState.connectionsEnabled) {
-    throw new Error(
-      "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
-    );
-  }
   const settings = useVoiceSettingsStore.getState();
   const { providerId: ttsProviderId, model } = customTtsTarget(override, settings);
   const ownConnection = ttsProviderId !== settings.ttsProviderId;
-  // The Settings voice belongs to the Settings connection and model; another model may not take it.
+  // Another connection or model may not accept the Settings voice.
   const inheritsVoice = !ownConnection && model === settings.ttsProviderModel.trim();
   const voice =
     voiceName?.trim() ||
@@ -494,7 +477,7 @@ export async function generateCustomTtsAudio(
         : "Custom TTS is not configured. Pick a provider and model in Settings → Voice.",
     );
   }
-  // A failed key migration leaves a legacy key; send it like chat and STT, or this is unauthenticated.
+  // A failed key migration leaves a legacy key; send it too, or the request is unauthenticated.
   const provider = providersState.providers.find(
     (candidate) => candidate.id === ttsProviderId,
   );
@@ -513,15 +496,9 @@ export async function generateCustomTtsAudio(
     ? await encryptProviderApiKey(legacyApiKey)
     : "";
 
-  // Both encryption and auth refresh yield; re-check before each request so a policy change
-  // cannot release text or a retained key.
+  // Encryption and auth refresh yield, so recheck before each request.
   const assertConnectionSnapshot = () => {
     const currentProvidersState = useExternalProvidersStore.getState();
-    if (!currentProvidersState.connectionsEnabled) {
-      throw new Error(
-        "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
-      );
-    }
     const currentProvider = currentProvidersState.providers.find(
       (candidate) => candidate.id === ttsProviderId,
     );
@@ -576,7 +553,6 @@ export function releaseTtsAudioUrl(url: string): void {
   if (url.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
-/** Read-aloud chunks: one sentence first for a fast start, then sentences merged to a budget. */
 export function readAloudChunks(text: string): string[] {
   const pending = splitIntoSentences(text);
   const chunks: string[] = [];
@@ -673,7 +649,6 @@ function speakWithBackendAudio(
           next = pendingChunk;
         }
         if (i === 0) markRunning();
-        // A subscriber may cancel on the running notification.
         if (cancelled) {
           releaseTtsAudioUrl(url);
           return;
@@ -711,7 +686,6 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     );
   }
 
-  // The studio engine needs only fetch and Audio, so WebViews without Web Speech still work.
   static isSupported(): boolean {
     return (
       StudioSpeechSynthesisAdapter.systemVoicesSupported() ||
@@ -726,12 +700,15 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
   ): SpeechSynthesisAdapter.Utterance {
     const routed = routeSpeech(spokenText);
     const voice = routed?.voice ?? null;
-    // After routing: the reply picks the voice, the selection is what gets read.
     const selected = takeReadSelection();
     const text = markdownToSpeechText(
       stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),
     );
     const subscribers = new Set<() => void>();
+    let quiet = () => {};
+    const sounding = () => {
+      quiet = soundStarted(res.cancel);
+    };
 
     const handleEnd = (
       reason: "finished" | "error" | "cancelled",
@@ -750,6 +727,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
           );
       }
       res.status = { type: "ended", reason, error };
+      quiet();
       for (const handler of subscribers) handler();
     };
 
@@ -783,6 +761,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     }
     const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
     const speakWithSystemVoice = (spoken: string, native: boolean) => {
+      sounding();
       if (native) {
         const { ttsRate, ttsPitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
         const rate = voice?.rate ?? ttsRate;
@@ -856,6 +835,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         onEnd,
         () => {
           if (res.status.type === "ended") return;
+          sounding();
           res.status = { type: "running" };
           for (const handler of subscribers) handler();
         },

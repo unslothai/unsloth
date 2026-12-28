@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cloud connections set to compaction_mode "rolling" or "checkpoint" never ask for a summary:
-whole oldest turns go to the thread's archive. "checkpoint" resets to the latest turn and /compact
-starts an epoch, as on a local model; "rolling" is the pre-summary cloud fit."""
+"""Cloud rolling/checkpoint modes never summarise; oldest turns go to the archive."""
 
 from __future__ import annotations
 

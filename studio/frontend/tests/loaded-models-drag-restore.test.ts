@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The card is position:fixed, so a stored off-screen position is unreachable; the read is
-// clamped and the reclamp effect must attach once the panel node exists.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -33,7 +30,6 @@ test("a position saved on a wider monitor lands back on screen", () => {
 });
 
 test("a position already on screen is left exactly where it was", () => {
-  // In-bounds positions must not drift, or the card creeps on every open.
   const stored = { left: 900, top: 400 };
   assert.deepEqual(restore(stored, LAPTOP), stored);
 });
@@ -61,17 +57,12 @@ test("a viewport narrower than the card still leaves it reachable", () => {
 });
 
 test("clamping is idempotent, so the observer cannot feed itself", () => {
-  // Returning the same object stops a ResizeObserver/setPosition loop.
   const once = clampToViewport({ left: 5000, top: 5000 }, CARD.width, CARD.height, LAPTOP);
   const twice = clampToViewport(once, CARD.width, CARD.height, LAPTOP);
   assert.deepEqual(once, twice);
 });
 
-// ── The wiring the geometry depends on ──────────────────────────────────
-
 test("the stored position is clamped before the first measurement", () => {
-  // Without the clamp the card paints once at stored coordinates, a frame that is off screen on a
-  // smaller display and stays there if the observer never attaches.
   assert.match(
     SOURCE,
     /readStored\(storageKey\)[\s\S]{0,600}?width: 0,\s*height: 0,/,
@@ -134,7 +125,6 @@ test("the drag captures the pointer", () => {
   );
 });
 
-// Grip and pill share one drag sentinel; startDrag zeroes it on every pointerdown.
 const INDICATOR = readSrc("features/loaded-models/loaded-models-indicator.tsx");
 
 test("every drag handle goes through startDrag, which resets the sentinel", () => {
@@ -156,7 +146,7 @@ test("only the pill consumes the sentinel, since only it has a click", () => {
   assert.match(pill, /if \(!justDragged\(\)\) setCollapsed\(false\)/);
 });
 
-// Only a landed drag or a keyboard nudge persists; reclamps are display-time and must not overwrite the save.
+// Reclamps are display-time and must not overwrite the saved position.
 test("only a drag or a nudge persists a position, never a reclamp", () => {
   const settleAt = USE_DRAG_POSITION.indexOf("const settle = useCallback(");
   const settle = USE_DRAG_POSITION.slice(

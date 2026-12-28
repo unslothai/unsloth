@@ -8,14 +8,17 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import sys
 import tarfile
+import threading
 import urllib.error
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 STUDIO_DIR = PACKAGE_ROOT / "studio"
@@ -656,8 +659,6 @@ def test_write_and_match_marker(component, tmp_path):
 
 
 def test_slim_selection_fields_are_additive(component, tmp_path):
-    """The slim pairing identity rides InstallSelection additively: it never
-    enters the fingerprint, and only a slim selection writes marker fields."""
     manifest = component.ops.parse_manifest(
         manifest_for(component, [artifact(backend = "cpu", asset = "cpu.tar.gz")]), label = "m"
     )
@@ -706,6 +707,95 @@ def test_core_slim_hooks_default_inert(component, tmp_path):
     host = make_host(component)
     selection = object()
     assert component.ops.prepare_runtime_payload(tmp_path, host, selection) is None
+
+
+def _windows_refuses(
+    monkeypatch,
+    source,
+    times,
+    winerror = 5,
+):
+    waits, left = [], [times]
+
+    class FakeOs:
+        name = "nt"
+
+        @staticmethod
+        def replace(src, dst):
+            if Path(src) == source and left[0]:
+                left[0] -= 1
+                refused = PermissionError(13, "Access is denied", str(src))
+                refused.winerror = winerror
+                raise refused
+            return os.replace(src, dst)
+
+        def __getattr__(self, item):
+            return getattr(os, item)
+
+    # Swap the module's os, never os.name: pathlib reads os.name at runtime.
+    monkeypatch.setattr(core, "os", FakeOs())
+    monkeypatch.setattr(core.time, "sleep", own_thread_sleep(waits.append))
+    return waits
+
+
+@pytest.mark.parametrize("winerror", [5, 32])
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_rename_refused_right_after_unpacking_is_tried_again(
+    monkeypatch, tmp_path, installed, winerror
+):
+    install_dir, staged_root = tmp_path / "whisper.cpp", tmp_path / "staged"
+    staged_root.mkdir()
+    (staged_root / "version").write_text("new")
+    if installed:
+        install_dir.mkdir()
+        (install_dir / "version").write_text("old")
+    waits = _windows_refuses(monkeypatch, staged_root, 2, winerror)
+    core.swap_into_place(staged_root, install_dir)
+    assert (install_dir / "version").read_text() == "new"
+    assert waits == [0.25, 0.5]
+    assert [p.name for p in tmp_path.iterdir()] == ["whisper.cpp"]
+
+
+def test_a_first_install_that_stays_refused_is_not_called_busy(monkeypatch, tmp_path):
+    staged_root = tmp_path / "staged"
+    staged_root.mkdir()
+    waits = _windows_refuses(monkeypatch, staged_root, 99)
+    with pytest.raises(PermissionError):
+        core.swap_into_place(staged_root, tmp_path / "whisper.cpp")
+    assert 0 < sum(waits) < 10
+
+
+def test_ctrl_c_while_waiting_puts_the_old_install_back(monkeypatch, tmp_path):
+    install_dir, staged_root = tmp_path / "whisper.cpp", tmp_path / "staged"
+    for folder, version in ((install_dir, "old"), (staged_root, "new")):
+        folder.mkdir()
+        (folder / "version").write_text(version)
+    _windows_refuses(monkeypatch, staged_root, 99)
+
+    def ctrl_c(_delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(core.time, "sleep", own_thread_sleep(ctrl_c))
+    with pytest.raises(KeyboardInterrupt):
+        core.swap_into_place(staged_root, install_dir)
+    assert (install_dir / "version").read_text() == "old"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "only Windows refuses such a rename")
+def test_windows_renames_a_new_folder_once_a_scanner_lets_go(tmp_path):
+    staged_root, install_dir = tmp_path / "staged", tmp_path / "whisper.cpp"
+    staged_root.mkdir()
+    (staged_root / "server.exe").write_bytes(b"MZ")
+    held = open(staged_root / "server.exe", "rb")
+    with pytest.raises(PermissionError):
+        os.replace(staged_root, install_dir)
+    timer = threading.Timer(1, held.close)
+    timer.start()
+    try:
+        core.swap_into_place(staged_root, install_dir)
+    finally:
+        timer.join()
+    assert (install_dir / "server.exe").read_bytes() == b"MZ"
 
 
 def test_busy_activation_restores_previous_install(monkeypatch, tmp_path):
@@ -1096,9 +1186,7 @@ def test_a_kept_install_that_changes_under_the_lock_is_re_validated(tmp_path):
 
 @pytest.mark.skipif(not hasattr(core.os, "chown"), reason = "os.chown is POSIX only")
 def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_path, monkeypatch):
-    """Non-root members can set the group but not the owner; the combined chown is tried first for
-    root, and group-only is the fallback, since a refused combined call would leave the primary
-    group."""
+    """A refused combined chown would leave the primary group, hence the group-only fallback."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"a": 1}', encoding = "utf-8")
     original = marker.stat()
@@ -1117,8 +1205,6 @@ def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_pat
 
 
 def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
-    """prebuilt_core WalkBack: a marker-only re-check keeps a Mac below the newest release's floor
-    current only if the newest release was skipped on the same macOS version."""
     mac = SimpleNamespace(is_macos = True, macos_version = (14, 7))
     assert core.macos_version_label(mac) == "14.7"
     assert core.macos_version_label(SimpleNamespace(is_macos = True, macos_version = None)) is None

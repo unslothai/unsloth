@@ -97,6 +97,32 @@ for (const savedText of ["Partial reply", "Finished reply"]) {
   });
 }
 
+test("a reply another tab finished brings its time and statistics along", () => {
+  const runtime = assistantRuntime("assistant-1", "Partial");
+  const message = {
+    ...runtime,
+    metadata: { ...runtime.metadata, custom: { incomplete: { reason: "interrupted" }, localView: true } },
+  };
+  const reconcile = (text: string, metadata: Record<string, unknown>) =>
+    reconcileOrdinarySavedMessagesInExport(
+      { messages: [{ parentId: "user-1", message }] },
+      [{ ...storedAssistant("assistant-1", text), metadata }],
+      { editingMessageId: null },
+    ).messages[0].message.metadata as { timing?: unknown; custom: Record<string, unknown> };
+
+  const running = reconcile("Partial reply", { incomplete: { reason: "interrupted" }, serverTimings: { cache_n: 1 } });
+  assert.equal(running.timing, undefined);
+  assert.equal(running.custom.serverTimings, undefined);
+
+  const timing = { streamStartTime: 1, totalStreamTime: 5180, totalChunks: 3, toolCallCount: 0 };
+  const saved = { timing, serverTimings: { predicted_per_second: 9 }, stopReason: "stop", notShown: true };
+  const finished = reconcile("Partial reply, finished", saved);
+  assert.deepEqual(finished.timing, timing);
+  assert.equal(reconcile("Partial reply", { ...saved, incomplete: { reason: "cancelled" } }).timing, undefined);
+  const { notShown: _, ...statistics } = saved;
+  assert.deepEqual(finished.custom, { incomplete: undefined, localView: true, ...statistics });
+});
+
 test("a saved interruption becomes visible without a new text delta", () => {
   const runtime = assistantRuntime("assistant-1", "Partial reply");
   const stored = {
@@ -439,7 +465,7 @@ test("recoverCurrentThread reconciles ordinary saved messages", () => {
   assert.ok(reconcileGuarded, "reconciliation must skip legacy fallback reads");
   assert.match(
     readFileSync(source, "utf8"),
-    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\)/,
+    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\(\) => ownsVisibleThread\(\) && aui\.thread\(\)\.getState\(\)\.isLoading,/,
     "a thread switch must reconcile the view",
   );
 });
@@ -579,9 +605,16 @@ test("switching threads reconciles only the view that owns the new active thread
     for (const listener of listeners) listener(state, prev);
   };
   const recovered: string[] = [];
+  let loading = false;
   const stops = ["thread-1", "thread-2"].map((own) =>
-    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own)),
+    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own), () => loading),
   );
+  set("thread-2");
+  loading = true;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(recovered, [], "the initial history load owns the read");
+  loading = false;
+  set(null);
   set("thread-2");
   set(null);
   set("thread-1");

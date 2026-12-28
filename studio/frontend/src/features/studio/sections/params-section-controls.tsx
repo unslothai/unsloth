@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { Slider } from "@/components/ui/slider";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { useNumberDraft } from "@/hooks/use-number-draft";
 import type { ReactElement, ReactNode } from "react";
+
+export const HYPERPARAMETERS_GUIDE_URL =
+  "https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide";
 
 export function ParamsRow({
   label,
   htmlFor,
   tooltip,
+  docsHref,
   children,
 }: {
   label: string;
   htmlFor?: string;
-  tooltip?: ReactNode;
+  tooltip?: string;
+  docsHref?: string;
   children: ReactNode;
 }): ReactElement {
   return (
@@ -27,20 +27,7 @@ export function ParamsRow({
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : label}
         {tooltip && (
-          <Tooltip>
-            <TooltipTrigger asChild={true}>
-              <button
-                type="button"
-                className="text-foreground/70 hover:text-foreground"
-              >
-                <HugeiconsIcon
-                  icon={InformationCircleIcon}
-                  className="size-3"
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{tooltip}</TooltipContent>
-          </Tooltip>
+          <FieldHint text={tooltip} label={label} docsHref={docsHref} />
         )}
       </span>
       {children}
@@ -51,28 +38,31 @@ export function ParamsRow({
 export function ParamsSliderRow({
   label,
   tooltip,
+  docsHref,
   value,
   onChange,
   min,
   max,
   step,
-  format,
   disabled,
   testId,
 }: {
   label: string;
-  tooltip?: ReactNode;
+  tooltip?: string;
+  docsHref?: string;
   value: number;
   onChange: (value: number) => void;
   min: number;
   max: number;
   step: number;
-  format?: (value: number) => string;
   disabled?: boolean;
   testId?: string;
 }): ReactElement {
+  const typed = useNumberDraft(value, (event) =>
+    onChange(Number(event.target.value)),
+  );
   return (
-    <ParamsRow label={label} tooltip={tooltip}>
+    <ParamsRow label={label} tooltip={tooltip} docsHref={docsHref}>
       <div className="flex items-center gap-3">
         <Slider
           value={[value]}
@@ -85,9 +75,7 @@ export function ParamsSliderRow({
           className="w-32"
         />
         <input
-          type="number"
-          value={format ? format(value) : value}
-          onChange={(event) => onChange(Number(event.target.value))}
+          {...typed}
           min={min}
           max={max}
           step={step}

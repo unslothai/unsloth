@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Presence penalty subtracts once per distinct completion token; GGUF and safetensors/MLX must agree."""
 
 import threading
 from types import SimpleNamespace
@@ -23,7 +22,6 @@ def test_seen_token_gets_exactly_minus_penalty_unseen_unchanged():
 
 
 def test_multiplicity_ignored_presence_not_frequency():
-    # Token 3 emitted three times -> still a single -penalty (presence, not freq).
     input_ids = torch.tensor([[0, 3, 3, 3]])
     scores = torch.zeros(1, 5)
     out = apply_presence_penalty(input_ids, scores, penalty = 2.0, prompt_len = 1)
@@ -79,7 +77,7 @@ def test_out_of_vocab_id_ignored():
 
 
 def test_negative_generated_id_ignored():
-    # A negative generated id (defensive) must be dropped, not wrap to scores[-1].
+    # A negative id must be dropped, not wrap to scores[-1].
     input_ids = torch.tensor([[0, -1]])
     scores = torch.zeros(1, 5)
     out = apply_presence_penalty(input_ids, scores, penalty = 1.0, prompt_len = 1)
@@ -93,7 +91,7 @@ def test_mixed_oob_negative_and_valid_ids_only_in_range_penalized():
     expected = torch.zeros(1, 5)
     expected[0, 1] = -1.0
     assert torch.equal(out, expected)
-    assert out[0, 4].item() == pytest.approx(0.0)  # id -1 did not wrap to the last row
+    assert out[0, 4].item() == pytest.approx(0.0)
 
 
 def test_dtype_and_device_preserved():
@@ -151,7 +149,7 @@ def test_mlx_presence_penalty_callable():
 
 
 def test_mlx_presence_penalty_bounds_out_of_range_ids():
-    # MLX does no bounds checking (OOB is UB): stray ids go to a scratch slot. arm64 macOS only.
+    # MLX does no bounds checking (OOB is UB), so stray ids go to a scratch slot.
     mx = pytest.importorskip("mlx.core", reason = "MLX only ships on arm64 macOS")
     from core.inference.mlx_inference import _make_mlx_presence_penalty_processor
 
@@ -260,8 +258,7 @@ def test_orchestrator_cmd_carries_the_tool_protocol_flag():
 
 
 def test_the_orchestrator_single_turn_accepts_the_tool_protocol_flag():
-    """``_call_single_turn`` retries without the flag when the callback rejects it, so a
-    callback missing the parameter silently fell back to the stripping default."""
+    """_call_single_turn silently retries without the flag if the callback rejects it."""
     import inspect
 
     from core.inference.orchestrator import InferenceOrchestrator
@@ -274,8 +271,7 @@ def test_the_orchestrator_single_turn_accepts_the_tool_protocol_flag():
 
 
 def test_the_worker_gates_the_tool_protocol_flag_on_the_backend_signature():
-    """MLX declares no such parameter and takes no ``**kwargs``, so the flag must ride the
-    declares-gated list; forwarding it unconditionally would raise instead of being ignored."""
+    """MLX takes no such parameter or **kwargs, so the worker must gate the flag."""
     import inspect
 
     from core.inference import worker
@@ -286,7 +282,6 @@ def test_the_worker_gates_the_tool_protocol_flag_on_the_backend_signature():
 
 
 def test_the_mlx_backend_declares_the_tool_protocol_flag():
-    """MLX must declare the flag, since the worker forwards it only to backends that declare it."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -295,7 +290,6 @@ def test_the_mlx_backend_declares_the_tool_protocol_flag():
         params = inspect.signature(getattr(MLXInferenceBackend, method)).parameters
         assert "tool_protocol_active" in params, f"{method} drops the protocol flag"
 
-    # Both decoder gates must consult it, not bool(tools) alone.
     for method in ("_generate_text", "_generate_vlm"):
         src = inspect.getsource(getattr(MLXInferenceBackend, method))
         after = src[src.index("NativeToolTokenDecoder(") :]
@@ -304,9 +298,7 @@ def test_the_mlx_backend_declares_the_tool_protocol_flag():
 
 
 def test_the_mlx_think_prefill_predicate_matches_the_decoder_it_describes():
-    """The prefill predicate tells ``detect_think_prefill`` whether ``</think>`` will
-    survive. It has to name the same conditions as the decoder gate below it, or an
-    unrestricted turn re-emits no opener and the answer starts on a raw unmatched closer."""
+    """The prefill predicate must name the same conditions as the decoder gate."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -319,8 +311,7 @@ def test_the_mlx_think_prefill_predicate_matches_the_decoder_it_describes():
 
 
 def test_the_mlx_vlm_decoder_survives_a_reasoning_only_request():
-    """mlx-vlm strips reasoning controls from response.text, so a no-tools request with special-id
-    delimiters needs the decoder or reasoning shows as answer text."""
+    """mlx-vlm strips reasoning controls from response.text, so no-tools requests may need the decoder."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -332,8 +323,6 @@ def test_the_mlx_vlm_decoder_survives_a_reasoning_only_request():
 
 
 def test_the_mlx_vlm_prefill_predicate_matches_its_decoder_gate():
-    """The VLM prefill predicate has to name the same activation as the VLM decoder gate, or
-    an unrestricted turn suppresses the opener and the stream ends on an orphan closer."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -346,7 +335,6 @@ def test_the_mlx_vlm_prefill_predicate_matches_its_decoder_gate():
 
 
 def test_a_video_clip_crosses_the_worker_boundary_only_to_a_backend_that_takes_it():
-    """Clips ride the command like images; a backend without ``videos`` fails the request."""
     from pathlib import Path
 
     from core.inference.orchestrator import InferenceOrchestrator, _mirrored_model_entry
@@ -420,7 +408,6 @@ def test_a_video_clip_crosses_the_worker_boundary_only_to_a_backend_that_takes_i
 
 
 def test_both_orchestrator_entry_points_forward_the_clip_into_the_command():
-    """The locked and the dispatched paths build the command separately."""
     from core.inference.orchestrator import InferenceOrchestrator
 
     class _Built(Exception):
@@ -499,7 +486,7 @@ def test_a_raw_completion_prompt_crosses_the_worker_only_to_a_backend_that_serve
         def resolve_completion_prompt(self, prompt):
             raise ValueError("Prompt contains invalid tokens.")
 
-    chat = SimpleNamespace(last_generation_stats = None)  # no raw-prompt capability
+    chat = SimpleNamespace(last_generation_stats = None)
     mlx, queue = _MLX(), _Queue()
     _handle_generate(mlx, cmd, queue, threading.Event())
     assert mlx.received[0] == [5, 6] and mlx.received[1]["penalty_window"] == 0
@@ -522,7 +509,7 @@ def test_a_raw_prompt_queued_behind_a_generation_stops_waiting_on_cancel():
 
     orch = InferenceOrchestrator.__new__(InferenceOrchestrator)
     orch._gen_lock = threading.Lock()
-    orch._gen_lock.acquire()  # a running generation holds it
+    orch._gen_lock.acquire()
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
     started = time.monotonic()

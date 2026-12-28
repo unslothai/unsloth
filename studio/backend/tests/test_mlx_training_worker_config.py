@@ -91,6 +91,7 @@ def _load_worker_module():
         for name in (
             "package_installs_offline_env",
             "redact_url_credentials",
+            "xformers_requires_mslk",
             "xformers_wheel_url",
         ):
             setattr(wheel_utils, name, lambda *_args, **_kwargs: None)

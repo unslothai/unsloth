@@ -59,6 +59,8 @@ const AREAS: Record<string, string> = {
   export_model: "export",
   list_media: "library",
   voices: "library",
+  find_app_tools: "apps",
+  use_app_tool: "apps",
   cancel: "cancel",
 };
 
@@ -99,7 +101,7 @@ test("the card shows a tools count and opens the dialog, and an older backend hi
   assert.equal(en.settings.mcp.tools.count, "{on} of {total} on");
 });
 
-test("tools fall into the five groups in order, with unknown areas last", () => {
+test("tools fall into the six groups in order, with unknown areas last", () => {
   const tools = Object.entries(AREAS).map(([name, area]) => ({ name, area }));
   const groups = groupMcpTools([...tools, { name: "brand_new", area: "future" }]);
   assert.deepEqual(
@@ -109,6 +111,7 @@ test("tools fall into the five groups in order, with unknown areas last", () => 
       ["generate", ["chat", "embed", "system_one", "generate_image", "generate_audio", "transcribe", "analyze_audio", "generate_video"]],
       ["training", ["start_training", "list_training_runs", "export_model"]],
       ["library", ["datasets", "list_media", "voices"]],
+      ["apps", ["find_app_tools", "use_app_tool"]],
       ["jobs", ["run_recipe", "get_job", "cancel"]],
       ["other", ["brand_new"]],
     ],

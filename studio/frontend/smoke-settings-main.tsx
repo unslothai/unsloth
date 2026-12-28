@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_settings_tabs.py; no backend, no auth.
-
 import { TooltipProvider } from "@/components/ui/tooltip";
 /* eslint-disable no-restricted-imports -- a harness entry point, not app code. */
 import { SettingsDialogMount } from "@/features/settings/settings-dialog-mount";
@@ -26,7 +24,7 @@ import { createRoot } from "react-dom/client";
 import "./src/index.css";
 import { AUTH_TOKEN_KEY } from "@/features/auth/session";
 
-// Accounts tab is owner-only, read from token claims, so use an unsigned owner token.
+// Accounts tab is owner-only, so use an unsigned owner token.
 if (!localStorage.getItem(AUTH_TOKEN_KEY)) {
   const claims = btoa(JSON.stringify({ sub: "unsloth", role: "owner" }))
     .replace(/\+/g, "-")

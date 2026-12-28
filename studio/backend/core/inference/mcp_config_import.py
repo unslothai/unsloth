@@ -32,6 +32,14 @@ _EDITOR_VARIABLES = frozenset(
 )
 
 
+def _on_another_computer(path: str) -> bool:
+    """Even checking that such a path exists contacts the host it names."""
+    from utils.datasets.remote_images import is_network_share
+
+    # macOS and autofs mount any host under /net.
+    return is_network_share(path) or bool(re.match(r"/+(net|Network)/", os.path.normpath(path)))
+
+
 def stdio_argv(
     command: str,
     args: list,
@@ -39,8 +47,10 @@ def stdio_argv(
 ) -> list[str]:
     if not args and len(command.split()) > 1:
         env = env or {}
+        path = env.get(_path_key(env))
+        if any(map(_on_another_computer, (command, *(path or "").split(os.pathsep)))):
+            return [command]
         try:
-            path = env.get(_path_key(env))
             if not os.path.exists(command) and not shutil.which(command, path = path):
                 return parse_stdio_command(command)
         except ValueError:
@@ -132,6 +142,8 @@ class ParsedMcpEntry:
     allowed_tools: Optional[list[str]] = None
     disabled_tools: Optional[list[str]] = None
     missing: Optional[list[str]] = None
+    from_env: bool = False
+    sign_in_unchecked: bool = False
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
@@ -208,7 +220,8 @@ def _parse_entry(
     if not isinstance(spec, dict):
         return None, f"{label}: entry must be an object."
     spec, missing = _take_inputs(_common_spelling(spec))
-    if _has_variable_reference(spec):
+    from_env = _has_variable_reference(spec)
+    if from_env:
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
@@ -219,7 +232,11 @@ def _parse_entry(
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
-    filters = {"turned_off": not is_enabled, **({"missing": missing} if missing else {})}
+    filters = {
+        "turned_off": not is_enabled,
+        "from_env": from_env,
+        **({"missing": missing} if missing else {}),
+    }
     is_enabled = is_enabled and not missing
 
     for key in ("enabled_tools", "disabled_tools"):
@@ -376,8 +393,7 @@ def _server_map(config: dict) -> tuple[str, object]:
 def parse_mcp_config(
     config: object, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
-    """Accepts the mcpServers key or the servers VS Code alias; bad entries are reported, not raised.
-    ``env`` fills ${NAME} references and is passed only for a caller allowed to read this machine's environment."""
+    """Pass env only for callers allowed to read this machine's environment."""
     if not isinstance(config, dict):
         return [], ["Config must be a JSON object."]
     servers_key, servers = _server_map(config)

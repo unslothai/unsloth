@@ -24,7 +24,6 @@ const CATALOG: LlamaFlagCatalog = {
     "-ngl": "layers to offload",
     "--batch-size": "logical batch size",
   },
-  // --n-parallel is in the backend denylist, so aliases are included.
   managed: new Set([
     "--parallel",
     "--n-parallel",
@@ -116,7 +115,7 @@ test("an attached or equals form is caught the same way", () => {
 });
 
 test("a flag a control also sets is a note, not a refusal", () => {
-  // The backend appends extras last, so this is a note about who wins, not a block.
+  // The backend appends extras last, so they win over controls.
   for (const catalog of [CATALOG, null]) {
     const diagnostics = diagnoseExtraArgs("--batch-size 512", catalog);
     assert.deepEqual(
@@ -140,7 +139,6 @@ test("a flag missing from this build warns but still loads", () => {
 });
 
 test("nothing is called unknown when the probe failed", () => {
-  // An unverifiable build must not mark every correct flag as a typo.
   const unverified: LlamaFlagCatalog = {
     flags: {},
     managed: CATALOG.managed,
@@ -190,7 +188,7 @@ test("a payload over the byte limit is an error, even within the token cap", () 
   assert.equal(diagnostics[0].level, "error");
   assert.match(diagnostics[0].message, /limit 32768/);
   assert.equal(extraArgsAreLoadable(diagnostics), false);
-  // Counted as UTF-8 bytes, which is what the backend measures.
+  // The backend measures UTF-8 bytes.
   const multibyte = `--grammar ${"\u65e5".repeat(11_000)}`;
   assert.equal(
     extraArgsAreLoadable(diagnoseExtraArgs(multibyte, CATALOG)),
@@ -213,7 +211,6 @@ test("several unknown flags share one line", () => {
 });
 
 test("values are never mistaken for flags", () => {
-  // "-1" and "0.7" are values, not flags.
   assert.deepEqual(
     diagnoseExtraArgs("--numa distribute --top-k -1", CATALOG).map(
       (d) => d.level,
@@ -223,7 +220,6 @@ test("values are never mistaken for flags", () => {
 });
 
 test("a device flag is called removed, not winning, when GPUs are picked", () => {
-  // The launch strips these whenever gpu_ids is set (_strip_device_extra_args).
   const withPick = diagnoseExtraArgs("--device CUDA0", CATALOG, { gpuSelectionActive: true });
   assert.equal(withPick[0].level, "warning");
   assert.match(withPick[0].message, /--device will be removed/);
@@ -232,7 +228,7 @@ test("a device flag is called removed, not winning, when GPUs are picked", () =>
 });
 
 test("a flag that takes a number rejects a value that is not one", () => {
-  // -ngl rather than --ctx-size: --ctx-size is managed here, and that refusal would fire first.
+  // --ctx-size is managed here and would be refused first, so use -ngl.
   const bad = diagnoseExtraArgs("-ngl many", CATALOG);
   assert.equal(bad[0].level, "error");
   assert.match(bad[0].message, /takes a number/);
@@ -297,7 +293,7 @@ test("a control character is an error, as it is at the backend", () => {
 });
 
 test("a repeated numeric flag is checked at every occurrence", () => {
-  // llama.cpp and parse_gpu_layers_override read the last occurrence.
+  // llama.cpp reads the last occurrence.
   const out = diagnoseExtraArgs("-ngl 20 -ngl many", CATALOG);
   assert.ok(
     out.some(
@@ -342,7 +338,7 @@ test("a numeric flag outside its range is an error", () => {
 });
 
 test("a stored flag this build refuses is dropped with its value", () => {
-  // /load validates an explicit list strictly; a leftover value becomes a bare positional (model).
+  // /load refuses a managed flag, and a leftover value becomes a positional model.
   const managed = new Set(["--log-file", "--agent"]);
   assert.deepEqual(
     dropManagedExtraArgs(
@@ -365,7 +361,6 @@ test("a stored flag this build refuses is dropped with its value", () => {
 });
 
 test("a value-taking flag with nothing after it is an error too", () => {
-  // _last_flag_value raises for these groups inside validate_extra_args.
   for (const input of ["--cache-type-k=", "--top-k 20 -sm", "--split-mode="]) {
     const out = diagnoseExtraArgs(input, CATALOG);
     assert.ok(
@@ -381,7 +376,7 @@ test("a value-taking flag with nothing after it is an error too", () => {
 });
 
 test("the stored sanitizer removes everything this build would refuse", () => {
-  // Each mirrors a case pinned against drop_managed_flags in the backend suite.
+  // These cases mirror the backend suite's drop_managed_flags tests.
   const managed = new Set(["--log-file"]);
   const control = `${String.fromCharCode(0x1b)}[2Jx`;
   const surrogate = String.fromCharCode(0xd800);
@@ -417,7 +412,6 @@ test("the stored sanitizer removes everything this build would refuse", () => {
 });
 
 test("the sanitizer trims to the HOST's bounds, not the constants", () => {
-  // A Windows server takes 24 KiB, not 32, plus a quoted-command budget.
   const managed = new Set<string>();
   const stored = ["--grammar", "x".repeat(30000), "--top-k", "20"];
   assert.deepEqual(sanitizeStoredExtraArgs(stored, managed), stored);
@@ -425,7 +419,6 @@ test("the sanitizer trims to the HOST's bounds, not the constants", () => {
     sanitizeStoredExtraArgs(stored, managed, { maxBytes: 24 * 1024 }),
     [],
   );
-  // The quoted length: quoting doubles backslash runs before quotes.
   const quoted = ["--grammar", `${"\\".repeat(10)}" `.repeat(400)];
   assert.deepEqual(sanitizeStoredExtraArgs(quoted, managed), quoted);
   assert.deepEqual(
@@ -435,7 +428,7 @@ test("the sanitizer trims to the HOST's bounds, not the constants", () => {
     }),
     [],
   );
-  // Zero means "not known": an older server answers without either field.
+  // Zero means unknown: an older server omits both fields.
   assert.deepEqual(
     sanitizeStoredExtraArgs(stored, managed, {
       maxBytes: 0,
@@ -460,7 +453,6 @@ test("a two-value flag is shed whole when the bounds bite", () => {
 });
 
 test("a whole surrogate pair is a character, not a fault", () => {
-  // Only half a surrogate pair is refused; Python encodes a whole emoji fine.
   const emoji = String.fromCodePoint(0x1f600);
   const lone = String.fromCharCode(0xd800);
   const managed = new Set<string>();
@@ -486,7 +478,6 @@ test("a whole surrogate pair is a character, not a fault", () => {
 });
 
 test("a multi-line quoted value is not a control-character fault", () => {
-  // _has_control_characters allows tab and newline: grammars and templates are multi-line.
   const grammar = "--grammar 'root ::= [0-9]+\n  | \"x\"'";
   assert.ok(
     !diagnoseExtraArgs(grammar, CATALOG).some((d) => d.level === "error"),
@@ -535,7 +526,6 @@ test("a value after a switch is the typo llama-server calls it", () => {
 });
 
 test("the size limits are the host's, not this file's", () => {
-  // Windows caps extras lower: the whole command line shares one 32767 character budget.
   const windows: LlamaFlagCatalog = {
     ...CATALOG,
     maxBytes: 24 * 1024,
@@ -551,7 +541,7 @@ test("the size limits are the host's, not this file's", () => {
 });
 
 test("what the quoting makes of an argument counts on Windows", () => {
-  // list2cmdline doubles a backslash run before a quote, so bytes alone do not decide fit.
+  // list2cmdline doubles backslashes before quotes, so raw bytes do not decide fit.
   const windows: LlamaFlagCatalog = {
     ...CATALOG,
     maxBytes: 24 * 1024,
@@ -573,7 +563,6 @@ const pageSource = readSrc("features/model-picker/components/model-config-page.t
 test("the row stores argv tokens, not the typed string", () => {
   const row = pageSource.slice(pageSource.indexOf("function ExtraArgsRow("));
   const body = row.slice(0, row.indexOf("\n}\n")).replace(/\s+/g, " ");
-  // The wire format is one token per entry; the backend does not split strings.
   assert.match(
     body,
     /update\(\{ llamaExtraArgs: tokens\.length > 0 \? tokens : null \}\)/,
@@ -586,18 +575,15 @@ test("the box is filled from the stored flags, not left looking empty", () => {
     pageSource.indexOf("export function ModelConfigPage("),
   );
   const body = panel.replace(/\s+/g, " ");
-  // The overrides API can set these without the UI, so the box must fetch what is actually set.
   assert.match(
     body,
     /fetchLoadModelOverride\(loadId, configId, target\.ggufVariant, keys\)/,
   );
-  // Through the resolver: the backend folds identities and falls back from repo:QUANT to repo.
   // Candidate keys still travel for backends predating the resolving parameter.
   assert.match(body, /modelOverrideKey\(loadId, target\.ggufVariant\)/);
   assert.match(body, /sanitizeStoredExtraArgs\( resolvedArgs\.tokens,/);
-  // Into the config, not only the textarea: the load sends what the config holds.
   assert.match(body, /llamaExtraArgs: stored/);
-  // Mark only once a response is in hand, or StrictMode's replayed effect skips the second fetch.
+  // Mark only after a response, or StrictMode's replayed effect skips the second fetch.
   const marked = body.indexOf("markExtraArgsHydratedForDraft(draftKey)");
   assert.ok(
     marked > body.indexOf("if (cancelled) { return; }"),
@@ -606,7 +592,6 @@ test("the box is filled from the stored flags, not left looking empty", () => {
 });
 
 test("hydration is not gated behind the advanced disclosure", () => {
-  // The row only renders while Advanced is open, so the fetch lives in the always-mounted parent.
   const row = pageSource.slice(pageSource.indexOf("function ExtraArgsRow("));
   const rowBody = row.slice(0, row.indexOf("\n}\n"));
   assert.doesNotMatch(rowBody, /fetchLoadExtraArgs/);
@@ -620,7 +605,7 @@ test("hydration is not gated behind the advanced disclosure", () => {
 test("the row does not withdraw its objection when it unmounts", () => {
   const row = pageSource.slice(pageSource.indexOf("function ExtraArgsRow("));
   const body = row.slice(0, row.indexOf("\n}\n")).replace(/\s+/g, " ");
-  // Collapsing unmounts the row while its tokens still go out, so cleanup must not reset the flag.
+  // Collapsing unmounts the row but its tokens still go out; cleanup must not reset the flag.
   const effect = body.slice(body.indexOf("onLoadableChange(loadable)"));
   assert.doesNotMatch(
     effect.slice(0, effect.indexOf("const commit")),
@@ -634,7 +619,7 @@ test("the row does not withdraw its objection when it unmounts", () => {
 
 test("a config that never read the stored value is not sent as a clear", () => {
   const overrides = readSrc("features/model-picker/api/model-overrides.ts").replace(/\s+/g, " ");
-  // The route preserves llama_extra_args when omitted; sending [] unloaded would wipe CLI flags.
+  // The route keeps llama_extra_args when omitted; [] would wipe CLI-set flags.
   assert.match(
     overrides,
     /if \(config\.llamaExtraArgs !== undefined\) \{ payload\.llama_extra_args = config\.llamaExtraArgs \?\? \[\]; \}/,
@@ -658,7 +643,7 @@ test("the panel's own Load goes through the runtime, which sends them too", () =
 test("the box follows a config change it did not make", () => {
   const row = pageSource.slice(pageSource.indexOf("function ExtraArgsRow("));
   const body = row.slice(0, row.indexOf("\n}\n")).replace(/\s+/g, " ");
-  // Re-seed on external replacement, but not on every change, or a half-typed line gets re-quoted.
+  // Re-seed on external replacement only, or a half-typed line gets re-quoted.
   assert.match(
     body,
     /const text = edit && edit\.source === external \? edit\.text : external;/,
@@ -669,7 +654,7 @@ test("the box follows a config change it did not make", () => {
 test("the two editors type into one box", () => {
   const row = pageSource.slice(pageSource.indexOf("function ExtraArgsRow("));
   const body = row.slice(0, row.indexOf("\n}\n")).replace(/\s+/g, " ");
-  // Edits are shared per draft so the other editor does not judge a re-quoted line loadable.
+  // Edits are shared per draft, so the other editor never judges a re-quoted line.
   assert.match(body, /readExtraArgsEditForDraft\(draftKey\)/);
   assert.match(body, /setExtraArgsEditForDraft\(draftKey, \{/);
   assert.doesNotMatch(body, /useState\(\(\) => formatExtraArgs/);
@@ -680,11 +665,9 @@ test("load waits for the stored arguments to be read", () => {
     pageSource.indexOf("export function ModelConfigPage("),
   );
   const body = panel.replace(/\s+/g, " ");
-  // /load cannot inherit from a process that is not running.
   assert.match(body, /extraArgsHydrating \|\|/);
   assert.match(body, /\.finally\(\(\) => \{ .*setExtraArgsHydrating\(false\)/);
   assert.match(body, /setTimeout\(\(\) => setExtraArgsHydrating\(false\), \d+\)/);
-  // The short deadline is on the catalogue, not the gate; the gate waits on the denylist.
   assert.match(body, /loadManagedLlamaFlags\(\)/);
   assert.doesNotMatch(body, /loadLlamaFlagCatalog\(\)[^;]*Promise\.all/);
 });
@@ -694,7 +677,7 @@ test("Load waits for the server row on every model but diffusion", () => {
     pageSource.indexOf("export function ModelConfigPage("),
   );
   const body = panel.replace(/\s+/g, " ");
-  // Diffusion models run through the shim, which appends no llama-server flags.
+  // Diffusion runs through a shim that appends no llama-server flags.
   assert.match(
     body,
     /if \(resolvedIsDiffusion\) \{ [^}]*setExtraArgsHydrating\(false\); return; \}/,
@@ -743,7 +726,6 @@ test("a hydrated list is judged even when the row cannot be", () => {
     pageSource.indexOf("export function ModelConfigPage("),
   );
   const body = panel.replace(/\s+/g, " ");
-  // With Advanced collapsed the row never mounts, so the adopted list must be judged here.
   assert.match(
     body,
     /const hydratedArgs = serverConfig\?\.llamaExtraArgs \?\? stored;/,
@@ -760,7 +742,6 @@ test("a hydrated list is judged even when the row cannot be", () => {
 
 test("the runtime preflight is sized with the arguments the load sends", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts").replace(/\s+/g, " ");
-  // A --ctx-size or cache override changes the memory /validate estimates, so it sends the load's own request.
   assert.match(runtime, /await validateModel\(\{ \.\.\.loadRequest\(\),/);
 });
 
@@ -775,7 +756,6 @@ test("a catalogue read from the previous binary is discarded", () => {
 });
 
 test("a catalogued flag left without its value is refused", () => {
-  // The catalogue is the only place a flag's arity is known; the backend cannot ask the binary.
   assert.ok(levels("--rope-scaling").includes("error"));
   assert.ok(levels("--top-k 20 --numa").includes("error"));
   assert.deepEqual(
@@ -825,7 +805,6 @@ test("a two-value flag left short is refused whatever the catalogue says", () =>
     diagnoseExtraArgs("--control-vector-layer-range 1 10", unverified),
     [],
   );
-  // llama.cpp has no attached spelling for this option to be half of.
   for (const text of [
     "--control-vector-layer-range=1",
     "--control-vector-layer-range=1 10",
@@ -840,7 +819,6 @@ test("a two-value flag left short is refused whatever the catalogue says", () =>
 });
 
 test("Manual GPU memory reports the offload flags it removes", () => {
-  // Manual mode strips offload flags (strip_shadowing_flags); only the layer count is translated.
   const manual = (input: string) =>
     diagnoseExtraArgs(input, CATALOG, { manualGpuMemory: true }).map((d) => d.message);
   assert.ok(
@@ -871,8 +849,7 @@ test("Manual GPU memory reports the offload flags it removes", () => {
 });
 
 test("a pass-through batch below the floor is refused", () => {
-  // The loader raises --batch-size to max(slots, 2), but a pass-through -b is appended after it
-  // and wins, so llama-server aborts on GGML_ASSERT.
+  // A pass-through -b wins over the loader's raised batch, and llama-server aborts.
   const at = (input: string, batchFloor: number) =>
     diagnoseExtraArgs(input, CATALOG, { batchFloor });
   assert.ok(at("-b 1", 2).some((d) => d.level === "error"));
@@ -891,7 +868,6 @@ test("a pass-through batch below the floor is refused", () => {
 });
 
 test("Model Memory reports the flags its settings remove", () => {
-  // apply_model_memory_policy runs before extras reach the command line.
   const keep = (input: string) =>
     diagnoseExtraArgs(input, CATALOG, { keepResident: true }).map(
       (d) => d.message,
@@ -923,7 +899,6 @@ test("Model Memory reports the flags its settings remove", () => {
 });
 
 test("llama.cpp's underscore spelling is not read as an attached value", () => {
-  // _flag_name folds --ctx_size to --ctx-size, and the binary takes both spellings.
   assert.deepEqual(
     diagnoseExtraArgs("--numa distribute", CATALOG).filter(
       (d) => d.level === "error",
@@ -949,7 +924,6 @@ test("llama.cpp's underscore spelling is not read as an attached value", () => {
 });
 
 test("a flag that interrupts another's value is refused", () => {
-  // --numa is left without its value; an end-of-input check misses it once the next flag lands.
   const messages = (input: string) =>
     diagnoseExtraArgs(input, CATALOG)
       .filter((d) => d.level === "error")
@@ -965,7 +939,7 @@ test("a flag that interrupts another's value is refused", () => {
 });
 
 test("the batch floor follows the server-wide slot default", () => {
-  // With Slots blank the launch uses the server-wide --parallel (4 in run.py).
+  // A blank Slots field launches with the server-wide --parallel.
   const withDefault = { ...CATALOG, defaultParallelSlots: 4 };
   assert.ok(
     diagnoseExtraArgs("-b 2", withDefault, { batchFloor: 4 }).some(
@@ -1057,7 +1031,6 @@ test("a scaled sidecar may take its scale as a second token", () => {
 });
 
 test("a trimmed value never leaves its flag behind, whatever the spelling", () => {
-  // The flag whose value was shed goes too, underscore spelling ("--grammar_file") included.
   const managed = new Set<string>();
   assert.deepEqual(
     sanitizeStoredExtraArgs(["--numa", "distribute", "--grammar_file", "x".repeat(40000)], managed),
@@ -1074,7 +1047,6 @@ test("a trimmed value never leaves its flag behind, whatever the spelling", () =
 });
 
 test("the attached spelling is refused wherever it is judged", () => {
-  // llama.cpp folds only underscores, so "--top-k=20" is an invalid argument.
   const managed = new Set<string>();
   for (const text of ["--top-k=20", "--rope-scaling=yarn", "--flash-attn=on"]) {
     assert.ok(
@@ -1102,14 +1074,12 @@ test("the attached spelling is refused wherever it is judged", () => {
 
 test("the managed answer is invalidated with the catalogue", () => {
   const flagsApi = readSrc("features/model-picker/api/llama-flags.ts").replace(/\s+/g, " ");
-  // defaultParallelSlots depends on the build, so a llama.cpp update must clear the cache.
   assert.match(flagsApi, /cachedManaged = null; inFlightManaged = null;/);
   assert.match(flagsApi, /defaultParallelSlots: number;/);
   assert.match(flagsApi, /parallelSlotsClamped: boolean;/);
 });
 
 test("a flag quoted with stray spaces is refused, not silently sent", () => {
-  // parseExtraArgs keeps quoted whitespace; llama.cpp looks the whole "--top-k " token up.
   assert.ok(
     diagnoseExtraArgs("'--top-k ' 20", CATALOG).some(
       (d) => d.level === "error" && d.message.includes("Remove the spaces"),
@@ -1166,7 +1136,6 @@ test("a quoted value that begins with a hyphen is a value, not a flag", () => {
 
 test("a managed answer from the previous binary is never published", () => {
   const flagsApi = readSrc("features/model-picker/api/llama-flags.ts").replace(/\s+/g, " ");
-  // A managed request in flight across a llama.cpp swap must not republish stale data.
   assert.match(
     flagsApi,
     /const generation = catalogGeneration; inFlightManaged \?\?=/,
@@ -1181,8 +1150,6 @@ test("a managed answer from the previous binary is never published", () => {
   );
 });
 
-// validate_extra_args parses -ts in every gpu memory mode.
-
 const _tsError = (input: string): string | null =>
   diagnoseExtraArgs(input, CATALOG).find((d) => d.level === "error")?.message ??
   null;
@@ -1191,7 +1158,7 @@ test("a tensor split the backend takes raises nothing here", () => {
   for (const good of [
     "-ts 2.2,1",
     "--tensor-split 3,1",
-    // llama.cpp splits on [,/]+, so the slash form is the same instruction.
+    // llama.cpp splits on [,/]+.
     "--tensor-split 3/1",
     "-ts 0,1",
     "-ts 0.75,0.25",
@@ -1207,7 +1174,6 @@ test("a bare tensor split is refused rather than left to llama-server", () => {
 });
 
 test("a tensor split that is not a list of numbers is refused", () => {
-  // std::stof throws on this, so llama-server would exit at startup.
   assert.match(_tsError("-ts abc") ?? "", /comma- or slash-separated list of numbers/);
 });
 
@@ -1222,12 +1188,10 @@ test("a negative or non-finite share is refused", () => {
 });
 
 test("a split that totals nothing is refused", () => {
-  // llama.cpp normalizes by the total, so an all-zero list divides by zero.
   assert.match(_tsError("-ts 0,0") ?? "", /must have a positive total/);
 });
 
 test("every tensor split occurrence is judged, not only the last", () => {
-  // llama.cpp reads the last occurrence; this side strictly reports a bad first one too.
   assert.match(_tsError("-ts 3,1 -ts abc") ?? "", /list of numbers/);
   assert.match(_tsError("-ts abc --tensor-split 3,1") ?? "", /list of numbers/);
 });
@@ -1244,7 +1208,7 @@ test("a stored tensor split the backend now refuses is repaired, not shed", () =
 });
 
 test("the ratio mirror reads exactly what Python's float() reads", () => {
-  // Number() accepts 0x/0b/0o and refuses PEP 515 grouping, unlike Python float().
+  // Number() differs from Python float() on 0x/0b/0o and digit underscores.
   for (const bad of ["0x10,1", "0b10,1", "0o17,1", "1__0,1", "_1,1", "1_,1", "1e,1"]) {
     assert.match(_tsError(`-ts ${bad}`) ?? "", /list of numbers/, bad);
   }
@@ -1254,26 +1218,23 @@ test("the ratio mirror reads exactly what Python's float() reads", () => {
 });
 
 test("a share llama.cpp's float array cannot hold is refused", () => {
-  // std::stof throws out_of_range above FLT_MAX.
   assert.match(_tsError("-ts 1e39,1") ?? "", /32-bit float/);
   assert.equal(_tsError("-ts 3.4e38,1"), null);
   assert.match(_tsError("-ts 3e38,3e38") ?? "", /adds up past/);
 });
 
 test("a share that underflows std::stof is refused too", () => {
-  // libstdc++ throws out_of_range on any subnormal result, so the floor is FLT_MIN.
+  // libstdc++ std::stof throws on subnormals, so the floor is FLT_MIN.
   for (const bad of ["1e-50,1", "1e-45,1", "1e-40,1", "1e-38,1"]) {
     assert.match(_tsError(`-ts ${bad}`) ?? "", /0 or at least/, bad);
   }
-  // 1.1754943508222874e-38 rounds up to FLT_MIN but is emitted at six digits as a subnormal.
   for (const good of ["0,1", "1.2e-38,1", "1e-30,1"]) {
     assert.equal(_tsError(`-ts ${good}`), null, good);
   }
 });
 
 test("the mirror judges the share the launcher will write, and totals it in float32", () => {
-  // Six-digit emission can move a value out of range, and float64 sums differ from float32.
-  // gpuLayers: 49, because only a manual load with a resolved count >= 0 rewrites the ratio.
+  // gpuLayers 49: only a manual load with a resolved count >= 0 rewrites the ratio.
   const manual = (input: string) =>
     diagnoseExtraArgs(input, CATALOG, {
       manualGpuMemory: true,
@@ -1281,7 +1242,7 @@ test("the mirror judges the share the launcher will write, and totals it in floa
     }).find((d) => d.level === "error")?.message ?? null;
   assert.match(manual("-ts 1.1754943508222874e-38,1") ?? "", /0 or at least/);
   assert.equal(manual("-ts 1.2e-38,1"), null);
-  // Real libstdc++ sums the emitted text to 3.40282e+38, which fits.
+  // libstdc++ sums the emitted text to 3.40282e+38, which fits.
   assert.equal(
     manual("-ts 2.0829609943909916e38,7.170581961838338e37,6.028042758104631e37"),
     null,
@@ -1294,10 +1255,9 @@ test("the ratio rounding follows the mode, and each share rounds before it is ad
     diagnoseExtraArgs(input, CATALOG, { manualGpuMemory, gpuLayers: 49 }).find(
       (d) => d.level === "error",
     )?.message ?? null;
-  // Only the manual promotion rewrites the text at six significant digits.
   assert.equal(err("-ts 1.1754943508222874e-38,1", false), null);
   assert.match(err("-ts 1.1754943508222874e-38,1", true) ?? "", /0 or at least/);
-  // Each share is a float before it joins the total, as `sum += std::stof(token)` does.
+  // Each share is a float before summing, like std::stof.
   for (const manual of [false, true]) {
     assert.match(
       err("-ts 3.17817e38,1.54601e37,7.00525e36", manual) ?? "",
@@ -1307,7 +1267,6 @@ test("the ratio rounding follows the mode, and each share rounds before it is ad
 });
 
 test("only a manual load that will rewrite the split judges the rewritten text", () => {
-  // At Auto layers the launcher drops both copies, so the six-digit rendering never happens.
   const at = (input: string, ctx: object) =>
     diagnoseExtraArgs(input, CATALOG, ctx).find((d) => d.level === "error")
       ?.message ?? null;

@@ -58,6 +58,9 @@ def test_mlx_reads_long_text_in_parts_as_one_clip(monkeypatch):
     assert (_heard(wav), rate) == ([1, 1, 2, 2, 3, 3, 4, 4], 24000)
     stats = backend.last_generation_stats
     assert (stats["finish_reason"], stats["truncated"]) == ("stop", False)
+    # 4 parts x 49 tokens after the first, in 10 s.
+    assert stats["timings"]["predicted_ms"] == pytest.approx(10_000.0)
+    assert stats["timings"]["predicted_per_second"] == pytest.approx(19.6)
     assert (stats["usage"]["prompt_tokens"], stats["usage"]["completion_tokens"]) == (40, 200)
     assert stats["timings"]["prompt_ms"] == pytest.approx(400)
     assert stats["timings"]["predicted_ms"] == pytest.approx(10_000)

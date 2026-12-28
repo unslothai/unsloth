@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Paths a dataset row, a cached adapter's publisher or a managed MCP caller picks must not reach a filesystem
-call as a Windows network share: touching one makes Windows sign in to that host (NTLM)."""
+"""UNC paths must not reach filesystem calls, or Windows signs in to that host (NTLM)."""
 
 from __future__ import annotations
 
@@ -77,7 +76,7 @@ def test_cached_adapter_listing_never_probes_a_share_base(monkeypatch, tmp_path,
     is_dir = _record(monkeypatch, Path, "is_dir")
     exists = _record(monkeypatch, Path, "exists")
     assert common._base_transformers_can_chat(base, None, tmp_path) is None
-    common._base_model_source(base, tmp_path)  # a label only; the share is never touched
+    common._base_model_source(base, tmp_path)
     assert not any(_shared(path) for path in is_dir + exists), is_dir + exists
 
 

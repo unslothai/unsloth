@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repo load decides from a 256 KiB header range, since a truncated KV walk must yield no verdict."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +20,7 @@ GGUF_MAGIC = 0x46554747
 
 @pytest.fixture(autouse = True)
 def _auto_dflash_opt_in(monkeypatch):
-    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    # Auto no longer promotes DFlash sidecars by default; these tests cover the opted-in path.
     monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
 
 
@@ -58,7 +56,6 @@ def _probe(
     local: str | None = None,
     patch_cache: bool = True,
 ):
-    """Run the remote probe against a canned header, recording whether it went to the Hub."""
     requests: list[tuple[str, str]] = []
 
     def _fake_remote(repo_id, gguf_filename, hf_token):
@@ -158,7 +155,6 @@ def test_a_chat_repo_gguf_is_not_refused(monkeypatch):
 
 
 def test_a_prefix_cut_mid_kv_yields_no_verdict(monkeypatch):
-    # A truncated KV read must not be taken as 'declares no architecture'.
     message, _ = _probe(monkeypatch, header = _gguf_bytes(arch = "llama", declared_kv = 32))
     assert message is None
 
@@ -511,7 +507,7 @@ def test_the_per_load_resets_sit_below_the_teardown_in_source():
 
 
 def test_the_cached_probe_is_verified_the_way_the_loader_verifies_it(monkeypatch, tmp_path):
-    # A truncated cached snapshot is skipped by _download_gguf, so it must not be judged here.
+    # _download_gguf skips a truncated cached snapshot, so it must not be judged here.
     cached = tmp_path / "ltx-2-19b-dev-Q4_K_M.gguf"
     cached.write_bytes(_gguf_bytes(arch = "ltxv"))
     seen: list[bool] = []
@@ -702,11 +698,9 @@ def _intent(**changes) -> GgufLoadIntent:
 
 
 def _hub_cache(monkeypatch, root):
-    """Point the active Hub cache at ``root``."""
     import types as _types
 
     import utils.hf_cache_settings as hf_cache_settings
-
     monkeypatch.setattr(
         hf_cache_settings,
         "get_hf_cache_paths",
@@ -715,7 +709,6 @@ def _hub_cache(monkeypatch, root):
 
 
 def _cached_gguf(root: Path, name: str, payload: bytes) -> Path:
-    """Create a cached GGUF under ``root``."""
     snapshot = root / "models--owner--model" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True, exist_ok = True)
     path = snapshot / name
@@ -728,7 +721,6 @@ def _verified(
     repo: str = "owner/model",
     variant: str = "Q4_K_M",
 ):
-    """What config resolution carries for a cached copy it just verified."""
     return (
         repo,
         variant,
@@ -738,7 +730,6 @@ def _verified(
 
 
 def test_a_verified_cached_file_is_judged_without_resolving_it_again(monkeypatch, tmp_path):
-    """The probe reuses the file verified during config resolution."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "ltx-2-19b-dev-Q4_K_M.gguf", _gguf_bytes(arch = "ltxv"))
 
@@ -781,7 +772,6 @@ def test_a_chat_gguf_carried_the_same_way_is_still_not_refused(monkeypatch, tmp_
 def test_a_carried_path_is_only_used_for_the_repo_and_variant_it_was_verified_for(
     monkeypatch, tmp_path
 ):
-    """A carried path is valid only for its verified repo and variant."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "model-Q4_K_M.gguf", b"GGUF")
     verified = _verified(cached)
@@ -809,7 +799,6 @@ def test_a_carried_path_is_only_used_for_the_repo_and_variant_it_was_verified_fo
 
 
 def test_a_file_deleted_between_the_request_and_the_launch_is_not_reused(monkeypatch, tmp_path):
-    """A deleted carried file must not be reused."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "model-Q4_K_M.gguf", b"GGUF")
     intent = _intent(verified_gguf = _verified(cached))
@@ -853,7 +842,7 @@ def test_an_incomplete_shard_set_after_config_resolution_is_not_reused(monkeypat
 
 
 def test_a_shard_truncated_after_config_resolution_is_not_reused(monkeypatch, tmp_path):
-    """Carry every shard's byte count so Phase 2 rechecks each one; a shrunk shard is unusable."""
+    """Every shard's byte count is carried so Phase 2 rechecks each one."""
     _hub_cache(monkeypatch, tmp_path)
     main = _cached_gguf(tmp_path, "model-Q4_K_M-00001-of-00003.gguf", b"first shard")
     second = _cached_gguf(tmp_path, "model-Q4_K_M-00002-of-00003.gguf", b"second shard")
@@ -870,7 +859,6 @@ def test_a_shard_truncated_after_config_resolution_is_not_reused(monkeypatch, tm
 
 
 def test_the_probe_falls_back_to_resolving_when_nothing_usable_is_carried(monkeypatch, tmp_path):
-    """An unusable carried file falls back to normal resolution."""
     missing = tmp_path / "gone-Q4_K_M.gguf"
     header = _gguf_bytes(arch = "flux")
     requests: list[tuple[str, str]] = []
@@ -897,7 +885,6 @@ def test_the_probe_falls_back_to_resolving_when_nothing_usable_is_carried(monkey
 
 
 def test_the_launch_reuses_the_carried_file_instead_of_resolving_it_again():
-    """The launch checks the carried file before downloading."""
     src = inspect.getsource(llama_cpp_module.LlamaCppBackend.load_model)
     teardown = src.index("# ── Phase 1: kill old process")
     reuse = src.index("self._verified_cached_gguf(intent, hf_repo, hf_variant)")
@@ -906,7 +893,6 @@ def test_the_launch_reuses_the_carried_file_instead_of_resolving_it_again():
 
 
 def test_a_carried_path_outside_the_active_cache_is_not_reused(monkeypatch, tmp_path):
-    """A carried path must remain inside the active Hub cache."""
     old_root, new_root = tmp_path / "old", tmp_path / "new"
     _hub_cache(monkeypatch, old_root)
     cached = _cached_gguf(old_root, "model-Q4_K_M.gguf", b"GGUF")
@@ -937,7 +923,6 @@ def test_a_carried_path_outside_the_active_cache_is_not_reused(monkeypatch, tmp_
 
 
 def test_the_probe_resolves_normally_when_the_cache_moved_under_it(monkeypatch, tmp_path):
-    """A moved cache falls back to normal resolution."""
     old_root, new_root = tmp_path / "old", tmp_path / "new"
     new_root.mkdir()
     cached = _cached_gguf(old_root, "model-Q4_K_M.gguf", _gguf_bytes(arch = "ltxv"))
@@ -965,7 +950,6 @@ def test_the_probe_resolves_normally_when_the_cache_moved_under_it(monkeypatch, 
 
 
 def test_the_launch_opens_the_carried_file_instead_of_resolving_it(monkeypatch, tmp_path):
-    """Phase 2 opens the carried file; with nothing carried it resolves and verifies again."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "m-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
 
@@ -997,8 +981,6 @@ def test_the_launch_opens_the_carried_file_instead_of_resolving_it(monkeypatch, 
 
 
 def _launchable_backend(monkeypatch) -> LlamaCppBackend:
-    """A backend whose launch succeeds without a real llama-server."""
-
     class _Process:
         pid = 123
         stdout = ()
@@ -1037,8 +1019,7 @@ def _launchable_backend(monkeypatch) -> LlamaCppBackend:
 
 
 def test_the_snapshot_kept_for_a_respawn_carries_no_verified_file(monkeypatch, tmp_path):
-    """_respawn_if_dead replays this snapshot arbitrarily later, so it holds no path this
-    request happened to verify: recovery resolves and verifies the file again."""
+    """_respawn_if_dead replays this snapshot much later, so it must hold no verified path."""
     gguf = tmp_path / "m-Q4_K_M.gguf"
     gguf.write_bytes(_gguf_bytes(arch = "llama"))
     intent = GgufLoadIntent(

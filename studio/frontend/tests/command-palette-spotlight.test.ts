@@ -544,7 +544,7 @@ test("command palette lazy-loads Spotlight sections to keep startup bundle lean"
     paletteSource,
     /const CommandPaletteSpotlight = lazy\(\(\) =>\s*import\("\.\/command-palette-spotlight"\)/s,
   );
-  assert.match(paletteSource, /\{hasOpened && \(\s*<Suspense fallback=\{null\}>/s);
+  assert.match(paletteSource, /\{hasOpened && \(\s*<LazyImportBoundary fallback=\{null\}>\s*<Suspense fallback=\{null\}>/s);
 });
 
 test("Spotlight component wires loaded models, MCP, skills, safe permissions, and scheduled tasks", async () => {

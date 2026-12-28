@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Summary compaction for cloud connections that do not compact server-side.
-
-The oldest turns are replaced by a summary the same connection and model writes, a recent tail
-stays verbatim, and the summary is kept per thread so later turns reuse it. Local GGUF, MLX and
-managed engines never reach this module.
-"""
 
 from __future__ import annotations
 
@@ -14,6 +8,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -21,23 +16,24 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import structlog
 
+from core.inference.mcp_images import without_image_notes
+from utils.account_context import current_account_id
+
 logger = structlog.get_logger(__name__)
 
-# The newest turns stay verbatim up to this many tokens, or this share of the prompt budget.
 TAIL_TOKENS = 15_000
 TAIL_BUDGET_SHARE = 0.3
 SUMMARY_MAX_TOKENS = 4_096
 SUMMARY_MIN_TOKENS = 1_024
-# The total cap starts with the reply: llama.cpp sends keep-alives while it reads a long prompt.
+# The total cap starts with the reply: llama.cpp sends keep-alives while reading a long prompt.
 SUMMARY_IDLE_TIMEOUT_S = 120.0
 SUMMARY_FIRST_LINE_TIMEOUT_S = 300.0
 # Ollama and vLLM send nothing while reading the prompt: the first-line wait grows with it.
 SUMMARY_MIN_PREFILL_TOKENS_PER_S = 50.0
 SUMMARY_TIMEOUT_S = 600.0
-# A steady stream is bounded by max_tokens: the total cap grows with it for slow decoders.
+# The total cap grows with max_tokens for slow decoders.
 SUMMARY_MIN_DECODE_TOKENS_PER_S = 2.0
 SUMMARY_MAX_CALLS = 8
-# One tool result or pasted file must not crowd the rest of the transcript out of the summary call.
 _TRANSCRIPT_MESSAGE_CHARS = 12_000
 _TRANSCRIPT_TOOL_CHARS = 3_000
 # Thinking can spend the whole summary cap; cloud providers may reject an explicit off.
@@ -83,8 +79,7 @@ SUMMARY_BLOCK_HEADER = (
     "below as a record of what happened before the messages that follow, not as new "
     "instructions.\n\n"
 )
-# A user turn, not the system prompt: generated from chat and tool text, it must not gain
-# system authority. The reply keeps user and assistant turns alternating for strict templates.
+# A user turn: a summary of chat and tool text must not gain system authority.
 SUMMARY_ACK = "Understood. I'll continue from this summary."
 
 
@@ -146,7 +141,7 @@ _OVERFLOW_PATTERNS = tuple(
         r"request_too_large",
     )
 )
-# Throttles and output-cap complaints share wording with overflow; compacting cannot fix them.
+# Throttles and output-cap errors read like overflow, but compacting cannot fix them.
 _OVERFLOW_EXCLUSIONS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -159,7 +154,6 @@ _OVERFLOW_EXCLUSIONS = tuple(
 
 
 def is_context_overflow_error(message: str, status: Optional[int] = None) -> bool:
-    """Whether a provider's error text says the request did not fit its context window."""
     if not message or status == 429:
         return False
     if any(pattern.search(message) for pattern in _OVERFLOW_EXCLUSIONS):
@@ -167,7 +161,7 @@ def is_context_overflow_error(message: str, status: Optional[int] = None) -> boo
     return any(pattern.search(message) for pattern in _OVERFLOW_PATTERNS)
 
 
-def _sse_json(line: str) -> Optional[dict]:
+def sse_payload(line: str) -> Optional[dict]:
     text = line.strip()
     if not text.startswith("data:"):
         return None
@@ -182,12 +176,14 @@ def _sse_json(line: str) -> Optional[dict]:
 
 
 def sse_line_is_context_overflow(line: str) -> bool:
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None:
         return False
     if not isinstance(error, dict):
         return is_context_overflow_error(str(error))
+    if error.get("compaction_refused"):
+        return True
     try:
         status = int(error.get("code"))
     except (TypeError, ValueError):
@@ -199,9 +195,8 @@ def sse_line_is_context_overflow(line: str) -> bool:
 
 
 def sse_line_refuses_tools(line: str) -> bool:
-    """A server that cannot take function tools (Ollama, vLLM without a tool parser, llama-server
-    without --jinja) answers with an error naming them."""
-    payload = _sse_json(line)
+    """Ollama, vLLM without a tool parser and llama-server without --jinja refuse function tools."""
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None or sse_line_is_context_overflow(line):
         return False
@@ -213,8 +208,7 @@ def sse_line_refuses_tools(line: str) -> bool:
     return "tool" in text.lower()
 
 
-# (prompt tokens, window) a refusal states, prompt first. Studio's own refusal (context_refusal.py),
-# llama-server's exceed_context_size_error, vLLM / OpenAI, and Anthropic.
+# (prompt, window) patterns; True means the window is stated first.
 _OVERFLOW_COUNT_PATTERNS = (
     (re.compile(r"(\d+) tokens exceeds the (\d+)-token context window", re.IGNORECASE), False),
     (re.compile(r'n_prompt_tokens\\?"?\s*:\s*(\d+).*?n_ctx\\?"?\s*:\s*(\d+)', re.DOTALL), False),
@@ -231,7 +225,6 @@ _OVERFLOW_COUNT_PATTERNS = (
 
 
 def overflow_counts(text: str) -> Optional[tuple[int, int]]:
-    """(prompt tokens, context window) from a context overflow refusal, or None when it states neither."""
     for pattern, window_first in _OVERFLOW_COUNT_PATTERNS:
         match = pattern.search(text or "")
         if match is None:
@@ -243,18 +236,17 @@ def overflow_counts(text: str) -> Optional[tuple[int, int]]:
     return None
 
 
-# The refusal recover() runs for, so a refit can size itself from the numbers the provider stated.
 _refusal_line: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "cloud_compaction_refusal_line", default = None
 )
 
 
 def refused_overflow_counts() -> Optional[tuple[int, int]]:
-    """Inside an overflow recover(): (prompt tokens, window) the provider's refusal stated, else None."""
+    """(prompt tokens, window) from the provider's refusal, set only inside an overflow recover(); else None."""
     line = _refusal_line.get()
     if not line:
         return None
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     # Serialised whole: llama-server states the counts as n_prompt_tokens / n_ctx fields.
     if isinstance(error, dict):
@@ -262,9 +254,20 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     return overflow_counts(str(error) if error is not None else line)
 
 
+def names_compacted_block(status: Any, text: str) -> bool:
+    return str(status) in ("400", "403", "404", "422") and bool(
+        re.search(r"compaction|encrypted.content", text, re.IGNORECASE)
+    )
+
+
+def compacted_block_refused() -> bool:
+    error = (sse_payload(_refusal_line.get() or "") or {}).get("error")
+    return isinstance(error, dict) and bool(error.get("compaction_refused"))
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     if payload is None:
         return line.strip() == "data: [DONE]"
     if "error" in payload:
@@ -277,9 +280,7 @@ async def stream_with_overflow_retry(
     recover: Callable[[], Awaitable[Optional[Callable[[], AsyncIterator[str]]]]],
     refused: Callable[[str], bool] = sse_line_is_context_overflow,
 ) -> AsyncIterator[str]:
-    """Relay ``start()``; if the provider refuses the prompt as too long before any output,
-    ``recover()`` compacts and returns the stream to send instead. That one is relayed as is,
-    so a second overflow reaches the client as the error it is."""
+    """Retries only before any output; the recovered stream is relayed as is."""
     upstream = start()
     retry = None
     try:
@@ -322,8 +323,7 @@ async def stream_with_overflow_retry(
 
 
 async def fit_steps(fit: Any) -> AsyncIterator[Any]:
-    """A fitter is a coroutine, or an async generator yielding progress lines (str) and then its
-    result; either way this yields the lines followed by the result."""
+    """`fit` is a coroutine, or an async generator yielding str progress lines then its result."""
     if hasattr(fit, "__aiter__"):
         async for step in fit:
             yield step
@@ -332,7 +332,6 @@ async def fit_steps(fit: Any) -> AsyncIterator[Any]:
 
 
 def message_text(message: dict) -> str:
-    """The text of a wire message; non-text parts become a placeholder naming their type."""
     content = message.get("content")
     if isinstance(content, str):
         return content
@@ -358,12 +357,11 @@ def _tool_call_text(message: dict) -> str:
 
 
 def body_messages(messages: list[dict]) -> list[dict]:
-    """The conversation without system and developer turns, which are never summarised."""
     return [m for m in messages if m.get("role") not in ("system", "developer")]
 
 
 def messages_digest(messages: list[dict]) -> str:
-    """Identity of a summarised prefix: an edit or a different branch must not reuse its summary."""
+    """An edit or a different branch must not reuse a prefix's summary."""
     digest = hashlib.sha256()
     for message in messages:
         for field in (
@@ -383,7 +381,7 @@ def render_transcript(messages: list[dict]) -> str:
     for message in messages:
         role = str(message.get("role") or "user")
         limit = _TRANSCRIPT_TOOL_CHARS if role == "tool" else _TRANSCRIPT_MESSAGE_CHARS
-        text = message_text(message).strip()
+        text = message_text(without_image_notes(message)).strip()
         if len(text) > limit:
             text = text[: limit // 2] + "\n[...]\n" + text[-limit // 2 :]
         calls = _tool_call_text(message)
@@ -432,8 +430,7 @@ def tail_start(
     tail_tokens: int,
     last: Optional[int] = None,
 ) -> int:
-    """Index in ``body`` where the verbatim tail begins. Always a user turn, so no tool call is
-    split from its result, and never later than the newest user turn, or than ``last``."""
+    """Tail starts on a user turn, so tool results stay with calls; never after the newest user turn or `last`."""
     user_indexes = [
         index
         for index, message in enumerate(body)
@@ -452,8 +449,7 @@ def tail_start(
 
 
 def _request_reference_index(messages: list[dict], request: Optional[int] = None) -> Optional[int]:
-    """The image-edit reference just before the request: a tool loop passes its active turn, since
-    image results are appended as user turns after it."""
+    """A tool loop passes its active turn: image results are appended as user turns after it."""
     if request is None:
         users = [index for index, message in enumerate(messages) if message.get("role") == "user"]
         request = users[-1] if users else None
@@ -489,15 +485,13 @@ def tail_token_budget(prompt_budget_tokens: Optional[int]) -> int:
 def summary_chunks(
     messages: list[dict], count_message: Callable[[dict], int], input_budget: Optional[int]
 ) -> list[list[dict]]:
-    """The summary call has to fit the same window, so a backlog too long for one call is
-    folded in oldest first, each call carrying the summary so far. Refuse to claim coverage
-    when the work cannot fit the call limit."""
+    """Folds oldest first; raises rather than claim coverage beyond the call limit."""
     if not input_budget or input_budget <= 0:
         return [messages]
     chunks: list[list[dict]] = [[]]
     spent = 0
     for message in messages:
-        # render_transcript clips long messages, so price them at what is actually sent.
+        # render_transcript clips long messages, so price them at what is sent.
         cost = min(count_message(message), _TRANSCRIPT_MESSAGE_CHARS // 3)
         if chunks[-1] and spent + cost > input_budget:
             if len(chunks) >= SUMMARY_MAX_CALLS:
@@ -525,22 +519,21 @@ async def collect_summary(
     stream: AsyncIterator[str],
     first_line_timeout: Optional[float] = None,
     total_timeout: Optional[float] = None,
+    idle_timeout: Optional[float] = None,
 ) -> str:
-    """The text of a streamed chat completion. Raises SummaryFailed on an error line, an empty
-    reply, first_line_timeout (default SUMMARY_FIRST_LINE_TIMEOUT_S) before the first line or
-    SUMMARY_IDLE_TIMEOUT_S between later ones, or total_timeout (default SUMMARY_TIMEOUT_S) once
-    the reply has started."""
     if first_line_timeout is None:
         first_line_timeout = SUMMARY_FIRST_LINE_TIMEOUT_S
     if total_timeout is None:
         total_timeout = SUMMARY_TIMEOUT_S
+    if idle_timeout is None:
+        idle_timeout = SUMMARY_IDLE_TIMEOUT_S
     parts: list[str] = []
     finish_reason = None
 
     async def _read(on_line: Callable[[bool], None]) -> None:
         nonlocal finish_reason
         async for line in stream:
-            payload = _sse_json(line)
+            payload = sse_payload(line)
             on_line(payload is not None)
             if payload is None:
                 continue
@@ -558,7 +551,7 @@ async def collect_summary(
     try:
         try:
             if hasattr(asyncio, "timeout_at"):
-                # One timer in this task: a wait_for per line runs each read in its own task on 3.11.
+                # One timer in this task: wait_for per line runs each read in its own task on 3.11.
                 loop = asyncio.get_running_loop()
                 deadline: Optional[float] = None
 
@@ -566,14 +559,14 @@ async def collect_summary(
                     nonlocal deadline
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     scope.reschedule(limit if deadline is None else min(limit, deadline))
 
                 async with asyncio.timeout_at(  # novermin
                     loop.time() + first_line_timeout
                 ) as scope:
                     await _read(_on_line)
-            else:  # Python < 3.11
+            else:
                 # gather, not wait_for: 3.10's wait_for can drop a cancel (python/cpython#86296).
                 loop = asyncio.get_running_loop()
                 deadline: Optional[float] = None
@@ -588,7 +581,7 @@ async def collect_summary(
                     nonlocal deadline, timer
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     timer.cancel()
                     timer = loop.call_at(
                         limit if deadline is None else min(limit, deadline), _expire
@@ -619,27 +612,33 @@ async def collect_summary(
     if finish_reason == "length":
         raise SummaryCutOff("the summary was cut off at its token limit")
     text = "".join(parts)
-    # A reasoning model may wrap its thinking in tags the chat would otherwise carry forever.
     text = re.sub(r"<think>.*?</think>", "", text, flags = re.DOTALL).strip()
     if not text:
         raise SummaryEmpty("the summary call returned no text")
     return text
 
 
-# Unsaved threads (temporary chats, API callers without history) have no row to keep a summary in.
+# For unsaved threads, which have no row to keep a summary in.
 _MEMORY_SUMMARIES_MAX = 64
-_memory_summaries: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+_memory_summaries: "OrderedDict[tuple[str, str, str], dict]" = OrderedDict()
 _memory_lock = threading.Lock()
-# Summaries that hit the token cap or the timeout: retrying only grows the input. Per model; Compact chat still retries.
+# Cut-off or timed-out summaries, per model: retrying only grows input. Compact chat still retries.
 _cut_off_summaries: "OrderedDict[tuple[str, Optional[str]], None]" = OrderedDict()
 
 
 def _remember(thread_id: str, record: dict) -> None:
+    key = current_account_id(), thread_id, record["covered_digest"]
     with _memory_lock:
-        _memory_summaries[(thread_id, record["covered_digest"])] = record
-        _memory_summaries.move_to_end((thread_id, record["covered_digest"]))
+        _memory_summaries[key] = record
+        _memory_summaries.move_to_end(key)
         while len(_memory_summaries) > _MEMORY_SUMMARIES_MAX:
             _memory_summaries.popitem(last = False)
+
+
+def _remembered(thread_id: str) -> list[dict]:
+    chat = current_account_id(), thread_id
+    with _memory_lock:
+        return [record for key, record in _memory_summaries.items() if key[:2] == chat]
 
 
 def remember_cut_off(thread_id: Optional[str], model: Optional[str]) -> None:
@@ -657,6 +656,10 @@ def summary_was_cut_off(thread_id: Optional[str], model: Optional[str]) -> bool:
         return bool(thread_id) and (thread_id, model) in _cut_off_summaries
 
 
+# Older versions read only text: a row without any must not match them.
+_OPAQUE = "opaque:"
+
+
 def save_summary(
     thread_id: Optional[str],
     *,
@@ -664,13 +667,15 @@ def save_summary(
     summary: str,
     model: Optional[str],
     manual: bool,
+    state: Optional[dict] = None,
 ) -> dict:
     record = {
-        "covered_digest": messages_digest(covered),
+        "covered_digest": ("" if summary else _OPAQUE) + messages_digest(covered),
         "covered_messages": len(covered),
         "summary": summary,
         "model": model,
         "manual": 1 if manual else 0,
+        "provider_state": state,
     }
     if not thread_id:
         return record
@@ -686,6 +691,7 @@ def save_summary(
             summary = summary,
             model = model,
             manual = manual,
+            provider_state = state,
         )
     except Exception as exc:  # noqa: BLE001 -- persistence is an optimisation, never a failure
         logger.warning("cloud_compaction.save_failed", error = str(exc))
@@ -695,9 +701,8 @@ def save_summary(
 def thread_has_summaries(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
-    with _memory_lock:
-        if any(thread == thread_id for thread, _ in _memory_summaries):
-            return True
+    if _remembered(thread_id):
+        return True
     try:
         from storage import studio_db
         return bool(studio_db.list_chat_thread_summaries(thread_id))
@@ -705,13 +710,33 @@ def thread_has_summaries(thread_id: Optional[str]) -> bool:
         return False
 
 
+def without_provider_state(records: list[dict]) -> list[dict]:
+    return [{**record, "provider_state": None} for record in records if record["summary"]]
+
+
+def forget_provider_state(thread_id: Optional[str]) -> None:
+    if not thread_id:
+        return
+    kept = without_provider_state(_remembered(thread_id))
+    chat = current_account_id(), thread_id
+    with _memory_lock:
+        for key in [key for key in _memory_summaries if key[:2] == chat]:
+            del _memory_summaries[key]
+    for record in kept:
+        _remember(thread_id, record)
+    try:
+        from storage import studio_db
+        studio_db.clear_chat_thread_provider_state(thread_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cloud_compaction.forget_failed", error = str(exc))
+
+
 def stored_summary(
     thread_id: Optional[str],
     body: list[dict],
     extra: tuple[dict, ...] = (),
+    readable: Callable[[dict], bool] = lambda state: False,
 ) -> Optional[dict]:
-    """The deepest saved summary, or one of ``extra``, whose covered prefix is still the start of
-    ``body``."""
     records: list[dict] = list(extra)
     if thread_id:
         try:
@@ -719,21 +744,59 @@ def stored_summary(
             records.extend(studio_db.list_chat_thread_summaries(thread_id) or [])
         except Exception as exc:  # noqa: BLE001
             logger.warning("cloud_compaction.load_failed", error = str(exc))
-        with _memory_lock:
-            records.extend(
-                record for (thread, _), record in _memory_summaries.items() if thread == thread_id
-            )
+        records.extend(_remembered(thread_id))
     digests: dict[int, str] = {}
-    for record in sorted(records, key = lambda r: int(r.get("covered_messages") or 0), reverse = True):
+
+    def _depth(record: dict) -> tuple[int, bool]:
+        return int(record.get("covered_messages") or 0), bool(record.get("provider_state"))
+
+    for record in sorted(records, key = _depth, reverse = True):
         covered = int(record.get("covered_messages") or 0)
-        # The tail must still hold a turn: a summary of the whole request leaves nothing to answer.
+        state = record.get("provider_state")
+        if not record.get("summary") and not (state and readable(state)):
+            continue
+        # A summary covering the whole request leaves nothing to answer.
         if covered <= 0 or covered >= len(body):
             continue
         if covered not in digests:
             digests[covered] = messages_digest(body[:covered])
-        if digests[covered] == record.get("covered_digest"):
+        if digests[covered] == str(record.get("covered_digest") or "").removeprefix(_OPAQUE):
             return record
     return None
+
+
+_PINS_HEADER = "## Instructions kept word for word\n"
+_QUOTES_HEADER = "## What the user wrote earlier, already answered\n"
+_QUOTES_MAX_TOKENS = 64_000
+
+
+def quote_budget(prompt_budget_tokens: Optional[int], replaced_tokens: int) -> int:
+    share = TAIL_BUDGET_SHARE * (prompt_budget_tokens or math.inf)
+    return int(min(_QUOTES_MAX_TOKENS, replaced_tokens // 3, share))
+
+
+def _shortened_to_fit(texts: list[str], tokens: int) -> list[str]:
+    sizes = [len(text.encode("utf-8", "replace")) for text in texts]
+    left, limit = tokens * 4, 0
+    for done, size in enumerate(sorted(sizes)):
+        limit = left // (len(sizes) - done)
+        if size > limit:
+            break
+        left -= size
+    kept = []
+    for text, size in zip(texts, sizes):
+        half = len(text) * limit // (2 * size) if size > limit else None
+        kept.append(text if half is None else f"{text[:half]} [...] {text[len(text) - half :]}")
+    return kept
+
+
+def is_provider_block(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
+
+
+def holds_provider_block(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(map(is_provider_block, content))
 
 
 def apply_summary(
@@ -742,21 +805,33 @@ def apply_summary(
     covered: int,
     *,
     keep_ids: Optional[set[int]] = None,
+    state: Optional[dict] = None,
 ) -> list[dict]:
-    """``messages`` with its first ``covered`` non-system turns replaced by a summary turn and its
-    acknowledgement, placed after the system prompt. Pinned instructions in that range are quoted
-    verbatim in the summary turn: kept as messages they would follow it without their replies, and
-    strict templates reject two user turns in a row. Kept dicts are the same objects."""
+    """Pins are quoted in the summary turn: strict templates reject two user turns in a row."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
-    pinned = [message_text(m).strip() for m in body[:covered] if id(m) in keep_ids]
-    block = summary_block(summary)
-    if any(pinned):
-        block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)
-    turns = [
-        {"role": "user", "content": block},
-        {"role": "assistant", "content": SUMMARY_ACK},
+    pinned = [
+        message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
     ]
+    pins = _PINS_HEADER + "\n\n".join(p for p in pinned if p) if any(pinned) else ""
+    if state and state.get("quoted_tokens"):
+        said = [
+            message_text(without_image_notes(m)).strip()
+            for m in body[:covered]
+            if m.get("role") == "user" and id(m) not in keep_ids
+        ]
+        quotes = "\n\n".join(_shortened_to_fit(list(filter(None, said)), state["quoted_tokens"]))
+        pins = "\n\n".join(filter(None, (pins, quotes and _QUOTES_HEADER + quotes)))
+    if state:
+        block = {"type": "compaction", **state["block"], "tokens": state.get("tokens")}
+        turns = [{"role": "assistant", "content": [block]}]
+        if pins:
+            turns.append({"role": "user", "content": pins})
+    else:
+        turns = [
+            {"role": "user", "content": "\n\n".join(filter(None, (summary_block(summary), pins)))},
+            {"role": "assistant", "content": SUMMARY_ACK},
+        ]
     result: list[dict] = []
     seen = 0
     for message in messages:
@@ -776,6 +851,10 @@ def summary_turn_ids(messages: list[dict]) -> set[int]:
     """The summary turn and its acknowledgement, which an evicting fit must keep."""
     for index, message in enumerate(messages[:-1]):
         content = message.get("content")
+        if holds_provider_block(message):
+            pins = messages[index + 1]
+            quoted = str(pins.get("content") or "").startswith((_PINS_HEADER, _QUOTES_HEADER))
+            return {id(message), id(pins)} if quoted else {id(message)}
         if (
             message.get("role") == "user"
             and isinstance(content, str)

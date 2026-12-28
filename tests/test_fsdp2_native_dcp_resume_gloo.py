@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded resume on a gloo CPU world of 2 (fsdp2_native.py loaded on its own, no GPU):
-
-* weights: a full-model safetensors checkpoint whose keys match the sharded state dict is read with
-  dcp.load + HuggingFaceStorageReader (each rank its own slices); the result is bitwise equal to the
-  full load, for untied and tied embeddings and a multi-file index;
-* fallbacks to the full load: a .bin checkpoint, renamed keys, a stray safetensors file, a dtype
-  that differs, a LoRA adapter checkpoint, no usable reader (torch < 2.9, 2.8's signature);
-* optimizer: the sharded directory (native_save_optimizer_sharded) restores the same state, bitwise,
-  as the full optimizer.pt;
-* Trainer: save_steps checkpoints and resume_from_checkpoint with UNSLOTH_FSDP2_DCP_OPTIM=1 and =0
-  end bitwise equal to the uninterrupted run, and a reused checkpoint directory keeps one format."""
-
 import datetime
 import os
 import sys
@@ -23,7 +11,7 @@ import torch
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
-    # Windows ROCm ignores CUDA_VISIBLE_DEVICES: without the HIP mask and ACCELERATE_USE_CPU, gloo crashes (0xC0000005).
+    # Windows ROCm ignores CUDA_VISIBLE_DEVICES: without these, gloo crashes (0xC0000005).
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["HIP_VISIBLE_DEVICES"] = ""
     os.environ["ACCELERATE_USE_CPU"] = "1"
@@ -109,7 +97,6 @@ def _full_optim(model, opt):
 
 
 def _diff_models(a, b):
-    """Names whose tensors are not bitwise equal (or missing on one side)."""
     out = sorted(set(a) ^ set(b))
     out += [k for k in a if k in b and not torch.equal(a[k], b[k])]
     return out
@@ -128,7 +115,7 @@ def _diff_optims(a, b):
                 out.append(f"{k}.{name}")
 
     def _plain(groups):
-        # The full load hands Adam's betas back as a list, the sharded one as the tuple it was.
+        # The full load returns Adam's betas as a list, the sharded one as a tuple.
         return [{k: list(v) if isinstance(v, tuple) else v for k, v in g.items()} for g in groups]
 
     if _plain(a["param_groups"]) != _plain(b["param_groups"]):
@@ -160,7 +147,6 @@ def _init(
 
 
 def _spy(native):
-    """Records what each _native_load_hf_sharded call returned (None = the full load ran)."""
     calls = []
     original = native._native_load_hf_sharded
 
@@ -243,7 +229,7 @@ def _case_fallbacks(native, dist, rank, tmp):
         saved = load_file(os.path.join(base, "model.safetensors"))
         for k in ("bin", "renamed", "stray", "bf16", "gate", "sig"):
             shutil.copytree(base, dirs[k])
-        # transformers 5 no longer writes .bin weights: an old-style checkpoint by hand.
+        # transformers 5 no longer writes .bin weights.
         os.remove(os.path.join(dirs["bin"], "model.safetensors"))
         torch.save(saved, os.path.join(dirs["bin"], "pytorch_model.bin"))
         save_file(
@@ -302,7 +288,6 @@ def _case_fallbacks(native, dist, rank, tmp):
         dcp.HuggingFaceStorageReader = held
     res["sig_probe"] = res["sig_probe"] is not None
 
-    # A LoRA adapter checkpoint stays on the adapter load.
     lsrc = native.shard_model(_model(1, lora = True), cfg)
     lwant = {n: v for n, v in _full_model(lsrc).items() if "lora_" in n}
     lstate = native.native_full_state_dict(lsrc, trainable_only = True)
@@ -368,8 +353,7 @@ def _case_trainer(
         ck2 = os.path.join(out, "checkpoint-2")
         files = sorted(os.listdir(ck2))
         dist.barrier()
-        # Resume with the flag flipped: the checkpoint's own format is read either way, and the
-        # re-save of checkpoint-4 must replace the other format, not sit beside it.
+        # The re-save of checkpoint-4 must replace the other format, not sit beside it.
         os.environ["UNSLOTH_FSDP2_DCP_OPTIM"] = "0" if fmt == "dcp" else "1"
         resumed = native.shard_model(_model(2), cfg)
         Trainer(model = resumed, args = _args(out), train_dataset = ds).train(resume_from_checkpoint = ck2)
@@ -390,7 +374,6 @@ class _ReaderError(OSError):
 
 
 def _case_diverge(native, dist, rank, tmp, part):
-    """Two ranks with different environment / torch / file views must still take one path."""
     import shutil
     import types
 
@@ -416,18 +399,15 @@ def _case_diverge(native, dist, rank, tmp, part):
             res[name] = {"calls": calls[before:], "diff": _diff_models(want, _full_model(dst))}
 
         if part == "env":
-            # Rank 1 alone turns the sharded read off.
             if rank == 1:
                 os.environ["UNSLOTH_FSDP2_DCP_RESUME"] = "0"
             _load("env")
             os.environ.pop("UNSLOTH_FSDP2_DCP_RESUME", None)
         elif part == "gate":
-            # Rank 1 alone has no usable reader (another torch build).
             if rank == 1:
                 native._hf_reader_class = lambda: None
             _load("gate")
         else:
-            # A read error, on rank 1 alone and on both: dcp.load raises a CheckpointException.
             reader_cls = dcp.HuggingFaceStorageReader
             held_read = reader_cls.read_data
             for name, ranks in (("read_error_r1", (1,)), ("read_error_both", (0, 1))):
@@ -447,12 +427,11 @@ def _case_diverge(native, dist, rank, tmp, part):
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 1.0)
     args = types.SimpleNamespace(should_save = rank == 0)
     if part == "save":
-        # Optimizer save through the Trainer hook with a different flag per rank.
         trainer = types.SimpleNamespace(
             model = model, optimizer = opt, lr_scheduler = sched, args = args, is_fsdp_enabled = False
         )
         save_dir = os.path.join(tmp, "opt_mixed_flag")
-        os.makedirs(save_dir, exist_ok = True)  # save_model made it, in a Trainer checkpoint
+        os.makedirs(save_dir, exist_ok = True)
         os.environ["UNSLOTH_FSDP2_DCP_OPTIM"] = "1" if rank == 0 else "0"
         Trainer._save_optimizer_and_scheduler(trainer, save_dir)
         os.environ.pop("UNSLOTH_FSDP2_DCP_OPTIM", None)
@@ -460,8 +439,7 @@ def _case_diverge(native, dist, rank, tmp, part):
         res["save_mixed_flag_files"] = sorted(os.listdir(save_dir))
         return res
 
-    # Node-local views: every rank passes its own directory. both = .pt + dcp + scheduler,
-    # pt = .pt + scheduler, dcp = dcp + scheduler.
+    # both = .pt + dcp + scheduler, pt = .pt + scheduler, dcp = dcp + scheduler.
     want_opt = _full_optim(model, opt)
     views = {k: os.path.join(tmp, f"view_{k}") for k in ("both", "pt", "dcp")}
     native.native_save_optimizer_sharded(model, opt, os.path.join(views["both"], "optimizer_dcp"))
@@ -489,16 +467,12 @@ def _case_diverge(native, dist, rank, tmp, part):
         except RuntimeError as exc:
             res[name] = {"error": str(exc)[:200]}
 
-    # Rank 0 sees both formats, rank 1 only optimizer.pt: both read optimizer.pt.
     _resume("load_both_vs_pt", views["both"] if rank == 0 else views["pt"])
-    # Rank 0 sees only the sharded dir, rank 1 only optimizer.pt: no common format, both refuse.
     _resume("load_dcp_vs_pt", views["dcp"] if rank == 0 else views["pt"])
     return res
 
 
 def _case_amsgrad(native, dist, rank, tmp):
-    """A replicated (ignored) parameter in an AMSGrad group, resumed into an optimizer built with
-    amsgrad = False: the restored hyperparameters ask for max_exp_avg_sq on the next step."""
     cfg_holder = {}
 
     def _new(seed, amsgrad):
@@ -548,9 +522,6 @@ def _case_amsgrad(native, dist, rank, tmp):
 
 
 def _case_unstepped(native, dist, rank, tmp):
-    """One trainable parameter never got a gradient before the save (an unused expert or branch), so
-    the saved optimizer holds no state for it; a fresh optimizer's target does."""
-
     def _new(seed):
         model = native.shard_model(_model(seed), native.FSDP2Config(param_dtype = torch.float32))
         return model, torch.optim.AdamW(model.parameters(), lr = 1e-2, foreach = False)
@@ -575,7 +546,6 @@ def _case_unstepped(native, dist, rank, tmp):
         model.save_pretrained(ckpt, state_dict = state, safe_serialization = True)
     dist.barrier()
     res = {"saved_has_state": _skip(model) in opt.state}
-    # The uninterrupted run's next step is what a resume has to reproduce.
     arms = {
         "ref": {
             "has_state": False,
@@ -614,10 +584,7 @@ def _case_momentum(
     tmp,
     compiled = False,
 ):
-    """SGD saved with momentum, resumed into SGD built with momentum = 0, whose fresh optimizer state
-    is empty: the momentum buffers must still be read (the restored param groups ask for them).
-    compiled: the resumed model's decoder layers are torch.compile wrappers during the load, so its
-    parameter names carry `_orig_mod.` (the checkpoint's do not)."""
+    """compiled: parameter names carry `_orig_mod.` during the load; the checkpoint's do not."""
 
     def _new(seed, momentum):
         model = native.shard_model(_model(seed), native.FSDP2Config(param_dtype = torch.float32))
@@ -663,8 +630,6 @@ def _case_momentum(
 
 
 def _case_bnb_keys(native, dist, rank, tmp):
-    """A sharded checkpoint holding the local-shard bitsandbytes Adam keys (state1 / state2), resumed
-    into torch's AdamW: the keys are renamed as the optimizer.pt path renames them."""
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
 
@@ -681,7 +646,7 @@ def _case_bnb_keys(native, dist, rank, tmp):
     names = {
         "exp_avg": "state1",
         "exp_avg_sq": "state2",
-    }  # a copy: the live entries stay as they are
+    }
     state["state"] = {
         fqn: {names.get(k, k): v for k, v in entry.items()} for fqn, entry in state["state"].items()
     }
@@ -705,8 +670,6 @@ def _case_bnb_keys(native, dist, rank, tmp):
 
 
 def _case_reshard(native, dist, rank, tmp, phase):
-    """Save with one world size, resume with another: the weights (sharded read) and the
-    optimizer_dcp directory both come back equal to the saver's full state."""
     cfg = native.FSDP2Config(param_dtype = torch.float32)
     calls = _spy(native)
     ckpt = os.path.join(tmp, "ckpt")
@@ -734,7 +697,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
         "model_diff": _diff_models(want["model"], _full_model(model)),
         "optim_diff": _diff_optims(want["optim"], _full_optim(model, opt)),
     }
-    res["loss"] = _step(model, opt, 3, rank).item()  # the restored state steps
+    res["loss"] = _step(model, opt, 3, rank).item()
     return res
 
 
@@ -742,8 +705,7 @@ _SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "momentum_compiled",
 
 
 def _worker(rank, world, port, out, case, tmp):
-    # Divergence cases run on a short collective timeout: a rank waiting on a collective the
-    # other never joins fails within a minute instead of hanging the suite.
+    # Short collective timeout: a rank stuck on a collective fails fast instead of hanging the suite.
     short = case in _SHORT_TIMEOUT_CASES or case.startswith("diverge_")
     dist = _init(rank, world, port, timeout = 60 if short else 300)
     try:
@@ -833,7 +795,6 @@ def test_sharded_resume_matches_full_load(case, tmp_path):
     if not _hf_reader_available():
         pytest.skip("torch < 2.9: no HuggingFaceStorageReader(path, thread_count)")
     for rank, r in _run(case, str(tmp_path)).items():
-        # The sharded read ran once (the "new" arm) and the full load once (the "old" arm).
         assert r["calls"][0] is None and isinstance(r["calls"][1], int) and r["calls"][1] > 0, r
         assert r["model_diff"] == [], r["model_diff"]
         assert r["optim_diff"] == [], r["optim_diff"]
@@ -856,7 +817,6 @@ def test_sharded_resume_fallbacks(tmp_path):
             assert r[name].get("diff") == [], (name, r[name])
         assert r["lora"]["n"] > 0 and "adapter_model.safetensors" in r["lora"]["files"], r["lora"]
         assert "error" not in r["bf16"], r["bf16"]
-        # Renamed keys: the full load runs and reports the missing tensors, as it always did.
         assert r["renamed"]["calls"] == [None], r["renamed"]
         assert "found no saved tensor" in r["renamed"].get("error", ""), r["renamed"]
         assert r["sig_probe"] is False
@@ -874,7 +834,6 @@ def test_trainer_resume_both_optimizer_formats(case, tmp_path):
         assert (
             "optimizer.pt" in full["ck2_files"] and "optimizer_dcp" not in full["ck2_files"]
         ), full
-        # checkpoint-4 re-saved with the flag flipped holds only the newer format.
         assert "optimizer.pt" in dcp["ck4_files"] and "optimizer_dcp" not in dcp["ck4_files"], dcp
         assert (
             "optimizer_dcp" in full["ck4_files"] and "optimizer.pt" not in full["ck4_files"]
@@ -890,11 +849,9 @@ def test_ranks_with_different_views_agree(part, tmp_path):
     for rank, r in _run(f"diverge_{part}", str(tmp_path), timeout = 600).items():
         names = {"env": ["env"], "gate": ["gate"], "read": ["read_error_r1", "read_error_both"]}
         for name in names.get(part, []):
-            # Every rank took the full load (a lone sharded rank would have hung or crashed).
             assert r[name]["calls"] == [None], (name, r[name])
             assert r[name]["diff"] == [], (name, r[name])
         if part == "save":
-            # Mixed UNSLOTH_FSDP2_DCP_OPTIM: the vote picks the full file on every rank.
             assert "optimizer.pt" in r["save_mixed_flag_files"], r
             assert "optimizer_dcp" not in r["save_mixed_flag_files"], r
         if part == "load":
@@ -905,7 +862,7 @@ def test_ranks_with_different_views_agree(part, tmp_path):
 def test_sharded_optimizer_restores_amsgrad_state(tmp_path):
     pytest.importorskip("transformers")
     for rank, r in _run("amsgrad", str(tmp_path), timeout = 600).items():
-        assert r["rep_type"] != "DTensor", r  # the AMSGrad group's parameter is replicated
+        assert r["rep_type"] != "DTensor", r
         assert "old_error" not in r, r
         assert "new_error" not in r, r
         assert r["loss"][0] == r["loss"][1], r
@@ -921,9 +878,7 @@ def test_sharded_resume_on_another_world_size(save_world, load_world, tmp_path):
     results = _run("reshard_load", str(tmp_path), world = load_world)
     for rank, r in results.items():
         assert r["world"] == load_world, r
-        assert (
-            r["calls"] and isinstance(r["calls"][0], int) and r["calls"][0] > 0
-        ), r  # sharded read
+        assert r["calls"] and isinstance(r["calls"][0], int) and r["calls"][0] > 0, r
         assert r["model_diff"] == [], r["model_diff"]
         assert r["optim_diff"] == [], r["optim_diff"]
 
@@ -932,10 +887,9 @@ def test_sharded_optimizer_resumes_a_parameter_never_stepped(tmp_path):
     pytest.importorskip("transformers")
     for rank, r in _run("unstepped", str(tmp_path), timeout = 600).items():
         assert r["saved_has_state"] is False, r
-        # The optimizer.pt path refuses this checkpoint in torch's strict set_optimizer_state_dict
-        # (a separate, older limitation); the sharded one restores it.
+        # torch's strict set_optimizer_state_dict refuses this on the optimizer.pt path; sharded restores it.
         assert "new_error" not in r, r
-        assert r["has_state"] is False, r  # still without state, as when saved
+        assert r["has_state"] is False, r
         assert r["loss"][0] == r["loss"][1], r
         assert r["after_diff"] == [] and r["optim_diff"] == [], r
 

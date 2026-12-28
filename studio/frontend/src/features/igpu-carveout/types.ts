@@ -11,7 +11,6 @@ export interface IgpuCarveoutAdvice {
   message: string;
 }
 
-/** A partial payload from an older backend is treated as no advice. */
 export function parseCarveoutAdvice(value: unknown): IgpuCarveoutAdvice | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -57,7 +56,6 @@ export function parseCarveoutNoticeState(value: unknown): IgpuCarveoutNoticeStat
 }
 
 export interface IgpuCarveoutTipRow {
-  /** null when only a dismissal is left to undo. */
   message: string | null;
   canRestore: boolean;
 }
