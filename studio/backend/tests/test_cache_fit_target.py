@@ -604,6 +604,22 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
+    profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
+    cells = [
+        f"rocm-linux|qwen4_35b_a3b_{c}|g4|r32|" for c in ("iq3xxs|v08", "q4kxl|v10", "q4kxl|v12")
+    ]
+    ids = [c + p for c in cells for p in ("auto", "t512")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    for cell in cells:
+        auto, typed = (plans[cell + p][0] for p in ("auto", "t512"))
+        assert H.flag(auto["argv"], "--spec-type") == "draft-mtp"
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" in auto["env_added"]
+        assert H.flag(typed["argv"], "--fit-target") == "512"
+        assert H.flag(typed["argv"], "--spec-type") == "none", cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_qwen36_moves_the_fit_target_and_both_limits_together(tmp_path):
     limit, switch = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
     lib = {"pin_oi_lib": True}

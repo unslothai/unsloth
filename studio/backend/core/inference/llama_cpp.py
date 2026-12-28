@@ -45425,7 +45425,10 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
             )
-        if margin is not None or self._typed_fit_target_stays(cmd, _env):
+        # Not on ROCm: the drafter would stay without its room.
+        if margin is not None or (
+            _pin_backend() == "cuda" and self._typed_fit_target_stays(cmd, _env)
+        ):
             rows = tuple(
                 r
                 for r in rows
