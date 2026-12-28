@@ -79,6 +79,24 @@ def _is_managed_cmd_shim(path: Path) -> bool:
     return all(marker in body for marker in _CMD_SHIM_MARKERS)
 
 
+def _drop_refused_shim() -> None:
+    """With Smart App Control on, "unsloth" must find unsloth.cmd: an .exe beside it wins and is refused."""
+    shim = STUDIO_HOME / "bin" / "unsloth.exe"
+    old = shim.with_name("unsloth.exe.old")
+    if not (shim.is_file() or old.is_file()) or not smart_app_control_is_on():
+        return
+    if not _is_managed_cmd_shim(shim.with_name("unsloth.cmd")):
+        return
+    with contextlib.suppress(OSError):
+        old.unlink(missing_ok = True)
+    try:
+        shim.unlink(missing_ok = True)
+    except OSError:
+        # It started this process: Windows renames a running file but does not delete it.
+        with contextlib.suppress(OSError):
+            os.replace(shim, old)
+
+
 def _resolve_studio_home() -> tuple[Path, bool]:
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
@@ -2210,6 +2228,7 @@ def studio_default(
             run_kwargs["ssl_keyfile"] = str(ssl_keyfile) if ssl_keyfile else None
         if resolved_frontend is not None:
             run_kwargs["frontend_path"] = resolved_frontend
+        _drop_refused_shim()
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
@@ -2982,6 +3001,7 @@ def run(
     if resolved_frontend is not None:
         run_kwargs["frontend_path"] = resolved_frontend
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
+        _drop_refused_shim()
         app = run_server(**run_kwargs)
     actual_port = getattr(app.state, "server_port", port) or port
 
@@ -4931,11 +4951,8 @@ class _WindowsLauncherUpdateTransaction:
         # Keep the copies until the launcher is back: they are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        orphans = [self.stale, self.backup, self.legacy_backup]
-        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
-        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
-            orphans.append(self.shim)
-        for orphan in orphans:
+        _drop_refused_shim()
+        for orphan in (self.stale, self.backup, self.legacy_backup):
             if orphan is None:
                 continue
             try:

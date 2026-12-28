@@ -705,6 +705,49 @@ def test_an_update_leaves_only_the_cmd_where_smart_app_control_is_on(
     assert shim.exists() is kept
 
 
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize(
+    "switched_on, cmd, kept",
+    [(True, "ours", False), (True, "foreign", True), (False, "ours", True)],
+)
+def test_studio_start_drops_an_exe_that_smart_app_control_refuses(
+    monkeypatch, studio, tmp_path, switched_on, cmd, kept, running
+):
+    """The first update inside Unsloth Desktop runs the old version's code, so the next start drops it."""
+    _configure_windows(monkeypatch, studio, tmp_path)
+    monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: switched_on)
+    shim = _shim(studio)
+    body = b" ".join(studio._CMD_SHIM_MARKERS) if cmd == "ours" else b"@echo off"
+    shim.with_suffix(".cmd").write_bytes(body)
+    unlink = studio.Path.unlink
+
+    def running_file(path, *args, **kwargs):
+        if running and path == shim:
+            raise PermissionError(13, "Access is denied")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(studio.Path, "unlink", running_file)
+    studio._drop_refused_shim()
+
+    old = shim.with_name("unsloth.exe.old")
+    assert shim.exists() is kept
+    assert old.exists() is (running and not kept)
+
+    running = False
+    studio._drop_refused_shim()
+    assert not old.exists()
+    assert shim.with_suffix(".cmd").read_bytes() == body
+
+
+def test_every_start_of_the_server_drops_the_refused_exe_first(studio):
+    lines = [
+        line.strip() for line in Path(studio.__file__).read_text(encoding = "utf-8").splitlines()
+    ]
+    starts = [i for i, line in enumerate(lines) if line.endswith("run_server(**run_kwargs)")]
+    assert len(starts) == 2
+    assert all(lines[i - 1] == "_drop_refused_shim()" for i in starts)
+
+
 @pytest.mark.parametrize("winerror", POLICY_WINERRORS)
 def test_installer_setup_survives_a_policy_blocked_launcher(
     monkeypatch, studio, tmp_path, winerror
