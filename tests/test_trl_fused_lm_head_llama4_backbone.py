@@ -200,7 +200,7 @@ def test_fused_calls_in_threads_and_on_a_copy_do_not_mix(make):
 
 @pytest.mark.parametrize("make", [_tiny_llama4, _tiny_llama4_vision])
 def test_router_loss_of_llama4(make):
-    # DPO and KTO always ask for it. Transformers 4 returns no router logits: the loss counts as zero.
+    # DPO and KTO always ask for it. Transformers 4's vision model returns no router logits: the loss counts as zero.
     from transformers.models.mixtral.modeling_mixtral import load_balancing_loss_func
 
     model = make().eval()
@@ -216,7 +216,8 @@ def test_router_loss_of_llama4(make):
             output_router_logits = True,
             router_aux_loss_coef = 0.5,
         )
-        router = getattr(model(**batch, output_router_logits = True), "router_logits", None)
+        backbone = getattr(model, "model", model)
+        router = getattr(backbone(**batch, output_router_logits = True), "router_logits", None)
     expected = (
         load_balancing_loss_func(router, 2, 1, batch["attention_mask"])
         if router
