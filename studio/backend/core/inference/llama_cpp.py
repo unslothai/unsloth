@@ -14512,6 +14512,7 @@ def _qwen4_iq3_pass_env(
 _MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
 _LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
 _LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
+_LM_GROW_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
 _LM_LIB_DEFAULT_BATCH = 4096
 _LM_GROUP_TOKENS = 8192
 _LM_GROUP_MAX_UBATCHES = 10
@@ -14550,7 +14551,8 @@ _GEMMA_HIP_AUTO_ENV = {
     "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
     _LM_BATCH_ENV: str(_GEMMA_HIP_AUTO_UBATCH * _GEMMA_HIP_AUTO_GROUP),
     "LLAMA_LM_HOST_FAST": "1",
-    "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
+    # Chats above 60K tokens grew the buffers up to 515 MiB, leaving 162 MiB of a 16 GB card free, for no speed.
+    _LM_GROW_ENV: "352",
 }
 _GEMMA_HIP_AUTO_CARD_RE = re.compile(
     r"\bRadeon (?:RX [79]\d{3}\b|PRO W7\d{3}\b|AI PRO R9\d{3}\b)", re.IGNORECASE
@@ -15979,6 +15981,8 @@ _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 # Native Windows, timed from 10,600 to 11,700 MiB free.
 _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
+# Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
+_QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
@@ -16918,6 +16922,15 @@ def _rocm_lend_fit_target_argv(
 
 
 _GEMMA_ROCM_FIT_TARGET_MIB = 768
+_GEMMA_ROCM_12GB_FIT_TARGET_MIB = 880
+
+
+def _gemma_rocm_mtp_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _moe_cache_on(cmd, env)
+        and fit_is_effectively_on(cmd, env)
+        and "draft-mtp" in _accumulated_spec_types(cmd, env)
+    )
 
 
 def _gemma_rocm_fit_target_argv(
@@ -16925,8 +16938,16 @@ def _gemma_rocm_fit_target_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     hidden_mib: int = 0,
+    free_mib: Optional[Sequence[int]] = None,
 ) -> Optional[list[str]]:
-    target = _GEMMA_ROCM_FIT_TARGET_MIB + hidden_mib
+    card12 = (
+        bool(free_mib)
+        and _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]
+        and _x86_64_linux()
+    )
+    target = hidden_mib + (
+        _GEMMA_ROCM_12GB_FIT_TARGET_MIB if card12 else _GEMMA_ROCM_FIT_TARGET_MIB
+    )
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -17465,6 +17486,10 @@ def _qwen4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
         and fit_is_effectively_on(cmd, env)
         and _single_device_fit_margin(cmd, env) == _qwen4_windows_lend_fit_target_mib(cmd)
     )
+
+
+def _qwen4_q4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not _is_qwen4_iq3_xxs(cmd) and _qwen4_windows_lending_prompts(cmd, env)
 
 
 def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -18759,6 +18784,17 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return "ud-q4_k_xl" in os.path.basename(model).lower() and _kv_lend_launch(cmd, env)
 
 
+def _kv_lend_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only the launch timed on an RX 9060 XT: lending comes with its prompt room, never alone."""
+    row = _QWEN4_Q4_K_M_RADEON_FLOOR
+    return (
+        _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) != "off"
+        # Set by the prompt room's own row, which a typed fit target skips.
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+        and _prompt_free_floor_launch(cmd, env, row = row)
+    )
+
+
 def _lends_kv(env: Mapping[str, str]) -> bool:
     """llama.cpp lends for a positive number only, so 0 is the same as unset."""
     try:
@@ -18775,7 +18811,7 @@ def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         sys.platform.startswith("linux")
         and _extra_args_requests_mtp(cmd, env)
-        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and (_kv_lend_q4_k_xl_launch(cmd, env) or _kv_lend_q4_k_m_launch(cmd, env))
         and _kv_lend_carry_launch(cmd, env)
     )
 
@@ -18871,6 +18907,17 @@ _QWEN4_SMALL_RADEON_ARCHS = frozenset(
         *("gfx1200", "gfx1201"),
     }
 )
+_QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
+    _QWEN4_ARCHS,
+    _QWEN4_Q4_K_M,
+    _KV_LEND_FREE_MIB_16,
+    544,
+    384,
+    launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+    fit_target = 1184,
+    hip_archs = frozenset({"gfx1200"}),
+)
+
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -19072,6 +19119,7 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 1184,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
     ),
+    _QWEN4_Q4_K_M_RADEON_FLOOR,
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
@@ -19983,6 +20031,20 @@ _PIN_OPT_INS = (
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_q4_k_m_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+        hip_archs = frozenset({"gfx1200"}),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
@@ -20045,7 +20107,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = _ONE_PASS_SETS,
         cuda_sms = frozenset({120}),
-        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        max_link_gbps = -1.0,  # off by itself: other replies than without it. Timed up to _SLOW_LINK_MAX_GBPS
         table_in_ram = True,
     ),
     *(
@@ -20203,6 +20265,19 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
     ),
     _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        sets = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "384"),),
+        markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+    ),
+    _PinOptIn(
         "LLAMA_MOE_EXPERTS_AT",
         "UNSLOTH_MOE_EXPERTS_AT",
         _LLAMA_LIB_GLOBS,
@@ -20215,6 +20290,18 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
         _LLAMA_LIB_GLOBS,
@@ -20224,6 +20311,18 @@ _PIN_OPT_INS = (
         host = _x86_64_windows,
         free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
         cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
@@ -20674,6 +20773,17 @@ _PIN_OPT_INS = (
         host = lambda: sys.platform.startswith("linux"),
         value = "64",
         gpu_only = True,
+    ),
+    _PinOptIn(
+        _LM_GROW_ENV,
+        "UNSLOTH_GEMMA_HIP_GROUP_GROWTH",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _gemma_rocm_mtp_cache,
+        host = _x86_64_linux,
+        value = "32",
+        free_mib = _KV_LEND_FREE_MIB,
     ),
     # The expert types keep out the dense Gemma 4 sizes, which were not measured.
     _PinOptIn(
@@ -21996,6 +22106,8 @@ _CACHE_RAM_MIN_USEFUL_MIB = 256
 _MOE_PINNED_CACHE_RAM_ENV = "UNSLOTH_MOE_PINNED_CACHE_RAM"
 _MOE_PINNED_SERVER_MIB = {"gemma4": 2304, "inkling2": 2304, "inkling2_loop": 2304}
 _MOE_PINNED_CACHE_RAM_FLOOR_MIB = 1024
+# Beside pinned experts, saved chats count against free RAM, not the pinnable share or the ROCm load cushion. "0": old sizing.
+_SAVED_CHATS_FREE_RAM_ENV = "UNSLOTH_SAVED_CHATS_FREE_RAM"
 # Half of the spare room beside the load may go to a lowered --cache-ram; the rest covers what the fit misses.
 _CACHE_RAM_LOWERED_SHARE = 0.5
 # llama.cpp#781: keeps a hybrid chat cached across helper requests on its slot, avoiding full prompt re-reads.
@@ -26425,12 +26537,13 @@ class LlamaCppBackend:
         gpu_id: int,
         free_mib: int,
         band: tuple[int, int] = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        sms: frozenset[int] = _QWEN4_LONG_CTX_WINDOWS_SMS,
     ) -> bool:
         low, high = band
         return (
             _x86_64_windows()
             and low < free_mib <= high
-            and self._single_cuda_gpu_sm(gpu_id) == 120
+            and self._single_cuda_gpu_sm(gpu_id) in sms
             and (self._planned_gpus_host_link([(gpu_id, free_mib)]) or 0.0) >= _PCIE_4_X8_GBPS
         )
 
@@ -35530,6 +35643,42 @@ class LlamaCppBackend:
         if fits(planned):
             return planned_mib
         low, high = _MOE_PINNED_CACHE_RAM_FLOOR_MIB, planned - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(mid):
+                low = mid
+            else:
+                high = mid - 1
+        return low
+
+    def _saved_chats_beside_pins_mib(
+        self, fit_kwargs: Mapping[str, Any], planned_mib: int, card_expert_bytes: int
+    ) -> int:
+        avail, total = self._host_ram_budget_mib(), self._host_memory_capacity_mib()
+        if avail is None or not total or not fit_kwargs.get("model_size"):
+            return planned_mib
+        keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
+        server = _MOE_PINNED_SERVER_MIB.get(
+            getattr(self, "_architecture", None) or "", _LLAMA_SERVER_HOST_MIB
+        )
+
+        def fits(size: int) -> bool:
+            return (
+                self._fit_derived_load_mode(
+                    **{
+                        **fit_kwargs,
+                        "model_size": max(1, fit_kwargs["model_size"] - card_expert_bytes),
+                        "host_only_bytes": fit_kwargs["host_only_bytes"]
+                        + card_expert_bytes
+                        + (size + server) * 1024 * 1024,
+                        "avail_mib": int(avail) - keep_free + _HOST_RAM_HEADROOM_MIB,
+                        "announce": False,
+                    }
+                )
+                == self._FIT_LOAD_MODE
+            )
+
+        low, high = planned_mib, _LLAMA_CACHE_RAM_DEFAULT_MIB
         while low < high:
             mid = (low + high + 1) // 2
             if fits(mid):
@@ -46348,12 +46497,11 @@ class LlamaCppBackend:
                 raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
+            free_mib = getattr(self, "_detected_gpu_free_mib", None)
             raised = (
-                _prompt_free_floor_argv(
-                    cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None), rocm = True
-                )
+                _prompt_free_floor_argv(cmd, env, arch, free_mib, rocm = True)
                 or _rocm_lend_fit_target_argv(cmd, env, arch, hidden)
-                or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden)
+                or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden, free_mib)
             )
         elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
             raised = _qwen4_vulkan_fit_target_argv(
@@ -59236,6 +59384,23 @@ class LlamaCppBackend:
                                 _planned_cache_ram,
                                 max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
+                        if (
+                            _fit_load_mode == self._FIT_LOAD_MODE
+                            and _moe_cache_candidate
+                            and _moe_cache_ram_ok
+                            and not _moe_cache_on_mmap
+                            and _planned_cache_ram is not None
+                            and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB
+                            and _moe_on_rocm
+                            and getattr(self, "_architecture", None) in _GEMMA4_ARCHS
+                            and _x86_64_linux()
+                            and _moe_switch(_SAVED_CHATS_FREE_RAM_ENV, env = _fit_env) != "off"
+                        ):
+                            _planned_cache_ram = self._saved_chats_beside_pins_mib(
+                                _cache_fit,
+                                _planned_cache_ram,
+                                max(0, _moe_expert_bytes - _moe_host_expert_bytes),
+                            )
                         # The server drops a parked chat its cache cannot take: short of RAM, idle chats stay on the card.
                         if (
                             _win_radeon_parks
@@ -64057,6 +64222,7 @@ class LlamaCppBackend:
                             and self._qwen4_windows_lend_card(
                                 *_detected_gpus[0][:2],
                                 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB,
+                                frozenset({120}),
                             )
                         )
                         _prompt_group_now = (
