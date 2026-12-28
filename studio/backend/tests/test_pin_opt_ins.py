@@ -199,7 +199,7 @@ ALL = (
         "LLAMA_RS_PENDING_FIRST",
         "GGML_CUDA_GET_ROWS_JOIN",
     )
-    * 2,
+    * 3,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
@@ -217,7 +217,7 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
-    "LLAMA_DFLASH2_P_CUM",
+    *("LLAMA_DFLASH2_P_CUM",) * 2,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
