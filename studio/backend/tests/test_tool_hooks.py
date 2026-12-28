@@ -198,13 +198,20 @@ class TestEvaluate:
             "env -u X rm -rf x",
             "if rm -rf x; then :; fi",
             "find . -exec rm -rf {} ;",
+            "> /tmp/log rm -rf x",
+            "2>&1 rm -rf x",
+            "&> /dev/null rm -rf x",
+            ">>log rm -rf x",
+            "2> err sudo -u root rm -rf x",
         ],
     )
     def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):
         rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": command}).action == "deny"
 
-    @pytest.mark.parametrize("command", ["grep 'rm -rf' log", "echo rm -rf x"])
+    @pytest.mark.parametrize(
+        "command", ["grep 'rm -rf' log", "echo rm -rf x", "echo '> x' rm -rf", "cat <<EOF rm -rf"]
+    )
     def test_an_anchored_pattern_skips_text_that_is_not_run(self, rules, owner, command):
         rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": command}) is None

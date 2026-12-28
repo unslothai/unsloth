@@ -174,14 +174,19 @@ def get_tool_hooks() -> list[dict[str, Any]]:
     try:
         return normalize_rules(value)
     except ValueError:
-        kept = []
-        for item in value:
-            try:
-                kept.extend(normalize_rules([item]))
-            except ValueError:
-                continue
-        # A rule that no longer reads may have been a Block: refuse rather than drop it.
-        raise DamagedRules("The saved tool rules are damaged.", kept) from None
+        # A rule that no longer reads may have been a Block, so every call is refused
+        # until a save replaces the list; the readable ones are only shown for that save.
+        raise DamagedRules("The saved tool rules are damaged.", _readable_rules(value)) from None
+
+
+def _readable_rules(value: list[Any]) -> list[dict[str, Any]]:
+    readable = []
+    for item in value:
+        try:
+            readable.extend(normalize_rules([item]))
+        except ValueError:
+            pass
+    return readable
 
 
 def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
@@ -273,6 +278,12 @@ def _pattern_matches(rule: _Rule, text: str) -> bool:
 
 SHELL_TOOLS = frozenset({"terminal"})
 _COMMAND_BREAK = re.compile(r"&&|\|\||\$\(|[;&|\n()`{}]")
+# `> log git push` and `2>&1 git push` still run `git push`. Taken out before the line is
+# split, so the `&` of `2>&1` is not read as a separator.
+_REDIRECTION = re.compile(
+    r"(?<![\w=$])\d*(?:&>>?|>>|>&|<&|>\||<<<|<<-?|<>|>|<)\s*"
+    r"(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|&?[^\s;&|()<>'\"]+)?"
+)
 _LEADING_ASSIGNMENT = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+"
 )
@@ -299,7 +310,7 @@ def _plain_shell(text: str) -> str:
 def _shell_forms(text: str) -> Iterator[str]:
     """Each command in a line as the shell would run it, so ``^git push`` and quoting both hold."""
     yield _plain_shell(text)
-    for part in _COMMAND_BREAK.split(text):
+    for part in _COMMAND_BREAK.split(_REDIRECTION.sub(" ", text)):
         part = part.strip()
         while (lead := _LEADING_ASSIGNMENT.match(part)) is not None:
             part = part[lead.end() :]
