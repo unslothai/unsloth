@@ -2511,8 +2511,8 @@ class _LoadState:
     generation_count: int = 0
     compile_cache_ctx: Any = None
     bg_compile: Any = None
-    # Auto speed on a U-Net: only the first picture size is compiled (diffusion_bg_compile.FirstSizeOnly).
-    first_size: Any = None
+    # Auto speed on a U-Net: which picture sizes run compiled (diffusion_bg_compile.PictureSizes).
+    picture_sizes: Any = None
     # Holds the DiTs until the first inline compile has kept its float seeds.
     inline_float_seeds: Any = None
     cuda_graphs: tuple = ()
@@ -21070,16 +21070,18 @@ class DiffusionBackend:
         if speed_applied.get("compiled"):
             object.__setattr__(
                 state,
-                "first_size",
-                bg_compile.first_size_only(
+                "picture_sizes",
+                bg_compile.picture_sizes(
                     getattr(state.pipe, "unet", None),
                     state.bg_compile,
                     getattr(target, "backend", None),
                     logger,
+                    seed_dir = getattr(state.compile_cache_ctx, "dir", None),
+                    resident = state.offload_policy == OFFLOAD_NONE,
                 ),
             )
-            if state.first_size is not None and isinstance(entry, dict):
-                entry["reason"] += "; other picture sizes run uncompiled"
+            if state.picture_sizes is not None and isinstance(entry, dict):
+                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
         logger.info(
             "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
             ",".join(state.speed_optims) or "none",
@@ -21429,15 +21431,15 @@ class DiffusionBackend:
                         )
 
                 bg = state.bg_compile
-                bg_eager = bg is not None and bg.pending()
+                bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
                 if bg_eager:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
                 elif (
-                    getattr(state, "first_size", None) is not None
+                    getattr(state, "picture_sizes", None) is not None
                     and not aux_pass
                     and not shares_steps_with_second_card(state.pipe)
                 ):
-                    size_render = state.first_size.render(learns = batch_idle_race.may_compile())
+                    size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
                 if aux_pass:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
@@ -23383,7 +23385,7 @@ class DiffusionBackend:
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
                 elif size_render is not None and size_render.eager:
-                    pass  # nothing was compiled for this size: the compile cache must not list it
+                    pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
                         # A static compile makes one artifact per batch size.
@@ -23408,6 +23410,12 @@ class DiffusionBackend:
                         compile_cache.save_async(state.compile_cache_ctx, logger = logger)
                     except Exception:  # noqa: BLE001 - cache persistence is best-effort
                         pass
+                if size_render is not None:
+                    later = size_render.finished()
+                    if later is not None and (_hires_pass is None or not _hires_pass.defer_bg_kick):
+                        bg = later
+                        object.__setattr__(state, "bg_compile", later)
+                        kick_bg = True
                 report_attention_run(state)
                 # Check and deregister under the lock cancel_generate takes, so a late Stop is never contradicted.
                 with self._generation_cancel_lock:

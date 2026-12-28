@@ -413,7 +413,9 @@ def _holds_lock(frame: Any) -> bool:
 
 
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
-_FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
+# Not dynamo's eval_frame: Python that its cache lookup calls runs under the lock of the compiled code it checks.
+_FREEZE_INSIDE = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
+_GUARDS_MODULE = "torch._dynamo.guards"
 
 
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
@@ -494,6 +496,11 @@ def _frame_refusal(frame: Any) -> Optional[str]:
     for deny in _FREEZE_DENY_MODULES:
         if name == deny or name.startswith(deny + "."):
             return name
+    if name == _GUARDS_MODULE:
+        code = frame.f_code
+        # A guard check locks the compiled code: frozen in it, every picture of an already compiled size would hang.
+        if code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname:
+            return f"{name}:{code.co_name}"
     if name.startswith(_STUDIO_ROOTS) and _holds_lock(frame):
         return f"{name}:{frame.f_code.co_name}"
     return None
@@ -1108,33 +1115,81 @@ def size_key(args: tuple, kwargs: dict) -> tuple:
     )
 
 
-class FirstSizeOnly:
-    """A U-Net compiles 12 to 60 s per picture size and gains little per picture: Auto speed compiles the first only."""
+# A size drawn less often than this never earns its compile back.
+_SIZE_PICTURES = 3
+# SDXL adds 13 versions of one block per size; past 256 of them the whole model drops to eager.
+_MAX_SIZES = 16
+
+
+class PictureSizes:
+    """A U-Net compiles 12 to 40 s per picture size. A new size runs uncompiled at once; the picture that makes it
+    a size in use is recorded, and the size compiles after it while no render runs. No render waits for that."""
 
     def __init__(
         self,
         module: Any,
-        bg: Any = None,
+        first: Any = None,
         logger: Any = None,
+        seed_dir: Any = None,
+        resident: bool = True,
     ) -> None:
         self.module = module
-        self.bg = bg
         self.logger = logger
-        self._sizes: Optional[set] = None
+        self.seed_dir = seed_dir
+        # A compile under offload keeps the denoiser on the card, so the next render would have to wait for it.
+        self.resident = resident
+        self._job = first
+        self._compiled: set = set()
+        self._given_up: set = set()
+        self._pictures: dict = {}
         self._told = False
+
+    def _collect(self) -> None:
+        job = self._job
+        if job is None or job.pending():
+            return
+        self._job = None
+        if job.state == "done":
+            self._compiled |= job.sizes
+        else:
+            self._given_up |= job.sizes
 
     def compiles(
         self,
         key: tuple,
         learns: bool = False,
     ) -> bool:
-        if self._sizes is None:
-            done = self.bg is not None and self.bg.state == "done"
-            self._sizes = set(self.bg.sizes) if done else set()
-        if learns or not self._sizes:
+        self._collect()
+        if learns or not self._compiled:
             # An idle render, for which nobody waits, or no background compile succeeded: compile inside this render.
-            self._sizes.add(key)
-        return key in self._sizes
+            self._compiled.add(key)
+        return key in self._compiled
+
+    def due(self, key: tuple) -> bool:
+        if not self.resident or key in self._given_up:
+            return False
+        if self._job is not None and self._job.state != "recording":
+            return False  # one compile at a time: this size's next picture asks again
+        waiting = len(self._job.samples) if self._job is not None else 0
+        if len(self._compiled) + waiting >= _MAX_SIZES:
+            return False
+        return self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
+
+    def record(self, key: tuple, args: tuple, kwargs: dict) -> None:
+        if self._job is None:
+            self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
+            self._job.later = True
+        self._job._record(self.module, args, kwargs)
+        if self._job.state == "failed":
+            self._job = None
+            self._given_up.add(key)
+
+    def drawn(self, keys: Any) -> Any:
+        """Counts a finished picture; returns the compile to start, if one is due."""
+        for key in keys:
+            self._pictures[key] = self._pictures.get(key, 0) + 1
+        job = self._job
+        return job if job is not None and job.state == "recording" and job.samples else None
 
     def render(self, learns: bool = False) -> "_SizeRender":
         return _SizeRender(self, learns)
@@ -1143,38 +1198,54 @@ class FirstSizeOnly:
 class _SizeRender:
     """Decides per denoiser call for one render, on its thread; ``close`` puts everything back."""
 
-    def __init__(self, rule: FirstSizeOnly, learns: bool) -> None:
-        self.rule = rule
+    def __init__(self, sizes: PictureSizes, learns: bool) -> None:
+        self.sizes = sizes
         self.learns = learns
-        self.eager = False
+        self._eager: dict = {}
         self._token = _FORCE_EAGER.set(_FORCE_EAGER.get())
-        self._handle = rule.module.register_forward_pre_hook(self._before, with_kwargs = True)
+        self._handle = sizes.module.register_forward_pre_hook(self._before, with_kwargs = True)
+
+    @property
+    def eager(self) -> bool:
+        return any(self._eager.values())
 
     def _before(self, _module: Any, args: tuple, kwargs: dict) -> None:
-        rule = self.rule
-        eager = not rule.compiles(size_key(args, kwargs), self.learns)
+        sizes, key = self.sizes, size_key(args, kwargs)
+        # Once per render: a compile that ends beside it must not switch its later steps.
+        eager = self._eager.get(key)
+        first_call = eager is None
+        if first_call:
+            eager = self._eager[key] = not sizes.compiles(key, self.learns)
         _FORCE_EAGER.set(eager)
-        if not eager:
+        if not eager or not first_call:
             return
-        self.eager = True
-        if not rule._told and rule.logger is not None:
-            rule._told = True
-            rule.logger.info(
-                "diffusion.speed: this picture size is not the one compiled for this load, so it runs uncompiled "
-                "instead of waiting for a compile (%s=1 compiles every size)",
+        if sizes.due(key):
+            sizes.record(key, args, kwargs)
+        if not sizes._told and sizes.logger is not None:
+            sizes._told = True
+            sizes.logger.info(
+                "diffusion.speed: this picture size is not compiled yet, so it runs uncompiled instead of waiting; "
+                "from its picture %d on it compiles while no picture is made (%s=1 compiles inside the picture)",
+                _SIZE_PICTURES,
                 NEW_SIZES_ENV,
             )
+
+    def finished(self) -> Any:
+        return self.sizes.drawn([key for key, eager in self._eager.items() if eager])
 
     def close(self) -> None:
         self._handle.remove()
         _FORCE_EAGER.reset(self._token)
 
 
-def first_size_only(
+def picture_sizes(
     module: Any,
-    bg: Any,
+    first: Any,
     backend: Any,
     logger: Any = None,
+    *,
+    seed_dir: Any = None,
+    resident: bool = True,
 ) -> Any:
     """NVIDIA and per-block U-Nets only: a DiT's blocks serve every size, and Radeon is not measured."""
     raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
@@ -1182,7 +1253,11 @@ def first_size_only(
         return None
     if not getattr(module, "_unsloth_bg_yield", False):
         return None
-    return FirstSizeOnly(module, bg, logger)
+    from torch.fx import _symbolic_trace
+
+    # Before this flag was per thread, a compiled call beside a trace raised an error.
+    resident = resident and hasattr(_symbolic_trace, "_is_fx_tracing_tls")
+    return PictureSizes(module, first, logger, seed_dir, resident)
 
 
 def recording(module: Any) -> bool:
@@ -1391,6 +1466,8 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         # A render that meets this compile waits for its end instead of pausing it.
         self.waits = False
+        # A further picture size of a load that already runs compiled: renders neither wait for it nor turn eager.
+        self.later = False
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
         self.held_s = 0.0
@@ -1544,7 +1621,7 @@ class BackgroundCompile:
             self._cv.notify_all()
 
     def starved(self, warm: bool = False) -> bool:
-        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+        if self.later or not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
             return False
         # Under a held pause or stance the compile cannot run: waiting for it could hang.
         return (

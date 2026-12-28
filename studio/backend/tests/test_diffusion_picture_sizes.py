@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto speed compiles a U-Net for the first picture size of a load; another size must not wait for a compile."""
+"""Auto speed on a U-Net: a new picture size runs uncompiled at once and compiles later, while no picture is made."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .test_diffusion_backend import _loaded_backend, fake_runtime  # noqa: E402,
 from .test_diffusion_rocm_third_image import _engine, _wait  # noqa: E402
 from .test_diffusion_unet_block_compile import _restore_dynamo_limits, _tiny_unet  # noqa: E402, F401
 
-LOG = logging.getLogger("test_first_size_only")
+LOG = logging.getLogger("test_picture_sizes")
 A, B, C = (8, 8), (12, 8), (8, 12)
 
 
@@ -68,11 +68,21 @@ def _draw(
     learns = False,
     **kwargs,
 ):
+    """One finished picture, as the engine draws it: (output, ran uncompiled, the compile to start after it)."""
     render = rule.render(learns)
     try:
-        return _call(net, size, **kwargs), render.eager
+        picture = _call(net, size, **kwargs)
+        return picture, render.eager, render.finished()
     finally:
         render.close()
+
+
+def _finish(job):
+    """Starts the compile that a picture left behind, as the engine does once no render runs."""
+    job.idle = False
+    assert job.kick() is True
+    job.wait()
+    return job
 
 
 def _compiled_beside_a_picture(net, *sizes):
@@ -88,20 +98,107 @@ def _compiled_beside_a_picture(net, *sizes):
     return job
 
 
-def test_only_the_size_compiled_beside_the_picture_stays_compiled(unet):
-    plain = {size: _uncompiled(unet, size) for size in (A, B, C)}
-    rule = bg.first_size_only(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+def test_a_new_size_compiles_after_its_third_picture_and_never_inside_one(unet):
+    plain = {size: _uncompiled(unet, size) for size in (A, B)}
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
     held = _versions()
     assert held > 0
-    for size, eager in ((A, False), (B, True), (A, False), (B, True), (C, True), (B, True)):
-        picture, was_eager = _draw(rule, unet, size)
-        assert was_eager is eager, size
-        if eager:
-            assert torch.equal(picture, plain[size])  # whether it came second or sixth
+    for number in (1, 2, 3):
+        assert _draw(rule, unet, A)[1:] == (False, None)
+        picture, eager, job = _draw(rule, unet, B)
+        assert eager is True and torch.equal(picture, plain[B])
+        assert (job is not None) is (number == 3)
     assert _versions() == held
+    assert job.later and not job._handle  # nothing hooks the model while it waits
+    assert _finish(job).state == "done", job.error
+    both = _versions()
+    assert both > held
+    for size in (B, A, B):
+        picture, eager, job = _draw(rule, unet, size)
+        assert eager is False and job is None
+        assert torch.allclose(picture, plain[size], atol = 1e-4)
+    assert _versions() == both
     assert not bg.eager_forced() and not unet._forward_pre_hooks
+
+
+def test_a_size_drawn_twice_is_never_compiled(unet):
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    held = _versions()
+    assert [_draw(rule, unet, s)[1:] for s in (B, C, B, C)] == [(True, None)] * 4
+    assert _versions() == held
     _call(unet, B)
     assert _versions() > held  # without the rule the same call compiles
+
+
+def test_while_one_size_compiles_no_picture_waits_and_the_first_size_stays_compiled(unet):
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    for _ in range(3):
+        job = _draw(rule, unet, B)[2]
+    job._idle_grace_s = 3600.0  # held for the whole test: a render that needed it would hang
+    assert job.kick() is True and job.compiling()
+    job.held_s = 1e9
+    assert not job.starved()
+    held = _versions()
+    waited, paused = job.pause(freeze = True)
+    assert paused and waited < 5
+    assert [_draw(rule, unet, s)[1:] for s in (A, B, C, C, C, C)] == [(False, None)] + [
+        (True, None)
+    ] * 5
+    assert _versions() == held
+    job.resume()
+    job._release_at = 0.0
+    with job._cv:
+        job._cv.notify_all()
+    job.wait()
+    assert job.state == "done", job.error
+    # C came three times beside the compile: its next picture asks again.
+    assert [_draw(rule, unet, s)[1] for s in (A, B)] == [False, False]
+    assert _finish(_draw(rule, unet, C)[2]).state == "done"
+    assert _draw(rule, unet, C)[1] is False
+
+
+def test_a_compile_never_stops_inside_a_guard_check():
+    """Dynamo holds a lock of the compiled code there: a picture of a compiled size would wait for it forever."""
+
+    def frame_in(module, source):
+        space = {"__name__": module, "sys": __import__("sys")}
+        exec(source, space)
+        return space["run"]()
+
+    nested = "def run():\n    def fn(x):\n        return sys._getframe()\n    return fn(1)"
+    checks = "def check(x):\n    return sys._getframe()\nrun = lambda: check(1)"
+    plain = "def run():\n    return sys._getframe()"
+    assert bg._frame_refusal(frame_in("torch._dynamo.guards", nested))
+    assert bg._frame_refusal(frame_in("torch._dynamo.guards", checks))
+    assert bg._frame_refusal(frame_in("torch._dynamo.guards", plain)) is None
+    assert not "torch._dynamo.eval_frame".startswith(bg._FREEZE_INSIDE)
+
+
+def test_a_size_whose_compile_failed_stays_uncompiled_and_the_others_compiled(unet):
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    for _ in range(3):
+        job = _draw(rule, unet, B)[2]
+    job.samples = [(("v", None), [], False, False, None)]
+    job.sizes = frozenset({bg.size_key((torch.zeros(2, 4, *B), 1, torch.zeros(2, 5, 8)), {})})
+    job._finish("failed", "no memory")
+    assert [_draw(rule, unet, B)[1:] for _ in range(4)] == [(True, None)] * 4
+    assert _draw(rule, unet, A)[1] is False
+
+
+def test_the_number_of_compiled_sizes_stays_below_the_version_limit(unet, monkeypatch):
+    assert bg._MAX_SIZES * 13 < ds._UNET_RECOMPILE_LIMIT
+    monkeypatch.setattr(bg, "_MAX_SIZES", 2)
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    for _ in range(3):
+        job = _draw(rule, unet, B)[2]
+    _finish(job)
+    assert [_draw(rule, unet, C)[1:] for _ in range(4)] == [(True, None)] * 4
+
+
+def test_an_offloaded_model_compiles_no_further_size(unet):
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG, resident = False)
+    assert [_draw(rule, unet, B)[1:] for _ in range(4)] == [(True, None)] * 4
+    assert _draw(rule, unet, A)[1] is False
 
 
 def _uncompiled(net, size):
@@ -109,13 +206,23 @@ def _uncompiled(net, size):
         return _call(net, size)
 
 
+def test_both_passes_of_a_new_hires_picture_go_into_one_compile(unet):
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    for _ in range(3):
+        base, refine = _draw(rule, unet, B)[2], _draw(rule, unet, C)[2]
+    # The engine starts nothing between the two passes (defer_bg_kick).
+    assert base is refine and len(refine.samples) == 2
+    _finish(refine)
+    assert [_draw(rule, unet, s)[1] for s in (A, B, C)] == [False] * 3
+
+
 def test_both_passes_of_a_hires_picture_are_the_first_size(unet):
-    rule = bg.first_size_only(unet, _compiled_beside_a_picture(unet, A, (16, 16)), "cuda", LOG)
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A, (16, 16)), "cuda", LOG)
     assert [_draw(rule, unet, s)[1] for s in (A, (16, 16), B)] == [False, False, True]
 
 
 def test_another_batch_or_a_longer_prompt_does_not_compile_either(unet):
-    rule = bg.first_size_only(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
     held = _versions()
     assert _draw(rule, unet, A, batch = 4)[1] is True
     assert _draw(rule, unet, A, tokens = 10)[1] is True
@@ -131,25 +238,27 @@ def test_controlnet_residuals_keep_the_compiled_size():
     assert plain != bg.size_key((sample[:1], 1, text[:1]), {})
 
 
-@pytest.mark.parametrize("job", [None, SimpleNamespace(state = "failed", sizes = frozenset())])
+@pytest.mark.parametrize(
+    "job", [None, SimpleNamespace(state = "failed", sizes = frozenset(), pending = lambda: False)]
+)
 def test_without_a_background_compile_the_first_size_compiles_in_its_picture(unet, job):
-    rule = bg.first_size_only(unet, job, "cuda", LOG)
+    rule = bg.picture_sizes(unet, job, "cuda", LOG)
     assert [_draw(rule, unet, s)[1] for s in (B, A, B)] == [False, True, False]
 
 
 def test_an_idle_render_may_compile_a_size_and_users_then_get_it(unet):
-    rule = bg.first_size_only(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
     assert _draw(rule, unet, B, learns = True)[1] is False
     assert _draw(rule, unet, B)[1] is False
 
 
 def test_which_loads_follow_the_rule(unet, monkeypatch):
-    assert bg.first_size_only(unet, None, "cuda") is not None
-    assert bg.first_size_only(unet, None, "rocm") is None
-    assert bg.first_size_only(torch.nn.Linear(2, 2), None, "cuda") is None  # a DiT, or no U-Net
-    assert bg.first_size_only(None, None, "cuda") is None
+    assert bg.picture_sizes(unet, None, "cuda") is not None
+    assert bg.picture_sizes(unet, None, "rocm") is None
+    assert bg.picture_sizes(torch.nn.Linear(2, 2), None, "cuda") is None  # a DiT, or no U-Net
+    assert bg.picture_sizes(None, None, "cuda") is None
     monkeypatch.setenv(bg.NEW_SIZES_ENV, "1")
-    assert bg.first_size_only(unet, None, "cuda") is None
+    assert bg.picture_sizes(unet, None, "cuda") is None
 
 
 class _Denoiser(torch.nn.Module):
@@ -190,7 +299,7 @@ def test_whole_pictures_follow_the_rule_and_the_cache_lists_no_uncompiled_size(
     job = SimpleNamespace(
         state = "done", sizes = frozenset({((1, 4, 64, 64), (1, 5, 8))}), pending = lambda: False
     )
-    object.__setattr__(backend._state, "first_size", bg.FirstSizeOnly(net, job, LOG))
+    object.__setattr__(backend._state, "picture_sizes", bg.PictureSizes(net, job, LOG))
     if second_card:
         router = SimpleNamespace(
             disabled_reason = None if second_card == "in use" else "no room",
@@ -217,7 +326,7 @@ def test_a_failed_picture_leaves_no_hook_behind(
         tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image"
     )
     net = _Denoiser()
-    object.__setattr__(backend._state, "first_size", bg.FirstSizeOnly(net, None, LOG))
+    object.__setattr__(backend._state, "picture_sizes", bg.PictureSizes(net, None, LOG))
 
     def broken(self, *args, **kwargs):
         raise RuntimeError("no picture")
@@ -247,7 +356,7 @@ class _SdxlPipe:
         return SimpleNamespace(images = [object()])
 
 
-def test_a_session_compiles_the_third_pictures_size_beside_it_and_no_other(unet, monkeypatch):
+def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeypatch):
     engine, _log = _engine(monkeypatch, "cuda")
     monkeypatch.setenv(bg.IDLE_ENV, "0.05")
     pipe = _SdxlPipe(unet)
@@ -276,15 +385,23 @@ def test_a_session_compiles_the_third_pictures_size_beside_it_and_no_other(unet,
     plain = _uncompiled(unet, A), _uncompiled(unet, C)
     draw(512, 512)
     draw(512, 512)
-    assert engine._state.first_size is None
+    assert engine._state.picture_sizes is None
     draw(512, 512)
     job = engine._state.bg_compile
     assert _wait(lambda: job.state == "done"), job.error
     held = _versions()
-    assert held > 0 and engine._state.first_size.bg is job
-    assert "other picture sizes run uncompiled" in engine._state.resolved["speed_mode"]["reason"]
-    for _ in range(2):
+    assert held > 0 and engine._state.picture_sizes._job is job
+    assert "a new picture size runs uncompiled" in engine._state.resolved["speed_mode"]["reason"]
+    for _ in range(3):
         assert torch.allclose(draw(512, 512), plain[0], atol = 1e-4)
+        assert engine._state.bg_compile is job and _versions() == held
         assert torch.equal(draw(768, 512), plain[1])
-    assert _versions() == held
-    assert engine._state.first_size.compiles(next(iter(job.sizes)))
+    later = engine._state.bg_compile
+    assert later is not job and later.later
+    draw(512, 512)  # beside or before the compile: still the compiled size
+    assert _wait(lambda: later.state == "done"), later.error
+    both = _versions()
+    assert both > held
+    assert torch.allclose(draw(768, 512), plain[1], atol = 1e-4)
+    assert _versions() == both
+    engine.unload()
