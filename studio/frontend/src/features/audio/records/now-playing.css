@@ -33,7 +33,7 @@
 }
 .now-playing[data-up] .now-playing-more {
   position: absolute;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + var(--now-playing-lift, 8px));
   left: 0;
   grid-template-columns: 1fr;
   width: max-content;
@@ -44,7 +44,8 @@
 .now-playing[data-up] .now-playing-more::after {
   content: "";
   position: absolute;
-  inset: 100% 0 -8px;
+  inset: 100% auto calc(-1 * var(--now-playing-lift, 8px)) 0;
+  width: 60px;
 }
 .now-playing[data-up]:is(:hover, :focus-within) .now-playing-more {
   pointer-events: auto;

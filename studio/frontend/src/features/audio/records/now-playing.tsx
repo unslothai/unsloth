@@ -7,7 +7,7 @@ import {
   GoForward10SecIcon,
 } from "@hugeicons/core-free-icons";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { useCreateView } from "@/features/create/create-store";
@@ -35,11 +35,14 @@ import "./now-playing.css";
 
 const SIZE = 60;
 const EDGE = 20;
+const REST = EDGE + 4;
 const OPEN = 400;
+const LIFT = 8;
+const MAX_LIFT = 160;
 const AFTER_END_MS = 6000;
 
 function useSpot(path: string) {
-  const [spot, setSpot] = useState({ left: EDGE, bottom: EDGE, up: false });
+  const [spot, setSpot] = useState({ left: EDGE, bottom: REST, up: false, lift: LIFT });
   // biome-ignore lint/correctness/useExhaustiveDependencies: another page has another prompt bar
   useEffect(() => {
     const seen = new Set<Element>();
@@ -66,22 +69,26 @@ function useSpot(path: string) {
           observer.observe(bar);
         }
       const from = (left: number) => {
-        const topWithin = (width: number) =>
-          Math.min(
-            ...bars.map(({ box }) =>
-              box.left < left + width ? box.top : Number.POSITIVE_INFINITY,
-            ),
+        const beside = (width: number, bottom: number) => {
+          const near = bars.filter(
+            ({ box }) => box.left < left + width && box.right > left,
           );
-        const top = topWithin(SIZE + EDGE);
-        const near = topWithin(OPEN);
-        const up = Number.isFinite(near) && !Number.isFinite(top);
-        const bottom = Number.isFinite(top)
-          ? window.innerHeight - top + 12
-          : up
-            ?
-              Math.max(EDGE + 4, window.innerHeight - near - SIZE)
-            : EDGE + 4;
-        return { left, bottom, up };
+          const floor = window.innerHeight - bottom;
+          return near.some(
+            ({ box }) => box.top < floor && box.bottom > floor - SIZE,
+          )
+            ? window.innerHeight - Math.min(...near.map(({ box }) => box.top)) + 12
+            : null;
+        };
+        const bottom = beside(SIZE + EDGE, REST) ?? REST;
+        const over = beside(OPEN, bottom);
+        const lift = over === null ? LIFT : over - bottom - SIZE;
+        return {
+          left,
+          bottom,
+          up: over !== null,
+          lift: lift > MAX_LIFT ? LIFT : Math.max(LIFT, lift),
+        };
       };
       let next = from(edge);
       const menu = document
@@ -95,7 +102,10 @@ function useSpot(path: string) {
       )
         next = from(menu.right + 12);
       setSpot((was) =>
-        was.left === next.left && was.bottom === next.bottom && was.up === next.up
+        was.left === next.left &&
+        was.bottom === next.bottom &&
+        was.up === next.up &&
+        was.lift === next.lift
           ? was
           : next,
       );
@@ -208,7 +218,13 @@ function Bar({
       aria-label="Now playing"
       data-up={spot.up || undefined}
       className="now-playing fixed z-40 flex items-center rounded-[24px] p-2"
-      style={{ left: spot.left, bottom: spot.bottom }}
+      style={
+        {
+          left: spot.left,
+          bottom: spot.bottom,
+          "--now-playing-lift": `${spot.lift}px`,
+        } as CSSProperties
+      }
     >
       <ClearCornerCards of=".now-playing" />
       <Ring share={length ? now / length : 0} />
