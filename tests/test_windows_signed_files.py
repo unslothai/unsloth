@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Signed copies take the place of unsigned libraries before Smart App Control judges them. No Windows needed."""
-
 import hashlib
 import importlib.util
 import json
@@ -19,13 +17,12 @@ MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_signed_file
 
 
 def _library(text, signed = False):
-    """The headers of a 64-bit Windows library and some text, with or without a certificate behind them."""
     head = bytearray(b"MZ" + bytes(0x3A) + struct.pack("<I", 0x40) + b"PE\0\0" + bytes(20 + 240))
     struct.pack_into("<H", head, 0x40 + 24, 0x20B)
     raw = bytes(head) + text.encode()
     if signed:
         raw = bytearray(raw + bytes(-len(raw) % 8))
-        struct.pack_into("<I", raw, 0x40 + 24 + 64, 0x1234)  # signing also writes the checksum
+        struct.pack_into("<I", raw, 0x40 + 24 + 64, 0x1234)
         struct.pack_into("<II", raw, 0x40 + 24 + 112 + 32, len(raw), 0x100)
         raw = bytes(raw) + b"certificate".ljust(0x100, b"\0")
     return raw
@@ -36,8 +33,6 @@ def _sha(raw):
 
 
 class _Place:
-    """An environment with one package, and the list and pack that hold its signed copies."""
-
     def __init__(self, folder):
         self.site = folder / "Lib" / "site-packages"
         self.old = {name: _library(name) for name in ("pkg/_a.pyd", "pkg.libs/b.dll")}
@@ -92,7 +87,6 @@ def test_the_first_load_brings_the_whole_package(place, load):
     signed = load()
     assert signed.before_load(str(place.site / "pkg/_a.pyd"))
     assert place.now() == place.new
-    # Nothing left to do, in this process and in the next one.
     assert not signed.before_load(str(place.site / "pkg.libs/b.dll"))
     assert not load().before_load(str(place.site / "pkg/_a.pyd"))
 
@@ -187,7 +181,6 @@ def test_a_dead_download_holds_one_import_of_one_start(place, load, monkeypatch)
         for name in place.old:
             assert not signed.before_load(str(place.site / name))
     assert len(asked) == 1
-    # A library that Windows refused is always worth a try.
     signed = load()
     assert signed.before_load(str(place.site / "pkg/_a.pyd"), refused = True)
     assert signed.before_load(str(place.site / "pkg.libs/b.dll"))
@@ -223,7 +216,6 @@ def test_a_file_in_use_is_renamed_aside(place, load, monkeypatch):
     replace, target = os.replace, str(place.site / "pkg/_a.pyd")
 
     def windows(source, goal):
-        # A loaded library cannot be replaced, only renamed.
         if goal == target and os.path.exists(goal):
             raise PermissionError(13, "in use")
         replace(source, goal)
@@ -258,7 +250,6 @@ def test_large_files_only_after_a_refusal(place, load, monkeypatch, capsys):
 
 
 def test_the_installers_call_writes_nothing_to_stderr(place, load, monkeypatch, capsys):
-    # PowerShell 5.1 with ErrorActionPreference Stop, as in setup.ps1, ends a program that does.
     signed = load()
     monkeypatch.setattr(signed, "LARGE", len(place.old["pkg.libs/b.dll"]))
     assert place.pack.stat().st_size > signed.LARGE
@@ -272,7 +263,6 @@ def test_it_runs_as_a_script_with_the_standard_library_only():
 
 
 def test_the_hook_survives_the_libraries_of_its_own_client(tmp_path, monkeypatch):
-    # The client imports _hashlib and _socket, so the hook is called again while it loads the client.
     hook = tmp_path / "_windows_refused_libraries.py"
     hook.write_bytes((MODULE.parent / hook.name).read_bytes())
     (tmp_path / MODULE.name).write_text(

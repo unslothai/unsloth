@@ -6524,7 +6524,6 @@ function Test-WinArm64Venv {
     return $false
 }
 
-# Smart App Control can refuse any unsigned library, so our signed copies go in before one loads. Else it does nothing.
 function Use-SignedCopies {
     param([string[]]$Folders, [switch]$Say)
     $exit = $LASTEXITCODE
@@ -9182,7 +9181,7 @@ if ($_NeedT5_510) {
     step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
-# Also when no package changed: the list of signed copies grows between releases.
+# Also when no package changed: the signed-copy list grows between releases.
 Use-SignedCopies -Say -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 

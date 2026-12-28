@@ -93,10 +93,9 @@ def came_from_refusal(error):
 
 
 def _signed_copy(file, refused = False):
-    """True when the file, or one of its package, now carries Unsloth's signature. Quiet without Smart App Control."""
     global _signed_files
     if _signed_files is None:
-        _signed_files = False  # its own imports (_hashlib, _socket) come through this hook too
+        _signed_files = False  # its imports (_hashlib, _socket) come back through this hook
         if not _smart_app_control_is_on():
             return False
         try:
@@ -460,7 +459,6 @@ def _execute(name, run, module):
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
         library = re.compile(r'"([^"]+\.(?:dll|pyd))"')
         named = library.search(str(refused))
-        # torch_cpu.dll and torch_cuda.dll are both too large to fetch before a refusal.
         while named and _sign_torch(module, named.group(1)):
             try:
                 _run_torch(run, module)

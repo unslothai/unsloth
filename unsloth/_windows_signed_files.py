@@ -1,14 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows with Smart App Control: puts Unsloth's signed copies in the place of unsigned library files.
+"""Swaps unsigned Windows libraries for Unsloth's signed copies, matched by SHA-256. Stdlib only: loaded by path."""
 
-Most Python packages ship native files without a signature, and Smart App Control can refuse any of them on any
-day. Our copies are the same files with a signature added. They are found by the SHA-256 of the unsigned file, so a
-file that is not in the list, or that somebody changed, stays as it is. Stdlib only: Studio and the installers load
-this file by path."""
-
-import encodings.idna  # noqa: F401  a first import during a download could wait for a thread that waits for it
+import encodings.idna  # noqa: F401  a first import during a download can deadlock
 import hashlib
 import io
 import json
@@ -28,7 +23,7 @@ LIST_URL = (
 LIST_SECONDS = 24 * 3600
 RETRY_SECONDS = 3600
 NATIVE = (".pyd", ".dll", ".exe")
-# torch_cuda.dll has 400 MB: only when Windows refused it. libtriton.pyd has 120.
+# Bigger files are fetched only after a refusal: torch_cuda.dll is 400 MB, libtriton.pyd 120.
 LARGE = 130 * 1024 * 1024
 _ATTEMPT = 600.0
 
@@ -60,7 +55,7 @@ def wanted():
 
 
 def _changed_by_signing(head):
-    """Where a Windows library's header holds its checksum and its certificate table; None for any other file."""
+    """Offsets of a Windows library's checksum and certificate-table entry; None for other files."""
     if head[:2] != b"MZ" or len(head) < 0x40:
         return None
     pe = struct.unpack_from("<I", head, 0x3C)[0]
@@ -72,7 +67,6 @@ def _changed_by_signing(head):
 
 
 def is_unsigned(path):
-    """True only for a Windows library without a certificate table; an unreadable file counts as signed."""
     try:
         with open(path, "rb") as f:
             head = f.read(4096)
@@ -83,7 +77,7 @@ def is_unsigned(path):
 
 
 def only_signed(old, new):
-    """True when `new` is `old` with a certificate behind it and nothing else, so that a download can never bring code."""
+    """True when `new` is `old` plus a certificate and nothing else, so a download cannot bring code."""
     places = _changed_by_signing(old)
     if places is None:
         return False
@@ -120,7 +114,6 @@ def _fetch(
     size,
     seconds = 20.0,
 ):
-    """At most `size` bytes. A slow or dead connection ends instead of holding an import."""
     until = time.monotonic() + max(seconds, size / 200_000)
     request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
     out = io.BytesIO()
@@ -146,7 +139,7 @@ def _read_list(raw):
     if data.get("version") != 1:
         raise ValueError("unknown list")
     packs = data["packs"]
-    # Two packs can hold the same unsigned file; either one's copy is right.
+    # Two packs may hold the same unsigned file; either copy is right.
     names = {old: name for name, pack in packs.items() for old, _ in pack["files"].values()}
     return {"packs": packs, "names": names}
 
@@ -159,7 +152,6 @@ def _age(path):
 
 
 def signed_list():
-    """The newest list, at most one request a day; without a connection the last one, else none."""
     global _list
     with _lock:
         if _list is not None:
@@ -175,7 +167,7 @@ def signed_list():
         if not fresh and not _offline() and _age(tried) > RETRY_SECONDS:
             try:
                 os.makedirs(os.path.dirname(cache), exist_ok = True)
-                # Before the request: a dead connection must cost one start its seconds, not every start.
+                # Before the request, so a dead connection costs one start only.
                 open(tried, "wb").close()
                 raw = _fetch(os.environ.get("UNSLOTH_SIGNED_FILES_LIST") or LIST_URL, 1 << 24, 10.0)
                 old = _read_list(raw)
@@ -195,7 +187,6 @@ def _write(path, raw):
         try:
             os.replace(part, path)
         except PermissionError:
-            # Loaded in some process: Windows lets it be renamed, not replaced.
             aside = f"{path}.{os.getpid()}.old"
             os.rename(path, aside)
             try:
@@ -211,10 +202,8 @@ def _write(path, raw):
 
 
 def _pack_bytes(name, refused = False):
-    """The checked zip file of one pack, or None. A failed pack is asked for again after ten minutes."""
     if time.monotonic() < _failed.get(name, 0.0) or _offline():
         return None
-    # A connection that does not answer holds one import, not one per package and start.
     tried = f"{_cache_file()}.packs.tried"
     if not refused and _age(tried) < RETRY_SECONDS:
         return None
@@ -256,7 +245,6 @@ def _stamp(path):
 
 
 def _put_pack(site, name, refused):
-    """Every file of the pack below `site` that is still the unsigned original."""
     changed, files, zipped = [], signed_list()["packs"][name]["files"], None
     for member, (old, new) in files.items():
         path = os.path.join(site, *member.split("/"))
@@ -275,13 +263,12 @@ def _put_pack(site, name, refused):
             os.utime(path, ns = (stamp[1], stamp[1]))
             _done[path] = _stamp(path)
             changed.append(path)
-        except Exception:  # in use, read-only, no longer there: next time
+        except Exception:
             continue
     return changed
 
 
 def cover(paths, refused = False):
-    """Puts the signed copies in the place of unsigned files that have one, a whole package at a time. Never raises."""
     changed = []
     with _lock:
         for path in paths:
@@ -302,7 +289,7 @@ def cover(paths, refused = False):
                         put = _put_pack(path[: -len(member) - 1], name, refused)
                         changed.extend(put)
                         if not put:
-                            del _done[path]  # no connection or in use
+                            del _done[path]
                         break
             except Exception:
                 continue
@@ -310,7 +297,6 @@ def cover(paths, refused = False):
 
 
 def native_files(folder):
-    """Every library below a folder up to LARGE, without the leftovers of a replacement."""
     for root, _, names in os.walk(folder):
         for name in names:
             path = os.path.join(root, name)
@@ -322,7 +308,6 @@ def native_files(folder):
 
 
 def before_load(file, refused = False):
-    """For the import hooks, before Windows judges `file`. True when it, or a file beside it, was replaced."""
     try:
         if not file or not wanted() or not os.path.isfile(file):
             return False
@@ -335,7 +320,6 @@ def before_load(file, refused = False):
 
 
 def main(folders):
-    """`python _windows_signed_files.py FOLDER...`: for the installers. Always ends with 0."""
     if not wanted():
         return 0
     start, files = time.monotonic(), []

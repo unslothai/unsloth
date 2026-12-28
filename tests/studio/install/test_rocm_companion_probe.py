@@ -112,7 +112,6 @@ class TestCompanionProbe:
         assert _run(venv) == "torchvision==0.23.0+rocm6.4.2 (payload damaged)"
 
     def test_a_signed_library_keeps_the_fast_path(self, venv):
-        # _windows_signed_files.py adds a certificate, so the file is larger than its RECORD row.
         _install(venv, "torch", "2.8.0+rocm6.4.2")
         _install(venv, "torchvision", "0.23.0+rocm6.4.2")
         with (venv / "torchvision" / "__init__.py").open("a", encoding = "utf-8") as handle:
