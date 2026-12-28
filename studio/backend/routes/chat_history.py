@@ -85,6 +85,7 @@ from storage.studio_db import (
     chat_revision_span,
     chat_settings_in_conn,
     chat_thread_has_messages,
+    chat_turn_had_another_reply,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -3104,11 +3105,16 @@ class ChatEditRef(BaseModel):
     path: str = Field(min_length = 1, max_length = 4096)
 
 
+class ChatReplyRef(BaseModel):
+    turn_id: str = Field(max_length = 256)
+    id: str = Field(max_length = 256)
+
+
 class ChatNetChangesRequest(BaseModel):
     # Every edit the chat shows.
     edits: list[ChatEditRef] = Field(max_length = 5000)
-    # The turn to also tell about alone.
-    latest_turn_id: Optional[str] = Field(default = None, max_length = 256)
+    # The reply to also tell about alone.
+    latest_reply: Optional[ChatReplyRef] = None
 
 
 class ChatNetChange(BaseModel):
@@ -3145,9 +3151,12 @@ def get_thread_net_changes(
         found = file_history.store().net_changes(thread_id, edits, turn_id)
         return [net_file_diff(path, *contents) for path, contents in found.items()]
 
-    turn_id = payload.latest_turn_id
-    latest = [edit for edit in edits if edit[0] == turn_id]
-    return {"files": changes(edits), "latest": changes(latest, turn_id) if latest else []}
+    reply = payload.latest_reply
+    latest: list[dict] = []
+    # The history does not tell the replies to one prompt apart.
+    if reply and not chat_turn_had_another_reply(thread_id, reply.turn_id, reply.id):
+        latest = changes([edit for edit in edits if edit[0] == reply.turn_id], reply.turn_id)
+    return {"files": changes(edits), "latest": latest}
 
 
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)

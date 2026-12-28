@@ -611,6 +611,30 @@ def test_a_stale_window_delete_drops_replies_it_never_saw(
     assert parents == {"u1": None, "a1": "u1"}
 
 
+def test_a_turn_had_another_reply_even_once_that_is_deleted(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    another = studio_db.chat_turn_had_another_reply
+    # u2 goes on in a second message, and u3 has two replies.
+    kept = [
+        _turn("u1", None, 1),
+        _turn("a1", "u1", 2),
+        _turn("u2", "a1", 3),
+        _turn("a2", "u2", 4),
+        _turn("a2b", "a2", 5),
+        _turn("u3", "a2b", 6),
+        _turn("a3", "u3", 7),
+    ]
+    studio_db.sync_chat_messages("thread-1", [*kept, _turn("a3b", "u3", 8)])
+    assert not another("thread-1", "u1", "a1") and not another("thread-1", "u2", "a2")
+    assert another("thread-1", "u3", "a3") and another("thread-1", "u3", "a3b")
+    # A new reply that is not saved yet has the saved one beside it.
+    assert another("thread-1", "u1", "unsaved") and not another("thread-1", "u4", "unsaved")
+
+    studio_db.sync_chat_messages("thread-1", kept, prune_missing = True, deleted_message_ids = ["a3b"])
+    assert another("thread-1", "u3", "a3") and not another("thread-1", "u1", "a1")
+
+
 def test_a_stale_full_save_does_not_restore_deleted_turns(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())

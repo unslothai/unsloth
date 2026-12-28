@@ -2287,12 +2287,15 @@ def _net_answer(
     monkeypatch,
     edits,
     turn_id = None,
+    others = False,
 ):
     from routes import chat_history
 
     monkeypatch.setattr(chat_history, "get_chat_thread", lambda thread_id: {"id": thread_id})
+    monkeypatch.setattr(chat_history, "chat_turn_had_another_reply", lambda *_reply: others)
     request = chat_history.ChatNetChangesRequest(
-        edits = [{"turn_id": turn, "path": path} for turn, path in edits], latest_turn_id = turn_id
+        edits = [{"turn_id": turn, "path": path} for turn, path in edits],
+        latest_reply = turn_id and {"turn_id": turn_id, "id": "reply"},
     )
     return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
 
@@ -2503,6 +2506,17 @@ def test_the_latest_reply_does_not_show_what_was_undone_since(chat, monkeypatch,
     assert last["a.txt"]["status"] == "unchanged"
     assert last["b.txt"]["status"] == ("unchanged" if how == "a rewind" else "modified")
     assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("-A\n+B\n")
+
+
+def test_a_reply_to_a_prompt_with_others_is_left_out_as_the_history_mixes_them(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
+    edits = _turns("a.txt", ("A", "B"), ("B", "C"))
+    _edit("a.txt", "C", "D")  # of a second reply to u2
+    alone = _net_answer(monkeypatch, edits, "u2")
+    assert alone["latest"][0]["diff"].endswith("-B\n+D\n")
+    mixed = _net_answer(monkeypatch, edits, "u2", others = True)
+    assert mixed["latest"] == [] and mixed["files"] == alone["files"]
 
 
 def test_an_empty_file_is_listed_with_no_lines_to_show_until_it_is_filled(chat, monkeypatch):

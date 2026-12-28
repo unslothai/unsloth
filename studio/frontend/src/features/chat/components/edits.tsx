@@ -75,10 +75,10 @@ export function EditsBridge() {
       useEditsStore.setState(listed);
     if (!last) return;
     const controller = new AbortController();
-    // The history does not tell the replies to one prompt apart, so then the edits shown are listed.
-    const replies = aui.thread().getState().messages.find(({ id }) => id === last.messageId);
-    const turn = (replies?.branchCount ?? 1) > 1 ? null : last.turnId;
-    getNetChanges(threadId, files, turn, controller.signal).then(
+    const { messages } = aui.thread().getState();
+    const reply = messages[messages.findIndex(({ id }) => id === last.turnId) + 1];
+    const latestReply = { turn_id: last.turnId, id: reply?.id ?? "" };
+    getNetChanges(threadId, files, latestReply, controller.signal).then(
       (net) => {
         if (controller.signal.aborted) return;
         useEditsStore.setState({

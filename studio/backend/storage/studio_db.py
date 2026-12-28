@@ -3132,6 +3132,23 @@ def get_chat_thread(id: str) -> Optional[dict]:
         conn.close()
 
 
+def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_id: str) -> bool:
+    """Whether the chat has, or had before it was deleted, a reply to ``turn_id`` besides this one."""
+    conn = get_connection()
+    try:
+        found = conn.execute(
+            "SELECT 1 FROM chat_messages"
+            " WHERE thread_id = ?1 AND parent_id = ?2 AND id <> ?3 AND role = 'assistant'"
+            " UNION ALL SELECT 1 FROM chat_message_tombstones"
+            " WHERE thread_id = ?1 AND parent_id = ?2 AND message_id <> ?3 AND role = 'assistant'"
+            " LIMIT 1",
+            (thread_id, turn_id, reply_id),
+        ).fetchone()
+        return found is not None
+    finally:
+        conn.close()
+
+
 def get_chat_thread_with_row(id: str) -> tuple[Optional[dict], Optional[dict]]:
     """get_chat_thread plus the raw stored columns, from one read; (None, None) if absent."""
     conn = get_connection()

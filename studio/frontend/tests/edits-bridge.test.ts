@@ -7,12 +7,12 @@ import test from "node:test";
 import * as chatEdits from "../src/features/chat/lib/chat-edits.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
-type Message = { id: string; role: string; content: unknown[]; branchCount: number };
+type Message = { id: string; role: string; content: unknown[] };
+type Reply = { turn_id: string; id: string };
 
-const reply = (id: string, path: string, branchCount = 1): Message => ({
+const reply = (id: string, path: string): Message => ({
   id,
   role: "assistant",
-  branchCount,
   content: [
     {
       type: "tool-call",
@@ -23,14 +23,14 @@ const reply = (id: string, path: string, branchCount = 1): Message => ({
     },
   ],
 });
-const prompt = (id: string): Message => ({ id, role: "user", content: [], branchCount: 1 });
+const prompt = (id: string): Message => ({ id, role: "user", content: [] });
 const change = (path: string, status: string) => ({
   path, status, added: 0, removed: 0, diff: status === "unchanged" ? "" : null, truncated: false,
 });
 
 async function bridge(messages: Message[], answer: () => Promise<unknown>) {
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
-  const asked: { turn: string | null; paths: string[] }[] = [];
+  const asked: { reply: Reply; paths: string[] }[] = [];
   const thread = { messages, isRunning: false };
   const pick = (read: (state: object) => unknown) => read({ thread, threadListItem: { remoteId: "t" } });
   const { EditsBridge } = loadWithStubs<{ EditsBridge: () => null }>(
@@ -48,8 +48,8 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>) {
       "@/i18n": {},
       "@/lib/utils": {},
       "../api/chat-api": {
-        getNetChanges: (_thread: string, files: { path: string }[], turn: string | null) => {
-          asked.push({ turn, paths: files.map(({ path }) => path) });
+        getNetChanges: (_thread: string, files: { path: string }[], reply: Reply) => {
+          asked.push({ reply, paths: files.map(({ path }) => path) });
           return answer();
         },
       },
@@ -87,15 +87,15 @@ test("the latest reply is the last that edited a file, compared like the whole c
     files: [change("a.py", "unchanged")],
     latest: [change("a.py", "modified")],
   }));
-  assert.deepEqual(asked, [{ turn: "u2", paths: ["a.py"] }]);
+  assert.deepEqual(asked, [{ reply: { turn_id: "u2", id: "a2" }, paths: ["a.py"] }]);
   assert.deepEqual(files, [["a.py", "unchanged", 2]]);
   assert.deepEqual(latest, [["a.py", "modified", 1]]);
 });
 
-test("a regenerated reply lists its own edits, as the history mixes it with the one it replaced", async () => {
-  const messages = [prompt("u1"), reply("a1", "a.py"), prompt("u2"), reply("a2-again", "b.py", 2)];
+test("a file with no answer for the reply alone lists the edits shown, also when the reply goes on in another message", async () => {
+  const messages = [prompt("u1"), reply("a1", "a.py"), prompt("u2"), { ...prompt("a2"), role: "assistant" }, reply("a3", "b.py")];
   const { asked, files, latest } = await bridge(messages, async () => ({ files: [change("b.py", "modified")], latest: [] }));
-  assert.equal(asked[0]?.turn, null);
+  assert.deepEqual(asked[0]?.reply, { turn_id: "u2", id: "a2" });
   assert.deepEqual(files, [["b.py", "modified", 1], ["a.py", "listed", 1]]);
   assert.deepEqual(latest, [["b.py", "listed", 1]]);
 });
