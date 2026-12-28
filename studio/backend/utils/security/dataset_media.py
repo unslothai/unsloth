@@ -23,6 +23,7 @@ _ARROW = "datasets.packaged_modules.arrow.arrow"
 _EXTRACT = "datasets.utils.extract"
 _AUDIO_LOADERS = "transformers.audio_utils"
 _AUDIO_TIMEOUT_S = 30
+_AUDIO_TOTAL_TIMEOUT_S = 300
 _AUDIO_ATTEMPTS = 5
 _GUARDED_MODULES = (*_DECODERS, _ARROW, _EXTRACT, _AUDIO_LOADERS)
 _SOURCE_SUFFIX = ".unsloth-source"
@@ -277,13 +278,18 @@ def _fetch_audio(url: str) -> bytes:
     from utils.media_playlist import refuse_playlist
     from utils.upload_limits import AUDIO_INPUT_MAX_BYTES
 
+    deadline = time.monotonic() + _AUDIO_TOTAL_TIMEOUT_S
     for attempt in range(_AUDIO_ATTEMPTS):
         if attempt:
-            time.sleep(2 ** (attempt - 1))
+            delay = 2 ** (attempt - 1)
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
         meta = {}
         error, body, _ = _fetch_url_raw(
             guard_url(url),
             timeout = _AUDIO_TIMEOUT_S,
+            deadline = deadline,
             extra_headers = {"Accept": "*/*"},
             raw_bytes_max = AUDIO_INPUT_MAX_BYTES,
             meta_out = meta,
@@ -293,7 +299,8 @@ def _fetch_audio(url: str) -> bytes:
         if error is None:
             refuse_playlist(body)
             return body
-        if not error.startswith("Failed to"):  # refused or too large
+        status = meta.get("status", 0)
+        if not error.startswith("Failed to") or (400 <= status < 500 and status not in (408, 429)):
             break
     raise OSError(f"Could not download audio {url}: {error}")
 
@@ -407,3 +414,9 @@ def install() -> None:
             _patch(sys.modules[name])
     if not any(isinstance(finder, _Finder) for finder in sys.meta_path):
         sys.meta_path.insert(0, _Finder())
+
+
+def restore_after_unsloth_import() -> None:
+    # The core's codec fallback can replace datasets.Audio.decode_example.
+    if not _is_owner():
+        install()

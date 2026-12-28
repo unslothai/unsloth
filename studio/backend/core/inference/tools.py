@@ -19766,6 +19766,7 @@ def _fetch_url_raw(
             except _HTTPError as e:
                 if e.code not in (301, 302, 303, 307, 308):
                     if meta_out is not None:
+                        meta_out["status"] = e.code
                         meta_out["bot_check"] = _is_bot_check(e.code, e.headers)
                     http_error = f"Failed to fetch URL: HTTP {e.code} {getattr(e, 'reason', '')}"
                     declared = e.headers.get("Content-Type") and e.headers.get_content_type()
