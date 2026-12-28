@@ -39,14 +39,19 @@ import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, 
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ViewerEditor } from "@/components/media-viewer";
+import { originalOf } from "@/features/images/edit-bar/edit-job";
 import {
+  MAX_EDIT_SOURCE_BYTES,
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
+  galleryIdOf,
+  makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
-import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage } from "./api";
+import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage, libraryItemFile } from "./api";
 import {
   type LibraryTypeFilter,
   fileKind,
@@ -449,6 +454,25 @@ function LibraryView({
     () => (previewItem ? runSiblings(items, previewItem) : []),
     [items, previewItem],
   );
+  const pictures = useMemo(
+    () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
+    [visibleItems],
+  );
+  const [edited, setEdited] = useState<Record<string, () => Promise<Blob>>>({});
+  const editorFor = (item: LibraryItem): ViewerEditor => ({
+    read: () => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES),
+    galleryId: galleryIdOf(item),
+    before: edited[item.id],
+    onEdited: (image, show, from) => {
+      const id = `image:${image.id}`;
+      const before = originalOf(image);
+      if (before) setEdited((current) => ({ ...current, [id]: before }));
+      void refresh().then(() => {
+        useLibraryStore.getState().keepBeside(id, from);
+        if (show && useLibraryStore.getState().items.some((other) => other.id === id)) switchPreview(id);
+      });
+    },
+  });
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -531,6 +555,7 @@ function LibraryView({
         ? chatAbout(target.item)
         : void chatAboutItems(navigate, filesInFolder(target.folder.id)),
     editImage: (item) => void editLibraryImage(navigate, item),
+    makeVideo: (item) => void makeVideoFromLibraryImage(navigate, item),
     toggleFavorite: (item) =>
       void patchItem(item.id, { favorite: !item.favorite }).catch(fail(t("library.toast.favoritesFailed"))),
     download: (item) => void downloadLibraryItem(item),
@@ -1233,9 +1258,12 @@ function LibraryView({
         onChat={chatAbout}
         onDownload={(item) => void downloadLibraryItem(item)}
         onToggleFavorite={actions.toggleFavorite}
+        onEdit={actions.editImage}
+        editor={editorFor}
         onDelete={(item) => actions.remove({ kind: "item", item })}
         onSaved={() => void refresh()}
         run={previewRun}
+        pictures={pictures}
         onOpenItem={switchPreview}
         onDownloadRun={(run) => void downloadLibraryItems(run)}
       />

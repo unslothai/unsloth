@@ -176,6 +176,7 @@ import { FolderAddIcon } from "@/lib/folder-icons";
 import { StopIcon } from "@/lib/media-control-icons";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatActive } from "./runtime-provider";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
 import { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 import { useChatProjectScope } from "./chat-project-scope";
 import { claimThreadCreation } from "./utils/chat-thread-creation-claim";
@@ -576,7 +577,11 @@ export function RegisterCompareHandle({
                 last.status.type === "incomplete" ? last.status.reason : null;
               if (live === "cancelled" || stamped === "cancelled") {
                 resolve("stopped");
-              } else if (live === "error" || stamped === "interrupted") {
+              } else if (
+                live === "error" ||
+                stamped === "interrupted" ||
+                stamped === "token_limit"
+              ) {
                 resolve("failed");
               } else {
                 resolve(null);
@@ -2856,6 +2861,9 @@ export function SharedComposer({
     >
       <ChatAudioUploadMount audioUpload={audioUpload} />
       <ToolCallsPausedNotice
+        checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
+      />
+      <LimitBanner
         checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
       />
 

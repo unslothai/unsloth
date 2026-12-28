@@ -75,6 +75,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.profile.description",
     "settings.profile.displayName",
     "settings.profile.nickname",
+    "tokenLimit.title",
     // Only always-rendered labels: the avatarShape popover and conditional cards have no anchor.
     "settings.profile.stats.title",
     "settings.profile.stats.lifetimeTokens",
@@ -463,6 +464,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.sandbox.levelLabel",
     "settings.sandbox.levelRowLabel",
     "settings.sandbox.trustedFoldersTitle",
+    "settings.sandbox.network.title",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
@@ -559,6 +561,7 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.mlWarmup.mediaLabel",
   "settings.general.mlWarmup.quantizationLabel",
   "settings.sandbox.trustedFoldersTitle",
+  "settings.sandbox.network.title",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",

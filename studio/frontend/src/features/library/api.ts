@@ -37,6 +37,7 @@ export interface LibraryItem {
   model: LibraryModel | null;
   audio?: LibraryAudio | null;
   archived?: boolean;
+  unfinished?: boolean;
 }
 
 export interface LibraryAudio {

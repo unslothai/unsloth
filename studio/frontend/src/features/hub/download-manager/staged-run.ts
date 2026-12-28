@@ -34,7 +34,7 @@ export interface StagedRunHooks<T> {
 /** One staged plan: starts entries, and ends as a whole when one of them fails or is cancelled. */
 export class StagedRun<T extends StagedFiles> {
   private readonly hooks: StagedRunHooks<T>;
-  private readonly flights = new Map<string, { entry: T; stop: () => void }>();
+  private readonly flights = new Map<string, { entry: T; stop: () => void; cancel: boolean }>();
   private started = false;
   private cancelled = false;
 
@@ -54,10 +54,21 @@ export class StagedRun<T extends StagedFiles> {
     }
   }
 
-  /** Stops listening. Downloads go on, unless the plan was cancelled. */
   close(): void {
     for (const flight of this.flights.values()) flight.stop();
     this.flights.clear();
+  }
+
+  cancel(cancelledKey?: string): void {
+    this.cancelled = true;
+    const pending: T[] = [];
+    for (const [key, flight] of this.flights) {
+      if (key === cancelledKey) continue;
+      flight.cancel = true;
+      pending.push(flight.entry);
+    }
+    this.close();
+    for (const entry of pending) this.hooks.cancel(entry);
   }
 
   private begin(entry: T): void {
@@ -66,6 +77,7 @@ export class StagedRun<T extends StagedFiles> {
     // Listen before the request, so an immediate cancel hits this plan.
     const flight = {
       entry,
+      cancel: false,
       stop: this.hooks.subscribe(entry, {
         onComplete: () => {
           if (settled()) return;
@@ -86,18 +98,14 @@ export class StagedRun<T extends StagedFiles> {
     this.started = true;
     void this.hooks.start(entry, first).then((outcome) => {
       // A cancel during the preflight had no job to stop yet.
-      if (this.cancelled && outcome === "started") this.hooks.cancel(entry);
+      if (flight.cancel && outcome === "started") this.hooks.cancel(entry);
       if (outcome !== "started" && !settled()) this.end(outcome);
     });
   }
 
   private end(reason: StagedFailure, cancelledKey?: string): void {
-    const others = [...this.flights].filter(([key]) => key !== cancelledKey);
-    this.close();
-    if (reason === "cancelled") {
-      this.cancelled = true;
-      for (const [, { entry }] of others) this.hooks.cancel(entry);
-    }
+    if (reason === "cancelled") this.cancel(cancelledKey);
+    else this.close();
     this.hooks.onStopped(reason);
   }
 }

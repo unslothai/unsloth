@@ -7,7 +7,7 @@ import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
-import { MediaViewer, ScaleMenu } from "@/components/media-viewer";
+import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
@@ -27,6 +27,7 @@ import {
   addLibraryItemToProject,
   errorMessage,
   fetchLibraryText,
+  fetchLibraryThumbnail,
   writeLibraryText,
 } from "../api";
 import { audioDetail, audioWorkflow } from "../audio-items";
@@ -489,15 +490,20 @@ function PreviewBody({
   }
 }
 
+const NO_PICTURES: readonly LibraryItem[] = [];
+
 export function LibraryPreview({
   item,
   onOpenChange,
   onChat,
   onDownload,
   onToggleFavorite,
+  onEdit,
+  editor,
   onDelete,
   onSaved,
   run = [],
+  pictures = NO_PICTURES,
   onOpenItem,
   onDownloadRun,
 }: {
@@ -506,9 +512,12 @@ export function LibraryPreview({
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
+  onEdit: (item: LibraryItem) => void;
+  editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
   run?: LibraryItem[];
+  pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
 }) {
@@ -660,6 +669,28 @@ export function LibraryPreview({
     : [];
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
+  const [variant, setVariant] = useState<"card" | "lightbox">("card");
+  const wanted = item ? (media ? "lightbox" : "card") : variant;
+  if (wanted !== variant) setVariant(wanted);
+  const at = item && (body === "image" || body === "video") ? pictures.findIndex((picture) => picture.id === item.id) : -1;
+  const thumbnails = useMemo(
+    () =>
+      pictures.map((picture) => ({
+        id: picture.id,
+        label: picture.name,
+        load: () => fetchLibraryThumbnail(picture),
+      })),
+    [pictures],
+  );
+  const gallery =
+    at >= 0 && pictures.length > 1
+      ? {
+          onPrevious: at > 0 ? () => onOpenItem(pictures[at - 1].id) : undefined,
+          onNext: at < pictures.length - 1 ? () => onOpenItem(pictures[at + 1].id) : undefined,
+          items: thumbnails,
+          onPick: onOpenItem,
+        }
+      : undefined;
 
   return (
     <MediaViewer
@@ -667,8 +698,15 @@ export function LibraryPreview({
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
       meta={meta.join(" · ")}
+      mark={
+        item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
+      }
       media={media}
+      variant={wanted}
+      itemKey={item?.id}
+      gallery={gallery}
       flush={true}
+      editor={item && body === "image" ? editor(item) : undefined}
       focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
       onKeyDown={(event) => {
@@ -725,6 +763,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
+              onEdit: body === "image" && !mediaFailed ? () => onEdit(item) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,

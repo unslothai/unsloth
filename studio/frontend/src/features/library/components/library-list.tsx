@@ -215,6 +215,11 @@ const BuiltItemRow = memo(function BuiltItemRow({
       name={
         <>
           <span className="truncate">{item.name}</span>
+          {item.unfinished && (
+            <span className="shrink-0 text-muted-foreground text-sm" title={t("imageEdit.unfinishedHint")}>
+              {t("imageEdit.unfinished")}
+            </span>
+          )}
           {item.model && (
             <span className="shrink-0 text-muted-foreground text-sm">
               {t(modelLabelKey(item)!)}

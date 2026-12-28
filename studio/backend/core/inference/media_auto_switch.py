@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import time
 from typing import Any, Callable, Optional
 
@@ -90,16 +91,28 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     pick = resolve_local_media_model(name, task = task)
     if pick is not None:
         return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
-    from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
-    from core.inference.media_locality import normalized_pick
+    from core.inference.diffusion_families import (
+        canonical_base,
+        mirror_repo,
+        retired_full_copy_base,
+    )
 
-    base = (retired_full_copy_base(name) if owner == DIFFUSION else None) or name.strip()
-    for source in (base, mirror_repo(base)):
-        found = resolve_local_media_model(source, task = task) if source else None
-        # A single file or GGUF there is another build, not the files this name loads.
-        if found is not None and not normalized_pick(found).gguf_filename:
+    retired = retired_full_copy_base(name) if owner == DIFFUSION else None
+    mirror = mirror_repo(retired or name)
+    if mirror and os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        mirror = None
+    for source in (retired, mirror):
+        if not source:
+            continue
+        found = resolve_local_media_model(source, task = task)
+        if (
+            found is not None
+            and found.model_id.lower() == source.lower()
+            and not media_locality.normalized_pick(found).gguf_filename
+        ):
+            base = canonical_base(source)
             return MediaModelPick(base, base, None, "pipeline")
-    return _single_file_row(base) if owner == VIDEO else None
+    return _single_file_row(name.strip()) if owner == VIDEO else None
 
 
 def _single_file_row(name: str) -> Optional[MediaModelPick]:
