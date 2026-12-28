@@ -18760,7 +18760,6 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _kv_lend_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only the launch timed on an RX 9060 XT: lending comes with its prompt room, never alone."""
     row = _QWEN4_Q4_K_M_RADEON_FLOOR
     return (
         _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) != "off"
@@ -18882,7 +18881,6 @@ _QWEN4_SMALL_RADEON_ARCHS = frozenset(
         *("gfx1200", "gfx1201"),
     }
 )
-# Writing 1.05x, 636 instead of 256 MiB free with a full context.
 _QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
     _QWEN4_ARCHS,
     _QWEN4_Q4_K_M,
