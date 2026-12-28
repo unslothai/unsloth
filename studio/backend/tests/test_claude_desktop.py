@@ -116,6 +116,8 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
     assert profile["toolSearchEnabled"] is True
+    # Claude asks before a command instead of waiting for a safety check that Unsloth can't give.
+    assert profile["autoModeEnabled"] is False
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
@@ -559,17 +561,33 @@ def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkey
     assert desktop.state()["key_id"] == 2
 
 
-def test_windows_quit_never_escalates_to_force(monkeypatch):
-    commands = []
-    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt"))
-    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
-    monkeypatch.setattr(desktop, "pids", lambda: [4242])
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize("closes", [True, False])
+def test_quit_ends_an_app_that_only_hid_in_the_windows_tray(monkeypatch, platform, closes):
+    commands, clock = [], [0]
+    windows = platform == "win32"
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt" if windows else "posix"))
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(desktop, "_linux_main_pid", lambda running: running[0])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
-    ticks = iter([0, 6, 11])
-    patch_own_clock(monkeypatch, desktop.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
-    assert not desktop.quit_app(10)
-    assert commands == [["taskkill", "/PID", "4242"]]
+    patch_own_clock(monkeypatch, desktop.time, "monotonic", lambda: clock[0])
+
+    def sleep(_):
+        clock[0] += 1
+
+    def pids():
+        forced = any("/F" in command for command in commands)
+        return [] if forced or (closes and commands) else [4242]
+
+    monkeypatch.setattr(desktop.time, "sleep", sleep)
+    monkeypatch.setattr(desktop, "pids", pids)
+
+    assert desktop.quit_app(30) is (closes or windows)
+    asked = ["taskkill", "/PID", "4242"] if windows else ["kill", "-TERM", "4242"]
+    forced = ["taskkill", "/F", "/T", "/PID", "4242"]
+    assert commands == ([asked, forced] if windows and not closes else [asked])
+    # An app that closes by itself is never ended, and one that doesn't gets time to.
+    assert clock[0] >= (desktop._TRAY_GRACE_S if len(commands) == 2 else 0)
 
 
 DEAD = {"pid": 2**22 + 7, "started": 1.0}
@@ -890,12 +908,13 @@ def test_open_repairs_a_profile_without_deployment_mode(client, library):
     profile = library / f"{desktop.PROFILE_ID}.json"
     before = _json(profile)
     before.pop("deploymentMode", None)
+    before.pop("autoModeEnabled", None)
     profile.write_text(json.dumps(before), encoding = "utf-8")
 
     response = http.post("/claude-desktop/open")
 
     assert response.status_code == 200, response.text
-    assert _json(profile) == {**before, "deploymentMode": "3p"}
+    assert _json(profile) == {**before, "deploymentMode": "3p", "autoModeEnabled": False}
 
 
 @pytest.mark.parametrize(
