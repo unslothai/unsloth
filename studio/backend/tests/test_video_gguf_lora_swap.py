@@ -145,6 +145,22 @@ def test_a_lora_at_strength_1_stays_in_its_file(monkeypatch, lora):
     _same(dit, [(two, 0.3)])
 
 
+def test_the_card_memory_of_the_old_lora_is_given_back(monkeypatch, lora):
+    from core.inference import diffusion_cuda_graph
+
+    two, seen = [(lora("two", 2), 1.0)], []
+    pipe = _net([(lora("one", 9), 1.0)])
+    want, factors = g._factors(_net(two).transformer), lambda *a: g._factors(pipe.transformer)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "empty_cache_synced", lambda *a: seen.append(factors())
+    )
+    assert g._change(monkeypatch, _backend(pipe), two)
+    assert len(seen) == 1  # once, when the new LoRA is in
+    g._same_bits(seen[0], want)
+
+
 def test_a_wan_gguf_too_but_not_with_bias_changes(monkeypatch, tmp_path):
     dit, fam = g._tiny_wan_dit(), g._family("wan2.2-ti2v-5b")
     one, two = (g._wan_file(tmp_path, dit, n, i) for i, n in enumerate(("one", "two")))

@@ -125,6 +125,7 @@ def prepare(
     """Checks all, returns the function that writes; LoRA layers stay off until that one has returned."""
     import torch
 
+    from .diffusion_cuda_graph import empty_cache_synced
     from .diffusion_memory import trim_host_heap_after_load
     from .diffusion_offload_prefetch import module_prefetcher
     from .diffusion_small_host import host_ram_mib
@@ -175,6 +176,7 @@ def prepare(
             _put(put, layer, a, b, idle = True)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
+            empty_cache_synced(torch)  # the old LoRA's card memory, as a load gives it back
         if beside:
             _refresh_packed_sizes(module)
         else:
