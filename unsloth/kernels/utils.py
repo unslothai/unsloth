@@ -470,6 +470,12 @@ def _has_active_lora_bias(proj):
     return any(adapter in lora_B and lora_B[adapter].bias is not None for adapter in adapters)
 
 
+def _has_lora_dropout_module(proj):
+    dropouts = (getattr(proj, "lora_dropout", None) or {}).items()
+    adapters = getattr(proj, "active_adapters", None) or ()
+    return any(name in adapters and type(p) is not torch.nn.Identity for name, p in dropouts)
+
+
 def has_mxfp4_base(*projs):
     """A packed MXFP4 base that cannot hand its bytes to the fused LoRA kernels must use PEFT's forward."""
     return any(
@@ -2807,7 +2813,10 @@ def fast_linear_forward(
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
-        result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S)
+        # FP8 trains a configured lora_dropout base first; prefill must sample from the same model.
+        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
+        fused = not (fp8 and _has_lora_dropout_module(proj))
+        result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
         # matmul_lora is bias-free.
         if bias is not None:
             result += bias
