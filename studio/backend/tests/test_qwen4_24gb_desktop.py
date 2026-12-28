@@ -120,16 +120,16 @@ def test_wsl2_keeps_the_settings_of_a_free_card(plans):
 
 
 @pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
-def test_other_files_keep_the_short_drafts(plans, quant, monkeypatch):
+def test_other_files_keep_the_short_drafts_beside_a_desktop(plans, quant, monkeypatch):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     row, env = plans["4090_22200"][0], _env(plans["4090_22200"])
     other = [str(a).replace("UD-Q4_K_XL", quant) for a in row["argv"]]
-    for free in (22200, 22600):
+    for free, drafts in ((22200, False), (22600, quant == "UD-Q4_K_M")):
         rows = [r for r in lc._PIN_OPT_INS if r.env == "LLAMA_DFLASH2_P_CUM"]
         near = [r for r in rows if 89 in r.cuda_sms and r.free_mib[0] < free <= r.free_mib[1]]
         assert any(r.when(row["argv"], env) for r in near)
-        assert not any(r.when(other, env) for r in near)
+        assert any(r.when(other, env) for r in near) == drafts
 
 
 @pytest.mark.parametrize(
@@ -197,7 +197,30 @@ def test_longer_drafts_never_come_without_the_larger_reserve(plans, card, quant,
             got = lc._card24_fit_target_argv(cmd, env, "qwen4exp", (free,), sm == 86)
             assert got or not drafts, (free, kv, ubatch)
             seen.add(drafts)
-    assert (True in seen) == (quant == "UD-Q4_K_XL")
+    assert (True in seen) == (quant == "UD-Q4_K_XL" or (quant, card) == ("UD-Q4_K_M", "4090"))
+
+
+@pytest.mark.parametrize(
+    "card, quant, free, target",
+    [
+        ("4090", "UD-Q4_K_M", 24082, "1344"),
+        ("4090", "UD-Q4_K_M", 22200, None),
+        ("3090", "UD-Q4_K_M", 24082, None),
+        ("4090", "UD-Q4_K_S", 24082, None),
+        ("4090", "UD-IQ3_XXS", 24082, None),
+    ],
+)
+def test_q4_k_m_gets_the_reserve_with_three_drafts_too(plans, card, quant, free, target):
+    # With three drafts it left 125 MiB of a free RTX 4090 at a full context.
+    row = plans[f"{card}_22600"]
+    argv = [str(a).replace("UD-Q4_K_XL", quant) for a in row[0]["argv"]]
+    argv[argv.index("--fit-target") + 1] = "1024"
+    argv[argv.index("--spec-draft-n-max") + 1] = "3"
+    env = {k: v for k, v in _env(row).items() if k != "LLAMA_DFLASH2_P_CUM"}
+    if free < 22529:
+        env.pop("GGML_CUDA_HC_STEP_FUSE")  # this file has no step kernels below 22 GiB
+    got = lc._card24_fit_target_argv(argv, env, "qwen4exp", (free,))
+    assert (got and H.flag(got, "--fit-target")) == target
 
 
 def test_longer_drafts_need_the_reserve_whatever_was_set_by_hand(plans):
