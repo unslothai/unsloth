@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { fileToBase64 } from "@/lib/audio-utils";
 import {
   VIDEO_ACCEPT,
@@ -14,6 +15,7 @@ import type {
   PendingAttachment,
 } from "@assistant-ui/react";
 import { toast } from "sonner";
+import { externalModelTakesVideo } from "./external-providers";
 import { externalModelLabel } from "./lib/external-model-label";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
@@ -25,7 +27,6 @@ function newAttachmentId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** llama-server samples frames with ffmpeg, so the container is forwarded untouched. */
 export class VideoAttachmentAdapter implements AttachmentAdapter {
   accept = VIDEO_ACCEPT;
   private readonly attachmentIds = new Set<string>();
@@ -34,9 +35,13 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
-    const modelLoaded = !!checkpoint && !state.modelLoading;
+    const modelLoaded = !!checkpoint && !state.modelLoading && !characterModelAnswers(state);
     let unavailableReason: string | null = null;
-    if (modelLoaded && !activeModel?.hasVideoInput) {
+    if (
+      modelLoaded &&
+      !activeModel?.hasVideoInput &&
+      !externalModelTakesVideo(checkpoint)
+    ) {
       const label =
         activeModel?.name ||
         externalModelLabel(checkpoint) ||
@@ -45,18 +50,17 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
       unavailableReason = `${label} cannot accept video. Video needs a GGUF model whose mmproj supports video, with a llama.cpp build with video enabled and ffmpeg installed on this machine, or an MLX vision model that reads video.`;
     }
     if (unavailableReason) {
-      toast.error(unavailableReason);
+      toast.error(unavailableReason, { id: unavailableReason });
       throw new Error(unavailableReason);
     }
     const sizeReason = getVideoSizeError(file.size);
     if (sizeReason) {
-      toast.error(sizeReason);
+      toast.error(sizeReason, { id: sizeReason });
       throw new Error(sizeReason);
     }
-    // One clip per message: a second would blow the context in frames alone.
     if (this.attachmentIds.size > 0) {
       const duplicateReason = "Only one video can be attached per message.";
-      toast.error(duplicateReason);
+      toast.error(duplicateReason, { id: duplicateReason });
       throw new Error(duplicateReason);
     }
 
@@ -85,7 +89,7 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
             type: "file",
             filename: attachment.name,
             data,
-            // Browsers may report "" or octet-stream for mkv, and the extractor keys off this.
+            // Browsers may report "" or octet-stream for mkv, and the extractor keys off mimeType.
             mimeType: attachment.contentType || "video/mp4",
           },
         ],

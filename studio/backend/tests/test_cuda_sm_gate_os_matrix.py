@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The gate refuses only when every GPU predates the bundle's oldest arch and is inert elsewhere."""
-
 from __future__ import annotations
 
 import subprocess
@@ -10,6 +8,7 @@ import subprocess
 import pytest
 
 from core.inference.llama_cpp import LlamaCppBackend
+from utils.hardware import nvidia
 
 _OS_CELLS = {
     "windows": ("win32", "Windows"),
@@ -25,8 +24,6 @@ CUDA13_NEWER = ["100", "120"]
 
 
 def _smi(rows: str, *, returncode: int = 0):
-    """A fake nvidia-smi returning ``rows`` for the compute_cap query."""
-
     def _run(cmd, **kwargs):
         return subprocess.CompletedProcess(cmd, returncode, stdout = rows, stderr = "")
 
@@ -39,7 +36,6 @@ def _no_smi(cmd, **kwargs):
 
 @pytest.fixture
 def marker_spy(monkeypatch):
-    """Records marker reads so a cell can assert it never happened."""
     calls: list = []
     from utils import llama_cpp_freshness as freshness
 
@@ -53,7 +49,6 @@ def marker_spy(monkeypatch):
 
 @pytest.fixture
 def smi_spy(monkeypatch):
-    """Records every nvidia-smi invocation the gate makes."""
     calls: list = []
 
     def _spy(cmd, **kwargs):
@@ -66,26 +61,23 @@ def smi_spy(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_inherited_visibility(monkeypatch):
-    """A box pinning CUDA_VISIBLE_DEVICES would otherwise mask rows out of
-    every fake nvidia-smi table below."""
+    """Inherited CUDA_VISIBLE_DEVICES would hide rows of the fake nvidia-smi tables."""
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("CUDA_DEVICE_ORDER", raising = False)
 
 
 @pytest.fixture
 def host(monkeypatch):
-    """Applies one OS cell."""
-
     def _apply(os_key: str):
         sys_platform, system = _OS_CELLS[os_key]
         monkeypatch.setattr("sys.platform", sys_platform)
         monkeypatch.setattr("platform.system", lambda: system)
+        monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
 
     return _apply
 
 
 def _gate(monkeypatch, *, sms, caps_rows):
-    """Run the gate with a given marker coverage and nvidia-smi output."""
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_llama_cuda_sms", staticmethod(lambda binary = None: sms)
     )
@@ -108,8 +100,6 @@ class TestTheGateAcrossTheOsAndVendorMatrix:
     @pytest.mark.parametrize("os_key", OS_KEYS)
     @pytest.mark.parametrize("vendor", VENDORS)
     def test_only_an_nvidia_host_can_be_refused(self, os_key, vendor, monkeypatch, host):
-        """No nvidia-smi means unknowable coverage, so the gate opens whatever
-        the marker claims."""
         host(os_key)
         rows = "0, 7.5\n" if vendor == "nvidia" else None
         error = _gate(monkeypatch, sms = frozenset({86, 89}), caps_rows = rows)
@@ -123,8 +113,6 @@ class TestTheGateAcrossTheOsAndVendorMatrix:
     def test_an_unmarked_install_never_probes_the_gpu(
         self, os_key, vendor, monkeypatch, host, marker_spy, smi_spy
     ):
-        """Unknown coverage must short-circuit before shelling out to
-        nvidia-smi on every load."""
         host(os_key)
         monkeypatch.setattr(
             LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: "/x/llama-server")
@@ -135,8 +123,6 @@ class TestTheGateAcrossTheOsAndVendorMatrix:
 
     @pytest.mark.parametrize("os_key", OS_KEYS)
     def test_a_non_cuda_bundle_is_inert(self, os_key, monkeypatch, host):
-        """Vulkan/CPU/ROCm bundles declare no supported_sms. That invariant is
-        why the call site needs no explicit is_vulkan_backend guard."""
         host(os_key)
         assert _gate(monkeypatch, sms = None, caps_rows = "0, 7.5\n") is None
 
@@ -155,8 +141,7 @@ class TestTheSmFloorDecision:
         ],
     )
     def test_floor_not_exact_membership(self, sms, cap, refused, monkeypatch):
-        """Only the too-old direction is broken: an exact-SM test would refuse
-        the legacy sm_50-61 PTX bundle that drives an sm_86 host fine."""
+        """Exact-SM matching would refuse the sm_50-61 PTX bundle, which runs on sm_86."""
         error = _gate(monkeypatch, sms = frozenset(int(s) for s in sms), caps_rows = f"0, {cap}\n")
         assert bool(error) is refused, error
 
@@ -185,8 +170,7 @@ class TestTheSmFloorDecision:
 
 
 class TestVisibilityMasks:
-    """Mask entries are ordinals in CUDA's order while nvidia-smi reports
-    physical PCI indices, so the mask is trusted only when both agree."""
+    """Mask ids are CUDA ordinals, not nvidia-smi PCI indices; trusted only when the two agree."""
 
     def test_a_numeric_mask_hiding_the_old_card_opens_the_gate(self, monkeypatch):
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
@@ -217,9 +201,7 @@ class TestVisibilityMasks:
         ],
     )
     def test_a_uuid_or_mig_mask_is_ignored_and_the_whole_host_is_judged(self, mask, monkeypatch):
-        """Neither names a physical index we can map back, so the mask is
-        dropped and every card is weighed. That errs toward launching and only
-        refuses when nothing on the host could run, whichever instance wins."""
+        """UUID and MIG masks name no index we can map back, so every card is weighed."""
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
         monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
         assert _gate(monkeypatch, sms = frozenset({86}), caps_rows = "0, 7.5\n1, 8.6\n") is None
@@ -240,8 +222,7 @@ class TestMarkerParsing:
 
     @pytest.mark.parametrize("raw", [["86"], [86], [" 86 "], ["75", "86"]])
     def test_the_installer_string_format_round_trips(self, raw, monkeypatch):
-        """The installer writes sorted digit strings; the reader must take
-        those plus the ints an older marker may hold."""
+        """Readers must also accept ints written by older installer markers."""
         from utils import llama_cpp_freshness as freshness
 
         monkeypatch.setattr(freshness, "read_install_marker", lambda b: {"supported_sms": raw})

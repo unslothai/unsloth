@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A thread switch swaps the store before React unmounts the outgoing rows, so a row re-rendering in
-// that window reads the incoming thread at its old index; assistant-ui 0.12 throws there (#10288).
-// Backports assistant-ui#5119, #5127 and #5948 for the scopes Studio renders.
+// Backports assistant-ui#5119, #5127, #5948 for stale index throws (#10288).
 
 import type { MessageMethods, PartMethods } from "@assistant-ui/core/store";
 import { AuiProvider, useAui, useAuiState } from "@assistant-ui/react";
@@ -16,7 +14,6 @@ import {
   textPartOrEmpty,
 } from "@/components/assistant-ui/stale-safe-scope-logic";
 
-/** `MessageByIndexProvider` whose row keeps its last message and parts while their index is past the end. */
 export const MessageByIndexProvider: FC<
   PropsWithChildren<{ index: number }>
 > = ({ index, children }) => {
@@ -39,7 +36,6 @@ export const MessageByIndexProvider: FC<
   return <AuiProvider value={aui}>{children}</AuiProvider>;
 };
 
-/** Composer attachment scope by id: an index scope reads a moved card's old index past the end and throws. */
 export const ComposerAttachmentByIdProvider: FC<
   PropsWithChildren<{ id: string }>
 > = ({ id, children }) => {
@@ -53,6 +49,5 @@ export const ComposerAttachmentByIdProvider: FC<
   return <AuiProvider value={aui}>{children}</AuiProvider>;
 };
 
-/** `useMessagePartText` that reads an empty text part instead of throwing on a mismatched part. */
 export const useMessagePartTextSafe = (): TextPartState =>
   useAuiState((s) => textPartOrEmpty(s.part));

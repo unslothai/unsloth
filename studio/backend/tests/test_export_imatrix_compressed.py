@@ -180,8 +180,8 @@ def test_gguf_export_request_falls_back_to_the_load_token():
         / "stores"
         / "export-runtime-store.ts"
     ).read_text(encoding = "utf-8")
-    gguf = store[store.index("exportGGUF({") :]
-    gguf = gguf[: gguf.index("}),")]
+    gguf = store[store.index("        gguf:\n") :]
+    gguf = gguf[: gguf.index("        lora:\n")]
     assert "hf_token: params.token ?? params.loadToken ?? null," in gguf
 
 
@@ -279,7 +279,7 @@ def test_route_export_gguf_forwards_private(monkeypatch):
             captured.update(kwargs)
             return True, "ok", "/tmp/out"
 
-    async def _mock_supported():
+    async def _mock_supported(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(export_route, "_ensure_export_supported", _mock_supported)

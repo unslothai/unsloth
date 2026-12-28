@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-download guard runs on real snapshot_device_memory per platform; bad Hub replies fall back."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,7 @@ from core.inference.diffusion_memory import DeviceMemory, snapshot_device_memory
 MIB = 1024 * 1024
 GIB_MIB = 1024
 
-# FLUX.2-dev (112.9 GB) is too large for every pool, so loading it means the guard never ran
+# FLUX.2-dev is too large for every pool, so loading it means the guard never ran.
 FLUX2_DEV = [
     (f"{name}/model.safetensors", mib * MIB)
     for name, mib in (
@@ -31,7 +29,7 @@ FLUX2_DEV = [
         ("tokenizer", 16),
     )
 ]
-# Lumina-Image-2.0 (20 GB fp32): the control that must still load
+# Lumina-Image-2.0 (fp32) is the control that must still load.
 LUMINA_2 = [
     (f"{name}/model.safetensors", mib * MIB)
     for name, mib in (
@@ -65,7 +63,6 @@ def _target(
 
 
 def _classify(monkeypatch, *, device, integrated, total_mib, platform):
-    """The real snapshot_device_memory over a faked driver, as ``platform`` would see it."""
     monkeypatch.setattr(sys, "platform", "linux" if platform == "wsl" else platform)
     if platform == "wsl":
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
@@ -85,10 +82,11 @@ def _classify(monkeypatch, *, device, integrated, total_mib, platform):
         ),
     )
     hardware = types.ModuleType("utils.hardware")
+    hardware.rocm_windows_apu_own_memory = lambda *_device: None
     hardware.trusted_mem_get_info = lambda: (total_mib * MIB, total_mib * MIB)
     monkeypatch.setitem(sys.modules, "utils.hardware", hardware)
     monkeypatch.setattr(memory_mod, "_system_memory_mib", lambda: (total_mib, total_mib))
-    # stub host memory too, or a runner's real memory.max decides the faked 64 GiB result
+    # Stub host memory too, or a runner's real memory.max decides the faked result.
     monkeypatch.setattr(memory_mod, "_available_system_memory_mib", lambda: total_mib)
     monkeypatch.setattr(memory_mod, "_cgroup_available_memory_mib", lambda: None)
     monkeypatch.setattr(memory_mod, "_cgroup_memory_limit_mib", lambda: None)
@@ -123,9 +121,7 @@ def _guard(
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("total_mib", [8 * GIB_MIB, 24 * GIB_MIB, 96 * GIB_MIB])
 def test_a_discrete_card_keeps_loading_what_it_loads_today(monkeypatch, platform, total_mib):
-    """Discrete VRAM has somewhere to offload to, so an oversized pipeline still loads and
-    streams from host RAM. Asserted at three card sizes because the refusal must be keyed
-    on the memory KIND and never on the pipeline being larger than the card."""
+    """Discrete VRAM can stream from host RAM, so refusal keys on memory kind, not pipeline size."""
     snapshot = _classify(
         monkeypatch,
         device = "cuda",
@@ -139,8 +135,6 @@ def test_a_discrete_card_keeps_loading_what_it_loads_today(monkeypatch, platform
 
 @pytest.mark.parametrize("platform", ["linux", "wsl", "win32"])
 def test_an_integrated_gpu_is_the_one_machine_that_is_judged(monkeypatch, platform):
-    """gfx1151 and the other APUs: one pool, no offload target, so the OS kills an
-    oversized load outright. Refused before the download, and a model that fits is not."""
     snapshot = _classify(
         monkeypatch,
         device = "cuda",
@@ -170,9 +164,7 @@ def test_apple_silicon_is_judged_the_same_way(monkeypatch):
 
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_a_cpu_only_host_is_left_alone(monkeypatch, platform):
-    """``system_memory`` is deliberately outside the refusal: it has swap, and it is not
-    what gets killed. The pre-download check has to honour the same carve-out the load-time
-    one already makes, or a CPU install starts refusing models it can page through."""
+    """system_memory is exempt because it has swap, matching the load-time carve-out."""
     snapshot = _classify(
         monkeypatch,
         device = "cpu",
@@ -197,8 +189,6 @@ def test_an_intel_gpu_is_left_alone(monkeypatch):
 
 
 def test_a_driver_that_will_not_answer_is_left_alone(monkeypatch):
-    """An uninitialised or absent CUDA runtime yields no totals, which is not evidence
-    that anything is too large."""
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setitem(
         sys.modules,
@@ -211,6 +201,7 @@ def test_a_driver_that_will_not_answer_is_left_alone(monkeypatch):
         ),
     )
     hardware = types.ModuleType("utils.hardware")
+    hardware.rocm_windows_apu_own_memory = lambda *_device: None
     hardware.trusted_mem_get_info = lambda: (_ for _ in ()).throw(RuntimeError("driver"))
     monkeypatch.setitem(sys.modules, "utils.hardware", hardware)
     snapshot = snapshot_device_memory(_target("cuda"))
@@ -221,8 +212,6 @@ def test_a_driver_that_will_not_answer_is_left_alone(monkeypatch):
 @pytest.mark.parametrize("memory_mode", [None, "auto", "fast", "balanced", "low_vram"])
 @pytest.mark.parametrize("cpu_offload", [False, True])
 def test_no_offload_request_can_talk_a_shared_pool_into_it(monkeypatch, memory_mode, cpu_offload):
-    """Offloading inside one pool frees nothing, so no requested mode may turn the refusal
-    off -- and none of them may turn it ON for a model that fits either."""
     backend = DiffusionBackend()
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda *_a, **_k: _target())
     monkeypatch.setattr(
@@ -291,7 +280,7 @@ def _stub_manifest(
 def test_the_manifest_names_the_components_and_the_revision_it_was_read_at(monkeypatch, tmp_path):
     calls = _stub_manifest(monkeypatch, tmp_path, _MANIFEST)
     selected, ignored = _pipeline_components_from_index("repo", _info(sha = "abc123"), None)
-    # a component declared [None, None] is not loaded, so its files are not priced
+    # A [None, None] component is not loaded, so its files are not priced.
     assert selected == frozenset({"transformer", "text_encoder", "vae"})
     assert ignored == frozenset({"transformer/diffusion_pytorch_model.fp16.safetensors"})
     assert calls == [("repo", "model_index.json", "abc123")]
@@ -335,8 +324,7 @@ def test_the_manifest_names_the_components_and_the_revision_it_was_read_at(monke
 def test_a_manifest_that_cannot_be_read_declines_instead_of_raising(
     monkeypatch, tmp_path, payload, siblings, raises
 ):
-    """None here means staging keeps the previous best-effort listing and resident sizing
-    issues no hard verdict, which is the whole fail-open contract."""
+    """None means no hard verdict and the best-effort listing stays (fail-open)."""
     _stub_manifest(monkeypatch, tmp_path, payload, raises = raises)
     failures: list = []
     assert (
@@ -356,7 +344,6 @@ def test_an_ignore_list_of_the_wrong_shape_is_tolerated(monkeypatch, tmp_path):
 
 
 def _plan_probe(monkeypatch, calls):
-    """A download_plan whose device-dependent steps announce themselves."""
     backend = DiffusionBackend()
     # real registry entry: download_plan reads more than a stub can carry
     fam = detect_family_for_pick("unsloth/FLUX.2-dev", None, None)
@@ -397,9 +384,6 @@ def _plan_probe(monkeypatch, calls):
 
 
 def test_suppressing_the_verdict_leaves_the_file_scope_alone(monkeypatch):
-    """``memory_verdict=False`` is for callers that want today's plan and no refusal --
-    a byte count taken over a different file list than the load will fetch is how a
-    "fully downloaded" answer goes wrong."""
     calls: list = []
     backend = _plan_probe(monkeypatch, calls)
     plan = backend.download_plan("unsloth/FLUX.2-dev", model_kind = "pipeline", memory_verdict = False)
@@ -408,8 +392,7 @@ def test_suppressing_the_verdict_leaves_the_file_scope_alone(monkeypatch):
 
 
 def test_clearing_the_probe_suppresses_the_verdict_too(monkeypatch):
-    """The training route wants both off: it must not open a second CUDA context, and
-    without a target it cannot resolve precision at all."""
+    """Training skips probe and verdict to avoid a second CUDA context."""
     calls: list = []
     backend = _plan_probe(monkeypatch, calls)
     plan = backend.download_plan(

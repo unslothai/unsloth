@@ -2,22 +2,27 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { InfoHint } from "@/components/ui/info-hint";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
+import { Progress } from "@/components/ui/progress";
+import { ComposerPopover } from "@/features/create";
 import {
   nativeAttachmentIntentToFile,
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
+import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { StopIcon } from "@/lib/media-control-icons";
+import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
   Cancel01Icon,
+  Clock01Icon,
   PlusSignIcon,
+  Upload01Icon,
+  UserCircleIcon,
 } from "@hugeicons/core-free-icons";
-import { StopIcon } from "@/lib/media-control-icons";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
-import { MicIcon } from "@/lib/mic-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactNode,
@@ -42,6 +47,7 @@ import {
 } from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import { clipWorkflow } from "../workflows";
+import { useAddedRecording } from "../stores/added-recording";
 import { VoicePicker } from "./voice-picker";
 import { Waveform } from "./waveform";
 import { formatSeconds } from "./waveform-peaks";
@@ -52,10 +58,8 @@ export const AudioHistoryProvider = AudioHistoryContext.Provider;
 const AudioActiveContext = createContext(true);
 export const AudioActiveProvider = AudioActiveContext.Provider;
 
-type SourceTab = "upload" | "record" | "history" | "voice";
-
 const AUDIO_EXTS = "wav mp3 flac ogg oga opus m4a aac webm mp4".split(" ");
-const AUDIO_ACCEPT = `audio/*,${AUDIO_EXTS.map((ext) => `.${ext}`).join(",")}`;
+export const AUDIO_ACCEPT = `audio/*,${AUDIO_EXTS.map((ext) => `.${ext}`).join(",")}`;
 
 const SOURCE_LABEL: Record<AudioSourceSelection["kind"], string> = {
   input: "Upload",
@@ -68,6 +72,7 @@ export interface AudioSourcePreviewView {
   durationS: number | null;
   src: string | null;
   label: string;
+  onError: () => void;
 }
 
 export interface AudioSourceInputHandle {
@@ -76,52 +81,48 @@ export interface AudioSourceInputHandle {
   markExpired: () => void;
 }
 
-/** The Library header's tabs, flat: no track, a grey pill for the active one. */
-function SourceTabs({
-  tabs,
-  value,
-  onValueChange,
-  ariaLabel,
+const TILE =
+  "@container/source grid gap-2.5 rounded-[18px] bg-wash-5 p-2.5 transition-[background-color,box-shadow]";
+const ROUND =
+  "grid size-[calc(40px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full bg-wash-8 text-muted-foreground";
+const WAY_IN =
+  "h-[calc(32px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-8 px-3 text-ui-12p5 @max-[30rem]/source:px-2 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 dark:hover:bg-wash-10 [&_svg]:size-3.5";
+
+const WAY_IN_LABEL = "@max-[30rem]/source:sr-only";
+
+function SourceList({
+  icon,
+  label,
   disabled,
+  children,
 }: {
-  tabs: { value: string; label: string }[];
-  value: string;
-  onValueChange: (value: SourceTab) => void;
-  ariaLabel: string;
+  icon: ReactNode;
+  label: string;
   disabled: boolean;
+  children: (close: () => void) => ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   return (
-    <div role="tablist" aria-label={ariaLabel} className="flex flex-wrap gap-1">
-      {tabs.map((tab, index) => (
-        <button
-          key={tab.value}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild={true}>
+        <Button
+          ref={button}
           type="button"
-          role="tab"
-          aria-selected={value === tab.value}
-          tabIndex={value === tab.value ? 0 : -1}
+          variant="ghost"
           disabled={disabled}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-            event.preventDefault();
-            const step = event.key === "ArrowRight" ? 1 : -1;
-            const next = (index + step + tabs.length) % tabs.length;
-            onValueChange(tabs[next].value as SourceTab);
-            event.currentTarget.parentElement
-              ?.querySelectorAll<HTMLElement>('button[role="tab"]')
-              .item(next)
-              ?.focus();
-          }}
-          onClick={() => onValueChange(tab.value as SourceTab)}
-          className={cn(
-            "flex h-7 shrink-0 items-center rounded-full px-2.5 text-ui-12p5 text-foreground/80 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50",
-            value === tab.value &&
-              "bg-[color-mix(in_srgb,var(--foreground)_7%,var(--background))] font-medium text-foreground dark:bg-[color-mix(in_srgb,var(--card),white_8%)]",
-          )}
+          aria-label={label}
+          title={label}
+          className={WAY_IN}
         >
-          {tab.label}
-        </button>
-      ))}
-    </div>
+          {icon}
+          <span className={WAY_IN_LABEL}>{label}</span>
+        </Button>
+      </PopoverTrigger>
+      <ComposerPopover button={button} align="end" className="p-3">
+        {children(() => setOpen(false))}
+      </ComposerPopover>
+    </Popover>
   );
 }
 
@@ -157,6 +158,7 @@ export function AudioSourceInput({
   usesFirstSeconds = REFERENCE_MAX_SECONDS,
   recordHint = "Read a sentence or two in a quiet room.",
   idealSeconds,
+  headerAction,
 }: {
   id: string;
   label: string;
@@ -175,11 +177,11 @@ export function AudioSourceInput({
   recordHint?: string;
   /** Seconds that work best, e.g. a clone reference's 5 to 15 s; adds a length hint. */
   idealSeconds?: readonly [number, number];
+  headerAction?: ReactNode;
 }) {
   const active = useContext(AudioActiveContext);
   const source = useAudioSource({ value, onChange, maxRecordSeconds, active });
   const history = useContext(AudioHistoryContext);
-  const [tab, setTab] = useState<SourceTab>("upload");
   const [dragging, setDragging] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -199,6 +201,13 @@ export function AudioSourceInput({
     browse: () => fileRef.current?.click(),
     markExpired: source.expire,
   }));
+
+  const added = useAddedRecording((s) => s.pending);
+  useEffect(() => {
+    if (!active || disabled || added?.card !== id) return;
+    useAddedRecording.setState({ pending: null });
+    void source.pickFile(added.file);
+  }, [active, disabled, added, id, source.pickFile]);
 
   // Tauri hands drops over as paths.
   const nativeDropRef = useNativeDropTarget({
@@ -221,13 +230,6 @@ export function AudioSourceInput({
         .catch(() => source.fail("Could not read the dropped file."));
     },
   });
-
-  const tabs = [
-    { value: "upload", label: "Upload" },
-    ...(recordingSupported() ? [{ value: "record", label: "Record" }] : []),
-    ...(allowHistory ? [{ value: "history", label: "From history" }] : []),
-    ...(allowSavedVoice ? [{ value: "voice", label: "Saved voice" }] : []),
-  ];
 
   const durationS = preview.durationS ?? value?.durationS ?? null;
   const lengthHint = idealSeconds
@@ -261,33 +263,12 @@ export function AudioSourceInput({
         const file = event.dataTransfer.files?.[0];
         if (file) void source.pickFile(file);
       }}
-      className="grid gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        TILE,
+        "outline-none focus:shadow-[inset_0_0_0_2px_var(--control-accent)]",
+        dragging && "bg-wash-10 shadow-[inset_0_0_0_2px_var(--control-accent)]",
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1">
-          <span
-            id={`${id}-label`}
-            className="text-ui-13 font-medium text-foreground"
-          >
-            {label}
-          </span>
-          {hint ? <InfoHint>{hint}</InfoHint> : null}
-        </span>
-        {showSelected ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-auto px-2 py-1 text-ui-11p5"
-            disabled={disabled}
-            onClick={source.clear}
-          >
-            <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
-            Remove
-          </Button>
-        ) : null}
-      </div>
-
       <input
         ref={fileRef}
         id={`${id}-file`}
@@ -300,42 +281,56 @@ export function AudioSourceInput({
           if (file) void source.pickFile(file);
         }}
       />
-
       {status.phase === "expired" ? (
-        <div className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5">
+          <span id={`${id}-label`} className="sr-only">
+            {label}
+          </span>
           <AlertLine>{expiredMessage}</AlertLine>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="self-start"
+            variant="ghost"
+            className={WAY_IN}
             onClick={() => {
               source.clear();
               fileRef.current?.click();
             }}
           >
-            <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
+            <HugeiconsIcon icon={PlusSignIcon} />
             Add it again
           </Button>
         </div>
       ) : showSelected && status.phase !== "error" ? (
-        <div className="grid gap-2">
+        <div className="create-rise grid gap-1.5 px-0.5">
           <div className="flex min-w-0 items-center gap-2 text-ui-12">
-            <HugeiconsIcon
-              icon={AiSpeechIcon}
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
             <span
-              className="min-w-0 flex-1 truncate text-foreground"
+              id={`${id}-label`}
+              className="shrink-0 font-medium text-foreground"
+            >
+              {label}
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate leading-normal text-muted-foreground"
               title={name}
             >
               {name}
+              {value ? ` · ${SOURCE_LABEL[value.kind]}` : ""}
             </span>
-            {value ? (
-              <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-ui-11 text-muted-foreground">
-                {SOURCE_LABEL[value.kind]}
-              </span>
-            ) : null}
+            {headerAction}
+            <button
+              type="button"
+              aria-label={`Remove ${label.toLowerCase()}`}
+              title="Remove"
+              disabled={disabled}
+              onClick={source.clear}
+              className="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            >
+              <HugeiconsIcon
+                icon={Cancel01Icon}
+                strokeWidth={2}
+                className="size-3.5"
+              />
+            </button>
           </div>
           {renderWaveform ? (
             renderWaveform({
@@ -343,6 +338,7 @@ export function AudioSourceInput({
               durationS,
               src: preview.url,
               label: name || label,
+              onError: source.renewLink,
             })
           ) : (
             <Waveform
@@ -350,6 +346,9 @@ export function AudioSourceInput({
               durationS={durationS}
               src={preview.url}
               label={name || label}
+              timeAlign="single"
+              className="pr-1.5 [&_[data-slot=button]]:bg-wash-8"
+              onError={source.renewLink}
             />
           )}
           {status.phase === "uploading" ? (
@@ -378,150 +377,210 @@ export function AudioSourceInput({
           ) : usesFirstSeconds !== null &&
             durationS !== null &&
             durationS > usesFirstSeconds ? (
-            <p className="text-ui-11p5 leading-snug text-muted-foreground">
+            <p className="text-ui-12 leading-normal text-muted-foreground">
               {usesFirstSeconds % 60 === 0 && usesFirstSeconds >= 60
                 ? `Uses the first ${usesFirstSeconds / 60} min.`
                 : `Uses the first ${usesFirstSeconds} s.`}
             </p>
           ) : lengthHint ? (
-            <p className="text-ui-11p5 leading-snug text-muted-foreground">
+            <p className="text-ui-12 leading-normal text-muted-foreground">
               {lengthHint}
             </p>
           ) : null}
         </div>
       ) : (
-        <div className="grid gap-3">
-          {status.phase === "error" ? (
-            <div className="grid gap-2">
-              <AlertLine>{status.message}</AlertLine>
-              <div className="flex flex-wrap gap-2">
+        <>
+          <div className="flex min-h-[calc(40px*var(--ui-space-scale,1))] flex-wrap items-center gap-x-3 gap-y-2.5">
+            {recording ? (
+              <span className={cn(ROUND, "bg-destructive/15 text-destructive")}>
+                <span className="size-2.5 animate-pulse rounded-full bg-current motion-reduce:animate-none" />
+              </span>
+            ) : (
+              <span className={ROUND}>
+                <HugeiconsIcon
+                  icon={AiSpeechIcon}
+                  strokeWidth={1.75}
+                  className="size-4.5"
+                />
+              </span>
+            )}
+            <span className="min-w-0 flex-1 basis-36">
+              <span className="flex items-center gap-1">
+                <span
+                  id={`${id}-label`}
+                  className="truncate text-ui-14 font-medium text-foreground"
+                >
+                  {recording ? "Recording" : label}
+                </span>
+                {recording ? (
+                  <span className="text-ui-14 tabular-nums text-muted-foreground">
+                    {formatSeconds(source.elapsed)}
+                  </span>
+                ) : hint ? (
+                  <InfoHint>{hint}</InfoHint>
+                ) : null}
+              </span>
+              <span
+                id={`${id}-record-status`}
+                className="block text-pretty text-ui-12 leading-snug text-muted-foreground"
+              >
+                {recording
+                  ? recordHint
+                  : dragging
+                    ? "Drop it here"
+                    : "Drop a file here"}
+              </span>
+            </span>
+            <output aria-live="polite" className="sr-only">
+              {recording ? "Recording" : ""}
+            </output>
+            {recording ? (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label="Stop recording"
+                aria-describedby={`${id}-record-status`}
+                className={cn(
+                  WAY_IN,
+                  "bg-foreground text-background hover:bg-foreground hover:text-background hover:opacity-90 dark:hover:bg-foreground",
+                )}
+                onClick={() => source.stopRecording()}
+              >
+                <HugeiconsIcon icon={StopIcon} />
+                Done
+              </Button>
+            ) : (
+              <span className="flex flex-wrap gap-1.5">
                 <Button
                   type="button"
-                  variant="outline"
-                  size="sm"
+                  variant="ghost"
+                  disabled={disabled}
+                  className={WAY_IN}
+                  title="Upload"
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} />
+                  <span className={WAY_IN_LABEL}>Upload</span>
+                </Button>
+                {recordingSupported() ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={disabled}
+                    className={WAY_IN}
+                    aria-label="Start recording"
+                    title={recordHint}
+                    onClick={() => void source.startRecording()}
+                  >
+                    <MicIcon />
+                    <span className={WAY_IN_LABEL}>Record</span>
+                  </Button>
+                ) : null}
+                {allowHistory ? (
+                  <SourceList
+                    label="History"
+                    disabled={disabled}
+                    icon={
+                      <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} />
+                    }
+                  >
+                    {(close) =>
+                      history.length === 0 ? (
+                        <p className="px-1 text-ui-13 leading-snug text-muted-foreground">
+                          No clips yet. Audio you generate, such as speech or
+                          music, shows up here.
+                        </p>
+                      ) : (
+                        <ul className="hover-scrollbar grid min-w-0 max-h-[calc(260px*var(--ui-space-scale,1))] grid-cols-[minmax(0,1fr)] gap-0.5 overflow-y-auto">
+                          {history.map((clip) => (
+                            <li key={clip.id} className="min-w-0">
+                              <button
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  close();
+                                  onChange(
+                                    clipReference({
+                                      ...clip,
+                                      workflow: clipWorkflow(clip),
+                                    }),
+                                  );
+                                }}
+                                className="flex w-full min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-left text-ui-13 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <span
+                                  className="min-w-0 flex-1 truncate"
+                                  title={clip.prompt}
+                                >
+                                  {clip.prompt}
+                                </span>
+                                <span className="shrink-0 font-mono text-ui-11p5 tabular-nums text-muted-foreground">
+                                  {formatSeconds(clip.duration_s)}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    }
+                  </SourceList>
+                ) : null}
+                {allowSavedVoice ? (
+                  <SourceList
+                    label="Saved voices"
+                    disabled={disabled}
+                    icon={
+                      <HugeiconsIcon icon={UserCircleIcon} strokeWidth={1.75} />
+                    }
+                  >
+                    {(close) => (
+                      <VoicePicker
+                        disabled={disabled}
+                        onSelect={(voice) => {
+                          close();
+                          onChange({
+                            kind: "voice",
+                            id: voice.id,
+                            name: voice.name,
+                            durationS: voice.duration_s,
+                            transcript: voice.transcript,
+                            language: voice.language,
+                          });
+                        }}
+                      />
+                    )}
+                  </SourceList>
+                ) : null}
+              </span>
+            )}
+          </div>
+          {status.phase === "error" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <AlertLine>{status.message}</AlertLine>
+              <span className="flex gap-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className={WAY_IN}
                   onClick={() => {
                     source.dismissError();
                     fileRef.current?.click();
                   }}
                 >
-                  {tab === "record" ? "Upload a file" : "Try another file"}
+                  Choose a file
                 </Button>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
+                  className={cn(WAY_IN, "bg-transparent")}
                   onClick={source.dismissError}
                 >
                   Dismiss
                 </Button>
-              </div>
+              </span>
             </div>
           ) : null}
-          {tabs.length > 1 ? (
-            <SourceTabs
-              ariaLabel={`${label} source`}
-              value={recording ? "record" : tab}
-              onValueChange={setTab}
-              disabled={disabled || recording}
-              tabs={tabs}
-            />
-          ) : null}
-          {tab === "upload" && !recording ? (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => fileRef.current?.click()}
-              className={cn(
-                "flex min-h-[calc(72px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border px-3 text-ui-12 text-muted-foreground transition-colors hover:border-[color-mix(in_oklab,var(--foreground)_calc(30%*var(--contrast-edge-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                dragging &&
-                  "border-[color-mix(in_oklab,var(--foreground)_calc(40%*var(--contrast-edge-gain,1)),transparent)] bg-accent text-foreground",
-              )}
-            >
-              <HugeiconsIcon icon={PlusSignIcon} className="size-5" />
-              <span>Drop audio or choose a file</span>
-            </button>
-          ) : null}
-          {tab === "record" || recording ? (
-            <div className="flex items-center gap-3">
-              <Button
-                type="button"
-                variant={recording ? "destructive" : "outline"}
-                disabled={disabled}
-                onClick={() =>
-                  recording
-                    ? source.stopRecording()
-                    : void source.startRecording()
-                }
-              >
-                {recording ? (
-                  <HugeiconsIcon icon={StopIcon} className="size-4" />
-                ) : (
-                  <MicIcon className="size-4" />
-                )}
-                {recording ? "Stop" : "Record"}
-              </Button>
-              <output
-                aria-live="polite"
-                className="text-ui-12 text-muted-foreground"
-              >
-                {recording ? (
-                  <>
-                    Recording{" "}
-                    <span className="font-mono tabular-nums">
-                      {formatSeconds(source.elapsed)}
-                    </span>
-                  </>
-                ) : (
-                  recordHint
-                )}
-              </output>
-            </div>
-          ) : null}
-          {tab === "history" && !recording ? (
-            history.length === 0 ? (
-              <p className="text-ui-12 leading-snug text-muted-foreground">
-                Clips you make in Audio show up here.
-              </p>
-            ) : (
-              <ul className="hover-scrollbar grid min-w-0 max-h-[calc(196px*var(--ui-space-scale,1))] grid-cols-[minmax(0,1fr)] gap-0.5 overflow-y-auto">
-                {history.map((clip) => (
-                  <li key={clip.id} className="min-w-0">
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() =>
-                        onChange(clipReference({ ...clip, workflow: clipWorkflow(clip) }))
-                      }
-                      className="flex w-full min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-left text-ui-13 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <span className="min-w-0 flex-1 truncate">
-                        {clip.prompt}
-                      </span>
-                      <span className="shrink-0 font-mono text-ui-11p5 tabular-nums text-muted-foreground">
-                        {formatSeconds(clip.duration_s)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )
-          ) : null}
-          {tab === "voice" && !recording ? (
-            <VoicePicker
-              disabled={disabled}
-              onSelect={(voice) =>
-                onChange({
-                  kind: "voice",
-                  id: voice.id,
-                  name: voice.name,
-                  durationS: voice.duration_s,
-                  transcript: voice.transcript,
-                  language: voice.language,
-                })
-              }
-            />
-          ) : null}
-        </div>
+        </>
       )}
     </section>
   );

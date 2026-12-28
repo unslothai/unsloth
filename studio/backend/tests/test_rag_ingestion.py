@@ -165,8 +165,7 @@ def test_ingestion_skips_chunk_write_when_the_document_was_deleted(
 def test_ingestion_skips_an_empty_completion_when_the_document_was_deleted(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """An empty parse takes the other completion path, and must not report a deleted document
-    as indexed or retire the document it was replacing."""
+    """An empty parse must not index a deleted document or retire the one it replaced."""
     path = _write(tmp_path, "empty.txt", "alpha bravo charlie " * 50)
     scope = store.project_scope("P1")
     deleted = {}
@@ -221,8 +220,7 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
 def test_start_ingestion_accepts_precomputed_content_hash(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """A caller that already hashed the file (linked-folder sync) can pass that
-    digest through instead of paying for a second full read of it."""
+    """Linked-folder sync passes a precomputed digest so the file is not fully read twice."""
     path = _write(tmp_path, "doc.txt", "alpha bravo charlie")
     scope = store.kb_scope("K1")
     precomputed = ingestion._sha256_file(path)
@@ -253,8 +251,6 @@ def test_start_ingestion_accepts_precomputed_content_hash(
 def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
     rag_home, stub_embeddings, monkeypatch, owner
 ):
-    """Every upload route already reads the whole file to copy it into the uploads root,
-    so it hashes as it writes and start_ingestion is spared a second full read."""
     import hashlib
     import io
 
@@ -576,6 +572,102 @@ def test_ingestion_empty_doc_reports_failure(rag_home, stub_embeddings, tmp_path
     assert "No extractable text" in events[-1]["error"]
     status = _wait_completed(job_id)
     assert status["status"] == "failed"
+
+
+def test_ingestion_empty_doc_failure_write_keeps_the_held_lock(
+    rag_home, stub_embeddings, monkeypatch, tmp_path
+):
+    # The no-text branch raises inside BEGIN IMMEDIATE so the failed write commits with the lease renewal.
+    held = []
+    real = store.set_document_status
+
+    def record(conn, document_id, status, **kwargs):
+        if status == "failed":
+            held.append(conn.in_transaction)
+        return real(conn, document_id, status, **kwargs)
+
+    monkeypatch.setattr(store, "set_document_status", record)
+    path = _write(tmp_path, "empty.txt", "   \n  ")
+    scope = store.kb_scope("K1")
+    _, job_id = ingestion.start_ingestion(scope, "K1", None, "empty.txt", path)
+    _drain(job_id)
+    assert _wait_completed(job_id)["status"] == "failed"
+    assert held == [True]
+
+
+def test_ingestion_add_chunks_failure_rolls_back_partial_chunks(
+    rag_home, stub_embeddings, monkeypatch, tmp_path
+):
+    import numpy as np
+    from core.rag.chunking import Chunk
+
+    path = _write(tmp_path, "partial.txt", "alpha bravo charlie")
+    scope = store.kb_scope("K_ROLLBACK")
+    conn = rag_db.get_connection()
+    try:
+        doc_id = store.create_document(
+            conn,
+            scope = scope,
+            filename = "partial.txt",
+            sha256 = "a" * 64,
+            kb_id = "K_ROLLBACK",
+            stored_path = path,
+        )
+        job_id = "job-partial-rollback"
+        conn.execute(
+            "INSERT INTO ingestion_jobs (id, document_id, scope, status, stage, progress, created_at) "
+            "VALUES (?, ?, ?, 'running', 'chunking', 0.5, 1)",
+            (job_id, doc_id, scope),
+        )
+        conn.commit()
+
+        chunks = [
+            Chunk(
+                text = "orphaned secret chunk from failed ingest",
+                chunk_index = 0,
+                token_count = 6,
+                page_number = None,
+                source_page_index = None,
+                page_char_start = None,
+                page_char_end = None,
+            ),
+            Chunk(
+                text = "second chunk with mismatched vector dim",
+                chunk_index = 1,
+                token_count = 6,
+                page_number = None,
+                source_page_index = None,
+                page_char_start = None,
+                page_char_end = None,
+            ),
+        ]
+        vectors = [np.zeros(4, dtype = np.float32), np.zeros(5, dtype = np.float32)]
+
+        monkeypatch.setattr(ingestion, "_progress", lambda *a, **k: None)
+        with pytest.raises(Exception):
+            ingestion._finish_document(
+                conn, job_id, scope, doc_id, path, chunks, vectors, None, None
+            )
+
+        # Even if _run marks the document failed on the same connection, no partial chunks commit.
+        store.set_document_status(conn, doc_id, "failed", error = "vector dim mismatch")
+    finally:
+        conn.close()
+
+    conn2 = rag_db.get_connection()
+    try:
+        doc = store.get_document(conn2, doc_id)
+        assert doc["status"] == "failed"
+        assert doc["num_chunks"] == 0
+        assert (
+            conn2.execute(
+                "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (doc_id,)
+            ).fetchone()[0]
+            == 0
+        )
+        assert store.search_lexical(conn2, scope, "orphaned secret", 5) == []
+    finally:
+        conn2.close()
 
 
 @pytest.mark.skipif(

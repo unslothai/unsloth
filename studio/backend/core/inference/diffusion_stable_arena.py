@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps offloaded denoiser weights at fixed VMM addresses so recorded CUDA graphs replay; GGUF or
-other parameter types left to the stock hook"""
+"""Keeps offloaded denoiser weights at fixed VMM addresses for CUDA graph replay; GGUF etc. use the stock hook."""
 
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
+import sys
 import threading
+import time
 import weakref
 from typing import Any, Optional
 
@@ -17,7 +19,6 @@ _ARENA_ATTR = "_unsloth_stable_arena"
 _ALIGN = 512
 _OFF = ("0", "off", "false", "no")
 
-# CUDA driver enums
 _CU_MEM_ALLOCATION_TYPE_PINNED = 1
 _CU_MEM_LOCATION_TYPE_DEVICE = 1
 _CU_MEM_ACCESS_FLAGS_PROT_READWRITE = 3
@@ -98,21 +99,18 @@ def _driver() -> Any:
     return _LIB
 
 
-# Physical bytes mapped through every range, per CUDA ordinal: memory the caching allocator's counters do not see.
+# Physical bytes mapped per CUDA ordinal: the caching allocator's counters do not see them.
 _MAPPED: dict = {}
-# High-water mark of ``_MAPPED`` since the last ``reset_peak_mapped`` (the stable ranges' max_memory_allocated).
 _PEAK_MAPPED: dict = {}
 _MAPPED_LOCK = threading.Lock()
 
 
 def mapped_bytes(device_index: Optional[int]) -> int:
-    """Bytes currently mapped in stable ranges on ``device_index`` (outside ``torch.cuda.memory_allocated``)."""
     with _MAPPED_LOCK:
         return int(_MAPPED.get(device_index, 0))
 
 
 def peak_mapped_bytes(device_index: Optional[int]) -> int:
-    """Most bytes mapped at once on ``device_index`` since the last ``reset_peak_mapped``."""
     with _MAPPED_LOCK:
         return int(max(_PEAK_MAPPED.get(device_index, 0), _MAPPED.get(device_index, 0)))
 
@@ -134,13 +132,43 @@ def _check(rc: int, what: str) -> None:
         raise RuntimeError(f"{what} failed (CUresult {rc})")
 
 
+# On Windows cuMemSetAccess may return NOT_READY while the OS pages; unmapping then is unsafe, so retry.
+_CUDA_ERROR_NOT_READY = 600
+_NOT_READY_MAX_WAIT_S = 2.0
+_NOT_READY_MAX_DELAY_S = 0.016
+
+
+def _retries_not_ready() -> bool:
+    return sys.platform == "win32"
+
+
+def _set_access_settled(lib: Any, va: int, size: int, access: "_AccessDesc") -> int:
+    rc = lib.cuMemSetAccess(va, size, ctypes.byref(access), 1)
+    if rc != _CUDA_ERROR_NOT_READY or not _retries_not_ready():
+        return rc
+    start = time.monotonic()
+    delay, tries = 0.001, 1
+    while rc == _CUDA_ERROR_NOT_READY and time.monotonic() - start < _NOT_READY_MAX_WAIT_S:
+        time.sleep(delay)
+        delay = min(delay * 2, _NOT_READY_MAX_DELAY_S)
+        rc = lib.cuMemSetAccess(va, size, ctypes.byref(access), 1)
+        tries += 1
+    waited = time.monotonic() - start
+    logging.getLogger(__name__).warning(
+        "cuMemSetAccess returned CUDA_ERROR_NOT_READY for a %d MiB range; waited %.0f ms over %d calls, result %d",
+        int(size) >> 20,
+        waited * 1000,
+        tries,
+        rc,
+    )
+    return rc
+
+
 def arena_disabled() -> bool:
     return (os.environ.get(ARENA_ENV) or "").strip().lower() in _OFF
 
 
 class _CudaArray:
-    """A ``__cuda_array_interface__`` over raw device bytes, so ``torch.as_tensor`` wraps them without a copy."""
-
     def __init__(self, ptr: int, nbytes: int) -> None:
         self.__cuda_array_interface__ = {
             "shape": (int(nbytes),),
@@ -153,8 +181,7 @@ class _CudaArray:
 
 
 class VmmArena:
-    """One reserved device VA range of ``nbytes`` (rounded to the allocation granularity) on ``device_index``; physical
-    memory exists only between ``map()`` and ``unmap()``."""
+    """One reserved device VA range; physical memory exists only between ``map()`` and ``unmap()``."""
 
     def __init__(self, nbytes: int, device_index: int) -> None:
         import torch
@@ -198,7 +225,7 @@ class VmmArena:
         ctx = ctypes.c_void_p(0)
         _driver().cuCtxGetCurrent(ctypes.byref(ctx))
         if not ctx.value:
-            # The calling thread has no current context yet: any runtime call on the device makes the primary one current.
+            # Any runtime call on the device makes its primary context current.
             with torch.cuda.device(self.device_index):
                 torch.cuda.current_stream().query()
 
@@ -207,7 +234,6 @@ class VmmArena:
         return self._handle is not None
 
     def map(self) -> Any:
-        """Back the range with new physical memory; returns a uint8 tensor over the whole range."""
         import torch
 
         if self.closed:
@@ -227,22 +253,18 @@ class VmmArena:
             _check(rc, "cuMemCreate")
             try:
                 _check(lib.cuMemMap(self.va, self.size, 0, handle.value, 0), "cuMemMap")
+            except BaseException:
+                lib.cuMemRelease(handle.value)
+                raise
+            try:
                 access = _AccessDesc()
                 access.location.type = _CU_MEM_LOCATION_TYPE_DEVICE
                 access.location.id = self.device_index
                 access.flags = _CU_MEM_ACCESS_FLAGS_PROT_READWRITE
-                rc = lib.cuMemSetAccess(self.va, self.size, ctypes.byref(access), 1)
-                if rc != 0:
-                    lib.cuMemUnmap(self.va, self.size)
-                    _check(rc, "cuMemSetAccess")
-            except Exception:
-                lib.cuMemRelease(handle.value)
-                raise
-            try:
+                _check(_set_access_settled(lib, self.va, self.size, access), "cuMemSetAccess")
                 base = torch.as_tensor(_CudaArray(self.va, self.size), device = self.device)
-            except Exception:
-                # nothing may keep the mapping a failed map() leaves no tensor over: unmap and release it, so the
-                # arena is unmapped and retryable and the caller's stock fallback holds the only copy
+            except BaseException:
+                # Not in self._handle yet, so a later unmap() would miss it.
                 lib.cuMemUnmap(self.va, self.size)
                 lib.cuMemRelease(handle.value)
                 raise
@@ -276,8 +298,7 @@ class VmmArena:
         return flat.as_strided(shape, stride)
 
     def unmap(self) -> None:
-        """Release the physical memory. The caller guarantees no tensor over the range is used again before ``map()``
-        (pending work on the card is waited for here)."""
+        """Tensors in the range are invalid until the next ``map()``."""
         import torch
 
         if self._handle is None:
@@ -289,7 +310,7 @@ class VmmArena:
             self._release_synced(lib)
 
     def _release_synced(self, lib: Any) -> None:
-        """Unmap and release, the card already synchronized with no capture recording."""
+        """The card must already be synchronized, with no capture recording."""
         self._base = None
         _check(lib.cuMemUnmap(self.va, self.size), "cuMemUnmap")
         _check(lib.cuMemRelease(self._handle), "cuMemRelease")
@@ -298,7 +319,7 @@ class VmmArena:
         self.unmaps += 1
 
     def _close_idle(self) -> None:
-        """``close`` for ``release_when_capture_idle``: run under the capture lock with no capture recording."""
+        """Runs under the capture lock with no capture recording."""
         import torch
 
         if self.closed:
@@ -316,9 +337,7 @@ class VmmArena:
                 pass
 
     def close_from_finalizer(self) -> None:
-        """``close`` for weakref finalizers: never blocks on the capture gate (the finalizer's thread may hold its
-        lock). Runs now when no capture records and the lock is free, else at the next gated point; the memory is
-        freed only after a device sync with no capture recording, as ``unmap`` does."""
+        """Never blocks on the capture gate: the finalizer thread may hold the lock."""
         if self.closed:
             return
         from .diffusion_cuda_graph import release_when_capture_idle
@@ -346,7 +365,6 @@ def _plain(t: Any) -> bool:
 
 
 def _inner(t: Any) -> Optional[list]:
-    """A torchao-style wrapper weight's plain inner tensors (``diffusion_memory._wrapper_inner``), else None."""
     from .diffusion_memory import _wrapper_inner
     return _wrapper_inner(t)
 
@@ -356,7 +374,6 @@ def _placeable(t: Any) -> bool:
 
 
 def _pieces(name: str, t: Any) -> list:
-    """(layout key, tensor) for each storage of ``t``: its own data, or a wrapper weight's inner tensors."""
     if _plain(t):
         return [(name, t.data)]
     return [(f"{name}#{attr}", x) for attr, x in (_inner(t) or ())]
@@ -370,11 +387,7 @@ def _set_tensor(owner: Any, leaf: str, kind: str, value: Any) -> None:
 
 
 def _entries(module: Any) -> list:
-    """(qualified name, registrations, kind, tensor) for every parameter and buffer, each tensor once.
-
-    ``registrations`` lists every (owner module, leaf name, qualified name) the tensor is registered under: a buffer
-    shared by several submodules (or names) has one registry slot per registration, and each must point at the placed
-    copy."""
+    """Shared registrations of one tensor are grouped: each must point at the placed copy."""
     out: list = []
     index: dict = {}
     for mod_name, mod in module.named_modules(remove_duplicate = False):
@@ -395,8 +408,6 @@ def _entries(module: Any) -> list:
 
 
 class ModuleArena:
-    """The stable device range of one whole-module offloaded denoiser, installed as the module's own ``to``."""
-
     def __init__(
         self,
         module: Any,
@@ -417,8 +428,7 @@ class ModuleArena:
         self._module = weakref.ref(module)
         self._stock_to = type(module).to
         module.__dict__["to"] = self._to
-        # accelerate's remove_hook_from_module pops ``to`` from the instance (its _accelerate_added_attributes) and
-        # diffusers re-hooks before every render: put it back before the hook's pre-forward onloads the module.
+        # remove_hook_from_module pops the instance ``to``; restore it before the onload.
         self._reinstall_handle = module.register_forward_pre_hook(self._reinstall)
         weakref.finalize(module, ModuleArena._finalize, self.__dict__)
 
@@ -440,9 +450,7 @@ class ModuleArena:
                 pass
 
     def detach(self) -> None:
-        """Give the module its stock onload back and close the range. Detached while the weights still live in the
-        range (graphing stopped mid-render), it stops placing at once and finishes on the offload that moves them
-        out, so the range is never left mapped."""
+        """While weights still sit in the range, closing waits for their offload."""
         module = self._module()
         if self.arena is not None and module is not None and self._referenced(module):
             self.failed = self.failed or "detached"
@@ -462,7 +470,6 @@ class ModuleArena:
             self.arena = None
 
     def retire(self) -> None:
-        """Restore the stock onload; detach waits for the offload that takes mapped weights home."""
         self.retiring = True
         module = self._module()
         if (
@@ -489,8 +496,7 @@ class ModuleArena:
                     else 0
                 )
                 slot = (offset, tuple(t.shape), tuple(t.stride()), t.dtype, span)
-                # Every registration name of a shared tensor maps to its one slot: Module.to() moves each
-                # registration on its own, so after an offload they come back as separate (equal) host copies.
+                # Shared registrations map to one slot; Module.to() would make separate copies.
                 suffix = key[len(name) :]
                 for _owner, _leaf, qual in regs:
                     layout[qual + suffix] = slot
@@ -499,8 +505,7 @@ class ModuleArena:
         self.arena = VmmArena(max(offset, _ALIGN), self.device.index)
 
     def _stale(self, entries: list) -> bool:
-        """Whether a placeable host weight has no slot of its shape, stride and dtype in the layout, or a slot outlived
-        its weight (an unloaded adapter): a removed piece must not keep its share of the range mapped."""
+        """Stale if a placeable host weight lacks a matching slot, or a slot outlived its weight (removed adapter)."""
         assert self.layout is not None
         seen: set = set()
         for name, regs, _kind, whole in entries:
@@ -544,7 +549,7 @@ class ModuleArena:
 
         entries = _entries(module)
         if self.layout is not None and self._stale(entries):
-            # Host weights changed (adapter, dtype, shape): re-lay out, else the stale range stays mapped beside them.
+            # Re-lay out, else the stale range stays mapped beside the changed host weights.
             if self.arena is not None:
                 self.arena.close()
             self.arena = None
@@ -567,8 +572,7 @@ class ModuleArena:
                 for slot, (_, t) in zip(slots, pieces)
             ):
                 continue
-            # A slot already filled by another registration of a once-shared buffer is reused only when the copies
-            # still hold the same values; otherwise this one keeps the stock move.
+            # Reuse a filled slot only if copies hold equal values; else use the stock move.
             if any(
                 slot[0] in filled and not torch.equal(filled[slot[0]][0], t)
                 for slot, (_, t) in zip(slots, pieces)
@@ -577,8 +581,7 @@ class ModuleArena:
             views = []
             for slot, (_, t) in zip(slots, pieces):
                 if slot[0] in filled:
-                    # the same view object: the registrations share one tensor again, as on the first onload, so the
-                    # graph's placement fingerprint (one entry per tensor) does not change
+                    # Same view keeps the graph's per-tensor placement fingerprint unchanged.
                     views.append(filled[slot[0]][1])
                     continue
                 view = self.arena.view(slot[0], slot[1], slot[3], slot[2])
@@ -589,7 +592,6 @@ class ModuleArena:
                 for owner, leaf, _qual in regs:
                     _set_tensor(owner, leaf, kind, views[0])
             else:
-                # a wrapper weight is rebuilt over its placed inner tensors and swapped in, as Module.to moves it
                 names, ctx = whole.__tensor_flatten__()
                 rebuilt = type(whole).__tensor_unflatten__(
                     dict(zip(names, views)), ctx, whole.shape, whole.stride()
@@ -625,8 +627,7 @@ class ModuleArena:
             == self.device.index
         ):
             try:
-                # accelerate calls ``to`` on every forward (its device check compares "cuda" with "cuda:0"): only a
-                # module whose weights are on the host is placed
+                # accelerate calls to() each forward (cuda vs cuda:0); place only host weights.
                 if self._on_host(module):
                     self._onload(module, True)
                     self.stats["onloads"] += 1
@@ -645,7 +646,6 @@ class ModuleArena:
         return out
 
     def _release(self, module: Any) -> None:
-        """Unmap the range once no tensor of the module lives in it (its weights went back to the host)."""
         if self.arena is None or not self.arena.mapped or self._referenced(module):
             return
         self.arena.unmap()
@@ -666,7 +666,7 @@ def attach(
     device: Any = None,
     logger: Any = None,
 ) -> tuple:
-    """``(arena, None)`` when ``module``'s onloads will land in one stable range from now on, else ``(None, why)``."""
+    """``(arena, None)`` on success, else ``(None, why)``."""
     if arena_disabled():
         return None, f"disabled by {ARENA_ENV}=0"
     existing = module.__dict__.get(_ARENA_ATTR)
@@ -702,13 +702,6 @@ def arena_of(module: Any) -> Optional[ModuleArena]:
         return None
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Block offload: stable addresses for the resident groups a prompt encode streams and pins again.
-#
-# The stock re-pin after an encode release lands at new allocator addresses, re-recording the step graph every new
-# prompt. A reserved range per group unmaps on release and remaps at the same addresses, so the step keeps replaying.
-# Opt out with UNSLOTH_DIFFUSION_GROUP_REPIN_RANGE=0.
-
 REPIN_ENV = "UNSLOTH_DIFFUSION_GROUP_REPIN_RANGE"
 _REPIN_ATTR = "_unsloth_repin_range"
 _REPIN_WANTED = "_unsloth_repin_wanted"
@@ -720,8 +713,7 @@ def repin_disabled() -> bool:
 
 
 def want_stable_repin(module: Any) -> Optional[str]:
-    """Mark ``module`` (a block-offloaded denoiser whose step records a graph) so its group re-pins land in stable
-    ranges from now on. Returns why not, else None."""
+    """Returns why not, else None."""
     if repin_disabled():
         return f"disabled by {REPIN_ENV}=0"
     try:
@@ -752,8 +744,7 @@ def want_stable_repin(module: Any) -> Optional[str]:
 
 
 def drop_stable_repin(module: Any) -> None:
-    """Graphing stopped for ``module``: later re-pins move the stock way. A mapped range is unmapped by the next
-    release as before; the address ranges themselves go with the module."""
+    """Later re-pins use the stock move; mapped ranges unmap on release."""
     try:
         module.__dict__.pop(_REPIN_WANTED, None)
     except Exception:  # noqa: BLE001
@@ -776,7 +767,6 @@ def repin_stats(module: Any) -> Optional[dict]:
 
 
 def _host_pieces(t: Any) -> Optional[list]:
-    """(attr or None, plain tensor) for each storage of a host copy, else None (a type the range cannot hold)."""
     if _plain(t):
         return [(None, t.data)]
     inner = _inner(t)
@@ -790,8 +780,7 @@ def _span(t: Any) -> int:
 
 
 class GroupRange:
-    """The reserved device range of one offload group's resident copy: ``layout[i]`` holds the (offset, shape, stride,
-    dtype) of each storage of the group's i-th tensor, fixed at the first re-pin."""
+    """``layout[i]``: (offset, shape, stride, dtype) per storage of the group's i-th tensor."""
 
     def __init__(self, layout: dict, nbytes: int, device_index: int) -> None:
         self.layout = layout
@@ -820,7 +809,6 @@ def _close_ranges(ranges: list) -> None:
 
 
 def _range_for(owner: Any, group: Any, sources: list, device: Any) -> Optional[GroupRange]:
-    """``group``'s range, built on first use from the host copies ``sources`` (index -> tensor) it places."""
     offset = 0
     layout: dict = {}
     for i, src in sources:
@@ -837,9 +825,9 @@ def _range_for(owner: Any, group: Any, sources: list, device: Any) -> Optional[G
     rng = getattr(group, "__dict__", {}).get(_REPIN_ATTR)
     if rng is not None:
         if rng.layout == layout or rng.arena.mapped:
-            # unchanged, or still holding weights (a release that could not move them all out): reused as is
+            # unchanged, or still holding weights: reused as is
             return rng
-        # Host tensors changed (LoRA, dtype, shape): re-lay out, else the stale range stays mapped beside them.
+        # Re-lay out, else the stale range stays mapped beside the changed host tensors.
         rng.arena.close()
         group.__dict__.pop(_REPIN_ATTR, None)
         if held is not None and rng in held:
@@ -852,7 +840,7 @@ def _range_for(owner: Any, group: Any, sources: list, device: Any) -> Optional[G
         return None
     rng = GroupRange(layout, offset, device.index)
     group.__dict__[_REPIN_ATTR] = rng
-    # The ranges outlive any one group object only as long as the denoiser does.
+    # The ranges live as long as the denoiser, not one group object.
     if held is None:
         held = []
         owner.__dict__["_unsloth_repin_ranges"] = held
@@ -873,10 +861,7 @@ def pin_group_in_range(
     device: Any,
     swap_wrapper: Any,
 ) -> set:
-    """Place ``group``'s ``tensors`` for which ``pending`` holds (not on the card yet) into its stable range, copied
-    from ``host_of(t)`` (queued on the current stream: the caller synchronizes). The range is laid out over the
-    tensors pending at the first re-pin (a tied tensor another group placed takes no room here); a slot is keyed on
-    the tensor's position in ``tensors``. Returns the ids placed; the caller moves the rest the stock way."""
+    """The caller must synchronize; returns the placed ids, the others need the stock move."""
     import torch
 
     device = torch.device(device)
@@ -889,7 +874,7 @@ def pin_group_in_range(
     rng.arena.map()
     stats = owner.__dict__.get(_REPIN_STATS)
     placed: set = set()
-    undo: list = []  # how to point each tensor installed so far back at its original storage
+    undo: list = []
     try:
         for i, t, src in todo:
             slots = rng.layout.get(i)
@@ -938,8 +923,7 @@ def pin_group_in_range(
 
 
 def release_group_range(owner: Any, group: Any, tensors: list) -> bool:
-    """After ``group`` streamed again (its tensors back on their host copies): unmap its range. False when a tensor
-    still lives in it (the memory then stays until the next re-pin reuses it)."""
+    """False if a tensor still lives in the range."""
     rng = getattr(group, "__dict__", {}).get(_REPIN_ATTR)
     if rng is None or not rng.arena.mapped:
         return True

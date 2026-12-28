@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dataset utilities for format detection, conversion, and template application. Entry points: check_dataset_format (lightweight check whether manual mapping is needed, for the frontend), format_dataset (detects and normalizes dataset formats) and format_and_template_dataset (end-to-end processing with chat template). Internal utilities live in format_detection, format_conversion, chat_templates, vlm_processing, data_collators and model_mappings."""
-
 import inspect
 
 from .format_detection import (
@@ -10,13 +8,18 @@ from .format_detection import (
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
     detect_custom_format_heuristic,
+    has_message_prompt_completion,
     is_plain_text_dataset,
     detect_video_columns,
     detect_video_structure,
     video_sample,
+    first_cell,
+    is_image_chat,
+    is_text_chat,
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
+    AmbiguousImageNameError,
     standardize_chat_format,
     convert_chatml_to_alpaca,
     convert_alpaca_to_chatml,
@@ -25,148 +28,36 @@ from .format_conversion import (
     convert_sharegpt_with_images_to_vlm_format,
     convert_video_to_vlm_format,
     own_message_videos,
+    require_own_message_images,
+    name_vision_turns,
     normalize_chatml_roles,
+    normalize_pair_roles,
 )
 from .chat_templates import (
     _custom_prompt_template_error,
     apply_chat_template_to_dataset,
     get_dataset_info_summary,
     get_tokenizer_chat_template,
+    takes_system_beside_image,
     DEFAULT_ALPACA_TEMPLATE,
+    STUDIO_ALPACA_CHAT_TEMPLATE,
 )
-from .cells import cell_text, cell_turns, message_list_columns, unwrap_message_column
+from .cells import (
+    cell_text,
+    cell_turns,
+    join_question_options,
+    message_list_columns,
+    system_column,
+    unwrap_message_column,
+)
 from .raw_text import prepare_raw_text_dataset
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 from .vlm_processing import generate_smart_vlm_instruction
-from .data_collators import DeepSeekOCRDataCollator, VLMDataCollator
+from .data_collators import DeepSeekOCRDataCollator
 from .model_mappings import TEMPLATE_TO_MODEL_MAPPER
 from loggers import get_logger
 
 logger = get_logger(__name__)
-
-
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
-    """check whether frontend column mapping is required without processing the dataset."""
-    columns = (
-        list(dataset.column_names)
-        if hasattr(dataset, "column_names")
-        else list(next(iter(dataset)).keys())
-    )
-
-    multimodal_info = detect_multimodal_dataset(dataset)
-    is_audio = multimodal_info.get("is_audio", False)
-
-    audio_fields = {
-        "is_audio": is_audio,
-        "detected_audio_column": multimodal_info.get("detected_audio_column"),
-        "detected_speaker_column": multimodal_info.get("detected_speaker_column"),
-    }
-
-    if is_vlm:
-        vlm_structure = detect_vlm_dataset_structure(dataset)
-        requires_mapping = vlm_structure["format"] == "unknown"
-
-        warning = None
-        if requires_mapping:
-            img_col = vlm_structure.get("image_column")
-            txt_col = vlm_structure.get("text_column")
-            missing = []
-            if not img_col:
-                missing.append("image")
-            if not txt_col:
-                missing.append("text")
-            if missing:
-                warning = (
-                    f"Could not auto-detect {' or '.join(missing)} column. "
-                    "Please assign image and text columns manually."
-                )
-
-        return {
-            "requires_manual_mapping": requires_mapping,
-            "detected_format": vlm_structure["format"],
-            "columns": columns,
-            "suggested_mapping": None,
-            "detected_image_column": vlm_structure.get("image_column"),
-            "detected_text_column": vlm_structure.get("text_column"),
-            "is_image": multimodal_info["is_image"],
-            "multimodal_columns": multimodal_info.get("multimodal_columns"),
-            "warning": warning,
-            **audio_fields,
-        }
-
-    if is_audio:
-        detected_audio = multimodal_info.get("detected_audio_column")
-        detected_text = multimodal_info.get("detected_text_column")
-        needs_mapping = not detected_audio or not detected_text
-        return {
-            "requires_manual_mapping": needs_mapping,
-            "detected_format": "audio",
-            "columns": columns,
-            "suggested_mapping": None,
-            "detected_image_column": None,
-            "detected_text_column": multimodal_info.get("detected_text_column"),
-            "is_image": False,
-            "multimodal_columns": multimodal_info.get("audio_columns"),
-            **audio_fields,
-        }
-
-    detected = detect_dataset_format(dataset)
-
-    if detected["format"] == "unknown":
-        heuristic_mapping = detect_custom_format_heuristic(dataset)
-        if heuristic_mapping:
-            return {
-                "requires_manual_mapping": False,
-                "detected_format": "custom_heuristic",
-                "columns": columns,
-                "suggested_mapping": heuristic_mapping,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                **audio_fields,
-            }
-        elif is_pretokenized_dataset(dataset):
-            return {
-                "requires_manual_mapping": False,
-                "detected_format": PRETOKENIZED_FORMAT,
-                "columns": columns,
-                "suggested_mapping": None,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                **audio_fields,
-            }
-        else:
-            return {
-                "requires_manual_mapping": True,
-                "detected_format": "unknown",
-                "columns": columns,
-                "suggested_mapping": None,
-                "detected_image_column": None,
-                "detected_text_column": None,
-                "is_image": multimodal_info["is_image"],
-                "multimodal_columns": multimodal_info.get("multimodal_columns"),
-                "warning": (
-                    f"Could not auto-detect column roles for columns: {columns}. "
-                    "Please assign roles manually, or use AI Assist."
-                ),
-                **audio_fields,
-            }
-
-    return {
-        "requires_manual_mapping": False,
-        "detected_format": detected["format"],
-        "columns": columns,
-        "suggested_mapping": None,
-        "detected_image_column": None,
-        "detected_text_column": None,
-        "chat_column": detected.get("chat_column"),
-        "is_image": multimodal_info["is_image"],
-        "multimodal_columns": multimodal_info.get("multimodal_columns"),
-        **audio_fields,
-    }
 
 
 # Normalise any format-specific role to canonical chatml (user/assistant/system)
@@ -223,6 +114,7 @@ def _apply_user_mapping(
     message_columns = _mapped_message_columns(dataset, column_roles)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -273,7 +165,6 @@ def _apply_template_mapping(
     meta: dict,
     batch_size: int = 1000,
 ):
-    """Apply advisor-driven mapping for non-conversational datasets: groups columns by assigned role (system/user/assistant), concatenates values within each role into one message, and injects an optional system prompt ahead of any system column. Label mapping converts integer labels to human-readable strings. Returns a dataset with a single 'conversations' column."""
     system_prompt = meta.get("__system_prompt", "")
     label_mapping = meta.get("__label_mapping", {})  # {col: {int_str: label_str}}
 
@@ -292,6 +183,7 @@ def _apply_template_mapping(
     )
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -360,6 +252,7 @@ def _apply_user_mapping_alpaca(
             cols_for[alpaca_field].append(col_name)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         instructions, inputs, outputs = [], [], []
         for i in range(num):
@@ -411,6 +304,9 @@ def format_dataset(dataset, *args, **kwargs):
         info["dataset"] = normalize_chatml_roles(
             info["dataset"], info["chat_column"], bound.arguments["batch_size"]
         )
+    # SFTTrainer reads these two before the chat column and "text".
+    if has_message_prompt_completion(info["dataset"]):
+        info["dataset"] = normalize_pair_roles(info["dataset"], bound.arguments["batch_size"])
     return info
 
 
@@ -442,13 +338,36 @@ def _format_dataset(
 
     multimodal_info = detect_multimodal_dataset(dataset)
 
-    if format_type == "auto" and not custom_format_mapping and is_plain_text_dataset(dataset):
+    if hasattr(dataset, "__len__") and len(dataset) == 0:
+        return {
+            "dataset": dataset,
+            "detected_format": "unknown",
+            "final_format": "unknown",
+            "chat_column": None,
+            "is_standardized": False,
+            "requires_manual_mapping": True,
+            "is_image": multimodal_info["is_image"],
+            "multimodal_info": multimodal_info,
+            "warnings": ["Dataset has no rows."],
+        }
+
+    auto_raw = (
+        format_type == "auto" and not custom_format_mapping and is_plain_text_dataset(dataset)
+    )
+    if auto_raw:
         # Matches the preview's "raw" verdict; auto would otherwise fail as "unknown".
         format_type = "raw"
 
     if format_type == "raw":
+        # Explicit "raw" already gets EOS from the trainer / MLXTrainingConfig.append_eos.
         raw_result = prepare_raw_text_dataset(
-            dataset, split_name = split_name, text_column = raw_text_column
+            dataset,
+            split_name = split_name,
+            # A processor without Unsloth's patch (MLX VLM) keeps eos_token on its inner tokenizer.
+            eos_token = getattr(tokenizer, "eos_token", None)
+            or getattr(getattr(tokenizer, "tokenizer", None), "eos_token", None),
+            append_eos = auto_raw,
+            text_column = raw_text_column,
         )
         return {
             "dataset": raw_result.dataset,
@@ -591,7 +510,16 @@ def _format_dataset(
                     message_columns = _mapped_message_columns(dataset, custom_mapping)
 
                     def _apply_auto_mapping(examples):
+                        examples = join_question_options(examples, custom_mapping)
                         conversations = []
+                        # SFTTrainer reads these columns first; keep both sides as chat messages.
+                        pair = {}
+                        if (
+                            {"prompt", "completion"} <= message_columns
+                            and custom_mapping.get("prompt") == "user"
+                            and custom_mapping.get("completion") == "assistant"
+                        ):
+                            pair = {"prompt": [], "completion": []}
                         num_examples = len(examples[list(examples.keys())[0]])
 
                         all_columns = set(examples.keys())
@@ -605,20 +533,25 @@ def _format_dataset(
                         for i in range(num_examples):
                             convo = []
                             for target_role in ["system", "user", "assistant"]:
+                                if pair and target_role == "assistant":
+                                    boundary = len(convo)
                                 for col_name, role in custom_mapping.items():
                                     if role == target_role and col_name in examples:
                                         convo.extend(
-                                            turn
-                                            for turn in cell_turns(
+                                            cell_turns(
                                                 examples[col_name][i],
                                                 role,
                                                 empty_is_messages = col_name in message_columns,
                                             )
-                                            if turn.get("tool_calls") or turn["content"].strip()
                                         )
-                            conversations.append(convo)
+                            conversations.append(
+                                [t for t in convo if t.get("tool_calls") or t["content"].strip()]
+                            )
+                            if pair:
+                                pair["prompt"].append(convo[:boundary])
+                                pair["completion"].append(convo[boundary:])
 
-                        return {**preserved_columns, "conversations": conversations}
+                        return {**preserved_columns, **pair, "conversations": conversations}
 
                     try:
                         dataset = dataset.map(
@@ -705,12 +638,19 @@ def _format_dataset(
                         chat_column = detected["chat_column"],
                     )
 
+                conversion_stats = {}
                 converted = convert_chatml_to_alpaca(
                     dataset,
                     batch_size,
                     num_proc,
                     chat_column = detected["chat_column"],
+                    stats = conversion_stats,
                 )
+                if conversion_stats.get("dropped"):
+                    warnings.append(
+                        f"Dropped {conversion_stats['dropped']:,} of "
+                        f"{conversion_stats['conversations']:,} conversations with no assistant response"
+                    )
                 return {
                     "dataset": converted,
                     "detected_format": detected["format"],
@@ -720,7 +660,7 @@ def _format_dataset(
                     "requires_manual_mapping": False,
                     "is_image": multimodal_info["is_image"],
                     "multimodal_info": multimodal_info,
-                    "warnings": [],
+                    "warnings": warnings,
                 }
             except Exception as e:
                 warnings.append(f"Failed to convert chat dataset to Alpaca: {e}")
@@ -862,6 +802,42 @@ def _format_dataset(
 _FORMAT_DATASET_SIGNATURE = inspect.signature(_format_dataset)
 
 
+def _tokenizer_adds_bos(tokenizer) -> bool:
+    """True when tokenizing plain text prepends <bos> (Gemma 1-3), False when it does not (Gemma 4)."""
+    inner = getattr(tokenizer, "tokenizer", None) or tokenizer
+    bos_token_id = getattr(inner, "bos_token_id", None)
+    if bos_token_id is None:
+        return False
+    try:
+        input_ids = inner("a")["input_ids"]
+    except Exception:
+        return False
+    return len(input_ids) > 0 and input_ids[0] == bos_token_id
+
+
+def _split_vlm_instruction(
+    dataset,
+    instruction,
+    text_column,
+    image_column,
+    dataset_name,
+    fallback_instruction = None,
+):
+    """The fixed instruction this split trains on, reported so a separate eval split gets the same one; None keeps per-row questions."""
+    if instruction is not None:
+        return instruction
+    info = generate_smart_vlm_instruction(
+        dataset,
+        text_column = text_column,
+        image_column = image_column,
+        dataset_name = dataset_name,
+        fallback_instruction = fallback_instruction,
+    )
+    if info["instruction"] is not None:
+        logger.info(f"📝 Using {info['instruction_type']} instruction: '{info['instruction']}'")
+    return info["instruction"]
+
+
 def format_and_template_dataset(
     dataset,
     model_name,
@@ -897,8 +873,11 @@ def format_and_template_dataset(
     split_name = None,
     raw_text_column = None,
     dataset_revision = None,
+    vlm_fallback_instruction = None,
+    prefer_native_alpaca = False,
+    seed = 3407,
 ):
-    """Combines format_dataset and apply_chat_template_to_dataset, for UI workflows where one call does everything. custom_prompt_template is retained for signature compatibility; non-None values are rejected because Studio cannot persist a matching inference template. Returns {dataset (with a 'text' column), detected_format, final_format, success, requires_manual_mapping, warnings, errors, summary}."""
+    """Non-None custom_prompt_template is rejected: Studio cannot persist a matching inference template."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
 
     install_tokenizer_fingerprint()
@@ -921,8 +900,27 @@ def format_and_template_dataset(
     if is_vlm:
         warnings = []
         errors = []
+        if dataset_revision is None:
+            from hub.utils.dataset_cache import processed_dataset_commit
+
+            # A processed-cache run has no revision pin; its rows' build dir names their commit.
+            dataset_revision = processed_dataset_commit(dataset, dataset_name)
 
         multimodal_info = detect_multimodal_dataset(dataset)
+        first = next(iter(dataset), None)
+        if not isinstance(first, dict):
+            first = {}
+        roles = custom_format_mapping or {}
+        vlm_structure = None
+        mapping_error = None
+
+        system_col = system_column([c for c in first if roles.get(c) in (None, "system")])
+        if system_col and tokenizer is not None and not takes_system_beside_image(tokenizer):
+            warnings.append(
+                f"Left out the '{system_col}' column: this model's chat template does not take it next to an image"
+            )
+            logger.warning(warnings[-1])
+            system_col = None
 
         if custom_format_mapping:
             user_vlm_image_column = None
@@ -951,8 +949,7 @@ def format_and_template_dataset(
                 ),
                 None,
             )
-            first = next(iter(dataset), None)
-            probe = video_sample(dataset, first) if isinstance(first, dict) else {}
+            probe = video_sample(dataset, first)
             mapped_video = (
                 user_vlm_image_column
                 and user_vlm_text_column
@@ -974,6 +971,7 @@ def format_and_template_dataset(
                         instruction = vlm_instruction,
                         dataset_name = dataset_name,
                         dataset_revision = dataset_revision,
+                        system_column = system_col,
                     )
                 except Exception as e:
                     errors.append(f"Failed to convert the mapped video + text columns: {e}")
@@ -1004,16 +1002,45 @@ def format_and_template_dataset(
                     "errors": [],
                 }
 
-            if user_vlm_image_column and user_vlm_text_column:
+            if (
+                user_vlm_image_column in first
+                and user_vlm_text_column in first
+                and is_image_chat(
+                    first_cell(dataset, user_vlm_text_column, 100),
+                    user_vlm_image_column,
+                    user_vlm_text_column,
+                    ("text", "image"),
+                )
+            ):
+                vlm_structure = {
+                    "format": "sharegpt_with_images",
+                    "needs_conversion": True,
+                    "image_column": user_vlm_image_column,
+                    "text_column": None,
+                    "messages_column": user_vlm_text_column,
+                }
+            elif user_vlm_image_column and user_vlm_text_column:
                 try:
+                    instruction = _split_vlm_instruction(
+                        dataset,
+                        vlm_instruction,
+                        user_vlm_text_column,
+                        user_vlm_image_column,
+                        dataset_name,
+                        fallback_instruction = vlm_fallback_instruction,
+                    )
                     dataset = convert_to_vlm_format(
                         dataset,
-                        instruction = vlm_instruction,
+                        instruction = instruction,
                         text_column = user_vlm_text_column,
                         image_column = user_vlm_image_column,
                         dataset_name = dataset_name,
                         progress_callback = progress_callback,
+                        dataset_revision = dataset_revision,
+                        seed = seed,
+                        system_column = system_col,
                     )
+                    require_own_message_images(dataset)
                     warnings.append(
                         f"Applied user VLM mapping: image='{user_vlm_image_column}', text='{user_vlm_text_column}'"
                     )
@@ -1026,18 +1053,32 @@ def format_and_template_dataset(
                         "is_vlm": True,
                         "is_image": True,
                         "multimodal_info": multimodal_info,
+                        "vlm_instruction": instruction,
                         "success": True,
                         "requires_manual_mapping": False,
                         "warnings": warnings,
                         "errors": [],
                     }
+                except AmbiguousImageNameError as e:
+                    # Auto-detection could train on another column and hide this.
+                    errors.append(str(e))
+                    return {
+                        "dataset": dataset,
+                        "detected_format": "user_mapped",
+                        "final_format": "vlm_conversion_failed",
+                        "is_vlm": True,
+                        "success": False,
+                        "requires_manual_mapping": True,
+                        "warnings": warnings,
+                        "errors": errors,
+                    }
                 except Exception as e:
                     # User mapping failed; fall back to auto-detection (handles stale cached mappings).
-                    warnings.append(
+                    mapping_error = (
                         f"User VLM mapping (image='{user_vlm_image_column}', "
-                        f"text='{user_vlm_text_column}') failed: {e} — "
-                        f"falling back to auto-detection"
+                        f"text='{user_vlm_text_column}') failed: {e}"
                     )
+                    warnings.append(f"{mapping_error} — falling back to auto-detection")
                     logger.info(f"⚠️ User VLM mapping failed, falling back to auto-detection...")
                     custom_format_mapping = None
             else:
@@ -1055,11 +1096,12 @@ def format_and_template_dataset(
                     "errors": errors,
                 }
 
-        vlm_structure = detect_vlm_dataset_structure(dataset)
+        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset)
+        instruction = None
 
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
-                dataset = convert_llava_to_vlm_format(dataset)
+                dataset = convert_llava_to_vlm_format(dataset, system_column = system_col)
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
                 )
@@ -1088,6 +1130,9 @@ def format_and_template_dataset(
                     messages_column = vlm_structure["messages_column"],
                     dataset_name = dataset_name,
                     progress_callback = progress_callback,
+                    dataset_revision = dataset_revision,
+                    system_column = system_col,
+                    tokenizer = tokenizer,
                 )
                 warnings.append("Converted from ShareGPT+image format to standard VLM format")
             except Exception as e:
@@ -1135,6 +1180,7 @@ def format_and_template_dataset(
                     video_columns = vlm_structure.get("video_columns"),
                     dataset_name = dataset_name,
                     dataset_revision = dataset_revision,
+                    system_column = system_col,
                 )
             except Exception as e:
                 errors.append(f"Failed to convert video + text rows to VLM format: {e}")
@@ -1158,6 +1204,27 @@ def format_and_template_dataset(
                 "dataset": dataset,
                 "detected_format": "unknown",
                 "final_format": "vlm_unknown",
+                "is_vlm": True,
+                "success": False,
+                "requires_manual_mapping": True,
+                "warnings": warnings,
+                "errors": errors,
+            }
+
+        elif (
+            vlm_structure["format"] == "unknown"
+            and mapping_error
+            and not any(
+                isinstance(first.get(col), list) and not is_text_chat(first[col])
+                for col in ("messages", "conversations")
+            )
+        ):
+            # Only turns that hold their pictures train as they are; the rest would run without one.
+            errors.append(mapping_error)
+            return {
+                "dataset": dataset,
+                "detected_format": "user_mapped",
+                "final_format": "vlm_conversion_failed",
                 "is_vlm": True,
                 "success": False,
                 "requires_manual_mapping": True,
@@ -1204,13 +1271,24 @@ def format_and_template_dataset(
                 }
 
             try:
+                instruction = _split_vlm_instruction(
+                    dataset,
+                    vlm_instruction,
+                    vlm_text_column,
+                    vlm_image_column,
+                    dataset_name,
+                    fallback_instruction = vlm_fallback_instruction,
+                )
                 dataset = convert_to_vlm_format(
                     dataset,
-                    instruction = vlm_instruction,
+                    instruction = instruction,
                     text_column = vlm_text_column,
                     image_column = vlm_image_column,
                     dataset_name = dataset_name,
                     progress_callback = progress_callback,
+                    dataset_revision = dataset_revision,
+                    seed = seed,
+                    system_column = system_col,
                 )
 
                 if vlm_instruction:
@@ -1254,8 +1332,25 @@ def format_and_template_dataset(
                 }
             warnings.append("Dataset already in standard VLM messages format")
 
+        try:
+            require_own_message_images(
+                dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
+            )
+        except Exception as e:
+            errors.append(f"Failed to read the images of VLM messages rows: {e}")
+            return {
+                "dataset": dataset,
+                "detected_format": vlm_structure["format"],
+                "final_format": "vlm_conversion_failed",
+                "is_vlm": True,
+                "success": False,
+                "requires_manual_mapping": True,
+                "warnings": warnings,
+                "errors": errors,
+            }
+
         return {
-            "dataset": dataset,
+            "dataset": name_vision_turns(dataset, system_column = system_col),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",
@@ -1263,6 +1358,8 @@ def format_and_template_dataset(
             "is_image": multimodal_info["is_image"],
             "multimodal_info": multimodal_info,
             "vlm_structure": vlm_structure,
+            # The fixed user prompt of every row (None for per-row questions), for the eval split to reuse.
+            "vlm_instruction": instruction,
             "success": True,
             "requires_manual_mapping": False,
             "warnings": warnings,
@@ -1310,16 +1407,32 @@ def format_and_template_dataset(
             progress_callback(
                 status_message = f"Applying chat template to {detected} ({n_rows:,} rows)..."
             )
-        # Gemma emits a leading <bos>, stripped for text-only chatml/sharegpt.
+        # Gemma's template <bos> is stripped for text-only chat only if the tokenizer adds it back.
         is_alpaca = format_type == "alpaca" or (
             format_type == "auto" and dataset_info["detected_format"] == "alpaca"
         )
+        # Explicit Alpaca selects the legacy serialization, including mapped or converted rows.
+        chat_template = getattr(tokenizer, "chat_template", None)
+        native_alpaca = bool(
+            prefer_native_alpaca
+            and format_type == "auto"
+            and dataset_info["detected_format"] == "alpaca"
+            and not custom_format_mapping
+            and chat_template
+            and chat_template != STUDIO_ALPACA_CHAT_TEMPLATE
+        )
         is_gemma = "gemma" in model_name.lower()
-        if is_gemma and not dataset_info["is_image"] and not is_alpaca:
+        if (
+            is_gemma
+            and not dataset_info["is_image"]
+            and (not is_alpaca or native_alpaca)
+            and _tokenizer_adds_bos(tokenizer)
+        ):
             remove_bos_prefix = True
         template_result = apply_chat_template_to_dataset(
             dataset_info = dataset_info,
             tokenizer = tokenizer,
+            native_alpaca = native_alpaca,
             model_name = model_name,
             custom_prompt_template = custom_prompt_template,
             add_eos_token = add_eos_token,
@@ -1349,6 +1462,7 @@ def format_and_template_dataset(
 
         return {
             "dataset": template_result["dataset"],
+            "dataset_template": template_result.get("dataset_template"),
             "detected_format": dataset_info["detected_format"],
             "final_format": final_format,
             "chat_column": dataset_info.get("chat_column"),

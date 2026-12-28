@@ -24,11 +24,10 @@ def _shared_setup_2(monkeypatch):
         mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: b"\x00\x00" * 16000
     )
     monkeypatch.setattr(mtmd_mod, "_pcm_to_wav_bytes", lambda pcm: b"RIFFwav")
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", staticmethod(lambda *a, **k: 20))
 
 
 class _FakeProcess:
-    """A child that stays alive until terminated, and can refuse SIGTERM."""
-
     _next_pid = 9000
 
     def __init__(self, ignores_sigterm = False):
@@ -61,7 +60,6 @@ class _FakeProcess:
 
 @pytest.fixture
 def spawned(monkeypatch):
-    """Capture the child a load spawns, with the PID registry stubbed out."""
     made = []
     adopted, forgotten = [], []
 
@@ -79,12 +77,12 @@ def spawned(monkeypatch):
     monkeypatch.setattr(
         MtmdSttSidecar, "_ensure_model_downloaded", lambda self, model_id: ("m.gguf", "p.gguf")
     )
+    monkeypatch.setattr(MtmdSttSidecar, "_read_server_context", staticmethod(lambda *a, **k: 4096))
     return made, adopted, forgotten
 
 
 def test_training_preempts_a_startup_before_it_can_publish(spawned, monkeypatch):
-    """_process is only set once the server is ready, so training had nothing to
-    act on for the whole startup and raced a child that was still allocating."""
+    """_process is only set once ready, so training cannot see a startup through it."""
     made, _, forgotten = spawned
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     started = threading.Event()
@@ -131,8 +129,7 @@ def test_a_child_that_ignores_sigterm_is_killed_not_abandoned(monkeypatch):
 
 
 def test_the_idle_timer_cannot_fire_during_a_long_transcription():
-    """Audio may run longer than the keep-alive, and posting happens outside the
-    lock, so an armed timer would kill llama-server mid-request."""
+    """Audio can outlast keep-alive; an armed idle timer would kill llama-server mid-request."""
     sidecar = MtmdSttSidecar(keep_alive_seconds = 300)
     with sidecar._lock:
         sidecar._active_requests = 1
@@ -214,7 +211,6 @@ def _swallow(sidecar, model_id):
 
 
 def test_a_switch_to_a_missing_model_keeps_the_working_one(spawned, monkeypatch):
-    """Releasing before the cache check cost a usable server on a 409."""
     made, sidecar = _shared_setup_1(monkeypatch, spawned)
     assert sidecar.loaded_model == "qwen3-asr-0.6b"
 
@@ -288,8 +284,23 @@ def test_the_output_cap_follows_the_length_of_the_audio():
     assert budget(120) > budget(60)
 
 
+def test_a_prompt_becomes_qwen3_asr_context_in_the_system_turn():
+    payload, prefix = mtmd_mod._transcription_payload(
+        b"wav", 1.0, "en", " Speaker accent: Chinese-accented English. "
+    )
+    messages = payload["messages"]
+    assert messages[0] == {
+        "role": "system",
+        "content": "Speaker accent: Chinese-accented English.",
+    }
+    # The language prefill must still end the turn list.
+    assert [m["role"] for m in messages] == ["system", "user", "assistant"]
+    assert prefix == messages[-1]["content"] == "language English<asr_text>"
+    plain, _ = mtmd_mod._transcription_payload(b"wav", 1.0, None, "  ")
+    assert [m["role"] for m in plain["messages"]] == ["user"]
+
+
 def test_the_engine_is_unavailable_without_pyav(monkeypatch):
-    """whisper.cpp already refuses here; every transcription 501s on decode."""
     import builtins
 
     monkeypatch.setattr(mtmd_mod, "find_llama_server_binary", lambda: "/bin/llama-server")
@@ -349,8 +360,7 @@ def test_an_ordinary_load_keeps_the_gpu(spawned, monkeypatch):
 
 
 def test_unload_stops_a_startup_instead_of_letting_it_publish(spawned, monkeypatch):
-    """_process is unset during startup, so a plain release was a no-op and the
-    model came back resident moments after the user unloaded it."""
+    """_process is unset during startup, so unload must stop the startup or the model returns."""
     made, _, forgotten = spawned
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     started = threading.Event()
@@ -380,7 +390,6 @@ def test_unload_stops_a_startup_instead_of_letting_it_publish(spawned, monkeypat
 
 
 def test_the_cached_lookup_uses_studios_configured_cache(monkeypatch, tmp_path):
-    """A relocated cache is written by the worker and must be read there too."""
     seen = {}
 
     def fake_download(**kwargs):
@@ -396,8 +405,7 @@ def test_the_cached_lookup_uses_studios_configured_cache(monkeypatch, tmp_path):
 
 
 def test_a_server_started_for_training_goes_back_to_the_gpu_after(spawned, monkeypatch):
-    """-ngl 0 was sticky: the same model matched, so dictation stayed on CPU
-    until the keep-alive expired."""
+    """A CPU server started for training must not be reused once training ends."""
     commands = []
 
     def capture(cmd, **kwargs):
@@ -425,7 +433,6 @@ def test_a_server_started_for_training_goes_back_to_the_gpu_after(spawned, monke
 
 
 def test_a_running_transcription_outranks_the_offload_upgrade(spawned, monkeypatch):
-    """Swapping to the GPU is an optimisation; it must not kill a request."""
     commands = []
 
     def capture(cmd, **kwargs):
@@ -454,8 +461,7 @@ def test_a_running_transcription_outranks_the_offload_upgrade(spawned, monkeypat
 
 
 def test_audio_is_never_sent_to_a_server_another_client_swapped_in(spawned, monkeypatch):
-    """load() returns before the request slot is taken, so the model can change
-    in between and the port read would be the other server's."""
+    """load() returns before the request slot is taken, so another client can swap the server."""
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
     _shared_setup_2(monkeypatch)
@@ -485,8 +491,6 @@ def test_audio_is_never_sent_to_a_server_another_client_swapped_in(spawned, monk
 
 
 def test_a_busy_transcription_is_a_retry_not_a_server_error(monkeypatch):
-    """The model-switch race is ordinary concurrency, so the client is told to
-    try again rather than shown a 500."""
     import asyncio
 
     import routes.inference as ri
@@ -500,8 +504,7 @@ def test_a_busy_transcription_is_a_retry_not_a_server_error(monkeypatch):
         ri, "_stt_sidecar_for", lambda engine: type("S", (), {"transcribe": busy})()
     )
     monkeypatch.setattr(ri, "_resolve_serving_stt_engine", lambda engine: "mtmd")
-    # The route makes the model resident through the registry before transcribing, which
-    # would reach the real llama.cpp sidecar here. This test is about the error mapping.
+    # The route loads through the registry first, which would reach the real sidecar.
     monkeypatch.setattr(ri, "_stt_lifecycle", lambda: (lambda *a, **k: None, lambda *a: []))
 
     with pytest.raises(HTTPException) as excinfo:
@@ -519,8 +522,6 @@ def test_a_busy_transcription_is_a_retry_not_a_server_error(monkeypatch):
 
 
 def test_dictation_still_works_on_cpu_during_training(spawned, monkeypatch):
-    """load() starts at -ngl 0 while a run is active, so refusing here only
-    threw away a recording the preload had said was fine."""
     monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
     monkeypatch.setattr(mtmd_mod, "_training_active", lambda: True)
     _shared_setup_2(monkeypatch)
@@ -555,6 +556,7 @@ def test_disconnecting_one_mtmd_request_does_not_kill_its_sibling(monkeypatch):
     sidecar._process = process
     sidecar._port = 65000
     sidecar._model_id = "qwen3-asr-0.6b"
+    sidecar._context_length = 4096
     monkeypatch.setattr(sidecar, "load", lambda model, **kwargs: None)
 
     first_cancel = threading.Event()
@@ -572,6 +574,7 @@ def test_disconnecting_one_mtmd_request_does_not_kill_its_sibling(monkeypatch):
         *,
         language = None,
         cancel_event = None,
+        payload = None,
     ):
         nonlocal started
         with started_lock:
@@ -770,9 +773,7 @@ def test_a_startup_cancelled_for_training_is_retryable_not_unavailable(spawned, 
 def test_training_that_starts_while_the_old_server_is_reaped_still_pins_the_cpu(
     spawned, monkeypatch
 ):
-    """Reaping the previous server can take seconds, and training admission that
-    already ran cannot come back to cancel this load, so the offload flags have
-    to read training last rather than from the snapshot taken before the reap."""
+    """Reaping can outlast training admission, so offload flags must read training state last."""
     commands = []
     training = {"active": False}
     real_reap = mtmd_mod._reap
@@ -803,8 +804,7 @@ def test_training_that_starts_while_the_old_server_is_reaped_still_pins_the_cpu(
 
 
 def test_a_load_is_cancellable_before_it_decides_where_to_run(spawned, monkeypatch):
-    """The other order: admission arriving after the snapshot must find a load
-    it can cancel, so _loading is published before training is read."""
+    """Admission after the snapshot must find a load to cancel; _loading is published first."""
     seen = []
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
 
@@ -822,8 +822,6 @@ def test_a_load_is_cancellable_before_it_decides_where_to_run(spawned, monkeypat
 
 
 class _SlowlyDyingProcess:
-    """A child whose reap blocks, like a llama-server that is slow to exit."""
-
     def __init__(self, release: threading.Event):
         self.pid = 4242
         self._release = release
@@ -846,15 +844,13 @@ class _SlowlyDyingProcess:
 
 
 def _resident(sidecar: MtmdSttSidecar, process) -> None:
-    """Publish `process` as the loaded server, as a finished load would."""
     sidecar._process = process
     sidecar._port = 12345
     sidecar._model_id = "qwen3-asr-0.6b"
 
 
 def test_status_reads_do_not_block_behind_a_reap(monkeypatch):
-    """Status reads must not wait for a reap under _lock: the event loop and training admission read
-    them."""
+    """Status reads must not wait for a reap under _lock; the loop and admission read them."""
     monkeypatch.setattr(mtmd_mod, "forget_pid", lambda pid: None)
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     release = threading.Event()
@@ -882,7 +878,7 @@ def test_status_reads_do_not_block_behind_a_reap(monkeypatch):
 
 
 def test_a_reaping_server_stays_visible_to_training_admission(monkeypatch):
-    """A reaping server still holds VRAM; clearing its fields early would hide it from training."""
+    """A reaping server still holds VRAM, so training admission must still see it."""
     monkeypatch.setattr(mtmd_mod, "forget_pid", lambda pid: None)
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     release = threading.Event()
@@ -912,7 +908,7 @@ def test_a_reaping_server_stays_visible_to_training_admission(monkeypatch):
 
 
 def test_a_starting_load_is_announced_before_the_probe_and_the_reap():
-    """is_loading() must stay True across the probe and reap, or training waits instead of cancelling."""
+    """is_loading() must stay True across probe and reap, or training waits instead of cancelling."""
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     probing = threading.Event()
     release = threading.Event()
@@ -944,7 +940,7 @@ def test_a_starting_load_is_announced_before_the_probe_and_the_reap():
 
 
 def test_device_never_contradicts_the_loaded_model():
-    """Mid-publish _process is set and _model_id is not; the two must agree."""
+    """Mid-publish, _process is set and _model_id is not."""
     sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
     sidecar._process = _SlowlyDyingProcess(threading.Event())
     sidecar._port = 12345
@@ -971,9 +967,7 @@ def test_status_reads_do_not_block_during_a_llama_cpp_update():
 
 
 def test_ggml_download_drops_its_adopted_pid(monkeypatch, tmp_path):
-    """spawn_download() adopts a PID; left adopted it can be reused, and
-    terminate_all would then signal whatever inherited it.
-    """
+    """An adopted PID can be reused, and terminate_all would signal whatever inherited it."""
     forgotten = []
 
     # The session conftest pins HF_HUB_CACHE to the real cache, and _run() writes to it.
@@ -987,12 +981,10 @@ def test_ggml_download_drops_its_adopted_pid(monkeypatch, tmp_path):
             return 0
 
     monkeypatch.setattr(ggml_mod, "_cached_model_path", lambda model_id: None)
-    # _run() opens with a best-effort Hub HEAD; answer it locally.
     import huggingface_hub
 
     class _Metadata:
-        """The stub's commit_hash must be a real 40-character sha, since _run() refuses any other
-        revision."""
+        """_run() refuses revisions that are not 40-char shas."""
 
         size = 1
         etag = "stub"
@@ -1017,8 +1009,6 @@ def test_ggml_download_drops_its_adopted_pid(monkeypatch, tmp_path):
 
 
 def test_wait_for_server_sleeps_on_a_non_200_success(monkeypatch):
-    """A 2xx that is not 200 must not spin the readiness loop with no delay."""
-
     class _Response:
         status = 204
 
@@ -1042,7 +1032,6 @@ def test_wait_for_server_sleeps_on_a_non_200_success(monkeypatch):
 
 
 def test_download_probe_is_memoised_then_dropped_when_a_download_ends(monkeypatch):
-    """The status poll asks four times a second; the cache walk runs once."""
     mtmd_mod._forget_downloaded_probe()
     calls = []
 
@@ -1063,7 +1052,6 @@ def test_download_probe_is_memoised_then_dropped_when_a_download_ends(monkeypatc
 
 
 def test_download_probe_expires(monkeypatch):
-    """A cache emptied outside Unsloth is noticed without a restart."""
     mtmd_mod._forget_downloaded_probe()
     monkeypatch.setattr(mtmd_mod, "_DOWNLOADED_PROBE_TTL_SECONDS", 0.0)
     calls = []
@@ -1081,7 +1069,7 @@ def test_download_probe_expires(monkeypatch):
 
 
 def test_an_invalidation_mid_probe_discards_the_stale_answer(monkeypatch):
-    """A probe runs outside the lock, so its stale answer must not overwrite a download's invalidation."""
+    """A probe runs outside the lock, so it may finish after a download's invalidation."""
     mtmd_mod._forget_downloaded_probe()
 
     def probe_then_invalidate(model_id):
@@ -1091,8 +1079,8 @@ def test_an_invalidation_mid_probe_discards_the_stale_answer(monkeypatch):
     monkeypatch.setattr(mtmd_mod, "_cached_model_paths", probe_then_invalidate)
     assert mtmd_mod.is_model_downloaded("qwen3-asr-0.6b") is False
     with mtmd_mod._downloaded_probe_lock:
-        assert (
-            "qwen3-asr-0.6b" not in mtmd_mod._downloaded_probe
+        assert not any(
+            key[0] == "qwen3-asr-0.6b" for key in mtmd_mod._downloaded_probe
         ), "a stale answer was written back over the invalidation"
 
     monkeypatch.setattr(mtmd_mod, "_cached_model_paths", lambda mid: ("m.gguf", "p.gguf"))
@@ -1101,7 +1089,6 @@ def test_an_invalidation_mid_probe_discards_the_stale_answer(monkeypatch):
 
 
 def test_the_entry_is_timestamped_after_the_probe(monkeypatch):
-    """A slow cache must not store an entry that is already near expiry."""
     mtmd_mod._forget_downloaded_probe()
     clock = {"t": 1000.0}
     monkeypatch.setattr(mtmd_mod.time, "monotonic", lambda: clock["t"])
@@ -1114,7 +1101,9 @@ def test_the_entry_is_timestamped_after_the_probe(monkeypatch):
     assert mtmd_mod.is_model_downloaded("qwen3-asr-0.6b") is True
 
     with mtmd_mod._downloaded_probe_lock:
-        stored_at = mtmd_mod._downloaded_probe["qwen3-asr-0.6b"][0]
+        (stored_at, _) = next(
+            value for key, value in mtmd_mod._downloaded_probe.items() if key[0] == "qwen3-asr-0.6b"
+        )
     assert stored_at == 1001.5, "the entry was timestamped before the probe ran"
 
     clock["t"] += 0.75
@@ -1133,7 +1122,6 @@ def test_unknown_model_is_never_memoised(monkeypatch):
 
 
 def test_download_status_reports_progress_without_holding_the_lock():
-    """_downloaded_bytes() stats the cache; a cancel must not queue behind it."""
     state = mtmd_mod._MtmdDownloadState()
     observed = []
 
@@ -1158,7 +1146,6 @@ def test_download_status_reports_progress_without_holding_the_lock():
 
 @pytest.mark.parametrize("model_id", sorted(mtmd_mod.MTMD_STT_MODELS))
 def test_catalogue_probes_stay_answerable(model_id):
-    """is_model_downloaded() never raises for a curated id, cache or no cache."""
     mtmd_mod._forget_downloaded_probe()
     assert isinstance(mtmd_mod.is_model_downloaded(model_id), bool)
     mtmd_mod._forget_downloaded_probe()
@@ -1218,7 +1205,7 @@ def test_the_dictation_server_gets_a_per_launch_key_that_requests_send(
     sidecar.load("qwen3-asr-0.6b")
     ((cmd, key),) = commands
     assert cmd[-1] != "--api-key-file" and len(key) > 20
-    # llama-server read it at startup; nothing is left on disk.
+    # llama-server read the key file at startup.
     assert not list(tmp_path.glob("llama_api_key_*"))
     sidecar._post_transcribe(65000, "qwen3-asr-0.6b", b"RIFFwav", api_key = sidecar._api_key)
     assert sent[0]["Authorization"] == f"Bearer {key}"
@@ -1326,7 +1313,11 @@ def test_requested_language_reaches_the_decoder(
         sidecar.unload()
 
     assert result["text"] == "Hello world"
-    (payload,) = sent
+    *checks, payload = sent
+    assert len(checks) == (1 if expected_language else 0)
+    for check in checks:
+        assert [m["role"] for m in check["messages"]] == ["user"]
+        assert "continue_final_message" not in check and check["max_tokens"] < 10
     assert payload.get("stream", False) is stream
     assert payload["messages"][0]["role"] == "user"
     assistant_messages = [m for m in payload["messages"] if m["role"] == "assistant"]
@@ -1343,3 +1334,66 @@ def test_requested_language_reaches_the_decoder(
         assert progress, "prefilled responses still need to publish transcription progress"
         assert progress[-1] == {"text": "Hello world"}
         assert all("language " not in event["text"] for event in progress)
+
+
+def test_a_one_sample_recording_never_reaches_llama_server(monkeypatch):
+    """mtmd aborts llama-server on a one-sample clip."""
+    import numpy as np
+    from core.inference.stt_sidecar import SttAudioDecodeError
+
+    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(mtmd_mod, "ensure_engine_available", lambda: "/bin/llama-server")
+    monkeypatch.setattr(
+        MtmdSttSidecar, "_ensure_model_downloaded", lambda self, model_id: ("m.gguf", "p.gguf")
+    )
+    monkeypatch.setattr(
+        mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: np.zeros(1, np.float32)
+    )
+    loads = []
+    monkeypatch.setattr(MtmdSttSidecar, "load", lambda self, *a, **k: loads.append(a))
+    with pytest.raises(SttAudioDecodeError, match = "too short"):
+        sidecar.transcribe(b"RIFF", model = "qwen3-asr-0.6b")
+    assert loads == []
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ((200, "language None<asr_text>"), ""),
+        ((200, "language English<asr_text>Yes"), "made up"),
+        ((500, None), "made up"),
+        (OSError("connection reset"), "made up"),
+    ],
+)
+def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, answer, expected):
+    _shared_setup_2(monkeypatch)
+    monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
+    asked = []
+
+    def server_json(
+        port,
+        path,
+        payload = None,
+        **_kwargs,
+    ):
+        if path != "/v1/chat/completions":
+            return 404, {}
+        asked.append(payload)
+        if isinstance(answer, Exception):
+            raise answer
+        status, content = answer
+        return status, {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(MtmdSttSidecar, "_server_json", staticmethod(server_json))
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", lambda *a, **k: 10)
+    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(sidecar, "_post_transcribe", lambda *a, **k: "made up")
+    try:
+        result = sidecar.transcribe(
+            b"audio", model = "qwen3-asr-0.6b", language = "en", prompt = "Vocabulary: Unsloth."
+        )
+    finally:
+        sidecar.unload()
+    assert result["text"] == expected
+    # Any other turns would miss the prompt cache.
+    assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]

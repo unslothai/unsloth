@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads EPUB books, and MOBI books when Calibre is installed, on CPU. Pass a Hugging Face fast
-tokenizer, not model weights; token counts exclude special tokens a trainer adds later, so
-reserve room for them in chunk_size."""
-
 from bisect import bisect_right
 from html.parser import HTMLParser
 from pathlib import Path
@@ -56,6 +52,8 @@ _BLOCKS = {
     "details",
     "summary",
 }
+# Never displayed by a reader supporting the element. Not <canvas>: its fallback shows without scripting.
+_UNRENDERED = {"template", "annotation", "annotation-xml", "audio", "video"}
 _VOID = {
     "area",
     "base",
@@ -72,7 +70,49 @@ _VOID = {
     "track",
     "wbr",
 }
-_IGNORE = {"head", "script", "style", "nav", "svg"}
+_MAX_PAGE_LABEL = 32
+_PAGE_LABEL_TAGS = {
+    "a",
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "br",
+    "cite",
+    "code",
+    "del",
+    "dfn",
+    "em",
+    "font",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "mark",
+    "q",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "time",
+    "u",
+    "var",
+    "wbr",
+}
+_IGNORE = {"head", "script", "style", "nav", "svg", "rt", "rp", "rtc"}
+# Layout hints inside words (soft hyphen, ZWSP, word joiner, BOM), as in TextPreprocessor.clean_text.
+_INVISIBLE = "\u00ad\u200b\u2060\ufeff"
+
+
+def _drop_invisible(text):
+    # str.replace, not str.translate, which is slow on long non-ASCII text.
+    for char in _INVISIBLE:
+        if char in text:
+            text = text.replace(char, "")
+    return text
 
 
 class _BookTextParser(HTMLParser):
@@ -83,13 +123,23 @@ class _BookTextParser(HTMLParser):
         self.encoding = None
         # <pre> text is kept verbatim and spliced back after whitespace cleanup.
         self.preformatted = []
+        self.page_marks = []
 
     def handle_starttag(self, tag, attrs):
+        if tag not in _PAGE_LABEL_TAGS:
+            # Any other tag may imply the marker's end tag; its extent is then unknown, so keep its text.
+            self.page_marks.clear()
         if tag == "body":
             self.handle_endtag("head")
-        attrs = dict(attrs)
+        elif tag in {"rb", "rp", "rt", "rtc"} and any(t == "ruby" for t, _ in self.stack):
+            # Implied ruby end tags (HTML tree builder), else base text after an unclosed <rt> is lost.
+            closes = {"rb", "rp", "rt", "rtc"} if tag in {"rb", "rtc"} else {"rb", "rp", "rt"}
+            while self.stack and self.stack[-1][0] in closes:
+                self.stack.pop()
+        attrs = {name: value or "" for name, value in attrs}
         if tag == "meta" and self.encoding is None:
-            self.encoding = attrs.get("charset")
+            # An empty <meta charset> must not stop a later meta from declaring it.
+            self.encoding = attrs.get("charset") or None
             if not self.encoding and attrs.get("http-equiv", "").lower() == "content-type":
                 charset = re.search(r"charset\s*=\s*[\"']?([\w-]+)", attrs.get("content", ""), re.I)
                 if charset:
@@ -97,6 +147,7 @@ class _BookTextParser(HTMLParser):
         hidden = (
             bool(self.stack and self.stack[-1][1])
             or tag in _IGNORE
+            or tag in _UNRENDERED
             or "hidden" in attrs
             or attrs.get("aria-hidden", "").lower() == "true"
         )
@@ -107,7 +158,16 @@ class _BookTextParser(HTMLParser):
                 self.parts.append("\n")
             elif tag in {"td", "th"}:
                 self.parts.append(" ")
+            elif tag == "math" and (alttext := attrs.get("alttext", "").strip()):
+                # Flattening a fraction would join its numerator and denominator, so emit alttext.
+                self.handle_data(alttext)
+                hidden = True
         if tag not in _VOID:
+            if not hidden and (
+                "pagebreak" in (attrs.get("epub:type") or "").split()
+                or "doc-pagebreak" in (attrs.get("role") or "").split()
+            ):
+                self.page_marks.append((len(self.stack), len(self.parts)))
             self.stack.append((tag, hidden))
 
     def handle_startendtag(self, tag, attrs):
@@ -117,12 +177,37 @@ class _BookTextParser(HTMLParser):
 
     def handle_endtag(self, tag):
         hidden = bool(self.stack and self.stack[-1][1])
+        closed = None
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
                 del self.stack[i:]
+                closed = i
                 break
+        # Drop only the outermost marker, and only when closed by its own end tag.
+        while self.page_marks and self.page_marks[-1][0] >= len(self.stack):
+            depth, start = self.page_marks.pop()
+            if not self.page_marks and depth == closed:
+                self._drop_page_number(start)
         if not hidden and tag in _BLOCKS:
             self.parts.append("\n\n")
+
+    def _drop_page_number(self, start):
+        # Keep only the marker's outer whitespace (spaces, <br>), which may be the only word separator.
+        text = re.sub(
+            "\ue000(\\d+)\ue001",
+            lambda m: self.preformatted[int(m[1])],
+            "".join(self.parts[start:]),
+        )
+        if len("".join(text.split())) > _MAX_PAGE_LABEL:
+            return
+        del self.parts[start:]
+        if text.strip():
+            text = text[: len(text) - len(text.lstrip())] + text[len(text.rstrip()) :]
+        if text and any(tag == "pre" for tag, _ in self.stack):
+            self.parts.append(f"\ue000{len(self.preformatted)}\ue001")
+            self.preformatted.append(text)
+        elif text:
+            self.parts.append(text)
 
     def handle_data(self, data):
         if not self.stack or not self.stack[-1][1]:
@@ -159,13 +244,13 @@ def _html_text(data):
     # A declared UTF-8 encoding keeps a leading BOM, which str.strip() leaves in place.
     parser.feed(data.decode(encoding).lstrip("\ufeff"))
     parser.close()
-    text = unicodedata.normalize("NFC", "".join(parser.parts))
+    text = _drop_invisible(unicodedata.normalize("NFC", "".join(parser.parts)))
     text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
     text = _BLANK_LINE_RUN.sub("\n\n", text).strip()
     return re.sub(
         "\ue000(\\d+)\ue001",
-        lambda m: unicodedata.normalize("NFC", parser.preformatted[int(m[1])]),
+        lambda m: _drop_invisible(unicodedata.normalize("NFC", parser.preformatted[int(m[1])])),
         text,
     )
 
@@ -218,9 +303,19 @@ def _read_epub(path, chapter_markers):
             item = items.get(ref.get("idref"))
             if item is None:
                 raise ValueError("EPUB reading order references a missing manifest item")
-            if "nav" in item.get("properties", "").split():
-                continue
-            if item.get("media-type") not in {"application/xhtml+xml", "text/html"}:
+            # A foreign spine item can point to a text version through manifest fallback IDs.
+            seen = set()
+            while item is not None and item.get("media-type") not in {
+                "application/xhtml+xml",
+                "text/html",
+            }:
+                fallback = item.get("fallback")
+                if not fallback or fallback in seen:
+                    item = None
+                    break
+                seen.add(fallback)
+                item = items.get(fallback)
+            if item is None or "nav" in item.get("properties", "").split():
                 continue
             name = _archive_path(base, item.get("href", ""))
             if name in encrypted:
@@ -259,7 +354,7 @@ def _read_mobi(path, chapter_markers):
         return _read_epub(output, chapter_markers)
 
 
-# Add formats here. Readers return (clean_text, {"title": str, "author": str, "genre": str}).
+# Readers return (clean_text, {"title": str, "author": str, "genre": str}).
 _READERS = {".epub": _read_epub, ".mobi": _read_mobi}
 
 
@@ -347,38 +442,7 @@ def load_ebook_dataset(
     include_metadata = False,
     chapter_markers = False,
 ):
-    """Return a Hugging Face Dataset with a ``text`` column from a book or library.
-
-    ``tokenizer`` must be a Hugging Face fast tokenizer (``use_fast=True``).
-    ``chunk_size`` and ``overlap`` count its tokens, excluding trainer-added
-    special tokens. Chunks prefer sentence/paragraph boundaries in the latter
-    half of a window; overlap uses source-token offsets and may expand to keep
-    Unicode characters intact. No model is loaded and nothing is downloaded.
-
-    Directories are searched recursively in sorted path order. Each book is
-    chunked separately and any unreadable book raises an error naming its path.
-    ``file_types=None`` selects all formats in the internal ``_READERS`` mapping.
-    EPUB uses the package's primary reading order, skipping navigation and
-    non-linear content. MOBI requires Calibre's ``ebook-convert`` on PATH.
-    DRM-protected text is unsupported. Images, CSS and scripts are discarded;
-    paragraphs and chapter breaks remain. ``chapter_markers=True`` inserts
-    ``<|chapter_start|>`` and ``<|chapter_end|>`` around each content document.
-
-    ``include_metadata=True`` adds ``source`` (absolute original filename),
-    ``chunk_id`` (zero-based within each book), ``title``, ``author`` and
-    ``genre``. Missing metadata is an empty string; multiple values use ``; ``.
-
-    Example::
-
-        from unsloth import load_ebook_dataset
-        dataset = load_ebook_dataset(
-            "./my_library/", tokenizer=tokenizer,
-            chunk_size=4096, overlap=256, include_metadata=True,
-        )
-
-    Reserve room for EOS/BOS or chat-template tokens in ``chunk_size`` when
-    passing the text dataset to a trainer.
-    """
+    """Returns text chunks; leave chunk_size room for trainer-added tokens. MOBI needs Calibre's ebook-convert."""
     if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
     if not isinstance(overlap, int) or isinstance(overlap, bool) or not 0 <= overlap < chunk_size:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The old DOM-read denominator cost more on a full thread, handing virtualised arms a false saving."""
-
 from __future__ import annotations
 
 import statistics
@@ -18,13 +16,12 @@ if str(_STUDIO_TESTS) not in sys.path:
 
 _STREAMCOST_JS = _STUDIO_TESTS / "studiobench" / "instruments" / "streamcost.js"
 
-# 40,000: the document size the 289.6 ms bias was measured on; 4,000: a six-message window.
+# Element counts for a full thread and a six-message window.
 FULL_ELEMENTS = 40_000
 WINDOWED_ELEMENTS = 4_000
 
 READS = 40
 
-# The wire counter is a property read: under 0.1 ms/call even on a loaded machine.
 MAX_WIRE_RESIDUAL_MS_PER_CALL = 0.1
 
 
@@ -101,7 +98,7 @@ def browser():
 def _page(browser, elements: int):
     page = browser.new_page(viewport = {"width": 900, "height": 600})
     page.set_content("<!doctype html><meta charset=utf-8><body></body>")
-    # Installed before any decode, as the real harness does via add_init_script.
+    # Installed before any decode, as the real harness does.
     page.add_script_tag(content = _STREAMCOST_JS.read_text(encoding = "utf-8"))
     got = page.evaluate(BUILD_JS, elements)
     page.evaluate(FEED_JS, 200)
@@ -113,7 +110,6 @@ def _per_call_ms(page, which: str) -> float:
 
 
 def test_the_wire_denominator_is_the_same_price_on_a_windowed_document(browser, capsys):
-    """THE RESIDUAL, MEASURED, for the old reading and the new one on the same two documents."""
     full, full_n = _page(browser, FULL_ELEMENTS)
     win, win_n = _page(browser, WINDOWED_ELEMENTS)
     try:
@@ -138,7 +134,7 @@ def test_the_wire_denominator_is_the_same_price_on_a_windowed_document(browser, 
             f"RESIDUAL {wire_residual:+.4f} ms/call"
         )
 
-    # If the old reading stops being cheaper on the smaller document, this test proves nothing.
+    # If the old read is not cheaper on the smaller document, this test proves nothing.
     assert dom_residual > 0, (
         "the O(document) read was not measurably cheaper on the windowed document, so this "
         f"machine cannot demonstrate the bias at all (full {dom_full}, windowed {dom_win})"
@@ -151,9 +147,6 @@ def test_the_wire_denominator_is_the_same_price_on_a_windowed_document(browser, 
 
 
 def test_the_wire_count_is_identical_on_both_documents_for_identical_traffic(browser):
-    """The denominator itself, not just its cost. Both arms are fed by the SAME pacer, so the
-    counter has to be a function of the bytes and of nothing else -- least of all of how much of
-    the thread the arm chose to mount."""
     full, _ = _page(browser, FULL_ELEMENTS)
     win, _ = _page(browser, WINDOWED_ELEMENTS)
     try:
@@ -169,9 +162,7 @@ def test_the_wire_count_is_identical_on_both_documents_for_identical_traffic(bro
 
 
 def test_the_counter_survives_a_frame_split_across_two_decode_calls(browser):
-    """A decode() call is a slice of the socket, not an SSE frame. A counter that assumed frame
-    alignment would silently under-count exactly when the renderer is jammed and the chunks arrive
-    ragged, which is the condition the whole instrument exists to measure."""
+    """A decode() call is a socket slice, not an SSE frame."""
     page, _ = _page(browser, WINDOWED_ELEMENTS)
     try:
         before = page.evaluate("() => window.__sb.streamcost.wireStats()")
@@ -198,8 +189,7 @@ def test_the_counter_survives_a_frame_split_across_two_decode_calls(browser):
 
 
 def test_reasoning_and_content_are_both_counted(browser):
-    """`_gguf_chat_delta_line` emits reasoning as `reasoning_content` WITH `content: ""` beside
-    it, so summing the two is not double counting."""
+    """`_chat_reasoning_chunk` sends `content: ""` with reasoning, so summing both never double counts."""
     page, _ = _page(browser, WINDOWED_ELEMENTS)
     try:
         got = page.evaluate("""
@@ -219,8 +209,33 @@ def test_reasoning_and_content_are_both_counted(browser):
     assert got == 5
 
 
+def test_chat_run_events_are_counted_like_plain_chunks(browser):
+    page, _ = _page(browser, WINDOWED_ELEMENTS)
+    try:
+        got = page.evaluate("""
+          () => {
+            const enc = new TextEncoder();
+            const dec = new TextDecoder();
+            const before = window.__sb.streamcost.wireStats();
+            // The wire format of /api/inference/chat-runs/{id}/events: id and event lines precede the data.
+            const event = (type, payload) => "id: 1\\nevent: " + type + "\\ndata: " + JSON.stringify(
+              { seq: 1, type, payload, createdAt: 0 }) + "\\n\\n";
+            dec.decode(enc.encode(
+              event("chunk", { choices: [{ index: 0, delta: { content: "abcdefg" } }] })
+              + event("status", { status: "running" })
+            ));
+            const after = window.__sb.streamcost.wireStats();
+            return { chars: after.wire_chars - before.wire_chars,
+                     frames: after.wire_frames - before.wire_frames,
+                     failures: after.wire_parse_failures - before.wire_parse_failures };
+          }
+        """)
+    finally:
+        page.close()
+    assert got == {"chars": 7, "frames": 1, "failures": 0}
+
+
 def test_a_malformed_frame_is_counted_as_a_failure_not_silently_dropped(browser):
-    """A denominator that is short by an unknown amount inflates every cost above it."""
     page, _ = _page(browser, WINDOWED_ELEMENTS)
     try:
         got = page.evaluate("""

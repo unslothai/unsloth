@@ -162,8 +162,7 @@ def driver_version(pynvml = None) -> Optional[str]:
 
 
 def _nvml_int(pynvml, name, default):
-    """An NVML enum constant as an int. nvidia-ml-py defines NVML_P2P_CAPS_INDEX_READ = 0, (a
-    1-tuple, stray comma), which ctypes refuses, so every P2P read query would fail."""
+    """nvidia-ml-py defines NVML_P2P_CAPS_INDEX_READ as a 1-tuple, which ctypes refuses."""
     value = getattr(pynvml, name, default)
     if isinstance(value, (tuple, list)):
         value = value[0] if len(value) == 1 else default
@@ -174,12 +173,9 @@ def _nvml_int(pynvml, name, default):
 
 
 def nvml_topology(pynvml, gpus: List[dict]):
-    """({(a, b): {"level": "PHB", "nvlink": bool, "p2p_read": bool}} keyed by torch index, error).
-
-    Handles are looked up by PCI bus id (else device UUID), since NVML numbers GPUs in
-    PCI order and ignores CUDA_VISIBLE_DEVICES / CUDA_DEVICE_ORDER, which renumber them.
-    A query a virtualised GPU refuses degrades that field instead of the whole table.
-    """
+    """Returns ({(a, b): {level: PHB, nvlink: bool, p2p_read: bool}} keyed by torch index, error);
+    handles by PCI bus id, else UUID, since NVML numbers GPUs in PCI order and ignores
+    CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER; a refused query degrades only its field."""
     if pynvml is None:
         return None, "nvidia-ml-py is not installed"
     if len(gpus) < 2 or any(g["pci"] is None and not g.get("uuid") for g in gpus):
@@ -308,10 +304,7 @@ def p2p_copy_probe(
 
 
 def _nccl_p2p_disabled() -> bool:
-    """True when the inherited NCCL_P2P_DISABLE already turns P2P off.
-
-    NCCL's ncclGetLevel (src/graph/paths.cc) parses it with strtol and disables only on 1.
-    """
+    """NCCL's ncclGetLevel (src/graph/paths.cc) disables P2P only on 1."""
     try:
         return int(os.environ.get("NCCL_P2P_DISABLE", "").strip() or "0", 0) == 1
     except ValueError:
@@ -325,11 +318,8 @@ def allreduce_smoke(
     extra_env: Optional[dict] = None,
     numel: int = 16 * 1024 * 1024,
 ) -> dict:
-    """Run one all_reduce over `world` local ranks in fresh processes.
-
-    Separate interpreters rather than threads: a hung NCCL communicator can only be
-    recovered by killing its process, and the doctor must answer instead of hanging.
-    """
+    """Run one all_reduce over world local ranks in fresh processes: a hung NCCL communicator only
+    recovers by killing its process, so the doctor must not hang."""
     env = dict(os.environ)
     env.update(
         MASTER_ADDR = "127.0.0.1",
@@ -343,8 +333,7 @@ def allreduce_smoke(
     procs = []
     logs = []
     try:
-        # Files, not pipes: an undrained pipe (e.g. NCCL_DEBUG=INFO on rank 1) blocks that
-        # rank inside the collective and the doctor would report a healthy system as hung.
+        # Files, not pipes: an undrained pipe blocks that rank inside the collective.
         for rank in range(world):
             logs.append(tempfile.TemporaryFile(mode = "w+"))
             rank_env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank))
@@ -387,8 +376,7 @@ def allreduce_smoke(
             f.seek(0)
             outputs.append(f.read())
     finally:
-        # Ctrl-C on a hung run must not leave ranks holding GPU contexts behind. Bounded:
-        # a rank stuck in an uninterruptible driver call may never be reaped.
+        # Ctrl-C must not orphan GPU ranks; reaping is bounded, as a stuck rank may survive.
         for q in procs:
             if q.poll() is None:
                 q.kill()
@@ -532,7 +520,6 @@ def doctor(
     ),
 ):
     """Preflight checks for this machine. Exit status 1 means a problem was found."""
-    # Plain --mcp skips the GPU checks; an explicit --gpus keeps them.
     # By name: newer typer ships its own copy of click's ParameterSource.
     explicit = getattr(ctx.get_parameter_source("gpus"), "name", "") != "DEFAULT"
     run_gpus = gpus if explicit else not mcp
@@ -563,8 +550,6 @@ def mlx_backend_active() -> bool:
     """
     if os.environ.get("UNSLOTH_FORCE_GPU_PATH") == "1":
         return False
-    # Not gated on mlx being importable: a Mac without it should get the MLX
-    # verdict's install hint, not the CUDA path's nvidia-smi one.
     try:
         from studio.backend.core.training.training import should_use_mlx_training_backend
         return bool(should_use_mlx_training_backend())
@@ -647,8 +632,6 @@ def collect_mlx_info() -> dict:
 
 def verdict_mlx(info: dict) -> Tuple[bool, List[str]]:
     """(healthy, hints). Pure, so every branch is testable without an Apple Silicon GPU."""
-    # `unsloth studio update` installs with the pins that keep Transformers where Unsloth
-    # expects it; a plain `pip install mlx-lm` can move it and leave Train/Export disabled.
     if not info.get("mlx"):
         return False, [
             "mlx is not installed. Run `unsloth studio update` to install the Apple Silicon stack."

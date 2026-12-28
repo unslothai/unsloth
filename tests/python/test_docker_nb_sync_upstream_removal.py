@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The clone walk never sees upstream deletions; remove only files that still match the synced hash."""
-
 from __future__ import annotations
 
 import hashlib
@@ -72,7 +70,6 @@ def _setup(tmp_path: Path):
 
 
 def _advance(remote: Path):
-    """Upstream drops two notebooks and changes the third."""
     (remote / "nb" / "doomed.ipynb").unlink()
     (remote / "nb" / "edited.ipynb").unlink()
     (remote / "nb" / "keep.ipynb").write_text("keep-v2", encoding = "utf-8")
@@ -135,7 +132,6 @@ def test_a_pristine_notebook_deleted_upstream_is_removed(tmp_path: Path):
 
 @behavioural
 def test_the_removal_can_be_turned_off(tmp_path: Path):
-    """Non-vacuity as well as the opt-out: with the switch on, the same run leaves it."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 
@@ -148,8 +144,7 @@ def test_the_removal_can_be_turned_off(tmp_path: Path):
 
 @behavioural
 def test_a_case_only_rename_does_not_delete_the_file_just_published(tmp_path: Path):
-    """The clone is case-sensitive while the destination may be a macOS or Windows bind
-    mount, so the old path would resolve to the file the refresh has just written."""
+    """A case-insensitive bind mount resolves the old path to the file just written."""
     remote, template, dest = _setup(tmp_path)
     _git(remote, "mv", "nb/doomed.ipynb", "nb/Doomed.ipynb")
     _git(remote, "commit", "-qm", "rename case only")
@@ -177,9 +172,6 @@ def test_nothing_is_removed_when_upstream_removed_nothing(tmp_path: Path):
 
 
 def _refuse_rm(tmp_path: Path, target: Path) -> Path:
-    """A `rm` earlier on PATH that fails for one path, the way a writable single-FILE
-    bind mount fails with EBUSY. The publish above already works around that case for
-    rename, so it is not hypothetical here."""
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok = True)
     stub = bindir / "rm"
@@ -197,10 +189,7 @@ def _refuse_rm(tmp_path: Path, target: Path) -> Path:
 
 @behavioural
 def test_a_removal_that_cannot_be_unlinked_keeps_its_record_and_retries(tmp_path: Path):
-    """Ignoring the failure dropped the record while leaving the file, which is the
-    exact state the removal exists to prevent: the next refresh reads the stale copy as
-    user-owned and never tries again. It also left `failed` at zero, so the sync marker
-    was stamped and the next start exited before it looked."""
+    """Dropping a failed removal's record leaves the stale copy read as user-owned forever."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     (dest / "nb" / "edited.ipynb").write_text("MY OWN WORK", encoding = "utf-8")
@@ -230,8 +219,6 @@ def test_a_removal_that_cannot_be_unlinked_keeps_its_record_and_retries(tmp_path
 
 @behavioural
 def test_the_successful_removal_still_stamps_the_commit(tmp_path: Path):
-    """Non-vacuity for the assertion above: without the stub the same run records it,
-    so the marker check is testing the failure and not the environment."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     (dest / "nb" / "edited.ipynb").write_text("MY OWN WORK", encoding = "utf-8")
@@ -244,9 +231,6 @@ def test_the_successful_removal_still_stamps_the_commit(tmp_path: Path):
 
 
 def _refuse_mv_to(tmp_path: Path, target: Path) -> Path:
-    """An `mv` earlier on PATH that fails for one destination, the way a full or
-    read-only /workspace fails when the state file is published. Every other move,
-    including the same-dir rename each notebook is published with, passes through."""
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok = True)
     stub = bindir / "mv"
@@ -264,11 +248,7 @@ def _refuse_mv_to(tmp_path: Path, target: Path) -> Path:
 
 @behavioural
 def test_a_state_that_cannot_be_published_holds_the_sync_marker(tmp_path: Path):
-    """Stamping the commit over a failed state publish wedges the tree permanently.
-    The next boot exits on remote == last, and once upstream moves again the stale
-    hashes no longer match the notebooks this run wrote, so all of them read as
-    user-edited and are never updated again. `failed` already holds the marker back
-    for a notebook that could not be written; the state file has to count too."""
+    """Stamping the commit after a failed state publish makes notebooks read as user-edited."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     before = _state(dest)
@@ -287,14 +267,7 @@ def test_a_state_that_cannot_be_published_holds_the_sync_marker(tmp_path: Path):
 
 @behavioural
 def test_the_state_temp_file_is_published_by_a_same_directory_rename(tmp_path: Path):
-    """Holding the marker is not on its own enough, which is why the temp file sits
-    beside the state file rather than in /tmp. The notebooks are published BEFORE the
-    state is, so a publish that fails on its own leaves disk ahead of state, and no
-    marker check undoes that: the next run reads every notebook it just wrote as
-    user-edited, because they no longer hash to the stale record. A sibling makes the
-    publish an atomic rename and makes it fail WITH the notebook writes, which already
-    hold the marker. Asserted on the script text because the failure it removes cannot
-    be provoked once the rename is atomic."""
+    """The state temp file must sit beside the state file so publishing is an atomic rename."""
     source = SYNC.read_text(encoding = "utf-8")
     assert 'TMPSTATE="$STATE.tmp"' in source, (
         "the refresh state temp file left $DEST, so publishing it is a cross-device "
@@ -310,8 +283,6 @@ def test_the_state_temp_file_is_published_by_a_same_directory_rename(tmp_path: P
 
 @behavioural
 def test_a_published_state_still_stamps_the_commit(tmp_path: Path):
-    """Non-vacuity for the assertion above: the identical run without the stub records
-    the marker, so that check is testing the failure and not the environment."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 
@@ -322,14 +293,7 @@ def test_a_published_state_still_stamps_the_commit(tmp_path: Path):
 
 @behavioural
 def test_an_unwritable_dest_publishes_nothing_and_recovers(tmp_path: Path):
-    """$DEST unwritable while a notebook subdir still is, which is the container shape:
-    the image bakes the root and only the subdirs get chowned to the host user.
-
-    Staging the state in /tmp here would publish the new notebook bytes and then be
-    unable to record them. Run two reads every one of them as a user edit, and a user
-    edit counts as `kept`, not `failed`, so the marker IS stamped and the whole managed
-    set is stranded permanently. Nothing is published yet at that point, so the refresh
-    must bail and leave the tree exactly as it was."""
+    """Staging in /tmp would publish notebooks that an unwritable DEST cannot record."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
     before_state = _state(dest)
@@ -360,12 +324,6 @@ def test_an_unwritable_dest_publishes_nothing_and_recovers(tmp_path: Path):
 
 @behavioural
 def test_a_stale_state_temp_file_does_not_block_the_refresh_forever(tmp_path: Path):
-    """The bail above must not become permanent. A run killed between the truncate and
-    the mv leaves $STATE.tmp behind, and if that run was a different uid (root once,
-    then --user) the file cannot be truncated even though $DEST is writable. Bailing
-    then would strand the tree on every future start, which is the failure the bail
-    exists to prevent. Unlinking needs write on $DEST, which the real bail case does
-    not have, so clearing it first cannot weaken the guard."""
     remote, template, dest = _setup(tmp_path)
     _advance(remote)
 

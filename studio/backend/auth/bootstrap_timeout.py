@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shuts down an exposed UI still on its bootstrap password after a deadline; web UI only, never
---api-only or Colab; UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT (default 3600, 0 disables)."""
+"""Shuts down exposed web UI on bootstrap password, not --api-only/Colab; UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT=0 off"""
 
 import os
 import sys
@@ -12,11 +11,10 @@ from typing import Optional
 
 BOOTSTRAP_TIMEOUT_ENV_VAR = "UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT"
 DEFAULT_BOOTSTRAP_TIMEOUT_SECONDS = 3600
-# Retry cadence and window for a failed auth storage read at the deadline.
 STORAGE_RETRY_SECONDS = 5
 STORAGE_RETRY_WINDOW_SECONDS = 600
 
-# Read back over HTTP because the stderr warning is lost on --secure / external-bind launches.
+# Read over HTTP because the stderr warning is lost on --secure and external binds.
 _deadline_at: Optional[float] = None
 
 
@@ -31,17 +29,13 @@ def clear_bootstrap_deadline() -> None:
 
 
 def bootstrap_deadline_remaining_seconds() -> Optional[int]:
-    """Seconds until shutdown, or None when this launch is not time-boxed.
-    Floors at 0: a caller can land between expiry and the shutdown completing."""
     if _deadline_at is None:
         return None
     return max(0, int(round(_deadline_at - time.monotonic())))
 
 
 def bootstrap_timeout_seconds(env = None) -> int:
-    """Resolve the deadline in seconds. ``0`` (or invalid/negative) disables it. A malformed value falls back to
-    the default rather than disabling, so a typo cannot silently remove the protection.
-    """
+    """Deadline in seconds; 0 or negative disables it, and a malformed value uses the default."""
     env = os.environ if env is None else env
     raw = env.get(BOOTSTRAP_TIMEOUT_ENV_VAR)
     if raw is None or raw.strip() == "":
@@ -54,7 +48,6 @@ def bootstrap_timeout_seconds(env = None) -> int:
 
 
 def _is_exposed_bind(host: str, secure: bool) -> bool:
-    """True when this launch puts the web UI on the network (tunnel or non-loopback)."""
     if secure:
         return True
     if host in ("0.0.0.0", "::"):
@@ -76,8 +69,6 @@ def should_arm_bootstrap_timeout(
     requires_change: bool,
     timeout_seconds: int,
 ) -> bool:
-    """Whether to arm the deadline: only for an exposed web UI whose seeded admin
-    password is still unchanged. Pure decision (no I/O) for cheap unit testing."""
     if timeout_seconds <= 0:
         return False
     if api_only or not frontend_served or is_colab:
@@ -88,8 +79,6 @@ def should_arm_bootstrap_timeout(
 
 
 def _format_duration(seconds: int) -> str:
-    """Human-friendly duration for the shutdown message (seconds under a minute)."""
-
     def _plural(n: int, unit: str) -> str:
         return f"{n} {unit}{'' if n == 1 else 's'}"
 
@@ -109,9 +98,7 @@ def enforce_bootstrap_password_deadline(
     timeout_seconds: int,
     logger = None,
 ) -> bool:
-    """Deadline handler: shut down iff the seeded admin password is still unchanged. Returns True if it
-    shut Unsloth down, False if it left it running (the password was changed in time)."""
-    # One-shot timer: a failed read retries for a bounded window, then counts as unsecured.
+    # After the retry window, a failed read counts as unsecured.
     give_up_at = time.monotonic() + STORAGE_RETRY_WINDOW_SECONDS
     while True:
         try:
@@ -147,7 +134,7 @@ def enforce_bootstrap_password_deadline(
     print(message, file = sys.stderr, flush = True)
     try:
         trigger_shutdown()
-    except Exception as e:  # shutdown is best-effort; never raise from the timer
+    except Exception as e:
         if logger is not None:
             logger.warning("Bootstrap-timeout shutdown failed: %s", e)
     return True
@@ -160,7 +147,6 @@ def arm_bootstrap_timeout(
     timeout_seconds: int,
     logger = None,
 ) -> "threading.Timer":
-    """Start a daemon timer that enforces the deadline. Returns the Timer."""
     record_bootstrap_deadline(timeout_seconds)
     timer = threading.Timer(
         timeout_seconds,

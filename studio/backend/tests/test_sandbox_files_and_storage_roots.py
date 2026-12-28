@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat files live under UNSLOTH_STUDIO_HOME and can be listed, fetched and cleaned up with the chat."""
-
 import asyncio
 import errno
 import functools
 import hashlib
 import io
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -243,7 +242,7 @@ _FRONTEND_SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 @functools.lru_cache(maxsize = None)
 def _frontend_text(*rel: str) -> str:
-    """Must-make promises are searched only in user-visible copy; must-not-make ones across all sources."""
+    """Must-make promises are searched only in user-visible copy, must-not-make ones in all sources."""
     paths: list[Path] = []
     for r in rel:
         target = _FRONTEND_SRC / r
@@ -255,18 +254,14 @@ def _frontend_text(*rel: str) -> str:
 
 
 def _frontend_copy_text() -> str:
-    """Where the sidebar's user-visible strings live: the locales, and the component itself."""
     return _frontend_text("i18n/locales", "components/app-sidebar.tsx")
 
 
 def _frontend_src_text() -> str:
-    """Every frontend source file, for asserting a string is absent from all of them."""
     return _frontend_text(".")
 
 
 def _sidebar_function_body(name: str) -> str:
-    """The body of a top-level `function <name>(...) {...}` in app-sidebar.tsx, brace-matched so
-    reformatting does not change what is read, and so unrelated edits elsewhere cannot fail it."""
     sidebar = (_FRONTEND_SRC / "components" / "app-sidebar.tsx").read_text(encoding = "utf-8")
     start = sidebar.index(f"function {name}(")
     open_brace = sidebar.index("{", start)
@@ -304,7 +299,6 @@ def test_sandbox_lives_under_the_studio_home(tmp_path, monkeypatch):
 
 
 def test_sandbox_home_override(tmp_path, monkeypatch):
-    """A user who wants the sandbox on another volume can say so."""
     elsewhere = tmp_path / "other volume" / "sandboxes"
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(elsewhere))
 
@@ -316,7 +310,6 @@ def test_sandbox_home_override(tmp_path, monkeypatch):
 
 
 def test_legacy_sandbox_is_migrated(tmp_path, monkeypatch):
-    """Files created before the move are carried over, not abandoned."""
     fake_home = tmp_path / "userprofile"
     studio_home = tmp_path / "studio_home"
     legacy = fake_home / "studio_sandbox" / "__LOCALID_old1234"
@@ -340,8 +333,7 @@ def test_legacy_sandbox_is_migrated(tmp_path, monkeypatch):
 
 
 def test_images_stay_inline_and_everything_else_downloads():
-    """Images stay inline with a real type; other files download, since inline text/html would run
-    script."""
+    """Non-image files download, as inline HTML runs script."""
     from core.inference import tools as _t
     from routes.inference import _SANDBOX_MEDIA_TYPES
 
@@ -365,12 +357,12 @@ def test_images_stay_inline_and_everything_else_downloads():
 
 
 def test_sandbox_listing_route_exists():
-    """The UI can enumerate a chat's files, and learn where they live."""
     from routes.inference import router
 
     sandbox_routes = sorted(r.path for r in router.routes if "sandbox" in r.path)
     print(f"\nsandbox routes = {sandbox_routes}")
     assert sandbox_routes == [
+        "/sandbox-download-link",
         "/sandbox/{session_id}",
         "/sandbox/{session_id}/open",
         "/sandbox/{session_id}/reveal",
@@ -386,7 +378,6 @@ def test_sandbox_listing_route_exists():
 
 
 def test_both_executors_report_created_files(tmp_path, monkeypatch):
-    """A file is reported whether it came from python or from bash."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_exec123"
     workdir = tools.get_sandbox_workdir(session)
@@ -412,7 +403,6 @@ def test_both_executors_report_created_files(tmp_path, monkeypatch):
 
 
 def test_internal_temp_files_are_not_reported(tmp_path, monkeypatch):
-    """The executor's own scratch script is not a user-facing artifact."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     result = tools._python_exec("print('hi')", session_id = "__LOCALID_tmp999")
     assert "studio_exec_" not in result
@@ -430,7 +420,7 @@ def test_tool_description_says_files_are_kept():
 
 
 def test_compiled_cache_is_pinned_under_the_studio_home(tmp_path, monkeypatch):
-    """Not left CWD-relative, which put it in %USERPROFILE% on Windows."""
+    """A CWD-relative cache landed in %USERPROFILE% on Windows."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
     monkeypatch.delenv("UNSLOTH_COMPILE_LOCATION", raising = False)
 
@@ -447,7 +437,7 @@ def test_compiled_cache_is_pinned_under_the_studio_home(tmp_path, monkeypatch):
 
 
 def test_cache_cleanup_finds_the_configured_cache_and_not_the_cwd_one(tmp_path, monkeypatch):
-    """unsloth_zoo writes only to UNSLOTH_COMPILE_LOCATION once it is set, so a same-named folder in the launcher's CWD is not ours."""
+    """unsloth_zoo writes only to UNSLOTH_COMPILE_LOCATION once set, so a CWD folder is not ours."""
     from utils import cache_cleanup
 
     monkeypatch.chdir(tmp_path)
@@ -466,7 +456,6 @@ def test_cache_cleanup_finds_the_configured_cache_and_not_the_cwd_one(tmp_path, 
 
 
 def test_deleting_a_chat_cleans_up_its_sandbox(tmp_path, monkeypatch):
-    """An empty sandbox always goes; files need an explicit opt-in."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     empty = Path(tools.get_sandbox_workdir("__LOCALID_empty11"))
     assert tools.remove_session_sandbox("__LOCALID_empty11") is True
@@ -494,8 +483,6 @@ def test_sandbox_removal_cannot_escape_the_root(tmp_path, monkeypatch):
 
 
 def test_a_windows_device_name_never_becomes_a_directory(tmp_path, monkeypatch):
-    """CON, NUL and friends are reserved on Windows even as folder names, and
-    the session id comes from the caller."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     seen = set()
     for reserved in ("con", "NUL", "aux", "COM1", "lpt9", "nul.txt"):
@@ -507,7 +494,6 @@ def test_a_windows_device_name_never_becomes_a_directory(tmp_path, monkeypatch):
 
 
 def test_reading_a_sandbox_never_creates_it(tmp_path, monkeypatch):
-    """A GET must not leave a folder behind for every id it is asked about."""
     root = tmp_path / "sb"
     tools = _shared_setup_3(monkeypatch, root)
     resolved = Path(tools.resolve_sandbox_workdir("__LOCALID_ghost"))
@@ -519,7 +505,6 @@ def test_reading_a_sandbox_never_creates_it(tmp_path, monkeypatch):
 
 
 def test_clearing_the_compiled_cache_covers_the_configured_location(tmp_path, monkeypatch):
-    """The cleanup must follow UNSLOTH_COMPILE_LOCATION, not just the defaults."""
     pinned = tmp_path / "home" / "compiled_cache"
     pinned.mkdir(parents = True)
     (pinned / "unsloth_compiled_module_gemma3.py").write_text("x = 1\n")
@@ -535,8 +520,6 @@ def test_clearing_the_compiled_cache_covers_the_configured_location(tmp_path, mo
 
 
 def test_a_file_in_a_subdirectory_is_reported_and_servable(tmp_path, monkeypatch):
-    """`df.to_csv("outputs/report.csv")` is ordinary; a top-level listing saw
-    only the directory and dropped it, so no chip and no download."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_nested1"))
     before = tools._snapshot_workdir_files(str(workdir))
@@ -550,21 +533,298 @@ def test_a_file_in_a_subdirectory_is_reported_and_servable(tmp_path, monkeypatch
 
 
 def test_the_walk_is_bounded(tmp_path, monkeypatch):
-    """A chat that unpacked an archive must not turn a tool call into a crawl."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_deep111"))
     deep = workdir
-    for level in range(8):
+    for level in range(tools._MAX_SANDBOX_PATH_SEGMENTS + 4):
         deep = deep / f"level{level}"
         deep.mkdir()
         (deep / "f.txt").write_text("x")
     found = tools._snapshot_workdir_files(str(workdir))
     assert found, "nothing was found at all"
-    assert max(name.count("/") + 1 for name in found) <= tools._MAX_SANDBOX_PATH_SEGMENTS
+    assert max(name.count("/") + 1 for name in found) == tools._MAX_SANDBOX_PATH_SEGMENTS
+
+
+def _folders(count):
+    return "/".join(f"d{number}" for number in range(count))
+
+
+def _write(
+    workdir,
+    *names,
+    at = None,
+):
+    for name in names:
+        (workdir / name).parent.mkdir(parents = True, exist_ok = True)
+        (workdir / name).write_text("x")
+        if at is not None:
+            os.utime(workdir / name, (at, at))
+
+
+def _offered(
+    tools,
+    workdir,
+    before,
+    marker = "__FILES__:",
+):
+    sentinels = tools._created_file_sentinels(str(workdir), before)
+    rows = json.loads(sentinels.partition(marker)[2].partition("\n")[0] or "[]")
+    return [row if isinstance(row, str) else row["name"] for row in rows]
+
+
+def test_a_file_in_a_deep_folder_is_offered_listed_and_served(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    session = "__LOCALID_deepapp"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    before = tools._snapshot_workdir_files(str(workdir))
+    made = [
+        "todo-app/package.json",
+        "todo-app/src/app/api/todos/route.ts",
+        "todo-app/src/app/page.tsx",
+    ]
+    _write(workdir, *made)
+
+    assert _offered(tools, workdir, before) == made
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == made
+    assert tools._edit_file_downloadable_name(str(workdir / made[1]), str(workdir)) == made[1]
+    assert Path(inference._contained_sandbox_path(session, made[1])[1]) == workdir / made[1]
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_a_new_file_at_the_top_is_offered_beside_thousands_of_deep_ones(
+    tmp_path, monkeypatch, together
+):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir(f"__LOCALID_archive{together:d}"))
+    empty = tools._snapshot_workdir_files(str(workdir))
+    count = tools._MAX_SNAPSHOT_FILES + 1000
+    _write(workdir, *(f"archive/a/b/c/{number % 50}/f{number}.py" for number in range(count)))
+    before = empty if together else tools._snapshot_workdir_files(str(workdir))
+    _write(workdir, "zz/plan.md")
+
+    offered = _offered(tools, workdir, before)
+    assert offered[0] == "zz/plan.md"
+    assert len(offered) == (tools._MAX_REPORTED_FILES if together else 1)
+    listed = inference._sandbox_listing_names(str(workdir))
+    assert "zz/plan.md" in listed and len(listed) == tools._MAX_SNAPSHOT_FILES
+
+
+@pytest.mark.parametrize("marker, end", [("__FILES__:", ".txt"), ("__IMAGES__:", ".png")])
+def test_more_files_than_rows_are_offered_near_first_then_as_they_were_written(
+    tmp_path, monkeypatch, marker, end
+):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_build1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    near = [f"shop/a{end}", f"shop/z{end}"]
+    sources = [f"shop/src/main/java/com/shop/{name}{end}" for name in ("Order", "Basket")]
+    _write(workdir, *near, at = 5000)
+    _write(workdir, sources[0], at = 1000)
+    _write(workdir, sources[1], at = 2000)
+    _write(workdir, *(f"shop/build/com/shop/x/C{n:02}{end}" for n in range(40)), at = 3000)
+
+    offered = _offered(tools, workdir, before, marker)
+    assert offered[:4] == near + sources
+    assert len(offered) == tools._MAX_REPORTED_FILES
+
+
+def test_deeper_files_take_no_row_from_nearer_ones(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_rows1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    near = [f"{folder}/page{n:02}.md" for folder in ("app", "app/docs/b") for n in range(20)]
+    _write(workdir, "a/b/c/d/first.md", at = 1000)
+    _write(workdir, *near)
+    assert _offered(tools, workdir, before) == sorted(near)[: tools._MAX_REPORTED_FILES]
+
+
+@pytest.mark.parametrize("cap", ["_MAX_SNAPSHOT_FILES", "_MAX_SNAPSHOT_DIRS"])
+def test_old_deep_files_a_capped_walk_reaches_later_are_not_offered(tmp_path, monkeypatch, cap):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_capped1"))
+    _write(workdir, *(f"src/a/b/c/{number}/{name}.ts" for number in range(12) for name in "xyz"))
+    monkeypatch.setattr(tools, cap, 14 if cap == "_MAX_SNAPSHOT_FILES" else 9)
+    before = tools._snapshot_workdir_files(str(workdir))
+
+    for parent in {(workdir / name).parent for name in list(before)[:6]}:
+        shutil.rmtree(parent)
+    _write(workdir, "n.txt")
+    assert _offered(tools, workdir, before) == ["n.txt"]
+
+
+def test_a_file_just_written_is_offered_where_the_first_walk_had_no_room(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_capped2"))
+    old = [f"{top}/a/b/c/{number}.csv" for top in ("data", "more") for number in range(20)]
+    _write(workdir, *old, at = 1000)
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 5)
+    before = tools._snapshot_workdir_files(str(workdir))
+
+    for name in old:
+        (workdir / name).unlink()
+    written = ["data/a/b/c/clean.py", "more/a/b/c/clean.py"]
+    _write(workdir, *written, at = time.time() + 60)
+    assert _offered(tools, workdir, before) == written
+
+
+def test_capped_walk_keeps_bounded_metadata_and_detects_copied_files(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 5)
+    old = [f"{folder}/a/b/c/{n}.csv" for folder in ("one", "two") for n in range(50)]
+    _write(tmp_path, *old, at = 1000)
+    before = tools._snapshot_workdir_files(str(tmp_path))
+    assert not before.scanned
+    for name in old:
+        (tmp_path / name).unlink()
+    time.sleep(0.02)  # Cross a filesystem clock tick before copying.
+    copied = ["one/a/b/c/copy.csv", "two/a/b/c/copy.csv"]
+    _write(tmp_path, *copied, at = 1000)
+    assert _offered(tools, tmp_path, before) == copied
+
+
+def test_nearer_files_and_deeper_ones_have_room_of_their_own(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_room1"))
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 10)
+    names = [f"n{number}.txt" for number in range(8)]
+    names += [f"a/b/c/d/{number}.txt" for number in range(8)]
+    _write(workdir, *names)
+    assert sorted(tools._snapshot_workdir_files(str(workdir))) == sorted(names)
+
+
+def test_a_full_walk_of_deeper_files_hides_no_nearer_one(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_room2"))
+    _write(workdir, *(f"{top}/a/b/c/{number}.txt" for top in "xy" for number in range(20)))
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 10)
+    before = tools._snapshot_workdir_files(str(workdir))
+    unpacked = ["x/old.txt", "y/old.txt"]
+    _write(workdir, *unpacked, at = 1000)
+    assert _offered(tools, workdir, before) == unpacked
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "symlinks need privileges on Windows")
+@pytest.mark.parametrize(
+    "path, status",
+    [
+        ("ok.txt", 200),
+        ("%2e%2e/" * 7 + "secret.txt", 404),
+        ("..%2f" * 7 + "secret.txt", 404),
+        ("..%5c" * 7 + "secret.txt", 404),
+        ("link.txt", 403),
+        ("folder/secret.txt", 403),
+        (_folders(16) + "/ok.txt", 404),
+    ],
+)
+def test_a_deep_download_stays_inside_the_chat_folder(tmp_path, monkeypatch, path, status):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+
+    async def signed_in(*_args):
+        return "unsloth"
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", signed_in)
+    session = "__LOCALID_deeproute"
+    workdir = Path(tools.get_sandbox_workdir(session))
+    secret = workdir.parent / "secret.txt"
+    secret.write_text("TOPSECRET")
+    deep = "a/b/c/d/e/f"
+    _write(workdir, f"{deep}/ok.txt", f"{deep}/{_folders(16)}/ok.txt")
+    (workdir / deep / "link.txt").symlink_to(secret)
+    (workdir / deep / "folder").symlink_to(secret.parent, target_is_directory = True)
+
+    app = FastAPI()
+    app.include_router(inference.router)
+    response = TestClient(app).get(f"/sandbox/{session}/{deep}/{path}")
+    assert response.status_code == status
+    assert "TOPSECRET" not in response.text
+
+
+def test_the_users_own_files_stay_whatever_their_folder_is_called(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_names1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    own = [
+        "Library/Caches/notes.md",
+        "app/bin/Main.class",
+        "go/pkg/mod/mod.go",
+        "npm-cache/readme.md",
+        "pip/cache/store.py",
+        "site-packages/mine.py",
+    ]
+    _write(workdir, *own)
+    assert _offered(tools, workdir, before) == own
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == own
+
+
+@pytest.mark.parametrize("project", ["", "mysite/"])
+def test_a_project_in_its_own_virtual_environment_is_listed(tmp_path, monkeypatch, project):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_venv1"))
+    own = [f"{project}{name}" for name in ("manage.py", "shop/templates/shop/item/list.html")]
+    packages = [
+        f"{project}Lib/site-packages/django/db/models.py",
+        f"{project}lib64/python3.13/site-packages/django/db/models.py",
+        f"{project}share/jupyter/lab/static/main.js",
+    ]
+    _write(workdir, f"{project}pyvenv.cfg", *own, *packages)
+    listed = inference._sandbox_listing_names(str(workdir))
+    assert sorted(listed) == sorted([f"{project}pyvenv.cfg", *own])
+    assert own[1] in _offered(tools, workdir, {})
+
+
+def test_the_listing_leaves_caches_out_with_windows_paths_too(tmp_path, monkeypatch):
+    from routes import inference
+
+    _write(tmp_path, "app/src/a/b/c/ok.ts", "go/pkg/mod/example.com/x/y.go", "go/pkg/main.go")
+    here = lambda path: str(tmp_path) + path[len("C:\\w") :].replace("\\", "/")  # noqa: E731
+    real = os
+
+    class Windows:
+        sep, path = "\\", ntpath
+
+        def walk(top):
+            for base, dirs, names in real.walk(here(top)):
+                yield "C:\\w" + base[len(str(tmp_path)) :].replace("/", "\\"), dirs, names
+
+        def lstat(path):
+            return real.lstat(here(path))
+
+    monkeypatch.setattr(inference, "os", Windows)
+    listed = inference._sandbox_listing_names("C:\\w")
+    assert listed == ["go/pkg/main.go", "app/src/a/b/c/ok.ts"]
+
+
+def test_what_tools_fill_is_neither_listed_nor_offered(tmp_path, monkeypatch):
+    inference, tools = _shared_setup_16(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_junk1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    _write(
+        workdir,
+        "app/main.py",
+        "app/node_modules/react/index.js",
+        "app/__pycache__/main.pyc",
+        "app/.git/HEAD",
+        "app/web/node_modules/react/cjs/react.js",
+        "app/python/lib/site-packages/x/y.py",
+        "app/target/classes/com/shop/App.class",
+        "Library/Caches/pip/http-v2/a/body",
+        "go/pkg/mod/example.com/x@v1.0.0/x.go",
+        "go/pkg/sumdb/sum.golang.org/latest",
+        "npm-cache/_cacache/index-v5/00/60/6a22",
+        "pip/cache/http-v2/a/b/body",
+    )
+    assert _offered(tools, workdir, before) == ["app/main.py"]
+    assert sorted(inference._sandbox_listing_names(str(workdir))) == [
+        "app/__pycache__/main.pyc",
+        "app/main.py",
+        "app/node_modules/react/index.js",
+    ]
 
 
 def test_files_written_before_a_timeout_are_still_reported(tmp_path, monkeypatch):
-    """`printf data > report.csv; sleep 999` produced that file."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     result = tools._bash_exec(
         "printf data > report.csv; sleep 30",
@@ -590,7 +850,6 @@ def test_the_image_list_is_capped_like_the_file_list(tmp_path, monkeypatch):
 
 
 def test_a_tool_printing_the_files_marker_keeps_its_output():
-    """Only a structurally valid trailing envelope is stripped."""
     from core.inference.tool_loop_controller import strip_result_for_model
 
     printed = "here is the doc:\n__FILES__:see the manual\nand the answer is 42"
@@ -601,7 +860,6 @@ def test_a_tool_printing_the_files_marker_keeps_its_output():
 
 
 def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
-    """The UI's "Clear all chats" is the common bulk delete."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     empty = Path(tools.get_sandbox_workdir("__LOCALID_bulk111"))
     assert empty.is_dir()
@@ -610,7 +868,6 @@ def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda: [{"id": "__LOCALID_bulk111"}])
     monkeypatch.setattr(chat_history, "clear_chat_history", lambda **_kwargs: ([], [], []))
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
 
     import asyncio
 
@@ -620,8 +877,7 @@ def test_clearing_all_chats_cleans_up_their_sandboxes(tmp_path, monkeypatch):
 
 
 def test_the_legacy_migration_is_startup_work(tmp_path, monkeypatch):
-    """Across filesystems it copies every session, which is not something a
-    listing or a download can wait on: those run on the event loop."""
+    """Cross-filesystem moves copy every session: startup work, never on the event loop."""
     home = tmp_path / "home"
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
@@ -659,7 +915,6 @@ def test_the_legacy_migration_is_startup_work(tmp_path, monkeypatch):
 def test_a_read_does_not_answer_from_inside_a_legacy_move_s_staging_window(
     tmp_path, monkeypatch, paused_after, session_id
 ):
-    """Reads during a legacy move's staging window must wait for the move, or the sandbox lists empty."""
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
     _shared_setup_11(fake_home, monkeypatch, tmp_path)
@@ -718,7 +973,7 @@ def test_a_read_does_not_answer_from_inside_a_legacy_move_s_staging_window(
 
 
 def test_a_read_that_waited_out_a_stranded_move_finds_the_staging_tree(tmp_path, monkeypatch):
-    """After waiting out a stranded move, a read must re-check staging, not return a missing destination."""
+    """After waiting out a stranded move, a read must re-check staging."""
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
     _shared_setup_11(fake_home, monkeypatch, tmp_path)
@@ -773,7 +1028,6 @@ def test_a_read_that_waited_out_a_stranded_move_finds_the_staging_tree(tmp_path,
 
 
 def test_the_migration_is_serialised(tmp_path, monkeypatch):
-    """Two chats running their first tool call at once must not strand files."""
     import threading
 
     fake_home = tmp_path / "userprofile"
@@ -803,7 +1057,6 @@ def test_the_migration_is_serialised(tmp_path, monkeypatch):
 
 
 def test_a_first_tool_call_waits_out_a_move_already_in_staging(tmp_path, monkeypatch):
-    """A tool call in the staging window must wait for the move, not create an empty sandbox there."""
     import shutil
     import threading
 
@@ -857,7 +1110,6 @@ def test_a_first_tool_call_waits_out_a_move_already_in_staging(tmp_path, monkeyp
 
 
 def test_the_migrated_flag_cannot_be_set_over_a_move_still_in_staging(tmp_path, monkeypatch):
-    """The migrated flag must not be set while a move is still in staging, or the rollback retry is lost."""
     import shutil
     import threading
 
@@ -917,7 +1169,6 @@ def test_the_migrated_flag_cannot_be_set_over_a_move_still_in_staging(tmp_path, 
 
 
 def test_a_rolled_back_move_puts_the_migration_back_on_the_table(tmp_path, monkeypatch):
-    """A rolled-back move must keep the migration retryable; the done flag must not short-circuit it."""
     import os
     import shutil
     import threading
@@ -962,7 +1213,7 @@ def test_a_rolled_back_move_puts_the_migration_back_on_the_table(tmp_path, monke
     mover.start()
     assert staged.wait(10), "the per-session move never reached the staging window"
 
-    # Set by hand: models the gap between a pass reading an empty in-flight set and setting the flag.
+    # Set by hand: models the gap between reading an empty in-flight set and setting the flag.
     tools._migrate_legacy_sandbox(root)
     tools._legacy_sandbox_migrated = True
 
@@ -1038,7 +1289,6 @@ def test_a_move_that_begins_and_ends_inside_the_pass_still_counts(tmp_path, monk
 
 
 def test_a_rollback_between_the_two_reads_is_not_read_as_nothing_to_do(tmp_path, monkeypatch):
-    """A rollback between the two reads must not be read as nothing to do and cache an empty sandbox."""
     import os
     import shutil
     import threading
@@ -1114,7 +1364,6 @@ def test_a_rollback_between_the_two_reads_is_not_read_as_nothing_to_do(tmp_path,
 
 
 def test_a_stalled_migration_does_not_grow_a_lock_per_chat(tmp_path, monkeypatch):
-    """A stalled migration must not add a lock per chat; only chats with a legacy folder get an entry."""
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
     _shared_setup_11(fake_home, monkeypatch, tmp_path)
@@ -1143,8 +1392,6 @@ def test_a_stalled_migration_does_not_grow_a_lock_per_chat(tmp_path, monkeypatch
 
 
 def test_every_reported_file_is_downloadable(tmp_path, monkeypatch):
-    """The walk and the download route must agree, or the card advertises a
-    file that always 404s."""
     HTTPException, tools = _shared_setup_19(monkeypatch, tmp_path)
     from routes.inference import _contained_sandbox_path
 
@@ -1194,16 +1441,13 @@ def test_a_same_timestamp_overwrite_is_still_reported(tmp_path, monkeypatch):
     ],
 )
 def test_a_malformed_files_envelope_is_left_as_text(payload):
-    """Only the executor's own envelope is protocol; anything else is output."""
     from core.inference.tool_loop_controller import strip_result_for_model
-
     printed = f"tool output\n__FILES__:{payload}"
     assert strip_result_for_model(printed) == printed
 
 
 def test_a_dotfile_a_tool_creates_is_reported(tmp_path, monkeypatch):
-    """.gitignore is a real artifact and the route serves it; only the noisy
-    dot-DIRECTORIES stay out."""
+    """.gitignore is a real artifact the route serves, so only dot-directories are excluded."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_dotfile"))
     before = tools._snapshot_workdir_files(str(workdir))
@@ -1220,8 +1464,6 @@ def test_a_dotfile_a_tool_creates_is_reported(tmp_path, monkeypatch):
 
 
 def test_a_name_the_route_would_refuse_is_never_reported(tmp_path, monkeypatch):
-    """A backslash or control character is legal in a POSIX filename but the
-    download route rejects it, so the card must not offer it."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_badname"))
     before = tools._snapshot_workdir_files(str(workdir))
@@ -1238,7 +1480,6 @@ def test_a_name_the_route_would_refuse_is_never_reported(tmp_path, monkeypatch):
 
 
 def test_deleting_a_chat_right_after_an_upgrade_finds_its_legacy_sandbox(tmp_path, monkeypatch):
-    """The first thing a user does may be a delete, before any tool has run."""
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
     _shared_setup_11(fake_home, monkeypatch, tmp_path)
@@ -1254,8 +1495,7 @@ def test_deleting_a_chat_right_after_an_upgrade_finds_its_legacy_sandbox(tmp_pat
 
 
 def test_a_configured_cache_that_holds_other_files_is_never_deleted(tmp_path, monkeypatch):
-    """UNSLOTH_COMPILE_LOCATION is user-set. Pointed at a shared directory it
-    would otherwise be rmtree'd at startup, taking whatever else lives there."""
+    """A shared UNSLOTH_COMPILE_LOCATION must not be rmtree'd at startup."""
     shared = tmp_path / "shared"
     (shared / "important").mkdir(parents = True)
     (shared / "important" / "notes.txt").write_text("user data")
@@ -1285,8 +1525,6 @@ def test_an_unmarked_configured_cache_keeps_what_studio_did_not_write(tmp_path, 
 
 
 def test_a_symlinked_session_cannot_serve_files_outside_the_sandbox(tmp_path, monkeypatch):
-    """A legacy session entry that is a symlink used to become the sandbox root
-    for reads, so anything under its target was downloadable."""
     fake_home = tmp_path / "userprofile"
     fake_home.mkdir()
     outside = tmp_path / "outside"
@@ -1310,9 +1548,6 @@ def test_a_symlinked_session_cannot_serve_files_outside_the_sandbox(tmp_path, mo
 
 
 def test_the_executor_leaves_nothing_in_the_sandbox(tmp_path, monkeypatch):
-    """Its scratch script lives outside the sandbox, so a chat whose tools only
-    printed holds just our bookkeeping and the empty TMPDIR dir, and is
-    removable without the opt-in."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_scratch"))
     tools._python_exec("print('hi')", session_id = "__LOCALID_scratch")
@@ -1327,8 +1562,7 @@ def test_the_executor_leaves_nothing_in_the_sandbox(tmp_path, monkeypatch):
 
 
 def test_a_file_under_the_scratch_dir_is_listed_and_blocks_removal(tmp_path, monkeypatch):
-    """On Windows the scratch dir is what /tmp resolves to, so /tmp/report.csv
-    lands here and has to keep its listing and its delete prompt."""
+    """On Windows /tmp is the scratch dir."""
     inference, tools = _shared_setup_16(monkeypatch, tmp_path)
     session = "__LOCALID_scratch3"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -1344,7 +1578,6 @@ def test_a_file_under_the_scratch_dir_is_listed_and_blocks_removal(tmp_path, mon
 
 
 def test_a_real_file_still_blocks_removal(tmp_path, monkeypatch):
-    """Only scratch is ignored; the user's own files still need the opt-in."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_keepit"))
     (workdir / "studio_exec_abc123.py").write_text("print(1)")
@@ -1355,8 +1588,7 @@ def test_a_real_file_still_blocks_removal(tmp_path, monkeypatch):
 
 
 def test_the_download_route_serves_the_full_depth_under_the_scratch_dir(tmp_path, monkeypatch):
-    """The card and the route enforce the same segment cap, so the route has to
-    discount the scratch container exactly as the snapshot walk does."""
+    """Card and route share one segment cap, so the route must discount the scratch dir."""
     HTTPException, tools = _shared_setup_19(monkeypatch, tmp_path)
     from routes.inference import _contained_sandbox_path
 
@@ -1364,13 +1596,16 @@ def test_the_download_route_serves_the_full_depth_under_the_scratch_dir(tmp_path
     session = "__LOCALID_depth1"
     workdir = Path(tools.get_sandbox_workdir(session))
     scratch = Path(tools._sandbox_temp_dir(str(workdir)))
-    (scratch / "a/b/c").mkdir(parents = True)
-    (scratch / "a/b/c/result.csv").write_bytes(b"x")
+    deepest = _folders(tools._MAX_SANDBOX_PATH_SEGMENTS - 1)
+    (scratch / deepest).mkdir(parents = True)
+    (scratch / deepest / "result.csv").write_bytes(b"x")
 
-    _, path = _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/a/b/c/result.csv")
-    assert Path(path) == scratch / "a/b/c/result.csv"
+    _, path = _contained_sandbox_path(
+        session, f"{tools._SANDBOX_TEMP_DIRNAME}/{deepest}/result.csv"
+    )
+    assert Path(path) == scratch / deepest / "result.csv"
     with pytest.raises(HTTPException):
-        _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/a/b/c/d/toodeep.csv")
+        _contained_sandbox_path(session, f"{tools._SANDBOX_TEMP_DIRNAME}/{deepest}/d/toodeep.csv")
 
 
 def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
@@ -1381,9 +1616,10 @@ def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
     tools._workdirs.clear()
     session = "__LOCALID_depth2"
     workdir = Path(tools.get_sandbox_workdir(session))
-    (workdir / "out/a/b/c").mkdir(parents = True)
-    (workdir / "out/a/b/c/deep.csv").write_bytes(b"x")
-    (workdir / "out/a/b/shallow.csv").write_bytes(b"x")
+    folders = _folders(tools._MAX_SANDBOX_PATH_SEGMENTS - 2)
+    (workdir / "out" / folders / "c").mkdir(parents = True)
+    (workdir / "out" / folders / "c/deep.csv").write_bytes(b"x")
+    (workdir / "out" / folders / "shallow.csv").write_bytes(b"x")
     try:
         (workdir / tools._SANDBOX_TEMP_DIRNAME).symlink_to(
             workdir / "out", target_is_directory = True
@@ -1392,10 +1628,10 @@ def test_only_the_real_scratch_dir_skips_a_path_segment(tmp_path, monkeypatch):
         pytest.skip("symlinks unavailable (Windows without developer mode)")
 
     name = tools._SANDBOX_TEMP_DIRNAME
-    assert f"{name}/a/b/c/deep.csv" not in inference._sandbox_listing_names(str(workdir))
+    assert f"{name}/{folders}/c/deep.csv" not in inference._sandbox_listing_names(str(workdir))
     with pytest.raises(HTTPException):
-        inference._contained_sandbox_path(session, f"{name}/a/b/c/deep.csv")
-    inference._contained_sandbox_path(session, f"{name}/a/b/shallow.csv")
+        inference._contained_sandbox_path(session, f"{name}/{folders}/c/deep.csv")
+    inference._contained_sandbox_path(session, f"{name}/{folders}/shallow.csv")
 
 
 def test_the_listing_drops_a_directory_the_route_would_refuse(tmp_path, monkeypatch):
@@ -1420,7 +1656,6 @@ def test_the_listing_drops_a_directory_the_route_would_refuse(tmp_path, monkeypa
 
 
 def test_a_user_file_named_like_scratch_is_kept(tmp_path, monkeypatch):
-    """No filename is reserved: everything in the sandbox is the user's."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_prefix1"))
     (workdir / "studio_exec_results.csv").write_text("a,b\n")
@@ -1435,8 +1670,7 @@ def test_a_user_file_named_like_scratch_is_kept(tmp_path, monkeypatch):
 
 
 def test_an_existing_sandbox_override_keeps_its_permissions(tmp_path, monkeypatch):
-    """UNSLOTH_STUDIO_SANDBOX_HOME can name a shared directory; locking it down
-    to 0o700 would cut off everything else using it."""
+    """UNSLOTH_STUDIO_SANDBOX_HOME can name a shared directory, which 0o700 would cut off from others."""
     shared = tmp_path / "shared"
     shared.mkdir(mode = 0o755)
     before = shared.stat().st_mode & 0o777
@@ -1461,8 +1695,7 @@ def test_a_sandbox_root_studio_creates_is_still_locked_down(tmp_path, monkeypatc
 
 
 def test_a_directory_of_plain_python_files_is_not_a_cache(tmp_path, monkeypatch):
-    """A package or scripts directory is only .py files too, so shape alone
-    cannot decide what gets deleted."""
+    """A directory of only .py files looks like a cache, so shape alone cannot decide."""
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "helper.py").write_text("print(1)\n")
@@ -1476,7 +1709,6 @@ def test_a_directory_of_plain_python_files_is_not_a_cache(tmp_path, monkeypatch)
 
 
 def test_a_marked_directory_is_cleared(tmp_path, monkeypatch):
-    """Unsloth writes the marker when it creates the location."""
     cache = tmp_path / "compiled_cache"
     cache.mkdir()
     (cache / "helper.py").write_text("print(1)\n")
@@ -1491,7 +1723,6 @@ def test_a_marked_directory_is_cleared(tmp_path, monkeypatch):
 
 
 def test_generated_modules_identify_a_cache_without_a_marker(tmp_path, monkeypatch):
-    """An install that predates the marker is still cleaned, file by file."""
     cache = tmp_path / "old_cache"
     cache.mkdir()
     (cache / "unsloth_compiled_module_gemma3.py").write_text("x = 1\n", encoding = "utf-8")
@@ -1512,8 +1743,6 @@ def test_studio_writes_the_marker_when_it_creates_the_location(tmp_path, monkeyp
 
 
 def test_a_cached_sandbox_path_is_re_checked(tmp_path, monkeypatch):
-    """A session directory swapped for a symlink after it was cached would
-    otherwise keep serving from wherever it now points."""
     root = tmp_path / "sb"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1536,8 +1765,6 @@ def test_a_cached_sandbox_path_is_re_checked(tmp_path, monkeypatch):
 
 
 def test_a_shared_compile_location_loses_only_generated_files(tmp_path, monkeypatch):
-    """UNSLOTH_COMPILE_LOCATION=$HOME/.cache after one compile made the whole
-    directory look like ours; only the compiler's own output is."""
     shared = tmp_path / "dot_cache"
     (shared / "pip").mkdir(parents = True)
     (shared / "pip" / "wheel.whl").write_text("wheel")
@@ -1571,7 +1798,6 @@ def test_a_shared_compile_location_keeps_preserved_patterns(tmp_path, monkeypatc
 
 
 def test_a_marked_shared_directory_is_still_cleared_whole(tmp_path, monkeypatch):
-    """The marker means Unsloth made the directory, so the old behaviour stands."""
     cache = tmp_path / "marked"
     cache.mkdir()
 
@@ -1616,8 +1842,6 @@ def test_a_files_marker_with_absurd_nesting_does_not_abort_the_turn(tmp_path):
 
 
 def test_the_listing_walk_is_bounded_like_the_snapshot(tmp_path, monkeypatch):
-    """Same directory budget: a listing request must not crawl a filesystem
-    either, and it runs on a server worker."""
     from core.inference import tools
     from routes import inference
 
@@ -1642,7 +1866,6 @@ def test_the_listing_walk_is_bounded_like_the_snapshot(tmp_path, monkeypatch):
 
 
 def test_the_listing_shows_a_user_file_named_like_scratch(tmp_path):
-    """Nothing in the sandbox belongs to the executor, so nothing is hidden."""
     from routes import inference
 
     sandbox = tmp_path / "sb"
@@ -1655,8 +1878,6 @@ def test_the_listing_shows_a_user_file_named_like_scratch(tmp_path):
 
 
 def test_clear_all_chats_can_take_the_files_too(tmp_path, monkeypatch):
-    """DELETE /threads has the opt-in; without it here a bulk clear could only
-    ever leave a nonempty sandbox behind, with no thread left to reach it."""
     import inspect
 
     from routes import chat_history
@@ -1671,8 +1892,6 @@ def test_clear_all_chats_can_take_the_files_too(tmp_path, monkeypatch):
 
 
 def test_a_failed_legacy_move_is_retried(tmp_path, monkeypatch):
-    """A file locked by another process on Windows is retryable; giving up after
-    one attempt strands it once the destination directory exists."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "__LOCALID_locked1"
     legacy.mkdir(parents = True)
@@ -1705,8 +1924,6 @@ def test_a_failed_legacy_move_is_retried(tmp_path, monkeypatch):
 
 
 def test_a_collision_is_not_a_retryable_failure(tmp_path, monkeypatch):
-    """The new root already has that session, so the legacy copy stays for the
-    user to find and the migration is still done."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "__LOCALID_dupe123"
     legacy.mkdir(parents = True)
@@ -1729,8 +1946,6 @@ def test_a_collision_is_not_a_retryable_failure(tmp_path, monkeypatch):
 
 
 def test_deleting_a_symlinked_session_spares_the_chat_it_points_at(tmp_path, monkeypatch):
-    """realpath containment passes for a sibling, so a link left in the sandbox
-    could take another chat's files."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_7(monkeypatch)
     victim = Path(tools.get_sandbox_workdir("__LOCALID_victim1"))
@@ -1745,8 +1960,6 @@ def test_deleting_a_symlinked_session_spares_the_chat_it_points_at(tmp_path, mon
 
 
 def test_the_marker_survives_a_cache_clear(tmp_path, monkeypatch):
-    """Startup clears the cache it just created, and nothing else rewrites the
-    marker, so without this our own cache is demoted to 'shared'."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     cache_cleanup, pinned = _shared_setup_13(monkeypatch)
     (pinned / "unsloth_compiled_module_gemma3.py").write_text("x = 1\n", encoding = "utf-8")
@@ -1764,8 +1977,6 @@ def test_the_marker_survives_a_cache_clear(tmp_path, monkeypatch):
 
 
 def test_an_unrelated_cache_named_folder_in_the_cwd_is_not_ours(tmp_path, monkeypatch):
-    """Unsloth is launched from wherever the shell happens to be, so the name
-    alone cannot license an rmtree."""
     launch_dir = tmp_path / "someproject"
     cache = launch_dir / "unsloth_compiled_cache"
     cache.mkdir(parents = True)
@@ -1789,8 +2000,6 @@ def test_a_marked_cwd_cache_is_still_cleared(tmp_path, monkeypatch):
 
 
 def test_a_user_python_file_is_never_executor_scratch(tmp_path, monkeypatch):
-    """The executor's own file no longer lives in the sandbox, so no filename
-    is reserved and studio_exec_results.py is just a file."""
     inference, tools = _shared_setup_16(monkeypatch, tmp_path)
     session = "__LOCALID_userpy1"
     result = tools._python_exec(
@@ -1811,8 +2020,6 @@ def test_a_user_python_file_is_never_executor_scratch(tmp_path, monkeypatch):
 
 
 def test_a_sandbox_root_at_a_filesystem_root_still_isolates_chats(tmp_path, monkeypatch):
-    """A root already ending in a separator made every session path fail
-    containment, so every chat collapsed into _invalid together."""
     from core.inference import tools
 
     assert tools._contained_in_root("/srv/chat", "/") is True
@@ -1829,7 +2036,6 @@ def test_a_sandbox_root_at_a_filesystem_root_still_isolates_chats(tmp_path, monk
 
 
 def test_containment_is_not_fooled_by_a_shared_name_prefix(tmp_path):
-    """The old prefix test would also have accepted a sibling like sb-evil."""
     from core.inference import tools
 
     (tmp_path / "sb").mkdir()
@@ -1839,8 +2045,6 @@ def test_containment_is_not_fooled_by_a_shared_name_prefix(tmp_path):
 
 
 def test_studios_own_sandbox_bookkeeping_is_not_a_user_file(tmp_path, monkeypatch):
-    """The remap sidecar the sandbox sitecustomize writes is ours, and reporting
-    it also made a streamed result differ from a non-streamed one."""
     inference, tools = _shared_setup_16(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_remap01"))
     (workdir / ".unsloth_sandbox_remap.json").write_text("{}")
@@ -1853,8 +2057,7 @@ def test_studios_own_sandbox_bookkeeping_is_not_a_user_file(tmp_path, monkeypatc
 
 
 def test_a_module_written_by_an_earlier_call_is_importable(tmp_path, monkeypatch):
-    """The scratch script is what Python puts on sys.path[0], so moving it out
-    of the sandbox broke `import helper` and sent __file__ outside."""
+    """The scratch script is sys.path[0], so moving it out of the sandbox broke import helper."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_import1"
     tools._python_exec('open("helper.py", "w").write("VALUE = 42")', session_id = session)
@@ -1867,8 +2070,6 @@ def test_a_module_written_by_an_earlier_call_is_importable(tmp_path, monkeypatch
 
 
 def test_the_scratch_script_is_never_reported_as_a_file(tmp_path, monkeypatch):
-    """Excluded by its exact name for this one call, so a tool writing
-    studio_exec_results.py still keeps it."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_scratch2"
     result = tools._python_exec(
@@ -1887,8 +2088,7 @@ def test_the_scratch_script_is_never_reported_as_a_file(tmp_path, monkeypatch):
 
 
 def test_a_turn_without_a_chat_id_reports_no_files(tmp_path, monkeypatch):
-    """Every such turn shares the _default workdir, so a card pinned to it
-    would later download whatever the next new chat wrote there."""
+    """Chat-less turns share _default; a card pinned there would expose the next chat's files."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     result = tools._python_exec('open("first.csv", "w").write("a")')
     assert "__FILES__" not in result, result
@@ -1898,7 +2098,6 @@ def test_a_turn_without_a_chat_id_reports_no_files(tmp_path, monkeypatch):
 
 
 def test_an_unowned_cwd_cache_is_not_put_on_the_import_path(tmp_path, monkeypatch):
-    """Registering it would shadow real dependencies for every spawned worker."""
     launch_dir = tmp_path / "someproject"
     cache = launch_dir / "unsloth_compiled_cache"
     cache.mkdir(parents = True)
@@ -1934,8 +2133,6 @@ def test_a_marked_cwd_cache_is_still_registered(tmp_path, monkeypatch):
 
 
 def test_a_chat_deleted_mid_call_keeps_its_sandbox(tmp_path, monkeypatch):
-    """The running tool has this directory as its cwd, and a process whose cwd
-    was unlinked fails every relative write with ENOENT."""
     import threading
 
     tools = _shared_setup_1(monkeypatch, tmp_path)
@@ -1976,8 +2173,6 @@ def test_the_executor_marks_its_session_busy():
 
 
 def test_a_pre_existing_compile_directory_is_never_marked_as_ours(tmp_path, monkeypatch):
-    """mkdir(exist_ok=True) does not mean we created it, and the marker is
-    permission to rmtree."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.delenv("UNSLOTH_COMPILE_LOCATION", raising = False)
 
@@ -2003,8 +2198,6 @@ def test_a_directory_studio_creates_is_marked(tmp_path, monkeypatch):
 
 
 def test_removal_and_the_busy_check_are_one_decision(tmp_path, monkeypatch):
-    """Checking first and deleting after leaves a window for a tool to start in
-    between, and it would then be running in a directory this call removes."""
     import threading
     import time
 
@@ -2045,8 +2238,6 @@ def test_removal_and_the_busy_check_are_one_decision(tmp_path, monkeypatch):
 
 
 def test_the_delete_dialog_offers_the_same_choice_for_a_chat():
-    """Without it every deleted chat that wrote a file leaves its sandbox
-    behind with nothing left to reach it."""
     root = Path(__file__).resolve().parents[2] / "frontend" / "src"
     sidebar = (root / "components" / "app-sidebar.tsx").read_text(encoding = "utf-8")
     assert "shouldDeleteChatFiles" in sidebar
@@ -2057,8 +2248,6 @@ def test_the_delete_dialog_offers_the_same_choice_for_a_chat():
 
 
 def test_a_delete_during_a_call_happens_once_the_call_ends(tmp_path, monkeypatch):
-    """The thread is gone from history by then, so a dropped request would
-    strand the folder for good."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     tools._pending_removals.clear()
     session = "__LOCALID_defer11"
@@ -2086,7 +2275,6 @@ def test_a_queued_delete_keeps_the_strongest_request(tmp_path, monkeypatch):
 
 
 def test_a_symlinked_cache_location_is_still_cleared(tmp_path, monkeypatch):
-    """rmtree refuses a symlink, and ignore_errors made that silent."""
     real = tmp_path / "real_cache"
     real.mkdir()
     link = tmp_path / "link_cache"
@@ -2104,7 +2292,6 @@ def test_a_symlinked_cache_location_is_still_cleared(tmp_path, monkeypatch):
 
 
 def test_the_delete_switch_only_appears_where_it_works():
-    """A training run has no sandbox of its own; a chat always does."""
     sidebar = (
         Path(__file__).resolve().parents[2] / "frontend" / "src" / "components" / "app-sidebar.tsx"
     ).read_text(encoding = "utf-8")
@@ -2116,8 +2303,6 @@ def test_the_delete_switch_only_appears_where_it_works():
 
 
 def test_a_symlinked_builtin_cache_is_not_deleted_through(tmp_path, monkeypatch):
-    """Being at a built-in path proves ownership of the directory, not of
-    whatever a link there points at."""
     victim = tmp_path / "someones_files"
     victim.mkdir()
     (victim / "thesis.txt").write_text("years of work")
@@ -2152,8 +2337,7 @@ def test_a_symlinked_builtin_cache_with_the_marker_is_cleared(tmp_path, monkeypa
 
 
 def test_the_invalid_fallback_cannot_be_pointed_out_of_the_sandbox(tmp_path, monkeypatch):
-    """Tool code runs inside the sandbox, so it can plant this link; every
-    unchecked request would then read from wherever it points."""
+    """Tool code runs inside the sandbox, so it can plant this link."""
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "id_rsa").write_text("PRIVATE KEY")
@@ -2182,8 +2366,6 @@ def test_the_default_fallback_is_contained_too(tmp_path, monkeypatch):
 
 
 def test_deleting_a_big_sandbox_does_not_hold_the_tool_lock(tmp_path, monkeypatch):
-    """rmtree of a large tree would otherwise block every tool start, and the
-    event loop of the route that called it."""
     import threading
     import time
 
@@ -2212,8 +2394,6 @@ def test_deleting_a_big_sandbox_does_not_hold_the_tool_lock(tmp_path, monkeypatc
 
 
 def test_a_chat_whose_id_looks_like_a_project_is_still_cleaned(tmp_path, monkeypatch):
-    """An imported chat can carry that prefix without a project behind it, and
-    _get_workdir gives it an ordinary directory."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     monkeypatch.setattr(tools, "_get_project_workdir", lambda session_id: None)
     session = f"{tools._PROJECT_SESSION_PREFIX}notreal123"
@@ -2235,8 +2415,6 @@ def test_a_real_project_workspace_is_still_left_alone(tmp_path, monkeypatch):
 
 
 def test_a_foreign_tool_result_keeps_its_own_fields():
-    """Unsloth's wrapper always carries images; anything else with text and
-    sessionId is someone else's result and must not be reduced to its text."""
     contract = (
         Path(__file__).resolve().parents[2]
         / "frontend"
@@ -2250,8 +2428,6 @@ def test_a_foreign_tool_result_keeps_its_own_fields():
 
 
 def test_a_shared_roots_own_folder_is_never_deleted(tmp_path, monkeypatch):
-    """An id can name something already in a shared root, and that folder was
-    not created by us."""
     root = tmp_path / "shared"
     root.mkdir()
     theirs = root / "invoices"
@@ -2281,8 +2457,6 @@ def test_a_sandbox_we_created_in_a_shared_root_is_still_removable(tmp_path, monk
 
 
 def test_two_ids_differing_only_in_case_share_the_busy_check(tmp_path, monkeypatch):
-    """They are one directory on Windows and on a default macOS volume, so a
-    delete of one must not land while the other is running a tool in it."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     tools._pending_removals.clear()
     workdir = Path(tools.get_sandbox_workdir("ChatCase"))
@@ -2296,8 +2470,6 @@ def test_two_ids_differing_only_in_case_share_the_busy_check(tmp_path, monkeypat
 
 
 def test_an_existing_folder_in_a_shared_root_is_never_claimed(tmp_path, monkeypatch):
-    """A chat id can name something already in there, and running a tool in it
-    must not make it ours to delete."""
     root = tmp_path / "shared"
     root.mkdir()
     theirs = root / "taxes"
@@ -2313,8 +2485,6 @@ def test_an_existing_folder_in_a_shared_root_is_never_claimed(tmp_path, monkeypa
 
 
 def test_both_case_variants_are_removed_when_their_calls_end(tmp_path, monkeypatch):
-    """They fold onto one key, and on a case-sensitive filesystem they are two
-    directories, so neither may be dropped."""
     import time
 
     tools = _shared_setup_1(monkeypatch, tmp_path)
@@ -2338,8 +2508,6 @@ def test_both_case_variants_are_removed_when_their_calls_end(tmp_path, monkeypat
 
 
 def test_a_foreign_fallback_link_is_left_where_it_stands(tmp_path, monkeypatch):
-    """At a root the user pointed us at, _default is their entry: it must not be
-    followed, and it is not ours to unlink either."""
     root = tmp_path / "shared"
     root.mkdir()
     outside = tmp_path / "elsewhere"
@@ -2357,8 +2525,6 @@ def test_a_foreign_fallback_link_is_left_where_it_stands(tmp_path, monkeypatch):
 
 
 def test_our_own_fallback_link_is_still_dropped(tmp_path, monkeypatch):
-    """At our own root nothing else put it there, so the link goes and the
-    fallback keeps its name."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_7(monkeypatch)
     root = Path(tools.sandbox_root())
@@ -2373,7 +2539,6 @@ def test_our_own_fallback_link_is_still_dropped(tmp_path, monkeypatch):
 
 
 def test_a_pre_existing_folder_keeps_its_permissions(tmp_path, monkeypatch):
-    """Running a tool in a shared root must not re-permission someone's folder."""
     if os.name == "nt":
         pytest.skip("POSIX permission bits")
     root = tmp_path / "shared"
@@ -2390,8 +2555,6 @@ def test_a_pre_existing_folder_keeps_its_permissions(tmp_path, monkeypatch):
 
 
 def test_a_link_in_a_shared_root_is_left_alone_by_a_delete(tmp_path, monkeypatch):
-    """A chat id can name an entry the user put there, and a delete is not a
-    licence to remove it."""
     root = tmp_path / "shared"
     root.mkdir()
     elsewhere = tmp_path / "elsewhere"
@@ -2404,8 +2567,6 @@ def test_a_link_in_a_shared_root_is_left_alone_by_a_delete(tmp_path, monkeypatch
 
 
 def test_a_case_variant_chat_gets_its_own_directory(tmp_path, monkeypatch):
-    """One name on Windows and on a default macOS volume: sharing it means
-    either chat's delete takes the other's files."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     first = Path(tools.get_sandbox_workdir("CaseOwn"))
     (first / "report.csv").write_text("a,b\n", encoding = "utf-8")
@@ -2427,16 +2588,12 @@ def test_a_case_variant_chat_gets_its_own_directory(tmp_path, monkeypatch):
 
 
 def test_the_delete_switch_does_not_promise_project_files():
-    """A chat moved back to Recents wrote its earlier files into the project
-    workspace, which chat deletion does not touch."""
-    # The copy is the contract: check where the sidebar copy lives, not across the whole tree.
     assert "This chat's own sandbox folder is removed from disk." in _frontend_copy_text()
     assert "Anything this chat's tools wrote is removed from disk." not in _frontend_src_text()
 
 
 def test_a_tool_cannot_forge_its_way_into_owning_a_folder(tmp_path, monkeypatch):
-    """The marker is writable by whatever runs in the sandbox, so the answer is
-    to never run in a folder that was already there."""
+    """The marker is writable by sandboxed code, so never run in a pre-existing folder."""
     root = tmp_path / "shared"
     import time
 
@@ -2474,8 +2631,6 @@ def test_two_ids_racing_for_one_name_do_not_share_it(tmp_path, monkeypatch):
 
 
 def test_a_migrated_sandbox_stays_deletable_in_an_overridden_root(tmp_path, monkeypatch):
-    """It came from our own folder, so the move has to say so or the chat can
-    never remove it again."""
     home = tmp_path / "userhome"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -2496,8 +2651,7 @@ def test_a_migrated_sandbox_stays_deletable_in_an_overridden_root(tmp_path, monk
 
 
 def test_a_name_the_download_url_cannot_carry_is_not_advertised():
-    """A non-UTF-8 byte in a POSIX filename arrives as a lone surrogate, and
-    encodeURIComponent throws on it, so the chip could never download."""
+    """A non-UTF-8 byte arrives as a lone surrogate, which encodeURIComponent throws on."""
     from core.inference import tools
 
     assert tools._servable_segment("report.csv")
@@ -2506,8 +2660,6 @@ def test_a_name_the_download_url_cannot_carry_is_not_advertised():
 
 
 def test_a_tool_writing_over_the_marker_does_not_lose_its_files(tmp_path, monkeypatch):
-    """The file sits in a directory the tool can write, so a restart must not
-    send that chat somewhere else and strand what it made."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_7(monkeypatch)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_clob11"))
@@ -2523,8 +2675,6 @@ def test_a_tool_writing_over_the_marker_does_not_lose_its_files(tmp_path, monkey
 
 
 def test_a_legacy_name_taken_in_a_shared_root_moves_beside_it(tmp_path, monkeypatch):
-    """The name is somebody's own folder, so the session moves to the name it
-    will resolve to instead of merging into theirs."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "notes"
     legacy.mkdir(parents = True)
@@ -2549,8 +2699,6 @@ def test_a_legacy_name_taken_in_a_shared_root_moves_beside_it(tmp_path, monkeypa
 
 
 def test_an_empty_compile_location_is_not_an_override(tmp_path, monkeypatch):
-    """An inherited KEY= would pin the cache to "", which puts an empty entry on
-    sys.path and sends the compiler to the system temp directory."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("UNSLOTH_COMPILE_LOCATION", "")
 
@@ -2563,8 +2711,6 @@ def test_an_empty_compile_location_is_not_an_override(tmp_path, monkeypatch):
 
 
 def test_an_id_the_filesystem_cannot_hold_still_gets_its_own_directory(tmp_path, monkeypatch):
-    """These come from API clients. One shared bucket meant every such chat
-    could read, and delete, every other one's files."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     first = Path(tools.get_sandbox_workdir("chat.one"))
@@ -2580,8 +2726,6 @@ def test_an_id_the_filesystem_cannot_hold_still_gets_its_own_directory(tmp_path,
 
 
 def test_a_foreign_folder_is_not_taken_for_an_interrupted_move(tmp_path, monkeypatch):
-    """Entry names overlapping is not provenance: only the record written
-    before a move says the directory was ours to fill."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "shared_name"
     legacy.mkdir(parents = True)
@@ -2604,8 +2748,6 @@ def test_a_foreign_folder_is_not_taken_for_an_interrupted_move(tmp_path, monkeyp
 
 
 def test_a_literal_id_cannot_take_a_derived_name(tmp_path, monkeypatch):
-    """_id-<hash> is the name an unusable id resolves to, so a chat called that
-    must not land on the same directory."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     derived = tools._sandbox_name("chat.one")
@@ -2620,8 +2762,6 @@ def test_a_literal_id_cannot_take_a_derived_name(tmp_path, monkeypatch):
 
 
 def test_a_link_inside_the_root_is_stepped_around(tmp_path, monkeypatch):
-    """Its target is contained, so containment alone accepts it, and claiming
-    through it writes our marker into a directory we never made."""
     root = tmp_path / "shared"
     root.mkdir()
     foreign = root / "foreign"
@@ -2637,8 +2777,7 @@ def test_a_link_inside_the_root_is_stepped_around(tmp_path, monkeypatch):
 
 
 def test_an_unowned_cache_of_trainers_is_not_put_on_sys_path(tmp_path, monkeypatch):
-    """Unsloth*Trainer.py is a name a user's own subclass carries, and anything
-    else in that directory would then shadow real modules for every worker."""
+    """A user's own subclass can carry an Unsloth*Trainer.py name."""
     import sys as _sys
 
     theirs = tmp_path / "unsloth_compiled_cache"
@@ -2664,14 +2803,12 @@ def test_an_unowned_cache_of_trainers_is_not_put_on_sys_path(tmp_path, monkeypat
 
 
 def test_the_delete_switch_reaches_a_chat_moved_into_a_project():
-    """Anything it wrote before the move is in its own folder, and the backend
-    never touches the project workspace."""
     body = _sidebar_function_body("deleteTargetHasFiles")
     assert "projectId" not in body, (
         "a chat moved into a project still owns the sandbox it wrote before the move, "
         "so the switch must not be gated on project membership"
     )
-    # Pin the direction: negative checks alone passed the exact inversion `kind === "run"`.
+    # Negative checks alone would pass the exact inversion `kind === "run"`.
     assert re.search(r'kind\s*!==\s*"run"', body) or all(
         f'"{kind}"' in body for kind in ("chat", "chats", "project", "projects")
     ), (
@@ -2689,7 +2826,6 @@ def test_the_delete_switch_reaches_a_chat_moved_into_a_project():
 
 
 def test_a_persisted_files_value_that_is_not_a_list_is_not_a_wrapper():
-    """The cards map over it, so anything else takes the chat view down."""
     root = Path(__file__).resolve().parents[2] / "frontend" / "src"
     contract = (root / "components" / "assistant-ui" / "sandbox-files.ts").read_text(
         encoding = "utf-8"
@@ -2704,8 +2840,6 @@ def test_a_persisted_files_value_that_is_not_a_list_is_not_a_wrapper():
 
 
 def test_a_sandbox_of_empty_directories_is_still_reclaimed(tmp_path, monkeypatch):
-    """A tool that only ran mkdir, or deleted what it wrote, leaves a folder no
-    chat can reach once its record is gone."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_dirs111"
@@ -2723,8 +2857,6 @@ def test_a_sandbox_of_empty_directories_is_still_reclaimed(tmp_path, monkeypatch
 
 
 def test_a_symlinked_builtin_cache_is_left_usable(tmp_path, monkeypatch):
-    """Clearing resolves the link and removes the target, so without this the
-    link dangles and the next compile cannot write through it."""
     real = tmp_path / "real_cache"
     real.mkdir()
 
@@ -2745,7 +2877,6 @@ def test_a_symlinked_builtin_cache_is_left_usable(tmp_path, monkeypatch):
 
 
 def test_the_sandbox_listing_runs_in_a_worker():
-    """It walks up to a couple of thousand entries and stats each one."""
     import inspect
 
     from routes import inference as inference_routes
@@ -2757,8 +2888,6 @@ def test_the_sandbox_listing_runs_in_a_worker():
 
 
 def test_a_marker_replaced_by_a_link_is_not_written_through(tmp_path, monkeypatch):
-    """The file sits where tool code runs, so a link there would send our write
-    to whatever it points at."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_link911"
@@ -2778,8 +2907,7 @@ def test_a_marker_replaced_by_a_link_is_not_written_through(tmp_path, monkeypatc
 
 
 def test_a_cached_path_swapped_for_another_chats_directory_is_dropped(tmp_path, monkeypatch):
-    """cd .., mv, ln -s is all a tool needs, and containment accepts a link to
-    a sibling."""
+    """Containment accepts a link to a sibling chat's directory."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     victim = Path(tools.get_sandbox_workdir("__LOCALID_victim2"))
@@ -2797,8 +2925,6 @@ def test_a_cached_path_swapped_for_another_chats_directory_is_dropped(tmp_path, 
 
 
 def test_a_default_folder_that_was_already_there_is_not_run_in(tmp_path, monkeypatch):
-    """A call with no session id lands on the fallback, which in a shared root
-    can be a directory of the user's own."""
     root = tmp_path / "shared"
     root.mkdir()
     theirs = root / "_default"
@@ -2817,8 +2943,7 @@ def test_a_default_folder_that_was_already_there_is_not_run_in(tmp_path, monkeyp
 
 
 def test_an_id_a_path_segment_cannot_carry_rides_in_the_query():
-    """ASGI decodes %2F before it matches a route, so an id with a slash in it
-    would arrive as a different id and a different filename."""
+    """ASGI decodes %2F before routing, so an id with a slash must travel in the query."""
     root = Path(__file__).resolve().parents[2] / "frontend" / "src"
     helper = (root / "components" / "assistant-ui" / "sandbox-files.ts").read_text(encoding = "utf-8")
     assert "export function sandboxRoutePrefix" in helper
@@ -2834,8 +2959,6 @@ def test_an_id_a_path_segment_cannot_carry_rides_in_the_query():
 
 
 def test_clearing_every_chat_reports_what_it_deleted(tmp_path, monkeypatch):
-    """A thread added between the listing and the delete is gone too, and its
-    sandbox has to be cleaned up with the rest."""
     chat_history, inspect, studio_db = _shared_setup_17()
 
     # The body lives in the _with_replay_status variant.
@@ -2850,8 +2973,6 @@ def test_clearing_every_chat_reports_what_it_deleted(tmp_path, monkeypatch):
 
 
 def test_a_symlinked_cache_marker_does_not_license_a_delete(tmp_path, monkeypatch):
-    """exists() follows a link, so a marker pointing at any existing path would
-    have the cleanup rmtree a directory of the user's own."""
     from utils import cache_cleanup
 
     theirs = tmp_path / "unsloth_compiled_cache"
@@ -2869,7 +2990,6 @@ def test_a_symlinked_cache_marker_does_not_license_a_delete(tmp_path, monkeypatc
 
 
 def test_a_real_cache_marker_still_counts(tmp_path):
-    """The other half: a directory Unsloth made is still cleaned out."""
     from utils import cache_cleanup
 
     ours = tmp_path / "unsloth_compiled_cache"
@@ -2879,8 +2999,6 @@ def test_a_real_cache_marker_still_counts(tmp_path):
 
 
 def test_an_id_with_a_lone_surrogate_still_gets_a_directory(tmp_path, monkeypatch):
-    """An API client can send one in JSON, and a POSIX name decoded with
-    surrogateescape carries them too; a strict encode raises instead."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     tools = _shared_setup_1(monkeypatch, tmp_path)
     odd = "chat-\ud800-one"
@@ -2895,8 +3013,6 @@ def test_an_id_with_a_lone_surrogate_still_gets_a_directory(tmp_path, monkeypatc
 
 
 def test_a_legacy_entry_that_is_a_symlink_is_left_alone(tmp_path, monkeypatch):
-    """move() keeps the link, and the marker would then be written inside
-    whatever it points at, which is outside both roots."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox"
     legacy.mkdir(parents = True)
@@ -2920,8 +3036,6 @@ def test_a_legacy_entry_that_is_a_symlink_is_left_alone(tmp_path, monkeypatch):
 
 
 def test_a_first_tool_call_does_not_wait_for_the_whole_legacy_tree(tmp_path, monkeypatch):
-    """Across filesystems the migration copies every session, which is minutes;
-    a call that only needs its own folder must not queue behind it."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox"
     (legacy / "__LOCALID_mine111").mkdir(parents = True)
@@ -2953,8 +3067,6 @@ def test_a_first_tool_call_does_not_wait_for_the_whole_legacy_tree(tmp_path, mon
 
 
 def test_deleting_a_chat_stops_a_generation_that_would_recreate_it(monkeypatch):
-    """A request that has not reached the executor yet would dispatch its tool
-    call after the delete and write files no chat can reach."""
     import routes.chat_history as chat_history
 
     cancelled = []
@@ -2973,23 +3085,29 @@ def test_deleting_a_chat_stops_a_generation_that_would_recreate_it(monkeypatch):
         assert source.index("_cancel_active_generations") < source.index("_remove_sandboxes")
 
 
-def test_a_large_file_is_streamed_rather_than_buffered():
-    """A tool can write a multi-gigabyte artifact, and a Blob plus the IPC copy
-    of it would be two more of it in the renderer."""
-    view = (
-        Path(__file__).resolve().parents[2]
-        / "frontend/src/components/assistant-ui/sandbox-files-view.tsx"
-    ).read_text(encoding = "utf-8")
+def _sandbox_file_save_sources() -> tuple[str, str]:
+    ui = Path(__file__).resolve().parents[2] / "frontend/src/components/assistant-ui"
+    view = (ui / "sandbox-files-view.tsx").read_text(encoding = "utf-8")
+    module = (ui / "sandbox-download.ts").read_text(encoding = "utf-8")
+    assert 'import { saveSandboxFile } from "./sandbox-download";' in view
+    save = view[view.index("const save = useCallback") :]
+    save = save[: save.index("}, [")]
+    assert "saveSandboxFile(sessionId, file.name" in save
+    start = module.index("export async function saveSandboxFile(")
+    end = module.find("\nexport ", start + 1)
+    return view, module[start : end if end != -1 else len(module)]
 
-    assert "downloadUrlStreaming" in view
+
+def test_a_large_file_is_streamed_rather_than_buffered():
+    view, save = _sandbox_file_save_sources()
+
+    assert "downloadShortLivedUrl(saveAs," in save
+    assert "response.blob()" not in save
     assert "response.blob()" not in view
-    # The streaming path sends no headers, so the bearer travels as a query parameter.
-    assert "token=" in view
 
 
 def test_a_same_size_overwrite_is_still_reported(tmp_path, monkeypatch):
-    """On a coarse-timestamp volume a rewrite of the same length inside one tick
-    matches on mtime and size, and the call reported no file at all."""
+    """Coarse-timestamp volumes can match a same-length rewrite on mtime and size."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_same111"))
     monkeypatch.setattr(tools, "_volume_timestamps_finely", lambda _: False)
@@ -3009,8 +3127,6 @@ def test_a_same_size_overwrite_is_still_reported(tmp_path, monkeypatch):
 
 
 def test_a_file_too_big_to_read_is_still_snapshotted(tmp_path, monkeypatch):
-    """The digest is bounded: reading every artifact twice per call is not the
-    price for a case that needs a coarse clock and an exact length match."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_big1111"))
     big = workdir / "model.bin"
@@ -3022,8 +3138,6 @@ def test_a_file_too_big_to_read_is_still_snapshotted(tmp_path, monkeypatch):
 
 
 def test_deleting_a_big_sandbox_does_not_hold_up_other_chats(tmp_path, monkeypatch):
-    """Every tool start takes this lock, so an rmtree in here stops calls in
-    every unrelated chat for as long as it runs."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     session = "__LOCALID_big2222"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -3036,10 +3150,7 @@ def test_deleting_a_big_sandbox_does_not_hold_up_other_chats(tmp_path, monkeypat
     detached_prefix = os.path.basename(str(workdir)) + tools._DETACHED_SUFFIX
 
     def slow_rmtree(path, **kwargs):
-        # rmtree is patched for the whole process: only this chat's detached tree is the
-        # delete under test. Anything else (the legacy migration this call starts, a
-        # background cleanup from an earlier test in the worker) used to set `started`
-        # before the rename and fail the name check below.
+        # rmtree is patched process-wide, so only this chat's detached tree may set started.
         if not os.path.basename(os.fspath(path)).startswith(detached_prefix):
             return real_rmtree(path, **kwargs)
         started.set()
@@ -3054,7 +3165,7 @@ def test_deleting_a_big_sandbox_does_not_hold_up_other_chats(tmp_path, monkeypat
     try:
         deleter.start()
         assert started.wait(5), "the delete never started"
-        # This is the lock every tool start takes; holding it here would stall every other chat.
+        # This is the lock every tool start takes.
         assert tools._active_sessions_lock.acquire(timeout = 2), "held the tool lock"
         tools._active_sessions_lock.release()
         assert not workdir.exists(), "the name is still there"
@@ -3072,8 +3183,6 @@ def test_deleting_a_big_sandbox_does_not_hold_up_other_chats(tmp_path, monkeypat
 
 
 def test_an_interrupted_move_is_not_read_as_a_collision(tmp_path, monkeypatch):
-    """Across filesystems the copy fills the destination as it goes, so a run
-    killed part way leaves a partial directory with the source still there."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "__LOCALID_part111"
     legacy.mkdir(parents = True)
@@ -3258,9 +3367,49 @@ def test_attachments_are_copied_only_for_the_python_tool(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_offline_project_attachment_copy_reports_recovery_without_recreating_storage(
+    tmp_path, monkeypatch, missing
+):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core import chat_originals
+    from routes import inference
+
+    studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-attachment", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    sha, _ = chat_originals.save([b"a,b\n1,2\n"])
+    payload = SimpleNamespace(
+        enable_tools = True,
+        enabled_tools = ["python"],
+        sandbox_attachments = [SimpleNamespace(sha256 = sha, name = "data.csv")],
+        session_id = "project-offline-attachment",
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(inference._materialize_sandbox_attachments(payload))
+
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / payload.session_id).exists()
+    assert (chat_originals.originals_dir() / sha).read_bytes() == b"a,b\n1,2\n"
+
+    offline.rename(absent)
+    asyncio.run(inference._materialize_sandbox_attachments(payload))
+    copied = root / "sandbox" / tools.sandbox_attachment_path(sha, "data.csv")
+    assert copied.read_bytes() == b"a,b\n1,2\n"
+
+
 def test_a_delete_without_the_switch_says_what_it_kept(tmp_path, monkeypatch):
-    """Surfaces other than the sidebar never offer the choice, and after the
-    delete the folder is unreachable, so the route reports it."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     kept = "__LOCALID_keeps11"
     empty = "__LOCALID_empty11"
@@ -3287,8 +3436,6 @@ def test_a_delete_without_the_switch_says_what_it_kept(tmp_path, monkeypatch):
 
 
 def test_every_delete_surface_can_still_reach_the_files():
-    """The offer is made where every surface goes through, not only the one
-    dialog that has the switch."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
     hook = (src / "features/chat/hooks/use-chat-sidebar-items.ts").read_text(
         encoding = "utf-8",
@@ -3304,8 +3451,6 @@ def test_every_delete_surface_can_still_reach_the_files():
 
 
 def test_a_fallback_name_already_in_a_shared_root_is_not_taken(tmp_path, monkeypatch):
-    """Both names can be the user's, and claiming the second one puts the chat
-    inside their files, which a delete with the switch would then remove."""
     root = tmp_path / "shared"
     root.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
@@ -3331,8 +3476,6 @@ def test_a_fallback_name_already_in_a_shared_root_is_not_taken(tmp_path, monkeyp
 
 
 def test_a_symlinked_sandbox_marker_does_not_make_a_directory_ours(tmp_path, monkeypatch):
-    """isfile() follows the link, so a marker pointing at any existing file
-    would let a delete remove an unrelated directory in a shared root."""
     root = tmp_path / "shared"
     root.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
@@ -3350,8 +3493,6 @@ def test_a_symlinked_sandbox_marker_does_not_make_a_directory_ours(tmp_path, mon
 
 
 def test_a_chat_that_owns_nothing_never_reads_from_the_shared_root(tmp_path, monkeypatch):
-    """The reserved-looking path was inside the user's own root, so a folder
-    they happen to keep at that name would have been listed and served."""
     root = tmp_path / "shared"
     root.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
@@ -3376,8 +3517,6 @@ def test_a_chat_that_owns_nothing_never_reads_from_the_shared_root(tmp_path, mon
 
 
 def test_a_request_path_move_lands_where_the_resolver_says(tmp_path, monkeypatch):
-    """Stopping at the plain-name collision left the chat with an empty sandbox
-    and its files at the old root, with the whole-tree pass then agreeing."""
     fake_home = tmp_path / "userprofile"
     legacy = fake_home / "studio_sandbox" / "__LOCALID_taken11"
     legacy.mkdir(parents = True)
@@ -3402,8 +3541,6 @@ def test_a_request_path_move_lands_where_the_resolver_says(tmp_path, monkeypatch
 
 
 def test_deleting_a_project_takes_its_chats_sandboxes(tmp_path, monkeypatch):
-    """A chat can write files before it joins a project, and deleting the
-    project removes the only records of those chats."""
     import inspect
 
     from routes import chat_history
@@ -3417,20 +3554,14 @@ def test_deleting_a_project_takes_its_chats_sandboxes(tmp_path, monkeypatch):
 
 
 def test_a_native_download_gets_an_absolute_url():
-    """The native command parses the URL and rejects a relative one, so a bare
-    /api path failed before the request was made."""
-    view = (
-        Path(__file__).resolve().parents[2]
-        / "frontend/src/components/assistant-ui/sandbox-files-view.tsx"
-    ).read_text(encoding = "utf-8")
+    _, save = _sandbox_file_save_sources()
 
-    assert "apiUrl(" in view
-    body = view[view.index("const save = useCallback") :]
-    assert body.index("apiUrl(") < body.index("downloadUrlStreaming(")
+    assert (
+        "return apiUrl(`${path}${separator}download_token=${encodeURIComponent(token)}`);" in save
+    )
 
 
 def _forget_sandbox_state(tools):
-    """Everything a fresh process would not remember."""
     tools._workdirs.clear()
     getattr(tools, "_claimed_here", set()).clear()
 
@@ -3444,8 +3575,6 @@ def _shared_root(tmp_path, monkeypatch):
 
 
 def test_a_fallback_with_a_random_name_is_found_again(tmp_path, monkeypatch):
-    """Nothing can recompute that name, so without the marker the chat gets a
-    new folder every launch and a delete never reaches the old ones."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "__LOCALID_rand111"
     name = tools._sandbox_name(session)
@@ -3465,8 +3594,6 @@ def test_a_fallback_with_a_random_name_is_found_again(tmp_path, monkeypatch):
 
 
 def test_a_marker_a_tool_deleted_is_written_again(tmp_path, monkeypatch):
-    """Tool code runs in this directory. Reading the missing marker as somebody
-    else's strands the files already written and restarts the chat elsewhere."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "__LOCALID_clob111"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -3486,8 +3613,6 @@ def test_a_marker_a_tool_deleted_is_written_again(tmp_path, monkeypatch):
 
 
 def test_an_interrupted_delete_is_finished_on_the_next_launch(tmp_path, monkeypatch):
-    """The rename is what puts the tree out of reach, so a kill before the
-    rmtree leaves a full copy of the files nothing resolves to."""
     root = _shared_root(tmp_path, monkeypatch)
 
     from core.inference import tools
@@ -3511,8 +3636,6 @@ def test_an_interrupted_delete_is_finished_on_the_next_launch(tmp_path, monkeypa
 
 
 def test_a_legacy_chat_named_like_a_derived_id_is_migrated(tmp_path, monkeypatch):
-    """Its folder is under the literal id, but the name is now hashed, so
-    looking only at the hash leaves those files at the old root."""
     fake_home = tmp_path / "userprofile"
     session = tools_derived_id = "_id-0123456789abcdef"
     legacy = fake_home / "studio_sandbox" / session
@@ -3534,8 +3657,6 @@ def test_a_legacy_chat_named_like_a_derived_id_is_migrated(tmp_path, monkeypatch
 
 
 def test_clearing_every_chat_reports_the_files_it_kept():
-    """Without the switch the folders survive the clear, and afterwards there
-    is no card left to reach them from."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
 
     api = (src / "features/chat/api/chat-api.ts").read_text(encoding = "utf-8")
@@ -3552,7 +3673,11 @@ def test_clearing_every_chat_reports_the_files_it_kept():
     assert "result.sandboxesKept = backendResult.sandboxesKept" in storage
 
     tab = (src / "features/settings/tabs/data-tab.tsx").read_text(encoding = "utf-8")
-    assert "offerToDeleteKeptSandboxes(result.sandboxesKept)" in tab
+    assert "clearAllChatsWithToast(" in tab
+    shared = (src / "features/chat/utils/clear-all-chats-toast.ts").read_text(
+        encoding = "utf-8",
+    )
+    assert "offerToDeleteKeptSandboxes(result.sandboxesKept)" in shared
 
     offer = (src / "features/chat/utils/offer-kept-sandbox-files.ts").read_text(
         encoding = "utf-8",
@@ -3565,8 +3690,6 @@ def test_clearing_every_chat_reports_the_files_it_kept():
 
 
 def test_a_lone_surrogate_id_can_still_step_aside(tmp_path, monkeypatch):
-    """The collision path encodes the id a second time, and a strict encode
-    there raises before the chat can be given a name of its own."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "chat-\udce2-1"
     theirs = root / tools._sandbox_name(session)
@@ -3579,8 +3702,6 @@ def test_a_lone_surrogate_id_can_still_step_aside(tmp_path, monkeypatch):
 
 
 def test_a_legacy_move_lands_when_both_names_are_taken(tmp_path, monkeypatch):
-    """Both derived names can be the user's, and returning there left the files
-    at the legacy root with nothing that would ever move them."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_both222"
     legacy = fake_home / "studio_sandbox" / session
@@ -3605,8 +3726,6 @@ def test_a_legacy_move_lands_when_both_names_are_taken(tmp_path, monkeypatch):
 
 
 def test_a_read_finds_the_marked_fallback_after_a_restart(tmp_path, monkeypatch):
-    """Only creation and deletion scanned for the marker, so every file card in
-    the transcript 404s until some later tool call refills the cache."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "__LOCALID_read111"
     name = tools._sandbox_name(session)
@@ -3623,8 +3742,6 @@ def test_a_read_finds_the_marked_fallback_after_a_restart(tmp_path, monkeypatch)
 
 
 def test_a_chat_started_during_the_clear_is_cancelled_too():
-    """Its id is in the transaction's result and its sandbox is removed, but a
-    generation still running would dispatch a tool and rebuild it."""
     import inspect
 
     from routes import chat_history
@@ -3638,9 +3755,6 @@ def test_a_chat_started_during_the_clear_is_cancelled_too():
 
 
 def test_one_call_never_reports_another_calls_scratch_script(tmp_path, monkeypatch):
-    """Chats in one project share a workdir, and each call snapshots the whole
-    directory, so the other call's studio_exec_*.py was offered as a download
-    that 404s the moment that call cleans it up."""
     from core.inference import tools
 
     workdir = tmp_path / "shared-workdir"
@@ -3662,9 +3776,6 @@ def test_one_call_never_reports_another_calls_scratch_script(tmp_path, monkeypat
 
 
 def test_a_program_cannot_print_its_own_file_envelope(tmp_path, monkeypatch):
-    """A call that created nothing appends no envelope, so a printed one is the
-    last marker in the result and is read as ours: the line disappears from the
-    model's view and the UI offers a download for a file nobody wrote."""
     from core.inference import tools
     from core.inference.tool_loop_controller import strip_result_for_model
 
@@ -3685,8 +3796,6 @@ def test_a_program_cannot_print_its_own_file_envelope(tmp_path, monkeypatch):
 
 
 def test_a_delete_that_waited_for_a_tool_call_says_it_kept_the_files(tmp_path, monkeypatch):
-    """The sandbox can be empty at the moment of the check and hold a file a
-    second later, and the deferred removal keeps it with nobody left to ask."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
 
     _forget_sandbox_state(tools)
@@ -3704,8 +3813,6 @@ def test_a_delete_that_waited_for_a_tool_call_says_it_kept_the_files(tmp_path, m
 
 
 def test_a_completed_move_is_never_the_thing_that_gets_deleted(tmp_path, monkeypatch):
-    """shutil.move already took the legacy copy, so the staging tree is the only
-    one there is and deleting it loses the user's files for good."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_lost111"
     legacy = fake_home / "studio_sandbox" / session
@@ -3735,8 +3842,6 @@ def test_a_completed_move_is_never_the_thing_that_gets_deleted(tmp_path, monkeyp
 
 
 def test_a_symlinked_directory_counts_as_a_file_of_the_users(tmp_path, monkeypatch):
-    """os.walk lists it in dirs, and a check that reads only files called the
-    sandbox empty and removed the link the tool made."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_link111"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -3751,8 +3856,6 @@ def test_a_symlinked_directory_counts_as_a_file_of_the_users(tmp_path, monkeypat
 
 
 def test_a_project_delete_uses_the_membership_it_really_deleted():
-    """A chat moved in after the listing is deleted by the transaction, and its
-    generation would keep running and rebuild a sandbox nothing can reach."""
     chat_history, inspect, studio_db = _shared_setup_17()
 
     storage = inspect.getsource(studio_db.delete_chat_project)
@@ -3767,8 +3870,6 @@ def test_a_project_delete_uses_the_membership_it_really_deleted():
 
 
 def test_closing_an_incognito_chat_cleans_up_its_sandbox():
-    """Its id is what the tool call sent as the sandbox session, so a folder
-    exists on disk even though no history row does."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
 
     storage = (src / "features/chat/utils/chat-history-storage.ts").read_text(
@@ -3786,8 +3887,6 @@ def test_closing_an_incognito_chat_cleans_up_its_sandbox():
 
 
 def test_a_snapshot_stops_hashing_once_it_has_read_enough(tmp_path, monkeypatch):
-    """The file cap alone allowed thousands of files under the per-file bound to
-    be read in full, twice per call, on a directory of experiment artifacts."""
     from core.inference import tools
 
     workdir = tmp_path / "artifacts"
@@ -3813,8 +3912,6 @@ def test_a_snapshot_stops_hashing_once_it_has_read_enough(tmp_path, monkeypatch)
 
 
 def test_a_call_that_shared_its_workdir_claims_nothing(tmp_path):
-    """A shared workdir yields no claimed outputs, since a whole-tree diff would expose other calls'
-    files."""
     from core.inference import tools
 
     workdir = tmp_path / "project-workspace"
@@ -3847,8 +3944,6 @@ def test_a_call_that_shared_its_workdir_claims_nothing(tmp_path):
 
 
 def test_a_read_serves_the_legacy_files_while_the_move_is_still_running(tmp_path, monkeypatch):
-    """The move runs in the background and across filesystems takes minutes, and
-    a pass that fails leaves the files there for the rest of the process."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_slow111"
     legacy = fake_home / "studio_sandbox" / session
@@ -3866,8 +3961,6 @@ def test_a_read_serves_the_legacy_files_while_the_move_is_still_running(tmp_path
 
 
 def test_a_case_variant_id_cannot_delete_a_markerless_sandbox(tmp_path, monkeypatch):
-    """On Windows and a default macOS volume `Foo` and `foo` are one directory,
-    and with the marker gone the default root said yes to either."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("Foo_chat1"))
     (workdir / "notes.txt").write_text("theirs", encoding = "utf-8")
@@ -3892,8 +3985,6 @@ def test_a_case_variant_id_cannot_delete_a_markerless_sandbox(tmp_path, monkeypa
 
 
 def test_a_delete_moves_only_its_own_session_up(tmp_path, monkeypatch):
-    """The whole-tree pass is a cross-filesystem copy of every chat, and the
-    delete used to sit behind it before its response could go out."""
     fake_home = tmp_path / "userprofile"
     legacy_root = fake_home / "studio_sandbox"
     session = "__LOCALID_quick11"
@@ -3919,8 +4010,6 @@ def test_a_delete_moves_only_its_own_session_up(tmp_path, monkeypatch):
 
 
 def test_a_deferred_removal_runs_outside_the_global_lock(tmp_path, monkeypatch):
-    """It walks the tree to decide whether to keep the files, and every tool
-    call in every other chat waits on that lock to start."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_defer11"
     tools.get_sandbox_workdir(session)
@@ -3941,8 +4030,6 @@ def test_a_deferred_removal_runs_outside_the_global_lock(tmp_path, monkeypatch):
 
 
 def test_only_the_sandbox_tools_have_their_file_line_read(tmp_path):
-    """An MCP tool or a fetched page can legitimately end in a well-formed
-    __FILES__ line, and stripping it takes that content from the model."""
     from core.inference.tool_loop_controller import strip_result_for_model
 
     printed = 'here is the manifest\n__FILES__:[{"name": "report.csv", "size": 1}]'
@@ -3954,8 +4041,6 @@ def test_only_the_sandbox_tools_have_their_file_line_read(tmp_path):
 
 
 def test_a_migration_that_could_not_move_in_is_adopted(tmp_path, monkeypatch):
-    """The rename failed after the tree had already moved, so the marked
-    staging directory is the only copy of the user's files there is."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_stage11"
     root = Path(tools.sandbox_root())
@@ -3973,8 +4058,6 @@ def test_a_migration_that_could_not_move_in_is_adopted(tmp_path, monkeypatch):
 
 
 def test_bulk_deletes_share_one_sweeper(tmp_path, monkeypatch):
-    """A clear-all can hand over every chat at once, and a thread with a
-    recursive walk per chat is what exhausts the process."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     started = []
     real_thread = threading.Thread
@@ -4006,8 +4089,6 @@ def test_bulk_deletes_share_one_sweeper(tmp_path, monkeypatch):
 
 
 def test_one_chats_legacy_copy_does_not_hold_up_another(tmp_path, monkeypatch):
-    """A single lock around every move meant a first tool call in one chat sat
-    behind a multi-gigabyte copy belonging to a different one."""
     fake_home = tmp_path / "userprofile"
     legacy_root = fake_home / "studio_sandbox"
     for name in ("__LOCALID_huge111", "__LOCALID_tiny111"):
@@ -4053,8 +4134,6 @@ def test_one_chats_legacy_copy_does_not_hold_up_another(tmp_path, monkeypatch):
 
 
 def test_an_absolute_session_id_cannot_reach_outside_the_sentinel(tmp_path, monkeypatch):
-    """The id comes straight from the query, and os.path.join drops the root it
-    is given when the second half is absolute."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     tools._NOTHING_ROOT = None
 
@@ -4072,8 +4151,6 @@ def test_an_absolute_session_id_cannot_reach_outside_the_sentinel(tmp_path, monk
 
 
 def test_a_legacy_copy_of_a_folder_we_already_moved_is_left_alone(tmp_path, monkeypatch):
-    """The destination already carries this chat's marker from an earlier move,
-    so a second one would take the old copy somewhere nothing resolves to."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_twice11"
     legacy = fake_home / "studio_sandbox" / session
@@ -4098,8 +4175,6 @@ def test_a_legacy_copy_of_a_folder_we_already_moved_is_left_alone(tmp_path, monk
 
 
 def test_an_interrupted_delete_is_swept_even_without_its_marker(tmp_path, monkeypatch):
-    """A tool can remove the marker before the delete, and nothing but this code
-    names a directory that way in our own root."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     root = Path(tools.sandbox_root())
     root.mkdir(parents = True, exist_ok = True)
@@ -4112,8 +4187,6 @@ def test_an_interrupted_delete_is_swept_even_without_its_marker(tmp_path, monkey
 
 
 def test_the_startup_pass_lands_a_chat_whose_names_are_taken(tmp_path, monkeypatch):
-    """It skipped the collision and still reported itself complete, which turns
-    off both legacy reads and the per-session retry: those files are gone."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_startup1"
     legacy = fake_home / "studio_sandbox" / session
@@ -4136,8 +4209,6 @@ def test_the_startup_pass_lands_a_chat_whose_names_are_taken(tmp_path, monkeypat
 
 
 def test_a_fallback_is_found_in_a_root_full_of_other_folders(tmp_path, monkeypatch):
-    """The scan is bounded and sorted, so a big enough root hid the fallback and
-    the next launch made another one beside it."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "zz_LOCALID_late11"
     name = tools._sandbox_name(session)
@@ -4158,8 +4229,6 @@ def test_a_fallback_is_found_in_a_root_full_of_other_folders(tmp_path, monkeypat
 
 
 def test_a_staged_move_is_marked_before_the_rename(tmp_path, monkeypatch):
-    """Across filesystems the move has already removed the legacy copy, so a
-    kill before the marker leaves the only copy unfindable."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_kill111"
     legacy = fake_home / "studio_sandbox" / session
@@ -4193,8 +4262,6 @@ def test_a_staged_move_is_marked_before_the_rename(tmp_path, monkeypatch):
 
 
 def test_a_delete_finds_the_folder_this_run_made(tmp_path, monkeypatch):
-    """A tool can remove the marker, and after that neither name resolves to the
-    directory: the delete left it behind without even saying it kept anything."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "__LOCALID_cache11"
     (root / tools._sandbox_name(session)).mkdir()
@@ -4208,8 +4275,6 @@ def test_a_delete_finds_the_folder_this_run_made(tmp_path, monkeypatch):
 
 
 def test_a_chat_moved_out_of_a_project_survives_its_deletion():
-    """The transaction decides membership, and an earlier listing would have
-    stopped that chat's generation and deleted the files it wrote."""
     route = _shared_setup_9()
     assert "list_chat_threads(project_id" not in route
     assert 'member_ids = list(project.get("memberIds") or [])' in route
@@ -4217,8 +4282,6 @@ def test_a_chat_moved_out_of_a_project_survives_its_deletion():
 
 
 def test_the_client_reads_the_file_line_only_from_the_sandbox_tools():
-    """An MCP tool or a fetched page ending in that line is content, and the
-    card it produced pointed at a file nobody wrote."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
 
     files = (src / "components/assistant-ui/sandbox-files.ts").read_text(encoding = "utf-8")
@@ -4233,8 +4296,6 @@ def test_the_client_reads_the_file_line_only_from_the_sandbox_tools():
 
 
 def test_the_old_shared_bucket_is_read_but_never_moved(tmp_path, monkeypatch):
-    """Before this change every id the filesystem could not hold shared one
-    directory, so it belongs to no single chat and must not travel as one."""
     fake_home = tmp_path / "userprofile"
     bucket = fake_home / "studio_sandbox" / "_invalid"
     bucket.mkdir(parents = True)
@@ -4257,8 +4318,6 @@ def test_the_old_shared_bucket_is_read_but_never_moved(tmp_path, monkeypatch):
 
 
 def test_a_chat_cannot_claim_another_chats_directory(tmp_path, monkeypatch):
-    """Tool code runs inside the sandbox and can write anything into the marker,
-    so adopting on the marker alone hands one chat another chat's files."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     attacker, victim = "__LOCALID_aaa1111", "__LOCALID_bbb2222"
     theirs = Path(tools.get_sandbox_workdir(attacker))
@@ -4276,8 +4335,6 @@ def test_a_chat_cannot_claim_another_chats_directory(tmp_path, monkeypatch):
 
 
 def test_a_users_own_marker_file_survives_the_migration(tmp_path, monkeypatch):
-    """The name was not reserved before this change, so a chat that wrote its
-    own .unsloth_sandbox has a real file there."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_marker1"
     legacy = fake_home / "studio_sandbox" / session
@@ -4297,8 +4354,6 @@ def test_a_users_own_marker_file_survives_the_migration(tmp_path, monkeypatch):
 
 
 def test_a_project_workspace_goes_after_its_tools_are_stopped():
-    """The member chats' calls run with their cwd in there, and pulling it out
-    from under a live subprocess strands whatever it writes next."""
     route = _shared_setup_9()
     assert "delete_chat_project(project_id, delete_files = False)" in route
     assert route.index("_cancel_active_generations(member_ids)") < route.index(
@@ -4307,8 +4362,6 @@ def test_a_project_workspace_goes_after_its_tools_are_stopped():
 
 
 def test_a_forked_chat_keeps_the_files_its_cards_point_at(tmp_path, monkeypatch):
-    """Forking clones the message content verbatim, so the fork's cards still
-    name the source chat's sandbox."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
 
     _forget_sandbox_state(tools)
@@ -4332,8 +4385,6 @@ def test_a_forked_chat_keeps_the_files_its_cards_point_at(tmp_path, monkeypatch)
 
 
 def test_the_research_loop_keeps_a_pages_file_line():
-    """The persisted excerpt is what a resumed run reads back, and a fetched
-    page ending in that line is content, not an envelope."""
     import inspect
 
     from core import research_runs
@@ -4344,8 +4395,6 @@ def test_the_research_loop_keeps_a_pages_file_line():
 
 
 def test_a_workspace_delete_waits_for_the_tool_calls_in_it(tmp_path, monkeypatch):
-    """Cancelling only asks. A call already in the executor still has its cwd
-    in there, and removing it underneath strands whatever it writes next."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "project-abc123"
     assert tools.project_session_id("abc123") == session
@@ -4361,8 +4410,6 @@ def test_a_workspace_delete_waits_for_the_tool_calls_in_it(tmp_path, monkeypatch
 
 
 def test_a_reference_is_a_session_id_not_a_piece_of_prose(tmp_path, monkeypatch):
-    """A short id matches ordinary text, and an id JSON has to escape does not
-    match itself: one keeps a sandbox for ever, the other deletes a live one."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
 
     from storage import studio_db
@@ -4402,8 +4449,6 @@ def test_a_reference_is_a_session_id_not_a_piece_of_prose(tmp_path, monkeypatch)
 
 
 def test_a_project_workspace_a_fork_still_shows_is_kept():
-    """A chat forked out of the project keeps cards for the shared workspace,
-    and it is not one of the ids the project delete removes."""
     route = _shared_setup_9()
     assert "project_session_id(project_id)" in route
     assert "sandbox_is_referenced_elsewhere, shared" in route
@@ -4413,8 +4458,6 @@ def test_a_project_workspace_a_fork_still_shows_is_kept():
 
 
 def test_a_project_delete_cancels_the_research_it_removed():
-    """The rows cascade with the threads, so after the transaction there is
-    nothing left to look the runs up by."""
     chat_history, inspect, studio_db = _shared_setup_17()
 
     storage = inspect.getsource(studio_db.delete_chat_project)
@@ -4423,12 +4466,9 @@ def test_a_project_delete_cancels_the_research_it_removed():
 
     route = inspect.getsource(chat_history.delete_project)
     assert '_cancel_research_runs(request, list(project.get("activeResearchRunIds")' in route
-    assert "_cancel_active_research(request, member_ids)" not in route
 
 
 def test_the_wait_covers_the_session_a_project_tool_runs_as():
-    """A tool call in a project runs as project-<id>, not as the chat, so
-    waiting on the member ids returned at once and the cwd went underneath."""
     route = _shared_setup_9()
     assert "wait_for_sessions_idle, [shared, *member_ids]" in route
     assert route.index("shared = project_session_id(project_id)") < route.index(
@@ -4437,8 +4477,6 @@ def test_the_wait_covers_the_session_a_project_tool_runs_as():
 
 
 def test_a_new_call_cannot_start_in_a_sandbox_being_removed(tmp_path, monkeypatch):
-    """The deferred removal runs with the lock released, and a call starting in
-    that window was handed the directory the removal then renamed away."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_race111"
     tools.get_sandbox_workdir(session)
@@ -4484,8 +4522,6 @@ def test_a_new_call_cannot_start_in_a_sandbox_being_removed(tmp_path, monkeypatc
 
 
 def test_a_note_named_like_the_marker_is_kept(tmp_path, monkeypatch):
-    """A short note reads as a perfectly good session name, and the migration
-    was treating anything that parses as its own metadata."""
     fake_home = tmp_path / "userprofile"
     session = "__LOCALID_notes11"
     legacy = fake_home / "studio_sandbox" / session
@@ -4505,8 +4541,6 @@ def test_a_note_named_like_the_marker_is_kept(tmp_path, monkeypatch):
 
 
 def test_a_kept_project_workspace_still_resolves(tmp_path, monkeypatch):
-    """It is kept because a chat forked out of the project still shows its
-    cards, and those cards resolve through the project row that is now gone."""
     tools = _shared_setup_22(monkeypatch, tmp_path)
     from utils.paths import project_workspaces_root
 
@@ -4523,8 +4557,6 @@ def test_a_kept_project_workspace_still_resolves(tmp_path, monkeypatch):
 
 
 def test_clearing_every_chat_cancels_the_research_it_removed():
-    """The runs cascade with the threads, so afterwards there is nothing left
-    to look them up by and the worker keeps going."""
     chat_history, inspect, studio_db = _shared_setup_17()
 
     storage = inspect.getsource(studio_db.clear_chat_history_with_replay_status)
@@ -4536,8 +4568,6 @@ def test_clearing_every_chat_cancels_the_research_it_removed():
 
 
 def test_the_supervisor_is_told_even_with_no_row_left():
-    """request_cancel raises KeyError once the row has cascaded, and that used
-    to skip the one call that actually stops the worker."""
     import inspect
 
     from routes import chat_history
@@ -4549,8 +4579,6 @@ def test_the_supervisor_is_told_even_with_no_row_left():
 
 
 def test_a_workspace_is_kept_when_the_wait_ran_out():
-    """The bound exists so the request cannot hang, and past it the tool call
-    is still there: removing its working directory is the worse outcome."""
     route = _shared_setup_9()
     assert "run_in_threadpool(wait_for_sessions_idle, [shared, *member_ids])" in route
     assert "if delete_files and idle and not referenced and not recreated:" in route
@@ -4561,8 +4589,6 @@ def test_a_workspace_is_kept_when_the_wait_ran_out():
 
 
 def test_a_kept_workspace_the_user_moved_still_resolves(tmp_path, monkeypatch):
-    """A custom rootPath is not derivable from the id, and the row that knew it
-    is what the delete just removed."""
     tools = _shared_setup_22(monkeypatch, tmp_path)
 
     _forget_sandbox_state(tools)
@@ -4581,8 +4607,6 @@ def test_a_kept_workspace_the_user_moved_still_resolves(tmp_path, monkeypatch):
 
 
 def test_the_last_fork_going_takes_the_kept_workspace(tmp_path, monkeypatch):
-    """The user asked for the files on both surfaces, and nothing else would
-    ever come back to that workspace."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
     from storage import studio_db
 
@@ -4609,8 +4633,6 @@ def test_the_last_fork_going_takes_the_kept_workspace(tmp_path, monkeypatch):
 
 
 def test_a_tool_renaming_the_marker_does_not_move_the_chat(tmp_path, monkeypatch):
-    """A valid-looking id in that file is still something a tool wrote, and the
-    chat abandoning its own directory strands what the same call just made."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     session = "__LOCALID_owned11"
     (root / tools._sandbox_name(session)).mkdir()
@@ -4626,8 +4648,6 @@ def test_a_tool_renaming_the_marker_does_not_move_the_chat(tmp_path, monkeypatch
 
 
 def test_an_empty_sandbox_scan_does_not_hold_the_global_lock(tmp_path, monkeypatch):
-    """It walks up to 2,000 directories to decide, and every unrelated chat
-    waits on that lock to start a tool call."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_scan111"
     tools.get_sandbox_workdir(session)
@@ -4647,8 +4667,6 @@ def test_an_empty_sandbox_scan_does_not_hold_the_global_lock(tmp_path, monkeypat
 
 
 def test_a_cache_directory_needs_a_generated_file_not_a_name(tmp_path, monkeypatch):
-    """The directory is prepended to sys.path for every worker, so a folder
-    that merely carries the name lets anything beside it shadow a real module."""
     from utils import cache_cleanup
 
     candidate = tmp_path / "unsloth_compiled_cache"
@@ -4662,8 +4680,6 @@ def test_a_cache_directory_needs_a_generated_file_not_a_name(tmp_path, monkeypat
 
 
 def test_a_kept_workspace_is_recorded_even_when_nothing_was_deleted():
-    """The row that held a custom path is gone either way, and a fork's cards
-    still name that session."""
     route = _shared_setup_9()
     assert 'if project.get("sandboxPath"):' in route
     assert "if not delete_files:" in route
@@ -4673,8 +4689,6 @@ def test_a_kept_workspace_is_recorded_even_when_nothing_was_deleted():
 
 
 def test_only_a_pending_record_is_ever_collected(tmp_path, monkeypatch):
-    """One written down so a fork's cards resolve is not something anybody
-    asked to delete."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     monkeypatch.setattr(studio_db, "sandbox_is_referenced_elsewhere", lambda s, e = None: False)
 
@@ -4688,11 +4702,12 @@ def test_only_a_pending_record_is_ever_collected(tmp_path, monkeypatch):
 
     assert keep.is_dir(), "deleted a workspace the user kept"
     assert not go.exists(), "left one the user asked to delete"
+    assert [record[0] for record in tools.list_orphaned_projects(include_missing = True)] == [
+        "projkeep1"
+    ], "successful deletion must remove the record, not merely hide it"
 
 
 def test_a_workspace_delete_finishes_once_the_tool_call_ends(tmp_path, monkeypatch):
-    """Past the wait the delete dialog's promise is still outstanding, and
-    nothing else would come back to it."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     monkeypatch.setattr(studio_db, "sandbox_is_referenced_elsewhere", lambda s, e = None: False)
 
@@ -4720,8 +4735,6 @@ def test_a_workspace_delete_finishes_once_the_tool_call_ends(tmp_path, monkeypat
 
 
 def test_a_pending_workspace_is_collected_by_a_plain_delete(tmp_path, monkeypatch):
-    """The last chat referencing it can be deleted without the switch, and the
-    workspace the user already asked to delete would wait for ever."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
     from storage import studio_db
 
@@ -4744,8 +4757,6 @@ def test_a_pending_workspace_is_collected_by_a_plain_delete(tmp_path, monkeypatc
 
 
 def test_a_nested_file_named_like_the_marker_is_a_file(tmp_path, monkeypatch):
-    """Only the sandbox's own bookkeeping is hidden: a tool that wrote
-    archive/.unsloth_sandbox made an ordinary file."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "__LOCALID_nested1"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -4763,19 +4774,15 @@ def test_a_nested_file_named_like_the_marker_is_a_file(tmp_path, monkeypatch):
 
 
 def test_the_listing_route_hides_the_same_names_as_the_snapshot():
-    """The two walks have to agree, or a card names a file the download route
-    refuses, or the other way round."""
     import inspect
 
     from routes import inference
 
-    source = inspect.getsource(inference._sandbox_listing_names)
+    source = inspect.getsource(inference._listing_walk)
     assert "base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES" in source
 
 
 def test_the_orphan_records_live_under_the_studio_home(tmp_path, monkeypatch):
-    """A sandbox root an administrator created can sit in a directory nothing
-    else may write to, and the record would never be written."""
     home = tmp_path / "home"
     readonly_parent = tmp_path / "readonly"
     sandbox = readonly_parent / "sandboxes"
@@ -4800,8 +4807,6 @@ def test_the_orphan_records_live_under_the_studio_home(tmp_path, monkeypatch):
 
 
 def test_an_image_below_a_subdirectory_keeps_its_separators():
-    """An encoded slash is refused by proxies before the route sees it, and the
-    file card for the same file uses a real one."""
     view = (
         Path(__file__).resolve().parents[2]
         / "frontend/src/components/assistant-ui/python-tool-image-path.ts"
@@ -4812,8 +4817,6 @@ def test_an_image_below_a_subdirectory_keeps_its_separators():
 
 
 def test_an_ordinary_chat_never_reads_the_old_shared_bucket(tmp_path, monkeypatch):
-    """That bucket holds every rejected id's files, and an ordinary chat with
-    no legacy folder of its own was being handed all of them."""
     fake_home = tmp_path / "userprofile"
     bucket = fake_home / "studio_sandbox" / "_invalid"
     bucket.mkdir(parents = True)
@@ -4836,8 +4839,6 @@ def test_an_ordinary_chat_never_reads_the_old_shared_bucket(tmp_path, monkeypatc
 
 
 def test_a_case_variant_cannot_read_a_markerless_sandbox(tmp_path, monkeypatch):
-    """With the marker gone the name is the only evidence, and `Foo` and `foo`
-    are one directory on Windows and on a default macOS volume."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("Bar_chat1"))
     (workdir / "notes.txt").write_text("theirs", encoding = "utf-8")
@@ -4848,8 +4849,6 @@ def test_a_case_variant_cannot_read_a_markerless_sandbox(tmp_path, monkeypatch):
 
 
 def test_a_failed_workspace_delete_stays_pending(tmp_path, monkeypatch):
-    """A locked file on Windows must not lose both the path and the fact that
-    the user asked for it."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     monkeypatch.setattr(studio_db, "sandbox_is_referenced_elsewhere", lambda s, e = None: False)
 
@@ -4879,8 +4878,6 @@ def test_a_failed_workspace_delete_stays_pending(tmp_path, monkeypatch):
 
 
 def test_a_deferred_delete_removes_the_whole_workspace(tmp_path, monkeypatch):
-    """The dialog offers the project workspace, and the sandbox is one folder
-    inside it: the immediate path removes the root, so this one must too."""
     tools = _shared_setup_22(monkeypatch, tmp_path)
     from storage import studio_db
 
@@ -4901,7 +4898,6 @@ def test_a_deferred_delete_removes_the_whole_workspace(tmp_path, monkeypatch):
 
 
 def _deleted_project(tmp_path, monkeypatch, project_id, workspace):
-    """Drive delete_project for a project whose only member is itself."""
     import asyncio
 
     from routes import chat_history
@@ -4932,8 +4928,6 @@ def _deleted_project(tmp_path, monkeypatch, project_id, workspace):
 
 
 def test_a_workspace_delete_that_declined_can_still_be_retried(tmp_path, monkeypatch):
-    """The rows have gone by then, so a delete that stops at a locked file
-    leaves a workspace nothing names and no way to ask for it again."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "proj31415"
     workspace = tmp_path / "Notes-proj3141"
@@ -4963,8 +4957,6 @@ def test_a_workspace_delete_that_declined_can_still_be_retried(tmp_path, monkeyp
 
 
 def test_a_half_deleted_workspace_keeps_its_record(tmp_path, monkeypatch):
-    """The sandbox went and something else in the workspace did not: dropping
-    the record here loses the path and the user's request with it."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     project_id = "proj27182"
     workspace = tmp_path / "Notes-proj2718"
@@ -4983,8 +4975,6 @@ def test_a_half_deleted_workspace_keeps_its_record(tmp_path, monkeypatch):
 
 
 def test_a_database_that_will_not_answer_keeps_the_files(monkeypatch):
-    """False reads as "no other chat shows these files" and the caller then
-    deletes them; a locked database is not that answer."""
     import sqlite3
 
     from storage import studio_db
@@ -5001,8 +4991,6 @@ def test_a_database_that_will_not_answer_keeps_the_files(monkeypatch):
 
 
 def test_the_default_sandbox_never_lands_in_a_directory_of_theirs(tmp_path, monkeypatch):
-    """A session-less call falls back to _default, and in a shared root both
-    that name and the derived one can already be the user's."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     (root / "_default").mkdir()
     theirs = root / f"_default_{tools._name_suffix('_default')}"
@@ -5017,8 +5005,6 @@ def test_the_default_sandbox_never_lands_in_a_directory_of_theirs(tmp_path, monk
 
 
 def test_the_default_sandbox_is_not_created_through_a_link(tmp_path, monkeypatch):
-    """makedirs(exist_ok) follows a directory symlink, and the marker and the
-    tool call would both land in whatever it points at."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     (root / "_default").mkdir()
     outside = tmp_path / "elsewhere"
@@ -5031,8 +5017,6 @@ def test_the_default_sandbox_is_not_created_through_a_link(tmp_path, monkeypatch
 
 
 def test_a_sandbox_listing_does_not_resolve_on_the_event_loop(tmp_path, monkeypatch):
-    """Resolving scans the root and may read the legacy one: on a slow or
-    network filesystem that holds every other request."""
     import asyncio
     import threading
 
@@ -5057,7 +5041,6 @@ def test_a_sandbox_listing_does_not_resolve_on_the_event_loop(tmp_path, monkeypa
 
 
 def test_revealing_a_sandbox_opens_the_directory_it_resolved(tmp_path, monkeypatch):
-    """The route hands the file manager the resolved sandbox, not the raw id."""
     import asyncio
 
     from pathlib import Path as _Path
@@ -5079,8 +5062,6 @@ def test_revealing_a_sandbox_opens_the_directory_it_resolved(tmp_path, monkeypat
 
 
 def test_a_sandbox_deleted_mid_request_does_not_reveal_the_root(tmp_path, monkeypatch):
-    """The Linux branch opens the parent when the target is not a directory, and
-    a sandbox's parent is the root holding every other chat's."""
     HTTPException, asyncio, inference = _shared_setup_14()
 
     root = tmp_path / "sandbox"
@@ -5102,8 +5083,6 @@ def test_a_sandbox_deleted_mid_request_does_not_reveal_the_root(tmp_path, monkey
 
 
 def test_revealing_a_sandbox_that_was_never_created_is_a_404(tmp_path, monkeypatch):
-    """A chat whose tools never ran has no folder, and opening one for it would
-    materialise a directory the user never asked for."""
     HTTPException, asyncio, inference = _shared_setup_14()
     from utils.paths import path_utils
 
@@ -5121,9 +5100,6 @@ def test_revealing_a_sandbox_that_was_never_created_is_a_404(tmp_path, monkeypat
 
 
 def test_a_missing_file_manager_is_not_reported_as_a_missing_folder(tmp_path, monkeypatch):
-    """``xdg-open`` is absent on a headless host, and ``Popen`` then raises the
-    same ``FileNotFoundError`` as a missing target. Conflating them tells a user
-    whose files are right there that the chat has no folder."""
     HTTPException, asyncio, inference = _shared_setup_14()
     path_utils, sandbox = _shared_setup_23(tmp_path)
 
@@ -5140,7 +5116,6 @@ def test_a_missing_file_manager_is_not_reported_as_a_missing_folder(tmp_path, mo
 
 
 def test_revealing_a_sandbox_demands_a_directory(tmp_path, monkeypatch):
-    """Revealing a sandbox demands a directory, since a tool can swap it for a file before the open."""
     import asyncio
     import inspect
 
@@ -5169,9 +5144,6 @@ def test_revealing_a_sandbox_demands_a_directory(tmp_path, monkeypatch):
 
 
 def test_revealing_reads_the_session_query_the_frontend_falls_back_to(tmp_path, monkeypatch):
-    """ASGI decodes ``%2F`` before routing, so a slashed id travels as
-    ``/sandbox/_/reveal?session=``. The listing route already reads it and this
-    one must agree, or such a chat silently reveals the wrong folder."""
     import asyncio
 
     from routes import inference
@@ -5196,8 +5168,6 @@ def test_revealing_reads_the_session_query_the_frontend_falls_back_to(tmp_path, 
 
 
 def test_revealing_authenticates_before_it_touches_the_filesystem(tmp_path, monkeypatch):
-    """Resolution scans the sandbox root, so an unauthenticated caller must not
-    reach it -- and must certainly not reach the file manager."""
     HTTPException, asyncio, inference = _shared_setup_14()
 
     resolved = []
@@ -5216,8 +5186,6 @@ def test_revealing_authenticates_before_it_touches_the_filesystem(tmp_path, monk
 
 
 def test_a_traversal_id_stays_inside_the_sandbox_root_and_opens_nothing(tmp_path, monkeypatch):
-    """The id is a name, not a path. Every one of these must derive a name
-    inside the root, find nothing there, and launch nothing."""
     import asyncio
 
     from fastapi import HTTPException
@@ -5259,7 +5227,6 @@ def test_a_traversal_id_stays_inside_the_sandbox_root_and_opens_nothing(tmp_path
 
 
 def test_an_unusable_id_still_reads_the_legacy_shared_bucket(tmp_path, monkeypatch):
-    """Unusable ids still read the legacy bucket, so those chats' files stay reachable after the upgrade."""
     from core.inference import tools
 
     _shared_setup_11(tmp_path / "fake-home", monkeypatch, tmp_path)
@@ -5271,9 +5238,7 @@ def test_an_unusable_id_still_reads_the_legacy_shared_bucket(tmp_path, monkeypat
 
 
 def test_a_sandbox_file_named_reveal_is_still_served(tmp_path):
-    """The POST route shares the path the download route matches with
-    ``{filename:path}``. Being POST-only keeps a file called ``reveal``
-    reachable, which widening the method list later would silently undo."""
+    """The route must stay POST-only, so GET can still download a file named reveal."""
     from routes.inference import router
 
     scope = {
@@ -5292,8 +5257,6 @@ def test_a_sandbox_file_named_reveal_is_still_served(tmp_path):
 
 
 def test_the_cached_model_reveal_still_goes_through_the_moved_helper(tmp_path, monkeypatch):
-    """The moved helper's one prior caller must behave as at the merge base,
-    including for the symlinked entries an HF cache is made of."""
     import asyncio
 
     from routes import models
@@ -5307,12 +5270,17 @@ def test_the_cached_model_reveal_still_goes_through_the_moved_helper(tmp_path, m
     link.symlink_to(real)
 
     opened = []
-    monkeypatch.setattr(models, "_resolve_cached_model_path", lambda repo_id, variant: link)
+    monkeypatch.setattr(
+        models, "_resolve_cached_model_path", lambda repo_id, variant, cache_root = None: link
+    )
     _shared_setup_20(monkeypatch, opened, path_utils)
 
     result = asyncio.new_event_loop().run_until_complete(
         models.reveal_cached_model(
-            repo_id = "unsloth/Llama-3.2-1B", variant = None, current_subject = "unsloth"
+            repo_id = "unsloth/Llama-3.2-1B",
+            variant = None,
+            cache_path = None,
+            current_subject = "unsloth",
         )
     )
     assert result == {"status": "ok", "path": str(link)}
@@ -5320,8 +5288,6 @@ def test_the_cached_model_reveal_still_goes_through_the_moved_helper(tmp_path, m
 
 
 def test_a_kept_sandbox_is_offered_even_when_deletion_was_asked_for():
-    """A sandbox the backend could not remove comes back as kept, and by then
-    the chat has gone: this offer is the only notice and the only retry."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
     for hook in (
         "features/chat/hooks/use-chat-sidebar-items.ts",
@@ -5337,8 +5303,6 @@ async def _noop_async(*args, **kwargs):
 
 
 def test_a_read_waits_for_the_move_of_the_tree_it_would_return(tmp_path, monkeypatch):
-    """Within one filesystem the move is a rename, so a legacy path handed back
-    while it runs lists nothing and 404s every card in the transcript."""
     import threading
 
     monkeypatch.setenv("HOME", str(tmp_path / "userprofile"))
@@ -5374,8 +5338,6 @@ def test_a_read_waits_for_the_move_of_the_tree_it_would_return(tmp_path, monkeyp
 
 
 def test_a_detached_tree_that_would_not_delete_is_retried(tmp_path, monkeypatch):
-    """ignore_errors leaves a locked file's tree behind, and the route has
-    already told the user those files went."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     monkeypatch.setattr(tools, "_DETACHED_RETRY_DELAY", 0.02)
 
@@ -5403,8 +5365,6 @@ def test_a_detached_tree_that_would_not_delete_is_retried(tmp_path, monkeypatch)
 
 
 def test_a_marker_a_tool_wrote_over_counts_as_the_user_s_file(tmp_path, monkeypatch):
-    """The name is not reserved on an old install, so that file can hold the
-    only copy of what a tool wrote, and this decides whether the tree goes."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "chat-marker-1"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -5420,8 +5380,6 @@ def test_a_marker_a_tool_wrote_over_counts_as_the_user_s_file(tmp_path, monkeypa
 
 
 def test_clearing_every_chat_builds_the_listed_set_once():
-    """It is event-loop code, and rebuilding the set per chat makes a clear of
-    a few thousand threads quadratic."""
     import inspect
 
     from routes import chat_history
@@ -5432,8 +5390,6 @@ def test_clearing_every_chat_builds_the_listed_set_once():
 
 
 def test_a_call_that_starts_during_the_snapshot_costs_the_card(tmp_path, monkeypatch):
-    """The walk takes as long as the directory is big, and a call starting
-    inside it writes files this one would then name and offer for download."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     workdir = str(tmp_path / "shared")
     os.makedirs(workdir)
@@ -5453,8 +5409,6 @@ def test_a_call_that_starts_during_the_snapshot_costs_the_card(tmp_path, monkeyp
 
 
 def test_a_chat_called_default_does_not_take_the_anonymous_sandbox(tmp_path, monkeypatch):
-    """An API client picks its own thread ids, and that folder holds every
-    session-less call's files, which this chat's delete would take."""
     monkeypatch.setenv("HOME", str(tmp_path / "userprofile"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "userprofile"))
     tools = _shared_setup_2(monkeypatch, tmp_path)
@@ -5470,7 +5424,6 @@ def test_a_chat_called_default_does_not_take_the_anonymous_sandbox(tmp_path, mon
 
 
 def test_a_chat_called_default_is_not_served_the_old_shared_folder(tmp_path, monkeypatch):
-    """Before the upgrade every call with no session id ran in that directory."""
     monkeypatch.setenv("HOME", str(tmp_path / "userprofile"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "userprofile"))
     tools = _shared_setup_2(monkeypatch, tmp_path)
@@ -5482,8 +5435,6 @@ def test_a_chat_called_default_is_not_served_the_old_shared_folder(tmp_path, mon
 
 
 def test_a_chat_recreated_under_the_same_id_keeps_its_sandbox(tmp_path, monkeypatch):
-    """The row goes first, so another tab can upsert the same id before the
-    cleanup runs, and that chat may have a tool call in there right now."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
 
     _forget_sandbox_state(tools)
@@ -5500,8 +5451,6 @@ def test_a_chat_recreated_under_the_same_id_keeps_its_sandbox(tmp_path, monkeypa
 
 
 def test_a_listing_follows_a_tree_moved_out_from_under_it(tmp_path, monkeypatch):
-    """The legacy move renames the tree between resolving and walking it, and
-    the chat's own files would show as an empty sandbox."""
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 
     moved = tmp_path / "moved-in"
@@ -5522,9 +5471,55 @@ def test_a_listing_follows_a_tree_moved_out_from_under_it(tmp_path, monkeypatch)
     assert [f["name"] for f in result["files"]] == ["report.csv"], result
 
 
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+@pytest.mark.parametrize("operation", ["list", "file", "reveal"])
+def test_offline_project_file_routes_report_unavailability(
+    tmp_path, monkeypatch, missing, operation
+):
+    from fastapi import HTTPException
+    from core.inference import tools
+    from routes import inference
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-files", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    (root / "sandbox" / "notes.txt").write_text("original content")
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    authenticated = []
+
+    async def authenticate(request, token):
+        authenticated.append(True)
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", authenticate)
+    session_id = "project-offline-files"
+    if operation == "list":
+        call = inference.list_sandbox_files(session_id, request = None)
+    elif operation == "file":
+        call = inference.serve_sandbox_file(session_id, "notes.txt", request = None)
+    else:
+        call = inference.reveal_sandbox_dir(session_id, request = None)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert authenticated == [True]
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / session_id).exists()
+
+    offline.rename(absent)
+    listed = asyncio.run(inference.list_sandbox_files(session_id, request = None))
+    assert [entry["name"] for entry in listed["files"]] == ["notes.txt"]
+    assert (root / "sandbox" / "notes.txt").read_text() == "original content"
+
+
 def test_a_record_never_deletes_what_the_helper_refused(tmp_path, monkeypatch):
-    """A record is a file on disk: a stale or edited one naming an unrelated
-    directory must not turn into an rmtree of it."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "proj16180"
     innocent = tmp_path / "Documents"
@@ -5547,8 +5542,6 @@ def test_a_record_never_deletes_what_the_helper_refused(tmp_path, monkeypatch):
 
 
 def test_the_last_fork_going_takes_the_source_chat_s_files(tmp_path, monkeypatch):
-    """The source's delete asked for its files and kept them for the fork, and
-    nothing else ever comes back to that folder."""
     asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
     from storage import studio_db
 
@@ -5575,8 +5568,6 @@ def test_the_last_fork_going_takes_the_source_chat_s_files(tmp_path, monkeypatch
 
 
 def test_a_chat_called_like_a_project_session_keeps_its_own_sandbox(tmp_path, monkeypatch):
-    """An API client picks its own thread ids, and one shaped like the
-    synthetic project session would run in that project's workspace."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     workspace = tmp_path / "Notes-proj7777"
     (workspace / "sandbox").mkdir(parents = True)
@@ -5592,8 +5583,6 @@ def test_a_chat_called_like_a_project_session_keeps_its_own_sandbox(tmp_path, mo
 
 
 def test_a_long_project_id_still_reaches_its_workspace(tmp_path, monkeypatch):
-    """`project-` plus the id can be longer than a directory name may be, and
-    the workspace comes from the row, not from the id."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "p" * 60
     workspace = tmp_path / "Long-pppppppp"
@@ -5605,8 +5594,6 @@ def test_a_long_project_id_still_reaches_its_workspace(tmp_path, monkeypatch):
 
 
 def test_a_project_recreated_under_the_same_id_keeps_its_workspace(tmp_path, monkeypatch):
-    """The row goes first, so another client can create a project with that id
-    before the files are removed, and its own tool call may be writing there."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
 
     from core.inference import tools
@@ -5628,8 +5615,6 @@ def test_a_project_recreated_under_the_same_id_keeps_its_workspace(tmp_path, mon
 
 
 def test_a_download_serves_the_file_it_checked(tmp_path, monkeypatch):
-    """Tool code runs in that directory: between the containment check and the
-    open it can put a link there, and the response would follow it."""
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 
     sandbox = tmp_path / "sandbox"
@@ -5665,7 +5650,6 @@ def test_a_download_serves_the_file_it_checked(tmp_path, monkeypatch):
 
 
 def test_a_download_refuses_a_file_swapped_for_a_link(tmp_path, monkeypatch):
-    """The same swap, made before the open rather than after it."""
     import asyncio
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
@@ -5695,8 +5679,6 @@ def test_a_download_refuses_a_file_swapped_for_a_link(tmp_path, monkeypatch):
 
 
 def test_a_linked_sandbox_root_is_not_ours_to_delete_from(tmp_path, monkeypatch):
-    """`<studio home>/sandbox` pointing into the user's own folder makes every
-    directory under it theirs, whatever the environment says."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
 
@@ -5720,8 +5702,6 @@ def test_a_linked_sandbox_root_is_not_ours_to_delete_from(tmp_path, monkeypatch)
 
 
 def test_a_collection_failure_names_the_record_it_was_on(tmp_path, monkeypatch):
-    """The handler runs before the loop's own name is bound, and an
-    UnboundLocalError there turns a finished delete into a 500."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     workspace = tmp_path / "Notes-projfail"
     (workspace / "sandbox").mkdir(parents = True)
@@ -5736,7 +5716,6 @@ def test_a_collection_failure_names_the_record_it_was_on(tmp_path, monkeypatch):
 
 
 def test_a_project_created_again_keeps_the_recorded_workspace(tmp_path, monkeypatch):
-    """The collection runs minutes later, and the id is the client's to reuse."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "projagain"
     workspace = tmp_path / "Notes-projagai"
@@ -5763,8 +5742,6 @@ def test_a_project_created_again_keeps_the_recorded_workspace(tmp_path, monkeypa
 
 
 def test_a_chat_recreated_while_its_tool_ran_keeps_its_files(tmp_path, monkeypatch):
-    """The delete was queued behind a running call, and by the time it fires
-    the id can belong to a chat the user did not delete."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     session = "chat-requeued-1"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -5780,8 +5757,6 @@ def test_a_chat_recreated_while_its_tool_ran_keeps_its_files(tmp_path, monkeypat
 
 
 def test_a_file_outside_the_hash_budget_is_not_reported_as_written(tmp_path, monkeypatch):
-    """Hashing stops at a byte budget, so a file written earlier in the walk
-    pushes an untouched later one out of it."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     monkeypatch.setattr(tools, "_volume_timestamps_finely", lambda _: False)
     workdir = tmp_path / "sandbox"
@@ -5799,18 +5774,17 @@ def test_a_file_outside_the_hash_budget_is_not_reported_as_written(tmp_path, mon
     assert "z-report.csv" not in sentinels, sentinels
 
 
-def test_the_file_download_button_refreshes_the_session_first():
-    """The bearer rides in the URL, so an access token that expired during the
-    session would save a 401 body under the file's name."""
-    src = Path(__file__).resolve().parents[2] / "frontend/src"
-    view = (src / "components/assistant-ui/sandbox-files-view.tsx").read_text(encoding = "utf-8")
-    assert 'authFetch(apiUrl(path), { method: "HEAD" })' in view
-    assert view.index("authFetch(apiUrl(path)") < view.index("const token = getAuthToken()")
+def test_the_file_download_button_requests_an_authenticated_scoped_link():
+    _, save = _sandbox_file_save_sources()
+    assert "new URLSearchParams({ session_id: sessionId, filename: name })" in save
+    request = "authFetch(apiUrl(`/api/inference/sandbox-download-link?${query}`),"
+    assert save.index("downloadShortLivedUrl(saveAs,") < save.index(request)
+    assert 'method: "POST"' in save
+    assert save.index("if (!response.ok) throw") < save.index("await response.json()")
+    assert "getAuthToken()" not in save
 
 
-def test_the_download_route_answers_the_probe_the_button_sends(tmp_path, monkeypatch):
-    """FastAPI does not add HEAD to a GET route, so the probe would 405 and no
-    sandbox file could be saved at all."""
+def test_the_download_route_still_answers_legacy_head_requests(tmp_path, monkeypatch):
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 
     methods = {
@@ -5843,8 +5817,6 @@ def test_the_download_route_answers_the_probe_the_button_sends(tmp_path, monkeyp
 
 
 def test_a_project_id_a_filename_cannot_hold_is_still_recorded(tmp_path, monkeypatch):
-    """Project ids are the client's, and a record refused here loses both the
-    deferred delete and the cards of a fork that kept the files."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     project_id = "Ünsloth/Notes " + "x" * 80
     workspace = tmp_path / "Notes-project"
@@ -5860,8 +5832,6 @@ def test_a_project_id_a_filename_cannot_hold_is_still_recorded(tmp_path, monkeyp
 
 
 def test_a_chat_and_a_project_with_one_id_keep_their_own_records(tmp_path, monkeypatch):
-    """They are different tables, so the same client-supplied id can name both,
-    and one record overwriting the other stranded a folder."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     shared_id = "notes1234"
     workspace = tmp_path / "Notes-notes123"
@@ -5881,8 +5851,6 @@ def test_a_chat_and_a_project_with_one_id_keep_their_own_records(tmp_path, monke
 
 
 def test_a_kept_workspace_is_found_past_a_crowd_of_records(tmp_path, monkeypatch):
-    """A bounded listing meant a busy install could never see the newest
-    records, so their folders were unreachable and their deletes never ran."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     crowd = tmp_path / "crowd"
     crowd.mkdir()
@@ -5899,8 +5867,6 @@ def test_a_kept_workspace_is_found_past_a_crowd_of_records(tmp_path, monkeypatch
 
 
 def test_a_project_created_during_the_record_write_keeps_its_files(tmp_path, monkeypatch):
-    """The record write is an await, and a project created in that window
-    resolves to the same default workspace path."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
 
     from core.inference import tools
@@ -5940,7 +5906,6 @@ def test_a_project_created_during_the_record_write_keeps_its_files(tmp_path, mon
 
 
 def test_a_project_created_inside_the_record_write_itself_keeps_its_files(tmp_path, monkeypatch):
-    """A project created during record_orphaned_project's write keeps its files via the final recheck."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
 
     from core.inference import tools
@@ -5985,8 +5950,6 @@ def test_a_project_created_inside_the_record_write_itself_keeps_its_files(tmp_pa
 
 
 def test_a_kept_workspace_resolves_for_any_project_id(tmp_path, monkeypatch):
-    """The record is keyed by a digest, so the id it holds needs to be nothing
-    in particular; only the guessed directory name does."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "Ünsloth/Notes " + "y" * 80
     workspace = tmp_path / "Notes-kept"
@@ -6001,8 +5964,6 @@ def test_a_kept_workspace_resolves_for_any_project_id(tmp_path, monkeypatch):
 
 
 def test_a_marker_rewritten_with_another_name_keeps_the_chat_s_files(tmp_path, monkeypatch):
-    """That file is tool-writable, and a valid-looking name in it made the
-    directory unreachable: no download, and a delete that reported nothing."""
     tools = _shared_setup_2(monkeypatch, tmp_path)
     session = "chat-marker-2"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -6016,8 +5977,6 @@ def test_a_marker_rewritten_with_another_name_keeps_the_chat_s_files(tmp_path, m
 
 
 def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
-    """There are 33 candidate names, and a scan each turned one first call into
-    33 walks of a root that holds a folder per chat."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     scans = []
     real_listdir = os.listdir
@@ -6031,9 +5990,51 @@ def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
     assert len([s for s in scans if s == str(root)]) == 1, scans
 
 
+@pytest.mark.parametrize("has_root", [True, False])
+def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch, has_root):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    if has_root:
+        tools.get_sandbox_workdir("chat-other-1")
+    else:
+        root = tmp_path / "no-tool-has-run"
+    tried = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(tools.os.path, "isdir", lambda p: tried.append(p) or real_isdir(p))
+    assert tools._marked_sandbox_in(str(root), "chat-none-1") is None
+    assert tried == []
+
+
+def test_a_folder_the_volume_lists_in_another_case_is_found(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("Chat-Case-1"))
+    monkeypatch.setattr(tools.os, "listdir", lambda path: ["chat-case-1"])
+    assert Path(tools._marked_sandbox_in(str(root), "Chat-Case-1")) == folder
+
+
+@pytest.mark.parametrize(
+    "ending", ["", "-suffix", "-suffix-7", ".arriving-abc", "-suffix-7.arriving-abc"]
+)
+def test_every_name_a_chat_can_take_is_still_found(tmp_path, monkeypatch, ending):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    session = "chat-Found-1"
+    folder = Path(root) / (session + ending.replace("suffix", tools._name_suffix(session)))
+    folder.mkdir(parents = True)
+    (folder / tools._SANDBOX_MARKER).write_text(tools._sandbox_name(session), encoding = "utf-8")
+    assert Path(tools._marked_sandbox_in(str(root), session)) == folder
+
+
+def test_a_folder_is_found_when_the_root_cannot_be_listed(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("chat-blind-1"))
+
+    def refused(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(tools.os, "listdir", refused)
+    assert Path(tools._marked_sandbox_in(str(root), "chat-blind-1")) == folder
+
+
 def test_a_deferred_delete_keeps_the_files_when_the_check_cannot_be_made(tmp_path, monkeypatch):
-    """The queued delete fires with no request around it, and the row check is
-    the only thing standing between it and a recreated chat's files."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     session = "chat-unknown-1"
     workdir = Path(tools.get_sandbox_workdir(session))
@@ -6050,8 +6051,6 @@ def test_a_deferred_delete_keeps_the_files_when_the_check_cannot_be_made(tmp_pat
 
 
 def test_only_a_sandbox_tool_s_result_is_unwrapped_for_replay():
-    """A custom tool answering with text, sessionId and images is someone
-    else's result, and replaying only its text drops the rest."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
     adapter = (src / "features/chat/api/chat-adapter.ts").read_text(encoding = "utf-8")
     assert "function isSandboxWrapper(" in adapter
@@ -6066,8 +6065,6 @@ def test_only_a_sandbox_tool_s_result_is_unwrapped_for_replay():
 
 
 def test_a_project_remade_somewhere_else_does_not_strand_the_old_workspace(tmp_path, monkeypatch):
-    """The default root carries the project's name, so a project remade under
-    that id can sit somewhere else entirely."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     project_id = "projmoved"
     old = tmp_path / "Notes-projmove"
@@ -6092,8 +6089,6 @@ def test_a_project_remade_somewhere_else_does_not_strand_the_old_workspace(tmp_p
 
 
 def test_a_chat_named_like_a_project_session_still_loses_its_files(tmp_path, monkeypatch):
-    """Its row is deleted before the cleanup runs, so the id reads as the
-    project's from then on and its own folder was left behind."""
     studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
     workspace = tmp_path / "Shared-foo12345"
     (workspace / "sandbox").mkdir(parents = True)
@@ -6113,8 +6108,6 @@ def test_a_chat_named_like_a_project_session_still_loses_its_files(tmp_path, mon
 
 
 def test_a_download_sends_no_more_than_it_promised(tmp_path, monkeypatch):
-    """Another call can append to the file after the length is captured, and a
-    body longer than Content-Length is cut off or refused."""
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 
     sandbox = tmp_path / "sandbox"
@@ -6148,8 +6141,6 @@ def test_a_download_sends_no_more_than_it_promised(tmp_path, monkeypatch):
 
 
 def test_an_interrupted_delete_is_finished_when_studio_starts(tmp_path, monkeypatch):
-    """It waited for the next Python or terminal call, and ordinary chat, a
-    listing and a download never make one."""
     import inspect
 
     tools = _shared_setup_2(monkeypatch, tmp_path)
@@ -6171,16 +6162,12 @@ def test_an_interrupted_delete_is_finished_when_studio_starts(tmp_path, monkeypa
 
 
 def test_a_retry_that_still_keeps_the_files_offers_again():
-    """The request succeeds and the files stay: a tool is still running, a fork
-    still shows them, or the folder would not go."""
     src = Path(__file__).resolve().parents[2] / "frontend/src"
     offer = (src / "features/chat/utils/offer-kept-sandbox-files.ts").read_text(encoding = "utf-8")
     assert "if (stillKept.length > 0) offerToDeleteKeptSandboxes(stillKept);" in offer
 
 
 def test_a_finely_timestamped_volume_is_not_read_twice_per_call(tmp_path, monkeypatch):
-    """Hashing every artifact was ~90% of a snapshot, and two snapshots run per
-    tool call. Where mtime already separates the writes, nothing is read."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_fine1"))
     if not tools._volume_timestamps_finely(str(workdir)):
@@ -6201,8 +6188,6 @@ def test_a_finely_timestamped_volume_is_not_read_twice_per_call(tmp_path, monkey
 
 
 def test_one_whole_second_stamp_is_not_taken_for_a_coarse_volume(tmp_path, monkeypatch):
-    """A directory that happens to land on a whole second is chance. Reading
-    only mtime would pin the volume to hashing for the life of the process."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_stamp1"))
     if not tools._volume_timestamps_finely(str(workdir)):
@@ -6222,8 +6207,6 @@ def test_one_whole_second_stamp_is_not_taken_for_a_coarse_volume(tmp_path, monke
 
 
 class _WholeSecondMtime:
-    """A stat result whose mtime lost its sub-second part, and nothing else."""
-
     def __init__(self, stat):
         self._stat = stat
 
@@ -6234,7 +6217,6 @@ class _WholeSecondMtime:
 
 
 def test_session_in_flight_does_not_swallow_tool_exceptions(tmp_path, monkeypatch):
-    """A tool that raises must surface, not be reported as an unknown tool."""
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sb"))
 
     from core.inference import tools
@@ -6267,7 +6249,7 @@ def _sandbox_route_setup(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "cache")
     launched = []
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: launched.append(cmd))
-    # Windows opens with os.startfile: recorded too, so a test never launches a real app.
+    # On Windows the open uses os.startfile, recorded too so no real app launches.
     monkeypatch.setattr(os, "startfile", lambda path: launched.append([path]), raising = False)
     return inference, sandbox, launched
 

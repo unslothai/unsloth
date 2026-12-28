@@ -8,11 +8,7 @@ import {
 import { CodeMirrorEditor } from '@jupyterlab/codemirror';
 import { INotebookTracker } from '@jupyterlab/notebook';
 
-/**
- * Colab-style cell navigation: at a cell boundary, move to the next cell and align
- * its TOP to the viewport. JupyterLab centers tall cells instead, dropping the view
- * mid-output, and no setting changes that.
- */
+/** JupyterLab centers tall cells with no setting for it, so align the cell top. */
 const cellNavPlugin: JupyterFrontEndPlugin<void> = {
   id: 'unsloth-jupyterlab:cell-nav',
   description:
@@ -59,7 +55,7 @@ const cellNavPlugin: JupyterFrontEndPlugin<void> = {
         ) {
           return;
         }
-        // `lineCount` counts logical lines, but wrapped editors have several visual rows each.
+        // `lineCount` counts logical lines; a wrapped one spans several visual rows.
         const view = editor instanceof CodeMirrorEditor ? editor.editor : null;
         if (view) {
           const range = view.state.selection.main;

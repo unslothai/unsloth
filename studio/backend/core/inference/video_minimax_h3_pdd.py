@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""with_heads stacks 32 video/audio heads (head 0 full, rest offsets); step uses head 0 + dt-
-weighted offset mean; sigma pair is a device tensor rewritten in place by a pre-hook, so CUDA
-graph replays and torch.compile never specializes; Intel Arc keeps float64 on host; without_heads
-refused."""
+"""PDD head banks: a step is head 0 plus the dt-weighted mean of the head offsets."""
 
 from __future__ import annotations
 
@@ -13,7 +10,7 @@ import os
 import re
 from typing import Any, Optional
 
-# ComfyUI's recipe for the baked 8-step PDD checkpoints: Euler, simple schedule, 8 steps, CFG 1, shifts 12 / 3.
+# ComfyUI's recipe for the baked 8-step PDD checkpoints.
 H3_PDD_DEFAULT_STEPS = 8
 H3_PDD_GUIDANCE = 1.0
 
@@ -32,7 +29,6 @@ def _name(filename: Optional[str]) -> str:
 
 
 def h3_pdd_name(filename: Optional[str]) -> bool:
-    """The file name says PDD (``..._pdd_acc_8step_...``)."""
     return bool(_PDD_TOKEN.search(_name(filename)))
 
 
@@ -64,8 +60,7 @@ def h3_pdd_heads_from_header(
     audio_dim: Optional[int] = None,
     filename: Optional[str] = None,
 ) -> int:
-    """Heads per stream of a ComfyUI-layout H3 file (1 for a plain denoiser). Raises ``ValueError`` for a PDD file
-    Studio cannot run correctly: a trunk without its bank, or a bank whose shapes disagree."""
+    """Heads per stream (1 if plain); ValueError on a PDD trunk without its bank or bad shapes."""
     name = os.path.basename(str(filename or "")) or "this checkpoint"
     metadata = header.get("__metadata__") or {}
     video = header.get(VIDEO_HEAD_KEY) or {}
@@ -108,14 +103,11 @@ def h3_pdd_heads_in_file(
     )
 
 
-# ── the head-bank math (shared by every bank and by the tests' oracle comparisons) ──
-
 _FP64_BY_DEVICE: dict = {}
 
 
 def device_has_fp64(device: Any) -> bool:
-    """CPU / CUDA / ROCm always; XPU per ``has_fp64`` (Arc A-series raises "Required aspect fp64"); else (MPS) never.
-    Unknown counts as without: the host path is exact everywhere."""
+    """Arc XPUs may lack float64 and raise; MPS has none; unknown counts as no."""
     kind = getattr(device, "type", None)
     if kind is None:
         import torch
@@ -139,18 +131,12 @@ def device_has_fp64(device: Any) -> bool:
 
 
 def pdd_head_weights(state: Any, heads: int) -> Any:
-    """Per-head blend weights ``(heads,)`` float64 for one step, from ``state = [sigma, sigma_next, select_shift,
-    stream_shift]`` (float64). Head 0 gets 0 here: it is always added whole.
-
-    ComfyUI: ``start, stop = round((1 - unshift(sigma)) * n), round((1 - unshift(sigma_next)) * n)`` with the unshift
-    in float32 (the sampler's sigma dtype), ``start = min(start, n - 1)``, ``stop = max(stop, start + 1)``, then
-    ``dt`` of the stream's shifted ``n``-interval grid over ``[start, stop)`` normalised to sum 1, applied to heads
-    ``max(start, 1) .. stop - 1``. Same here, as masks instead of slices so no index ever reaches the host."""
+    """Per-head float64 masks (heads,), unshift in float32; head 0 gets 0, always added whole."""
     import torch
 
     sig = state[0:2].to(torch.float32)
     sel = state[2]
-    # time_shift_sigma(s, shift, 1.0): the Python-float shift and (1 - shift) become float32 operands.
+    # Matches time_shift_sigma(s, shift, 1.0): shift and (1 - shift) become float32 operands.
     base = sig / (sel.to(torch.float32) + sig * (1.0 - sel).to(torch.float32))
     pos = torch.round((1.0 - base).to(torch.float64) * heads)
     start = pos[0].clamp(min = 0, max = heads - 1)
@@ -170,9 +156,7 @@ def _bank_class():
     from torch import nn
 
     class H3PDDHeadBank(nn.Module):
-        """``heads`` stacked output heads (``weight [heads * out, in]``, the checkpoint's own layout and key), blended
-        per step from ``pdd_state``. Exposes ``weight`` / ``in_features`` / ``out_features`` like the Linear it
-        replaces (the denoiser casts its activation to ``proj_out.weight.dtype``)."""
+        """Weight is [heads * out, in], the checkpoint's layout; the denoiser reads proj_out.weight.dtype."""
 
         def __init__(
             self,
@@ -191,17 +175,14 @@ def _bank_class():
                 torch.empty(self.heads * self.out_features, self.in_features, dtype = dtype)
             )
             self.bias = nn.Parameter(torch.empty(self.heads * self.out_features, dtype = dtype))
-            # [sigma, sigma_next, select (video) shift, this stream's shift], float64. A plain tensor attribute, not a
-            # buffer: a module-wide .to(bfloat16) must not round the sigmas, and offload must not move it.
+            # float64 state; not a buffer: .to(bfloat16) and offload cannot round or move it.
             self.pdd_state = torch.tensor([1.0, 0.0, 12.0, 12.0], dtype = torch.float64)
 
         def extra_repr(self) -> str:
             return f"in_features={self.in_features}, out_features={self.out_features}, heads={self.heads}"
 
         def _own_state(self, device: Any = None) -> Any:
-            """``pdd_state`` as a normal (non-inference) tensor on ``device``. The first render moves it to the
-            GPU inside the pipeline's inference_mode; a tensor made there is an inference tensor, and the next
-            render's set_shifts (outside inference_mode) could not write it."""
+            """Non-inference pdd_state on device: inference tensors break later set_shifts."""
             state = self.pdd_state
             if state.is_inference() or (device is not None and state.device != device):
                 with torch.inference_mode(False):
@@ -251,8 +232,6 @@ def head_bank_class():
     return _BANK_CLASS
 
 
-# ── the per-step sigma pair ──
-
 _SIGMA_ARGS = ("timestep", "timestep_indices", "video_indices")
 # Their MiniMaxH3Transformer3DModel.forward positions.
 _SIGMA_POSITIONS = (3, 4, 7)
@@ -261,9 +240,7 @@ _SIGMA_POSITIONS = (3, 4, 7)
 def h3_pdd_sigma_pair(
     timestep: Any, timestep_indices: Any, video_indices: Any, sample_sigmas: Any
 ) -> Any:
-    """``[sigma, sigma_next]`` float64 on the device (host if it lacks float64), without a host sync. ``sigma`` is
-    the generated video rows' sigma (conditioning rows sit at a larger t, so it is the largest video-row sigma),
-    clamped like ComfyUI's; the next one is the schedule entry after the nearest, the last entry for the last step."""
+    """[sigma, sigma_next] float64 on device (host if no float64), no host sync; sigma is clamped as in ComfyUI."""
     import torch
 
     rows = timestep_indices.index_select(0, video_indices.reshape(-1).to(timestep_indices.device))
@@ -279,8 +256,6 @@ def h3_pdd_sigma_pair(
 
 
 class _Schedule:
-    """Holds the scheduler whose ``sigmas`` drive the bank (bound per render)."""
-
     __slots__ = ("scheduler",)
 
     def __init__(self) -> None:
@@ -312,8 +287,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> None:
 
 
 def install_h3_pdd_heads(model: Any, heads: int) -> bool:
-    """Swap a freshly built (meta) H3 denoiser's ``proj_out`` / ``audio_proj_out`` for ``heads``-head banks and hook
-    the per-step sigma pair. No-op (False) for ``heads <= 1``."""
+    """Call on a freshly built (meta) denoiser; no-op (False) for heads <= 1."""
     if int(heads) <= 1:
         return False
     import torch
@@ -333,7 +307,6 @@ def install_h3_pdd_heads(model: Any, heads: int) -> bool:
 
 
 def h3_pdd_heads(module: Any) -> int:
-    """Heads per stream of an installed bank, 0 otherwise."""
     try:
         return int((getattr(module, "__dict__", None) or {}).get(HEADS_ATTR) or 0)
     except (TypeError, ValueError):
@@ -343,8 +316,7 @@ def h3_pdd_heads(module: Any) -> int:
 def bind_h3_pdd_schedule(
     module: Any, scheduler: Any, video_shift: Optional[float], audio_shift: Optional[float]
 ) -> bool:
-    """Point one PDD denoiser at the scheduler whose sigmas it reads, and set the per-stream shifts (head selection
-    runs on the video shift; each stream's dt grid on its own). False for a plain denoiser."""
+    """Head selection runs on the video shift; each stream's dt grid uses its own shift."""
     if not h3_pdd_heads(module):
         return False
     video_shift = 12.0 if video_shift is None else float(video_shift)
@@ -378,8 +350,6 @@ def pipe_h3_pdd_heads(pipe: Any) -> int:
 def bind_h3_pdd_render(
     pipe: Any, video_shift: Optional[float], audio_shift: Optional[float]
 ) -> int:
-    """Bind every PDD denoiser of an H3 pipeline to its video scheduler for this render; returns the head count
-    (0: no PDD denoiser, nothing changed)."""
     scheduler = getattr(pipe, "scheduler", None)
     heads = 0
     for module in _components(pipe):
@@ -389,6 +359,5 @@ def bind_h3_pdd_render(
 
 
 def h3_pdd_num_inference_steps(steps: int) -> int:
-    """The MiniMax-H3 scheduler's grid size for ``steps`` model evaluations: its grid holds the terminal 0
-    (``linspace(1, 0, n)``), so ComfyUI's 8-step simple schedule (``1, 7/8, ..., 1/8, 0`` before the shift) is 9."""
+    """The grid includes the terminal 0, so it needs steps + 1 points."""
     return int(steps) + 1

@@ -8,10 +8,11 @@ import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import remend from "remend";
 import type { Definition, RootContent } from "mdast";
+import { cjkEmphasis } from "../../lib/cjk-emphasis.ts";
 import { markdownBlockFallback } from "./markdown-block-fallback.ts";
 import { ownString } from "./own-string.ts";
 import { ReasoningCodeIndex } from "./reasoning-code-index.ts";
-import { hasPrefix } from "./streaming-render-schedule.ts";
+import { hasPrefix, SETTLED_FRAGMENT_REMEND } from "./streaming-render-schedule.ts";
 
 export const REASONING_TRANSCRIPT_THRESHOLD = 16_384;
 export const REASONING_FRAGMENT_CHARACTERS = 8_192;
@@ -95,7 +96,11 @@ export function resolveReasoningAnchor(
   const texts = fragments.map((fragment) =>
     fragment.code
       ? fragment.text
-      : plain(fromMarkdown(fragment.renderText ?? fragment.text)),
+      : plain(
+          fromMarkdown(fragment.renderText ?? fragment.text, {
+            extensions: [cjkEmphasis],
+          }),
+        ),
   );
   const source = texts.join("");
   let start = -1;
@@ -125,8 +130,7 @@ export function resolveReasoningAnchor(
   return { ...anchor, index: -1 };
 }
 
-// Context is render-only: copy/export use the original document. Reopen only the construct
-// at the split, never an unrelated block.
+// Context is render-only; copy/export use the original document.
 function continuationPrefix(
   text: string,
   nodes: readonly MarkdownNode[],
@@ -204,7 +208,7 @@ function continuationPrefix(
       return { prefix: `${opener}\n`, listDepth: 0 };
   }
   const trimmed = text.slice(0, cut).trimEnd();
-  const repaired = remend(trimmed);
+  const repaired = remend(trimmed, SETTLED_FRAGMENT_REMEND);
   const suffix = repaired.startsWith(trimmed)
     ? repaired.slice(trimmed.length)
     : "";
@@ -292,8 +296,7 @@ export function reasoningFragmentEnd(
   return Math.max(start + 1, end);
 }
 
-// Parse only a bounded unfinished tail; an open fence bypasses Markdown parsing after its opener
-// so appending to a huge fence does not reparse it.
+// Parses only a bounded unfinished tail; appending to an open fence does not reparse the whole fence.
 class DocumentIndex {
   source = "";
   blocks: Block[] = [];

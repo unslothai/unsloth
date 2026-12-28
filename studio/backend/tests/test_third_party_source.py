@@ -664,8 +664,7 @@ def test_dac_weights_use_immutable_revision_and_active_cache(monkeypatch, tmp_pa
 
     result = source.ensure_dac_speech_weights()
 
-    # The download is installed into the pinned destination, so the next load hits the
-    # fast path instead of re-downloading and re-hashing the artifact.
+    # Installed at the pinned path, so later loads skip re-downloading and re-hashing.
     assert result.is_relative_to(hub_cache)
     assert result.read_bytes() == payload
     assert calls == [
@@ -697,8 +696,6 @@ def test_exact_legacy_dac_weights_migrate_to_active_cache_offline(monkeypatch, t
 
 
 def test_full_disk_falls_back_to_the_verified_legacy_dac_weights(monkeypatch, tmp_path):
-    """Migrating the 295 MB file is an optimisation, so a hub cache that cannot absorb a
-    second copy must not reject weights that already passed the size and sha256 check."""
     payload = b"legacy pinned DAC weights"
     _configure_dac_artifact(monkeypatch, tmp_path, payload)
     legacy = _shared_setup_3(monkeypatch, payload, tmp_path)
@@ -746,8 +743,7 @@ def test_dac_weight_hash_mismatch_fails_closed(monkeypatch, tmp_path):
 
 
 def test_bytecode_purge_tolerates_a_concurrent_purge(tmp_path):
-    """The runtime tree is shared by the inference and training workers and the purge runs
-    without the install lock, so a __pycache__ vanishing mid-walk must not raise."""
+    """The purge runs without the install lock on a tree shared by two workers."""
     package_root = tmp_path / "sparktts"
     (package_root / "models" / "__pycache__").mkdir(parents = True)
     (package_root / "models" / "__pycache__" / "a.cpython-313.pyc").write_bytes(b"")
@@ -769,9 +765,7 @@ def test_bytecode_purge_tolerates_a_concurrent_purge(tmp_path):
 
 
 def test_bytecode_purge_fails_closed_when_a_pyc_survives(monkeypatch, tmp_path):
-    """The purge is the only defence against a planted .pyc shadowing a verified .py: the
-    manifest skips __pycache__ and the origin audit reads __file__, which still names the
-    .py. So a .pyc we could not delete must fail the load, not be waved through."""
+    """The purge is the only guard against a planted .pyc: a .pyc that survives must fail the load."""
     package_root = tmp_path / "sparktts"
     package_root.mkdir(parents = True)
     (package_root / "stale.pyc").write_bytes(b"")
@@ -800,9 +794,7 @@ def test_bytecode_purge_fails_closed_when_a_pycache_dir_survives(monkeypatch, tm
 
 
 def test_git_invocations_opt_into_long_paths(monkeypatch):
-    """Git for Windows enforces MAX_PATH unless told otherwise, and the pinned cache nests a
-    revision, a staging dir and .git/objects under the studio home. Without this the checkout
-    dies with "Filename too long" on a perfectly normal Windows install."""
+    """Git for Windows enforces MAX_PATH unless told otherwise, and the pinned cache nests deeply."""
     seen = []
 
     def capture(arguments, **kwargs):
@@ -826,8 +818,6 @@ def test_git_invocations_opt_into_long_paths(monkeypatch):
 
 
 def test_unwritable_hub_cache_still_uses_verified_legacy_dac_weights(monkeypatch, tmp_path):
-    """A read-only or full hub cache must not hide weights we can already verify: the
-    directory and lock are only needed to populate the cache, which is an optimisation."""
     payload = b"legacy pinned DAC weights"
     _configure_dac_artifact(monkeypatch, tmp_path, payload)
     legacy = _shared_setup_3(monkeypatch, payload, tmp_path)
@@ -841,8 +831,7 @@ def test_unwritable_hub_cache_still_uses_verified_legacy_dac_weights(monkeypatch
 
 
 def test_replacing_a_checkout_clears_read_only_files(tmp_path):
-    """Git marks .git/objects read-only and Windows refuses to delete a read-only file, so
-    replacing a pinned checkout died with WinError 5 there."""
+    """Git's read-only .git/objects defeat Windows deletes (WinError 5); clear the flag first."""
     tree = tmp_path / "checkout" / ".git" / "objects" / "ab"
     tree.mkdir(parents = True)
     blob = tree / "cdef"
@@ -855,8 +844,7 @@ def test_replacing_a_checkout_clears_read_only_files(tmp_path):
 
 
 def test_read_only_handler_reraises_when_the_path_is_already_writable(tmp_path):
-    """A locked file (WinError 32 on Windows) is not a read-only problem, so it must surface
-    rather than be retried into a loop."""
+    """A locked file (WinError 32) is not read-only, so re-raise rather than retry in a loop."""
     victim = tmp_path / "locked"
     victim.write_bytes(b"x")
 

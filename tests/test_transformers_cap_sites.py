@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Every copy of the transformers cap (pyproject, workflows) must agree, or CI tests a stale range."""
 
 from __future__ import annotations
 
@@ -20,12 +19,12 @@ PYPROJECT = REPO / "pyproject.toml"
 WORKFLOWS = REPO / ".github" / "workflows"
 
 # Newest transformers tested; moving it means re-running the sweep first.
-TESTED_CEILING = Version("5.17.0")
+TESTED_CEILING = Version("5.27.1")
 
 # Not 4.51.3: peft 0.18.0 needs GradientCheckpointingLayer (4.52.0+); 4.52.0-4.52.3 rejected.
 TESTED_FLOOR = Version("4.52.4")
 
-# Tested and rejected; a specifier rewrite that drops one silently re-admits a broken release.
+# Tested and rejected; dropping one from a specifier silently re-admits a broken release.
 REJECTED = (
     "4.52.0",
     "4.52.1",
@@ -42,7 +41,15 @@ REJECTED = (
     "5.1.0",
 )
 
-NEWLY_ADMITTED = ("5.6.0", "5.10.1", "5.14.1", "5.15.1", "5.16.1", "5.17.0")
+NEWLY_ADMITTED = (
+    "5.6.0",
+    "5.10.1",
+    "5.14.1",
+    "5.15.1",
+    "5.16.1",
+    "5.17.0",
+    "5.18.0",
+)
 
 # Keyed on (workflow, exact requirement), never the workflow alone.
 PINNED_BY_DESIGN: dict[tuple[str, str], str] = {}
@@ -58,7 +65,7 @@ TORCH_MIRROR_WORKFLOW = WORKFLOWS / "studio-export-capability-ci.yml"
 
 
 def _toml() -> dict:
-    """pyproject as a dict; tomllib is 3.11+ while requires-python is >=3.9, so import lazily."""
+    """Lazy import: tomllib is 3.11+ and requires-python is >=3.9."""
     if sys.version_info < (3, 11):
         pytest.skip("tomllib needs Python 3.11+")
     import tomllib
@@ -96,9 +103,6 @@ def _declared_window() -> SpecifierSet:
 
 
 def _ceiling(window: SpecifierSet) -> Version:
-    """The TIGHTEST upper bound: `max` reported 5.18.0 for `<=5.17.0,<=5.18.0`, which resolves at
-    5.17.0, so the assertions passed on exactly the stale cap this file exists to catch.
-    """
     tops = [
         (Version(str(spec.version)), spec.operator)
         for spec in window
@@ -127,9 +131,6 @@ def _pyproject_zoo() -> list[Requirement]:
 
 
 def test_the_declared_zoo_floor_can_supply_the_declared_transformers_window() -> None:
-    """pip intersects our requirement with the zoo's and the user gets the LOWER ceiling, and zoo
-    2026.9.5 says `transformers<=5.5.0`. Deferred while the constant is None.
-    """
     if ZOO_FLOOR_WITH_LIFTED_TRANSFORMERS_CAP is None:
         pytest.skip(
             "deferred: no unsloth_zoo release carrying the lifted transformers ceiling "
@@ -181,9 +182,6 @@ def test_the_declared_zoo_floor_can_supply_the_declared_transformers_window() ->
 
 
 def test_pyproject_declares_one_unsloth_zoo_floor() -> None:
-    """Two floors across the extras means one is what users hit and the other what CI reads; an
-    unbounded `unsloth_zoo` admits every old release. Both hold at 2026.9.5.
-    """
     reqs = _pyproject_zoo()
     assert reqs, "pyproject.toml names no versioned unsloth_zoo requirement at all"
     floors = {}
@@ -212,9 +210,7 @@ def _floor(window: SpecifierSet) -> Version:
 
 
 def _floor_lane_transformers_pins() -> dict[str, str]:
-    """`{job: pinned transformers}` per floor lane. Parsed, not grepped: the file also pins
-    transformers exactly in lanes that are NOT the floor.
-    """
+    """Parsed, not grepped: lanes other than the floor also pin transformers exactly."""
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
     import yaml
@@ -251,9 +247,6 @@ def test_pyproject_declares_one_transformers_window() -> None:
 
 
 def test_pyproject_declares_the_floor_the_lanes_run() -> None:
-    """A floor rots downward as silently as a ceiling rots up: `transformers>=4.51.3` was declared
-    beside `peft>=0.18.0`, a pair that cannot import, so the floor named an unrunnable combination.
-    """
     window = _declared_window()
     assert _floor(window) == TESTED_FLOOR, (
         f"pyproject.toml floors transformers at {_floor(window)} and the floor lanes run "
@@ -277,9 +270,6 @@ def test_the_floor_lanes_run_the_declared_floor() -> None:
 
 
 def test_the_floor_excludes_the_release_that_could_not_import() -> None:
-    """Negative control: both checks above are equality checks, which a constant edited in the
-    wrong direction satisfies too. 4.51.3 is the release that actually failed.
-    """
     window = _declared_window()
     assert "4.51.3" not in window, (
         "the transformers window admits 4.51.3 again. peft 0.18.0 imports "
@@ -307,7 +297,6 @@ def test_every_rejected_release_is_still_rejected() -> None:
 
 
 def _workflow_transformers_specs(path: Path) -> list[tuple[str, Requirement]]:
-    """Every `transformers<spec>` requirement spelled inside a workflow's shell steps."""
     text = path.read_text(encoding = "utf-8")
     out = []
     for match in re.finditer(r"['\"](transformers[<>=!,.\d\s]*)['\"]", text):
@@ -341,9 +330,7 @@ def test_no_workflow_lane_sits_below_the_declared_ceiling() -> None:
 
 
 def test_every_exemption_names_a_lane_that_exists_today() -> None:
-    """A dormant exemption is a pre-authorisation: the day its string returns, the scan finds it and
-    skips it, which is the failure this file exists to prevent.
-    """
+    """A dormant exemption lets the scan skip its string once it reappears."""
     spelled = {
         (path.name, raw.strip())
         for path in sorted(WORKFLOWS.glob("*.yml"))
@@ -377,9 +364,6 @@ def test_the_torch_mirror_admits_what_unsloth_zoo_admits() -> None:
 
 
 def test_the_checker_rejects_the_window_that_shipped_the_defect() -> None:
-    """Negative control: every assertion above is a "nothing found" shape, which is also what a
-    checker that has stopped checking reports.
-    """
     shipped = SpecifierSet("".join(f"!={v}," for v in REJECTED) + ">=4.51.3,<=5.5.0")
     assert "5.5.0" in shipped
     assert "5.17.0" not in shipped, "the old window must not admit the release that fixes it"
@@ -387,10 +371,54 @@ def test_the_checker_rejects_the_window_that_shipped_the_defect() -> None:
         assert rejected not in shipped
 
 
+# transformers 5.25.0+ needs huggingface-hub>=2.4.0; datasets below 5.1.0 cap it <2.0.
+HUB_2_TRANSFORMERS = Version("5.25.0")
+DATASETS_ADMITTING_HUB_2 = ("5.1.0", "5.2.0")
+
+
+def _pyproject_datasets_windows() -> set[str]:
+    project = _toml().get("project") or {}
+    raws = list(project.get("dependencies") or [])
+    for extra in (project.get("optional-dependencies") or {}).values():
+        raws.extend(extra)
+    windows = set()
+    for raw in raws:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        # Exact pins are Studio's own env, paired with its exact transformers pin.
+        if req.name.lower() == "datasets" and any(s.operator != "==" for s in req.specifier):
+            windows.add(str(req.specifier))
+    return windows
+
+
+def _ceiling_is_reachable(ceiling: Version, datasets_window: SpecifierSet) -> bool:
+    if ceiling < HUB_2_TRANSFORMERS:
+        return True
+    return any(v in datasets_window for v in DATASETS_ADMITTING_HUB_2)
+
+
+def test_the_declared_datasets_window_can_supply_the_declared_ceiling() -> None:
+    """pip does not error on an unreachable ceiling: it backtracks to an older transformers."""
+    windows = _pyproject_datasets_windows()
+    assert windows, "pyproject.toml declares no datasets window"
+    ceiling = _ceiling(_declared_window())
+    stranded = [w for w in sorted(windows) if not _ceiling_is_reachable(ceiling, SpecifierSet(w))]
+    assert not stranded, (
+        f"transformers {ceiling} needs huggingface-hub>=2.4.0, which only datasets "
+        f"{', '.join(DATASETS_ADMITTING_HUB_2)} allow, but pyproject's datasets window "
+        f"{stranded} admits none of them, so pip silently installs an older transformers."
+    )
+
+
+def test_the_reachability_check_can_fail() -> None:
+    assert not _ceiling_is_reachable(Version("5.27.1"), SpecifierSet(">=3.4.1,!=4.4.*,<5.0.0"))
+    assert _ceiling_is_reachable(Version("5.27.1"), SpecifierSet(">=3.4.1,!=4.4.*,<=5.2.0"))
+    assert _ceiling_is_reachable(Version("5.24.1"), SpecifierSet(">=3.4.1,!=4.4.*,<5.0.0"))
+
+
 def test_this_file_is_triggered_by_everything_it_scans() -> None:
-    """A gate its own workflow's `paths:` filter cannot start is not a gate: the sweeps read every
-    `.github/workflows/*.yml`, so moving a cap in one of them has to trigger this workflow.
-    """
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
     import yaml
@@ -410,9 +438,6 @@ def test_this_file_is_triggered_by_everything_it_scans() -> None:
 
 
 def test_a_stale_range_cap_is_caught_even_in_an_allowlisted_workflow(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: keyed on the filename, one intentional pin exempted every other
-    transformers requirement in that file, so a range cap could go stale in the scanned workflow.
-    """
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "version-compat-ci.yml").write_text(
@@ -432,9 +457,7 @@ def test_a_stale_range_cap_is_caught_even_in_an_allowlisted_workflow(tmp_path, m
 
 
 def _matrix_module(urlopen):
-    """The pinned-symbols module, imported fresh with `urlopen` replaced, under its own name: the
-    matrix is built at import, so the substitution must precede the module body.
-    """
+    """Imports fresh so urlopen is replaced before the import-time matrix is built."""
     import importlib.util
     import urllib.request
 
@@ -453,9 +476,6 @@ def _matrix_module(urlopen):
 
 
 def test_a_pypi_outage_keeps_every_load_bearing_tag() -> None:
-    """`_ALWAYS` names the patches a check exists for (v5.5.0 Apple Silicon ceiling, v5.16.0
-    tokenizers breakpoint); returning `_TAGS_FALLBACK` unmerged dropped both and reported green.
-    """
     import urllib.error
 
     def refuses(*args, **kwargs):
@@ -471,9 +491,6 @@ def test_a_pypi_outage_keeps_every_load_bearing_tag() -> None:
 
 
 def test_the_outage_fallback_reaches_the_declared_floor() -> None:
-    """An outage must not quietly move the floor up: the frozen fallback began at 4.57.6, so any PyPI
-    failure dropped every 4.52-4.56 check. `_ALWAYS` cannot restore them, both its anchors are 5.x.
-    """
     import urllib.error
 
     def refuses(*args, **kwargs):
@@ -494,9 +511,6 @@ def test_the_outage_fallback_reaches_the_declared_floor() -> None:
 
 
 def test_an_empty_release_index_keeps_every_load_bearing_tag() -> None:
-    """NEGATIVE CONTROL: a reachable PyPI yielding no usable release takes a different return
-    path, which has to merge the anchors too.
-    """
     import io
     import json as _json
 
@@ -517,9 +531,6 @@ def test_an_empty_release_index_keeps_every_load_bearing_tag() -> None:
 
 
 def test_the_declared_ceiling_stays_in_the_matrix_after_a_patch_release() -> None:
-    """One tag per minor means a 5.17.1 would evict 5.17.0, the exact maximum the window admits, and
-    check a version no user can resolve instead. The anchor derives from pyproject's cap.
-    """
     import io
     import json as _json
 
@@ -532,8 +543,8 @@ def test_the_declared_ceiling_stays_in_the_matrix_after_a_patch_release() -> Non
             return False
 
     published = {
-        "5.17.0": [{"yanked": False}],
-        "5.17.1": [{"yanked": False}],
+        "5.27.1": [{"yanked": False}],
+        "5.27.2": [{"yanked": False}],
     }
 
     def releases(*args, **kwargs):
@@ -542,18 +553,16 @@ def test_the_declared_ceiling_stays_in_the_matrix_after_a_patch_release() -> Non
     module = _matrix_module(releases)
 
     assert module._declared_ceiling_tag() == (
-        "v5.17.0",
+        "v5.27.1",
     ), "the anchor is no longer read from pyproject's transformers cap"
-    assert "v5.17.1" in module.TRANSFORMERS_TAGS, "the newest patch is still measured"
+    assert "v5.27.2" in module.TRANSFORMERS_TAGS, "the newest patch is still measured"
     assert (
-        "v5.17.0" in module.TRANSFORMERS_TAGS
+        "v5.27.1" in module.TRANSFORMERS_TAGS
     ), "a patch release evicted the declared ceiling from the matrix"
 
 
 def test_the_matrix_is_shared_between_xdist_workers(tmp_path, monkeypatch) -> None:
-    """Each worker resolves the matrix during collection, so one timing out takes the fallback list,
-    the parameter sets diverge and xdist aborts. With the cache set, the first to resolve publishes.
-    """
+    """xdist workers must resolve one matrix, or diverging parameter sets abort the run."""
     import io
     import json as _json
     import urllib.error
@@ -586,7 +595,6 @@ def test_the_matrix_is_shared_between_xdist_workers(tmp_path, monkeypatch) -> No
 
 
 def test_without_the_cache_a_failed_read_still_falls_back(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: the cache is a sharing mechanism, not a new dependency."""
     import urllib.error
 
     monkeypatch.delenv("PYTEST_TRANSFORMERS_MATRIX_FILE", raising = False)
@@ -599,9 +607,7 @@ def test_without_the_cache_a_failed_read_still_falls_back(tmp_path, monkeypatch)
 
 
 def test_a_pinned_patch_release_is_not_evicted_by_a_later_one() -> None:
-    """Notebooks pin 5.10.1; with 5.10.4 published the (5, 10) slot becomes 5.10.4, so a symbol
-    arriving in a later 5.10 patch would break them while this matrix stayed green.
-    """
+    """Notebooks pin 5.10.1, which a later patch would evict from the (5,10) slot."""
     import io
     import json as _json
 
@@ -632,9 +638,6 @@ def test_a_pinned_patch_release_is_not_evicted_by_a_later_one() -> None:
 
 
 def test_an_import_lane_pins_the_declared_ceiling() -> None:
-    """The `latest` lane is unpinned, so once upstream publishes above the cap it resolves a
-    combination no user can install. The static symbol suite cannot see import-time breakage.
-    """
     import yaml
 
     workflow = yaml.safe_load((WORKFLOWS / "version-compat-ci.yml").read_text(encoding = "utf-8"))
@@ -657,7 +660,6 @@ def test_an_import_lane_pins_the_declared_ceiling() -> None:
 
 
 def test_the_ceiling_lane_moves_with_the_declared_window() -> None:
-    """NEGATIVE CONTROL: the pin is a YAML literal, so it goes stale exactly the way a cap does."""
     import yaml
 
     workflow = yaml.safe_load((WORKFLOWS / "version-compat-ci.yml").read_text(encoding = "utf-8"))
@@ -674,9 +676,7 @@ def test_the_ceiling_lane_moves_with_the_declared_window() -> None:
 
 
 def test_no_two_import_lanes_mint_the_same_pip_cache_key() -> None:
-    """Two lanes on one interpreter share a key, so whichever saves first wins and the other
-    re-downloads. The restore step cannot take `matrix.slug`: the name must be a literal lowercase.
-    """
+    """The restore step needs a literal lowercase cache name, not `matrix.slug`."""
     import yaml
 
     workflow = yaml.safe_load((WORKFLOWS / "version-compat-ci.yml").read_text(encoding = "utf-8"))
@@ -689,9 +689,6 @@ def test_no_two_import_lanes_mint_the_same_pip_cache_key() -> None:
 
 
 def test_a_published_matrix_still_carries_the_anchors(tmp_path, monkeypatch) -> None:
-    """The published file can come from another revision or an earlier run, and returning it verbatim
-    dropped the floor, the old ceiling and the notebook pins while the suite reported green.
-    """
     import json as _json
     import urllib.error
 
@@ -712,9 +709,6 @@ def test_a_published_matrix_still_carries_the_anchors(tmp_path, monkeypatch) -> 
 
 
 def test_the_declared_ceiling_anchor_uses_the_tag_upstream_pushed() -> None:
-    """NEGATIVE CONTROL: upstream does not always tag a release under its own name, so a ceiling
-    landing on one must resolve to the tag pushed or every check fails on the fetch.
-    """
     import importlib.util
 
     path = (
@@ -732,9 +726,7 @@ def test_the_declared_ceiling_anchor_uses_the_tag_upstream_pushed() -> None:
 
 
 def _newest_published_zoo_transformers_ceiling(timeout: float = 10.0):
-    """(zoo version, transformers ceiling) for the newest unsloth_zoo on PyPI, else None. Never
-    raises: the caller treats "could not ask" as "keep deferring".
-    """
+    """Never raises: the caller treats "could not ask" as "keep deferring"."""
     import json
     import urllib.error
     import urllib.request
@@ -768,9 +760,6 @@ def _newest_published_zoo_transformers_ceiling(timeout: float = 10.0):
 
 
 def test_the_zoo_deferral_expires_when_the_zoo_release_ships() -> None:
-    """The gate above skips on a hand-written constant, so this asks PyPI what the newest zoo allows
-    and fails only on POSITIVE evidence it is obsolete; an offline runner stays skipped.
-    """
     if ZOO_FLOOR_WITH_LIFTED_TRANSFORMERS_CAP is not None:
         pytest.skip(
             "the floor already names a zoo release carrying the lift, so the deferral is "

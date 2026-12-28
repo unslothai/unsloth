@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server GGUF embedder tests, every boundary mocked."""
-
 import os
 import struct
 import subprocess
@@ -18,7 +16,14 @@ import pytest
 
 from core.rag import config, embeddings
 from core.rag import embed_llama_server as mod
+from core.rag.embeddings import EmbedderTimeoutError  # noqa: E402
 from core.rag.embed_llama_server import LlamaServerBackend
+
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._symlinks import skip_without_symlinks
+except ImportError:
+    from _symlinks import skip_without_symlinks
 
 
 def _shared_setup_1(monkeypatch):
@@ -71,8 +76,6 @@ def _reset_backend_singleton():
 
 
 class _FakeProc:
-    """subprocess.Popen stand-in with controllable liveness."""
-
     def __init__(
         self,
         alive = True,
@@ -105,7 +108,7 @@ def _mock_auto(monkeypatch, *, gpus, binary):
 
 
 def _stub_st_load(monkeypatch):
-    # Fake the ST probe: sentence-transformers is absent in the torch-free backend CI.
+    # sentence-transformers is absent in the torch-free backend CI.
     monkeypatch.setattr(embeddings, "_get", lambda *a, **k: object())
 
 
@@ -214,7 +217,9 @@ def test_build_cmd_gpu_offloads():
 def test_build_env_cpu_hides_gpus():
     b = LlamaServerBackend()
     env = b._build_env("/bin/llama-server", use_gpu = False)
-    assert env["CUDA_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
     assert env["LLAMA_SET_ROWS"] == "1"
 
 
@@ -226,7 +231,6 @@ def test_build_env_gpu_inherits_devices(monkeypatch):
 
 
 def test_build_env_gpu_on_macos_uses_the_dyld_search_path(monkeypatch, tmp_path):
-    # dyld ignores LD_LIBRARY_PATH and Apple Silicon takes the use_gpu branch.
     import os
     import sys as _sys
 
@@ -246,7 +250,6 @@ def test_build_env_gpu_on_macos_uses_the_dyld_search_path(monkeypatch, tmp_path)
 
 
 def test_build_env_cpu_on_macos_still_gets_the_dyld_search_path(monkeypatch, tmp_path):
-    # The CPU paths load the same sibling dylibs; the loader path cannot be gated on use_gpu.
     import os
     import sys as _sys
 
@@ -258,7 +261,9 @@ def test_build_env_cpu_on_macos_still_gets_the_dyld_search_path(monkeypatch, tmp
     b = LlamaServerBackend()
     env = b._build_env(str(bin_dir / "llama-server"), use_gpu = False)
     assert env["DYLD_LIBRARY_PATH"].split(os.pathsep)[0] == str(bin_dir)
-    assert env["CUDA_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
 
 
 def test_build_env_resolves_a_wrapper_entrypoint(monkeypatch, tmp_path):
@@ -335,8 +340,7 @@ def _intercept_server_popen(
     proc,
     captured = None,
 ):
-    """Answer only the embed server's own launch; a process-wide Popen patch replaced other threads'
-    argv."""
+    """A process-wide Popen patch would replace other threads' argv, so match only the fake binary."""
 
     def popen(cmd, *args, **kwargs):
         if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == _FAKE_BINARY:
@@ -382,8 +386,6 @@ def test_spawn_uses_free_port_when_auto(monkeypatch):
 
 
 def test_spawn_refreshes_pooling_for_a_replaced_model(monkeypatch, tmp_path):
-    """A cached path survives the reaper, but its file can be replaced between server
-    lifetimes. The relaunched command and the vectors' identity must capture the same pooling."""
     path = tmp_path / "embed.gguf"
     _write_gguf(path, "qwen3", 1)
     backend = LlamaServerBackend()
@@ -407,8 +409,6 @@ def test_spawn_refreshes_pooling_for_a_replaced_model(monkeypatch, tmp_path):
 def test_a_process_started_elsewhere_during_spawn_does_not_replace_the_server_command(
     monkeypatch, tmp_path
 ):
-    """Another thread starting a process mid-spawn must neither be handed the fake server nor
-    overwrite the command the test reads back."""
     path = tmp_path / "embed.gguf"
     _write_gguf(path, "qwen3", 1)
     backend = LlamaServerBackend()
@@ -448,6 +448,31 @@ def test_spawn_fails_loud_on_early_exit(monkeypatch):
     _patch_spawn_deps(monkeypatch, _FakeProc(alive = False, returncode = 1))
     with pytest.raises(RuntimeError, match = "failed to become healthy"):
         b._spawn()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
+def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("#!/bin/sh\nexec sleep 60\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("UNSLOTH_LLAMA_SERVER_API_KEY", "0")
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    monkeypatch.setattr(config, "EMBED_PORT", 0)
+    monkeypatch.setattr(LlamaServerBackend, "_resolve_binary", lambda self: str(binary))
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_model_path", lambda self, model_name = None: "/m/bge.gguf"
+    )
+    monkeypatch.setattr(LlamaServerBackend, "_find_free_port", staticmethod(lambda: 54321))
+    b = LlamaServerBackend()
+    monkeypatch.setattr(b, "_wait_for_health", lambda *a, **k: True)
+    t = threading.Thread(target = b._spawn)
+    t.start()
+    t.join()
+    try:
+        time.sleep(1.0)
+        assert b._process.poll() is None, f"server exited with {b._process.returncode}"
+    finally:
+        b._kill_process()
 
 
 def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
@@ -706,8 +731,6 @@ def test_post_restarts_once_on_read_timeout(monkeypatch):
 
 
 class _CrashingGpuServer:
-    """Spawn and client stand-ins: a GPU server dies under every request (#13663), a CPU one answers."""
-
     def __init__(
         self,
         monkeypatch,
@@ -799,6 +822,163 @@ def test_repeated_timeouts_on_a_live_gpu_server_do_not_move_it_to_cpu(monkeypatc
     assert b._force_cpu is False
 
 
+_STUB_EMBED_SERVER = """
+import json, socketserver, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+mode = sys.argv[1]
+main_loop = threading.Lock()
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with main_loop:
+            if mode == "hung":
+                time.sleep(120)
+            if mode == "slow" and body["input"] == ["a long document"]:
+                time.sleep(4)
+        out = json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except OSError:
+            pass
+
+    def log_message(self, *args):
+        pass
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer looks its own name up here, which takes half a minute on macOS.
+    server_bind = socketserver.TCPServer.server_bind
+
+server = Server(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""
+
+
+@pytest.fixture
+def stub_embed_server(monkeypatch):
+    import httpx
+    from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
+
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    b = LlamaServerBackend()
+    b._client = httpx.Client(timeout = 1.5, trust_env = False)
+    modes, procs = [], []
+
+    def spawn_once(use_gpu, model_name = None):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _STUB_EMBED_SERVER, modes[len(procs)]],
+            stdout = subprocess.PIPE,
+            text = True,
+        )
+        procs.append(proc)
+        b._process, b._port = proc, int(proc.stdout.readline())
+        b._model_repo = config.effective_gguf_repo_for_embedding_model(
+            config.effective_embedding_model()
+        )
+        b._binary_path_revision = custom_llama_cpp_path_revision()
+
+    monkeypatch.setattr(b, "_spawn_once", spawn_once)
+    yield b, modes, procs
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def test_a_server_that_hangs_twice_is_stopped_and_the_next_request_starts_a_new_one(
+    stub_embed_server, monkeypatch, caplog
+):
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung", "ok"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 1.0)
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(EmbedderTimeoutError, match = "failed after retry") as failed:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert failed.value.stopped
+    assert [proc.poll() is None for proc in procs] == [False, False]
+    assert caplog.text.count("stopped responding") == 1
+    out = b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert out["data"][0]["embedding"] == [1.0, 0.0]
+    assert len(procs) == 3
+
+
+def test_a_request_queued_behind_a_hung_server_is_answered_by_the_next_one(
+    stub_embed_server, monkeypatch
+):
+    import threading
+
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung", "ok"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 1.0)
+    outcomes, begun = {}, threading.Event()
+
+    def index_document():
+        with b._operation(), b._serve_lock:
+            begun.set()
+            try:
+                b.encode(["a long document"])
+            except RuntimeError as exc:
+                outcomes["document"] = exc
+
+    first = threading.Thread(target = index_document)
+    first.start()
+    assert begun.wait(10)
+    assert b.encode(["a question"]).tolist() == [[1.0, 0.0]]
+    first.join(30)
+    assert isinstance(outcomes["document"], EmbedderTimeoutError)
+    assert [proc.poll() is None for proc in procs] == [False, False, True]
+
+
+def test_unloading_does_not_wait_for_a_hung_server_to_answer(
+    stub_embed_server, monkeypatch, caplog
+):
+    import threading
+    import time
+
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 90.0)
+    errors = []
+
+    def index_document():
+        try:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target = index_document)
+    worker.start()
+    deadline = time.monotonic() + 60
+    while b._probed is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert b._probed is procs[1]
+    started = time.monotonic()
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        b._shutdown()
+    assert time.monotonic() - started < 30
+    worker.join(10)
+    assert len(errors) == 1 and not errors[0].stopped
+    assert "stopped responding" not in caplog.text
+    assert len(procs) == 2 and procs[1].poll() is not None
+
+
+def test_a_slow_server_that_times_out_twice_keeps_running(stub_embed_server, caplog):
+    b, modes, procs = stub_embed_server
+    modes += ["slow", "slow"]
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(EmbedderTimeoutError, match = "failed after retry") as failed:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert not failed.value.stopped
+    assert "stopped responding" not in caplog.text
+    b._post("/v1/embeddings", {"input": ["short"]})
+    assert len(procs) == 2 and procs[1].poll() is None
+
+
 def test_a_cpu_server_crashing_twice_raises_without_a_third_spawn(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
     b = LlamaServerBackend()
@@ -821,18 +1001,16 @@ def test_a_crash_logs_the_server_exit_code_and_last_output(monkeypatch, caplog):
 
 
 class TestTheEmbeddingLoaderChangesAreMacOsOnly:
-    """The Linux and Windows embed server launch must stay as it was; only macOS may change."""
-
     def test_the_help_probe_still_inherits_the_environment_off_mac(self, monkeypatch):
         seen = {}
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "linux")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
         assert seen.get("env") is None
 
@@ -843,11 +1021,11 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "darwin")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text(str(binary))
         assert seen.get("env") is not None
 
@@ -863,19 +1041,13 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
         monkeypatch.setattr(
             mod.LlamaServerBackend,
             "_add_linux_cuda_libs",
-            staticmethod(lambda env, d: seen.setdefault("dir", d)),
+            staticmethod(lambda env, d, *_: seen.setdefault("dir", d)),
         )
         mod.LlamaServerBackend()._build_env(str(wrapper), use_gpu = True)
         assert seen["dir"] == str(wrapper.parent)
 
 
 def test_device_preference_is_shared_between_both_backends(monkeypatch):
-    """One reader, so the two backends cannot disagree about the same string.
-
-    They did: this one compared a bare .lower() with no strip, so " gpu " forced the
-    GPU for sentence-transformers and fell through to auto here, and an Intel user
-    writing their own accelerator's name (xpu) got neither.
-    """
     for requested, expected in (
         ("gpu", "gpu"),
         ("GPU", "gpu"),
@@ -899,7 +1071,6 @@ def test_device_preference_is_shared_between_both_backends(monkeypatch):
 
 
 def test_use_gpu_honours_the_normalized_preference(monkeypatch):
-    """A whitespace-padded or device-named setting reaches this backend too."""
     backend = LlamaServerBackend()
     for requested in ("  gpu  ", "GPU", "xpu", "cuda"):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
@@ -920,7 +1091,6 @@ def test_use_gpu_honours_the_normalized_preference(monkeypatch):
 
 
 def test_gpu_opt_in_still_falls_back_to_cpu(monkeypatch):
-    """A GPU opt-in spelling still falls back to CPU on a failed start; it must not become fatal."""
     for requested in ("cuda", "rocm", "hip", "xpu", "mps", "metal", "  gpu  ", "  CUDA  "):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
@@ -942,7 +1112,6 @@ def test_gpu_opt_in_still_falls_back_to_cpu(monkeypatch):
 
 
 def test_literal_gpu_remains_a_hard_request(monkeypatch):
-    """The documented value keeps forcing the GPU, as it always has."""
     for requested in ("gpu", "GPU"):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
@@ -957,7 +1126,6 @@ def test_literal_gpu_remains_a_hard_request(monkeypatch):
 
 
 def test_a_soft_gpu_opt_in_keeps_its_own_cpu_fallback(monkeypatch):
-    """A soft GPU opt-in keeps its CPU fallback, so respawns do not retry a failed GPU start."""
     for requested in ("cuda", "xpu", "  gpu  "):
         monkeypatch.setattr(config, "EMBED_DEVICE", requested)
         backend = LlamaServerBackend()
@@ -988,12 +1156,12 @@ def _seed_cache(
     revision = "abc123",
     ref = True,
 ):
-    """A hub cache tree built the way hf_hub_download builds one: the snapshot holds
-    symlinks into blobs/, not regular files."""
+    """Like hf_hub_download, the snapshot holds symlinks into blobs/."""
     repo_dir = root / f"models--{repo_id.replace('/', '--')}"
     snapshot = repo_dir / "snapshots" / revision
     blobs = repo_dir / "blobs"
     blobs.mkdir(parents = True, exist_ok = True)
+    skip_without_symlinks(blobs)
     for name in filenames:
         blob = blobs / name.replace("/", "_")
         blob.write_text("gguf")
@@ -1020,8 +1188,7 @@ def _no_hub(monkeypatch):
 
 
 def test_cached_gguf_resolves_without_touching_the_hub(monkeypatch, tmp_path):
-    """A repo already on disk must never be re-listed: _model_path is per-process, so
-    every restart used to pay a hub call to name a file it already held (#8778)."""
+    """#8778: a repo already on disk must never be re-listed from the hub."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["bge-F16.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1034,8 +1201,7 @@ def test_cached_gguf_resolves_without_touching_the_hub(monkeypatch, tmp_path):
 
 
 def test_the_pick_takes_the_shortest_variant_match_and_never_an_mmproj(monkeypatch):
-    """An order no directory scan would produce: the wanted file is neither first nor
-    shortest overall, and the shortest F16 name is an mmproj projector."""
+    """The wanted file is deliberately neither first nor shortest."""
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
     names = [
         "bge-small-en-v1.5-F16-alt.gguf",
@@ -1048,7 +1214,6 @@ def test_the_pick_takes_the_shortest_variant_match_and_never_an_mmproj(monkeypat
 
 
 def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path):
-    """The same rule reached through the cache, over a real snapshot layout."""
     repo = config.effective_gguf_repo()
     _seed_cache(
         tmp_path / "hub",
@@ -1060,10 +1225,35 @@ def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path)
     assert LlamaServerBackend._resolve_cached_gguf(repo).endswith("bge-small-en-v1.5-F16.gguf")
 
 
+def test_float16_unsafe_models_pick_q8_0_unless_the_variant_is_pinned(monkeypatch, tmp_path):
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
+    repo = "unsloth/embeddinggemma-2-GGUF"
+    names = [
+        "embeddinggemma-2-F16.gguf",
+        "embeddinggemma-2-BF16.gguf",
+        "embeddinggemma-2-Q8_0.gguf",
+        "mmproj-BF16.gguf",
+    ]
+    assert LlamaServerBackend._pick_complete_gguf(names, repo_id = repo) == (
+        "embeddinggemma-2-Q8_0.gguf",
+        ["embeddinggemma-2-Q8_0.gguf"],
+    )
+    assert LlamaServerBackend._pick_gguf(
+        ["bge-F16.gguf", "bge-Q8_0.gguf"], repo_id = "o/bge-GGUF"
+    ) == ("bge-F16.gguf")
+    _seed_cache(tmp_path / "hub", repo, ["embeddinggemma-2-F16.gguf"])
+    _use_cache_root(monkeypatch, tmp_path / "hub")
+    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
+    assert LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False).endswith(
+        "embeddinggemma-2-F16.gguf"
+    )
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "F16")
+    assert LlamaServerBackend._pick_gguf(names, repo_id = repo) == "embeddinggemma-2-F16.gguf"
+
+
 def test_the_pick_is_stable_whatever_order_the_names_arrive_in(monkeypatch):
-    """A directory scan has no guaranteed order, unlike a hub listing. Among equal-length
-    shard names that order would otherwise decide the answer, and only the first shard
-    carries the metadata llama-server needs."""
+    """Among equal-length shards, only the first has the metadata."""
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
     shards = ["model-F16-00001-of-00002.gguf", "model-F16-00002-of-00002.gguf"]
     assert LlamaServerBackend._pick_gguf(shards) == shards[0]
@@ -1071,9 +1261,6 @@ def test_the_pick_is_stable_whatever_order_the_names_arrive_in(monkeypatch):
 
 
 def test_an_mtp_drafter_is_never_taken_for_the_embedder(monkeypatch):
-    """A drafter is a companion, not a model. A cache holding only the companion must read
-    as no embedder rather than as the embedder, and the name sorts ahead of the real weight
-    often enough that the length tiebreak alone would not save it."""
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "BF16")
     assert LlamaServerBackend._pick_gguf(["MTP/mtp-model-BF16.gguf"]) is None
     assert (
@@ -1083,8 +1270,6 @@ def test_an_mtp_drafter_is_never_taken_for_the_embedder(monkeypatch):
 
 
 def test_cached_gguf_is_found_in_a_subdirectory(monkeypatch, tmp_path):
-    """Quant-per-directory layouts are common, so a snapshot-root-only scan would
-    re-download a model that is already cached."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["F16/bge-small.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1093,9 +1278,6 @@ def test_cached_gguf_is_found_in_a_subdirectory(monkeypatch, tmp_path):
 
 
 def test_an_incomplete_cached_shard_set_is_not_a_hit(monkeypatch, tmp_path):
-    """llama-server opens sibling shards implicitly and only the first carries the metadata,
-    so a snapshot holding a trailing shard alone cannot serve the model. Treating it as a
-    hit would skip the hub that still has the rest."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["model-F16-00002-of-00002.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1103,8 +1285,6 @@ def test_an_incomplete_cached_shard_set_is_not_a_hit(monkeypatch, tmp_path):
 
 
 def test_a_complete_cached_shard_set_resolves_to_its_first_shard(monkeypatch, tmp_path):
-    """Whole on disk, it is servable -- and must be handed over as shard 1 whatever order
-    the scan produced."""
     repo = config.effective_gguf_repo()
     _seed_cache(
         tmp_path / "hub",
@@ -1117,9 +1297,6 @@ def test_a_complete_cached_shard_set_resolves_to_its_first_shard(monkeypatch, tm
 
 
 def test_an_incomplete_set_does_not_shadow_a_complete_one(monkeypatch, tmp_path):
-    """Completeness has to narrow the candidates, not veto the winner: the short name wins
-    the tiebreak, so vetoing it afterwards would report no hit while a servable family sat
-    beside it."""
     repo = config.effective_gguf_repo()
     _seed_cache(
         tmp_path / "hub",
@@ -1137,8 +1314,6 @@ def test_an_incomplete_set_does_not_shadow_a_complete_one(monkeypatch, tmp_path)
 
 
 def test_an_incomplete_variant_match_does_not_hide_a_whole_other_variant(monkeypatch, tmp_path):
-    """Offline, the relaxed pass takes any variant. An unservable F16 must not stand in the
-    way of a Q8 that is whole -- the difference between a working embedder and none."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["model-F16-00002-of-00002.gguf", "model-Q8_0.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1149,8 +1324,7 @@ def test_an_incomplete_variant_match_does_not_hide_a_whole_other_variant(monkeyp
 
 
 def test_cached_gguf_uses_only_the_revision_refs_main_names(monkeypatch, tmp_path):
-    """hf_hub_download serves refs/main. The current revision here sorts neither first nor
-    last, so no directory ordering can stand in for reading the ref."""
+    """The current revision sorts neither first nor last, so only reading refs/main finds it."""
     repo = config.effective_gguf_repo()
     root = tmp_path / "hub"
     _seed_cache(root, repo, ["aaa-F16.gguf"], revision = "aaa111", ref = False)
@@ -1161,8 +1335,6 @@ def test_cached_gguf_uses_only_the_revision_refs_main_names(monkeypatch, tmp_pat
 
 
 def test_a_commit_pinned_cache_with_no_ref_defers_to_the_hub(monkeypatch, tmp_path):
-    """Snapshot directories are commit hashes, which order by nothing; guessing among them
-    could serve a superseded model, so an unnamed revision is no hit at all."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["bge-F16.gguf"], revision = "deadbeef", ref = False)
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1170,8 +1342,6 @@ def test_a_commit_pinned_cache_with_no_ref_defers_to_the_hub(monkeypatch, tmp_pa
 
 
 def test_a_cached_other_variant_does_not_satisfy_the_configured_one(monkeypatch, tmp_path):
-    """Falling back on a listing means the variant is not published; falling back on a
-    cache would serve a Q8 left from an earlier setting instead of the configured F16."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["bge-Q8_0.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1180,8 +1350,6 @@ def test_a_cached_other_variant_does_not_satisfy_the_configured_one(monkeypatch,
 
 
 def test_an_unreachable_hub_falls_back_to_whatever_variant_is_cached(monkeypatch, tmp_path):
-    """Refusing the wrong variant must not cost the user their embedder outright: a cached
-    Q8 beats none, the degrade #8778 asks for."""
     huggingface_hub = _shared_setup_2(monkeypatch, tmp_path)
     monkeypatch.setattr(
         huggingface_hub,
@@ -1226,9 +1394,6 @@ def test_a_completed_pending_download_uses_its_cached_fallback_quant(monkeypatch
 
 
 def test_an_unreachable_hub_still_reaches_the_fallback_repo_s_cache(monkeypatch, tmp_path):
-    """The cache-first pass consults only the preferred repo, to keep a reachable companion
-    ahead of the fallback. Offline that ordering is moot and the fallback repo's cache is
-    all there is, so the relaxed pass must still look there."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1248,8 +1413,6 @@ def test_an_unreachable_hub_still_reaches_the_fallback_repo_s_cache(monkeypatch,
 
 
 def test_a_reachable_hub_is_preferred_over_a_cached_other_variant(monkeypatch, tmp_path):
-    """A last resort, not a shortcut: a cached Q8 must not pre-empt a hub that can still
-    name the configured variant."""
     huggingface_hub = _shared_setup_2(monkeypatch, tmp_path)
     monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: ["bge-F16.gguf"])
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda **kw: "/cache/bge-F16.gguf")
@@ -1258,8 +1421,6 @@ def test_a_reachable_hub_is_preferred_over_a_cached_other_variant(monkeypatch, t
 
 
 def test_a_failed_transfer_surfaces_instead_of_serving_another_variant(monkeypatch, tmp_path):
-    """A download failing for its own reasons (no disk, bad checksum) is no evidence the
-    variant is unobtainable, so it must not be answered with a different model."""
     huggingface_hub = _shared_setup_2(monkeypatch, tmp_path)
     monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: ["bge-F16.gguf"])
     monkeypatch.setattr(
@@ -1273,8 +1434,6 @@ def test_a_failed_transfer_surfaces_instead_of_serving_another_variant(monkeypat
 
 
 def test_a_cached_gguf_is_found_whatever_the_extension_case(monkeypatch, tmp_path):
-    """The hub path always matched the suffix case-insensitively; a stricter cache scan
-    would re-download a model sitting on disk, or fail outright when offline."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["bge-F16.GGUF"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1282,8 +1441,6 @@ def test_a_cached_gguf_is_found_whatever_the_extension_case(monkeypatch, tmp_pat
 
 
 def test_the_adopted_path_is_tagged_with_the_repo_it_was_resolved_for(monkeypatch, tmp_path):
-    """A Settings change landing mid-resolution must leave the path tagged with the repo it
-    was resolved FOR, so _current() reads it as stale and respawns."""
     repo = config.effective_gguf_repo()
     _seed_cache(tmp_path / "hub", repo, ["bge-F16.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
@@ -1305,9 +1462,6 @@ def test_the_adopted_path_is_tagged_with_the_repo_it_was_resolved_for(monkeypatc
 
 
 def test_a_cached_fallback_repo_does_not_pre_empt_the_preferred_one(monkeypatch, tmp_path):
-    """A custom model resolves through its "-GGUF" companion first and only falls back to
-    the model repo when the companion has none. A file cached under the fallback must not
-    reorder that, or the backend serves the wrong weights and tags them as current."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1330,8 +1484,6 @@ def test_a_cached_fallback_repo_does_not_pre_empt_the_preferred_one(monkeypatch,
 
 
 def test_the_cache_folder_is_named_from_the_resolved_repo_casing(monkeypatch, tmp_path):
-    """Cache folders keep the resolver's repo casing; a case mismatch re-downloads and fails when
-    offline."""
     import utils.paths as paths_pkg
 
     _seed_cache(tmp_path / "hub", "Cached/Spelling-GGUF", ["bge-F16.gguf"])
@@ -1344,9 +1496,7 @@ def test_the_cache_folder_is_named_from_the_resolved_repo_casing(monkeypatch, tm
 
 
 def test_the_listing_cannot_outlive_its_deadline(monkeypatch, tmp_path):
-    """list_repo_files takes no timeout and pagination overrides any client-level default,
-    so a blackholed address holds this call, and _lifecycle_lock with it, until the kernel
-    exhausts its SYN retries."""
+    """list_repo_files takes no timeout, and pagination overrides any client-level default."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1371,8 +1521,6 @@ def test_the_listing_cannot_outlive_its_deadline(monkeypatch, tmp_path):
 
 
 def test_the_hub_resolve_runs_inside_the_unreachable_guard(monkeypatch, tmp_path):
-    """The deadline covers the listing only; the guard is what keeps the transfer from
-    starting against an unreachable endpoint."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1405,7 +1553,6 @@ def test_the_hub_resolve_runs_inside_the_unreachable_guard(monkeypatch, tmp_path
 
 
 def test_a_split_family_is_downloaded_whole_not_just_its_first_shard(monkeypatch, tmp_path):
-    """Download the whole split GGUF family: llama-server opens the sibling shards itself with -m shard1."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1432,7 +1579,6 @@ def test_a_split_family_is_downloaded_whole_not_just_its_first_shard(monkeypatch
 
 
 def test_a_torn_published_family_is_skipped_rather_than_half_fetched(monkeypatch, tmp_path):
-    """Shard 2 missing on the hub is not a repo to adopt; the candidate loop moves on."""
     import contextlib
     import huggingface_hub
     from core.inference import llama_cpp
@@ -1456,8 +1602,7 @@ def test_a_torn_published_family_is_skipped_rather_than_half_fetched(monkeypatch
 
 
 def test_a_local_dir_of_shards_resolves_to_shard_one_in_any_scan_order(monkeypatch, tmp_path):
-    """`iterdir` guarantees no order, and every shard name here is the same length,
-    so a length-only sort let the directory decide which shard llama-server opened."""
+    """All shard names are equally long, and iterdir guarantees no order."""
     names = [
         "bge-F16-00001-of-00003.gguf",
         "bge-F16-00002-of-00003.gguf",
@@ -1493,7 +1638,6 @@ def test_a_local_dir_with_a_torn_family_is_refused(monkeypatch, tmp_path):
 
 
 def test_a_local_dir_still_skips_mmproj_and_appledouble_sidecars(tmp_path):
-    """macOS copies leave `._name` sidecars beside the real file."""
     d = tmp_path / "local"
     d.mkdir()
     (d / "mmproj-bge.gguf").write_bytes(b"")
@@ -1503,7 +1647,6 @@ def test_a_local_dir_still_skips_mmproj_and_appledouble_sidecars(tmp_path):
 
 
 def test_a_wsl_drive_letter_dir_resolves_like_the_other_local_probes(monkeypatch, tmp_path):
-    """Drive-letter folders must resolve under WSL via normalize_path, as the other local probes do."""
     from utils.paths import path_utils
 
     drive = tmp_path / "mnt" / "c" / "models"
@@ -1529,7 +1672,6 @@ def test_a_wsl_drive_letter_dir_resolves_like_the_other_local_probes(monkeypatch
 
 
 def test_a_posix_path_is_untouched_by_the_normalization(tmp_path):
-    """The rewrite must not start mangling ordinary POSIX paths."""
     d = tmp_path / "plain"
     d.mkdir()
     (d / "bge.gguf").write_bytes(b"")
@@ -1537,9 +1679,6 @@ def test_a_posix_path_is_untouched_by_the_normalization(tmp_path):
 
 
 def test_a_stand_in_quant_does_not_retire_the_pending_marker(monkeypatch, tmp_path):
-    """The advertised transfer has not landed: reaching the relaxed pass means the
-    configured variant is absent, so what gets served is a leftover from an earlier
-    setting. Clearing the marker on it would pin the model to that quant for good."""
     cleared, ems, repo = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(ems, "clear_stored_download_pending", lambda model: cleared.append(model))
     _seed_cache(tmp_path / "hub", repo, ["pending-Q8_0.gguf"])
@@ -1548,8 +1687,6 @@ def test_a_stand_in_quant_does_not_retire_the_pending_marker(monkeypatch, tmp_pa
 
 
 def test_the_planned_variant_landing_retires_the_pending_marker(monkeypatch, tmp_path):
-    """The other half: the configured variant in the preferred repo IS what the
-    picker advertised, so the marker has been answered and must not outlive it."""
     cleared, ems, repo = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(ems, "clear_stored_download_pending", lambda model: cleared.append(model))
     _seed_cache(tmp_path / "hub", repo, ["pending-F16.gguf"])
@@ -1561,7 +1698,6 @@ def test_the_planned_variant_landing_retires_the_pending_marker(monkeypatch, tmp
 
 
 def test_the_planned_fallback_quant_landing_retires_the_pending_marker(monkeypatch, tmp_path):
-    """Fallback quant landings must clear the pending marker, or eviction later reports not downloaded."""
     cleared, ems, repo = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["pending-Q8_0.gguf"])
     monkeypatch.setattr(ems, "clear_stored_download_pending", lambda model: cleared.append(model))
@@ -1571,8 +1707,6 @@ def test_the_planned_fallback_quant_landing_retires_the_pending_marker(monkeypat
 
 
 def test_a_pinned_request_serves_the_pinned_models_gguf_not_the_live_setting(monkeypatch):
-    """One subprocess serves one GGUF, and the lifecycle read the live setting, so
-    a job pinned to A served B's weights while still tagging its vectors A."""
     from core.rag import config
 
     b = LlamaServerBackend()
@@ -1596,8 +1730,6 @@ def test_a_pinned_request_serves_the_pinned_models_gguf_not_the_live_setting(mon
 
 
 def test_resolution_follows_the_pinned_model(monkeypatch, tmp_path):
-    """_resolve_model_path derived the repo and the local-path probe from the live
-    setting, so the pinned model reached neither."""
     from core.rag import config
 
     gguf = tmp_path / "pinned.gguf"
@@ -1618,13 +1750,11 @@ def test_resolution_follows_the_pinned_model(monkeypatch, tmp_path):
 
     assert b._resolve_model_path("org/model-a") == str(gguf)
     assert seen == ["org/model-a"]
-    # Tagged with the repo it was resolved for, so an unpinned request sees it as stale.
+    # Tagged with the resolved repo, so an unpinned request sees it as stale.
     assert b._model_repo == "org/model-a-GGUF"
 
 
 def test_a_swap_cannot_land_between_readiness_and_the_request(monkeypatch):
-    """Readiness and the POST were two steps, so a swap in between landed A's
-    request on B's server, storing B's vectors under A's identity."""
     import threading
 
     b = LlamaServerBackend()
@@ -1673,7 +1803,6 @@ def test_a_swap_cannot_land_between_readiness_and_the_request(monkeypatch):
 
 
 def test_a_dim_probe_is_serialized_with_a_model_switch(monkeypatch):
-    """The dim probe shares the model-switch lock; _dim belongs to whichever GGUF is loaded."""
     b = LlamaServerBackend()
     monkeypatch.setattr(b, "_ensure_ready", lambda model_name = None: None)
     observed = {}
@@ -1701,7 +1830,6 @@ def test_a_dim_probe_is_serialized_with_a_model_switch(monkeypatch):
 
 
 def test_the_runtime_probe_does_not_wait_on_a_model_load(monkeypatch):
-    """The runtime probe must not wait on the load lock, or Settings stalls for the whole first load."""
     monkeypatch.setattr(embeddings, "_load_device", lambda: "cpu")
     finished = threading.Event()
 
@@ -1716,9 +1844,6 @@ def test_the_runtime_probe_does_not_wait_on_a_model_load(monkeypatch):
 
 
 def test_a_stale_quant_in_another_directory_is_not_the_planned_family(monkeypatch, tmp_path):
-    """A repo that files each quant in its own directory publishes Q8_0/model.gguf
-    beside Q4_K_M/model.gguf. Matching the plan on base names alone let the stale
-    one pass for the planned one, retiring the marker and pinning the wrong quant."""
     cleared, ems, repo = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["Q8_0/model.gguf"])
     monkeypatch.setattr(ems, "clear_stored_download_pending", lambda model: cleared.append(model))
@@ -1731,7 +1856,6 @@ def test_a_stale_quant_in_another_directory_is_not_the_planned_family(monkeypatc
 
 
 def test_the_planned_family_matches_by_its_directory_too(monkeypatch, tmp_path):
-    """The other half: the planned copy in its own directory still retires it."""
     cleared, ems, repo = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["Q8_0/model.gguf"])
     monkeypatch.setattr(ems, "clear_stored_download_pending", lambda model: cleared.append(model))
@@ -1744,8 +1868,6 @@ def test_the_planned_family_matches_by_its_directory_too(monkeypatch, tmp_path):
 
 
 def test_warming_one_model_cannot_respawn_under_another_models_request(monkeypatch):
-    """warm() must not ready the server outside the lock, or it can respawn under another model's
-    request."""
     b = LlamaServerBackend()
     unlocked = []
 
@@ -1775,7 +1897,6 @@ def test_warming_one_model_cannot_respawn_under_another_models_request(monkeypat
 
 
 def test_the_planned_family_outranks_a_variant_that_arrives_later(monkeypatch, tmp_path):
-    """Identity records model and repo, not the file; a later variant must not change weights unnoticed."""
     ems, repo = _shared_setup_3(monkeypatch)
     monkeypatch.setattr(ems, "get_stored_download_pending", lambda model: False)
     monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["pending-Q8_0.gguf"])
@@ -1785,8 +1906,6 @@ def test_the_planned_family_outranks_a_variant_that_arrives_later(monkeypatch, t
 
 
 def test_a_partly_present_planned_family_is_not_served(monkeypatch, tmp_path):
-    """Whole family or nothing: entering a torn one at shard 1 gives llama-server a
-    model it cannot finish opening."""
     ems, repo = _shared_setup_3(monkeypatch)
     monkeypatch.setattr(ems, "get_stored_download_pending", lambda model: False)
     monkeypatch.setattr(
@@ -1824,9 +1943,7 @@ def _write_gguf(
     [(3, "last"), (1, "mean"), (2, "cls"), (None, "cls"), (0, "cls")],
 )
 def test_build_cmd_serves_the_pooling_the_gguf_declares(tmp_path, pooling, expected):
-    """Forcing CLS on a last-token (Qwen3-Embedding) or mean (nomic) GGUF pooled one
-    token, so unrelated sentences embedded nearly alike. A GGUF declaring none keeps
-    CLS, since llama-server would fall back to NONE and /v1/embeddings refuses that."""
+    """A GGUF declaring no pooling keeps CLS: llama-server's NONE fallback is refused by /v1/embeddings."""
     path = tmp_path / "embed.gguf"
     _write_gguf(path, "qwen3", pooling)
     cmd = LlamaServerBackend()._build_cmd("/bin/llama-server", str(path), 1, use_gpu = False)
@@ -1835,8 +1952,7 @@ def test_build_cmd_serves_the_pooling_the_gguf_declares(tmp_path, pooling, expec
 
 @pytest.mark.parametrize("arch", ["nomic-bert", "nomic-bert-moe"])
 def test_build_cmd_uses_mean_for_older_nomic_ggufs_without_pooling_metadata(tmp_path, arch):
-    """Dedicated Nomic embedding architectures predate reliable pooling metadata, but
-    their model family is mean-pooled. An explicit unsupported value still falls back safely."""
+    """Older Nomic GGUFs lack pooling metadata, but the family is mean-pooled."""
     path = tmp_path / "nomic.gguf"
     _write_gguf(path, arch)
     backend = LlamaServerBackend()
@@ -1852,8 +1968,7 @@ def test_build_cmd_uses_mean_for_older_nomic_ggufs_without_pooling_metadata(tmp_
 
 @pytest.mark.parametrize("pooling, suffix", [(3, ":last"), (1, ":mean"), (2, "")])
 def test_llama_identity_changes_only_for_a_non_cls_gguf(monkeypatch, tmp_path, pooling, suffix):
-    """Vectors indexed under the forced CLS must read as stale once a mean or last
-    GGUF is served natively, while a CLS GGUF such as bge-small keeps its identity."""
+    """Forced-CLS vectors must read as stale for mean or last GGUFs; CLS GGUFs keep their identity."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub", repo, ["embed-F16.gguf"])
@@ -1864,8 +1979,6 @@ def test_llama_identity_changes_only_for_a_non_cls_gguf(monkeypatch, tmp_path, p
 
 
 def test_llama_identity_follows_the_served_gguf_after_the_cache_moves(monkeypatch, tmp_path):
-    """Moving the HF cache in Settings leaves the server on the old file, so a fresh
-    cache search dropped the ``:last`` suffix and tagged last-pooled vectors as CLS."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub-a", repo, ["embed-F16.gguf"])
@@ -1882,8 +1995,6 @@ def test_llama_identity_follows_the_served_gguf_after_the_cache_moves(monkeypatc
 
 
 def test_llama_identity_with_no_gguf_on_disk_matches_no_forced_cls_row(monkeypatch, tmp_path):
-    """With the GGUF evicted and no server up, the prediction fell back to the forced-CLS
-    identity, so a re-upload deduplicated onto those stale vectors instead of re-indexing."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     (tmp_path / "hub").mkdir()
@@ -1895,8 +2006,6 @@ def test_llama_identity_with_no_gguf_on_disk_matches_no_forced_cls_row(monkeypat
 
 
 def test_llama_identity_keeps_the_launched_pooling_when_the_file_vanishes(monkeypatch, tmp_path):
-    """A running server keeps serving its open GGUF after the cache entry is evicted, so
-    re-reading the gone path answered CLS and tagged last-pooled vectors as CLS."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub", repo, ["embed-F16.gguf"])
@@ -1912,8 +2021,6 @@ def test_llama_identity_keeps_the_launched_pooling_when_the_file_vanishes(monkey
 
 
 def test_llama_identity_rechecks_a_stopped_backends_replaced_gguf(monkeypatch, tmp_path):
-    """Before an encode, a stopped server will respawn from the current file and must not
-    deduplicate with its old pooling. A completed encode still keeps the value it actually used."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub", repo, ["embed-F16.gguf"])
@@ -1931,8 +2038,6 @@ def test_llama_identity_rechecks_a_stopped_backends_replaced_gguf(monkeypatch, t
 
 
 def test_llama_identity_treats_an_evicted_stopped_model_as_unresolved(monkeypatch, tmp_path):
-    """A stopped backend cannot keep serving a deleted path. Pre-encode deduplication must
-    miss old CLS rows, and the next spawn must run the normal resolver instead of that path."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub", repo, ["embed-F16.gguf"])
@@ -1951,8 +2056,6 @@ def test_llama_identity_treats_an_evicted_stopped_model_as_unresolved(monkeypatc
 
 
 def test_preencode_identity_takes_one_locked_backend_snapshot(monkeypatch):
-    """A concurrent model switch cannot combine model A's repo check with model B's pooling."""
-
     class SwitchingBackend(LlamaServerBackend):
         def __init__(self):
             self.gate = False
@@ -2025,8 +2128,6 @@ def test_preencode_identity_takes_one_locked_backend_snapshot(monkeypatch):
 
 
 def test_encode_identity_keeps_the_callers_snapshot_when_another_model_takes_over(monkeypatch):
-    """The shared backend can switch models after an encode returns. Each thread must retain
-    the immutable repo and pooling that served its own vectors, not the backend's later state."""
     backend = LlamaServerBackend()
     model_a, model_b = "org/a", "org/b"
     repo_a, repo_b = "org/a-GGUF", "org/b-GGUF"
@@ -2097,8 +2198,6 @@ def test_encode_identity_keeps_the_callers_snapshot_when_another_model_takes_ove
 
 
 def test_llama_identity_is_not_predicted_from_a_fallback_repo(monkeypatch, tmp_path):
-    """The loader serves only the desired repo from cache before going online, so a
-    fallback repo's cached GGUF may not be what the next encode loads."""
     model, repo = "org/embed", "org/embed-GGUF"
     monkeypatch.setattr(config, "effective_gguf_repo_for_embedding_model", lambda m: repo)
     snapshot = _seed_cache(tmp_path / "hub", model, ["embed-F16.gguf"])
@@ -2109,8 +2208,6 @@ def test_llama_identity_is_not_predicted_from_a_fallback_repo(monkeypatch, tmp_p
 
 
 def test_llama_identity_follows_the_planned_family_before_a_later_variant(monkeypatch, tmp_path):
-    """The loader pins a completed download family before considering the configured
-    variant, so prediction must not take pooling from a different file that arrived later."""
     import utils.embedding_model_settings as ems
 
     model, repo = "org/embed", "org/embed-GGUF"
@@ -2130,8 +2227,6 @@ def test_llama_identity_follows_the_planned_family_before_a_later_variant(monkey
 def test_llama_identity_only_predicts_a_stand_in_quant_while_its_download_is_pending(
     monkeypatch, tmp_path, download_pending, suffix
 ):
-    """Without the configured variant, the loader goes online unless an active download
-    makes the cached quant a deliberate stand-in. Only that stand-in is predictable."""
     import utils.embedding_model_settings as ems
 
     model, repo = "org/embed", "org/embed-GGUF"
@@ -2167,5 +2262,38 @@ def test_spawn_uses_a_per_spawn_key_that_requests_send(monkeypatch, tmp_path):
     monkeypatch.setattr(b, "_wait_for_health", healthy)
     b._spawn()
     assert keys == [b._api_key] and b._auth_headers() == {"Authorization": f"Bearer {b._api_key}"}
-    # llama-server read it at startup; nothing is left on disk.
     assert not list(tmp_path.glob("llama_api_key_*"))
+
+
+def test_a_sycl_build_counts_as_a_gpu_for_auto_embedding(monkeypatch):
+    import utils.hardware as uh
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(uh, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda **_kw: []))
+    monkeypatch.setattr(LlamaCppBackend, "_is_sycl_only_backend", staticmethod(lambda *_a: True))
+    assert LlamaServerBackend._gpu_available() is True
+    monkeypatch.setattr(LlamaCppBackend, "_is_sycl_only_backend", staticmethod(lambda *_a: False))
+    assert LlamaServerBackend._gpu_available() is False
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason = "LD_LIBRARY_PATH is Linux-only")
+def test_build_env_gives_a_sycl_build_the_venv_oneapi_runtime(monkeypatch, tmp_path):
+    venv_lib = tmp_path / "venv" / "lib"
+    venv_lib.mkdir(parents = True)
+    (venv_lib / "libsycl.so.8").write_bytes(b"")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(LlamaServerBackend, "_arch_gated_gpu_ids", staticmethod(lambda _b: []))
+    bin_dir = tmp_path / "build" / "bin"
+    bin_dir.mkdir(parents = True)
+    binary = bin_dir / "llama-server"
+    binary.write_text("#!/bin/sh\n")
+    root = tmp_path / "llama-server"
+    root.symlink_to(binary)
+
+    env = LlamaServerBackend()._build_env(str(root), use_gpu = True)
+    assert str(venv_lib) not in env["LD_LIBRARY_PATH"].split(":")
+
+    (bin_dir / "libggml-sycl.so").write_bytes(b"")
+    env = LlamaServerBackend()._build_env(str(root), use_gpu = True)
+    assert str(venv_lib) in env["LD_LIBRARY_PATH"].split(":")

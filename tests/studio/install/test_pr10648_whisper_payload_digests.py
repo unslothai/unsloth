@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whisper marker records runtime_files sha256 and size; older markers are kept and backfilled once."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -50,8 +48,6 @@ def _install(
     *,
     slim: bool = False,
 ) -> Path:
-    """A whisper install tree plus a marker written by the REAL writer, so the record
-    under test is the one an install actually produces -- not a fixture's idea of it."""
     install_dir = tmp_path / "whisper.cpp"
     bin_dir = WHISPER.runtime_bin_dir(install_dir, LINUX)
     bin_dir.mkdir(parents = True)
@@ -62,7 +58,7 @@ def _install(
     if slim:
         for name in SLIM_LIBRARIES:
             (bin_dir / name).write_bytes(b"ggml-payload-" + name.encode("utf-8"))
-    # The live llama marker a slim bundle is wired against; never the real one on this box.
+    # Stubbed so the slim bundle never wires against this machine's real llama marker.
     monkeypatch.setattr(WHISPER, "installed_llama_ggml_tree", lambda *_a, **_k: GGML_TREE)
     WHISPER.write_prebuilt_metadata(install_dir, _selection(**_slim_fields(tmp_path, slim)))
     return install_dir
@@ -94,7 +90,6 @@ def _rewrite_marker(install_dir: Path, marker: dict) -> None:
 
 
 def _intact(install_dir: Path) -> bool:
-    """The shared on-disk half, which both decision paths below delegate to."""
     return WHISPER.installed_tree_is_intact(install_dir, LINUX)
 
 
@@ -104,14 +99,12 @@ def _reuse(
     slim: bool = False,
     tmp_path: Path | None = None,
 ) -> bool:
-    """The ordinary reuse predicate: "this release is already installed, skip the download"."""
     return WHISPER.existing_install_matches(
         install_dir, LINUX, _selection(**_slim_fields(tmp_path or install_dir.parent, slim))
     )
 
 
 def _fast_path(install_dir: Path) -> bool:
-    """The no-network fast path: "do not even ask which release is newest"."""
     return whisper_install_is_intact(WHISPER, install_dir, LINUX)
 
 
@@ -120,21 +113,16 @@ def _server_key(install_dir: Path) -> str:
 
 
 def test_the_marker_records_the_server_it_installed(tmp_path, monkeypatch):
-    """The update path decides "already matches" without ever starting whisper-server,
-    so the recorded digest is what stands in for "it launched once"."""
     install_dir = _install(tmp_path, monkeypatch)
     server = WHISPER.installed_server_path(install_dir, LINUX)
     record = _marker(install_dir)["runtime_files"][_server_key(install_dir)]
     assert record["size"] == len(SERVER_BYTES)
     assert record["sha256"] == WHISPER.sha256_file(server)
     assert isinstance(record["mtime_ns"], int)
-    # Relative POSIX keys keep the marker valid if the dir moves or separators differ.
     assert all(not Path(key).is_absolute() for key in _marker(install_dir)["runtime_files"])
 
 
 def test_a_slim_marker_records_the_ggml_libraries_it_hardlinked(tmp_path, monkeypatch):
-    """A slim bundle ships no ggml of its own: those hardlinks ARE most of its bytes on a
-    CUDA or ROCm pairing, and nothing else in the marker describes them."""
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     records = _marker(install_dir)["runtime_files"]
     for name in SLIM_LIBRARIES:
@@ -146,8 +134,6 @@ def test_a_slim_marker_records_the_ggml_libraries_it_hardlinked(tmp_path, monkey
 
 
 def test_the_record_has_the_same_shape_as_the_llama_one(tmp_path, monkeypatch):
-    """The two markers sit side by side in one Unsloth home and are read by the same
-    people; a second spelling of the same fact is how one of them comes to drift."""
     install_dir = _install(tmp_path, monkeypatch)
     server = WHISPER.installed_server_path(install_dir, LINUX)
     assert WHISPER._stat_record(server).keys() == LLAMA._stat_record(server).keys()
@@ -156,8 +142,6 @@ def test_the_record_has_the_same_shape_as_the_llama_one(tmp_path, monkeypatch):
 
 
 def test_a_truncated_server_is_rejected(tmp_path, monkeypatch):
-    """A half-written whisper-server passes every shape check; only the recorded size and digest
-    reject it."""
     install_dir = _install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True and _reuse(install_dir) is True
     server = WHISPER.installed_server_path(install_dir, LINUX)
@@ -170,7 +154,6 @@ def test_a_truncated_server_is_rejected(tmp_path, monkeypatch):
 
 
 def test_whisper_a_same_size_byte_flip_is_caught_only_by_the_digest(tmp_path, monkeypatch):
-    """Same-size corruption is caught only by the digest, so whisper-server is hashed, not statted."""
     install_dir = _install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True
     server = WHISPER.installed_server_path(install_dir, LINUX)
@@ -187,8 +170,6 @@ def test_whisper_a_same_size_byte_flip_is_caught_only_by_the_digest(tmp_path, mo
 
 
 def test_a_deleted_server_is_rejected(tmp_path, monkeypatch):
-    """A recorded file that vanished is evidence against the install; the shape check
-    caught this one already, and the record must not soften it."""
     install_dir = _install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True
     WHISPER.installed_server_path(install_dir, LINUX).unlink()
@@ -198,9 +179,7 @@ def test_a_deleted_server_is_rejected(tmp_path, monkeypatch):
 
 
 def test_a_corrupt_wired_library_is_rejected(tmp_path, monkeypatch):
-    """A hardlinked ggml library left as a stub. linked_libraries is checked for PRESENCE
-    by name, so a one-byte libggml.so.0 used to read as intact wiring and the sidecar
-    failed with a dynamic linker error the user could do nothing with."""
+    """linked_libraries is only checked for presence by name, so a stub library needs the recorded size."""
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     assert _intact(install_dir) is True
     assert _reuse(install_dir, slim = True, tmp_path = tmp_path) is True
@@ -213,7 +192,6 @@ def test_a_corrupt_wired_library_is_rejected(tmp_path, monkeypatch):
 
 
 def test_a_same_size_flip_in_a_ggml_library_is_deliberately_not_caught(tmp_path, monkeypatch):
-    """ggml libraries are statted, not hashed, so a same-size flip there is deliberately not caught."""
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     library = WHISPER.runtime_bin_dir(install_dir, LINUX) / "libggml.so.0"
     data = bytearray(library.read_bytes())
@@ -223,9 +201,6 @@ def test_a_same_size_flip_in_a_ggml_library_is_deliberately_not_caught(tmp_path,
 
 
 def test_a_marker_whose_record_is_unusable_fails_closed(tmp_path, monkeypatch):
-    """Present but unreadable is not the same as absent. The record is the evidence that
-    replaces starting the binary, so an empty or malformed one proves nothing -- and it
-    cannot have come from the writer, which omits the key rather than writing {}."""
     install_dir = _install(tmp_path, monkeypatch)
     for damaged in ({}, [], "runtime", {_server_key(install_dir): "not-a-record"}):
         marker = _marker(install_dir)
@@ -238,8 +213,6 @@ def test_a_marker_whose_record_is_unusable_fails_closed(tmp_path, monkeypatch):
 @POSIX_ONLY
 @NOT_ROOT
 def test_an_unreadable_server_is_rejected_rather_than_skipped(tmp_path, monkeypatch):
-    """A tree half-owned by a previous sudo install: the digest cannot be computed, and
-    "could not check" must not read as "checked and fine"."""
     install_dir = _install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True
     server = WHISPER.installed_server_path(install_dir, LINUX)
@@ -252,8 +225,6 @@ def test_an_unreadable_server_is_rejected_rather_than_skipped(tmp_path, monkeypa
 
 
 def _legacy(install_dir: Path) -> dict:
-    """The marker every existing user has: byte-identical to what this installer writes,
-    minus the key that did not exist when it was written."""
     marker = _marker(install_dir)
     marker.pop("runtime_files", None)
     _rewrite_marker(install_dir, marker)
@@ -262,7 +233,6 @@ def _legacy(install_dir: Path) -> dict:
 
 
 def test_a_marker_written_before_the_record_is_kept_not_re_downloaded(tmp_path, monkeypatch):
-    """A pre-record whisper marker must be kept, not re-downloaded; the fast path may decline it once."""
     install_dir = _install(tmp_path, monkeypatch)
     _legacy(install_dir)
     assert _intact(install_dir) is True
@@ -272,9 +242,6 @@ def test_a_marker_written_before_the_record_is_kept_not_re_downloaded(tmp_path, 
 
 
 def test_the_legacy_marker_is_backfilled_once_and_fast_after(tmp_path, monkeypatch):
-    """The other half: "takes the full path once" is only true if something writes the
-    record. Otherwise every single update re-fetches the release, its manifest and its
-    checksum index forever."""
     install_dir = _install(tmp_path, monkeypatch)
     _legacy(install_dir)
     WHISPER.settle_kept_install(install_dir)
@@ -290,8 +257,6 @@ def test_the_legacy_marker_is_backfilled_once_and_fast_after(tmp_path, monkeypat
 
 
 def test_the_backfill_records_the_live_bytes_of_a_slim_tree(tmp_path, monkeypatch):
-    """A legacy SLIM install: the wiring it hardlinked has to be recorded too, or the
-    backfill would leave the half of the payload that is most of the bytes unprotected."""
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     _legacy(install_dir)
     WHISPER.settle_kept_install(install_dir)
@@ -306,9 +271,6 @@ def test_the_backfill_records_the_live_bytes_of_a_slim_tree(tmp_path, monkeypatc
 
 
 def test_the_backfill_never_rewrites_a_record_it_did_not_take(tmp_path, monkeypatch):
-    """Added, never corrected. Overwriting a present record with whatever is on disk now
-    would re-bless bytes no run ever hashed -- it would turn the guard into a rubber
-    stamp the first time an update ran over a corrupt tree."""
     install_dir = _install(tmp_path, monkeypatch)
     recorded = _marker(install_dir)["runtime_files"]
     WHISPER.installed_server_path(install_dir, LINUX).write_bytes(b"replaced-behind-our-back")
@@ -319,10 +281,7 @@ def test_the_backfill_never_rewrites_a_record_it_did_not_take(tmp_path, monkeypa
 
 @POSIX_ONLY
 def test_the_backfill_replaces_the_marker_atomically(tmp_path, monkeypatch):
-    """The marker is already in service: a torn write reads as "nothing installed" and
-    costs the user the whole install. Temp-and-replace, so a failure part-way leaves the
-    marker that was there, the mode survives for a group-shared install, and no .tmp-*
-    sibling is left behind."""
+    """A torn marker write reads as nothing installed, so the backfill must temp-and-replace."""
     install_dir = _install(tmp_path, monkeypatch)
     _legacy(install_dir)
     marker_path = _marker_path(install_dir)
@@ -340,7 +299,6 @@ def test_the_backfill_replaces_the_marker_atomically(tmp_path, monkeypatch):
 
 
 def test_an_upgrade_does_not_re_download_and_settles_under_the_lock(tmp_path, monkeypatch):
-    """The marker backfill is a read-modify-write, so it must run under the install lock, not outside it."""
     install_dir = _install(tmp_path, monkeypatch)
     _legacy(install_dir)
     selection = _selection()
@@ -411,9 +369,6 @@ def test_an_upgrade_does_not_re_download_and_settles_under_the_lock(tmp_path, mo
 
 
 def test_a_backfill_that_cannot_hash_writes_nothing(tmp_path, monkeypatch):
-    """A scanner holding whisper-server open, or a tree half-owned by root. An empty
-    record is not evidence, and writing one would fail closed on every later update --
-    which is the re-download loop this whole part exists to prevent."""
     install_dir = _install(tmp_path, monkeypatch)
     _legacy(install_dir)
     fired = {"n": 0}
@@ -431,7 +386,6 @@ def test_a_backfill_that_cannot_hash_writes_nothing(tmp_path, monkeypatch):
 
 
 def test_a_changed_mtime_alone_does_not_reject(tmp_path, monkeypatch):
-    """mtime_ns is recorded but never compared; a changed mtime alone must not trigger a re-download."""
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     recorded = _marker(install_dir)["runtime_files"]
     for relative in recorded:
@@ -444,9 +398,6 @@ def test_a_changed_mtime_alone_does_not_reject(tmp_path, monkeypatch):
 
 
 def test_an_unrecorded_file_appearing_beside_the_payload_does_not_reject(tmp_path, monkeypatch):
-    """A user's own notes, an antivirus quarantine stub, a .bak from a support session.
-    A file that appeared since is not evidence against the install; only a RECORDED file
-    that moved is."""
     install_dir = _install(tmp_path, monkeypatch)
     (WHISPER.runtime_bin_dir(install_dir, LINUX) / "notes.txt").write_text("hello")
     assert _intact(install_dir) is True
@@ -484,8 +435,6 @@ print(json.dumps({
 
 
 def _extract_released_studio(tmp_path: Path) -> Path:
-    """The three installer modules exactly as `{tag}` shipped them, from the local git
-    tag. Read-only, no network, and skipped rather than faked where git cannot answer."""
     old_dir = tmp_path / "released_studio"
     old_dir.mkdir()
     for name in _OLD_MODULES:
@@ -500,7 +449,6 @@ def _extract_released_studio(tmp_path: Path) -> Path:
 
 
 def test_a_released_older_studio_ignores_the_new_key(tmp_path, monkeypatch):
-    """Older released Studio must ignore the new marker key and keep the install, not re-download."""
     install_dir = _install(tmp_path, monkeypatch)
     assert "runtime_files" in _marker(install_dir), "nothing forward-compatible to test"
     old_dir = _extract_released_studio(tmp_path)
@@ -529,7 +477,6 @@ def test_a_released_older_studio_ignores_the_new_key(tmp_path, monkeypatch):
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout.strip().splitlines()[-1])
 
-    # The injection fired: this really is the released module, not the one under test.
     assert result["module_file"].startswith(str(old_dir))
     assert result["core_file"].startswith(str(old_dir))
     assert result["knows_the_key"] is False
@@ -537,12 +484,10 @@ def test_a_released_older_studio_ignores_the_new_key(tmp_path, monkeypatch):
     assert result["matches"] is True
 
 
-# installed_tree_is_intact only asked each linked dir for ANY file.
 ROCM_DIRS = ("rocblas", "hipblaslt")
 
 
 def _rocm_install(tmp_path: Path, monkeypatch) -> Path:
-    """A slim ROCm install with a populated kernel catalog, marker by the real writer."""
     install_dir = tmp_path / "whisper.cpp"
     bin_dir = WHISPER.runtime_bin_dir(install_dir, LINUX)
     bin_dir.mkdir(parents = True)
@@ -574,7 +519,6 @@ def _rocm_install(tmp_path: Path, monkeypatch) -> Path:
 
 
 def test_the_rocm_catalog_files_are_recorded(tmp_path: Path, monkeypatch):
-    """A record that stops at the top-level libraries cannot see inside rocblas/."""
     install_dir = _rocm_install(tmp_path, monkeypatch)
     recorded = _marker(install_dir)["runtime_files"]
     catalog = [name for name in recorded if "/library/TensileLibrary" in name]
@@ -583,7 +527,6 @@ def test_the_rocm_catalog_files_are_recorded(tmp_path: Path, monkeypatch):
 
 
 def test_a_catalog_blob_removed_beside_a_sibling_is_rejected(tmp_path: Path, monkeypatch):
-    """Existence checks miss a removed rocblas catalog blob; the directory stays non-empty."""
     install_dir = _rocm_install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True
     bin_dir = WHISPER.runtime_bin_dir(install_dir, LINUX)
@@ -595,7 +538,6 @@ def test_a_catalog_blob_removed_beside_a_sibling_is_rejected(tmp_path: Path, mon
 
 
 def test_a_truncated_catalog_blob_is_rejected(tmp_path: Path, monkeypatch):
-    """Truncation leaves the file in place, so only a recorded size catches it."""
     install_dir = _rocm_install(tmp_path, monkeypatch)
     assert _intact(install_dir) is True
     victim = WHISPER.runtime_bin_dir(install_dir, LINUX) / "rocblas" / "library"
@@ -606,7 +548,6 @@ def test_a_truncated_catalog_blob_is_rejected(tmp_path: Path, monkeypatch):
 def test_a_marker_naming_a_traversing_runtime_directory_records_nothing_outside(
     tmp_path: Path, monkeypatch
 ):
-    """rglob on a marker-supplied path would walk out of the install entirely."""
     install_dir = _rocm_install(tmp_path, monkeypatch)
     records = WHISPER._runtime_file_records(
         install_dir, SLIM_LIBRARIES, ("../../../etc", "rocblas")
@@ -637,8 +578,6 @@ def test_a_fat_marker_records_no_pairing_at_all(tmp_path, monkeypatch):
 
 
 def test_a_gfx_reselection_within_one_release_is_caught(tmp_path, monkeypatch):
-    """The reported case. llama's tag, its ggml tree and whisper's own bytes are all
-    unchanged; only the asset behind the hardlinks moved."""
     _paired(monkeypatch, LLAMA_ID_GFX1100)
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     assert _intact(install_dir) is True
@@ -652,8 +591,6 @@ def test_a_gfx_reselection_within_one_release_is_caught(tmp_path, monkeypatch):
 
 
 def test_the_ggml_tree_alone_does_not_catch_it(tmp_path, monkeypatch):
-    """Why a second key was needed: with the runtime id stripped, the same reselection is
-    invisible. This is the pre-fix behaviour, pinned so the guard cannot be quietly dropped."""
     _paired(monkeypatch, LLAMA_ID_GFX1100)
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     marker = _marker(install_dir)
@@ -672,9 +609,6 @@ def test_an_unchanged_llama_install_still_takes_the_fast_path(tmp_path, monkeypa
 
 
 def test_a_marker_predating_the_key_is_backfilled_not_re_downloaded(tmp_path, monkeypatch):
-    """An older marker cannot say which bundle it was paired against, so a swap that ALREADY
-    happened is unanswerable from it. Reinstalling to find out would re-download the bundle
-    for every existing user; recording the current pairing makes the NEXT swap detectable."""
     install_dir, _ = _slim_with_live_llama(tmp_path, monkeypatch)
     assert WHISPER.kept_install_needs_settling(install_dir) is True
     assert _reuse(install_dir, slim = True, tmp_path = tmp_path) is True
@@ -687,8 +621,6 @@ def test_a_marker_predating_the_key_is_backfilled_not_re_downloaded(tmp_path, mo
 
 
 def test_a_backfill_with_no_llama_install_to_read_writes_nothing(tmp_path, monkeypatch):
-    """Fails open, not closed: an unreadable llama marker must not stamp None as a pairing,
-    and must not fail setup over a metadata refresh either."""
     _paired(monkeypatch, LLAMA_ID_GFX1100)
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     marker = _marker(install_dir)
@@ -702,22 +634,19 @@ def test_a_backfill_with_no_llama_install_to_read_writes_nothing(tmp_path, monke
 
 
 def test_a_recorded_pairing_against_a_vanished_llama_install_is_rejected(tmp_path, monkeypatch):
-    """llama removed entirely, whisper's hardlinks still holding its last bytes: the recorded
-    id no longer matches anything, which is a reinstall rather than a keep."""
     _paired(monkeypatch, LLAMA_ID_GFX1100)
     install_dir = _install(tmp_path, monkeypatch, slim = True)
     _paired(monkeypatch, None)
     assert _intact(install_dir) is False
 
 
-# A legacy slim marker cannot prove its pairing; recording the live llama id would be false forever.
+# A legacy slim marker cannot prove its pairing; recording a wrong llama id would be permanent.
 def _slim_with_live_llama(
     tmp_path,
     monkeypatch,
     *,
     hardlink = True,
 ):
-    """A slim whisper install whose wiring really does come from a llama bin dir on disk."""
     llama_bin = tmp_path / "llama.cpp" / "build" / "bin"
     llama_bin.mkdir(parents = True)
     for name in SLIM_LIBRARIES:
@@ -750,8 +679,6 @@ def test_the_backfill_records_a_pairing_the_wiring_proves(tmp_path, monkeypatch)
 
 
 def test_the_backfill_records_nothing_when_llama_was_swapped_underneath(tmp_path, monkeypatch):
-    """The reported case. llama is replaced with different bytes at a NEW inode, exactly as a
-    directory swap leaves it, while whisper keeps the old ones."""
     install_dir, llama_bin = _slim_with_live_llama(tmp_path, monkeypatch)
     for name in SLIM_LIBRARIES:
         (llama_bin / name).unlink()
@@ -769,15 +696,13 @@ def test_the_backfill_records_nothing_when_llama_was_swapped_underneath(tmp_path
 
 
 def test_a_copied_wiring_is_judged_by_its_bytes_not_its_inode(tmp_path, monkeypatch):
-    """_link_or_copy falls back to shutil.copy2 across filesystems, where the inodes differ
-    legitimately. Refusing on the inode alone would deny those installs the fast path forever."""
+    """_link_or_copy falls back to shutil.copy2, so inodes may differ; judge by bytes."""
     install_dir, _ = _slim_with_live_llama(tmp_path, monkeypatch, hardlink = False)
     WHISPER.settle_kept_install(install_dir)
     assert _marker(install_dir).get("paired_llama_runtime_id") == LLAMA_ID_GFX1100
 
 
 def test_a_marker_naming_no_source_directory_records_nothing(tmp_path, monkeypatch):
-    """Fails closed: a marker that cannot say where its wiring came from cannot prove anything."""
     install_dir, _ = _slim_with_live_llama(tmp_path, monkeypatch)
     marker = _marker(install_dir)
     marker["linked_from"] = str(tmp_path / "gone")

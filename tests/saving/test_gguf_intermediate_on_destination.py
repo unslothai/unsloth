@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The intermediate GGUF is written on the destination filesystem, so placing it is a rename."""
-
 from __future__ import annotations
 
 import contextlib
@@ -156,7 +154,6 @@ def test_an_existing_output_of_the_same_name_is_replaced(monkeypatch, tmp_path):
 
 
 def test_without_a_staging_folder_the_cwd_placement_is_kept(monkeypatch, tmp_path):
-    """An output folder that cannot hold the staging folder falls back to the old CWD write and move."""
     cwd, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
     converter = _Converter()
     _wire(monkeypatch, converter, [])
@@ -190,7 +187,6 @@ def test_place_gguf_output_falls_back_to_move_across_filesystems(monkeypatch, tm
 
 
 def _deep_layout(tmp_path, monkeypatch, total):
-    """Like `_layout`, with the model folder name padded so its `_gguf` path is `total` characters."""
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -206,8 +202,8 @@ def _deep_layout(tmp_path, monkeypatch, total):
 
 @pytest.mark.parametrize("staged", [True, False])
 def test_windows_path_limit_keeps_the_cwd_placement_near_max_path(monkeypatch, tmp_path, staged):
-    """The staging folder lengthens the intermediate's path; on Windows without long paths a destination near MAX_PATH must keep the old CWD write rather than fail inside the converter."""
-    # 150 leaves room for the staged name; 215 does not (215 + 31 + "/MyModel" + 40 > 259) though the final name still fits.
+    """On Windows without long paths, staging near MAX_PATH would fail inside the converter."""
+    # 150 leaves room for the staged name; at 215 only the final name fits within 259.
     cwd, model_directory, gguf_directory = _deep_layout(
         tmp_path, monkeypatch, 150 if staged else 215
     )
@@ -229,7 +225,6 @@ def test_windows_path_limit_keeps_the_cwd_placement_near_max_path(monkeypatch, t
 
 
 def test_projector_and_shards_are_all_placed_and_staging_removed(monkeypatch, tmp_path):
-    """A VLM conversion returns a sharded text model plus an mmproj file; every one lands in the output folder and the staging folder goes."""
     cwd, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
     written = []
 
@@ -261,8 +256,60 @@ def test_projector_and_shards_are_all_placed_and_staging_removed(monkeypatch, tm
     assert {os.path.dirname(os.path.dirname(f)) for f in written} == {
         os.path.abspath(gguf_directory)
     }
-    assert sorted(os.listdir(gguf_directory)) == sorted(os.path.basename(f) for f in written)
+    assert sorted(os.listdir(gguf_directory)) == [
+        "MyModel.BF16-00001-of-00002.gguf",
+        "MyModel.BF16-00002-of-00002.gguf",
+        "mmproj-MyModel.BF16.gguf",
+    ]
+    assert sorted(os.path.basename(f) for f in files) == sorted(os.listdir(gguf_directory))
     assert os.listdir(cwd) == []
+
+
+def test_quantized_vlm_export_ends_with_a_prefixed_projector(monkeypatch, tmp_path):
+    _, model_directory, gguf_directory = _layout(tmp_path, monkeypatch)
+
+    def _convert(**kwargs):
+        names = [f"{kwargs['model_name']}.BF16.gguf", f"{kwargs['model_name']}.BF16-mmproj.gguf"]
+        for name in names:
+            with open(name, "wb") as handle:
+                handle.write(b"GGUF")
+        return names, True
+
+    quantized = []
+    _wire(monkeypatch, _convert, quantized)
+    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    for _ in range(2):
+        files, _, _ = save_mod.save_to_gguf(
+            model_name = "MyModel",
+            model_type = "llama",
+            model_dtype = "bfloat16",
+            model_directory = str(model_directory),
+            quantization_method = ["q4_k_m", "q8_0"],
+            is_vlm = True,
+        )
+    assert not any("mmproj" in os.path.basename(source) for source, _ in quantized)
+    # The printed example command uses [0] as the model and [-1] as the projector.
+    assert [os.path.basename(f) for f in files] == [
+        "MyModel.Q8_0.gguf",
+        "MyModel.Q4_K_M.gguf",
+        "mmproj-MyModel.BF16.gguf",
+    ]
+    assert sorted(os.listdir(gguf_directory)) == sorted(os.path.basename(f) for f in files)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("A.BF16-mmproj.gguf", "mmproj-A.BF16.gguf"),
+        ("A.F16-mmproj-00001-of-00002.gguf", "mmproj-A.F16-00001-of-00002.gguf"),
+        ("mmproj-A.BF16.gguf", "mmproj-A.BF16.gguf"),
+        ("a-mmproj-model.BF16.gguf", "a-mmproj-model.BF16.gguf"),
+    ],
+)
+def test_prefix_mmproj_names(tmp_path, name, expected):
+    (tmp_path / name).write_bytes(b"GGUF")
+    assert save_mod._prefix_mmproj_names([str(tmp_path / name)]) == [str(tmp_path / expected)]
+    assert os.listdir(tmp_path) == [expected]
 
 
 def test_interrupted_conversion_removes_the_staging_folder(monkeypatch, tmp_path):

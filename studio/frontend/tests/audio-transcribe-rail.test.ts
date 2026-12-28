@@ -12,13 +12,17 @@ const api = readSrc("features/audio/transcribe-api.ts");
 const hook = readSrc("features/audio/hooks/use-transcription.ts");
 const view = readSrc("features/audio/components/transcript-view.tsx");
 const gallery = readSrc("features/audio/transcript-gallery.tsx");
+const exporter = readSrc("features/audio/transcript-export.ts");
 
 test("the rail takes audio through the shared input card, worded for Transcribe and uncapped", () => {
   assert.match(
     rail,
     /<AudioHistoryProvider value=\{historyClips\}>\s*<div data-tour="audio-record">\s*<AudioSourceInput[\s\S]*?maxRecordSeconds=\{RECORDING_MAX_SECONDS\}\s*expiredMessage="This upload expired\. Add it again\."\s*usesFirstSeconds=\{null\}\s*recordHint="Record up to 30 minutes, then transcribe it\."/,
   );
-  assert.match(rail, /label="Audio"\s*hint=\{switches\.sourceHint\}/);
+  assert.match(
+    rail,
+    /label="Audio to transcribe"\s*hint=\{switches\.sourceHint\}/,
+  );
 });
 
 test("both switches come from the model's capabilities, an always-on one reads as a fact", () => {
@@ -29,7 +33,7 @@ test("both switches come from the model's capabilities, an always-on one reads a
   );
   assert.match(
     rail,
-    /\{value\.always \? \([\s\S]*?Always on[\s\S]*?\) : \(\s*<Switch/,
+    /title=\{value\.always \? `Always on\. [\s\S]*?if \(value\.disabled \|\| value\.always\) \{\s*toast\.info\(value\.hint,/,
   );
 });
 
@@ -38,10 +42,13 @@ test("the footer says why Transcribe is off, Stop replaces it, Mod+Enter runs it
     rail,
     /<BlockerNote id="transcribe-blocker" blocker=\{blocker\} \/>[\s\S]*?id="transcribe-notice"/,
   );
-  assert.match(rail, /onClick=\{running \? onStop : onTranscribe\}/);
+  assert.match(
+    rail,
+    /onRun=\{onTranscribe\}[\s\S]*?onStop: stopping \? null : onStop,/,
+  );
   assert.match(
     host,
-    /generateShortcut\.current = \(\) => \{\s*if \(canTranscribe\) handleTranscribe\(\);\s*else if \(canGenerate\)/,
+    /generateShortcut\.current = \(\) => \{\s*if \(canTranscribe\) handleTranscribe\(\);\s*else if \(canGenerate && /,
   );
   assert.match(
     host,
@@ -69,7 +76,7 @@ test("runs send the source by id and the language the rail shows; a 404 upload m
 });
 
 test("timestamps seek once the audio loaded, nothing autoplays, the playing row is followed", () => {
-  assert.match(view, /const player = ready \? control : null;/);
+  assert.match(view, /const player = audio\.status === "ready" \? control : null;/);
   assert.match(
     view,
     /aria-label=\{`Play from \$\{stamp\}`\}\s*onClick=\{\(\) => player\.current\?\.seek\(segment\.start, true\)\}/,
@@ -91,11 +98,15 @@ test("both export menus share the timestamp gate, and a download marks only the 
   assert.equal(gallery.match(/<TranscriptExportItems/g)?.length, 1);
   assert.match(
     hook,
-    /const version = transcriptVersion\.current;[\s\S]*?await downloadTranscript\(format,[\s\S]*?names: speakerNames,[\s\S]*?transcriptVersion\.current === version\s*\)\s*setTranscriptExported\(true\);/,
+    /const version = transcriptVersion\.current;[\s\S]*?let names = speakerNames;[\s\S]*?await downloadTranscript\(format,[\s\S]*?names,[\s\S]*?transcriptVersion\.current === version\s*\)\s*setTranscriptExported\(true\);/,
   );
   assert.match(
     gallery,
-    /full = await getTranscript\(record\.id\);[\s\S]*?await downloadTranscript\(format, \{[\s\S]*?details: detailsFrom\(full\),\s*names: full\.speaker_names \?\? \{\},/,
+    /full = await getTranscript\(record\.id\);[\s\S]*?await downloadTranscript\(format, transcriptExportFromRecord\(full\)\);/,
+  );
+  assert.match(
+    exporter,
+    /details: detailsFrom\(record\),\s*names: record\.speaker_names \?\? \{\},/,
   );
   assert.doesNotMatch(gallery, /downloadFile|record\.text, record\.title/);
 });

@@ -79,7 +79,7 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(diffusion_compat, "assert_pick_is_not_speech", lambda *a, **k: None)
     monkeypatch.setattr(inference, "_guard_diffusion_load_against_training", lambda: None)
 
-    async def no_ordinal(gpu_ids):
+    async def no_ordinal(gpu_ids, **_kwargs):
         return None
 
     monkeypatch.setattr(inference, "_selected_gpu_ordinal", no_ordinal)
@@ -104,7 +104,7 @@ def _load():
 def test_load_parked_before_admission_is_refused_after_retirement(monkeypatch, engine):
     blocked, release, result = threading.Event(), threading.Event(), {}
 
-    def access_check(model_name):
+    def access_check(model_name, **_):
         blocked.set()
         release.wait(timeout = 30)
 
@@ -129,7 +129,7 @@ def test_load_parked_before_admission_is_refused_after_retirement(monkeypatch, e
 
 
 def test_load_admitted_before_retirement_is_torn_down(monkeypatch, engine):
-    monkeypatch.setattr(access, "require_model_access", lambda model_name: None)
+    monkeypatch.setattr(access, "require_model_access", lambda model_name, **_: None)
     status = run_as(ALICE, _load)
     assert status.loaded is False and engine.loading
     _retire()
@@ -138,7 +138,7 @@ def test_load_admitted_before_retirement_is_torn_down(monkeypatch, engine):
 
 
 def test_retirement_leaves_another_accounts_load_alone(monkeypatch, engine):
-    monkeypatch.setattr(access, "require_model_access", lambda model_name: None)
+    monkeypatch.setattr(access, "require_model_access", lambda model_name, **_: None)
     run_as(AccountContext("b" * 32, "bob"), _load)
     _retire()
     assert engine.unloaded == 0 and engine.loading

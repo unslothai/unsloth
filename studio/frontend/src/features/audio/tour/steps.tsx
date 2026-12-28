@@ -7,15 +7,15 @@ import type { AudioWorkflowId } from "../workflows";
 const modeStep: TourStep = {
   id: "mode",
   target: "audio-mode",
-  title: "Pick a page",
+  title: "Pick a tool",
   body: (
     <>
-      Open the page title to switch pages. Speak turns text into speech, Clone
+      Speech turns text into speech, Clone
       speaks in the voice from a short recording, Edit changes words in a
       recording, Convert makes a recording sound like another voice, Music
       makes songs and sound effects, Separate splits a track into vocals and
       instruments, and Transcribe turns a recording into text. Each lists only
-      the models that can do it, so the picker above follows the page.
+      the models that can do it, so the model list follows the tool.
     </>
   ),
 };
@@ -48,8 +48,7 @@ const outputStep: TourStep = {
   title: "Output",
   body: (
     <>
-      Clips play here and stay in the history list beside them, ready to
-      download. Transcripts appear here too and keep their own history.
+      Clips play here and stay on the wall with everything else you make. Transcripts appear here too and keep their own history.
     </>
   ),
 };
@@ -118,18 +117,8 @@ export function buildAudioTourSteps({
         body: (
           <>
             Upload, record or pick a few seconds of the voice to copy. A saved
-            voice works too.
-          </>
-        ),
-      },
-      {
-        id: "transcript",
-        target: "audio-clone-transcript",
-        title: "What's said in the clip",
-        body: (
-          <>
-            Some models need the clip's words to match its voice. Type them or
-            press Transcribe.
+            voice works too. Some models then ask what is said in it, which
+            Transcribe can fill in.
           </>
         ),
       },
@@ -173,7 +162,7 @@ export function buildAudioTourSteps({
         ...outputStep,
         body: (
           <>
-            Results play here and stay in the history list. Switch between
+            Results play here and stay on the wall. Switch between
             Source and Converted to hear the difference at the same moment.
           </>
         ),
@@ -191,30 +180,8 @@ export function buildAudioTourSteps({
         title: "Recording",
         body: (
           <>
-            Upload, record or pick up to 30 seconds of one voice from your
-            history.
-          </>
-        ),
-      },
-      {
-        id: "transcript",
-        target: "audio-edit-transcript",
-        title: "Check the transcript",
-        body: (
-          <>
-            It fills in by itself. Fix any word the recognizer got wrong so it
-            matches what's said.
-          </>
-        ),
-      },
-      {
-        id: "changes",
-        target: "audio-edit-changes",
-        title: "Make your changes",
-        body: (
-          <>
-            Change, add or remove words. The voice stays the same, and the
-            result plays against the original.
+            Upload, record or pick up to 30 seconds of one voice. Its words
+            appear below: change them, and the voice stays the same.
           </>
         ),
       },
@@ -233,12 +200,12 @@ export function buildAudioTourSteps({
         workflow === "music" ? (
           <>
             Lyrics, plus a description of the style where the model takes one.
-            Length sits under Advanced.
+            The sliders button at the top right has the rest.
           </>
         ) : (
           <>
             Your text, plus voice and style where the model supports them.
-            Length and temperature sit under Advanced.
+            The sliders button at the top right has length and temperature.
           </>
         ),
     },

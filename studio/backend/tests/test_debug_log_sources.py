@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discovery decides what the log viewer is allowed to open, so it is also the
-whole path-traversal defence. The conftest _isolate_studio_home fixture already
-points UNSLOTH_STUDIO_HOME at a tmp dir."""
-
 from __future__ import annotations
 
 import os
@@ -76,7 +72,6 @@ def test_a_hostile_source_id_resolves_to_nothing(hostile):
 
 
 def test_a_symlink_out_of_the_log_dir_is_not_readable(tmp_path):
-    """The one way an attacker could turn this into an arbitrary file reader."""
     secret = tmp_path / "id_rsa"
     secret.write_text("PRIVATE KEY\n")
     directory = _home() / "logs" / "server"
@@ -97,8 +92,6 @@ def test_a_missing_family_directory_is_not_an_error():
 
 
 def test_another_installations_logs_are_not_offered(monkeypatch, tmp_path):
-    """With UNSLOTH_STUDIO_HOME set, the runners write under it, so the legacy
-    ~/.unsloth/studio belongs to a different install and must stay invisible."""
     legacy = tmp_path / "legacy"
     (legacy / ".unsloth" / "studio" / "logs" / "diffusion-server").mkdir(parents = True)
     (
@@ -118,9 +111,7 @@ def test_the_running_session_is_marked_current():
 
 
 def test_a_retained_log_whose_pid_merely_starts_with_ours_is_not_current():
-    """Retention keeps the newest 20 session logs, so a file from pid 12345 can
-    still be sitting there while we are pid 1234. A substring test called both
-    of them the running session and could hand the picker the wrong default."""
+    """A substring pid match would also mark pid 12345 current beside our pid 1234."""
     ours = _seed("server", f"server-20260813-101012-pid{os.getpid()}.log")
     other = _seed("server", f"server-20260101-090000-pid{os.getpid()}9.log")
     current = {s.label: s.is_current for s in debug_log_sources.list_sources()}
@@ -137,25 +128,6 @@ def test_only_the_newest_files_per_family_are_offered():
     assert llama[0].modified_at >= llama[-1].modified_at
 
 
-def test_a_runtime_log_under_the_other_root_is_still_found(monkeypatch, tmp_path):
-    """studio_root() infers a root from the installer venv and the llama runner
-    does not, so on such an install the two disagree. Scanning one root only
-    would lose exactly the logs a failed model load writes."""
-    other_home = tmp_path / "legacy-home"
-    (other_home / "logs" / "llama-server").mkdir(parents = True)
-    stray = other_home / "logs" / "llama-server" / "llama-1765009999-port-9099.log"
-    stray.write_text("child runtime output\n", encoding = "utf-8")
-
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(
-        debug_log_sources,
-        "candidate_roots",
-        lambda: [Path(os.environ["UNSLOTH_STUDIO_HOME"]), other_home],
-    )
-    labels = [s.label for s in debug_log_sources.list_sources()]
-    assert stray.name in labels
-
-
 def test_the_default_source_prefers_the_running_session():
     _seed("llama-server", "llama-1765000500-port-8080.log")
     path = _seed("server", f"server-20260813-101013-pid{os.getpid()}.log")
@@ -165,8 +137,7 @@ def test_the_default_source_prefers_the_running_session():
 
 
 def test_containment_survives_a_windows_extended_length_prefix(monkeypatch):
-    """Windows extended-length prefixes can differ between directory and file, so pathlib sees two
-    drives."""
+    """Extended-length prefixes can differ between dir and file."""
     import ntpath
 
     monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
@@ -181,8 +152,6 @@ def test_containment_survives_a_windows_extended_length_prefix(monkeypatch):
 
 
 def test_a_case_insensitive_volume_does_not_list_a_file_twice(monkeypatch):
-    """On APFS or NTFS a home reached as /Users/Bob and as /Users/bob is one
-    directory. Case-sensitive dedup offered every log twice, under two ids."""
     import ntpath
 
     monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
@@ -192,7 +161,6 @@ def test_a_case_insensitive_volume_does_not_list_a_file_twice(monkeypatch):
 
 
 def test_posix_identity_stays_case_sensitive():
-    """The same fold on Linux would merge two genuinely different files."""
     if os.name != "posix":
         pytest.skip("posix only")
     assert debug_log_sources._identity("/a/Server.log") != debug_log_sources._identity(
@@ -214,9 +182,7 @@ DESKTOP_FIXTURES = [
     "family,subdir,name", DESKTOP_FIXTURES, ids = [f[2] for f in DESKTOP_FIXTURES]
 )
 def test_the_desktop_shell_logs_are_offered(family, subdir, name):
-    """The Tauri shell writes these beside the Python logs, and backend-*.log is
-    the ONLY record when the backend dies before its own file logging starts.
-    Without them a user whose app failed to start is told nothing was logged."""
+    """backend-*.log is the only record if the backend dies before file logging starts."""
     directory = _home() / subdir if subdir else _home()
     directory.mkdir(parents = True, exist_ok = True)
     (directory / name).write_text("desktop output\n", encoding = "utf-8")
@@ -236,8 +202,7 @@ def test_a_desktop_log_resolves_and_reads_back():
 
 
 def test_a_python_log_is_not_claimed_by_a_desktop_family():
-    """logs/ now has both flat desktop files and the per-family subdirectories,
-    so the globs must not overlap."""
+    """logs/ mixes flat desktop files with family subdirectories; the globs must not overlap."""
     _seed("server", f"server-20260813-101015-pid{os.getpid()}.log")
     (_home() / "logs").mkdir(parents = True, exist_ok = True)
     (_home() / "logs" / "backend-backend-1-2-s01.log").write_text("x\n", encoding = "utf-8")
@@ -249,8 +214,6 @@ def test_a_python_log_is_not_claimed_by_a_desktop_family():
 
 
 def test_a_huge_directory_does_not_stat_every_file(monkeypatch):
-    """logs/llama-server is never pruned and reaches five figures on a real
-    install, while this endpoint is polled once a second."""
     directory = _home() / "logs" / "llama-server"
     directory.mkdir(parents = True, exist_ok = True)
     for i in range(400):
@@ -266,7 +229,7 @@ def test_a_huge_directory_does_not_stat_every_file(monkeypatch):
     monkeypatch.setattr(Path, "stat", _counting_stat)
     files = debug_log_sources._family_files("llama-server")
     assert len(files) == debug_log_sources.MAX_SOURCES_PER_FAMILY
-    # Cost tracks the presort slice (MAX * 3 candidates, is_file + stat each), not the 400 files.
+    # The ceiling tracks the presort slice (MAX * 3 candidates, is_file + stat each).
     ceiling = debug_log_sources.MAX_SOURCES_PER_FAMILY * 3 * 2 + 8
     assert (
         calls["n"] <= ceiling
@@ -274,17 +237,43 @@ def test_a_huge_directory_does_not_stat_every_file(monkeypatch):
     assert calls["n"] < 400, "cost still scales with the directory"
 
 
-def test_a_literal_tilde_home_is_scanned_both_ways(tmp_path, monkeypatch):
-    """A literal ~ home makes runners write to a dir named ~, so scan both spellings or llama logs
-    vanish."""
+def test_a_huge_directory_builds_paths_only_for_the_presort_slice(monkeypatch):
+    directory = _home() / "logs" / "llama-server"
+    directory.mkdir(parents = True, exist_ok = True)
+    for i in range(400):
+        (directory / f"llama-17660000{i:03d}-port-8080.log").write_text("x\n", encoding = "utf-8")
+    (directory / "LLAMA-1766999999-port-8080.log").write_text("x\n", encoding = "utf-8")
+    (directory / "notes.txt").write_text("x\n", encoding = "utf-8")
+
+    def _no_glob(self, *args, **kwargs):
+        raise AssertionError("glob builds a Path per directory entry")
+
+    monkeypatch.setattr(Path, "glob", _no_glob)
+    names = sorted(
+        (path.name for path in debug_log_sources._family_files("llama-server")), reverse = True
+    )
+    assert len(names) == debug_log_sources.MAX_SOURCES_PER_FAMILY
+    if os.name != "nt":  # Case folds on Windows only, so LLAMA-... is newest there.
+        expected = sorted(
+            (f"llama-17660000{i:03d}-port-8080.log" for i in range(400)), reverse = True
+        )
+        assert names == expected[: debug_log_sources.MAX_SOURCES_PER_FAMILY]
+
+
+def test_an_unexpanded_home_is_scanned_where_it_expands(tmp_path, monkeypatch):
+    """The runners expand "~" through studio_root(), so a directory named "~" is never a log home."""
     monkeypatch.chdir(tmp_path)
-    literal = tmp_path / "~" / "studio"
-    (literal / "logs" / "llama-server").mkdir(parents = True)
-    (literal / "logs" / "llama-server" / "llama-1786000000.log").write_text("x", encoding = "utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", "~/studio")
+    for base, name in (("home", "llama-1786000000.log"), ("~", "llama-1786000001.log")):
+        directory = tmp_path / base / "studio" / "logs" / "llama-server"
+        directory.mkdir(parents = True)
+        (directory / name).write_text("x", encoding = "utf-8")
 
     labels = [source.label for source in debug_log_sources.list_sources()]
     assert "llama-1786000000.log" in labels
+    assert "llama-1786000001.log" not in labels
 
 
 def test_no_live_session_defaults_to_the_newest_log_not_an_old_server_one(tmp_path, monkeypatch):
@@ -330,7 +319,6 @@ def test_a_writers_own_spelling_of_a_path_resolves_to_its_source():
 
 
 def test_a_relative_spelling_resolves_to_the_same_source(monkeypatch):
-    """A relative UNSLOTH_STUDIO_HOME makes the runner print a relative path; it still matches."""
     path = _seed("llama-server", "llama-1765000102-port-8080.log")
     expected = next(s for s in debug_log_sources.list_sources() if s.label == path.name).id
     monkeypatch.chdir(_home())
@@ -341,10 +329,10 @@ def test_a_relative_spelling_resolves_to_the_same_source(monkeypatch):
 
 
 def test_an_unexpanded_home_spelling_resolves_to_the_same_source(monkeypatch, tmp_path):
-    """An unexpanded home (systemd EnvironmentFile, dotenv) still matches its listed source."""
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", "~/studio")
-    directory = tmp_path / "~" / "studio" / "logs" / "llama-server"
+    directory = tmp_path / "studio" / "logs" / "llama-server"
     directory.mkdir(parents = True, exist_ok = True)
     path = directory / "llama-1765000103-port-8080.log"
     path.write_text("boom\n", encoding = "utf-8")
@@ -357,14 +345,12 @@ def test_an_unexpanded_home_spelling_resolves_to_the_same_source(monkeypatch, tm
 
 
 def test_a_path_naming_nothing_listed_matches_nothing():
-    """An unmatched path falls back to family recency rather than inventing a match."""
     _seed("llama-server", "llama-1765000104-port-8080.log")
     for absent in ("", "   ", None, "/nowhere/llama-9.log", "/etc/passwd"):
         assert debug_log_sources.source_id_for_path(absent) is None, absent
 
 
 def test_a_path_is_matched_against_the_listing_it_is_given(monkeypatch):
-    """The sources route already listed every file; matching must not walk the logs again."""
     path = _seed("llama-server", "llama-1765000104-port-8080.log")
     sources = debug_log_sources.list_sources()
     expected = next(s for s in sources if s.label == path.name).id

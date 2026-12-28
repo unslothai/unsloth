@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ClosedCaptionIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { PlayIcon } from "@/lib/play-icon";
 import { Button } from "@/components/ui/button";
+import { PauseIcon } from "@/lib/media-control-icons";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -13,14 +17,18 @@ import { prefersReducedMotion } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import {
   type ReactNode,
+  type Ref,
+  type RefObject,
+  memo,
   useCallback,
   useEffect,
   useId,
   useRef,
   useState,
 } from "react";
-import { fetchAudioBlob } from "../api";
-import { sourceFileUrl } from "../audio-run-request";
+import { AudioApiError } from "../api";
+import { AudioPlaybackLinks } from "../audio-playback-links";
+import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   type TranscriptView as TranscriptViewMode,
   useAudioTranscribeStore,
@@ -28,6 +36,7 @@ import {
 import {
   SPEAKER_NAME_MAX_LENGTH,
   type TranscriptDetails,
+  type TranscriptSegment,
   type TranscriptSource,
   activeSegmentIndex,
   formatTimestamp,
@@ -36,9 +45,14 @@ import {
   sanitizeSpeakerName,
   speakerLabel,
 } from "../transcript-model";
+import {
+  CLIP_ICON_COLUMN,
+  CLIP_PLAY_BUTTON,
+  CLIPS_TITLE_INSET,
+  ClipsIconTile,
+} from "./clips-card";
 import { FieldLabel } from "./field";
 import { Waveform, type WaveformControl } from "./waveform";
-import { decodePeaks } from "./waveform-decode";
 
 const VIEW_TABS = [
   { value: "text", label: "Text" },
@@ -47,46 +61,76 @@ const VIEW_TABS = [
 
 const SPEAKER_COLORS = 5;
 
-type SourceAudio =
-  | { status: "idle" | "loading" | "missing" }
-  | {
-      status: "ready";
-      url: string;
-      peaks: number[] | null;
-      durationS: number | null;
-    };
+type SourceAudio = {
+  status: "idle" | "loading" | "missing" | "ready";
+  url: string | null;
+  peaks: number[] | null;
+  durationS: number | null;
+};
 
-function useSourceAudio(source: TranscriptSource | null): SourceAudio {
-  const [state, setState] = useState<SourceAudio>({ status: "idle" });
+const NO_AUDIO = { url: null, peaks: null, durationS: null };
+
+function useSourceAudio(source: TranscriptSource | null) {
+  const [state, setState] = useState<SourceAudio>({
+    status: "idle",
+    ...NO_AUDIO,
+  });
   const kind = source?.kind ?? null;
   const id = source?.id ?? null;
+  const links = useRef(new AudioPlaybackLinks());
+  const current = useRef<AbortSignal | null>(null);
   useEffect(() => {
     if (!(kind && id)) {
-      setState({ status: "idle" });
+      setState({ status: "idle", ...NO_AUDIO });
       return;
     }
     const controller = new AbortController();
+    const { signal } = controller;
+    current.current = signal;
     let url: string | null = null;
-    setState({ status: "loading" });
-    fetchAudioBlob(
-      sourceFileUrl({ kind, id, name: "", durationS: null }),
-      controller.signal,
-    )
-      .then(async (blob) => {
-        const decoded = await decodePeaks(blob);
-        if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setState({ status: "ready", url, ...decoded });
+    setState({ status: "loading", ...NO_AUDIO });
+    openSourceAudio({ kind, id }, links.current, signal)
+      .then(async (audio) => {
+        url = audio.url;
+        if (signal.aborted) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        setState({ status: "ready", ...NO_AUDIO, url });
+        const decoded = await audio.decode();
+        if (!signal.aborted) setState((prev) => ({ ...prev, ...decoded }));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ status: "missing" });
+        if (!signal.aborted) setState({ status: "missing", ...NO_AUDIO });
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [kind, id]);
-  return state;
+
+  const { url } = state;
+  const renew = useCallback(() => {
+    if (!(kind && id && url)) return;
+    const signal = current.current;
+    const renewed = renewSourceLink({ kind, id }, links.current, url);
+    if (!renewed) return;
+    const show = (next: Partial<SourceAudio>) => {
+      if (!signal?.aborted) setState((prev) => ({ ...prev, ...next }));
+    };
+    // Unmount first: a link signed in the same second is the same URL, which would not reload.
+    show({ url: null });
+    renewed.then(
+      (next) => show({ url: next }),
+      (error: unknown) =>
+        show(
+          error instanceof AudioApiError && error.status === 404
+            ? { status: "missing" }
+            : { url },
+        ),
+    );
+  }, [kind, id, url]);
+  return { ...state, renew };
 }
 
 function SpeakerChip({
@@ -120,6 +164,7 @@ function SpeakerChip({
       <PopoverTrigger asChild={true}>
         <button
           type="button"
+          title="Rename speaker"
           aria-label={`Rename ${label}`}
           className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-ui-11p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -149,7 +194,7 @@ function SpeakerChip({
             }
           }}
         />
-        <p className="text-ui-11p5 leading-snug text-muted-foreground">
+        <p className="text-ui-12 leading-normal text-muted-foreground">
           Renames every line by this speaker.
         </p>
         <div className="flex justify-end gap-2">
@@ -170,38 +215,106 @@ function SpeakerChip({
   );
 }
 
+const SegmentRow = memo(function SegmentRow({
+  segment,
+  rowRef,
+  stampClass,
+  speakersOn,
+  speakers,
+  names,
+  onRename,
+  player,
+}: Pick<TranscriptDetails, "speakers"> & {
+  segment: TranscriptSegment;
+  rowRef?: Ref<HTMLLIElement>;
+  stampClass: string;
+  speakersOn: boolean;
+  names: Readonly<Record<string, string>>;
+  onRename: (id: string, name: string) => void;
+  player: RefObject<WaveformControl | null> | null;
+}) {
+  const current = rowRef !== undefined;
+  const stamp = formatTimestamp(segment.start);
+  return (
+    <li
+      ref={rowRef}
+      aria-current={current ? "true" : undefined}
+      className={cn(
+        "flex items-start gap-2 rounded-md px-2 py-1 transition-colors duration-150 motion-reduce:transition-none",
+        current && "bg-muted",
+      )}
+    >
+      {player ? (
+        <button
+          type="button"
+          title={`Play from ${stamp}`}
+          aria-label={`Play from ${stamp}`}
+          onClick={() => player.current?.seek(segment.start, true)}
+          className={cn(
+            stampClass,
+            "rounded-sm text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          )}
+        >
+          {stamp}
+        </button>
+      ) : (
+        <span className={stampClass}>{stamp}</span>
+      )}
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
+        {speakersOn && segment.speaker ? (
+          <SpeakerChip
+            id={segment.speaker}
+            speakers={speakers}
+            names={names}
+            onRename={onRename}
+          />
+        ) : null}
+        <p className="min-w-0 flex-1 basis-[calc(160px*var(--ui-space-scale,1))] text-sm leading-relaxed text-foreground">
+          {segment.text}
+        </p>
+      </div>
+    </li>
+  );
+});
+
 export function TranscriptView({
   text,
   details,
   names,
   onRename,
   durationS,
-  children,
+  title,
+  meta,
+  actions,
 }: {
   text: string;
   details: TranscriptDetails;
   names: Readonly<Record<string, string>>;
   onRename: (id: string, name: string) => void;
   durationS: number | null;
-  children: ReactNode;
+  title: ReactNode;
+  meta: ReactNode;
+  actions: ReactNode;
 }) {
   const { segments, speakers, source } = details;
   const view = useAudioTranscribeStore((state) => state.view);
   const audio = useSourceAudio(source);
-  const ready = audio.status === "ready" ? audio : null;
   const control = useRef<WaveformControl | null>(null);
-  const player = ready ? control : null;
-  const [position, setPosition] = useState(0);
+  const player = audio.status === "ready" ? control : null;
+  const [active, setActive] = useState(-1);
   const [playing, setPlaying] = useState(false);
-  const handlePosition = useCallback((seconds: number, isPlaying: boolean) => {
-    setPosition(seconds);
-    setPlaying(isPlaying);
-  }, []);
+  const handlePosition = useCallback(
+    (seconds: number, isPlaying: boolean) => {
+      setPlaying(isPlaying);
+      setActive(
+        isPlaying || seconds > 0 ? activeSegmentIndex(seconds, segments) : -1,
+      );
+    },
+    [segments],
+  );
   const hasSegments = segments.length > 0;
   const speakersOn = hasSpeakers(details);
   const shown = hasSegments ? view : "text";
-  const active =
-    playing || position > 0 ? activeSegmentIndex(position, segments) : -1;
   // A fixed width in ch keeps rows aligned at any UI size; h:mm:ss needs 7.
   const stampWidth =
     hasSegments && segments[segments.length - 1].start >= 3600
@@ -211,9 +324,11 @@ export function TranscriptView({
     "shrink-0 px-1 font-mono text-ui-11p5 tabular-nums text-muted-foreground",
     stampWidth,
   );
-  const tabsHint = !hasSegments
-    ? "No timestamps in this transcript. Turn on Timestamps with a model that supports them and transcribe again."
-    : shown === "segments" && player
+  // Without segments the tabs explain themselves on hover, so the note doesn't sit between them and the text.
+  const noSegmentsHint =
+    "No timestamps in this transcript. Turn on Timestamps with a model that supports them and transcribe again.";
+  const tabsHint =
+    hasSegments && shown === "segments" && player
       ? "Select a time to play from there."
       : null;
   const activeRow = useRef<HTMLLIElement | null>(null);
@@ -236,26 +351,63 @@ export function TranscriptView({
     />
   );
 
+  const playable = Boolean(source) && audio.status !== "missing";
   return (
     <>
+      <div className="flex items-center gap-3">
+        {playable ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(CLIP_PLAY_BUTTON, CLIP_ICON_COLUMN)}
+            title={playing ? "Pause" : "Play"}
+            aria-label={playing ? "Pause the audio" : "Play the audio"}
+            disabled={!audio.url}
+            onClick={() => control.current?.toggle()}
+          >
+            {playing ? (
+              <HugeiconsIcon icon={PauseIcon} className="size-4" />
+            ) : (
+              <PlayIcon className="size-4" />
+            )}
+          </Button>
+        ) : (
+          <ClipsIconTile icon={ClosedCaptionIcon} />
+        )}
+        <div className="grid min-h-[calc(40px*var(--ui-space-scale,1))] min-w-0 flex-1 content-between">
+          <p className="truncate text-ui-15 font-medium leading-snug text-foreground">
+            {title}
+          </p>
+          <div className="truncate text-ui-12 text-muted-foreground">{meta}</div>
+        </div>
+        {actions}
+      </div>
+      <div className={cn("flex flex-col gap-3", CLIPS_TITLE_INSET)}>
       {!source ? null : audio.status === "missing" ? (
-        <p className="text-ui-11p5 leading-snug text-muted-foreground">
+        <p className="text-ui-12 leading-normal text-muted-foreground">
           The audio for this transcript is no longer available. Timestamps still
           export.
         </p>
       ) : (
         <Waveform
-          peaks={ready?.peaks ?? null}
-          durationS={ready?.durationS ?? durationS}
-          src={ready?.url ?? null}
+          peaks={audio.peaks}
+          durationS={audio.durationS ?? durationS}
+          src={audio.url}
+          onError={audio.renew}
           label={source.name || "Transcript audio"}
+          size="lg"
+          hidePlay={true}
           controlRef={control}
           onPositionChange={handlePosition}
         />
       )}
-      {children}
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
+          <span
+            className="self-start"
+            title={hasSegments ? undefined : noSegmentsHint}
+          >
           <PillTabs
             ariaLabel="Transcript view"
             tabs={VIEW_TABS}
@@ -270,56 +422,29 @@ export function TranscriptView({
             fit={true}
             className="[&>button]:px-3"
           />
+          </span>
           {tabsHint ? (
-            <p className="text-ui-11p5 leading-snug text-muted-foreground">
+            <p className="text-ui-12 leading-normal text-muted-foreground">
               {tabsHint}
             </p>
           ) : null}
         </div>
         {shown === "segments" ? (
           <ol className="flex flex-col gap-0.5">
-            {segments.map((segment, index) => {
-              const current = index === active;
-              const stamp = formatTimestamp(segment.start);
-              return (
-                <li
-                  // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
-                  key={index}
-                  ref={current ? activeRow : undefined}
-                  aria-current={current ? "true" : undefined}
-                  className={cn(
-                    "flex items-start gap-2 rounded-md border-l-2 py-1 pr-2 pl-1.5 transition-colors duration-150 motion-reduce:transition-none",
-                    current
-                      ? "border-foreground bg-muted"
-                      : "border-transparent",
-                  )}
-                >
-                  {player ? (
-                    <button
-                      type="button"
-                      aria-label={`Play from ${stamp}`}
-                      onClick={() => player.current?.seek(segment.start, true)}
-                      className={cn(
-                        stampClass,
-                        "rounded-sm text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      )}
-                    >
-                      {stamp}
-                    </button>
-                  ) : (
-                    <span className={stampClass}>{stamp}</span>
-                  )}
-                  <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
-                    {speakersOn && segment.speaker
-                      ? chip(segment.speaker)
-                      : null}
-                    <p className="min-w-0 flex-1 basis-[calc(160px*var(--ui-space-scale,1))] text-sm leading-relaxed text-foreground">
-                      {segment.text}
-                    </p>
-                  </div>
-                </li>
-              );
-            })}
+            {segments.map((segment, index) => (
+              <SegmentRow
+                // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
+                key={index}
+                segment={segment}
+                rowRef={index === active ? activeRow : undefined}
+                stampClass={stampClass}
+                speakersOn={speakersOn}
+                speakers={speakers}
+                names={names}
+                onRename={onRename}
+                player={player}
+              />
+            ))}
           </ol>
         ) : speakersOn ? (
           <div className="flex flex-col gap-3">
@@ -341,6 +466,7 @@ export function TranscriptView({
             {text}
           </p>
         )}
+      </div>
       </div>
     </>
   );

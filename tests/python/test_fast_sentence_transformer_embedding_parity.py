@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Use Transformer.load: ST 5.x infers a chat message modality that chat-wraps embedding inputs."""
 
 from __future__ import annotations
 
@@ -11,9 +10,6 @@ import pytest
 
 
 def test_transformer_load_signature_supports_unsloth_kwargs():
-    """Forwards-compat tripwire: a Hub-capable Transformer.load must accept the kwargs
-    the #6881 fix passes. Legacy ST 3.x/4.x expose load(input_path); the code falls back
-    to Transformer(...) there, so mirror that gate and skip."""
     models = pytest.importorskip("sentence_transformers.models")
     load = getattr(models.Transformer, "load", None)
     assert callable(load), (
@@ -22,7 +18,6 @@ def test_transformer_load_signature_supports_unsloth_kwargs():
     )
     params = inspect.signature(load).parameters
     accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-    # Mirror _create_transformer_module's hub_capable gate.
     hub_capable = accepts_var_kw or any(k in params for k in ("token", "cache_folder", "revision"))
     if not hub_capable:
         pytest.skip(
@@ -50,9 +45,6 @@ def _probe_texts():
 
 
 def test_fast_sentence_transformer_matches_stock_st():
-    """End-to-end: FastSentenceTransformer embeddings and tokenization must match a
-    stock SentenceTransformer load of the same checkpoint. Opt-in (needs a model) and
-    GPU-only (FastSentenceTransformer requires CUDA), so it skips on CPU-only runners."""
     model_id = os.environ.get("UNSLOTH_EMBEDDING_PARITY_MODEL")
     if not model_id:
         pytest.skip(
@@ -73,7 +65,7 @@ def test_fast_sentence_transformer_matches_stock_st():
     texts = _probe_texts()
     max_seq_length = 256
 
-    # Build the control before importing unsloth so its global patches never touch it.
+    # Build the control before importing unsloth so its patches never touch it.
     ctrl = SentenceTransformer(model_id, device = device, model_kwargs = {"torch_dtype": dtype})
     ctrl.max_seq_length = max_seq_length
     ctrl_ids = ctrl.tokenize([texts[0]])["input_ids"][0].tolist()

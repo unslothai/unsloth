@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local file manager for reveal_in_file_manager, from /api/health; loopback alone is not enough."""
+"""File manager kind for /api/health; loopback alone is not enough to reveal files."""
 
 from __future__ import annotations
 
@@ -22,9 +22,6 @@ def _in_container() -> bool:
 
 
 def file_manager_kind() -> Optional[FileManager]:
-    """``finder`` on macOS, ``explorer`` on Windows and WSL (which reveals in the Windows host's
-    Explorer), ``files`` on a Linux desktop session, else None: a container, or Linux with no
-    display to open a window on."""
     if sys.platform == "darwin":
         return "finder"
     if os.name == "nt":

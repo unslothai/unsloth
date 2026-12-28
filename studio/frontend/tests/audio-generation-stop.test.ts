@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const source = readAudioWorkspaceSource();
 
@@ -39,57 +40,35 @@ test("generation exposes Stop only while the request controller can abort", () =
   );
   assert.match(
     source,
-    /generationPresentation\?\.canStop\s*\?\s*handleStopGeneration\s*:\s*handleGenerate/,
+    /onStop: generationPresentation\.canStop\s*\?\s*handleStopGeneration\s*:\s*null/,
   );
   assert.match(
     source,
-    /disabled=\{[\s\S]*generationPresentation[\s\S]*!generationPresentation\.canStop/,
-  );
-});
-
-test("generation renders one accessible indeterminate task indicator", () => {
-  assert.match(
-    source,
-    /import \{ Progress \} from "@\/components\/ui\/progress"/,
-  );
-  assert.match(
-    source,
-    /busy === "generating" && generationPresentation[\s\S]*<Progress[\s\S]*indeterminate[\s\S]*aria-label="Audio task in progress"/,
-  );
-  assert.match(
-    source,
-    /<output[\s\S]*aria-live="polite"[\s\S]*aria-atomic="true"[\s\S]*generationPresentation\.status[\s\S]*<\/output>/,
-  );
-  assert.doesNotMatch(
-    source,
-    /<Progress[\s\S]{0,300}aria-valuenow|<Progress[\s\S]{0,300}value=/,
+    /disabled=\{running\.onStop === null\}\s*onClick=\{\(event\) => \{\s*keepPlace\(event\);\s*running\.onStop\?\.\(\);/,
   );
 });
 
 test("generation progress follows the request-owned lifecycle", () => {
-  const generation = source.slice(
-    source.indexOf("const handleGenerate = useCallback"),
-    source.indexOf("// --- Transcribe"),
+  const run = readSrc("features/audio/hooks/use-generation-run.ts");
+  assert.match(
+    run,
+    /generateAbort\.current = controller;\s*updateGenerationPhase\(job\.phase \?\? "generating"\);\s*try \{\s*await job\.run\(/,
   );
   assert.match(
-    generation,
-    /busyRef\.current = "generating";\s*setBusy\("generating"\);\s*updateGenerationPhase\("preparing"\);\s*const releaseInFlight/,
+    readSrc("features/audio/hooks/use-speech-generation.ts"),
+    /const generated = await generateAudio[\s\S]*?\);\s*finishing\(\);\s*const refreshed = await refreshGallery/,
   );
   assert.match(
-    generation,
-    /generateAbort\.current = controller;\s*updateGenerationPhase\("generating"\);\s*try \{\s*const generated = await generateAudio/,
-  );
-  assert.match(
-    generation,
-    /const generated = await generateAudio[\s\S]*?\);\s*updateGenerationPhase\("finishing"\);\s*const refreshed = await refreshGallery/,
-  );
-  assert.match(
-    generation,
+    run,
     /catch \(error\) \{\s*if \(!controller\.signal\.aborted\) \{\s*updateGenerationPhase\("finishing"\);[\s\S]*await refreshStatus\(\)/,
   );
   assert.match(
-    generation,
-    /finally \{\s*generateAbort\.current = null;\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\)/,
+    run,
+    /const release = \(\) => \{\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*\};/,
+  );
+  assert.match(
+    run,
+    /finally \{\s*generateAbort\.current = null;\s*job\.onEnd\?\.\(\);\s*release\(\);/,
   );
 });
 
@@ -112,7 +91,7 @@ test("leaving the audio page does NOT abort an in-flight generation", () => {
   );
   assert.match(
     source,
-    /useEffect\(\(\) => \(\) => generateAbort\.current\?\.abort\(\), \[\]\)/,
+    /useEffect\(\(\) => \(\) => generateAbort\.current\?\.abort\(\), \[generateAbort\]\)/,
   );
 });
 

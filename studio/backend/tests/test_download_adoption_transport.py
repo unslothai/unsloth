@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A start that adopts a running job reports the transport that job is on."""
-
 from hub.utils.download_registry import DownloadRegistry
 
 
@@ -23,7 +21,7 @@ def test_a_running_job_reports_the_transport_it_started_on():
     accepted, state = _claim(registry, "unsloth/Qwen3-4B-GGUF", "http")
     assert accepted is False and state == "running"
     assert registry.adoptable("unsloth/Qwen3-4B-GGUF") is True
-    # pausing a Xet run promises a resume that does not exist
+    # Pausing Xet promises a resume that doesn't exist.
     assert registry.job_transport("unsloth/Qwen3-4B-GGUF") == "xet"
 
 
@@ -39,9 +37,7 @@ def test_a_job_claimed_without_metadata_reports_nothing():
 
 
 def test_a_fresh_start_reports_the_transport_the_backend_resolved(monkeypatch):
-    """An explicit Xet request is downgraded where hf_xet is unavailable, and a
-    client that assumed its request stood shows Cancel for a resumable HTTP
-    transfer."""
+    """Xet is downgraded to HTTP without hf_xet; the client needs the result."""
     from hub.services import download_lifecycle
 
     monkeypatch.setattr(
@@ -67,8 +63,7 @@ def test_an_available_xet_request_is_left_alone(monkeypatch):
 
 
 def test_a_fallback_run_publishes_the_marker_that_decides_its_stop_control():
-    """The Xet-to-HTTP retry reclaims as HTTP but keeps the Xet cancel marker,
-    so stopping it is a restart even though the worker is on HTTP."""
+    """Xet-to-HTTP retries keep the Xet marker, so stop restarts, not cancels."""
     from hub.services.download_lifecycle import active_download_refs
 
     registry = DownloadRegistry()
@@ -100,8 +95,6 @@ def test_an_ordinary_run_publishes_no_cancel_marker():
 
 
 def test_an_adopted_fallback_run_reports_its_marker_to_the_new_client():
-    """The start response is the only source for that adoption path, so it has
-    to carry the marker as well as the live transport."""
     registry = DownloadRegistry()
     key = "unsloth/Qwen3-4B-GGUF"
     registry.claim(

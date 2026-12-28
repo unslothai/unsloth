@@ -4,11 +4,13 @@
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useLocale, useT } from "@/i18n";
+import { useBuilt } from "@/lib/build-later";
+import { intoColumns, tileRatio } from "@/lib/masonry";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, type RefObject, useContext, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useMemo, useRef, useState } from "react";
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
 import { toggleLibraryAudio, useLibraryAudioPlaying } from "../audio-playback";
@@ -19,14 +21,15 @@ import {
   hasThumbnail,
 } from "../file-kind";
 import { streamsPreview } from "../file-name";
-import { formatCardTime, formatItemCount } from "../format";
-import { useColumnCount, useLibraryThumbnail, useSeen } from "../hooks";
-import { useLibraryActions } from "../actions-context";
-import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
+import { currentDay, formatCardTime, formatItemCount } from "../format";
+import { useSeen } from "@/hooks/use-seen";
+import { useColumnCount, useLibraryThumbnail } from "../hooks";
+import { type LibraryTarget, useLibraryActions } from "../actions-context";
+import { CARD_COLUMNS, PICTURE_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
-import { CardSelectionContext } from "./card-selection";
+import { useCardSelection } from "./card-selection";
 import { LibraryActionsMenu } from "./library-actions";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 export const CARD_SURFACE = cn(
   RAISED_SURFACE,
@@ -45,16 +48,21 @@ export function KindIcon({ item, className }: { item: LibraryItem; className?: s
   );
 }
 
-export const CARD_ICON_CLASS = "size-7";
-const LARGE_CARD_ICON_CLASS = "size-8.5";
+export const CARD_ICON_CLASS = "size-6.5";
+const LARGE_CARD_ICON_CLASS = "size-7.5";
 
 function cardIconClass(item: LibraryItem): string {
   const kind = fileKind(item);
-  return kind === "audio" || kind === "code" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
+  return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
-const MIN_THUMB_RATIO = 2 / 3;
-const MAX_THUMB_RATIO = 3 / 2;
+const loadedRatios = new Map<string, number>();
+
+export function cardRatio(item: LibraryItem): number {
+  if (!hasThumbnail(item) || fileKind(item) !== "image") return 1;
+  const { width, height } = item.media ?? {};
+  return width && height ? width / height : (loadedRatios.get(item.id) ?? 1);
+}
 
 function ImageThumb({
   item,
@@ -69,6 +77,7 @@ function ImageThumb({
   const { url, failed } = useLibraryThumbnail(item, useSeen(holder));
   const [ratio, setRatio] = useState<number | null>(null);
   const loaded = ratio !== null;
+  const shape = ratio ?? cardRatio(item);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
   if (failed || (url !== null && url === brokenUrl)) {
     return (
@@ -82,14 +91,10 @@ function ImageThumb({
       ref={holder}
       className={cn("relative overflow-hidden", square && "aspect-square", className)}
       style={
-        loaded && !square
-          ? { aspectRatio: 1 / Math.min(Math.max(ratio, MIN_THUMB_RATIO), MAX_THUMB_RATIO) }
-          : square
-            ? { minHeight: CARD_MIN_HEIGHT }
-            : undefined
+        square ? { minHeight: CARD_MIN_HEIGHT } : { aspectRatio: tileRatio(shape) }
       }
     >
-      {!loaded && <div className="aspect-square w-full animate-pulse bg-muted" />}
+      {!loaded && <div className="absolute inset-0 animate-pulse bg-muted" />}
       {url && (
         <img
           src={url}
@@ -97,13 +102,15 @@ function ImageThumb({
           draggable={false}
           onLoad={(event) => {
             const { naturalWidth, naturalHeight } = event.currentTarget;
-            setRatio(naturalWidth > 0 ? naturalHeight / naturalWidth : 1);
+            const next = naturalHeight > 0 ? naturalWidth / naturalHeight : 1;
+            loadedRatios.set(item.id, next);
+            setRatio(next);
           }}
           onError={() => setBrokenUrl(url)}
           className={cn(
             "absolute inset-0 block size-full object-cover",
             !loaded && "opacity-0",
-            loaded && ratio > MAX_THUMB_RATIO && "object-top",
+            shape < tileRatio(shape) && "object-top",
           )}
         />
       )}
@@ -115,6 +122,8 @@ function ImageThumb({
     </div>
   );
 }
+
+const PLAIN_MENU = "size-7 [&_svg]:size-4";
 
 function CardFrame({
   selectKey,
@@ -136,9 +145,8 @@ function CardFrame({
   control?: ReactNode;
 }) {
   const t = useT();
-  const select = useContext(CardSelectionContext);
-  const selected = select?.selection.has(selectKey) ?? false;
-  const selecting = (select?.selection.size ?? 0) > 0;
+  const select = useCardSelection(selectKey);
+  const { selected = false, selecting = false } = select ?? {};
   return (
     <div className="group/library-card has-[:focus-visible]:[--card-time-opacity:1] relative">
       <button
@@ -146,11 +154,11 @@ function CardFrame({
         aria-label={label}
         aria-pressed={select && selecting ? selected : undefined}
         onClick={
-          select && selecting ? (event) => select.toggle(selectKey, event.shiftKey) : onOpen
+          select && selecting ? (event) => select.toggle(event.shiftKey) : onOpen
         }
         className={cn(
           "block w-full overflow-hidden rounded-2xl text-left outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-          selected && "ring-2 ring-foreground",
+          selected && glass && "ring-2 ring-foreground",
           className,
           selected && SELECTED_TINT,
         )}
@@ -163,12 +171,14 @@ function CardFrame({
           // onClick to read shift.
           onClick={(event) => {
             event.preventDefault();
-            select.toggle(selectKey, event.shiftKey);
+            select.toggle(event.shiftKey);
           }}
           aria-label={t("library.selectItem", { name: label })}
           className={cn(
             OVERLAY_CONTROL,
-            "absolute bottom-4 right-4 size-5 rounded-full border-0 opacity-0 transition-opacity group-hover/library-card:opacity-100 focus-visible:opacity-100 data-checked:bg-white data-checked:text-foreground dark:data-checked:bg-neutral-200 dark:data-checked:text-neutral-900 [&_svg]:size-3.5",
+            "absolute rounded-full border-0 opacity-0 transition-opacity group-hover/library-card:opacity-100 focus-visible:opacity-100 data-checked:bg-white data-checked:text-foreground dark:data-checked:bg-neutral-200 dark:data-checked:text-neutral-900",
+            "bottom-4 right-4",
+            glass ? "size-4 [&_svg]:size-2.5" : "size-5 [&_svg]:size-3.5",
             glass && GLASS_CONTROL,
             // The hover outline is lost on a dimmed selected card, so a checked one draws it darker.
             glass && "data-checked:ring-neutral-300",
@@ -177,7 +187,7 @@ function CardFrame({
         />
       )}
       {control}
-      <div className="absolute right-2 top-2">{menu}</div>
+      <div className={cn("absolute", glass ? "right-2 top-2" : "right-2.5 top-2.5")}>{menu}</div>
     </div>
   );
 }
@@ -209,16 +219,35 @@ function PlayButton({ item }: { item: LibraryItem }) {
   );
 }
 
-export function ItemCard({ item }: { item: LibraryItem }) {
+interface ItemCardProps {
+  item: LibraryItem;
+  menu?: boolean;
+  square?: boolean;
+}
+
+export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={currentDay()} />;
+  return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
+}
+
+const BuiltItemCard = memo(function BuiltItemCard({
+  item,
+  menu = true,
+  square: squareOverride,
+}: ItemCardProps & { /** A card drawn yesterday is dated again. */ day: string }) {
+  const t = useT();
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();
   const showTime = useLibrarySettingsStore((s) => s.showCardDates);
-  const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const squareSetting = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const square = squareOverride ?? squareSetting;
   const thumb = hasThumbnail(item);
   const playable = fileKind(item) === "audio" && streamsPreview(item.id, "audio");
   const summary = audioSummary(item).join(" · ");
   const caption = [summary, showTime ? formatCardTime(item.updatedAt, locale) : ""].filter(Boolean);
+  const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
   return (
     <CardFrame
       selectKey={`item:${item.id}`}
@@ -226,11 +255,13 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       onOpen={() => actions.openItem(item)}
       control={playable ? <PlayButton item={item} /> : undefined}
       menu={
-        <LibraryActionsMenu
-          target={{ kind: "item", item }}
-          variant="overlay"
-          className={thumb ? GLASS_CONTROL : undefined}
-        />
+        menu ? (
+          <LibraryActionsMenu
+            target={target}
+            variant="overlay"
+            className={thumb ? GLASS_CONTROL : PLAIN_MENU}
+          />
+        ) : null
       }
       glass={thumb}
       className={thumb ? cn("relative bg-muted", CARD_SHADOW) : CARD_SURFACE}
@@ -238,6 +269,14 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       {thumb ? (
         <>
           <ImageThumb item={item} square={square || fileKind(item) !== "image"} />
+          {item.unfinished && (
+            <span
+              title={t("imageEdit.unfinishedHint")}
+              className={cn(GLASS_SURFACE, "absolute top-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none")}
+            >
+              {t("imageEdit.unfinished")}
+            </span>
+          )}
           {showTime && (
             <span
               className={cn(
@@ -278,9 +317,9 @@ export function ItemCard({ item }: { item: LibraryItem }) {
       )}
     </CardFrame>
   );
-}
+});
 
-function FolderCard({
+const FolderCard = memo(function FolderCard({
   folder,
   itemCount,
 }: {
@@ -289,31 +328,30 @@ function FolderCard({
 }) {
   const t = useT();
   const actions = useLibraryActions();
-  const select = useContext(CardSelectionContext);
   const selectKey = `folder:${folder.id}`;
-  // While selecting, the caption selects like the card above it rather than opening the folder.
-  const selecting = select && select.selection.size > 0;
+  const select = useCardSelection(selectKey);
   return (
     <div>
       <CardFrame
         selectKey={selectKey}
         label={folder.name}
         onOpen={() => actions.openFolder(folder.id)}
-        menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" />}
+        menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" className={PLAIN_MENU} />}
         className={CARD_SURFACE}
       >
         <div
           className="flex aspect-square items-center justify-center"
           style={{ minHeight: CARD_MIN_HEIGHT }}
         >
-          {/* 4.4's folder draws smaller: 30px matches 4.1's at 28px. */}
-          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7.5" />
+          {/* 4.4's folder draws smaller: 28px matches 4.1's at 26px. */}
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7" />
         </div>
       </CardFrame>
       <button
         type="button"
+        // While selecting, the caption selects like the card above it rather than opening the folder.
         onClick={(event) =>
-          selecting ? select.toggle(selectKey, event.shiftKey) : actions.openFolder(folder.id)
+          select?.selecting ? select.toggle(event.shiftKey) : actions.openFolder(folder.id)
         }
         className="mt-2 block w-full px-1 text-left"
       >
@@ -322,36 +360,57 @@ function FolderCard({
       </button>
     </div>
   );
-}
+});
 
 const CARD_ROW_GAP = "gap-y-6";
-// gap-5 (Masonry) and gap-x-5 (CardGrid) at 100%.
 const CARD_COLUMN_GAP_PX = 20;
+const PICTURE_GAP_PX = 8;
 
-function useCardColumns(container: RefObject<HTMLDivElement | null>): number {
-  const { minWidth, max, wideMinWidth } = CARD_COLUMNS[useLibrarySettingsStore((s) => s.cardSize)];
-  return useColumnCount(container, minWidth, max, CARD_COLUMN_GAP_PX, wideMinWidth);
+function useCardColumns(container: RefObject<HTMLDivElement | null>, pictures = false): number {
+  const { minWidth, max, wideMinWidth } = (pictures ? PICTURE_COLUMNS : CARD_COLUMNS)[
+    useLibrarySettingsStore((s) => s.cardSize)
+  ];
+  const gap = pictures ? PICTURE_GAP_PX : CARD_COLUMN_GAP_PX;
+  return useColumnCount(container, minWidth, max, gap, wideMinWidth);
 }
+
+const USUAL_CARD = { width: 250, gap: 20 };
 
 export function Masonry<T>({
   items,
   getKey,
   render,
+  ratio,
+  pictures = false,
 }: {
   items: T[];
   getKey: (item: T) => string;
-  render: (item: T) => ReactNode;
+  render: (item: T, index: number) => ReactNode;
+  ratio?: (item: T) => number;
+  pictures?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
-  const columns = useCardColumns(container);
-  const buckets: T[][] = Array.from({ length: columns }, () => []);
-  items.forEach((item, index) => buckets[index % columns]!.push(item));
+  const columns = useCardColumns(container, pictures);
+  const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
+  const keys = items.map(getKey).join("\n");
+  const spots = useMemo(
+    () =>
+      intoColumns(
+        items.map((item) => USUAL_CARD.width / tileRatio(square ? 1 : (ratio?.(item) ?? 1))),
+        columns,
+        USUAL_CARD.gap,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [keys, columns, square],
+  );
+  const buckets: [T, number][][] = Array.from({ length: columns }, () => []);
+  items.forEach((item, index) => buckets[spots[index]!.column]!.push([item, index]));
   return (
-    <div ref={container} className="flex items-start gap-5">
+    <div ref={container} className={cn("flex items-start", pictures ? "gap-2" : "gap-5")}>
       {buckets.map((bucket, column) => (
-        <div key={column} className={cn("flex min-w-0 flex-1 flex-col", CARD_ROW_GAP)}>
-          {bucket.map((item) => (
-            <div key={getKey(item)}>{render(item)}</div>
+        <div key={column} className={cn("flex min-w-0 flex-1 flex-col", pictures ? "gap-y-2" : CARD_ROW_GAP)}>
+          {bucket.map(([item, index]) => (
+            <div key={getKey(item)}>{render(item, index)}</div>
           ))}
         </div>
       ))}
@@ -402,7 +461,7 @@ export function ItemTile({ item }: { item: LibraryItem }) {
   if (hasThumbnail(item)) {
     return (
       <div className="size-9 shrink-0 overflow-hidden rounded-md border border-border/60 bg-muted [&_img]:size-9 [&_img]:object-cover [&_img]:object-top">
-        <ImageThumb item={item} />
+        <ImageThumb item={item} square={true} />
       </div>
     );
   }

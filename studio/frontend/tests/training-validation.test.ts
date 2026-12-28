@@ -12,6 +12,8 @@ registerBundlerResolver();
 const { validateS3Source, validateTrainingConfig } = await import(
   "../src/features/training/lib/validation.ts"
 );
+const { CPT_TARGET_MODULES, TARGET_MODULES, toggleCptTargetModule } =
+  await import("../src/config/training.ts");
 
 const validConfig = {
   selectedModel: "org/model",
@@ -33,6 +35,7 @@ const validConfig = {
   isDatasetAudio: false,
   loraVariant: "rslora" as const,
   trainingMethod: "qlora" as const,
+  targetModules: [...CPT_TARGET_MODULES],
 } as TrainingConfigState;
 
 test("training validation rejects non-positive learning rates", () => {
@@ -162,6 +165,82 @@ test("training validation enforces the CPT embedding learning-rate range", () =>
       ...validConfig,
       trainingMethod: "qlora",
       embeddingLearningRate: 0,
+    }),
+    { ok: true, errorKey: null },
+  );
+});
+
+test("CPT does not start with only embed_tokens and lm_head selected", () => {
+  const embeddingOnly = TARGET_MODULES.reduce(
+    (modules, module) => toggleCptTargetModule(modules, module),
+    [...CPT_TARGET_MODULES],
+  );
+  assert.deepEqual(embeddingOnly, ["embed_tokens", "lm_head"]);
+  for (const targetModules of [
+    embeddingOnly,
+    ["lm_head"],
+    ["model.embed_tokens"],
+    [],
+  ]) {
+    assert.deepEqual(
+      validateTrainingConfig({
+        ...validConfig,
+        trainingMethod: "cpt",
+        targetModules,
+      }),
+      {
+        ok: false,
+        errorKey: "studio.training.validation.cptLoraTargetRequired",
+      },
+    );
+  }
+  for (const targetModules of [
+    ["q_proj", "embed_tokens", "lm_head"],
+    ["embed_tokens", "lm_head", "q_proj"],
+    ["all-linear", "embed_tokens"],
+    ["down_proj"],
+  ]) {
+    assert.deepEqual(
+      validateTrainingConfig({
+        ...validConfig,
+        trainingMethod: "cpt",
+        targetModules,
+      }),
+      { ok: true, errorKey: null },
+    );
+  }
+  assert.deepEqual(
+    validateTrainingConfig({ ...validConfig, targetModules: ["lm_head"] }),
+    { ok: true, errorKey: null },
+  );
+  for (const embedding of [
+    { isEmbeddingModel: true },
+    { modelType: "embeddings" as const },
+  ]) {
+    assert.deepEqual(
+      validateTrainingConfig(
+        {
+          ...validConfig,
+          ...embedding,
+          trainingMethod: "cpt",
+          targetModules: ["embed_tokens"],
+        },
+        "linux",
+      ),
+      { ok: true, errorKey: null },
+    );
+  }
+});
+
+test("CPT continuing a local adapter with only embed_tokens and lm_head still starts", () => {
+  assert.deepEqual(
+    validateTrainingConfig({
+      ...validConfig,
+      selectedModel: "/home/me/outputs/cpt-adapter",
+      modelLocalPath: "/home/me/outputs/cpt-adapter",
+      modelFormat: "adapter",
+      trainingMethod: "cpt",
+      targetModules: ["embed_tokens", "lm_head"],
     }),
     { ok: true, errorKey: null },
   );

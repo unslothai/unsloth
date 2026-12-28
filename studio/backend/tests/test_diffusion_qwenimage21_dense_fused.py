@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 dense SwiGLU gate / value GEMM fusion (CPU stand-ins with the diffusers class names)."""
-
 from __future__ import annotations
 
 import pytest
@@ -14,8 +12,6 @@ from core.inference import diffusion_qwenimage21_dense_fused as dfu  # noqa: E40
 
 
 class QwenImage21SwiGLUFeedForward(nn.Module):
-    """diffusers' module, same attributes and forward."""
-
     def __init__(self, hidden_size: int, mlp_hidden_size: int):
         super().__init__()
         self.proj = nn.Linear(hidden_size, mlp_hidden_size, bias = False)
@@ -71,7 +67,6 @@ def test_fused_matches_stock_and_shares_storage():
     with torch.no_grad():
         out = m(x)
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
-    # no second parameter set: the model's parameter bytes are unchanged
     assert sum(p.numel() for p in m.parameters()) == 2 * (3 * 96 * 32)
 
 
@@ -103,16 +98,14 @@ def test_swapped_parts_fall_back_to_the_stock_forward():
     x = torch.randn(2, 4, 32)
     dfu.install(m)
     b = m.blocks[0]
-    b.gate_layer = nn.Linear(32, 96, bias = False)  # e.g. an adapter wrapper replacing the module
+    b.gate_layer = nn.Linear(32, 96, bias = False)
     assert dfu._intact(b) is None
     with torch.no_grad():
         got = b(x)
         want = b.out(b.activation_fn(b.gate_layer(x)) * b.proj(x))
     torch.testing.assert_close(got, want)
     b2 = m.blocks[1]
-    b2.proj.weight = nn.Parameter(
-        b2.proj.weight.detach().clone(), requires_grad = False
-    )  # a new parameter
+    b2.proj.weight = nn.Parameter(b2.proj.weight.detach().clone(), requires_grad = False)
     assert dfu._intact(b2) is None
 
 
@@ -148,7 +141,7 @@ def test_declines(monkeypatch, why):
         assert not any(n.values())
         assert not any(dfu.is_installed(x) for x in m.modules())
     else:
-        assert n["gate_up"] == 1  # the other block still fuses
+        assert n["gate_up"] == 1
         assert not dfu.is_installed(b)
 
 
@@ -157,7 +150,7 @@ def test_weights_off_the_gpu_defer_to_the_first_call(monkeypatch):
     monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cuda",))
     assert dfu.install(m) is None
     assert not any(dfu.is_installed(x) for x in m.modules())
-    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu",))  # "placed" before the first forward
+    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu",))  # Placed before the first forward.
     with torch.no_grad():
         m(torch.randn(1, 2, 32))
     assert all(dfu.is_installed(b) for b in m.blocks)
@@ -306,8 +299,8 @@ def test_cfg_replica_drops_source_records_and_fuses_its_own(monkeypatch):
     for b in replica.blocks:
         rec = b.__dict__[dfu._FF_ATTR]
         ptr = rec[0].untyped_storage().data_ptr()
-        assert ptr not in src_ptrs  # not the source's fused copy
-        assert b.gate_layer.weight.untyped_storage().data_ptr() == ptr  # the replica's own views
+        assert ptr not in src_ptrs
+        assert b.gate_layer.weight.untyped_storage().data_ptr() == ptr
         assert dfu._intact(b) is not None
     fused = q21f._qkv_intact(replica.attn)
     assert fused is not None
@@ -332,12 +325,10 @@ def test_cfg_replica_rebuild_frees_the_copied_parts(monkeypatch):
     orig = dfu.rebuild_replica
 
     def spy(source, replica):
-        refs = [
-            weakref.ref(b.gate_layer.weight) for b in replica.blocks
-        ]  # the copies the deepcopy made
+        refs = [weakref.ref(b.gate_layer.weight) for b in replica.blocks]
         out = orig(source, replica)
         gc.collect()
-        # still inside _copy_module: nothing but its memo could keep the replaced copies alive here
+        # Inside _copy_module, only its memo could keep the replaced copies alive here.
         alive_after_rebuild.extend(r() is not None for r in refs)
         return out
 
@@ -345,3 +336,145 @@ def test_cfg_replica_rebuild_frees_the_copied_parts(monkeypatch):
     replica = mg._copy_module(m, torch.device("cpu"))
     assert alive_after_rebuild == [False] * len(replica.blocks)
     assert all(dfu._intact(b) is not None for b in replica.blocks)
+
+
+def _native(
+    linear,
+    act_int8 = True,
+    group = 16,
+):
+    from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
+    return native_linear_class()(linear, NATIVE_INT8, act_int8 = act_int8, rot_group = group)
+
+
+class QwenImage21Attention(nn.Module):
+    def __init__(
+        self,
+        dim = 64,
+        bias = True,
+    ):
+        super().__init__()
+        self.to_q = nn.Linear(dim, dim, bias = bias)
+        self.to_k = nn.Linear(dim, dim, bias = bias)
+        self.to_v = nn.Linear(dim, dim, bias = bias)
+
+
+def _native_model(
+    act_int8 = True,
+    dim = 64,
+    group = 16,
+):
+    m = QwenImage21Transformer2DModel(dim = dim).to(torch.bfloat16).eval()
+    m.attn = QwenImage21Attention(dim).to(torch.bfloat16)
+    for b in m.blocks:
+        for name in ("gate_layer", "proj", "out"):
+            setattr(b, name, _native(getattr(b, name), act_int8, group))
+    for name in ("to_q", "to_k", "to_v"):
+        setattr(m.attn, name, _native(getattr(m.attn, name), act_int8, group))
+    return m
+
+
+def _int8_rows(lin, x):
+    x2 = x.reshape(-1, lin.in_features)
+    if lin.rot_group:
+        x2 = lin._rotate(x2)
+    return lin._int_mm_rows(x2)
+
+
+def test_native_int8_fusion_is_exact_and_shares_the_codes(monkeypatch):
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    monkeypatch.setattr(q21f, "_patch_prepare", lambda logger = None: True)
+    m = _native_model()
+    x = torch.randn(40, 64, dtype = torch.bfloat16)
+    with torch.no_grad():
+        ref_ff = [
+            torch.cat([_int8_rows(b.gate_layer, x), _int8_rows(b.proj, x)], -1) for b in m.blocks
+        ]
+        ref_qkv = torch.cat(
+            [_int8_rows(getattr(m.attn, n), x) for n in ("to_q", "to_k", "to_v")], -1
+        )
+        ref_fwd = [b(x) for b in m.blocks]
+    codes_before = sum(t.numel() for t in m.buffers() if t.dtype == torch.int8)
+    assert dfu.install(m) == {"gate_up": 2, "qkv": 1}
+    with torch.no_grad():
+        for b, want, want_fwd in zip(m.blocks, ref_ff, ref_fwd):
+            fused = dfu._intact(b)
+            assert fused is not None and fused.out_features == 2 * 192
+            assert (
+                b.gate_layer.weight_q.untyped_storage().data_ptr()
+                == fused.weight_q.untyped_storage().data_ptr()
+            )
+            assert (
+                b.proj.weight_q.untyped_storage().data_ptr()
+                == fused.weight_q.untyped_storage().data_ptr()
+            )
+            assert torch.equal(_int8_rows(fused, x), want)
+            assert torch.equal(b(x), want_fwd)
+        qkv = q21f._qkv_intact(m.attn)
+        assert qkv is not None and qkv.out_features == 3 * 64
+        assert torch.equal(_int8_rows(qkv, x), ref_qkv)
+        assert torch.equal(
+            qkv.bias.float(),
+            torch.cat([m.attn.to_q.bias, m.attn.to_k.bias, m.attn.to_v.bias]).float(),
+        )
+    assert sum(t.numel() for t in m.buffers() if t.dtype == torch.int8) == codes_before
+    dfu.uninstall(m)
+    assert q21f._qkv_intact(m.attn) is None and dfu._intact(m.blocks[0]) is None
+
+
+def test_native_int8_reloaded_part_falls_back(monkeypatch):
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    monkeypatch.setattr(q21f, "_patch_prepare", lambda logger = None: True)
+    m = _native_model()
+    dfu.install(m)
+    b = m.blocks[0]
+    b.proj.weight_q = (
+        b.proj.weight_q.clone()
+    )  # load_state_dict(assign=True) / a move replaced the buffer
+    assert dfu._intact(b) is None
+    x = torch.randn(3, 64, dtype = torch.bfloat16)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            b(x), b.out(b.activation_fn(b.gate_layer(x)) * b.proj(x)), rtol = 0, atol = 0
+        )
+    m.attn.to_k.weight_q = m.attn.to_k.weight_q.clone()
+    assert q21f._qkv_intact(m.attn) is None
+
+
+@pytest.mark.parametrize("why", ["weight_only", "mixed", "hook", "group"])
+def test_native_int8_declines(monkeypatch, why):
+    from core.inference import diffusion_qwenimage21_fused as q21f
+
+    monkeypatch.setattr(q21f, "_patch_prepare", lambda logger = None: True)
+    m = _native_model(act_int8 = why != "weight_only")
+    b = m.blocks[0]
+    if why == "mixed":
+        b.proj = nn.Linear(64, 192, bias = False).to(torch.bfloat16)
+        m.attn.to_v = nn.Linear(64, 64).to(torch.bfloat16)
+    elif why == "hook":
+        b.proj.register_forward_hook(lambda *a: None)
+        m.attn.to_v.register_forward_pre_hook(lambda *a: None)
+    elif why == "group":
+        b.proj = _native(nn.Linear(64, 192, bias = True).to(torch.bfloat16), True, 64)
+        m.attn.to_v = _native(nn.Linear(64, 64).to(torch.bfloat16), True, 64)
+    out = dfu.install(m)
+    assert dfu._intact(b) is None
+    assert q21f._qkv_intact(m.attn) is None
+    if why == "weight_only":
+        assert out == {"gate_up": 0, "qkv": 0}
+    else:
+        assert out == {"gate_up": 1, "qkv": 0}
+
+
+def test_native_int8_compiles_without_graph_breaks():
+    m = _native_model()
+    dfu.install(m)
+    torch._dynamo.reset()
+    try:
+        explain = torch._dynamo.explain(m.blocks[0])(torch.randn(2, 4, 64, dtype = torch.bfloat16))
+    finally:
+        torch._dynamo.reset()
+    assert explain.graph_break_count == 0
+    assert explain.graph_count == 1

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real handler and drafter resolver; the MTP reserve must follow the is_mtp_model precondition."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,7 +27,6 @@ from core.inference.llama_cpp import _pick_mtp  # noqa: E402
 
 PLATFORMS = ("linux", "wsl", "win32", "darwin")
 
-# MLA with no MTP head: the shape that was charged a duplicate KV.
 _MLA_NO_HEAD = {
     "context_length": 131072,
     "block_count": 62,
@@ -99,8 +96,9 @@ def _call_route(
     swa_full: bool | None = None,
     no_mmproj_offload: bool | None = None,
     tensor_parallel: bool = False,
+    cache_type_kv: str | None = None,
+    caps: dict | None = None,
 ):
-    """Drive the real handler with the quant already resolved to *path*."""
     monkeypatch.setattr(
         models_routes,
         "_resolve_quant_gguf",
@@ -112,14 +110,14 @@ def _call_route(
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
-        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token}),
+        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token, **(caps or {})}),
     )
     return asyncio.run(
         models_routes.get_kv_cache_estimate(
             repo_id = repo_id,
             quant = "Q4_K_M",
             n_ctx = n_ctx,
-            cache_type_kv = None,
+            cache_type_kv = cache_type_kv,
             n_parallel = n_parallel,
             speculative_type = speculative_type,
             spec_draft_n_max = spec_draft_n_max,
@@ -147,7 +145,6 @@ def _call_std_route(
     weights_bytes = 4096,
     **kwargs,
 ):
-    """_call_route with the fixed repo and weight size shared by every case below."""
     return _call_route(
         *args,
         repo_id = repo_id,
@@ -158,8 +155,6 @@ def _call_std_route(
 
 
 class TestMtpReserveFollowsTheLoader:
-    """The reserve is charged only when the loader could run MTP."""
-
     @pytest.mark.parametrize("mode", ["mtp", "auto", "mtp+ngram"])
     def test_headless_mla_is_not_charged_a_duplicate_kv(self, monkeypatch, tmp_path, mode):
         gguf = _write_gguf(tmp_path / "plain-model-Q4_K_M.gguf", _MLA_NO_HEAD)
@@ -176,7 +171,6 @@ class TestMtpReserveFollowsTheLoader:
         )
 
     def test_embedded_head_is_still_charged(self, monkeypatch, tmp_path):
-        """The gate must not suppress a model that genuinely runs MTP."""
         fields = dict(_MLA_NO_HEAD)
         fields["nextn_predict_layers"] = 1
         gguf = _write_gguf(tmp_path / "headed-Q4_K_M.gguf", fields)
@@ -188,8 +182,42 @@ class TestMtpReserveFollowsTheLoader:
         )
         assert out["spec_bytes"] and out["spec_bytes"] > 0
 
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, monkeypatch, tmp_path, confirmed):
+        """The draft cache type is mirrored only on a build with both draft cache flags."""
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "headed-Q4_K_M.gguf", fields)
+        caps = {"found": True}
+        if confirmed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        seen = []
+        real = LlamaCppBackend._estimate_mtp_overhead_bytes
+
+        def record(self, *args, **kwargs):
+            seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(LlamaCppBackend, "_estimate_mtp_overhead_bytes", record)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: True)
+        )
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/headed",
+            speculative_type = "mtp",
+            cache_type_kv = "q4_0",
+            caps = caps,
+        )
+        assert out["spec_bytes"]
+        assert seen and set(seen) == {("q4_0", "q4_0") if confirmed else (None, None)}, seen
+
     def test_ngram_costs_nothing(self, monkeypatch, tmp_path):
-        """ngram drafts from generated text, so it holds no VRAM."""
         gguf = _write_gguf(tmp_path / "plain-Q4_K_M.gguf", _MLA_NO_HEAD)
         out = _call_std_route(
             monkeypatch,
@@ -212,10 +240,38 @@ class TestMtpReserveFollowsTheLoader:
         )
         assert out["spec_bytes"] is None
 
+    @pytest.mark.parametrize(
+        "mode, tag, fixed_lib, charged",
+        [
+            ("auto", "b13171-mix-8dc11a8", False, False),
+            ("auto", "b13171-mix-0000000", False, True),
+            ("auto", "b13500-mix-0000000", False, False),
+            ("auto", "b13500-mix-0000000", True, True),
+            ("auto", "b13500", False, True),
+            ("mtp", "b13171-mix-8dc11a8", False, True),
+        ],
+    )
+    def test_nemochonk_on_the_crashing_prebuilt(
+        self, monkeypatch, tmp_path, mode, tag, fixed_lib, charged
+    ):
+        import core.inference.llama_cpp as lc
+        import utils.llama_cpp_freshness as freshness
+
+        monkeypatch.setattr(freshness, "read_install_marker", lambda _b: {"release_tag": tag})
+        monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_mtp_fix", lambda _b: fixed_lib)
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "NemoChonk-Q4_K_M.gguf", fields, arch = "nemochonk")
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/NemoChonk",
+            speculative_type = mode,
+        )
+        assert bool(out["spec_bytes"]) is charged, out["spec_bytes"]
+
 
 class TestDrafterDiscoveryMatchesTheLoader:
-    """_resolve_mtp_drafter must name the file _pick_mtp names."""
-
     @staticmethod
     def _snapshot(tmp_path: Path) -> Path:
         """An HF cache snapshot, the layout _companion_snapshot_sibling expects."""
@@ -251,8 +307,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got != str(main)
 
     def test_nested_mtp_subdir_copy_is_used_when_no_root_mirror(self, tmp_path):
-        """_cached_repo_mtp_drafter reuses such a copy offline, so skipping it here gave a
-        cached user speculation and a fresh one none."""
+        """_cached_repo_mtp_drafter reuses a nested MTP copy offline, so a fresh resolve must find it too."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         nested = _write_gguf(snap / "MTP" / "mtp-model-Q8_0.gguf", _MLA_NO_HEAD)
@@ -261,8 +316,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(nested)
 
     def test_nested_fallback_prefers_q8_over_bf16(self, tmp_path):
-        """bf16 sorts first by name and is the worst head: larger and slower,
-        because a draft step is dominated by the LM head."""
+        """BF16 sorts first but is the worst draft head: larger and slower."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "MTP" / "mtp-model-BF16.gguf", _MLA_NO_HEAD)
@@ -281,7 +335,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(full)
 
     def test_precision_outranks_the_shared_preference(self, tmp_path):
-        """Q8_0 first: a shared bf16 head is larger and slower than a full Q8_0 one."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         q8 = _write_gguf(snap / "MTP" / "mtp-model-Q8_0.gguf", _MLA_NO_HEAD)
@@ -300,7 +353,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got is None, f"billed a sidecar the load will not fetch: {got} ({size} bytes)"
 
     def test_nested_fallback_is_skipped_for_a_qwen4exp_with_its_own_head(self, tmp_path):
-        """Not the whole gate: a qwen4exp GGUF with the block kept needs no sidecar."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(
             snap / "model-Q4_K_M.gguf",
@@ -313,8 +365,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got is None
 
     def test_a_zero_head_count_still_takes_the_nested_fallback(self, tmp_path):
-        """Qwen3.8-27B writes the key on every quant and sets it to 0 on the four
-        with no head, so presence of the key must not read as a head."""
+        """Qwen3.8-27B writes the key as 0 on headless quants, so its presence does not mean a head."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(
             snap / "model-UD-IQ1_S.gguf",
@@ -348,8 +399,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(companion)
 
     def test_a_non_drafter_parked_under_mtp_is_not_launched(self, tmp_path):
-        """Everything under MTP/ classifies as a drafter, which is too broad for choosing
-        what to launch: an mmproj or an imatrix would be handed to --model-draft."""
+        """Everything under MTP/ classifies as a drafter, which is too broad for choosing --model-draft."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "MTP" / "mmproj-BF16.gguf", _MLA_NO_HEAD)
@@ -360,8 +410,7 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got is None, f"would launch a non-drafter as the draft model: {got} ({size} bytes)"
 
     def test_the_older_mtp_suffix_naming_still_resolves(self, tmp_path):
-        """Gemma 4 published <model>-MTP.gguf before the mtp- prefix, and the
-        local scan still accepts it, so the hub path must too."""
+        """Gemma 4 published <model>-MTP.gguf, which the local scan accepts, so the hub path must too."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         old = _write_gguf(snap / "MTP" / "model-Q8_0-MTP.gguf", _MLA_NO_HEAD)
@@ -370,8 +419,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(old)
 
     def test_an_incomplete_nested_split_does_not_shadow_a_complete_head(self, tmp_path):
-        """Half a shard set is unusable, and ranked first then rejected it would disable
-        speculation with a usable lower-ranked head present."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "MTP" / "mtp-model-Q8_0-00001-of-00002.gguf", _MLA_NO_HEAD)
@@ -381,7 +428,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(complete)
 
     def test_a_complete_nested_split_is_still_chosen(self, tmp_path):
-        """The filter drops incomplete sets, not split sets."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         first = _write_gguf(snap / "MTP" / "mtp-model-Q8_0-00001-of-00002.gguf", _MLA_NO_HEAD)
@@ -392,8 +438,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(first)
 
     def test_an_incomplete_root_split_falls_through_to_the_nested_tier(self, tmp_path):
-        """The root tier returns early, so an incomplete root set used to hide a
-        usable nested head and leave the load with no drafter at all."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD, arch = "qwen4exp")
         _write_gguf(snap / "mtp-model-Q8_0-00001-of-00002.gguf", _MLA_NO_HEAD)
@@ -423,12 +467,10 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(real), f"AppleDouble shadow billed as the drafter: {got}"
 
     def test_uppercase_extension_is_recognised(self, tmp_path):
-        """Case-insensitive filesystems (Windows, APFS) can hand back .GGUF."""
         assert _pick_mtp(["MTP-Model.GGUF"]) == "MTP-Model.GGUF"
 
     def test_picker_ordering_is_platform_independent(self):
-        """sorted() over Path is case-folded on Windows and not on POSIX;
-        _pick_mtp sorts relative strings, so every host agrees."""
+        """sorted() over Path is case-folded on Windows but not POSIX, so _pick_mtp sorts strings."""
         listing = ["mtp-b.gguf", "MTP-a.gguf", "model.gguf"]
         assert _pick_mtp(listing) == _pick_mtp(list(reversed(listing)))
 
@@ -443,7 +485,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert got == str(companion)
 
     def test_broken_symlink_is_skipped_not_billed(self, tmp_path):
-        """HF snapshots are symlinks into blobs/; an interrupted download dangles."""
         snap = self._snapshot(tmp_path)
         main = _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD)
         (snap / "mtp-model.gguf").symlink_to(snap / "blobs" / "missing")
@@ -452,7 +493,6 @@ class TestDrafterDiscoveryMatchesTheLoader:
         assert (got, size) == (None, 0)
 
     def test_live_symlink_reports_the_target_size(self, tmp_path):
-        """The real HF cache layout: snapshot entry -> blob."""
         snap = self._snapshot(tmp_path)
         blobs = snap.parent.parent / "blobs"
         blobs.mkdir(parents = True)
@@ -474,11 +514,7 @@ if __name__ == "__main__":
 
 
 class TestTheEstimateMatchesTheConfiguredLoad:
-    """Settings a user can save must reach the estimator: each is a term the load planner
-    forwards and this route did not, so the bar reported a fit for a heavier launch."""
-
     def test_saved_context_checkpoints_are_priced(self, monkeypatch, tmp_path):
-        """Each checkpoint is an SWA snapshot per slot, so this is not small."""
         fields = {
             "context_length": 131072,
             "block_count": 48,
@@ -510,7 +546,6 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         ), "saved ctx_checkpoints did not reach the KV estimator"
 
     def test_draft_depth_is_priced_on_a_hybrid_mamba_target(self, monkeypatch, tmp_path):
-        """The rollback copies dominate the reserve; the zero default omits them."""
         fields = {
             "context_length": 131072,
             "block_count": 48,
@@ -555,7 +590,6 @@ class TestTheEstimateMatchesTheConfiguredLoad:
     def test_a_split_drafter_is_billed_for_every_shard(self, tmp_path):
         snap = TestDrafterDiscoveryMatchesTheLoader._snapshot(tmp_path)
         _write_gguf(snap / "model-Q4_K_M.gguf", _MLA_NO_HEAD)
-        # A two-shard companion. llama-server opens shard 1 and reserves both.
         one = snap / "mtp-model-00001-of-00002.gguf"
         two = snap / "mtp-model-00002-of-00002.gguf"
         _write_gguf(one, _MLA_NO_HEAD)
@@ -568,7 +602,6 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         ), f"billed {size} bytes, which is shard 1 alone rather than the family"
 
     def test_a_dspark_or_dflash_mode_reports_its_reserve_unpriced(self, monkeypatch, tmp_path):
-        """Rather than a fit that omits the launch's largest allocation."""
         gguf = _write_gguf(tmp_path / "plain-Q4_K_M.gguf", _MLA_NO_HEAD)
         for mode in ("dspark", "dflash"):
             out = _call_std_route(
@@ -610,9 +643,27 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         )
         assert off["projector_bytes"] is None, "vision off must free the projector"
 
+    def test_an_imported_split_model_charges_its_root_projector(self, monkeypatch, tmp_path):
+        from storage import studio_db
+
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(studio_db, "_schema_ready", set())
+        monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+        model_dir = tmp_path / "Vision-GGUF"
+        quant_dir = model_dir / "Vision-Q4_K_M"
+        gguf = _write_gguf(quant_dir / "Vision-Q4_K_M-00001-of-00002.gguf", _MLA_NO_HEAD)
+        (model_dir / "mmproj-Vision-F16.gguf").write_bytes(b"\x00" * 800_000)
+        try:
+            studio_db.add_scan_folder(str(model_dir))
+            out = _call_std_route(monkeypatch, path = gguf, repo_id = str(quant_dir), is_local = True)
+        finally:
+            studio_db.close_wal_keeper()
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        assert out["projector_bytes"] == int(800_000 * LlamaCppBackend._MMPROJ_VRAM_SAFETY)
+
     def test_a_host_pinned_projector_is_not_charged_to_the_card(self, monkeypatch, tmp_path):
-        """``--no-mmproj-offload`` keeps vision ON with the projector in HOST memory, and
-        the frontend adds ``projectorBytes`` onto its GPU weights segment regardless."""
+        """--no-mmproj-offload keeps vision on with the projector in host memory."""
         gguf = _write_gguf(tmp_path / "vision-Q4_K_M.gguf", _MLA_NO_HEAD)
         (tmp_path / "mmproj-F16.gguf").write_bytes(b"\x00" * 800_000)
 
@@ -638,8 +689,6 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         assert pinned["kv_bytes"] and pinned["kv_bytes"] > 0
 
     def test_an_inherited_host_pin_is_not_charged_to_the_card_either(self, monkeypatch, tmp_path):
-        """The environment alone puts the projector in host memory, so reading only what
-        was ASKED left projectorBytes populated where nothing was asked."""
         gguf = _write_gguf(tmp_path / "vision-Q4_K_M.gguf", _MLA_NO_HEAD)
         (tmp_path / "mmproj-F16.gguf").write_bytes(b"\x00" * 800_000)
 
@@ -673,8 +722,7 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         assert plain["projector_bytes"], "an unasked, uninherited projector is on the card"
 
     def test_flash_attention_off_cannot_take_a_tensor_split(self):
-        """llama.cpp refuses the pair, so the loader falls back to a layer split and
-        pricing the tensor placement charges buffers to a card count nothing uses."""
+        """llama.cpp refuses tensor split with flash attention off, so the loader falls back to layer split."""
         from routes.models import _tensor_split_can_launch
 
         assert _tensor_split_can_launch(True, False) is False
@@ -685,8 +733,7 @@ class TestTheEstimateMatchesTheConfiguredLoad:
         assert _tensor_split_can_launch(False, False) is False
 
     def test_the_downgrade_reaches_the_breakdown_and_the_floor(self):
-        """The boolean alone does not reach them: the breakdown re-resolves the split
-        through a helper that reads an inherited LLAMA_ARG_SPLIT_MODE=tensor too."""
+        """The breakdown re-resolves the split and also reads an inherited LLAMA_ARG_SPLIT_MODE=tensor."""
         import inspect
 
         from routes import models as models_module
@@ -719,8 +766,7 @@ class TestTheEstimateMatchesTheConfiguredLoad:
 
 
 class TestHostMemoryIsNotChargedToTheCard:
-    """Context checkpoints live in host heap, so a VRAM bar must be able to exclude them:
-    without ``kv_checkpoint_bytes`` it warns OOM over memory that never reaches the GPU."""
+    """Context checkpoints live in host heap, so a VRAM bar must be able to exclude them."""
 
     def test_checkpoints_are_reported_as_their_own_share(self, monkeypatch, tmp_path):
         gguf = _write_gguf(tmp_path / "swa-model-Q4_K_M.gguf", _SWA_MODEL)
@@ -738,7 +784,6 @@ class TestHostMemoryIsNotChargedToTheCard:
         )
         share = with_checkpoints["kv_checkpoint_bytes"]
         assert share, "checkpoints were requested but no host share was reported"
-        # By difference against a call with none, as the load planner derives it.
         assert share == with_checkpoints["kv_bytes"] - without["kv_bytes"]
         # A SHARE of kv_bytes, not a figure beside it: an existing caller reads it that way.
         assert share < with_checkpoints["kv_bytes"]
@@ -760,10 +805,6 @@ class TestHostMemoryIsNotChargedToTheCard:
 
 
 class TestAutoAbstainsOverASidecar:
-    """Auto promotes to DSpark or DFlash when the model ships one, so the route must say
-    the reserve is unpriced rather than chart a total without it. Asserted on the OUTCOME: an
-    earlier guard raised NameError into the surrounding except and showed nothing."""
-
     def _call(self, monkeypatch, tmp_path, *, sidecar: str | None, supports: bool):
         model_dir = tmp_path / "local-model"
         gguf = _write_gguf(model_dir / "model-Q4_K_M.gguf", _MLA_NO_HEAD)
@@ -831,9 +872,7 @@ class TestAutoAbstainsOverASidecar:
 
 
 class TestThePlannerFiguresArrive:
-    """The route delegates to the load planner inside a try/except, which earlier versions
-    failed into silently and returned nulls reading as "not sizeable" rather than "the call
-    is broken", so these assert the figures are present for a model it can size."""
+    """The route swallows load planner errors into nulls, so assert the figures are present."""
 
     def test_the_planner_terms_are_populated(self, monkeypatch, tmp_path):
         model_dir = tmp_path / "planner-model"
@@ -878,10 +917,6 @@ class TestThePlannerFiguresArrive:
 
 
 class TestADirectGgufFileResolves:
-    """A custom or LM Studio entry whose path is the .gguf itself never goes
-    through variant selection, so there is no quant label to match. The file
-    names the weights on its own."""
-
     def test_a_direct_file_is_its_own_resolution(self, tmp_path):
         gguf = _write_gguf(tmp_path / "some-model-Q4_K_M.gguf", _PLAIN_GQA)
         path, size = models_routes._resolve_quant_gguf(str(gguf), "", True)
@@ -899,10 +934,6 @@ class TestADirectGgufFileResolves:
 
 
 class TestTheInheritedEnvironmentIsPriced:
-    """Studio can be launched with llama.cpp's own environment variables set, and
-    the child inherits them. The estimate has to price what the child will run,
-    not what the request said."""
-
     def test_an_inherited_context_beats_the_native_length(self, monkeypatch, tmp_path):
         # load_model drops an inherited context only when zero; a positive one sets the window.
         gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", _PLAIN_GQA)
@@ -921,7 +952,6 @@ class TestTheInheritedEnvironmentIsPriced:
         assert out["n_ctx"] == _PLAIN_GQA["context_length"]
 
     def test_an_inherited_cache_type_sizes_the_cache(self, monkeypatch, tmp_path):
-        # Pricing f16 while the child opens q8_0 contradicts the planner total.
         gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", _PLAIN_GQA)
         monkeypatch.delenv("LLAMA_ARG_CACHE_TYPE_K", raising = False)
         monkeypatch.delenv("LLAMA_ARG_CACHE_TYPE_V", raising = False)
@@ -962,8 +992,44 @@ class TestTheInheritedEnvironmentIsPriced:
         assert _call_std_route(monkeypatch, path = gguf)["inherited_device_pin"] is False
 
 
+class TestPooledEmbeddingAutoContext:
+    _POOLED = {**_SWA_MODEL, "context_length": 262144}
+
+    @pytest.mark.parametrize("pooling_type", [1, 2])
+    def test_auto_stops_at_the_pooled_batch_ceiling(self, monkeypatch, tmp_path, pooling_type):
+        from core.inference.llama_cpp import _POOLED_AUTO_MAX_CTX
+
+        gguf = _write_gguf(
+            tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": pooling_type}
+        )
+        auto = _call_std_route(monkeypatch, path = gguf, n_ctx = None)
+        typed = _call_std_route(monkeypatch, path = gguf, n_ctx = _POOLED_AUTO_MAX_CTX)
+        assert auto["n_ctx"] == _POOLED_AUTO_MAX_CTX
+        assert auto["native_context"] == 262144
+        assert auto["context_is_pinned"] is False
+        assert auto["kv_bytes"] == typed["kv_bytes"]
+
+    @pytest.mark.parametrize(
+        "fields, n_ctx, expected",
+        [
+            ({"pooling_type": 3}, None, 262144),
+            ({}, None, 262144),
+            ({"pooling_type": 1}, 32768, 32768),
+        ],
+    )
+    def test_last_pooling_chat_models_and_typed_contexts_are_unchanged(
+        self, monkeypatch, tmp_path, fields, n_ctx, expected
+    ):
+        gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", {**self._POOLED, **fields})
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = n_ctx)["n_ctx"] == expected
+
+    def test_an_inherited_context_is_unchanged(self, monkeypatch, tmp_path):
+        gguf = _write_gguf(tmp_path / "embed-Q4_K_M.gguf", {**self._POOLED, "pooling_type": 1})
+        monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "65536")
+        assert _call_std_route(monkeypatch, path = gguf, n_ctx = None)["n_ctx"] == 65536
+
+
 def test_the_shared_loggers_stub_is_still_a_package():
-    """The shared loggers stub needs __path__ or this module cannot be collected at all."""
     stub = test_kv_cache_estimation._loggers_stub
     search_path = list(getattr(stub, "__path__", ()) or ())
     assert search_path, (
@@ -971,7 +1037,6 @@ def test_the_shared_loggers_stub_is_still_a_package():
         "whichever test module installs it first makes every importer of "
         "loggers.media_progress uncollectable"
     )
-    # __path__ existing is not enough; it has to actually resolve the submodule.
     spec = importlib.machinery.PathFinder.find_spec("media_progress", search_path)
     assert spec is not None, (
         f"the stub's __path__ {search_path} does not contain media_progress; "

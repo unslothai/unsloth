@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A ``transformer_2 = None`` slot (Wan2.1, Wan2.2-TI2V-5B) must not make the stream pad None. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -50,7 +48,6 @@ def test_streamed_group_window_skips_an_empty_denoiser_slot(streamed):
 
 
 def test_an_unhooked_off_card_denoiser_still_reads_unknown(streamed):
-    # unhooked off-card weights stay unknown
     other = torch.nn.Linear(8, 8)
     pipe = types.SimpleNamespace(components = {"transformer": streamed, "transformer_2": other})
     assert dm.stream_window_pad_mib(pipe) is None

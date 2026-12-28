@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-forward carry of the next forward's first groups."""
-
 from __future__ import annotations
 
 import copy
@@ -136,7 +134,6 @@ def test_carry_wraps_onto_the_next_forwards_first_groups():
     pf.armed = True
     log.clear()
     _forward(pf, groups)
-    # the tail queued the next forward's first two groups; they stay on the device past end()
     assert _copies(log)[-2:] == ["a", "b"]
     assert pf.carried == {id(groups[0]), id(groups[1])}
     assert set(pf.ready) == pf.carried and pf.inflight_bytes == 20
@@ -161,12 +158,12 @@ def test_while_the_last_block_runs_only_one_group_is_carried():
     for g in groups[:-1]:
         pf.onload(g)
         pf.offload(g)
-        assert not pf.carried  # a block of this forward is still due: nothing carried
+        assert not pf.carried
     pf.onload(groups[-1])
-    # its activations are live: one group beside them, never the full depth
+    # Activations are live: carry one group, never the full depth.
     assert pf.carried == {id(groups[0])} and op.TAIL_CARRY_GROUPS == 1
     pf.offload(groups[-1])
-    # the forward's activations are freed: the rest of the depth follows
+    # Activations are freed, so the rest of the depth follows.
     assert pf.carried == {id(groups[0]), id(groups[1])}
     pf.end()
     assert set(pf.ready) == pf.carried and pf.peak_inflight_bytes <= pf.window
@@ -206,7 +203,7 @@ def test_final_step_carries_nothing_into_the_decode():
             if i == 2:
                 # the second-to-last step's carry is kept for the last step, which carries nothing on
                 assert not pf.armed and len(pf.carried) == 2
-        # decode runs here (inside the pipeline call): no streamed group is on the device
+        # decode runs here: no streamed group may be on the device
         assert not pf.ready and not pf.carried and pf.inflight_bytes == 0
     assert pf.stats["carried_hits"] == 6 and pf.stats.get("carried_dropped", 0) == 0
 
@@ -235,7 +232,7 @@ def test_step_count_from_the_pipeline_and_unknown_count_disarms():
         assert pf.armed and pf.carried
     pf2, groups2, _ = _cpu_prefetcher("abcdef", depth = 2)
     _forward(pf2, groups2)
-    pipe2 = _pipe(pf2)  # no _num_timesteps: the last step cannot be told apart
+    pipe2 = _pipe(pf2)  # no _num_timesteps: last step is unknown
     with op.cross_forward_render(pipe2):
         _forward(pf2, groups2)
         op.cross_forward_step(pipe2, 0)
@@ -344,7 +341,7 @@ def test_another_prefetcher_between_forwards_drops_and_stops_the_carry():
     with op.cross_forward_render(pipe):
         _forward(a, ga)
         assert a.carried
-        _forward(b, gb)  # a second denoiser runs next: a's carried copies would sit through it
+        _forward(b, gb)  # a second denoiser runs next
         assert a.interleaved and not a.carried and not a.ready
         for _ in range(2):
             _forward(b, gb)
@@ -371,9 +368,9 @@ def test_off_order_forward_drops_the_carry():
     pf.armed = True
     _forward(pf, groups)
     assert pf.carried
-    _forward(pf, groups, skip = "c")  # off the recorded order: re-recorded, nothing carried on
+    _forward(pf, groups, skip = "c")  # off the recorded order: re-recorded
     assert not pf.carried and not pf.ready and pf.inflight_bytes == 0
-    _forward(pf, groups, skip = "c")  # back on the (new) order: carries again
+    _forward(pf, groups, skip = "c")
     assert pf.carried
 
 
@@ -407,9 +404,6 @@ def test_resident_groups_are_not_carried():
     pf.armed = True
     _forward(pf, groups)
     assert pf.carried == {id(groups[1]), id(groups[2])}
-
-
-# CUDA: real diffusers stream group offload
 
 
 def _cuda():
@@ -475,7 +469,6 @@ def test_streamed_render_is_bit_identical_and_leaves_nothing_resident(sleep_cycl
         with op.cross_forward_render(pipe):
             got = run(net, lambda i: op.cross_forward_step(pipe, i, steps))
             torch.cuda.synchronize()
-            # where the decode runs: no streamed block left on the device
             assert all(b.weight.device.type == "cpu" for b in net.blocks)
             assert not pf.ready and not pf.carried and pf.inflight_bytes == 0
     assert torch.equal(got, want)
@@ -483,3 +476,13 @@ def test_streamed_render_is_bit_identical_and_leaves_nothing_resident(sleep_cycl
     assert pf.stats["carried_hits"] == pf.stats["carried"] > 0
     assert pf.stats["carried_hits"] == 2 * (forwards - (2 if cfg else 1))
     assert pf.stats["missed"] == 0 and pf.peak_inflight_bytes <= pf.window
+
+
+@pytest.mark.parametrize("carries, left", [(True, {"a", "b"}), (False, set())])
+def test_an_encoder_prefetcher_leaves_nothing_on_the_card_after_the_encode(carries, left):
+    pf, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    pf.carries = carries
+    _forward(pf, groups)
+    with op.cross_forward_render(_pipe(pf)):
+        _forward(pf, groups)
+        assert {pf.by_id[gid].name for gid in pf.ready} == left

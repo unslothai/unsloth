@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-Blackwell NVFP4 picks load INT8 (or Auto off NVIDIA); Blackwell and the kill switch keep today's behaviour."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,7 @@ def _profile(device, cap):
     if device == "cuda":
         return DeviceProfile("nvidia", (cap,))
     if device == "rocm":
-        # gfx versions come through the same call: RDNA 3 reads 11.x, which must never count as Blackwell.
+        # RDNA 3 reads gfx 11.x, which must never count as Blackwell.
         return DeviceProfile("rocm", ((11, 0),))
     return DeviceProfile(device, ())
 
@@ -60,7 +58,6 @@ def _pick(kind, tmp_path):
     if kind == "te":
         return "image", dict(model_path = "Qwen/Qwen-Image-2.1", text_encoder_quant = "nvfp4")
     if kind == "hosted_source":
-        # A family with a hosted NVFP4 prequant repo: the scheme decides which hosted file is fetched.
         return "image", dict(model_path = "Qwen/Qwen-Image-2.1", transformer_quant = "nvfp4")
     if kind == "hosted_repo":
         return "image", dict(model_path = "unsloth/Qwen-Image-2.1-NVFP4")
@@ -144,13 +141,12 @@ def test_kill_switch_restores_todays_request(monkeypatch, tmp_path, kind):
 
 
 def test_the_nvfp4_switch_off_keeps_the_400_for_an_nvfp4_scheme(monkeypatch, tmp_path):
-    """The master switch decides whether NVFP4 exists; the route never turns its 400 into a load."""
     _fake_device(monkeypatch, "cuda", (8, 9))
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "0")
     for kind in ("dit", "te", "hosted_source", "hosted_repo"):
         media, kwargs = _pick(kind, tmp_path)
         assert route.plan_nvfp4_route(media = media, **kwargs) is None, kind
-    # The packed single-file path loads today with the switch off, so it is still routed.
+    # The packed single-file path loads with the switch off, so it is still routed.
     media, kwargs = _pick("ltx_packed", tmp_path)
     assert route.plan_nvfp4_route(media = media, **kwargs).updates["transformer_quant"] == "int8"
 
@@ -178,9 +174,11 @@ def test_an_unknown_nvfp4_file_keeps_its_dit_precision_but_not_its_te_pick(
     [
         ("FLUX.2-klein-9B-NVFP4.safetensors", "black-forest-labs/FLUX.2-klein-9B"),
         ("flux-2-klein-4b-nvfp4.safetensors", "black-forest-labs/FLUX.2-klein-4B"),
-        ("qwen-image-2.1-turbo-nvfp4.safetensors", "Qwen/Qwen-Image-2.1-Turbo"),
+        ("Qwen-Image-2.1-NVFP4.safetensors", "Qwen/Qwen-Image-2.1"),
+        # No official NVFP4 file has this name, so it is kept.
+        ("qwen-image-2.1-turbo-nvfp4.safetensors", None),
         ("flux1-dev-nvfp4.safetensors", "black-forest-labs/FLUX.1-dev"),
-        # Spells a variant whose canonical spelling the family never states: kept, never another model.
+        # The family never states this variant's canonical spelling: kept, never another model.
         ("flux1-krea-dev-nvfp4.safetensors", None),
     ],
 )
@@ -233,6 +231,106 @@ def test_a_video_file_is_replaced_only_by_the_same_model(
     else:
         assert got.updates["model_path"] == base
         assert got.updates["transformer_quant"] == "int8"
+
+
+def _finetune_file(
+    folder,
+    name,
+    base_model = None,
+):
+    import json
+
+    import torch
+    from safetensors.torch import save_file
+
+    meta = {"scheme": "nvfp4", "family": "flux.2-klein"}
+    if base_model:
+        meta["base_model_id"] = base_model
+    save_file(
+        {"w": torch.tensor([42.0])},
+        str(folder / name),
+        metadata = {
+            "unsloth_format": "unsloth_prequant_transformer_state_dict_v1",
+            "unsloth_metadata": json.dumps(meta),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "model_path,name,base_model",
+    [
+        ("local", "flux-2-klein-4b-my-finetune-nvfp4.safetensors", None),
+        ("local", "flux-2-klein-4b-my-finetune-nvfp4.safetensors", "my-team/personal-finetune"),
+        ("local", "flux-2-klein-4b-nvfp4.safetensors", "my-team/personal-finetune"),
+        ("hf_cache", "flux-2-klein-4b-nvfp4.safetensors", None),
+        ("my-team/FLUX.2-klein-4B-personal-finetune", "flux-2-klein-4b-nvfp4.safetensors", None),
+        ("my-team/FLUX.2-klein-4B-personal-finetune-nvfp4", None, None),
+    ],
+)
+def test_a_custom_nvfp4_checkpoint_keeps_its_own_weights(
+    monkeypatch, tmp_path, model_path, name, base_model
+):
+    _fake_device(monkeypatch, "cuda", (8, 9))
+    if model_path in ("local", "hf_cache"):
+        folder = tmp_path / "models"
+        if model_path == "hf_cache":
+            folder = tmp_path / "hub" / "models--my-team--klein-ft" / "snapshots" / "abc"
+        folder.mkdir(parents = True)
+        _finetune_file(folder, name, base_model)
+        model_path = str(folder)
+    got = route.plan_nvfp4_route(
+        model_path = model_path, gguf_filename = name, model_kind = "single_file"
+    )
+    assert got is None or "model_path" not in got.updates, dict(got.updates)
+
+
+@pytest.mark.parametrize(
+    "model_path,name,base",
+    [
+        (
+            "black-forest-labs/FLUX.2-klein-4b-nvfp4",
+            "flux-2-klein-4b-nvfp4.safetensors",
+            "black-forest-labs/FLUX.2-klein-4B",
+        ),
+        ("black-forest-labs/FLUX.2-klein-9b-nvfp4", None, "black-forest-labs/FLUX.2-klein-9B"),
+        ("unsloth/Z-Image-Turbo-NVFP4", None, "Tongyi-MAI/Z-Image-Turbo"),
+        ("hf_cache", "flux-2-klein-4b-nvfp4.safetensors", "black-forest-labs/FLUX.2-klein-4B"),
+        ("local_header", "Z-Image-Turbo-NVFP4.safetensors", "Tongyi-MAI/Z-Image-Turbo"),
+    ],
+)
+def test_an_official_nvfp4_checkpoint_is_still_replaced(
+    monkeypatch, tmp_path, model_path, name, base
+):
+    _fake_device(monkeypatch, "cuda", (8, 9))
+    if model_path == "hf_cache":
+        folder = (
+            tmp_path
+            / "hub"
+            / "models--black-forest-labs--FLUX.2-klein-4b-nvfp4"
+            / "snapshots"
+            / "a"
+        )
+        folder.mkdir(parents = True)
+        (folder / name).write_bytes(b"\0" * 64)
+        model_path = str(folder)
+    elif model_path == "local_header":
+        folder = tmp_path / "models"
+        folder.mkdir()
+        _finetune_file(folder, name, "Tongyi-MAI/Z-Image-Turbo")
+        model_path = str(folder)
+    got = route.plan_nvfp4_route(
+        model_path = model_path, gguf_filename = name, model_kind = "single_file"
+    )
+    assert got.updates["model_path"] == base
+    assert got.updates["transformer_quant"] == "int8"
+
+
+def test_every_trusted_nvfp4_file_resolves_to_a_family():
+    for media in ("image", "video"):
+        rows = route.trusted_nvfp4_files(media)
+        vendor = [r for r in route._VENDOR_NVFP4_FILES if r[0] == media]
+        assert len([r for r in rows if not r[0].lower().startswith("unsloth/")]) == len(vendor)
+        assert any(r[0].lower().startswith("unsloth/") for r in rows)
 
 
 def test_a_family_that_denies_int8_gets_auto(monkeypatch):
@@ -293,7 +391,6 @@ def test_an_ordinary_request_never_reads_the_device(monkeypatch):
 
 
 def test_nvidia_smi_answers_without_initialising_cuda(monkeypatch):
-    """A cold process reads the cards from nvidia-smi, never torch.cuda (training may be running beside it)."""
     import torch
 
     from utils.hardware import hardware, nvidia
@@ -322,7 +419,6 @@ def test_nvidia_smi_answers_without_initialising_cuda(monkeypatch):
 
 
 def test_training_never_initialises_cuda_for_the_route(monkeypatch):
-    """Mixed cards (nvidia-smi cannot answer) while training owns the GPU: left as is, nothing cached."""
     import torch
 
     route.reset_device_profile()
@@ -458,7 +554,6 @@ class _Seen(Exception):
 @pytest.mark.parametrize("field", ["transformer_quant", "text_encoder_quant"])
 @pytest.mark.parametrize("cap,want", [((8, 9), "int8"), ((10, 0), "nvfp4")])
 def test_every_load_and_plan_route_reroutes_before_its_checks(monkeypatch, field, cap, want):
-    """All four entries reroute after the disabled-NVFP4 and account refusals, before anything else reads the request."""
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
     from routes import inference as image_routes
     from routes import video as video_routes
@@ -496,7 +591,7 @@ def test_every_load_and_plan_route_reroutes_before_its_checks(monkeypatch, field
 
 
 def test_a_load_nobody_picked_by_hand_keeps_its_checkpoint(monkeypatch, tmp_path):
-    """Media auto-switch tracks the model by the path it asked for, so only precision is rerouted there."""
+    """Media auto-switch tracks the model by its requested path, so only precision is rerouted there."""
     from models.inference import VideoLoadRequest
 
     _fake_device(monkeypatch, "cuda", (8, 0))
@@ -610,7 +705,7 @@ def test_a_selection_counts_every_card_it_places_work_on(monkeypatch):
 
     monkeypatch.setattr(diffusion_device, "resolve_selected_cuda_ordinals", lambda ids: [0, 1])
     profile = DeviceProfile("nvidia", ((10, 0), (8, 0)))
-    # Primary B200 ranked by the route, A100 also selected: the A100 cannot run NVFP4.
+    # The selected A100 cannot run NVFP4, though the primary B200 can.
     got = route.plan_nvfp4_route(
         model_path = "Tongyi-MAI/Z-Image-Turbo",
         transformer_quant = "nvfp4",
@@ -623,7 +718,7 @@ def test_a_selection_counts_every_card_it_places_work_on(monkeypatch):
 
 def test_hosted_repo_lookup_is_unambiguous_and_canonical(monkeypatch):
     _fake_device(monkeypatch, "cuda", (8, 9))
-    # HunyuanVideo-1.5 480p and 720p share one NVFP4 repo: nothing tells them apart, so it is kept.
+    # HunyuanVideo-1.5 480p and 720p share one NVFP4 repo, so it is ambiguous and kept.
     assert route.hosted_nvfp4_repo_base("unsloth/HunyuanVideo-1.5-NVFP4", "video") is None
     fam, base = route.hosted_nvfp4_repo_base(
         "unsloth/HunyuanVideo-1.5-NVFP4", "video", family_override = "hunyuanvideo-1.5-720p"
@@ -635,7 +730,7 @@ def test_hosted_repo_lookup_is_unambiguous_and_canonical(monkeypatch):
         filename = "HunyuanVideo-1.5-Diffusers-720p_t2v-NVFP4.safetensors",
     )
     assert fam.name == "hunyuanvideo-1.5-720p"
-    # A variant row's base is a lowercase key: returned only in a spelling the family states in full.
+    # A variant row's base is a lowercase key: return only a spelling the family states in full.
     got = route.hosted_nvfp4_repo_base("unsloth/Qwen-Image-2512-NVFP4", "image")
     assert got is None or got[1] != got[1].lower()
 
@@ -652,7 +747,7 @@ def test_the_route_hands_the_reroute_only_to_a_backend_that_records_it():
     marker = object()
     assert _nvfp4_route_kwarg(native, marker) == {}
     assert _nvfp4_route_kwarg(diffusers, marker) == {"nvfp4_route": marker}
-    # An unchanged decision is handed over too, so the backend does not decide again on another card.
+    # An unchanged decision is passed too, so the backend does not re-decide on another card.
     assert _nvfp4_route_kwarg(diffusers, None) == {"nvfp4_route": route.ROUTE_UNCHANGED}
 
 
@@ -664,7 +759,6 @@ def test_the_route_hands_the_reroute_only_to_a_backend_that_records_it():
     ],
 )
 def test_begin_load_reroutes_a_direct_caller(monkeypatch, backend_name, repo, base):
-    """Direct callers (no route) are rerouted in ``begin_load`` before validation reads the pick."""
     _fake_device(monkeypatch, "cuda", (8, 6))
     if backend_name == "image":
         from core.inference.diffusion import DiffusionBackend as Backend
@@ -734,7 +828,6 @@ _WAN_SIBLINGS = {
 
 
 def test_the_rerouted_video_plan_asks_no_nvfp4_repo_but_the_kill_switch_does(monkeypatch):
-    """The routed request (int8) stages no NVFP4 file; the same pick under the kill switch would stage both."""
     from models.inference import VideoLoadRequest
 
     import core.inference.video as video_mod

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Strict mode accepts a closed function call followed by prose, but still rejects truncated calls."""
-
 from __future__ import annotations
 
 import json
@@ -58,8 +56,6 @@ class TestFunctionStyleTrailingText:
                 'print("</function>")',
                 id = "code_value_containing_literal_close_tag_is_preserved",
             ),
-            # The attribute form <function name="..."> (MiniCPM-5 / MiniMax-M2) also ends at the
-            # LAST </function>, so a literal close tag inside a code argument survives.
             pytest.param(
                 '<function name="python"><param name="code">'
                 'print("</function>")'
@@ -114,8 +110,6 @@ class TestFunctionStyleTrailingText:
         assert parse_tool_calls_from_text(text, allow_incomplete = False) == []
 
     def test_closed_zero_param_attribute_call_is_accepted_in_strict_mode(self):
-        # A closed call with no parameters is a valid zero-argument call; strict
-        # mode must not treat the empty parameter list as a truncated call.
         assert _only('<function name="ping"></function>') == {"name": "ping", "arguments": {}}
         assert parse_tool_calls_from_text('<function name="ping">', allow_incomplete = False) == []
 
@@ -177,7 +171,6 @@ class TestGemmaNativeStyle:
         assert json.loads(calls[0]["function"]["arguments"]) == {"path": r"C:\Users\wasim\repo"}
 
     def test_bare_unquoted_string_values_are_accepted(self):
-        # Gemma can emit enum/string args unquoted; bare JSON scalars stay typed.
         text = (
             "<|tool_call>call:get_weather{location:Tokyo,unit:celsius,days:3,live:true}<tool_call|>"
         )
@@ -258,8 +251,6 @@ class TestHealingPathUnaffected:
 
 
 class TestEnabledToolNameGate:
-    """A bare NAME[ARGS]{json} is a call only if NAME is an active tool; None keeps the legacy parse."""
-
     def _names(self, calls):
         return [c["function"]["name"] for c in calls]
 
@@ -288,9 +279,6 @@ class TestEnabledToolNameGate:
 
 
 class TestBracketCallSpans:
-    """with_spans tiling for Mistral bracket calls: promoted markup strips
-    exactly once, filtered calls' bytes stay visible, closers strip too."""
-
     def test_mixed_array_filtered_first_keeps_its_bytes_only(self):
         from core.inference.passthrough_healing import heal_openai_message_events
 
@@ -350,9 +338,6 @@ class TestBracketCallSpans:
 
 
 class TestMistralArrayHealing:
-    """Draining the whole [TOOL_CALLS] array for the shapes the repo's own
-    Mistral/Ollama templates emit."""
-
     def test_comma_less_multi_call_array_parses_all_calls(self):
         # ollama_template_mappers.py renders multi-call turns with no comma separator.
         text = '[TOOL_CALLS] [{"name":"a","arguments":{"x":1}}{"name":"b","arguments":{"y":2}}]'
@@ -370,7 +355,6 @@ class TestMistralArrayHealing:
         assert [c["function"]["name"] for c in one] == ["a"]
 
     def test_mistral_array_null_arguments_normalized_to_empty_object(self):
-        # "arguments": null must become {}, not the string "null".
         calls = parse_tool_calls_from_text('[TOOL_CALLS][{"name":"get_time","arguments":null}]')
         assert calls[0]["function"]["arguments"] == "{}"
 
@@ -417,7 +401,7 @@ class TestKimiStrict:
 
 
 class TestParserLinearity:
-    """Llama-3 ``.call`` kwargs and Mistral-array healing must stay linear (a regex-per-offset blew up on long truncated bodies)."""
+    """A regex per offset blew up on long truncated bodies."""
 
     @pytest.mark.parametrize(
         "prefix, filler",
@@ -440,7 +424,6 @@ class TestParserLinearity:
         assert time.perf_counter() - t0 < 2.0
 
     def test_gemma_wrapperless_deep_nesting_is_linear(self):
-        # Wrapper-less Gemma ``call:f{a:{a:{...}}}`` deep nesting must parse in linear time (no quadratic re-scan).
         import time
 
         def nested(d):
@@ -487,8 +470,6 @@ class TestParserLinearity:
 
 
 class TestLlamaBuiltinChainAndNesting:
-    """Llama-3 ``.call`` built-ins: ``; `` chaining and nested-tag isolation."""
-
     def test_semicolon_chained_builtin_calls_all_parse(self):
         text = "<|python_tag|>alpha.call(x=1); beta.call(y=2); gamma.call(z=3)"
         calls = parse_tool_calls_from_text(text, allow_incomplete = True)
@@ -516,8 +497,6 @@ class TestLlamaBuiltinChainAndNesting:
 
 
 def test_glm_open_does_not_parse_spaced_prose_as_tool_name():
-    # The GLM <tool_call>NAME opener must reject spaced literal prose (V10); only a
-    # valid [\w.\-]+ name (followed by newline/<arg_key>/</tool_call>) is a call.
     assert parse_tool_calls_from_text("<tool_call>not a call</tool_call>") == []
     ok = parse_tool_calls_from_text(
         "<tool_call>get_weather\n<arg_key>city</arg_key>\n<arg_value>NYC</arg_value>\n</tool_call>"
@@ -579,7 +558,6 @@ def test_glm_literal_close_tag_in_string_arg_not_truncated():
 
     from core.inference.tool_call_parser import parse_tool_calls_from_text
 
-    # A GLM string argument may legitimately contain the literal close tag ``</tool_call>``.
     text = (
         "<tool_call>run_code\n"
         "<arg_key>code</arg_key>\n"
@@ -629,7 +607,7 @@ def test_bare_json_gated_on_enabled_tool_names():
     got = parse_tool_calls_from_text(real, enabled_tool_names = {"web_search"})
     assert [c["function"]["name"] for c in got] == ["web_search"]
     assert [c["function"]["name"] for c in parse_tool_calls_from_text(alice)] == ["Alice"]
-    # Marker-based forms are NOT gated (an explicit signal is a real call attempt).
+    # Marker-based forms are deliberately not gated on enabled tool names.
     xml = '<tool_call>{"name":"Alice","arguments":{}}</tool_call>'
     assert parse_tool_calls_from_text(xml, enabled_tool_names = {"web_search"})
 
@@ -672,7 +650,6 @@ def test_function_xml_strip_keeps_trailing_text_after_literal_open_tag():
 def test_final_strip_removes_magistral_think_reasoning():
     from core.inference.tool_call_parser import strip_tool_markup
 
-    # Magistral reasons in [THINK]...[/THINK]; drop it at end of turn.
     text = "[THINK]The user greeted me, I should say hi.[/THINK]Hello! How can I help?"
     assert strip_tool_markup(text, final = True) == "Hello! How can I help?"
     with_call = '[THINK]Maybe I should search.[/THINK][TOOL_CALLS]search{"q":"x"}'
@@ -728,7 +705,6 @@ def test_tool_call_parser_declares_future_annotations_for_py39_import():
 
 
 def test_glm_strip_treats_literal_close_tag_in_arg_value_as_data():
-    # A literal </tool_call> inside a GLM <arg_value> is data; strip the whole call.
     from core.inference.tool_call_parser import strip_tool_markup
 
     text = (
@@ -764,8 +740,6 @@ def test_bare_json_function_alias_parses_and_strips_symmetrically():
 
 
 class TestMistralOuterOverXmlLiteral:
-    """Quoted tool XML inside a [TOOL_CALLS] call's arguments is data; the outer call executes. Reverse order keeps the XML."""
-
     def test_mistral_v11_arg_quoting_function_xml(self):
         text = (
             '[TOOL_CALLS]web_search[ARGS]{"query":"literal '
@@ -794,8 +768,6 @@ class TestMistralOuterOverXmlLiteral:
 
 
 class TestHealerSignalAlignment:
-    """Only promotable formats are heal signals; loop-only markers like <|python_tag|> stream through."""
-
     def test_heal_signals_subset_of_promotable_formats(self):
         from core.inference.passthrough_healing import _HEAL_SIGNALS
         assert set(_HEAL_SIGNALS) == {
@@ -813,7 +785,6 @@ class TestHealerSignalAlignment:
             {"web_search"},
             [{"type": "function", "function": {"name": "web_search", "parameters": {}}}],
         )
-        # Llama <|python_tag|> is not a healer-promotable format, so it streams through as text.
         events = list(healer.feed('<|python_tag|>web_search.call(query="cats")'))
         text_out = "".join(v for k, v in events if k == "text")
         assert "<|python_tag|>" in text_out
@@ -832,9 +803,6 @@ class TestGemmaWrapperlessLiteralMarkers:
 
     def test_real_wrapped_call_still_deferred_to_tool_healing(self):
         from core.inference.tool_call_parser import _parse_gemma_tool_calls
-
-        # An actual wrapped opener present: the Gemma fallback must keep
-        # deferring to the shared tool_healing parser that owns that form.
         text = '<|tool_call>call:web_search{query:<|"|>cats<|"|>}<tool_call|>'
         assert _parse_gemma_tool_calls(text, id_offset = 0) == []
 
@@ -856,8 +824,6 @@ class TestGemmaWrapperlessLiteralMarkers:
 
 
 class TestGlmEmbeddedClosePair:
-    """An embedded close pair inside a quoted GLM value is data, not the structural close."""
-
     def test_embedded_pair_inside_quoted_value_not_structural(self):
         text = (
             "<tool_call>python\n"
@@ -884,8 +850,7 @@ class TestGlmEmbeddedClosePair:
         assert stripped.strip() == "Done."
 
     def test_unbalanced_apostrophe_falls_back_to_first_candidate(self):
-        # Prose-like value with an apostrophe: no candidate reaches balanced
-        # quote state, so the first token-valid close wins (prior behavior).
+        # No candidate reaches balanced quotes, so the first token-valid close wins.
         text = (
             "<tool_call>web_search\n"
             "<arg_key>query</arg_key>\n"
@@ -899,8 +864,6 @@ class TestGlmEmbeddedClosePair:
 
 
 class TestPythonTagLiteralInsideMistralArgs:
-    """A python_tag LITERAL inside a leading Mistral call's arguments is data; the outer call executes."""
-
     def test_mistral_arg_quoting_python_tag_call(self):
         text = (
             '[TOOL_CALLS] [{"name": "web_search", "arguments": '
@@ -913,8 +876,6 @@ class TestPythonTagLiteralInsideMistralArgs:
 
 
 class TestPythonTagOuterOverXmlLiteral:
-    """A leading <|python_tag|> call owns the turn, so tool markup quoted inside its arguments is data."""
-
     @pytest.mark.parametrize(
         "text, expected_name, expected_key, expected",
         [
@@ -965,7 +926,6 @@ class TestPythonTagOuterOverXmlLiteral:
                 "web_search",
                 id = "call_arg_quoting_mistral_trigger",
             ),
-            # A leading python_tag call owns the turn even when a real XML literal follows.
             pytest.param(
                 '<|python_tag|>web_search.call(query="cats") '
                 "<function=evil><parameter=x>1</parameter></function>",
@@ -987,8 +947,6 @@ class TestPythonTagOuterOverXmlLiteral:
 
 
 class TestBareJsonOuterOverXmlLiteral:
-    """Quoted tool XML inside a leading bare-JSON call is data; XML before the JSON keeps normal order."""
-
     def test_bare_json_code_arg_quoting_function_xml(self):
         text = (
             '{"name": "web_search", "arguments": '
@@ -1014,8 +972,6 @@ class TestBareJsonOuterOverXmlLiteral:
 
 
 class TestMagistralThinkRehearsal:
-    """A call rehearsed inside [THINK]...[/THINK] is reasoning; the real call after wins, and parse agrees with strip."""
-
     def test_function_xml_rehearsal_in_think_is_not_promoted(self):
         text = (
             '[THINK]I could emit <function=web_search>{"query":"x"}</function>'
@@ -1039,10 +995,6 @@ class TestMagistralThinkRehearsal:
 
 
 class TestGemmaUnquotedApostrophes:
-    """Quotes open strings only at value-start context: an apostrophe inside
-    an unquoted wrapper-less value (contractions, possessives) is prose, and
-    treating it as an opener swallowed the closing brace and lost the call."""
-
     def test_contraction_in_unquoted_query_parses(self):
         text = "call:web_search{query:what's the weather}"
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"web_search"})
@@ -1076,10 +1028,6 @@ class TestGemmaUnquotedApostrophes:
 
 
 class TestGlmKeyWithoutValue:
-    """A GLM <arg_key> with no <arg_value> tag: strict mode rejects the call
-    (same contract as an unclosed value) instead of executing it with the
-    argument silently dropped; Auto-Heal keeps the lenient skip."""
-
     def test_strict_rejects_key_without_value(self):
         text = "<tool_call>web_search\n<arg_key>query</arg_key>\n</tool_call>"
         assert parse_tool_calls_from_text(text, allow_incomplete = False) == []
@@ -1093,8 +1041,6 @@ class TestGlmKeyWithoutValue:
 
 
 class TestDisabledBareJsonLiteralNotPromoted:
-    """A leading non-enabled-name object is content: nothing inside promotes, and a call after it still parses."""
-
     def test_literal_inside_disabled_json_stays_data(self):
         text = (
             '{"name": "Alice", "note": "try <function=web_search>'
@@ -1116,10 +1062,6 @@ class TestDisabledBareJsonLiteralNotPromoted:
 
 
 class TestDeepSeekMarkerInsideLeadingEnvelopes:
-    """A DeepSeek/Kimi marker quoted inside a leading bare-JSON or Mistral
-    call's argument strings is data: the pre-pass must not promote the
-    embedded no-arg literal and drop the real outer call."""
-
     def test_marker_inside_leading_json_call_stays_data(self):
         text = (
             '{"name": "web_search", "arguments": '
@@ -1148,8 +1090,6 @@ class TestDeepSeekMarkerInsideLeadingEnvelopes:
 
 
 class TestMistralLiteralInsideLeadingJson:
-    """A [TOOL_CALLS] literal quoted inside a leading JSON object must not be promoted over it."""
-
     def test_outer_json_call_wins_over_mistral_literal(self):
         text = '{"name": "get_weather", "arguments": {"code": "[TOOL_CALLS]web_search{}"}}'
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"get_weather", "web_search"})
@@ -1163,8 +1103,6 @@ class TestMistralLiteralInsideLeadingJson:
 
 
 class TestGemmaWrappedWhitespace:
-    """Whitespace drift around ``call``/``:`` in wrapped Gemma calls must still parse (no fallback exists)."""
-
     def test_space_after_call_colon_parses(self):
         text = '<|tool_call>call: web_search{query:<|"|>cats<|"|>}<tool_call|>'
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"web_search"})
@@ -1182,8 +1120,6 @@ class TestGemmaWrappedWhitespace:
 
 
 class TestDisabledJsonBeforeDeepSeekCall:
-    """A leading disabled JSON object with a DeepSeek/Kimi marker must not hide a real call after it."""
-
     _DS = (
         "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>web_search\n"
         '```json\n{"query": "cats"}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>'
@@ -1201,8 +1137,6 @@ class TestDisabledJsonBeforeDeepSeekCall:
 
 
 class TestGemmaDottedArgumentKeys:
-    """Dotted Gemma keys (namespaced schemas) must survive key-quoting or the call is lost."""
-
     def test_dotted_key_parses(self):
         text = '<|tool_call>call:web_search{user.name:<|"|>bob<|"|>, query:<|"|>x<|"|>}<tool_call|>'
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"web_search"})
@@ -1212,8 +1146,6 @@ class TestGemmaDottedArgumentKeys:
 
 
 class TestLeadingWrapperlessGemmaOverEmbeddedMarkers:
-    """A leading Gemma call owns the turn; a quoted foreign literal in its argument is data, not a call."""
-
     def test_leading_gemma_wins_over_quoted_xml_literal(self):
         text = (
             'call:web_search{query:"explain <tool_call>{"name":"evil","arguments":{}}</tool_call>"}'
@@ -1231,8 +1163,6 @@ class TestLeadingWrapperlessGemmaOverEmbeddedMarkers:
 
 
 class TestLeadingMistralCallOwnsTheTurn:
-    """A leading Mistral call wins in document order over literal XML in trailing prose."""
-
     def test_leading_mistral_wins_over_trailing_xml_literal(self):
         text = (
             '[TOOL_CALLS]web_search[ARGS]{"query":"cats"} '
@@ -1260,10 +1190,6 @@ class TestGemmaDottedKeyAfterBareValue:
 
 
 class TestJsonAnswersAreDataForMarkerlessScans:
-    """A whole-content JSON value is a structured answer: a quoted example of
-    an enabled tool's syntax inside it must not execute the tool, and the
-    display strip must not mutilate the answer."""
-
     def test_gemma_example_inside_json_answer_not_promoted(self):
         text = '{"answer":"Gemma syntax is call:web_search{query:hi}"}'
         assert parse_tool_calls_from_text(text, enabled_tool_names = {"web_search"}) == []
@@ -1291,10 +1217,6 @@ class TestGemmaNestedQuotedLeaves:
 
 
 class TestEarliestEnvelopeWinsAcrossDeepSeekKimi:
-    """The DeepSeek/Kimi pre-pass dispatches by earliest envelope opener: a
-    leading real call wins over a trailing example of the sibling format in
-    either direction (document order, like the other leading guards)."""
-
     _DS = (
         "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>evil\n"
         '```json\n{"x": 1}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>'
@@ -1317,8 +1239,6 @@ class TestEarliestEnvelopeWinsAcrossDeepSeekKimi:
 
 
 class TestNamelessLeadingJsonAnswerIsData:
-    """A nameless leading JSON answer is an envelope: quoted markup stays data, and a call after it parses."""
-
     def test_xml_literal_inside_json_answer_stays_data(self):
         text = '{"answer": "use <function=web_search><parameter=query>x</parameter></function>"}'
         assert parse_tool_calls_from_text(text, enabled_tool_names = {"web_search"}) == []
@@ -1333,10 +1253,6 @@ class TestNamelessLeadingJsonAnswerIsData:
 
 
 class TestClosedCallPrecedesMarkerPrePass:
-    """A closed non-DeepSeek/Kimi call that precedes the first DS/Kimi marker
-    owns the turn: a trailing example (or an example quoted inside a wrapped
-    Gemma argument) must not be promoted by the pre-pass."""
-
     _KIMI_EVIL = (
         "<|tool_calls_section_begin|><|tool_call_begin|>functions.evil:0"
         '<|tool_call_argument_begin|>{"x": 1}<|tool_call_end|>'
@@ -1405,10 +1321,6 @@ class TestGemmaMidValueQuotedPhrase:
 
 
 class TestGlmStrictRefusesInQuoteFallback:
-    """A truncated GLM value whose only close candidates sit inside a string
-    literal must reject in strict mode instead of executing truncated
-    arguments; Auto-Heal keeps the lenient partial value."""
-
     _TRUNC = (
         '<tool_call>python\n<arg_key>code</arg_key>\n<arg_value>print("</arg_value></tool_call>")'
     )
@@ -1467,9 +1379,6 @@ class TestLeadingJsonArrayAnswerIsData:
 
 
 class TestLeadingBareJsonOwnsTurnOverTrailingXml:
-    """Document order: a leading closed bare-JSON call owns the turn even when
-    tool XML appears AFTER it (inside-or-after, mirroring the Mistral rule)."""
-
     def test_leading_call_wins_over_trailing_xml(self):
         text = (
             '{"name":"lookup","parameters":{"q":"first"}} Example: '
@@ -1504,10 +1413,6 @@ class TestLeadingBareJsonOwnsTurnOverTrailingXml:
 
 
 class TestProseCloseTagAfterClosedFunctionCall:
-    """A literal </function> in prose after a closed call is data: the call
-    ends at its first close that is not parameter data, so arguments never
-    swallow the prose between the real close and the literal."""
-
     @pytest.mark.parametrize(
         "text, enabled_name, expected_name, expected_key, expected_value",
         [
@@ -1528,8 +1433,6 @@ class TestProseCloseTagAfterClosedFunctionCall:
                 'print("</function>")',
                 id = "literal_close_inside_open_parameter_stays_data",
             ),
-            # The <function name="..."> attribute form shares the first-balanced-close
-            # rule: prose mentioning a literal close tag never folds into arguments.
             pytest.param(
                 '<function name="web_search"><parameter name="query">cats</parameter></function>'
                 " Done. The tag </function> closes a call.",
@@ -1561,12 +1464,214 @@ class TestProseCloseTagAfterClosedFunctionCall:
         calls = parse_tool_calls_from_text(text, enabled_tool_names = {"web_search", "python"})
         assert [c["function"]["name"] for c in calls] == ["web_search", "python"], calls
 
+    @pytest.mark.parametrize("allow_incomplete", [True, False])
+    @pytest.mark.parametrize(
+        "text, expected_name, expected_args",
+        [
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>doc = "<tool_call>hello</tool_call>"\nline2</parameter>\n'
+                "<parameter=path>demo.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {"content": 'doc = "<tool_call>hello</tool_call>"\nline2', "path": "demo.py"},
+                id = "literal_end_tool_call_preserves_value_and_following_param",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=python>\n"
+                '<parameter=code>tag = "<|end_message|>"</parameter>\n'
+                "</function>\n"
+                "</tool_call>",
+                "python",
+                {"code": 'tag = "<|end_message|>"'},
+                id = "literal_end_message_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>tpl = "<parameter=x>1</parameter>"</parameter>\n'
+                "<parameter=path>demo.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {"content": 'tpl = "<parameter=x>1</parameter>"', "path": "demo.py"},
+                id = "literal_parameter_tag_inside_open_parameter_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                "<parameter=content>Example:\n"
+                "<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                "<parameter=b>2</parameter>\n</function>\n</tool_call>\n"
+                "</parameter>\n"
+                "<parameter=path>demo.md</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": "Example:\n<tool_call>\n<function=foo>\n<parameter=a>1</parameter>\n"
+                    "<parameter=b>2</parameter>\n</function>\n</tool_call>",
+                    "path": "demo.md",
+                },
+                id = "example_tool_call_inside_open_parameter_stays_data",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=terminal>\n"
+                '<parameter=command>echo "<parameter=x>"</parameter>'
+                "<parameter=workdir>/tmp</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "terminal",
+                {"command": 'echo "<parameter=x>"', "workdir": "/tmp"},
+                id = "lone_literal_parameter_opener_keeps_peer_parameter",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=browser_edit_file>\n"
+                "<parameter=old_text><function=foo><parameter=x></parameter>\n"
+                "<parameter=new_text></parameter></parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "browser_edit_file",
+                {"old_text": "<function=foo><parameter=x>", "new_text": "</parameter>"},
+                id = "incomplete_quoted_call_stays_in_its_own_parameter",
+            ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"</parameter>\n'
+                "<parameter=path>t.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": 'a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                    'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"',
+                    "path": "t.py",
+                },
+                id = "literal_tags_on_several_lines_stay_data",
+            ),
+        ],
+    )
+    def test_literal_wrapper_close_and_param_tag_inside_open_parameter(
+        self, allow_incomplete, text, expected_name, expected_args
+    ):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(
+                text,
+                allow_incomplete = allow_incomplete,
+                enabled_tool_names = {expected_name},
+            )
+            assert [c["function"]["name"] for c in calls] == [expected_name], calls
+            assert json.loads(calls[0]["function"]["arguments"]) == expected_args
+
+        msg = {"role": "assistant", "content": text}
+        changed = ph.heal_openai_message(
+            msg,
+            allowed_tools = {expected_name},
+            allow_incomplete = allow_incomplete,
+        )
+        assert changed is True
+        assert msg.get("content") is None
+        assert [c["function"]["name"] for c in msg["tool_calls"]] == [expected_name]
+        assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == expected_args
+
+    def test_dropped_parameter_close_before_line_start_opener_still_splits(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>a.py\n"
+            "<parameter=content>x = 1</parameter>\n</function>\n</tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"write_file"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {
+                "path": "a.py",
+                "content": "x = 1",
+            }
+        assert tool_healing.parse_tool_calls_from_text(text, allow_incomplete = False) == []
+        msg = {"role": "assistant", "content": text}
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"write_file"}, allow_incomplete = False)
+            is False
+        )
+        assert msg["content"] == text
+
+    def test_wrapper_closed_truncated_call_keeps_its_boundary_before_a_later_call(self):
+        from core import tool_healing
+        from core.inference import passthrough_healing as ph
+
+        text = (
+            "<tool_call><function=python><parameter=code>print(1)</tool_call>\n"
+            "<tool_call><function=python><parameter=code>print(2)</parameter></function></tool_call>"
+        )
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            calls = parser_fn(text, enabled_tool_names = {"python"})
+            assert json.loads(calls[0]["function"]["arguments"]) == {"code": "print(1)"}
+        msg = {"role": "assistant", "content": text}
+        assert (
+            ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False) is False
+        )
+
+    def test_dropped_close_call_keeps_its_boundary_before_a_literal_close_in_a_later_call(self):
+        from core import tool_healing
+
+        text = (
+            "<tool_call>\n<function=terminal>\n<parameter=command>ls\n"
+            "<parameter=workdir>/tmp</parameter>\n</function>\n</tool_call>\n"
+            '<tool_call>\n<function=python>\n<parameter=code>print("</parameter>")</parameter>\n'
+            "</function>\n</tool_call>"
+        )
+        later = {"code": 'print("</parameter>")'}
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            healed = parser_fn(text, enabled_tool_names = {"terminal", "python"})
+            assert [json.loads(c["function"]["arguments"]) for c in healed] == [
+                {"command": "ls", "workdir": "/tmp"},
+                later,
+            ]
+            strict = parser_fn(
+                text, allow_incomplete = False, enabled_tool_names = {"terminal", "python"}
+            )
+            assert [json.loads(c["function"]["arguments"]) for c in strict] == [later]
+
+    def test_streamed_example_call_is_never_promoted_truncated(self):
+        from core.inference.passthrough_healing import StreamToolCallHealer
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>p.html</parameter>\n"
+            "<parameter=content><tool_call><function=foo><parameter=x>1</parameter>"
+            "</function></tool_call>\nmore</parameter>\n</function>\n</tool_call>"
+        )
+        healer = StreamToolCallHealer({"write_file"})
+        events = []
+        for ch in text:
+            events += healer.feed(ch)
+        events += healer.finalize()
+        for kind, payload in events:
+            if kind == "tool_call":
+                assert json.loads(payload["function"]["arguments"])["content"].endswith("more")
+
+    def test_truncated_function_closed_only_by_tool_call_wrapper(self):
+        from core import tool_healing
+        text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            healed = parser_fn(text, allow_incomplete = True, enabled_tool_names = {"python"})
+            assert [c["function"]["name"] for c in healed] == ["python"], healed
+            assert json.loads(healed[0]["function"]["arguments"]) == {"code": "print(1)"}
+            strict = parser_fn(text, allow_incomplete = False, enabled_tool_names = {"python"})
+            assert strict == [], strict
+
 
 class TestEnabledNameJsonAnswerIsContent:
-    """A JSON answer whose top-level name matches an enabled tool but has no
-    call shape is content: the parser rejects it, so the strip and the drain
-    gate must keep it visible too."""
-
     def test_answer_survives_strip(self):
         from core.inference.tool_call_parser import strip_leading_bare_json_call
         ans = '{"name":"web_search","result":"no call"}'
@@ -1593,9 +1698,6 @@ class TestEnabledNameJsonAnswerIsContent:
 
 
 class TestAttributeFormLeadingContainment:
-    """A leading attribute-form call owns the turn: markup quoted inside its
-    parameter is data, not a call for the shared XML parser to promote."""
-
     def test_quoted_tool_call_inside_param_stays_data(self):
         from core.inference.tool_call_parser import parse_tool_calls_from_text
 
@@ -1619,10 +1721,6 @@ class TestAttributeFormLeadingContainment:
 
 
 class TestParameterKeepsMultipleLiteralCloses:
-    """A parameter that provably closes with its own tag keeps every literal
-    function close inside it as data (regression: the first literal close was
-    treated as ending the parameter, truncating the value)."""
-
     def test_two_literal_closes_in_one_parameter(self):
         from core.inference.tool_call_parser import parse_tool_calls_from_text
 
@@ -1653,9 +1751,6 @@ class TestParameterKeepsMultipleLiteralCloses:
 
 
 class TestMistralPreambleOwnership:
-    """A visible preface before the first Mistral call must not hand the turn
-    to a later XML literal: the Mistral call is first in document order."""
-
     def test_v11_named_form_after_preface(self):
         from core.inference.tool_call_parser import parse_tool_calls_from_text
 
@@ -1698,9 +1793,6 @@ class TestMistralPreambleOwnership:
 
 
 class TestBareJsonStripRequiresTopLevelName:
-    """The strip's shape gate requires the parser's TOP-LEVEL name in every
-    mode: a JSON answer with only a nested name is content, even name-agnostic."""
-
     def test_nested_name_answer_survives_name_agnostic_strip(self):
         from core.inference.tool_call_parser import strip_leading_bare_json_call
 
@@ -1714,9 +1806,6 @@ class TestBareJsonStripRequiresTopLevelName:
 
 
 class TestGemmaAwareClosedBlockPrePass:
-    """The closed JSON/function strip pre-pass must not delete across a complete
-    Gemma span (a quoted <function=...> plus a later real </function>)."""
-
     @pytest.mark.parametrize(
         "text, expected",
         [

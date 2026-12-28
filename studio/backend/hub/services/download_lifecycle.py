@@ -26,7 +26,12 @@ from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils.hf_cache_state import EXIT_CANCELLED
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from hub.utils.state_dir import RepoType
-from utils.download_speed_limit import DOWNLOAD_SPEED_LIMIT_ENV, get_download_speed_limit_mbps
+from utils.download_speed_limit import (
+    DOWNLOAD_SPEED_LIMIT_ENV,
+    DownloadSpeedLimitUnavailableError,
+    get_download_speed_limit_mbps,
+)
+from utils.hf_xet_fallback import xet_data_patience, xet_stall_window as _stall_window
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +41,7 @@ _job_accounts_lock = threading.Lock()
 
 
 def record_download_account(registry, key: str) -> None:
-    """Attribute *key* the instant the claim succeeds: until then it names the last downloader."""
+    """Record at claim time: until then the key names the last downloader."""
     if account_access.account_scope() is None:
         return
     with _job_accounts_lock:
@@ -57,7 +62,7 @@ def require_download_account(registry, key: str) -> None:
 
 
 def require_live_account(registry, key: str) -> None:
-    """Called right after ownership is recorded, so no claim racing retirement reaches spawn."""
+    """Call right after recording ownership, so no claim racing retirement reaches spawn."""
     from core.training.account_jobs import account_is_retired
 
     if not account_is_retired():
@@ -74,7 +79,6 @@ _REPO_SIBLINGS_TTL_SECONDS = 60.0
 _REPO_SIBLINGS_MAX = 64
 _REPO_SIBLINGS_TIMEOUT_SECONDS = 5.0
 _repo_siblings_lock = threading.Lock()
-# (repo_type, repo_id, token fingerprint) -> (siblings, fetched_at)
 _REPO_SIBLINGS: "dict[tuple[str, str, str], tuple[tuple, float]]" = {}
 
 
@@ -85,7 +89,6 @@ def _repo_siblings(repo_type: str, repo_id: str, hf_token: HfTokenArg) -> tuple:
     with _repo_siblings_lock:
         cached = _REPO_SIBLINGS.pop(key, None)
         if cached is not None:
-            # Re-insert so the dict stays in least-recently-used order for eviction.
             _REPO_SIBLINGS[key] = cached
             if (now - cached[1]) < _REPO_SIBLINGS_TTL_SECONDS:
                 return cached[0]
@@ -122,11 +125,11 @@ def repo_siblings_fetched_since(
     allow_ambient_token: bool,
     since: float,
 ) -> Optional[tuple]:
-    """The size probe's listing if fetched at/after ``since`` with exactly the credential
-    ``model_info(token = hf_token)`` sends and non-empty, else None (caller lists again)."""
     if hf_token is None:
         if not allow_ambient_token:
-            return None  # the memo listed anonymously; model_info(token = None) sends the ambient login
+            return (
+                None  # The memo listed anonymously; model_info(token=None) sends the ambient login.
+            )
     elif not (isinstance(hf_token, str) and hf_token and hf_token == hf_token.strip()):
         return None  # hf_token_arg strips or drops it, so the memo may have sent something else
     key = (
@@ -152,8 +155,9 @@ def largest_download_file_bytes(
     hf_token: Optional[str] = None,
     allow_ambient_token: bool = True,
     hub_cache: Optional[str] = None,
+    engram_precision: Optional[str] = None,
 ) -> Optional[int]:
-    """None means unmeasurable, 0 nothing left; a caller denied ambient login measures anonymously."""
+    """None means unmeasurable, 0 nothing left."""
     siblings = _repo_siblings(
         repo_type, repo_id, hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
     )
@@ -165,10 +169,10 @@ def largest_download_file_bytes(
     if wanted:
         chosen = [s for s in siblings if getattr(s, "rfilename", None) in wanted]
     elif variant:
-        plan = resolve_variant_plan(siblings, variant)
+        plan = resolve_variant_plan(siblings, variant, repo_id)
         if plan is None:
-            # An unresolvable variant is the worker's error to report, not a transport verdict.
             return None
+        plan = plan.with_engram(engram_precision)
         chosen = None
         candidates = list(plan.expected_files)
     elif repo_type == "model":
@@ -199,7 +203,6 @@ def _largest_file_bytes_for_job(
     hf_token: Optional[str] = None,
     allow_ambient_token: bool = True,
 ) -> Optional[int]:
-    """Measure a registered job, including its scoped file list, without failing the watcher."""
     try:
         return largest_download_file_bytes(
             repo_type,
@@ -209,6 +212,7 @@ def _largest_file_bytes_for_job(
             hf_token = hf_token,
             allow_ambient_token = allow_ambient_token,
             hub_cache = getattr(metadata, "hub_cache", None),
+            engram_precision = getattr(metadata, "engram_precision", None),
         )
     except Exception as exc:  # noqa: BLE001 - unknown size, same as it was before the probe existed
         logger.debug("Largest-file probe failed for %s %s: %s", repo_type, repo_id, exc)
@@ -224,8 +228,6 @@ def http_rung_reason(
     allow_ambient_token: bool = True,
     known_largest_file_bytes: Optional[int] = None,
 ) -> Optional[str]:
-    """Re-measures, falling back to known_largest_file_bytes when the bounded sibling cache cannot
-    answer."""
     measured = _largest_file_bytes_for_job(
         repo_type,
         repo_id,
@@ -240,7 +242,6 @@ def http_rung_reason(
 
 
 def resolve_effective_use_xet(use_xet: bool) -> bool:
-    """Downgrade an Xet request to HTTP when hf_xet is unavailable, so a defaulted or explicit Xet request never hard-fails on installs without the Xet extra."""
     if not use_xet:
         return False
     reason = download_registry.download_transport_unavailable_reason(
@@ -258,9 +259,12 @@ def resolve_requested_use_xet(
     *,
     largest_file_bytes: Optional[int] = None,
 ) -> tuple[bool, str]:
-    """Resolve the current transport mode, falling back to the legacy ``use_xet`` flag."""
     mode = (transport_mode or "").strip().lower()
-    if get_download_speed_limit_mbps():
+    try:
+        speed_limit = get_download_speed_limit_mbps()
+    except DownloadSpeedLimitUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    if speed_limit:
         # Only the HTTP stream can be paced: hf_xet transfers natively.
         if download_registry.http_size_ceiling_reason(largest_file_bytes) is None:
             return (False, "HTTP (download speed limit)")
@@ -280,7 +284,6 @@ def resolve_requested_use_xet(
 
 
 def resolve_auto_use_xet(*, largest_file_bytes: Optional[int] = None) -> tuple[bool, str]:
-    """Pick a transport for a download the user left on "Auto". Returns ``(use_xet, reason)``. Server-side on purpose: only the backend can see this machine's RAM, its hf_xet build, and whether Xet has been failing here. Probing IS allowed here, unlike in the capabilities endpoint the UI polls on render, because this runs once per download request and the verdict is memoized."""
     if not resolve_effective_use_xet(True):
         reason = download_registry.download_transport_unavailable_reason(
             download_registry.TRANSPORT_XET
@@ -288,7 +291,6 @@ def resolve_auto_use_xet(*, largest_file_bytes: Optional[int] = None) -> tuple[b
         return (False, reason or "hf_xet is not installed")
     http_ceiling_reason = download_registry.http_size_ceiling_reason(largest_file_bytes)
     if http_ceiling_reason is not None:
-        # Health and RAM preferences cannot select HTTP when the file exceeds its limit.
         return (True, "Xet (HTTPS cannot fetch a file this large)")
     try:
         from utils.hf_xet_fallback import xet_health
@@ -297,14 +299,12 @@ def resolve_auto_use_xet(*, largest_file_bytes: Optional[int] = None) -> tuple[b
         logger.debug("Xet health probe failed, defaulting to Xet: %s", exc)
         health, reason = None, "Xet (health check unavailable)"
     else:
-        # Older unsloth_zoo without the health module: no opinion, keep the existing default.
         reason = "Xet" if health is None else str(health.reason)
     if health is not None and not health.use_xet:
         return (False, reason)
     if _health_is_forced(health):
-        # UNSLOTH_FORCE_XET=1 has to win here, since the zoo's off switches already win above and the pair would otherwise be asymmetric; buffers are still clamped to free RAM.
+        # UNSLOTH_FORCE_XET=1 skips the RAM gate; buffers are still clamped to free RAM.
         return (True, reason)
-    # Free RAM is separate evidence, read from a different zoo module: a missing health module says nothing about whether this machine can afford Xet right now.
     pressure = _memory_pressure_reason()
     if pressure is not None:
         return (False, pressure)
@@ -312,7 +312,6 @@ def resolve_auto_use_xet(*, largest_file_bytes: Optional[int] = None) -> tuple[b
 
 
 def _health_is_forced(health) -> bool:
-    """``UNSLOTH_FORCE_XET``-style verdict? Delegates so this and the capabilities probe stand down on exactly the same evidence; a degraded shim answers False, which keeps the RAM gate on."""
     try:
         from utils.hf_xet_fallback import xet_health_is_forced
         return xet_health_is_forced(health)
@@ -322,7 +321,7 @@ def _health_is_forced(health) -> bool:
 
 
 def _memory_pressure_reason() -> Optional[str]:
-    """Free-RAM verdict for an API caller that sends "auto". The Unsloth UI never reaches here: it resolves Auto through the capabilities probe and submits the concrete xet/http, so that probe applies the same rule. Shared helper, so the two agree."""
+    """The UI applies this rule through the capabilities probe; keep the two in agreement."""
     try:
         from utils.hf_xet_fallback import free_ram_pressure_reason
         return free_ram_pressure_reason()
@@ -332,7 +331,7 @@ def _memory_pressure_reason() -> Optional[str]:
 
 
 def _allow_high_performance() -> bool:
-    """Legacy opt-in, still honoured for installs whose unsloth_zoo cannot size the worker itself."""
+    """Legacy opt-in for installs whose unsloth_zoo cannot size the worker itself."""
     return os.environ.get("UNSLOTH_XET_ALLOW_HIGH_PERFORMANCE", "").strip().lower() in (
         "1",
         "true",
@@ -348,7 +347,6 @@ def resolve_transport(use_xet: bool, *, largest_file_bytes: Optional[int] = None
     )
     if unavailable_reason is not None:
         if transport == download_registry.TRANSPORT_HTTP:
-            # Include both failures when the required Xet transport is also unavailable.
             xet_reason = download_registry.download_transport_unavailable_reason(
                 download_registry.TRANSPORT_XET
             )
@@ -359,7 +357,7 @@ def resolve_transport(use_xet: bool, *, largest_file_bytes: Optional[int] = None
 
 
 def write_files_manifest(files: Sequence[str]) -> str:
-    """Stage a scoped job's file list in a temp JSON file and return its path. The worker deletes it after reading. A pipeline repo lists hundreds of files, well past what is comfortable on a command line."""
+    """The worker deletes the file after reading it."""
     import json
     import tempfile
 
@@ -388,7 +386,7 @@ def spawn_worker(
     allow_ambient_token: bool = True,
     files: Optional[Sequence[str]] = None,
 ) -> subprocess.Popen:
-    """Only HTTP resumes after SIGKILL (XET reorders writes); blobs a peer is writing are never purged."""
+    """Only HTTP resumes after SIGKILL (Xet reorders writes)."""
     allow_ambient_token = allow_ambient_token and not account_access.managed_account()
     cwd = backend_dir()
     mode = download_registry.TRANSPORT_XET if use_xet else download_registry.TRANSPORT_HTTP
@@ -410,13 +408,13 @@ def spawn_worker(
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
     env["HF_HUB_DISABLE_XET"] = "0" if use_xet else "1"
     if use_xet:
-        # hf_xet sizes its buffers from constants and reads its config natively at import, so the worker's env is sized here, and by unsloth_zoo so there is one rule and not two (UNSLOTH_XET_FORCE_CAPS=1 bounds the machine regardless): the hand-rolled copies drifted, and on a 2TB host the worker got a laptop's 24GB buffer and ran 3.4x slower.
+        # Set hf_xet env here: hf_xet reads it natively at import.
         from utils import hf_xet_fallback
 
-        # The worker's own cache, which the sizing measures: this backend's env may still name the one it started with, since moving the cache in Settings does not rewrite the live process.
+        # Measure the worker's cache: moving it in Settings doesn't update this process's env.
         sized = hf_xet_fallback.apply_xet_env(env, env.get("HF_HUB_CACHE"))
         if sized is None and not _allow_high_performance():
-            # No tuning module: that unsloth_zoo is also the one setting HF_XET_HIGH_PERFORMANCE=1 at import, and the inherited "1" would hand the worker a 64GB ceiling, since xet-core applies the preset AFTER reading the environment.
+            # An unsloth_zoo without Xet tuning sets HF_XET_HIGH_PERFORMANCE=1, a 64GB ceiling if inherited; force 0.
             for key in ("HF_XET_HIGH_PERFORMANCE", "HF_XET_HP"):
                 env[key] = "0"
     if not hf_token and allow_ambient_token:
@@ -431,7 +429,7 @@ def spawn_worker(
             )
             hf_token = None
     env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "0" if hf_token else "1"
-    # hf_transfer's parallel Range chunks can leave sparse partials even in "http" mode, so disable it and keep the worker's writer sequential.
+    # hf_transfer's parallel chunks can leave sparse partials even over HTTP.
     env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
     for token_key in (
         "HF_TOKEN",
@@ -482,41 +480,61 @@ def spawn_worker(
             except OSError:
                 logger.warning("Could not remove the unconsumed download files manifest")
         if use_xet:
-            # Tie the sizing's RAM reservation to the worker so it frees when the worker exits and a sibling sizes against the remainder; a spawn that raised passes None, dropping the reservation.
+            # Ties the RAM reservation to the worker's lifetime; None (failed spawn) drops it.
             from utils import hf_xet_fallback
             hf_xet_fallback.bind_worker_budget(proc.pid if proc is not None else None)
 
 
-def drain_stderr_excerpt(stream, edge_bytes: int = 500) -> bytes:
-    """Drain a worker's stderr to EOF, retaining the first and last bytes. Incremental reads keep the pipe from filling while bounding memory; long messages keep both ends since stderr prefixes often name the failing repo."""
+def _drop_cut_line(part: bytearray, at_end: bool) -> bytearray:
+    kept = part[: part.rfind(b"\n") + 1] if at_end else part[part.find(b"\n") + 1 :]
+    # A window that is one cut line is the error itself.
+    return kept if kept.strip() else part
+
+
+def _redacted_edge(part: bytes, edge: int, at_end: bool, hf_token: Optional[str]) -> str:
+    """Redact before slicing: a collapsed token would pull the cut window start into view."""
+    scrub = lambda raw: download_registry.scrub_secrets(
+        raw.decode("utf-8", "replace"), hf_token = hf_token
+    )
+    whole = scrub(part)
+    if at_end:
+        n = len(os.path.commonprefix([whole, scrub(part[:-edge])]))
+        return whole[n:][-edge:]
+    n = len(os.path.commonprefix([whole[::-1], scrub(part[edge:])[::-1]]))
+    return whole[: len(whole) - n][:edge]
+
+
+def drain_stderr_excerpt(stream, hf_token: Optional[str] = None) -> str:
+    """Redacted head and tail of stderr; lines split by a cut are dropped so a nameless credential never shows."""
     if stream is None:
-        return b""
-    edge_bytes = max(1, edge_bytes)
-    max_bytes = edge_bytes * 2
+        return ""
+    edge, window = 500, 500 + 4096 + 1
     full = bytearray()
-    head = bytearray()
-    tail = bytearray()
-    truncated = False
+    head = tail = None
     for chunk in iter(lambda: stream.read(4096), b""):
-        if not truncated:
+        if head is None:
             full.extend(chunk)
-            if len(full) <= max_bytes:
-                continue
-            truncated = True
-            head.extend(full[:edge_bytes])
-            tail.extend(full[-edge_bytes:])
-            full.clear()
+            if len(full) > 2 * window:
+                head, tail, full = _drop_cut_line(full[:window], True), full[-window:], None
             continue
         tail.extend(chunk)
-        if len(tail) > edge_bytes:
-            del tail[:-edge_bytes]
-    if not truncated:
-        return bytes(full)
-    return bytes(head + b"\n...[stderr truncated]...\n" + tail)
+        del tail[:-window]
+    if head is None:
+        text = download_registry.scrub_secrets(full.decode("utf-8", "replace"), hf_token = hf_token)
+        return (
+            text
+            if len(text) <= 2 * edge
+            else text[:edge] + "\n...[stderr truncated]...\n" + text[-edge:]
+        )
+    return (
+        _redacted_edge(head, edge, False, hf_token)
+        + "\n...[stderr truncated]...\n"
+        + _redacted_edge(_drop_cut_line(tail, False), edge, True, hf_token)
+    )
 
 
 def _cancellation_return_codes() -> frozenset[int]:
-    """Returncodes for intentional cancellation only (SIGKILL/SIGTERM/SIGINT); crash signals stay errors, and ``getattr`` tolerates Windows where these signals are absent."""
+    """Intentional-cancel signals only; crash signals stay errors."""
     codes: set[int] = set()
     for name in ("SIGKILL", "SIGTERM", "SIGINT"):
         sig = getattr(signal, name, None)
@@ -540,7 +558,6 @@ _SIGPIPE_RETURN_CODES = _sigpipe_return_codes()
 
 
 def classify_exit(rc: int, *, cancel_requested: bool = False) -> str:
-    """Map a worker process exit code to a job state. rc == 0 is clean completion. rc == EXIT_CANCELLED (130) means the worker trapped a stop signal and exited cleanly with a resumable partial: in-app cancel uses untrappable SIGKILL and the OOM killer never produces 130, so 130 is always a resumable cancel. Killed by SIGKILL/SIGTERM/SIGINT is a cancel only when *we* asked for it, since the OOM killer also sends SIGKILL, so an unrequested kill surfaces as error. Killed by SIGPIPE (or 128+SIGPIPE) means the parent pipe is gone and is treated as cancelled. Any other non-zero rc, crash signals included, is an error. Windows has no POSIX signal exit encoding, so a user cancel cannot be told from an error by code alone; there ``cancel_requested`` decides."""
     if rc == 0:
         return "complete"
     if rc == EXIT_CANCELLED:
@@ -593,17 +610,12 @@ def finalize_worker_exit(
     deferred_error_out: "Optional[list[str]]" = None,
     largest_file_bytes: Optional[int] = None,
 ) -> str:
-    """deferred_error_out captures a deferred error for callers that exhaust all retry rungs."""
-    stderr_data = drain_stderr_excerpt(proc.stderr)
+    stderr_text = drain_stderr_excerpt(proc.stderr, hf_token = hf_token).strip()
     rc = proc.wait()
     _cleanup_worker_files(proc)
     cancel_requested = registry.cancel_requested(key)
     if not registry.drop_process(key, proc):
         return "idle"
-    stderr_text = download_registry.scrub_secrets(
-        (stderr_data or b"").decode("utf-8", "replace").strip(),
-        hf_token = hf_token,
-    )
     metadata = registry.get_job_metadata(key)
     state = classify_exit(rc, cancel_requested = cancel_requested)
     if repo_type == "model" and state == "complete":
@@ -618,14 +630,14 @@ def finalize_worker_exit(
             account_access.record_model_grant(repo_id, repo_type)
         hf_cache_scan.invalidate_hf_cache_scans()
         if repo_type == "model":
-            # audio.cpp remembers a cache miss (the timing aligner) for 20 s; the UI re-reads it on complete.
+            # audio.cpp caches a miss for 20 s; the UI re-reads it on complete.
             try:
                 from core.inference.audio_cpp_models import forget
                 forget()
             except Exception:
                 logger.debug("audio.cpp resolve cache was not cleared", exc_info = True)
         registry.set_job(key, "complete")
-        # Where /v1 learns a new model exists: its resolver answers from a cached scan with no watcher, so it would report the model absent and serve whatever is resident. Models only, since noting a dataset id as a local model would refuse a bare request naming it instead of letting a foreign id fall through.
+        # /v1 resolves from a cached scan; models only, so dataset ids don't become local models.
         if repo_type == "model":
             try:
                 from core.inference.local_model_resolver import (
@@ -649,7 +661,6 @@ def finalize_worker_exit(
             else:
                 logger.info(f"{log_prefix} worker diagnostics for {label}: {stderr_text}")
         logger.info(f"{log_prefix} complete: {label}")
-        # Defensive cleanup: the canonical clear is at download-start; this catches the rare case where that failed but the download succeeded.
         if repo_type and repo_id:
             try:
                 download_manifest.clear_cancel_marker(
@@ -661,7 +672,6 @@ def finalize_worker_exit(
             except Exception as exc:
                 logger.debug(f"clear_cancel_marker failed for {repo_id} (rc=0): {exc}")
     elif state == "cancelled":
-        # Read metadata before the terminal set_job so a concurrent eviction cannot drop it; the job key is the fallback variant label.
         registry.set_job(key, "cancelled")
         logger.info(f"{log_prefix} cancelled: {label} (rc={rc})")
         download_registry.persist_cancel_marker(
@@ -675,7 +685,6 @@ def finalize_worker_exit(
             logger = logger,
         )
     else:
-        # Rewrite the misleading >50GB dependency error for the UI; logs retain raw stderr.
         error_text = download_registry.humanize_worker_error(
             stderr_text or f"worker exited with code {rc}",
             largest_file_bytes = largest_file_bytes,
@@ -716,12 +725,11 @@ def _set_retry_failure_state(
     return state
 
 
-# "no byte baseline was handed to us, sample one" -- distinct from a sampled None (unmeasurable).
 _UNSAMPLED = object()
 
 
 def _is_data_phase_stall(message: str) -> bool:
-    """Did the watchdog trip AFTER bytes had flowed? Delegates to the shared rule so "worth retrying" and "worth recording against the machine" can never disagree, with the same literal check inline as the degraded fallback."""
+    """The fallback check mirrors the shared is_data_phase_stall rule."""
     try:
         from utils.hf_xet_fallback import is_data_phase_stall
         return is_data_phase_stall(message)
@@ -730,7 +738,6 @@ def _is_data_phase_stall(message: str) -> bool:
 
 
 def _xet_attempt_budget() -> int:
-    """How many XET workers one download may spend before HTTP. Degrades to 1 (the pre-retry ladder) if the shared helper cannot be imported, so a broken unsloth_zoo never turns into an extra stall the user waits through."""
     try:
         from utils.hf_xet_fallback import xet_attempts
         return xet_attempts()
@@ -756,12 +763,11 @@ def _try_transport_retry(
     allow_ambient_token: bool = True,
     largest_file_bytes: Optional[int] = None,
 ) -> bool:
-    """Reclaim *key* under *retry_transport* and spawn a recovery worker. Returns ``True`` when the recovery worker was successfully registered. Caller is responsible for ensuring this is only called when the job is in ``"error"`` state, the original transport was XET, and the target transport is available. Two directions share this body: ``TRANSPORT_HTTP`` is terminal, so the transport changes and the worker's own ``prepare_cache_for_transport`` purges the XET partial an HTTP resume would corrupt, while ``TRANSPORT_XET`` is the stall retry, same transport, same marker, one more child, bounded by *xet_attempt* rather than by the transport check that stops the HTTP one. *allow_ambient_token* rides along unchanged, so a job that started anonymous cannot pick the backend's own HF_TOKEN up on a lower rung. *pending_xet_failure* is a stall verdict held back from the health tracker and carried into the next worker, so a download that recovers on its second Xet attempt reports nothing and one that does not reports exactly one failure. *bytes_before* is the ORIGINAL pre-Xet baseline: resampling would fold the killed worker's partial writes in and make a recovered attempt read as a cached no-op. *largest_file_bytes* is the size the job measured before it ran, carried down the ladder the same way, so a rung whose own probe cannot measure still knows HTTP cannot serve this download. Derives variant and blob-hash metadata from the registry entry written by the original XET claim so callers do not re-construct worker arguments, and re-queries peer protection hashes at spawn time to reflect concurrent sibling changes."""
     retry_over_xet = retry_transport == download_registry.TRANSPORT_XET
     retry_name = "XET" if retry_over_xet else "HTTP"
 
     def _give_up() -> None:
-        """Ladder ends here, so a held-back verdict must still reach the health tracker: otherwise a stall followed by a failed reclaim is silently forgiven."""
+        """Still record a held-back Xet failure, or a stall plus failed reclaim is forgiven."""
         if pending_xet_failure:
             _record_xet_failure(pending_xet_failure, logger)
 
@@ -816,7 +822,7 @@ def _try_transport_retry(
     registry.release_active_slot(key)
     while True:
         if registry.cancel_requested(key):
-            # A user cancel is not evidence against Xet: a held-back stall is dropped, not charged.
+            # A user cancel is not evidence against Xet: drop a held-back stall.
             _set_retry_failure_state(
                 registry,
                 key,
@@ -831,7 +837,7 @@ def _try_transport_retry(
 
         claimed, conflict_state = registry.claim(
             key,
-            # A XET retry re-claims the SAME transport, the permissive case in claim(): only a cross-transport claim can mix an HTTP resume with a XET rewrite over one shared blob.
+            # Same-transport reclaim is safe; cross-transport could mix HTTP resume with Xet rewrite.
             retry_transport,
             repo_type = repo_type,
             repo_id = repo_id,
@@ -844,12 +850,13 @@ def _try_transport_retry(
             cancel_marker_transport = original_metadata.transport,
             hub_cache = original_metadata.hub_cache,
             xet_cache = original_metadata.xet_cache,
-            # Carry the scoped file list across the reclaim: the record it overwrites is what a later start is compared against, so dropping it makes an identical start 409 instead of adopting.
+            # Carry scoped files over, else an identical later start gets 409 instead of adopting.
             scoped_files = original_metadata.scoped_files or None,
+            engram_precision = original_metadata.engram_precision,
         )
         if claimed:
             break
-        # An STT owner is not an active job, so mark_pending_cancel cannot reach this loop and waiting it out would be an uninterruptible spin.
+        # mark_pending_cancel can't reach this loop for an STT owner, so waiting would spin forever.
         if conflict_state in ("deleting", "repository_owned"):
             logger.debug(
                 "%s XET retry claim rejected for %s; blocked by %s",
@@ -882,6 +889,8 @@ def _try_transport_retry(
         args.append("--dataset")
     elif variant:
         args.extend(["--variant", variant])
+        if original_metadata.engram_precision:
+            args.extend(["--engram", original_metadata.engram_precision])
     peer_hashes = registry.peer_blob_hashes(key) if variant else frozenset()
 
     if retry_over_xet:
@@ -931,7 +940,6 @@ def _try_transport_retry(
             scrubbed,
         )
         registry.update_job_transport(key, original_metadata.transport)
-        # A failed Xet respawn may fall back only when HTTP can fetch the remaining files.
         rung_reason = (
             http_rung_reason(
                 repo_type,
@@ -945,7 +953,6 @@ def _try_transport_retry(
             else None
         )
         if retry_over_xet and rung_reason is None:
-            # A failed EXTRA worker spawn is a local failure, not a verdict on the download, so drop to the rung this job would have taken without the retry instead of stranding it in "error".
             logger.warning(
                 "%s XET retry could not be spawned for %s; falling back to HTTP",
                 log_prefix,
@@ -1003,7 +1010,6 @@ def _try_transport_retry(
 
 
 def _try_http_retry(registry: download_registry.DownloadRegistry, key: str, **kwargs) -> bool:
-    """Reclaim *key* over HTTP: the terminal rung of the recovery ladder. Thin alias kept because "retry over HTTP" is what most call sites mean and reads better than the transport keyword."""
     return _try_transport_retry(
         registry, key, retry_transport = download_registry.TRANSPORT_HTTP, **kwargs
     )
@@ -1032,7 +1038,6 @@ def kill_and_reap_process(
 
 
 def _record_xet_failure(reason: str, logger) -> None:
-    """Tell the health tracker a Xet transfer failed here; best-effort, never fatal to a download."""
     try:
         from utils.hf_xet_fallback import record_xet_outcome
         record_xet_outcome(False, reason)
@@ -1041,7 +1046,7 @@ def _record_xet_failure(reason: str, logger) -> None:
 
 
 def _repo_bytes_on_disk(repo_type, repo_id: str, cache_dir) -> "Optional[int]":
-    """Bytes present for this repo, or None when unmeasurable. Tells an actual Xet transfer from a job that found everything cached: the worker reports only an exit code, and the .transport marker is written before the transfer, so there is no other signal."""
+    """Byte growth is the only sign Xet transferred anything rather than finding it cached."""
     try:
         from utils.hf_xet_fallback import get_hf_download_state
         state = get_hf_download_state([repo_id], repo_type = repo_type, cache_dir = cache_dir)
@@ -1051,7 +1056,7 @@ def _repo_bytes_on_disk(repo_type, repo_id: str, cache_dir) -> "Optional[int]":
 
 
 def _sweep_ownership(metadata, own_blob_hashes, owned_for_sweep, repo_type: str, repo_id: str):
-    """(owned hashes, owns-everything) for a job that has just reached a terminal state. A variant job whose API-side hash pre-resolution failed carries a non-null variant with an EMPTY hash set, so neither claim applies and its own fresh partial waits out a grace that exists to guess at a writer we already know is dead. The worker wrote a manifest naming the files it fetched, so read the ownership back off that."""
+    """Returns (owned hashes, owns-everything)."""
     if own_blob_hashes is None:
         return None, True
     if owned_for_sweep:
@@ -1073,11 +1078,11 @@ def _sweep_ownership(metadata, own_blob_hashes, owned_for_sweep, repo_type: str,
 
 
 def _job_bytes_on_disk(repo_type, repo_id: str, cache_dir, blob_hashes) -> "Optional[int]":
-    """Bytes THIS job owns, or None when unmeasurable. Scoped to the variant's own blobs when the claim resolved them: the registry lets two same-transport GGUF variants of one repo run concurrently over one blobs/ dir, so a repo-wide measure would credit a cached no-op worker with its sibling's bytes, clearing a legitimate stall streak and flipping an already demoted verdict back to Xet. Non-variant model jobs and dataset jobs cannot have a concurrent same-repo sibling (claim() rejects those), so they stay repo-wide."""
+    """Count only the variant's blobs when resolved, as sibling GGUF variants share blobs/; else count repo-wide."""
     if blob_hashes is None:
         return _repo_bytes_on_disk(repo_type, repo_id, cache_dir)
     if not blob_hashes:
-        return None  # variant job with no resolved hashes: unmeasurable, so never clear the streak
+        return None  # Unresolved variant hashes are unmeasurable, so never clear the streak.
     try:
         return download_registry.completed_blob_bytes(
             repo_type,
@@ -1090,25 +1095,11 @@ def _job_bytes_on_disk(repo_type, repo_id: str, cache_dir, blob_hashes) -> "Opti
 
 
 def _record_xet_success(logger) -> None:
-    """Tell the health tracker a Xet transfer completed here, which resets the failure streak."""
     try:
         from utils.hf_xet_fallback import record_xet_outcome
         record_xet_outcome(True, "Xet download completed")
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record Xet outcome: %s", exc)
-
-
-def _stall_window() -> float:
-    import importlib
-
-    default = float(
-        getattr(importlib.import_module("utils.hf_xet_fallback"), "DEFAULT_STALL_TIMEOUT", 30.0)
-    )
-    try:
-        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or default)
-    except ValueError:
-        return default
-    return value if 0 < value < float("inf") else default
 
 
 class _WatchdogHandle:
@@ -1142,7 +1133,7 @@ def _start_stall_watchdog(
     logger,
     on_stall: Callable[[str], None],
 ):
-    """Kill *proc* if its download stops making byte-level progress. Returns a stop event, or ``None`` when no watchdog could be started. SIGKILL rather than a polite signal: the worker traps SIGTERM and exits 130 ("cancelled"), which would record a user cancel and skip the recovery ladder, while an untrapped kill lands as "error", which is what triggers the retry. What survives the kill depends on the transport the retry picks: over HTTP the writer is sequential and the partial genuinely resumes, while over XET it does not, since hf_xet reconstructs a file from offset zero rather than resuming it, so the recovery worker's own ``prepare_cache_for_transport(..., "xet", ...)`` purges the partial on startup and re-fetches the in-flight file. Every file already finalized into a blob is kept either way, and the worker fetches one file at a time over XET (HTTP overlaps files only where every partial resumes), so at most one file is ever replayed."""
+    """SIGKILL: SIGTERM exits 130 ("cancelled") and would skip the recovery ladder."""
     try:
         from utils.hf_xet_fallback import start_watchdog
     except Exception as exc:  # noqa: BLE001 - degraded unsloth_zoo: keep the old behaviour
@@ -1153,28 +1144,42 @@ def _start_stall_watchdog(
     cache_dir = getattr(metadata, "hub_cache", None) if metadata is not None else None
     heartbeat = _worker_arg(proc, "--heartbeat")
     handle = _WatchdogHandle()
-    window = _stall_window()
+    patience = xet_data_patience()
     last_beat = download_heartbeat.read(heartbeat) or 0
 
-    def _transfer_advanced() -> bool:
+    def _last_data() -> "Optional[tuple[bool, float]]":
+        """Returns (whether bytes arrived since last check, seconds since last byte), or None past `patience`."""
         nonlocal last_beat
         beat = download_heartbeat.read(heartbeat)
         age = download_heartbeat.age(heartbeat)
-        if beat is None or age is None or beat <= last_beat or age > window:
-            return False
+        if not beat or age is None or age > patience:
+            return None
+        advanced = beat > last_beat
         last_beat = beat
-        return True
+        return advanced, age
 
     def _on_stall(message: str) -> None:
-        if _transfer_advanced():
+        last_data = _last_data()
+        if last_data is not None:
             rearmed = _arm()
             if rearmed is not None:
-                logger.info(
-                    "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
-                    log_prefix,
-                    message,
-                    label,
-                )
+                advanced, age = last_data
+                if advanced:
+                    logger.info(
+                        "%s %s for %s, but the worker is still receiving data; re-arming the watchdog",
+                        log_prefix,
+                        message,
+                        label,
+                    )
+                else:
+                    logger.info(
+                        "%s %s for %s; last data %.0fs ago, waiting up to %.0fs for the transfer to recover",
+                        log_prefix,
+                        message,
+                        label,
+                        age,
+                        patience,
+                    )
                 handle.bind(rearmed)
                 return
             logger.warning(
@@ -1190,7 +1195,7 @@ def _start_stall_watchdog(
         )
         on_stall(message)
         try:
-            # Kill only: the _watch thread is already reaping this process, so a wait() here would race it for the exit status.
+            # Kill only: the _watch thread reaps, and wait() here would race it.
             proc.kill()
         except ProcessLookupError:
             pass
@@ -1205,9 +1210,10 @@ def _start_stall_watchdog(
                 cache_dir = cache_dir,
                 on_stall = _on_stall,
                 child_pid = proc.pid,
-                # Scope the measurement to partials this worker holds open; otherwise the shared helper stays repo-wide, child_pid does nothing, and two concurrent same-transport GGUF variants of one repo reset each other's stall timer. The DATA clock only: before its first byte a variant is still covered by the repo-wide peer-progress check.
+                stall_timeout = _stall_window(),
+                # Scope to this worker's partials, else a sibling GGUF variant resets the stall timer.
                 watch_new_partials_only = True,
-                # The shared 90s zero-byte default assumes a single-file download whose pre-byte phase is one HEAD; snapshot_download does a model_info lookup plus one HEAD per file (sequential over XET), which for an already-cached repo is the entire job with no byte written.
+                # snapshot_download HEADs every file first, so the 90s zero-byte default is too short.
                 connect_timeout = 600.0,
                 xet_disabled = False,
             )
@@ -1242,7 +1248,7 @@ def register_worker(
     allow_ambient_token: bool = True,
     largest_file_bytes: Optional[int] = None,
 ) -> bool:
-    """Watch *proc* to completion and drive the recovery ladder off its exit. *xet_attempt* (1-based) bounds the XET->XET stall retry, the way ``transport == TRANSPORT_XET`` bounds the terminal XET->HTTP one. *pending_xet_failure* is an earlier attempt's stall verdict, held back from the health tracker until the XET phase ends so one download can never spend the two consecutive failures that demote a machine. *allow_ambient_token* is the token policy this job was started under, carried onto every rung of the ladder. *largest_file_bytes* is an earlier rung's measurement, kept only for as long as this one cannot take its own."""
+    """pending_xet_failure is held until the Xet phase ends, so one download records one failure."""
     if not registry.register_process(key, proc):
         kill_and_reap_process(proc, label = label, logger = logger)
         return False
@@ -1251,19 +1257,18 @@ def register_worker(
     _get_metadata = getattr(registry, "get_job_metadata", None)
     _metadata = _get_metadata(key) if callable(_get_metadata) else None
     _cache_dir = getattr(_metadata, "hub_cache", None) if _metadata is not None else None
-    # The variant's own blobs, so a sibling variant writing into the same repo is not counted as this job's progress.
     _own_blob_hashes = (
         getattr(_metadata, "blob_hashes", frozenset())
         if getattr(_metadata, "variant", None)
         else None
     )
-    # Companions such as a shared mmproj live only in the progress set, and this worker was writing one as much as it was writing the main quant.
+    # Companions such as a shared mmproj live only in the progress set.
     _owned_for_sweep = (
         getattr(_metadata, "progress_blob_hashes", None) or _own_blob_hashes
         if _own_blob_hashes is not None
         else None
     )
-    # Sampled before the worker can write, as launch_worker samples BEFORE spawn(): sampling later would race a fast child that already finalized its blobs, making a real transfer look like a no-op and leaving the streak uncleared.
+    # Sample before the worker can write, else a fast transfer looks like a no-op.
     _bytes_before = (
         _job_bytes_on_disk(repo_type, repo_id, _cache_dir, _own_blob_hashes)
         if bytes_before is _UNSAMPLED
@@ -1276,7 +1281,6 @@ def register_worker(
         deferred_error: list[str] = []
         try:
             started_on_xet = transport == download_registry.TRANSPORT_XET
-            # Keep the pre-run size for error reporting. Retry eligibility is measured after exit.
             measured_before_run = _largest_file_bytes_for_job(
                 repo_type,
                 repo_id,
@@ -1284,11 +1288,9 @@ def register_worker(
                 hf_token = worker_token,
                 allow_ambient_token = allow_ambient_token,
             )
-            # An earlier rung's measurement stands until this one takes its own.
             known_largest_file_bytes = (
                 largest_file_bytes if measured_before_run is None else measured_before_run
             )
-            # Watch every Xet attempt so even a final hung worker becomes terminal.
             if started_on_xet:
                 watchdog_stop = _start_stall_watchdog(
                     registry,
@@ -1313,15 +1315,14 @@ def register_worker(
                 repo_id = repo_id,
                 transport = transport,
                 cancel_marker_transport = cancel_marker_transport,
-                # Retry eligibility is known only after the worker leaves its final cache state.
                 defer_error = started_on_xet,
                 deferred_error_out = deferred_error,
                 largest_file_bytes = known_largest_file_bytes,
             )
             if watchdog_stop is not None:
-                # Stop measuring once the worker is reaped: post-download symlinking and verification make no byte-level progress and must not read as a stall.
+                # Post-download symlinking and verification write no bytes and must not read as a stall.
                 watchdog_stop.set()
-            # Recheck after exit because this worker may have finalized the oversized shard.
+            # Recheck after exit: this worker may have finalized the oversized shard.
             rung_reason = (
                 http_rung_reason(
                     repo_type,
@@ -1335,19 +1336,17 @@ def register_worker(
                 else None
             )
             can_retry_http = started_on_xet and rung_reason is None
-            # HTTP availability and the Xet attempt budget are independent.
             can_retry_xet = started_on_xet and xet_attempt < _xet_attempt_budget()
-            # Spend one more XET worker only on a DATA-phase verdict: retrying a pre-byte trip would buy a second full 600s connect window, and that trip is as likely slow metadata as a broken Xet.
+            # Retry Xet only on data-phase stalls: a pre-byte retry costs another 600s wait.
             retry_xet = (
                 can_retry_xet
                 and state == "error"
                 and bool(stalled)
                 and _is_data_phase_stall(stalled[0])
             )
-            # Evidence for the WHOLE Xet phase, reported once when the phase ends.
             xet_failure = pending_xet_failure
             if stalled:
-                # Exclude only the PRE-BYTE trip: "did not start" is as likely slow metadata, a queue of HEADs or a cache lock as a broken Xet, and two recorded failures pin this machine to HTTP for 24h. state == "error" is the other half: the watchdog appends its verdict before the kill lands, so a worker that completed or was cancelled in that instant would be charged a failure it did not earn.
+                # Pre-byte trips may be slow metadata; a non-error state means the worker beat the kill.
                 if state == "error" and _is_data_phase_stall(stalled[0]):
                     xet_failure = stalled[0]
                 else:
@@ -1360,13 +1359,13 @@ def register_worker(
             if state == "cancelled" or (
                 state == "complete" and transport == download_registry.TRANSPORT_XET
             ):
-                # A XET completion proved Xet works here and a cancel was never evidence against it; an HTTP completion proves nothing about Xet, so a verdict carried onto that rung is still charged.
+                # HTTP completion proves nothing about Xet, so its carried failure is still charged.
                 xet_failure = None
             if xet_failure is not None and not retry_xet:
                 _record_xet_failure(xet_failure, logger)
                 xet_failure = None
             if not stalled and transport == download_registry.TRANSPORT_XET and state == "complete":
-                # Clear the streak so "two failures in a row" means in a row, but only for a job that moved bytes: a fully cached repo exits 0 without touching the network, and clearing an earned demotion on that puts a bad machine back on Xet.
+                # Clear the streak only if bytes moved: a cached repo never touches the network.
                 bytes_after = _job_bytes_on_disk(repo_type, repo_id, _cache_dir, _own_blob_hashes)
                 if (
                     _bytes_before is not None
@@ -1393,13 +1392,11 @@ def register_worker(
                         ),
                         xet_attempt = xet_attempt + 1 if retry_xet else xet_attempt,
                         pending_xet_failure = xet_failure,
-                        # Preserve the pre-Xet baseline across retries.
                         bytes_before = _bytes_before,
                         allow_ambient_token = allow_ambient_token,
                         largest_file_bytes = known_largest_file_bytes,
                     )
                 else:
-                    # No retry remains, so publish the deferred worker error.
                     failure = (deferred_error[0] if deferred_error else "") or "download failed"
                     if rung_reason and rung_reason not in failure:
                         failure = f"{failure}\n{rung_reason}"
@@ -1416,9 +1413,9 @@ def register_worker(
         except Exception:
             if watchdog_stop is not None:
                 watchdog_stop.set()
-            # finalize_worker_exit is the only thing that clears running/cancelling, so if it raises, force a terminal state or claim() is blocked until restart.
+            # If finalize raises, force a terminal state or claim() stays blocked until restart.
             logger.exception("download watcher crashed for %s", key)
-            # finalize may have raised before reaping the worker, so terminate the still-registered Popen first: the terminal set_job clears the repo guard and a live worker would race a retry.
+            # Reap before the terminal set_job, else a live worker could race a retry.
             try:
                 kill_and_reap_process(proc, label = label, logger = logger)
             except Exception:
@@ -1442,7 +1439,7 @@ def register_worker(
             except Exception:
                 logger.exception("post-finalize marker cleanup failed for %s", key)
             try:
-                # The second look for anything prepare_cache_for_transport spared as too recently written. This job's own blobs skip the abandonment wait, but ONLY once the job is genuinely finished: a cancelled worker's partial was written seconds ago, and a retry relaunched above leaves the job active, so it is not ours to assume.
+                # Skip the recency wait for own blobs only once the job is terminal; a retry may be active.
                 terminal = registry.get_job(key).state not in ("running", "cancelling")
                 _owned, _owns_all = (
                     _sweep_ownership(
@@ -1455,10 +1452,10 @@ def register_worker(
                     repo_type,
                     repo_id,
                     protected_blob_hashes = registry.peer_blob_hashes(key),
-                    # A companion a sibling is writing right now is still held back by peer_blob_hashes above, whatever this job believes it owns.
+                    # peer_blob_hashes still protects companions a sibling is writing.
                     owned_blob_hashes = _owned,
                     owns_all_blobs = _owns_all,
-                    # The cache this worker actually wrote to: resolving the live one would miss the orphan whenever the download location changed mid-run, and sweep a cache this job never touched.
+                    # Sweep the cache this worker wrote; the live setting may have changed mid-run.
                     root = _cache_dir,
                 )
                 if swept:
@@ -1490,7 +1487,6 @@ def launch_worker(
     watch_name: str,
     allow_ambient_token: bool = True,
 ) -> str:
-    # Sampling lazy-loads unsloth_zoo, which pulls torch and transformers onto the request path.
     if account_access.account_scope() is not None:
         record_download_account(registry, key)
         require_live_account(registry, key)
@@ -1501,7 +1497,7 @@ def launch_worker(
             raise
     _baseline: Optional[int] = None
     if transport == download_registry.TRANSPORT_XET:
-        # Before spawn(), deliberately: a small download can finalize its blobs while we are still registering the process, and a later baseline would show no growth for a real transfer.
+        # Baseline before spawn(): a small download can finish during process registration.
         _get_metadata = getattr(registry, "get_job_metadata", None)
         _metadata = _get_metadata(key) if callable(_get_metadata) else None
         _baseline = _job_bytes_on_disk(
@@ -1514,8 +1510,7 @@ def launch_worker(
                 else None
             ),
         )
-    # A one-off `X-Unsloth-HF-Token` is stored nowhere, so record the repo. After the in-flight
-    # check and claim, so a rejected request marks nothing.
+    # A one-off request token is stored nowhere; record the repo only after the claim succeeds.
     from hub.utils import hf_tokens as _hf_tokens
 
     _hf_tokens.note_repo_fetched_with_a_request_token(hf_token, repo_id, repo_type)
@@ -1571,11 +1566,10 @@ def cancel_worker(
 ) -> str:
     require_download_account(registry, key)
     proc = registry.get_process(key)
-    # No worker process yet: arm a pending cancel so register_process kills it on arrival during the claim-to-register window.
+    # Arm a pending cancel so register_process kills a worker not yet registered.
     if proc is None:
         if not registry.mark_pending_cancel(key, generation):
             return registry.get_job(key).state
-        # Registration can race the lookup; kill below if it slipped past.
         proc = registry.get_process(key)
         if proc is None:
             return "cancelling"
@@ -1597,7 +1591,7 @@ def cancel_worker(
 
     if not registry.request_cancel(key, proc, generation):
         return registry.get_job(key).state
-    # No eager marker: finalize_worker_exit writes it on a "cancelled" exit, and persisting before the kill races a clean completion and strands a stale marker.
+    # No eager marker: writing before the kill races a clean completion, leaving it stale.
     try:
         proc.kill()
     except ProcessLookupError:
@@ -1618,7 +1612,7 @@ def idle_status(
 ) -> tuple[DownloadJobState, Optional[str], int]:
     state = registry.get_job(key)
     generation = registry.current_generation(key)
-    # A repo with no job has no recorded owner; a 404 there strands a client hydrating a download.
+    # A repo with no job has no owner; a 404 would strand a hydrating client.
     if state.state != "idle":
         require_download_account(registry, key)
     if (
@@ -1652,7 +1646,7 @@ def active_download_refs(
         else:
             ref_repo_id = metadata.repo_id if metadata is not None else ref.key
             variant = None
-        # Scoped jobs share one slot per repo, so publish the file list an adopting client needs; absent metadata reports null, which the client reads as unprovable.
+        # Publish scoped files for adopting clients; null reads as unprovable.
         scoped_files = list(metadata.scoped_files) if metadata is not None else []
         downloads.append(
             ActiveDownload(
@@ -1667,6 +1661,7 @@ def active_download_refs(
                 state = ref.state,
                 generation = ref.generation,
                 files = scoped_files or None,
+                engram_precision = metadata.engram_precision if metadata is not None else None,
             )
         )
     return downloads

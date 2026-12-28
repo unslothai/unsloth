@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Upgrade, rollback and contention cases for the progress lease, which must never reap a live run."""
-
 from __future__ import annotations
 
 import asyncio
@@ -83,7 +81,6 @@ def _columns():
 
 
 def _drop_lease_columns():
-    """Rebuild the table without the lease columns, i.e. a pre-upgrade database."""
     conn = runs_db._connect()
     cols = [r[1] for r in conn.execute("PRAGMA table_info(chat_generation_runs)").fetchall()]
     keep = [c for c in cols if c not in ("progress_at", "progress_tokens")]
@@ -111,7 +108,7 @@ def test_migration_is_idempotent(clock):
 def test_upgrade_over_an_existing_database_preserves_rows(clock):
     token = _seed("run-old")
     _drop_lease_columns()
-    assert "progress_at" not in _columns() or True  # DROP may be unsupported; see below
+    assert "progress_at" not in _columns() or True
     runs_db._schema_ready = set()
     runs_db._connect()
     assert {"progress_at", "progress_tokens"} <= _columns()
@@ -121,7 +118,7 @@ def test_upgrade_over_an_existing_database_preserves_rows(clock):
 
 
 def test_pre_upgrade_rows_have_a_usable_lease_fallback(clock):
-    # Pre-migration rows have NULL progress_at; the sweep must fall back to started_at/created_at.
+    # NULL progress_at on old rows falls back to started_at/created_at.
     _seed("run-null")
     conn = runs_db._connect()
     conn.execute("UPDATE chat_generation_runs SET progress_at = NULL WHERE id = ?", ("run-null",))
@@ -171,8 +168,6 @@ def test_duplicate_column_error_is_swallowed(clock, monkeypatch):
     state = {"fired": False}
 
     class _Racy:
-        """A connection that loses one ALTER to another process, then behaves."""
-
         def __init__(self, inner):
             self._inner = inner
 
@@ -191,9 +186,7 @@ def test_duplicate_column_error_is_swallowed(clock, monkeypatch):
 
 
 def test_old_build_can_still_insert_after_migration(clock):
-    # Forwards compatibility: a rolled-back Studio does not know the new columns and
-    # will INSERT without them. progress_tokens must therefore carry a DEFAULT and
-    # progress_at must be nullable, or every downgraded write would fail.
+    # A rolled-back Studio INSERTs without the lease columns, so they need a DEFAULT or NULL.
     token = _seed("run-a")
     runs_db.finish_run("run-a", worker_token = token, status = "completed", finish_reason = "stop")
     conn = runs_db._connect()
@@ -249,9 +242,7 @@ def test_clock_stepping_backwards_does_not_age_a_live_run(clock):
 
 
 def test_clock_jumping_forward_can_reap_and_is_recorded(clock):
-    # Documents a real limitation: the lease is wall clock, so a large forward NTP
-    # step ages a live run instantly. The blast radius is one interrupted message
-    # with its partial text intact, not lost work.
+    # Known limit: the lease is wall clock, so a forward NTP step can reap a live run.
     token = _seed("run-fwd")
     runs_db.append_events("run-fwd", token, [("chunk", {"choices": [{"delta": {"content": "x"}}]})])
     clock.advance_ms(_LEASE_MS + _MINUTE_MS)
@@ -281,8 +272,6 @@ def test_cancelling_run_settles_as_cancelled_not_failed(clock):
 
 
 def test_boot_reconcile_still_settles_everything(clock):
-    # No stale_after_ms: every active run is orphaned by definition at process boot,
-    # including one that was progressing a millisecond ago.
     token = _seed("run-boot")
     runs_db.append_events(
         "run-boot", token, [("chunk", {"choices": [{"delta": {"content": "x"}}]})]
@@ -293,7 +282,7 @@ def test_boot_reconcile_still_settles_everything(clock):
 def test_zero_timeout_disables_the_sweep(clock):
     _seed("run-off")
     clock.advance_ms(100 * _LEASE_MS)
-    # Disabling is done by not running the sweep, so assert ChatGenerationLeaseSweeper.enabled.
+    # Disabling means not running the sweep, so assert enabled.
     from core.inference.chat_generation_runs import ChatGenerationLeaseSweeper
     from types import SimpleNamespace
 
@@ -302,7 +291,7 @@ def test_zero_timeout_disables_the_sweep(clock):
 
 
 def test_a_second_lifespan_restarts_the_sweeper(clock):
-    """Clear the stop event on restart, or a reused sweeper's first wait returns and reaping stays off."""
+    """A restarted sweeper must clear the stop event, or reaping stays off."""
     import asyncio
     from types import SimpleNamespace
 
@@ -330,7 +319,6 @@ def test_a_second_lifespan_restarts_the_sweeper(clock):
 
 @contextlib.contextmanager
 def _migration_blocked(monkeypatch):
-    """A pre-upgrade database whose ALTER always loses to a writer, so lease columns stay missing."""
     _drop_lease_columns()
     runs_db._schema_ready = set()
     real_get = runs_db.get_connection
@@ -359,8 +347,7 @@ def test_streaming_survives_a_migration_still_blocked_by_a_writer(clock, monkeyp
     token = _seed()
     with _migration_blocked(monkeypatch):
         assert "progress_at" not in _columns(), "the block did not take"
-        # The producer's own write path. Aborting here would kill a live generation
-        # purely because another process held the database when this one started.
+        # Producer writes must not abort when another process holds the DB.
         runs_db.mark_running("run-1", token)
         runs_db.append_events("run-1", token, [("chunk", {"delta": "hi"})])
 
@@ -376,7 +363,7 @@ def test_get_progress_falls_back_when_the_columns_are_missing(clock, monkeypatch
 
 
 def test_live_reaping_is_deferred_until_the_migration_lands(clock, monkeypatch):
-    """Sweeping on started_at reaps runs by total age, so live sweeps wait for the migration."""
+    """Live sweeps wait for the migration: sweeping on started_at reaps by total age."""
     _seed()
     with _migration_blocked(monkeypatch):
         clock.advance_ms(100 * _LEASE_MS)
@@ -386,16 +373,12 @@ def test_live_reaping_is_deferred_until_the_migration_lands(clock, monkeypatch):
 
 
 def test_boot_reconcile_still_works_without_the_lease_columns(clock, monkeypatch):
-    """Deferring the LIVE sweep must not disable startup recovery, which is the only
-    thing that repairs runs orphaned by the previous process. It passes no
-    stale_after_ms, because every active run is orphaned by definition at boot."""
     _seed()
     with _migration_blocked(monkeypatch):
         assert runs_db.reconcile_orphaned_runs() == 1
 
 
 def test_a_real_no_such_column_error_is_not_swallowed(clock, monkeypatch):
-    """Only lease-column no-such-column errors degrade; other schema faults must surface."""
     _seed()
     real_connect = runs_db._connect
 
@@ -427,9 +410,6 @@ def test_touch_progress_renews_the_lease_without_recording_output(clock):
 
 
 def test_a_long_model_load_does_not_consume_the_prefill_budget(clock):
-    """mark_running stamps the lease, then the load runs, then the engine's own
-    first-token budget starts. Ageing from mark_running would reap a legitimate load
-    followed by a legitimate prefill once the two together reached the lease."""
     _seed()
     clock.advance_ms(int(0.9 * _LEASE_MS))
     runs_db.touch_progress("run-1")
@@ -446,15 +426,11 @@ def test_touch_progress_survives_a_blocked_migration(clock, monkeypatch):
 
 
 def _supervisor():
-    """Bare instance: only the heartbeat is under test, not the supervisor's wiring."""
     sup = runs_mod.ChatGenerationSupervisor.__new__(runs_mod.ChatGenerationSupervisor)
     return sup
 
 
 def test_the_heartbeat_renews_the_lease_while_preparation_runs(clock, monkeypatch):
-    """A single preparation phase can outlast the lease on its own, a large GGUF over a
-    slow link being the case. Behavioural rather than source-pinned: the point is that
-    the lease actually moves, not that the call is present."""
     _seed()
     sup = _supervisor()
     monkeypatch.setattr(sup, "_PREPARE_RENEW_INTERVAL_S", 0.0, raising = False)
@@ -462,8 +438,6 @@ def test_the_heartbeat_renews_the_lease_while_preparation_runs(clock, monkeypatc
     real_sleep = asyncio.sleep
 
     async def _sleep(_seconds):
-        # Each tick is one renewal interval of wall clock, so a preparation far longer
-        # than the lease is simulated without waiting one.
         ticks["n"] += 1
         clock.advance_ms(60_000)
         await real_sleep(0)
@@ -485,8 +459,6 @@ def test_the_heartbeat_renews_the_lease_while_preparation_runs(clock, monkeypatc
 
 
 def test_the_heartbeat_is_bounded_so_a_wedged_load_still_ages_out(clock, monkeypatch):
-    """Unbounded renewal would keep a preparation that never returns alive forever,
-    which is the failure this file exists to end."""
     _seed()
     sup = _supervisor()
     interval = runs_mod._renew_interval_seconds()
@@ -519,9 +491,6 @@ def test_a_renewal_that_cannot_be_written_does_not_fail_the_generation(clock, mo
 
 
 def test_touch_progress_moves_updated_at_so_a_follower_sees_liveness(clock):
-    """Neither model preparation nor an admission wait emits events, so the follower's
-    snapshot poll is the only thing that can tell it the server is alive. That poll
-    compares updatedAt, which every event append already moves."""
     token = _seed()
     run = runs_db.get_run("run-1")
     before = int(run["updatedAt"])
@@ -543,9 +512,7 @@ def test_updated_at_never_moves_backwards(clock):
 
 
 def test_one_failed_renewal_does_not_disable_the_rest(clock, monkeypatch):
-    """SQLite writes use a five second busy timeout while large history transactions may
-    hold contention for longer, so a lost stamp is ordinary. Returning on the first one
-    let a healthy long load be reaped once the last good stamp aged out."""
+    """One lost stamp is ordinary under SQLite's busy timeout and must not stop renewals."""
     _seed()
     sup = _supervisor()
     calls = {"n": 0}
@@ -575,8 +542,6 @@ def test_one_failed_renewal_does_not_disable_the_rest(clock, monkeypatch):
 
 
 def test_a_contended_keepalive_renewal_does_not_abort_the_generation(clock, monkeypatch):
-    """A history transaction can hold SQLite's writer lock past the busy timeout. Letting
-    that escape would abort a healthy generation over a lock about to be released."""
     _seed()
     sup = _supervisor()
 
@@ -588,8 +553,6 @@ def test_a_contended_keepalive_renewal_does_not_abort_the_generation(clock, monk
 
 
 def test_every_non_output_renewal_goes_through_the_tolerant_path():
-    """Streamed output renews through append_events. Every OTHER renewal, the keep-alive,
-    the preparation heartbeat and the handoff stamp, must not be able to kill a run."""
     import inspect
 
     source = inspect.getsource(runs_mod)
@@ -603,7 +566,7 @@ def test_every_non_output_renewal_goes_through_the_tolerant_path():
 
 
 def test_the_sweeper_survives_a_second_lifespan_on_a_new_event_loop(clock):
-    """Assert liveness: an asyncio.Event bound to another loop fails silently and disables reaping."""
+    """An asyncio.Event bound to another loop fails silently and disables reaping."""
     app = SimpleNamespace(state = SimpleNamespace())
     sweeper = runs_mod.ChatGenerationLeaseSweeper(app, interval_s = 30.0, timeout_s = 60.0)
     alive = {}
@@ -625,7 +588,6 @@ def test_the_sweeper_survives_a_second_lifespan_on_a_new_event_loop(clock):
 
 
 def test_the_admission_marker_matches_the_route_that_emits_it():
-    """Matched as a literal rather than imported, so pin it against the real constant."""
     from routes import inference as inference_route
 
     assert inference_route._OPENAI_ADMISSION_SSE_WAIT.startswith(runs_mod._ADMISSION_WAIT_MARKER)
@@ -641,14 +603,14 @@ def test_the_admission_marker_matches_the_route_that_emits_it():
         runs_mod._PREFILL_PROGRESS_MARKER,
     ):
         assert not inference_route._OPENAI_PASSTHROUGH_SSE_KEEPALIVE.startswith(marker)
-    # The two must stay distinct, or the done branch would swallow every wait.
+    # Identical markers would let the done branch swallow every wait.
     assert not inference_route._OPENAI_ADMISSION_SSE_WAIT.startswith(
         runs_mod._ADMISSION_DONE_MARKER
     )
 
 
 def test_only_admission_comments_renew_the_lease_from_the_stream():
-    """Only admission comments renew the lease; a keep-alive during a stall would keep a wedge alive."""
+    """A keep-alive renewing during a stall would keep a wedge alive."""
     import inspect
 
     source = inspect.getsource(runs_mod.ChatGenerationSupervisor._produce_run)
@@ -659,9 +621,7 @@ def test_only_admission_comments_renew_the_lease_from_the_stream():
 
 
 def test_leaving_the_queue_renews_without_waiting_for_the_rate_limit():
-    """The wait renewals are rate limited, so a run admitted just after one could enter
-    its first-token window with a lease most of an interval old. The default lease equals
-    the default first-token timeout, so that difference is negative margin."""
+    """The default lease equals the first-token timeout, so leaving the queue must renew now."""
     import inspect
 
     source = inspect.getsource(runs_mod.ChatGenerationSupervisor._produce_run)
@@ -674,7 +634,7 @@ def test_leaving_the_queue_renews_without_waiting_for_the_rate_limit():
 
 
 def test_the_renewal_interval_stays_under_the_lease_actually_in_force(monkeypatch):
-    """Pace renewals against the applied lease, which is raised to the cadence floor, not the raw config."""
+    """Renewals pace against the applied lease, raised to the cadence floor, not raw config."""
     for configured in ("1", "4", "1200"):
         monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", configured)
         applied = runs_mod._applied_lease_timeout(float(configured))
@@ -687,9 +647,7 @@ def test_the_renewal_interval_stays_under_the_lease_actually_in_force(monkeypatc
 
 
 def test_a_lease_shorter_than_the_admission_cadence_is_clamped_and_logged(clock):
-    """Our own renewal cadence can be made arbitrarily fine, but the admission stream's
-    keep-alive interval is upstream. A lease shorter than a few of those expires between
-    markers however fast we poll, and reaps a healthy queued run."""
+    """A lease under a few admission keep-alive intervals reaps a queued run."""
     floor = runs_mod._minimum_lease_seconds()
     assert floor > 5.0, "the floor must exceed one admission keep-alive interval"
     assert runs_mod._clamped_lease_timeout(1.0) == floor
@@ -703,7 +661,6 @@ def test_a_lease_shorter_than_the_admission_cadence_is_clamped_and_logged(clock)
 
 
 def test_a_producer_that_ignores_the_cooperative_cancel_is_force_cancelled(clock):
-    """A producer blocked in next(gen) never reads the cancel event, so it must be force-cancelled."""
     started = asyncio.Event()
     outcome = {}
 
@@ -754,7 +711,7 @@ def test_force_cancel_leaves_a_producer_that_already_finished_alone(clock):
 
 @pytest.mark.parametrize("raw", ["inf", "1e12", "1e308"])
 def test_an_unusable_admission_cadence_does_not_poison_the_lease(monkeypatch, raw):
-    """The admission parser only checks positivity; infinite or huge cadences poison the applied lease."""
+    """The admission parser only checks positivity, so cadences can be infinite or huge."""
     from core.inference.llama_admission import DEFAULT_ADMISSION_KEEPALIVE_INTERVAL_S
 
     monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KEEPALIVE_INTERVAL", raw)
@@ -767,15 +724,12 @@ def test_an_unusable_admission_cadence_does_not_poison_the_lease(monkeypatch, ra
 
 
 def test_a_reasonable_admission_cadence_still_raises_the_floor(monkeypatch):
-    """The sanitising must not flatten legitimate values: a slower keep-alive genuinely
-    does need a longer minimum lease, which is the whole point of the floor."""
     monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KEEPALIVE_INTERVAL", "20")
     assert runs_mod._minimum_lease_seconds() == 60.0
     assert runs_mod._applied_lease_timeout(5.0) == 60.0
 
 
 def test_the_events_keepalive_carries_the_progress_stamp():
-    """Followers rearm only when the progress stamp moves; a bare keep-alive proves nothing."""
     import inspect
 
     from routes import chat_generation_runs as route

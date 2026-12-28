@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/torch_config_guard.py: a deleted dynamo / inductor config entry is found, named and restored."""
-
 from __future__ import annotations
 
 import ast
@@ -40,6 +38,15 @@ def test_a_deleted_entry_is_found_named_and_restored(monkeypatch):
     assert guard.hidden_entries() == []
 
 
+def test_a_scoped_override_survives_the_restore():
+    # config.patch values live only in the ContextVar on torch 2.12+.
+    assert guard.install_delete_recorder()
+    with torch._dynamo.config.patch(**{_LIMIT: 37}):
+        delattr(torch._dynamo.config, _LIMIT)
+        guard.restore(guard.hidden_entries())
+        assert getattr(torch._dynamo.config, _LIMIT) == 37
+
+
 def test_check_after_test_raises_and_leaves_the_process_clean():
     guard.install_delete_recorder()
     before = torch._inductor.config.emulate_precision_casts
@@ -51,7 +58,7 @@ def test_check_after_test_raises_and_leaves_the_process_clean():
 
 
 def test_mock_patch_round_trip_is_not_flagged():
-    # mock.patch deletes on exit and re-creates right after; only a delete left in place is a leak.
+    # mock.patch deletes then re-creates on exit; only a delete left in place is a leak.
     with mock.patch.object(torch._dynamo.config, _LIMIT, 5):
         assert getattr(torch._dynamo.config, _LIMIT) == 5
     assert guard.hidden_entries() == []
@@ -85,7 +92,6 @@ def test_both_suites_run_the_guard_after_every_test(conftest):
     ],
 )
 def test_monkeypatch_undo_restores_a_config_entry_instead_of_deleting_it(target, name):
-    # pytest 9.2 records a non-class target's old value from its __dict__, which a config entry is never in.
     owner = torch
     for part in target.split(".")[1:]:
         owner = getattr(owner, part)

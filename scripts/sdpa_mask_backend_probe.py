@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Checks whether nulling an all-True attn_mask helps SDPA on the production cuDNN path."""
 
 import time
 import torch
@@ -28,7 +27,7 @@ def timed(fn, iters = 20):
         torch.cuda.synchronize()
         return (time.perf_counter() - t0) / iters * 1e3
     except torch.OutOfMemoryError:
-        # OOM on the dense NxN mask is a memory limit, not a backend rejecting it; don't mislabel UNSUPPORTED.
+        # An OOM on the dense NxN mask is a memory limit, not a backend rejecting it.
         torch.cuda.empty_cache()
         return "OOM"
     except Exception as e:  # noqa: BLE001
@@ -36,11 +35,6 @@ def timed(fn, iters = 20):
 
 
 def _identity(run, reference):
-    """Whether ``run``'s dense output is bitwise-identical to the default dispatch's.
-
-    "yes" on exactly one backend names the kernel the dispatcher selected. A backend that cannot
-    run the dense mask at all reports why instead, so the column never silently reads as a
-    mismatch when nothing ran."""
     if reference is None:
         return "n/a"
     try:

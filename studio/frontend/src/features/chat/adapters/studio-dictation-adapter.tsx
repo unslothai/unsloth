@@ -9,7 +9,10 @@ import {
 } from "@/features/settings/stores/voice-settings-store";
 import { toast } from "@/lib/toast";
 import type { DictationAdapter } from "@assistant-ui/react";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
+import { maxAudioFilesFor } from "@/lib/audio-utils";
+import { micClipRoom, micSendsAudioToModel } from "../utils/mic-target";
 import {
   currentDictationEntryMode,
   insecureDictationGuidance,
@@ -20,22 +23,55 @@ import {
   sttEngineStatusFor,
   sttQuantDownloaded,
 } from "./studio-model-dictation-adapter";
+import { stopActiveSpeech } from "../voice/active-speech";
+import { PcmRecorder } from "./pcm-recorder";
+import {
+  discardClipWhenModelChanges,
+  listenForAudioClip,
+} from "./studio-audio-clip-adapter";
 import {
   type StudioDictationSession,
   StudioWebSpeechDictationAdapter,
 } from "./studio-web-speech-dictation-adapter";
 
-// one live session lets Escape cancel because assistant-ui only exposes stop, which transcribes.
+// assistant-ui only exposes stop, which transcribes.
 let activeSession: StudioDictationSession | null = null;
 
-/** discards the active dictation without transcribing; safe when idle. */
-export function cancelActiveStudioDictation(): void {
-  const session = activeSession;
-  activeSession = null;
-  session?.cancel();
+export function activeStudioDictation(): StudioDictationSession | null {
+  return activeSession;
 }
 
-/** Local and custom transcription record through the media recorder. */
+function cancelActiveRecording(): void {
+  const session = activeSession;
+  activeSession = null;
+  const phase = session?.progress?.get().phase ?? "recording";
+  if (phase === "recording") session?.cancel();
+}
+
+type AudioClipTarget = {
+  add: (file: File) => Promise<unknown> | unknown;
+  attached: () => readonly { name: string; type: string; size: number }[];
+};
+// Compare registers none, so it keeps transcribing.
+let audioClipTarget: AudioClipTarget | null = null;
+
+export function setMicAudioClipTarget(target: AudioClipTarget): () => void {
+  audioClipTarget = target;
+  return () => {
+    if (audioClipTarget === target) audioClipTarget = null;
+  };
+}
+
+export function micRecordsForModel(chatId?: string | null): boolean {
+  if (chatId === null || !audioClipTarget) return false;
+  const { micTarget } = useVoiceSettingsStore.getState();
+  const { params, models, modelLoading } = useChatRuntimeStore.getState();
+  const activeModel = modelLoading
+    ? undefined
+    : models.find((model) => model.id === params.checkpoint);
+  return micSendsAudioToModel(micTarget, activeModel?.hasAudioInput === true);
+}
+
 function usesRecordedAudio(dictationEngine: DictationEngine): boolean {
   return dictationEngine !== "browser";
 }
@@ -56,9 +92,19 @@ function customSttConfigured(): boolean {
 export class StudioDictationAdapter implements DictationAdapter {
   // undefined follows the active chat; null links no chat (e.g. Compare).
   private readonly chatId: string | null | undefined;
+  private readonly language: string | undefined;
+  private readonly detectLanguage: boolean;
 
-  constructor(options: { chatId?: string | null } = {}) {
+  constructor(
+    options: {
+      chatId?: string | null;
+      language?: string;
+      detectLanguage?: boolean;
+    } = {},
+  ) {
     this.chatId = options.chatId;
+    this.language = options.language;
+    this.detectLanguage = options.detectLanguage === true;
   }
 
   static isSupported(
@@ -75,8 +121,8 @@ export class StudioDictationAdapter implements DictationAdapter {
 
   listen(): StudioDictationSession {
     const session = this.createSession();
-    // Cancel the old session so it cannot hold the mic or save an undiscardable transcript.
-    cancelActiveStudioDictation();
+    cancelActiveRecording();
+    stopActiveSpeech();
     activeSession = session;
     const clear = () => {
       if (activeSession === session) {
@@ -85,20 +131,50 @@ export class StudioDictationAdapter implements DictationAdapter {
     };
     session.onSpeechEnd(clear);
     session.onEnd?.(clear);
+    const resume = session.resume?.bind(session);
+    if (resume) {
+      session.resume = () => {
+        if (activeSession !== session) cancelActiveRecording();
+        stopActiveSpeech();
+        activeSession = session;
+        resume();
+      };
+    }
     return session;
   }
 
   private createSession(): StudioDictationSession {
+    const clipTarget = audioClipTarget;
+    if (clipTarget && micRecordsForModel(this.chatId)) {
+      if (!PcmRecorder.isSupported()) {
+        throw new Error("Voice recording is not supported in this browser.");
+      }
+      const { params, models, modelLoading, pendingAudioBase64 } =
+        useChatRuntimeStore.getState();
+      const activeModel = modelLoading
+        ? undefined
+        : models.find((model) => model.id === params.checkpoint);
+      const room = micClipRoom(
+        clipTarget.attached(),
+        maxAudioFilesFor(activeModel),
+        !!pendingAudioBase64,
+      );
+      const session = listenForAudioClip(clipTarget.add, room);
+      discardClipWhenModelChanges(session, useChatRuntimeStore);
+      return session;
+    }
     const { dictationEngine } = useVoiceSettingsStore.getState();
     if (usesRecordedAudio(dictationEngine)) {
       if (dictationEngine === "custom" && !customSttConfigured()) {
         throw new Error(
-          "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+          "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
         );
       }
       if (StudioModelDictationAdapter.isSupported()) {
         return new StudioModelDictationAdapter({
           chatId: this.chatId,
+          language: this.language,
+          detectLanguage: this.detectLanguage,
         }).listen();
       }
       throw new Error(
@@ -110,6 +186,7 @@ export class StudioDictationAdapter implements DictationAdapter {
     if (StudioWebSpeechDictationAdapter.isSupported()) {
       return new StudioWebSpeechDictationAdapter({
         chatId: this.chatId,
+        language: this.language,
       }).listen();
     }
     throw new Error("Browser dictation is not supported in this browser.");
@@ -127,7 +204,6 @@ export function notifyStudioDictationUnavailable(
   dictationEngine: DictationEngine = useVoiceSettingsStore.getState()
     .dictationEngine,
 ): void {
-  // Both engines need a secure context (localhost or HTTPS).
   if (typeof window !== "undefined" && !window.isSecureContext) {
     toast.error("Voice typing needs a secure connection.", {
       description: insecureDictationGuidance(currentDictationEntryMode()),
@@ -136,7 +212,7 @@ export function notifyStudioDictationUnavailable(
   }
   if (dictationEngine === "custom" && !customSttConfigured()) {
     toast.error("Custom transcription isn't configured.", {
-      description: "Pick a connection and model in Voice settings.",
+      description: "Pick a provider and model in Voice settings.",
     });
     return;
   }
@@ -144,11 +220,9 @@ export function notifyStudioDictationUnavailable(
     toast.error("Voice recording isn't available in this browser.");
     return;
   }
-  // Firefox lacks Web Speech, so offer local dictation.
   void offerLocalDictation();
 }
 
-/** offers local dictation when Web Speech is missing, prompting before a needed download. */
 async function offerLocalDictation(): Promise<void> {
   const { sttModel, sttGgufVariant, setDictationEngine } =
     useVoiceSettingsStore.getState();
@@ -156,7 +230,7 @@ async function offerLocalDictation(): Promise<void> {
   try {
     const status = await fetchSttStatus(undefined, sttModel);
     const engine = sttEngineStatusFor(status, sttModel);
-    // avoid offering a large download when the runtime cannot load it.
+    // Don't offer a large download the runtime cannot load.
     if (engine && !engine.available) {
       toast.error("Local transcription isn't installed on this server.", {
         description:

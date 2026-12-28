@@ -1,17 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
-from .llama import _get_rope_theta, _LazyDeviceScratch, _PerDeviceRopeCache
+from .llama import (
+    _get_rope_theta,
+    _LazyDeviceScratch,
+    _PerDeviceRopeCache,
+    _rope_scaling_as_dict,
+)
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
 from ._utils import refresh_moved_layer_devices
@@ -43,9 +42,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -69,7 +65,10 @@ def fast_geglu_inference(self, X):
     gate = torch_nn_functional_gelu(gate, approximate = "tanh")
     gate *= up
 
-    down = fast_linear_forward(self.down_proj, gate, out = up[:, :, :hd])
+    # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
+    down = fast_linear_forward(
+        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+    )
     return down
 
 
@@ -85,13 +84,14 @@ def GemmaDecoderLayer_fast_forward(
     use_cache: Optional[bool] = False,
     padding_mask: Optional[torch.LongTensor] = None,
     *args,
+    _unsloth_skip_down = False,
     **kwargs,
 ):
     if use_cache and hasattr(self, "_flag_for_generation"):
         out_weight = torch.empty(
             self.input_layernorm.weight.shape,
             dtype = torch.float32,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = hidden_states.device,
         )
 
         residual = hidden_states
@@ -139,7 +139,16 @@ def GemmaDecoderLayer_fast_forward(
         hidden_states = fast_rms_layernorm(
             self.post_attention_layernorm, hidden_states, gemma = True, save_output = True
         )
-        hidden_states = self.mlp(hidden_states)
+        # No post-MLP norm, so a checkpoint replay can skip the down projection.
+        if _unsloth_skip_down:
+            hidden_states = self.mlp(hidden_states, _unsloth_skip_down = True)
+        else:
+            armed = arm_mlp_output_unread(self, self.mlp)
+            try:
+                hidden_states = self.mlp(hidden_states)
+            finally:
+                if armed:
+                    disarm_mlp_output_unread()
         hidden_states = residual + hidden_states
 
     outputs = (hidden_states,)
@@ -148,6 +157,10 @@ def GemmaDecoderLayer_fast_forward(
     if use_cache:
         outputs += (present_key_value,)
     return outputs
+
+
+# Its training MLP output only feeds the layer output: block compile may skip the down projection in a replay.
+GemmaDecoderLayer_fast_forward._unsloth_mlp_output_unread = True
 
 
 from math import sqrt as math_sqrt
@@ -165,7 +178,9 @@ def GemmaModel_fast_forward_inference(
     norm_weight = self.model.layers[0].input_layernorm.weight
     out_weights = _LazyDeviceScratch(
         DEVICE_COUNT,
-        lambda device: torch.empty_like(norm_weight, dtype = torch.float32, device = device),
+        # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
+        lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -178,7 +193,7 @@ def GemmaModel_fast_forward_inference(
     seq_len = past_key_values[0][0].shape[-2]
     kv_seq_len = seq_len + 1
     if bsz != 1:
-        attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+        attention_mask = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -189,7 +204,7 @@ def GemmaModel_fast_forward_inference(
             attention_mask = attention_mask.eq(0)
 
     # Compute rotary_seq_len once to avoid a per-layer GPU-CPU sync from .item().
-    rotary_seq_len = max(kv_seq_len, int(position_ids.max().item()) + 1)
+    rotary_seq_len = max(kv_seq_len, _decode_graphs.step_positions(position_ids))
 
     next_decoder_cache = []
     block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
@@ -197,6 +212,7 @@ def GemmaModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
         if attention_mask is not None:
@@ -226,6 +242,7 @@ def GemmaModel_fast_forward_inference(
         hidden_states = fast_geglu_inference(decoder_layer.mlp, hidden_states)
         hidden_states += residual
 
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
         next_decoder_cache.append(present_key_value)
@@ -241,8 +258,7 @@ def GemmaModel_fast_forward_inference(
     )
 
 
-# Follows google-deepmind/gemma positional_embeddings.py#L45 line by line, which formulates cos and
-# sin differently from Llama.
+# Follows google-deepmind/gemma positional_embeddings.py:45; differs from Llama in cos/sin.
 class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
     # RoPE buffer precision is wrong, so cast to int64; see huggingface/transformers#28837 and microsoft/DeepSpeed#4932.
     def __init__(
@@ -268,13 +284,22 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
                 dim = int((config.hidden_size // config.num_attention_heads))
             device = "cuda"
             max_position_embeddings = config.max_position_embeddings
+            # transformers 4.48+ builds this from config, bypassing patch_linear_scaling.
+            scaling = _rope_scaling_as_dict(
+                getattr(config, "rope_scaling", None)
+                or getattr(config, "rope_parameters", None)
+                or {}
+            )
+            linear = (scaling.get("rope_type") or scaling.get("type")) == "linear"
+            if linear and not hasattr(self, "scaling_factor"):
+                self.scaling_factor = float(scaling["factor"])
         self.dim = dim
         self.max_position_embeddings = max_position_embeddings
         self.base = base
         # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively in increments of 8192.
         self.current_rope_size = min(4 * 8192, self.max_position_embeddings)
-        self.multi_gpu_cos_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_sin_cached = [None] * DEVICE_COUNT
+        self.multi_gpu_cos_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_sin_cached = [None] * (DEVICE_COUNT + 1)
         # Built per device on first use, not for every visible GPU here.
         self._init_rope_cache_state(torch.get_default_dtype())
 
@@ -289,12 +314,12 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         # Built on the target device in FP32 like the original Llama code; the one change is t/x division instead of t * (1/x).
         self.current_rope_size = seq_len
 
-        # The difference is we do division explicitly instead of t * (1/x) ie we do t/x.
         freq_exponents = (2.0 / self.dim) * (
             torch.arange(self.dim // 2, dtype = torch.int64, device = "cpu").float()
         )
         timescale = self.base**freq_exponents
         positions = torch.arange(self.current_rope_size, device = "cpu", dtype = torch.int64).float()
+        positions = positions / getattr(self, "scaling_factor", 1.0)
         radians_new = positions[..., None] / timescale[None, None, :]
         radians_new = radians_new.squeeze(0)
 
@@ -302,8 +327,8 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         # RoPE must be done in float32.
         cos = emb.cos().to(device = device, non_blocking = True)
         sin = emb.sin().to(device = device, non_blocking = True)
-        self.multi_gpu_cos_cached[device.index] = cos
-        self.multi_gpu_sin_cached[device.index] = sin
+        self.multi_gpu_cos_cached[self._rope_slot(device)] = cos
+        self.multi_gpu_sin_cached[self._rope_slot(device)] = sin
         return cos, sin
 
 
@@ -328,28 +353,6 @@ class GemmaFixedLinearScalingRotaryEmbedding(GemmaFixedRotaryEmbedding):
             device = device,
             config = config,
         )
-
-    def _set_cos_sin_cache(self, seq_len, device, dtype):
-        # Built on the target device in FP32 like the original Llama code; the one change is t/x division instead of t * (1/x).
-        self.current_rope_size = seq_len
-
-        # The difference is we do division explicitly instead of t * (1/x) ie we do t/x.
-        freq_exponents = (2.0 / self.dim) * (
-            torch.arange(self.dim // 2, dtype = torch.int64, device = "cpu").float()
-        )
-        timescale = self.base**freq_exponents
-        positions = torch.arange(self.current_rope_size, device = "cpu", dtype = torch.int64).float()
-        positions = positions / self.scaling_factor
-        radians_new = positions[..., None] / timescale[None, None, :]
-        radians_new = radians_new.squeeze(0)
-
-        emb = torch.cat((radians_new, radians_new), dim = -1)
-        # RoPE must be done in float32.
-        cos = emb.cos().to(device = device, non_blocking = True)
-        sin = emb.sin().to(device = device, non_blocking = True)
-        self.multi_gpu_cos_cached[device.index] = cos
-        self.multi_gpu_sin_cached[device.index] = sin
-        return cos, sin
 
 
 class FastGemmaModel(FastLlamaModel):
@@ -385,8 +388,9 @@ class FastGemmaModel(FastLlamaModel):
         tokenizer,
         correct_dtype = None,
     ):
-        # Gemma does not downcast RoPE.
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 
@@ -400,7 +404,6 @@ class FastGemmaModel(FastLlamaModel):
             else:
                 param.requires_grad_(False)
 
-        # Patch RMS Layernorm
         for name, module in model.named_modules():
             if isinstance(module, GemmaRMSNorm):
                 # Must be float32; the Triton kernel applies the +1 itself.

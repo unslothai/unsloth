@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Attention-backend tests run without torch: _is_cuda_nvidia is patched, the apply path faked."""
-
 from __future__ import annotations
 
 import sys
@@ -50,7 +48,6 @@ def test_auto_upgrades_to_cudnn_on_nvidia_when_speed_active(monkeypatch):
 
 
 def test_auto_does_not_pin_cudnn_below_sm80(monkeypatch):
-    # cuDNN fused SDPA fails at run time on pre-SM80 (T4 / V100).
     monkeypatch.setattr(att, "_is_cuda_nvidia", lambda target: True)
     monkeypatch.setattr(att, "_cuda_capability", lambda: (7, 5))
     assert select_attention_backend(_target(), "auto", speed_active = True) is None
@@ -84,6 +81,7 @@ def test_explicit_backend_dropped_off_nvidia_cuda(monkeypatch):
 
 def test_aiter_honored_on_rocm(monkeypatch):
     monkeypatch.setattr(att, "_is_cuda_nvidia", lambda target: False)
+    monkeypatch.setattr(att, "_diffusers_aiter_usable", lambda: True)
     assert select_attention_backend(_target(), "aiter", speed_active = False) == "aiter"
 
 
@@ -115,7 +113,7 @@ def test_arch_gate_does_not_block_when_capability_unknown(monkeypatch):
 
 
 def test_flash3_dropped_on_blackwell(monkeypatch):
-    # FA3 is Hopper-only (no Blackwell kernel): it would set fine on B200, then crash.
+    # FA3 is Hopper-only: no Blackwell kernel, so it sets fine then crashes.
     monkeypatch.setattr(att, "_cuda_capability", lambda: (10, 0))
     assert select_attention_backend(_target(), "flash3", speed_active = False) is None
     assert select_attention_backend(_target(), "flash4", speed_active = False) == "flash_4_hub"
@@ -167,7 +165,6 @@ def test_apply_sets_backend():
 
 
 def test_apply_sets_backend_on_both_dits():
-    # Ideogram runs both DiTs each step, so the backend must be set on both.
     t1, t2 = _FakeTransformer(), _FakeTransformer()
     pipe = types.SimpleNamespace(transformer = t1, unconditional_transformer = t2)
     engaged = apply_attention_backend(pipe, "_native_cudnn")
@@ -231,7 +228,6 @@ def test_active_attention_backend_reads_tuple_return():
 
 @pytest.fixture(autouse = True)
 def _no_real_installs(monkeypatch):
-    # Never shell out to pip in unit tests; install tests re-enable with a stubbed subprocess.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
     att._INSTALL_ATTEMPTED.clear()
     # The resolved xFormers wheel is cached too; left set, one test's stub decides the next.
@@ -245,6 +241,10 @@ class _Recorder:
     def __call__(self, cmd, **kwargs):
         self.calls.append(list(cmd))
         return types.SimpleNamespace(returncode = 0)
+
+
+def _pip_calls(run):
+    return [c for c in run.calls if "pip" in c]
 
 
 def _stub_subprocess(monkeypatch, run):
@@ -283,7 +283,7 @@ def test_install_runs_wheel_only_for_missing_kernel(monkeypatch):
     run = _Recorder()
     _stub_subprocess(monkeypatch, run)
     att._ensure_attention_backend_installed("sage")
-    assert len(run.calls) == 1
+    assert len(_pip_calls(run)) == 1
     cmd = run.calls[0]
     assert "--only-binary" in cmd and ":all:" in cmd
 
@@ -299,7 +299,7 @@ def test_sage_install_never_asks_pypi_for_sageattention(monkeypatch):
     _stub_subprocess(monkeypatch, run)
     att._ensure_attention_backend_installed("sage")
     assert run.calls and not any("sageattention" in part for cmd in run.calls for part in cmd)
-    assert run.calls[0][-1] == "kernels"
+    assert run.calls[0][-1] in ("kernels==0.12.3", "kernels>=0.12.3")
 
 
 _XFORMERS_WHEEL = "https://download.pytorch.org/whl/cu130/xformers-0.0.34-cp39-abi3-win_amd64.whl"
@@ -310,7 +310,6 @@ def _stub_xformers_wheel(
     url = _XFORMERS_WHEEL,
     reason = None,
 ):
-    """Pin the resolved xFormers wheel so no test probes the real torch."""
     monkeypatch.setattr(att, "_xformers_wheel_target", lambda: (url, reason))
 
 
@@ -328,7 +327,7 @@ def test_install_uses_no_deps_to_protect_core_deps(monkeypatch):
 
 
 def test_xformers_installs_the_cuda_matched_wheel_not_the_package_name(monkeypatch):
-    """Install xformers from a URL matched to the running torch; the PyPI wheel is CUDA 12.8 only."""
+    """The PyPI xFormers wheel is CUDA 12.8 only, so install the URL matched to torch."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
 
@@ -363,7 +362,6 @@ def test_a_hidden_xformers_is_not_reinstalled_in_the_same_process(monkeypatch):
 
 
 def test_the_hidden_xformers_refusal_records_no_attempt(monkeypatch):
-    """Policy, not a failed attempt: once the entry is gone the same process may still install."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     monkeypatch.setitem(sys.modules, "xformers", None)
     att._ensure_attention_backend_installed("xformers")
@@ -397,10 +395,7 @@ class _CapturingLogger:
 
 
 def test_a_private_mirrors_credentials_never_reach_the_log(monkeypatch):
-    """UNSLOTH_PYTORCH_MIRROR is allowed to be an authenticated index, and the wheel URL is
-    built from it -- so logging the URL as the package name wrote the token into the backend
-    log on every install. pip is still handed the real URL; only the log is redacted, and
-    pip's own stderr echoes the URL back, so that is redacted too."""
+    """UNSLOTH_PYTORCH_MIRROR may embed credentials: pip gets the real URL; log and stderr are redacted."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
     import subprocess as sp
@@ -435,8 +430,6 @@ def test_a_query_string_token_is_stripped_too():
 
 
 def test_xformers_install_refused_when_no_matching_wheel_exists(monkeypatch):
-    """No matched wheel must mean NO install. Falling back to an unpinned resolve is the
-    bug; the caller stays on torch SDPA and gets the reason back."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
 
@@ -476,8 +469,6 @@ def test_xformers_refusal_is_logged_with_its_reason(monkeypatch):
 
 
 def test_xformers_refusal_records_no_attempt(monkeypatch):
-    """Refusal is a POLICY decision, like the kernels/hub gate, so it must not burn the
-    one-shot install slot: once the resolver can answer, the install still happens."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
 
@@ -497,7 +488,6 @@ def test_xformers_refusal_records_no_attempt(monkeypatch):
 
 
 def test_xformers_resolution_skipped_when_already_installed(monkeypatch):
-    """find_spec runs first, so a working xformers never pays for the torch probe."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
 
@@ -513,8 +503,6 @@ def test_xformers_resolution_skipped_when_already_installed(monkeypatch):
 
 
 def test_matched_wheel_path_does_not_touch_other_backends(monkeypatch):
-    """sage (via kernels) / flash / kernels still go to pip by name -- only xFormers has the silent
-    ABI failure that forces URL resolution."""
     assert att._MATCHED_WHEEL_BACKENDS == frozenset({"xformers"})
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
@@ -528,8 +516,8 @@ def test_matched_wheel_path_does_not_touch_other_backends(monkeypatch):
     monkeypatch.setattr(att, "_pip_sage2_installed", lambda: False)
     monkeypatch.setattr(att, "_kernels_hub_compatible", lambda: True)
     att._ensure_attention_backend_installed("sage")
-    assert len(run.calls) == 1
-    assert run.calls[0][-1] == "kernels"
+    assert len(_pip_calls(run)) == 1
+    assert run.calls[0][-1] in ("kernels==0.12.3", "kernels>=0.12.3")
 
 
 def test_failed_install_not_retried_in_same_process(monkeypatch):
@@ -553,7 +541,6 @@ def test_failed_install_not_retried_in_same_process(monkeypatch):
 
 
 def test_install_invalidates_import_caches_on_success(monkeypatch):
-    # A wheel written after the finder cached site-packages can be missed: invalidate caches.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib
     import importlib.util
@@ -594,7 +581,7 @@ def test_install_never_attempted_for_builtin_backends(monkeypatch):
 
 
 def test_install_failure_logs_pip_stderr(monkeypatch):
-    # CalledProcessError's str() hides the pip reason; surface the captured stderr.
+    # CalledProcessError's str() hides the pip reason, so log the captured stderr.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
     import subprocess as sp
@@ -638,8 +625,7 @@ def test_install_failure_falls_back_to_native(monkeypatch):
 
 
 def test_kernels_install_skipped_on_old_hub(monkeypatch):
-    # kernels needs huggingface_hub >= 1.10; older hubs make `import kernels` raise at module
-    # scope, and diffusers imports kernels whenever installed, breaking every pipeline import.
+    # kernels needs huggingface_hub >= 1.10: older hubs break import kernels, which diffusers imports.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "auto")
     import importlib.util
 
@@ -662,7 +648,8 @@ def test_kernels_install_allowed_on_supported_hub(monkeypatch):
     run = _Recorder()
     _stub_subprocess(monkeypatch, run)
     att._ensure_attention_backend_installed("flash_4_hub")
-    assert len(run.calls) == 1 and "kernels" in run.calls[0]
+    pip = _pip_calls(run)
+    assert len(pip) == 1 and pip[0][-1] in ("kernels==0.12.3", "kernels>=0.12.3")
 
 
 def test_kernels_gate_also_covers_sage(monkeypatch):
@@ -699,9 +686,7 @@ def test_kernels_hub_compatible_reads_hub_version(monkeypatch):
 
 
 def test_transient_resolution_failure_is_not_memoised(monkeypatch):
-    """A probe that times out on a loaded box is transient. Caching it would turn one
-    hiccup into "no xFormers for the rest of this Unsloth session", so only DETERMINISTIC
-    answers (a URL, or a refusal that depends purely on the resident torch) are cached."""
+    """Only deterministic answers (a URL, or a refusal from the resident torch) may be cached."""
     import utils.wheel_utils as wu
 
     calls = []
@@ -732,8 +717,6 @@ def test_transient_resolution_failure_is_not_memoised(monkeypatch):
 
 
 def test_deterministic_refusal_is_memoised(monkeypatch):
-    """torch cannot change under a running interpreter, so "no wheel for this torch" is
-    settled; re-probing it on every request would re-pay the subprocess under the lock."""
     import utils.wheel_utils as wu
 
     calls = []
@@ -757,8 +740,7 @@ def test_deterministic_refusal_is_memoised(monkeypatch):
 
 
 def test_resolution_does_no_network_io(monkeypatch):
-    """It can run under _generate_lock (the video loader has no out-of-lock pre-install),
-    so it must not add a HEAD to a path that already blocks unload/cancel."""
+    """The resolver may run under _generate_lock, so it must not add network I/O."""
     import utils.wheel_utils as wu
 
     monkeypatch.setattr(
@@ -793,7 +775,6 @@ def test_probe_timeout_matches_the_other_wheel_callers(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _clear_sdpa_probe_cache():
-    """The probe memoises per (device, dtype) for the process; tests must not inherit it."""
     att._SDPA_PROBE_CACHE.clear()
     yield
     att._SDPA_PROBE_CACHE.clear()
@@ -816,8 +797,7 @@ def _stub_probe(
 
 
 def test_math_only_is_read_off_a_probe_not_the_flags(monkeypatch):
-    # Some ROCm builds (gfx1200) report flash/mem-efficient enabled but every dispatch raises,
-    # so dispatch degrades to math (N x N scores). Only a probe sees that.
+    # Some ROCm builds report fused kernels enabled but every dispatch raises; only a probe sees it.
     _stub_probe(monkeypatch, ("math",))
     assert att.sdpa_math_only(_target()) is True
     assert att.available_sdpa_kernels(_target()) == ("math",)
@@ -920,7 +900,7 @@ def _mps_tensor(
     ],
 )
 def test_mps_prefill_attention_follows_the_torch_dispatch(change, prefill, monkeypatch):
-    # The rule torch 2.13-2.15 applies in _scaled_dot_product_attention_math_mps: anything else builds the scores.
+    # Torch 2.13-2.15 MPS rule: inputs outside it build the N x N attention scores.
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch, "__version__", change.get("version", "2.14.1"))
     monkeypatch.delenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, raising = False)
@@ -954,7 +934,7 @@ def test_mps_prefill_attention_follows_the_torch_dispatch(change, prefill, monke
     ],
 )
 def test_family_head_dims_narrow_the_mps_answer(device, version, head_dims, math_only, monkeypatch):
-    # A family whose head dim has no prefill instance builds the scores on every call, whatever the torch build.
+    # A head dim with no prefill instance builds the scores on every call, whatever torch.
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch, "__version__", version)
     monkeypatch.delenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, raising = False)
@@ -972,6 +952,52 @@ def test_family_head_dims_narrow_the_mps_answer(device, version, head_dims, math
     from core.inference.diffusion import _quadratic_attention
 
     assert _quadratic_attention(target, None, pipe) is math_only
+
+
+@pytest.mark.parametrize(
+    "device, version, env, says, never",
+    [
+        (
+            "mps",
+            "2.10.0",
+            None,
+            ("PyTorch 2.10.0", "2.13 or newer", "Repair install", "UNSLOTH_TORCH_UPGRADE=1"),
+            ("install a backend", "VRAM", "GPU"),
+        ),
+        (
+            "mps",
+            "2.14.1",
+            None,
+            ("head size", "Lower the resolution"),
+            ("Repair", "install a backend"),
+        ),
+        (
+            "mps",
+            "2.14.1",
+            "1",
+            ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION",),
+            ("Repair", "install a backend"),
+        ),
+        ("cuda", "2.10.0", None, ("install a backend with a working kernel",), ("Repair",)),
+    ],
+)
+def test_the_math_only_advice_fits_the_device(device, version, env, says, never, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch, "__version__", version)
+    if env is None:
+        monkeypatch.delenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, raising = False)
+    else:
+        monkeypatch.setenv(att.MPS_PREFILL_ATTENTION_OFF_ENV, env)
+    message = att.sdpa_math_only_message(_target(device))
+    assert all(part in message for part in says), message
+    assert not any(part in message for part in never), message
+    if device == "mps":
+        records = []
+        logger = types.SimpleNamespace(warning = lambda *a: records.append(a))
+        assert att.warn_if_sdpa_math_only(
+            _target(device), logger, {160} if version >= "2.13" else None
+        )
+        assert records and records[0][-1] == message
 
 
 def test_an_unanswerable_probe_is_not_a_math_only_verdict(monkeypatch):
@@ -998,8 +1024,7 @@ def test_a_target_with_no_device_is_never_probed(monkeypatch):
 
 
 def test_the_probe_runs_once_per_device_and_dtype(monkeypatch):
-    # A kernel cannot appear or vanish under a running interpreter, and this sits on the load
-    # path, so the probe is memoised. each indexed GPU has its own capability result.
+    # Kernels cannot change in one process, so memoise; cuda and cuda:0 share one entry.
     import torch
 
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -1008,13 +1033,13 @@ def test_the_probe_runs_once_per_device_and_dtype(monkeypatch):
     for device in ("cuda", "cuda:0", "cuda:1"):
         assert att.sdpa_math_only(types.SimpleNamespace(device = device, dtype = "fp16")) is True
     assert len(seen) == 2
-    # A different dtype is a different question: fused kernels are half-precision only.
+    # A different dtype is a separate probe: fused kernels are half-precision only.
     att.sdpa_math_only(types.SimpleNamespace(device = "cuda", dtype = "fp32"))
     assert len(seen) == 3
 
 
 def test_a_dtypeless_target_probes_in_half_precision(monkeypatch):
-    # fp32 has no fused kernel anywhere, so probing at fp32 would always report math only.
+    # fp32 has no fused kernel, so probing at fp32 would always report math only.
     import torch
 
     seen: list = []
@@ -1059,7 +1084,7 @@ def test_apply_native_reports_a_math_only_device(monkeypatch):
 
 
 def test_apply_reports_a_math_only_device_for_a_unet_pipeline(monkeypatch):
-    # SDXL's pipe.unet has no dispatcher setter but runs the same SDPA, so still diagnose it.
+    # SDXL's pipe.unet has no dispatcher setter but still runs SDPA, so diagnose it.
     _stub_probe(monkeypatch, ("math",))
     logged: list = []
     logger = types.SimpleNamespace(
@@ -1097,9 +1122,7 @@ def test_apply_does_not_warn_when_a_real_backend_engaged(monkeypatch):
 
 
 def test_an_unanswerable_probe_is_not_memoised(monkeypatch):
-    """A probe that could not RUN is not an answer about the hardware. Caching it disabled the
-    warning for the rest of the process, including after the memory that broke it was freed --
-    and a device under memory pressure is exactly when this warning matters."""
+    """An unanswerable probe says nothing about hardware; caching it would hide the warning."""
     calls: list = []
 
     def _flaky(device, dtype):

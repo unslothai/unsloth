@@ -7,31 +7,28 @@ import {
 	type CSSProperties,
 } from "react";
 import { useAppearanceCustomStore } from "@/features/settings/stores/appearance-custom-store";
-import { useChatBackground, setBackgroundError } from "./storage";
+import {
+	clearBackgroundError,
+	setBackgroundError,
+	useChatBackground,
+} from "./storage";
+import { loadImage } from "./image";
 import { acquireRender } from "./render";
 import { safeArtworkOpacity, type RGB } from "./contrast";
 import {
 	type ChatBackgroundValue,
-	type ImageSizing,
 	fadeKey,
 	visibilityKey,
 } from "./model";
 import { useAppliedMaterial } from "./material";
-import { ComposerGlassLenses } from "./lens";
+import { GlassLenses } from "./lens";
+import { startStaticGlass } from "./static-glass";
+import { WallpaperArtwork } from "./artwork";
 import { useWallpaperHostFlags } from "./host-flags";
 import { type ImageTone, glassReadability, measureTone } from "./tone";
 
 type Frame = { url: string; value: ChatBackgroundValue };
-const BACKGROUND_SIZE: Record<ImageSizing, string> = {
-	cover: "cover",
-	contain: "contain",
-	width: "100% auto",
-	height: "auto 100%",
-	stretch: "100% 100%",
-	original: "auto",
-};
-// The window titlebar sits outside the wallpaper's subtree, so a ready wallpaper marks the root
-// rather than having CSS ask html:has(), which re-matches on every DOM change.
+// Mark the root for the titlebar: CSS html:has() would re-match on every DOM change.
 export const ROOT_READY = "data-chat-wallpaper-ready";
 export const ROOT_WORKSPACE_READY = "data-chat-wallpaper-workspace-ready";
 const rootMarks = new Map<string, number>();
@@ -130,7 +127,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		(s) => s.customization.composerOutline,
 	);
 	useEffect(() => {
-		// The composer is a sibling subtree of the wallpaper, so the ring strength goes on the shared parent.
+		// The composer is a sibling of the wallpaper, so set the ring on the shared parent.
 		const parent = host.current?.parentElement;
 		if (!parent || !active || outline === undefined) return;
 		parent.style.setProperty("--wallpaper-outline", `${outline}%`);
@@ -180,10 +177,8 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 			.then(async (blob) => {
 				if (cancelled) return;
 				const url = URL.createObjectURL(blob);
-				const image = new Image();
-				image.src = url;
 				try {
-					await image.decode();
+					await loadImage(new Image(), url);
 				} catch {
 					urls.current.delete(url);
 					URL.revokeObjectURL(url);
@@ -195,6 +190,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 					return;
 				}
 				adoptFrame(url);
+				clearBackgroundError("effect");
 			})
 			.catch(() => {
 				if (!cancelled) setBackgroundError("effect");
@@ -224,6 +220,7 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 	const shownReady = Boolean(value && active && frames.current);
 	const glass = useAppliedMaterial() !== "solid";
 	const [appWallpaper, setAppWallpaper] = useState<HTMLDivElement | null>(null);
+	const [previewWallpaper, setPreviewWallpaper] = useState<HTMLDivElement | null>(null);
 	const [tone, setTone] = useState<ImageTone | null>(null);
 	const frameUrl = frames.current?.url;
 	useEffect(() => {
@@ -249,9 +246,12 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 			root.style.removeProperty("--glass-shade");
 		};
 	}, [appWallpaper, tone, skin.light, glass]);
+	useEffect(
+		() => (appWallpaper && glass ? startStaticGlass(appWallpaper) : undefined),
+		[appWallpaper, glass],
+	);
 	useEffect(() => {
-		// Firefox can keep a backdrop-filter's snapshot from before the image painted (a dark box until
-		// something repaints), so nudge every glass blur once the frame has faded in.
+		// Firefox can keep a stale backdrop-filter snapshot (dark box), so nudge glass blurs.
 		if (!(appWallpaper && glass && frameUrl)) return;
 		const root = document.documentElement;
 		let frame = 0;
@@ -268,9 +268,13 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 		};
 	}, [appWallpaper, glass, frameUrl]);
 	useEffect(() => {
-		// Only the app's own wallpaper drives the titlebar; a settings preview never marks the root.
+		// Only the app's own wallpaper marks the root, never a settings preview.
 		const parent = host.current?.parentElement;
 		if (!shownReady || !parent) return;
+		if (parent.classList.contains("wallpaper-preview")) {
+			setPreviewWallpaper(host.current);
+			return () => setPreviewWallpaper(null);
+		}
 		const workspace = parent.hasAttribute("data-wallpaper-workspace");
 		if (workspace || parent.hasAttribute("data-auth-wallpaper"))
 			setAppWallpaper(host.current);
@@ -317,24 +321,20 @@ export function ChatBackground({ active = true }: { active?: boolean }) {
 							className="chat-wallpaper-image"
 							data-fade={adjustment[fadeKey(glass)]}
 						>
-							<div
-								className="chat-wallpaper-artwork"
-								style={{
-									backgroundImage: `url("${frame.url}")`,
-									backgroundPosition: adjustment.position,
-									backgroundSize: BACKGROUND_SIZE[adjustment.sizing],
-									transform: `scale(${adjustment.zoom / 100})`,
-									transformOrigin: adjustment.position,
-									filter: adjustment.blur
-										? `blur(${adjustment.blur}px)`
-										: undefined,
-								}}
+							<WallpaperArtwork
+								url={frame.url}
+								sizing={adjustment.sizing}
+								position={adjustment.position}
+								zoom={adjustment.zoom}
+								blur={adjustment.blur}
+								bakeable={i === 1}
 							/>
 						</div>
 					</div>
 				);
 			})}
-			<ComposerGlassLenses wallpaper={appWallpaper} />
+			<GlassLenses wallpaper={appWallpaper} />
+			{previewWallpaper && <GlassLenses wallpaper={previewWallpaper} preview />}
 		</div>
 	);
 }

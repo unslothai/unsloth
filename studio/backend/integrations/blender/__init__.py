@@ -2,8 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-"""Studio-managed Blender MCP integration."""
-
 import sys
 from pathlib import Path
 
@@ -19,3 +17,7 @@ def launch_command() -> list[str]:
         str(Path(__file__).resolve().with_name("launcher.py")),
         str(runtime_path()),
     ]
+
+
+def runtime_ready() -> bool:
+    return (runtime_path() / ".ready").is_file()

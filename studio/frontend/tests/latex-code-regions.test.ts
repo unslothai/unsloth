@@ -7,7 +7,6 @@ import test from "node:test";
 import { preprocessLaTeX } from "../src/lib/latex.ts";
 
 test("currency inside inline code survives unrelated later code spans", () => {
-  // A `~~~...~~~` pair inside an inline span once produced overlapping spans.
   const span = "`~~~a~~~ $5`";
   assert.equal(preprocessLaTeX(span), span);
 
@@ -133,10 +132,7 @@ test("same-line nested items set the continuation content column", () => {
 });
 
 test("a fence's backticks do not stand in for an inline span", () => {
-  // findInlineCodeRegions returns early when no backtick sits outside a block
-  // region, because the mask it would build turns every backtick inside one
-  // into a space and can only yield no spans. The early return has to agree
-  // with the scan it replaces in both directions, so pin both.
+  // The early return for backticks only inside block regions must agree with the full scan.
   const fence = "```python\ndef step(lr):\n    return lr\n```";
 
   assert.equal(

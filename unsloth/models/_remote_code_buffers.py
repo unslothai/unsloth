@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""transformers 5 gives non-persistent buffers `torch.empty_like` storage and leaves them to
-`_init_weights`; 4.x-era remote code computes them in `__init__` (RoPE inv_freq, decay slopes),
-so they load as garbage. Rebuild each such module on CPU with meta parameters and copy its
-buffers into the loaded ones in place, keeping device placement and dispatch hooks."""
+"""transformers 5 leaves remote code's non-persistent buffers uninitialised; rebuild them on CPU."""
 
 import inspect
 
@@ -23,7 +10,6 @@ import torch
 __all__ = ["restore_remote_code_non_persistent_buffers"]
 
 _SCALAR_TYPES = (bool, int, float, str, type(None))
-# Arguments that only choose where buffers are built, not their values.
 _PLACEMENT_ARGUMENTS = ("device",)
 
 
@@ -41,8 +27,7 @@ def _is_remote_code_module(module):
 
 
 def _constructor_kwargs(module):
-    """Arguments to rebuild ``module`` from its own attributes, or None when a required
-    one cannot be recovered."""
+    """Kwargs to rebuild module from its attributes; None if a required one is unrecoverable."""
     try:
         signature = inspect.signature(type(module).__init__)
     except (TypeError, ValueError):
@@ -50,7 +35,6 @@ def _constructor_kwargs(module):
     kwargs = {}
     for name, parameter in list(signature.parameters.items())[1:]:
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-            # Whatever went through *args / **kwargs cannot be recovered from the instance.
             return None
         if name == "config":
             # A composite child may have been built with a sub-config: trust only a kept one.
@@ -75,8 +59,6 @@ def _constructor_kwargs(module):
 
 
 def _modules_with_init_weights(model):
-    """Each module of ``model`` once, with the ``_init_weights`` transformers 5 runs on it:
-    that of the nearest enclosing PreTrainedModel, as `initialize_weights` dispatches it."""
     try:
         from transformers import PreTrainedModel
     except Exception:
@@ -109,8 +91,7 @@ def _cache_key(module, kwargs, init_weights):
 
 
 def _written_by_init_weights(fresh, buffers, init_weights):
-    """Buffers ``init_weights`` writes on ``fresh``, probed with sentinels (NaN for floats, 0
-    then 1 otherwise); None when it raises, since its live writes then cannot be told apart."""
+    """Buffers init_weights writes on fresh, via sentinels; None if it raises (not separable)."""
     if init_weights is None or not buffers:
         return set()
     others = [name for name, buffer in buffers.items() if not buffer.is_floating_point()]
@@ -142,8 +123,6 @@ def _fresh_non_persistent_buffers(
     dtype,
     init_weights = None,
 ):
-    """Rebuild ``module`` on CPU with meta parameters; return its non-persistent buffers,
-    the attributes aliasing them, and the ones ``init_weights`` fills itself."""
     from accelerate import init_empty_weights
 
     previous_dtype = torch.get_default_dtype()
@@ -173,16 +152,13 @@ def _fresh_non_persistent_buffers(
 
 
 def restore_remote_code_non_persistent_buffers(model):
-    """Recompute the non-persistent buffers of remote-code modules that transformers 5
-    left uninitialised. Returns the number of buffers restored; a no-op on 4.x, where
-    the model is built with real buffers."""
+    """Recomputes non-persistent buffers that transformers 5 leaves uninitialised; a no-op on 4.x."""
     if model is None or not _transformers_builds_on_meta():
         return 0
     dtype = getattr(model, "dtype", None)
     cache = {}
     restored = 0
-    # transformers 5 runs the nearest PreTrainedModel's `_init_weights` on every module after
-    # building on meta; a buffer it writes already holds the right value.
+    # transformers 5 runs `_init_weights` after meta build; buffers it writes are already set.
     for module, init_weights in _modules_with_init_weights(model):
         own = getattr(module, "_non_persistent_buffers_set", None)
         if not own or not _is_remote_code_module(module):

@@ -18,7 +18,7 @@ export type Bookmark = {
 };
 
 export const MAX_BOOKMARKS = 2000;
-// A 32px PNG is a few KB; anything far bigger isn't one, and would eat into Studio's storage.
+// Caps icon size so it can't eat Studio's storage.
 const MAX_ICON_CHARS = 24 * 1024;
 
 let nextId = 0;
@@ -27,14 +27,12 @@ const newId = () => `${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 interface BrowserBookmarksState {
   bookmarks: Bookmark[];
   lastFolder: BookmarkFolder;
-  /** Saves `url`, or returns the bookmark it already has; null for an address too long to keep. */
+  /** Saves `url` or returns its existing bookmark; null if the address is too long. */
   addBookmark: (url: string, title: string, folder?: BookmarkFolder) => Bookmark | null;
   updateBookmark: (id: string, patch: { title?: string; folder?: BookmarkFolder }) => void;
   removeBookmark: (id: string) => void;
   setBookmarkIcon: (id: string, icon: string) => void;
   restoreBookmark: (bookmark: Bookmark, index: number) => void;
-  /** Saves many at once (an import), skipping saved addresses; how many it added, and how many
-   *  new ones it left out at the bookmark limit. */
   importBookmarks: (
     items: { url: string; title: string; folder: BookmarkFolder; addedAt?: number }[],
   ) => { added: number; leftOut: number };
@@ -72,13 +70,14 @@ export const useBrowserBookmarksStore = create<BrowserBookmarksState>()(
           ),
           lastFolder: patch.folder ?? state.lastFolder,
         })),
-      setBookmarkIcon: (id, icon) =>
-        set((state) => {
-          if (!icon.startsWith("data:image/") || icon.length > MAX_ICON_CHARS) return state;
-          const current = state.bookmarks.find((bookmark) => bookmark.id === id);
-          if (!current || current.icon === icon) return state;
-          return { bookmarks: state.bookmarks.map((bookmark) => (bookmark.id === id ? { ...bookmark, icon } : bookmark)) };
-        }),
+      // No-op calls skip set(): persist rewrites storage on every set().
+      setBookmarkIcon: (id, icon) => {
+        if (!icon.startsWith("data:image/") || icon.length > MAX_ICON_CHARS) return;
+        const { bookmarks } = get();
+        const current = bookmarks.find((bookmark) => bookmark.id === id);
+        if (!current || current.icon === icon) return;
+        set({ bookmarks: bookmarks.map((bookmark) => (bookmark.id === id ? { ...bookmark, icon } : bookmark)) });
+      },
       removeBookmark: (id) => set((state) => ({ bookmarks: state.bookmarks.filter((bookmark) => bookmark.id !== id) })),
       importBookmarks: (items) => {
         const saved = new Set(get().bookmarks.map((bookmark) => bookmark.url));
@@ -99,17 +98,15 @@ export const useBrowserBookmarksStore = create<BrowserBookmarksState>()(
             addedAt: item.addedAt ?? Date.now(),
           });
         }
-        // One write instead of one per bookmark.
         if (added.length > 0) set((state) => ({ bookmarks: [...state.bookmarks, ...added] }));
         return { added: added.length, leftOut };
       },
-      restoreBookmark: (bookmark, index) =>
-        set((state) => {
-          if (state.bookmarks.some((other) => other.id === bookmark.id || other.url === bookmark.url)) return state;
-          const bookmarks = [...state.bookmarks];
-          bookmarks.splice(Math.min(index, bookmarks.length), 0, bookmark);
-          return { bookmarks };
-        }),
+      restoreBookmark: (bookmark, index) => {
+        const bookmarks = [...get().bookmarks];
+        if (bookmarks.some((other) => other.id === bookmark.id || other.url === bookmark.url)) return;
+        bookmarks.splice(Math.min(index, bookmarks.length), 0, bookmark);
+        set({ bookmarks });
+      },
     }),
     {
       name: accountDatabaseName("unsloth_browser_bookmarks"),

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.routes import inventory as inventory_routes
 from hub.schemas.inventory import (
-    OrphanCompanionInfo,
+    CachedCopyInfo,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -235,9 +235,7 @@ def test_log_messages_lose_the_layout_and_keep_the_meaning(message, expected):
     ],
 )
 def test_a_path_written_as_a_uri_is_redacted_like_any_other(message):
-    """An exception that formats its filename as a URI went out whole: the lookbehind that
-    protects `https://` refuses the URI's own first slash, so nothing matched and the retained
-    error text an API-key caller reads carried the host path."""
+    """The https:// lookbehind must not swallow a URI's slash, leaking the host path."""
     redacted = redact_paths_in_text(message)
     assert HOST_ROOT not in redacted and "Users/operator" not in redacted, redacted
     assert "<path>" in redacted
@@ -444,7 +442,7 @@ def test_orphan_companions_keep_their_repo_ids(monkeypatch):
     async def _response():
         return OrphanCompanionsResponse(
             companions = [
-                OrphanCompanionInfo(
+                CachedCopyInfo(
                     repo_id = "org/vae",
                     size_bytes = 12,
                     cache_path = f"{HOST_ROOT}/models--org--vae",
@@ -477,8 +475,7 @@ def test_orphan_companions_keep_their_repo_ids(monkeypatch):
 def test_download_progress_hides_the_cache_dir_it_measured(
     monkeypatch, client, route, reader, answers_with_a_reference
 ):
-    """The measurement is taken FROM the cache directory, so both compat aliases must drop it
-    on the way out too."""
+    """Progress measures the cache dir, so both compat aliases must hide it too."""
 
     async def _progress(repo_id, **_kwargs):
         return {
@@ -503,11 +500,14 @@ def test_download_progress_hides_the_cache_dir_it_measured(
 _ROUTES_WITHOUT_HOST_PATHS = {
     "remove_scan_folder_endpoint": "status and id only",
     "get_gguf_variants": "filenames and quant labels, no directory",
+    "get_checkpoint_update": "the repo id and a boolean",
+    "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }
@@ -630,10 +630,10 @@ def test_a_scan_folder_is_listed_by_id_and_not_by_where_it_points(
 
 
 def test_the_compat_local_scan_is_not_disclosed(monkeypatch):
-    async def _scan(models_root, sources):
-        return []
+    async def _scan(models_dir = "./models", **_kwargs):
+        return LocalModelListResponse(models_dir = models_dir)
 
-    monkeypatch.setattr(models_routes, "_shared_compat_local_inventory_scan", _scan)
+    monkeypatch.setattr(local_inventory, "list_local_models_response", _scan)
     payload = (
         _models(via_api_key = True).get("/api/models/local", params = {"models_dir": "./models"}).json()
     )
@@ -861,6 +861,7 @@ def test_a_cache_reference_can_delete_the_copy_it_names(monkeypatch, client, rou
         hf_token,
         cache_path,
         only_if_orphan = None,
+        delete_with = (),
     ):
         seen.update(repo_id = repo_id, variant = variant, cache_path = cache_path)
         return {"status": "deleted", "repo_id": repo_id, "variant": variant}
@@ -1002,8 +1003,7 @@ def test_the_handle_a_caller_sent_is_the_handle_it_gets_back():
 
 
 def test_a_tuple_keeps_its_shape_through_both_walks():
-    """A NamedTuple is rebuilt field by field, a plain tuple from the iterable. Deciding that by
-    try/except is WRONG: `tuple(*["abc"])` raises nothing and spells the string out."""
+    """Check the type: tuple(*['abc']) raises nothing and spells the string out."""
     from collections import namedtuple
 
     Row = namedtuple("Row", "first second")
@@ -1035,9 +1035,7 @@ def test_a_tuple_keeps_its_shape_through_both_walks():
 
 
 def test_a_sibling_that_merely_starts_with_the_resolved_path_is_not_a_handle():
-    """A substring swap turned `<root>/models/Llama-3.2-1B-private` into `ref:<digest>-private`:
-    a handle resolving to nothing, and a value the redactor no longer reads as a path, so the
-    rest of the layout rode out in it."""
+    """Match whole paths: a substring swap would mangle a sibling directory's path."""
     path = f"{HOST_ROOT}/models/Llama-3.2-1B"
     sibling = f"{path}-private"
     reference = host_paths.cache_reference(path)
@@ -1102,10 +1100,8 @@ _WIRING = {
         "echo = (model_name,)",
         "resolve_inventory_handle(",
     ),
-    ("models.scan_model_remote_code", "exact"): (
-        "resolve_inventory_handle(",
-        "restore_inventory_handles(",
-    ),
+    ("models.scan_model_remote_code", "exact"): ("resolve_inventory_handle(",),
+    ("models._scan_model_remote_code_sync", "exact"): ("restore_inventory_handles(",),
     ("inference.load_diffusion_model", "exact"): (
         "except HTTPException",
         "raised_inventory_detail",
@@ -1263,8 +1259,6 @@ def test_a_second_load_does_not_hand_back_the_resident_path(monkeypatch):
             **{"loaded": True, "repo_id": resident, "model_path": resident}
         )
 
-    # The real request model, unvalidated: every field the route reads keeps its default
-    # (load_token, expected_load_id, ...), so a field the route starts reading cannot break this.
     from models.inference import DiffusionLoadRequest
 
     def _Request():
@@ -1327,8 +1321,6 @@ def test_every_route_that_answers_with_a_persisted_record_redacts():
 
 
 def test_a_live_training_status_does_not_quote_the_model_path():
-    """Every field a worker writes free text into, not just the one that named the model: the
-    warnings list quotes the file it is about, and the singular text fields do not reach it."""
     path = f"{HOST_ROOT}/my models/trained-from"
     status = {
         "job_id": "run-1",
@@ -1639,8 +1631,7 @@ def test_a_failed_downloads_error_does_not_carry_the_cache_path(monkeypatch):
 
 
 def test_a_caller_named_path_is_echoed_not_referenced():
-    """Referencing an identifier the caller CHOSE turns the route into an online oracle; the
-    per-process HMAC key defeats an offline attack and does nothing about this."""
+    """A caller-chosen id is echoed, not referenced: referencing makes an online oracle."""
     victim = f"{HOST_ROOT}/models--acme--private/snapshots/deadbeef"
     held = cache_reference(victim)
 
@@ -1679,8 +1670,7 @@ def _base_repo(answer):
 
 @pytest.mark.parametrize("kind", ["diffusion", "video"])
 def test_a_local_companion_base_is_referenced_not_returned(kind):
-    """A row advertised as actionable has to be actionable: the handle the status route hands
-    out must resolve back to the path on the load request that takes it."""
+    """The handle must resolve back to the path that the load request takes."""
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
 
     response = _media_status(kind)(loaded = True, repo_id = "unsloth/x", base_repo = BASE_DIR)
@@ -1699,8 +1689,7 @@ def test_a_local_companion_base_is_referenced_not_returned(kind):
 
 @pytest.mark.parametrize("kind", ["diffusion", "video"])
 def test_a_hub_companion_base_is_not_a_path_and_is_left_alone(kind):
-    """BOUNDARY, and the reason this field is decided by VALUE: referencing the ordinary repo
-    id would make the field useless to every caller for nothing."""
+    """Decided by value: referencing an ordinary repo id would be useless to callers."""
     response = _media_status(kind)(
         loaded = True, repo_id = "unsloth/x", base_repo = "black-forest-labs/FLUX.2-klein-4B"
     )
@@ -1710,8 +1699,7 @@ def test_a_hub_companion_base_is_not_a_path_and_is_left_alone(kind):
 
 
 def test_a_media_load_that_raises_redacts_the_path_it_resolved():
-    """A load that RAISES skips the route's restore+redact wrappers, and the inner loader only
-    redacted NATIVE paths, which do not know inventory handles."""
+    """A raising load skips route wrappers, and the inner loader redacts only native paths."""
     from hub.utils.host_paths import raised_inventory_detail
 
     detail = f"[Errno 2] No such file or directory: '{REPO_DIR}/model.safetensors'"
@@ -1728,8 +1716,7 @@ def test_a_media_load_that_raises_redacts_the_path_it_resolved():
 
 
 def test_a_media_load_progress_error_does_not_publish_the_resolved_path():
-    """The worker stores `str(exc)`, and the progress routes answer with it on a LATER request,
-    where the load's handle map is gone: the path has to be removed, not referenced."""
+    """Progress errors outlive the handle map, so the path is removed, not referenced."""
     from hub.utils.host_paths import redact_load_progress
 
     progress = {"phase": "error", "error": f"could not read {REPO_DIR}/model.safetensors"}

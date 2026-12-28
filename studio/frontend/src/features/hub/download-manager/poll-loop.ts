@@ -97,8 +97,10 @@ import {
   removeJob,
   repoKeyOf,
   scheduleRemoval,
+  scheduleRetention,
   setExpectedBytesForJob,
 } from "./download-manager-state";
+import { isRetryableDownload } from "./retry-download";
 import {
   floorHoldEnded,
   hasObservedExpectedBytes,
@@ -239,6 +241,10 @@ function markPollFailure(key: string, rt: JobRuntime): void {
   });
 }
 
+function rememberUpdateTarget(key: string, job: ManagedDownload): void {
+  if (job.updateCachePath) runtimeRegistry.updateTargets.set(key, job.updateCachePath);
+}
+
 export function finalize(
   key: string,
   outcome: Terminal,
@@ -249,8 +255,7 @@ export function finalize(
   dismissStartToast(key);
   if (!job) return;
   if (TERMINAL_DISPLAY_STATES.has(job.state)) return;
-  // Re-check disk after a download so pressure surfaces without waiting for the next start.
-  // Forced so the reading is taken after the write rather than swallowed by the throttle.
+  // Forced so the throttle cannot swallow the post-write disk reading.
   void checkDiskSpace({ force: true });
   if (job.kind === DOWNLOAD_KIND.MODEL) {
     invalidateGgufVariantsCache(job.repoId);
@@ -276,6 +281,7 @@ export function finalize(
       etaSeconds: 0,
       error: null,
     });
+    runtimeRegistry.updateTargets.delete(key);
     notify(job, "onComplete", bytes);
     scheduleRemoval(key, COMPLETE_LINGER_MS);
   } else if (outcome === "cancelled") {
@@ -285,6 +291,7 @@ export function finalize(
       etaSeconds: 0,
       error: null,
     });
+    rememberUpdateTarget(key, job);
     notify(job, "onCancelled", 0);
     scheduleRemoval(key, CANCELLED_LINGER_MS);
   } else {
@@ -299,8 +306,11 @@ export function finalize(
       bytesPerSec: 0,
       etaSeconds: 0,
     });
+    rememberUpdateTarget(key, job);
     notify(job, "onError", 0);
-    scheduleRemoval(key, ERROR_LINGER_MS);
+    // Retryable failures stay listed; the linger only ends their inventory row.
+    if (isRetryableDownload(job)) scheduleRetention(key, ERROR_LINGER_MS);
+    else scheduleRemoval(key, ERROR_LINGER_MS);
   }
   scheduleInventoryBump();
 }
@@ -381,7 +391,7 @@ async function finalizeTerminalStatus(
   }
 }
 
-  // Rolling-window rate, withheld until trustworthy (an EMA's first sample gave absurd ETAs). 0 hides labels.
+  // Rolling-window rate, withheld until trustworthy; 0 hides labels.
 function applySpeedSample(
   rt: JobRuntime,
   downloadedBytes: number,
@@ -424,7 +434,6 @@ function reconcileProgressAndSpeed(
     rt.floorHold = null;
   }
   if (generationChanged) {
-    // Another server owns this transfer, so old samples describe a different run.
     rt.speedSamples.length = 0;
   }
   const speed = applySpeedSample(rt, downloadedBytes, expected, Date.now());
@@ -514,7 +523,7 @@ async function tick(key: string): Promise<void> {
     );
     if (!isCurrent(key, epoch)) return;
 
-    // syncServerGeneration persists immediately, so hold the change until a progress poll consumes it.
+    // syncServerGeneration persists at once, so hold the change until a progress poll consumes it.
     if (syncServerGeneration(key, job, status, rt) !== null) {
       rt.pendingGenerationChange = true;
     }
@@ -654,7 +663,7 @@ export async function startJob(
   const startRoute = opts.originRoute ?? currentRoute();
   const startSelectionEpoch =
     opts.originSelectionEpoch ?? currentStartToastSelectionEpoch();
-  // Peer guard prevents double-starts; skipped when adopting, where the own entry looks like a peer.
+  // Skip the peer guard when adopting, where the own entry looks like a peer.
   if (!opts.adopt && hasActiveRepoPeer(req.kind, req.repoId, key, req.variant)) {
     return;
   }
@@ -695,8 +704,7 @@ export async function startJob(
     req.expectedBytes,
   );
   const hfToken = getHfToken() || null;
-  // Keep the preference unresolved so "auto" reaches effectiveTransportMode().
-  // Never awaited when adopting: a concurrent adoptJob could replace this runtime.
+  // Never await when adopting: a concurrent adoptJob could replace this runtime.
   const requestedMode: TransportMode = opts.adopt
     ? TRANSPORT.HTTP
     : opts.useXet === undefined
@@ -716,12 +724,11 @@ export async function startJob(
   const seedDownloaded = carryOverSeed ? (existing?.downloadedBytes ?? 0) : 0;
   const seedCompleted = carryOverSeed ? (existing?.completedBytes ?? 0) : 0;
   const seedFraction = carryOverSeed ? (existing?.fraction ?? 0) : 0;
-    // The measured flag must travel with the seeded bytes.
   const seedMeasuredTransfer = seededMeasuredTransfer(
     carryOverSeed,
     existing?.measuredTransfer,
   );
-    // An adopted job learns the run's generation from the probe to scope a later cancel.
+    // An adopted job takes the probe's generation to scope a later cancel.
   const seedGeneration = opts.adopt
     ? Number.isSafeInteger(opts.generation)
       ? opts.generation
@@ -791,6 +798,16 @@ export async function startJob(
       : opts.adopt && existing?.downloadDir !== undefined
         ? { downloadDir: existing.downloadDir }
         : {}),
+    ...(req.updateCachePath
+      ? { updateCachePath: req.updateCachePath }
+      : opts.adopt && existing?.updateCachePath
+        ? { updateCachePath: existing.updateCachePath }
+        : {}),
+    ...(req.engramPrecision
+      ? { engramPrecision: req.engramPrecision }
+      : req.engramPrecision === undefined && opts.adopt && existing?.engramPrecision
+        ? { engramPrecision: existing.engramPrecision }
+        : {}),
     ...(inventoryKind !== undefined
       ? { inventoryKind }
       : opts.adopt && existing?.inventoryKind !== undefined
@@ -799,6 +816,7 @@ export async function startJob(
   });
 
   if (!opts.adopt) {
+    runtimeRegistry.updateTargets.delete(key);
     let result;
     try {
       result = await apiStart(req, mode === TRANSPORT.XET, hfToken);
@@ -823,7 +841,7 @@ export async function startJob(
     }
     const started = transportAfterStart(mode, result.transport);
     if (started !== activeTransport) patchJob(key, { transport: started });
-    // The restart disclosure waits for an accepted start so rejected starts leave no claim behind.
+    // Disclose the restart only after an accepted start.
     const stopping = rt.cancelRequested;
     const liveOwnStart =
       result.attached !== true && result.state === "running" && !stopping;
@@ -845,7 +863,7 @@ export async function startJob(
       })
     ) {
       void reserveXetNoticeFromServer().then(({ granted }) => {
-        // finalize() may already have dismissed by id, so raising now would show a finished job as running.
+        // finalize() may already have dismissed by id; raising now would show a finished job as running.
         if (!isCurrent(key, epoch) || rt.cancelRequested) return;
         const caller = liveCallerToast(req.callerToast);
         if (discloseRestart) {
@@ -886,7 +904,7 @@ export async function startJob(
         showCallerToast(key, caller, startRoute, startSelectionEpoch);
       }
     }
-    // An adopted job may already have fallen back from Xet to HTTP, keeping its cancel marker.
+    // An adopted job may have fallen back from Xet to HTTP, keeping its cancel marker.
     if (isResolvedTransport(result.cancel_transport)) {
       patchJob(key, { cancelTransport: result.cancel_transport });
     }
@@ -1077,12 +1095,12 @@ export function adoptJob(
   generation?: number,
   state?: DownloadJobState,
   transport?: ResolvedTransport,
-  // null = backend reports no marker (clears stored); undefined = caller cannot report one.
+  // null clears the stored marker; undefined means the caller cannot report one.
   cancelTransport?: ResolvedTransport | null,
 ): void {
   const key = jobKeyOf(req.kind, req.repoId, req.variant);
   if (runtimeRegistry.runtimes.get(key)?.pollingStarted) {
-  // Only apply a late response to the run it described; a restart in between is a different job.
+  // Apply a late response only to the run it described.
     const known = getState().jobs[key]?.serverGeneration;
     if (probeDescribesCurrentRun(known, generation)) {
       const inventoryKind = downloadRequestInventoryKind(req);
@@ -1093,6 +1111,9 @@ export function adoptJob(
           : {}),
         ...(Number.isSafeInteger(known) ? {} : { serverGeneration: generation }),
         ...(req.files?.length ? { scopedFiles: [...req.files] } : {}),
+        ...(req.engramPrecision !== undefined
+          ? { engramPrecision: req.engramPrecision || undefined }
+          : {}),
         ...(inventoryKind ? { inventoryKind } : {}),
       });
     }
@@ -1138,8 +1159,10 @@ export async function probeAndAdopt(
             repoId,
             variant: active.variant,
             expectedBytes: 0,
-            // Carry the file list so a sibling checkpoint's request is not read as already started.
+            // Without files, a sibling checkpoint's request reads as already started.
             ...(active.files && active.files.length > 0 ? { files: [...active.files] } : {}),
+            // null means the quant's own table and clears a stale choice.
+            engramPrecision: active.engram_precision ?? null,
           },
           active.generation,
           active.state,
@@ -1152,7 +1175,7 @@ export async function probeAndAdopt(
       return;
     }
 
-  // Only the active-downloads list reports the transport, needed to pick Pause vs Cancel.
+  // Only the active-downloads list reports transport, needed to pick Pause vs Cancel.
     const datasets = await getActiveDatasetDownloads(signal, repoId);
     if (signal.aborted) return;
   // No repo compare: the endpoint resolves cached casing before filtering.

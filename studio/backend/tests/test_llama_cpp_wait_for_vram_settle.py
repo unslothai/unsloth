@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bounded poll of _get_gpu_free_memory bridging the kill-to-spawn VRAM reclaim window."""
-
 from __future__ import annotations
 
 import importlib.util as _importlib_util
@@ -21,9 +19,7 @@ if _BACKEND_DIR not in sys.path:
 
 _loggers_stub = _types.ModuleType("loggers")
 _loggers_stub.get_logger = lambda name: __import__("logging").getLogger(name)
-# Stub only if absent. find_spec, not import: verify_import_hoist.py flags an unused name,
-# and loggers imports structlog, whose stub is not installed yet. Same except clause as
-# _is_installed() in test_backend_ci_parallel_isolation.py.
+# Use find_spec: importing loggers pulls in structlog, which has no stub yet.
 try:
     _real_loggers = _importlib_util.find_spec("loggers") is not None
 except (ImportError, ValueError):
@@ -75,7 +71,7 @@ import subprocess
 
 
 def _patch_probe(samples):
-    """Feeds _get_gpu_free_memory the given samples in order; calls past the end repeat the last entry."""
+    """Returns the samples in order; calls past the end repeat the last one."""
     state = {"i": 0, "calls": 0}
 
     def _side_effect():
@@ -99,7 +95,6 @@ def _patch_probe(samples):
 
 
 def _kw(**extra):
-    """Helper kwargs that engage the wait path (``since_kill=now()``)."""
     base = {"since_kill": time.monotonic()}
     base.update(extra)
     return base
@@ -136,10 +131,6 @@ class _Sleeps:
 
 
 class _Clock:
-    """``time.monotonic`` as a number the test moves, for the one claim real time cannot
-    answer: that a nap was cut to what was left of the budget. Only what is charged to it
-    advances it, so there is no scheduler to eat the window being measured."""
-
     def __init__(self):
         # Not 0.0: the helper reads since_kill <= 0.0 as cold start.
         self.now = 1000.0
@@ -158,8 +149,6 @@ class _Clock:
 
 
 def test_cold_start_returns_immediately_without_probing():
-    """Default ``since_kill=0.0`` is cold-start: no kill recorded, so the
-    helper short-circuits without invoking the probe."""
     ctx, state = _patch_probe([[(0, 10000)], [(0, 10000)]])
     with ctx, _Sleeps() as sleeps:
         LlamaCppBackend._wait_for_vram_settle(max_wait = 2.0, interval = 0.25)
@@ -168,7 +157,6 @@ def test_cold_start_returns_immediately_without_probing():
 
 
 def test_stale_kill_skips_wait():
-    """Kill older than the settle window (~15 s default): no wait."""
     ctx, state = _patch_probe([[(0, 10000)]])
     long_ago = time.monotonic() - 60.0
     with ctx:
@@ -179,7 +167,6 @@ def test_stale_kill_skips_wait():
 
 
 def test_empty_first_sample_returns_immediately():
-    """CPU-only host: probe returns [] → no wait, no further polls."""
     ctx, state = _patch_probe([[]])
     with ctx, _Sleeps() as sleeps:
         LlamaCppBackend._wait_for_vram_settle(**_kw(max_wait = 2.0, interval = 0.25))
@@ -190,7 +177,6 @@ def test_empty_first_sample_returns_immediately():
 
 
 def test_first_probe_raises_returns_without_polling():
-    """nvidia-smi gone away at the start: helper returns silently."""
     ctx, state = _patch_probe([OSError("nvidia-smi missing")])
     with ctx:
         LlamaCppBackend._wait_for_vram_settle(**_kw(max_wait = 2.0, interval = 0.25))
@@ -198,8 +184,6 @@ def test_first_probe_raises_returns_without_polling():
 
 
 def test_two_consecutive_samples_within_tolerance_settles():
-    """Reclaim ramp 10000 → 11500 → 11550: third sample within 256 MiB of
-    the second, so the helper returns after exactly three probes."""
     ctx, state = _patch_probe(
         [
             [(0, 10000)],
@@ -214,7 +198,6 @@ def test_two_consecutive_samples_within_tolerance_settles():
 
 
 def test_probe_raises_mid_loop_returns():
-    """Probe disappears between polls: helper bails without infinite-looping."""
     ctx, state = _patch_probe(
         [
             [(0, 10000)],
@@ -227,8 +210,6 @@ def test_probe_raises_mid_loop_returns():
 
 
 def test_max_wait_respected_when_never_settles():
-    """Probe always drifts: helper returns within ``max_wait`` regardless."""
-
     drift = {"v": 10000}
 
     def _drifty():
@@ -239,14 +220,12 @@ def test_max_wait_respected_when_never_settles():
     ctx, _state = _patch_probe([_drifty])
     with ctx, _Clock() as clock, _Sleeps(clock) as sleeps:
         LlamaCppBackend._wait_for_vram_settle(**_kw(max_wait = 0.5, interval = 0.1))
-    # Both bounds: a ceiling alone passes a loop accidentally capped at two iterations.
+    # Both bounds: a ceiling alone passes a loop capped at two iterations.
     assert sleeps.total <= 0.5 + 1e-9, f"helper napped past max_wait: {sleeps.durations}"
     assert sleeps.total >= 0.5 - 1e-9, f"helper gave up inside max_wait: {sleeps.durations}"
 
 
 def test_max_wait_respected_when_probe_is_slow():
-    """Fake clock: the slow probe charges its cost to the clock, so the nap after it is clipped exactly."""
-
     def _slow_probe():
         clock.advance(0.30)
         return [(0, 10000)]
@@ -264,8 +243,6 @@ def test_max_wait_respected_when_probe_is_slow():
 
 
 def test_gpu_index_set_change_returns():
-    """Driver re-enumeration mid-wait: helper stops and lets the caller
-    re-probe in the main GPU-selection block."""
     ctx, state = _patch_probe(
         [
             [(0, 10000), (1, 8000)],
@@ -278,7 +255,6 @@ def test_gpu_index_set_change_returns():
 
 
 def test_per_gpu_stability_one_still_draining():
-    """Per-GPU stability: returns only once every card is within tol."""
     ctx, state = _patch_probe(
         [
             [(0, 10000), (1, 5000)],
@@ -292,7 +268,6 @@ def test_per_gpu_stability_one_still_draining():
 
 
 def test_tolerance_two_percent_for_large_cards():
-    """80 GB card with sub-1 % noise: adaptive 2 % tol settles fast."""
     ctx, state = _patch_probe(
         [
             [(0, 80000)],
@@ -305,8 +280,6 @@ def test_tolerance_two_percent_for_large_cards():
 
 
 def test_load_model_calls_helper_outside_lock_and_uses_last_kill_timestamp():
-    """Pin the call site: outside Phase 3 lock, gated on the timestamp, no
-    ``had_live_process`` in-band flag regression."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -320,7 +293,6 @@ def test_load_model_calls_helper_outside_lock_and_uses_last_kill_timestamp():
 
 
 def test_kill_process_records_timestamp_on_actual_kill():
-    """Cold-call no-op leaves the sentinel; real kill stamps monotonic."""
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process = None
     backend._healthy = False
@@ -372,7 +344,6 @@ def test_kill_process_tolerates_partially_constructed_backend():
 
 
 def test_helper_is_static_method_callable_off_class():
-    """Pin the @staticmethod binding so call sites can invoke off the class."""
     ctx, _state = _patch_probe([[]])
     with ctx:
         LlamaCppBackend._wait_for_vram_settle(
@@ -380,16 +351,11 @@ def test_helper_is_static_method_callable_off_class():
         )
 
 
-# Reaped VRAM frees lazily, so the orphan-reaper arms the settle clock.
-
-
 # Hiding /proc selects the psutil branch (macOS/Windows).
 _NO_PROCFS = "/unsloth-test-no-such-proc-root"
 
 
 def test_kill_orphaned_servers_returns_count():
-    """The reaper reports how many owned orphans it killed, so __init__ can
-    arm the settle wait. Only Unsloth-owned llama-server procs count."""
     mypid = os.getpid()
     fake_path = "/tmp/unsloth-test-llama/llama-server"
     killed: list[int] = []
@@ -434,9 +400,6 @@ def test_kill_orphaned_servers_returns_count():
 
 
 def test_kill_orphaned_servers_spares_live_parent():
-    """An Unsloth-owned llama-server whose parent is still running is not an
-    orphan (a live Unsloth or the user's shell owns it) and must never be
-    killed; only the true orphan (parent gone) is reaped."""
     mypid = os.getpid()
     fake_path = "/tmp/unsloth-test-llama/llama-server"
     killed: list[int] = []
@@ -474,9 +437,6 @@ def test_kill_orphaned_servers_spares_live_parent():
 
 
 def test_startup_reaper_arms_settle_timestamp():
-    """__init__ arms ``_last_kill_monotonic`` when the startup reaper kills an
-    orphan (so the first load_model waits for VRAM to settle), and leaves the
-    0.0 cold-start sentinel when nothing was reaped."""
     with patch.object(LlamaCppBackend, "_kill_orphaned_servers", staticmethod(lambda: 1)):
         before = time.monotonic()
         backend = LlamaCppBackend()
@@ -490,9 +450,6 @@ def test_startup_reaper_arms_settle_timestamp():
     assert (
         backend_cold._last_kill_monotonic == 0.0
     ), "no reap must leave the cold-start sentinel so the wait is skipped"
-
-
-# Reap recorded PIDs only if a true orphan, still llama-server, with matching start time.
 
 
 class _FakeKillProc:
@@ -510,7 +467,6 @@ class _FakeKillProc:
 
 
 def test_kill_process_clears_pidfile(tmp_path):
-    """A real kill removes the recorded pidfile so a clean eject leaves no orphan marker."""
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text("12345")
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -526,8 +482,6 @@ def test_kill_process_clears_pidfile(tmp_path):
 
 
 def test_reap_recorded_pid_kills_recorded_server(tmp_path):
-    """An orphaned recorded PID (parent gone) is killed and the pidfile cleared
-    when it is still a llama-server."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text(str(proc.pid))
@@ -553,8 +507,6 @@ def test_reap_recorded_pid_kills_recorded_server(tmp_path):
 
 
 def test_record_then_reap_round_trip_identity_matches(tmp_path):
-    """Full round trip: _record_server_pid writes pid:starttime, and an orphaned
-    reap whose recorded identity still matches DOES kill it."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     try:
@@ -578,7 +530,6 @@ def test_record_then_reap_round_trip_identity_matches(tmp_path):
 
 
 def test_reap_recorded_pid_spares_live_server(tmp_path):
-    """A live parent's server is never reaped, so a helper backend cannot kill the active chat server."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text(str(proc.pid))
@@ -598,7 +549,6 @@ def test_reap_recorded_pid_spares_live_server(tmp_path):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_reap_recorded_pid_spares_live_server_without_psutil(tmp_path, monkeypatch, platform):
-    """Unknown parent liveness (no psutil, no /proc) must never reap a live server."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text(str(proc.pid))
@@ -620,8 +570,6 @@ def test_reap_recorded_pid_spares_live_server_without_psutil(tmp_path, monkeypat
 
 
 def test_reap_recorded_pid_skips_pid_reuse(tmp_path):
-    """A recorded PID recycled to a non-llama-server must NOT be killed (only the
-    stale pidfile is cleaned), so the user's vllm/games are never touched."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text(str(proc.pid))
@@ -641,8 +589,6 @@ def test_reap_recorded_pid_skips_pid_reuse(tmp_path):
 
 
 def test_reap_recorded_pid_skips_identity_mismatch(tmp_path):
-    """An orphaned PID whose recorded start-time identity no longer matches has been
-    recycled; it must NOT be killed even if it now looks like a llama-server."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     pidfile = tmp_path / "llama-server.pid"
     pidfile.write_text(f"{proc.pid}:0.0")
@@ -662,8 +608,6 @@ def test_reap_recorded_pid_skips_identity_mismatch(tmp_path):
 
 
 def test_reap_recorded_pid_windows_sigkill_fallback(tmp_path, monkeypatch):
-    """On Windows signal.SIGKILL is undefined; the reaper must fall back to SIGTERM
-    (os.kill -> TerminateProcess) instead of crashing and leaving the orphan."""
     import os as _os
     import signal as _signal
 
@@ -691,7 +635,6 @@ def test_reap_recorded_pid_windows_sigkill_fallback(tmp_path, monkeypatch):
 
 
 def test_reap_recorded_pid_no_pidfile(tmp_path):
-    """No pidfile -> nothing reaped, no error."""
     pidfile = tmp_path / "llama-server.pid"
     with patch.object(LlamaCppBackend, "_server_pidfile_path", staticmethod(lambda: pidfile)):
         assert LlamaCppBackend._reap_recorded_pid() == 0
@@ -708,7 +651,7 @@ def _stat_bytes(
 
 
 def _write_fake_procfs(tmp_path, entries):
-    """Build a /proc-shaped tree. entries is [(pid, comm, exe_target)]."""
+    """entries is [(pid, comm, exe_target)]."""
     root = tmp_path / "fake-proc"
     root.mkdir()
     for pid, comm, exe_target in entries:
@@ -722,8 +665,6 @@ def _write_fake_procfs(tmp_path, entries):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_kill_orphaned_servers_procfs_matches_psutil_selection(tmp_path):
-    """The Linux /proc sweep must select exactly what the psutil sweep selects:
-    the Unsloth-owned orphan, never a foreign llama-server or another program."""
     mypid = os.getpid()
     owned_dir = tmp_path / "unsloth-test-llama"
     owned_dir.mkdir()
@@ -762,7 +703,6 @@ def test_kill_orphaned_servers_procfs_matches_psutil_selection(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_kill_orphaned_servers_procfs_spares_live_parent(tmp_path):
-    """Same live-parent rule as the psutil sweep: only the true orphan is reaped."""
     mypid = os.getpid()
     owned_dir = tmp_path / "unsloth-test-llama"
     owned_dir.mkdir()
@@ -798,9 +738,7 @@ def test_kill_orphaned_servers_procfs_spares_live_parent(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_kill_orphaned_servers_procfs_handles_a_deleted_binary(tmp_path):
-    """An orphan left behind by an upgrade has " (deleted)" appended to its exe
-    link. psutil strips that marker, so the procfs sweep must too, or the
-    orphan stops being recognised as ours."""
+    """psutil strips the " (deleted)" suffix from exe links, so the procfs sweep must too."""
     mypid = os.getpid()
     owned_dir = tmp_path / "unsloth-test-llama"
     owned_dir.mkdir()
@@ -827,9 +765,6 @@ def test_kill_orphaned_servers_procfs_handles_a_deleted_binary(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_kill_orphaned_servers_procfs_refuses_a_reused_pid(tmp_path):
-    """psutil.Process.kill() refuses to signal a PID that has been reused. The
-    procfs sweep must do the same, or an orphan that exits between the scan and
-    the signal takes an unrelated replacement process with it."""
     mypid = os.getpid()
     owned_dir = tmp_path / "unsloth-test-llama"
     owned_dir.mkdir()
@@ -864,8 +799,6 @@ def test_kill_orphaned_servers_procfs_refuses_a_reused_pid(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_kill_orphaned_servers_procfs_still_kills_the_same_process(tmp_path):
-    """Control for the test above: an unchanged starttime is still reaped, so
-    the identity check is not simply refusing everything."""
     mypid = os.getpid()
     owned_dir = tmp_path / "unsloth-test-llama"
     owned_dir.mkdir()
@@ -885,3 +818,317 @@ def test_kill_orphaned_servers_procfs_still_kills_the_same_process(tmp_path):
 
     assert killed == [mypid + 1]
     assert n == 1
+
+
+_HELD = 16000.0  # MiB of weights the killed child had on a GPU
+_BEFORE = [(0, 4000)]  # free while it was alive
+_AFTER = [(0, 20000)]  # free once the driver reports the release
+_BASELINE = {0: (4000, _HELD)}
+
+
+class _Warnings:
+    """structlog loggers are not captured by caplog."""
+
+    def __init__(self):
+        self.messages: list[str] = []
+
+    def warning(self, msg, *args, **_kw):
+        self.messages.append(msg % args if args else msg)
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: None
+
+
+def _settle(
+    samples,
+    baseline,
+    *,
+    interval = 0.01,
+):
+    ctx, state = _patch_probe(samples)
+    with ctx, _Sleeps() as sleeps:
+        LlamaCppBackend._wait_for_vram_settle(
+            **_kw(max_wait = 2.0, interval = interval, baseline = baseline)
+        )
+    return state["calls"], len(sleeps.durations)
+
+
+def test_without_a_baseline_a_stale_stable_reading_still_ends_the_wait():
+    assert _settle([_BEFORE, _BEFORE, _AFTER], None) == (2, 1)
+
+
+def test_a_stale_stable_reading_waits_for_the_release():
+    assert _settle([_BEFORE, _BEFORE, _BEFORE, _AFTER, _AFTER], _BASELINE) == (5, 4)
+
+
+def test_a_release_already_reported_costs_the_same_single_poll():
+    assert _settle([_AFTER, _AFTER], _BASELINE) == (2, 1)
+
+
+def test_a_partial_release_is_not_the_release():
+    partial = [(0, 9000)]
+    assert _settle([_BEFORE, partial, partial, _AFTER, _AFTER], _BASELINE)[0] == 5
+
+
+def test_a_gpu_that_reports_late_is_not_covered_by_one_that_already_did():
+    baseline = {0: (2000, _HELD), 1: (2000, _HELD)}
+    before = [(0, 2000), (1, 2000)]
+    first_only = [(0, 18000), (1, 2000)]
+    after = [(0, 18000), (1, 18000)]
+    assert _settle([before, first_only, first_only, after, after], baseline)[0] == 5
+
+
+def test_a_gpu_the_child_did_not_occupy_is_not_waited_on():
+    before = [(0, 4000), (1, 9000)]
+    after = [(0, 20000), (1, 9000)]
+    assert _settle([before, before, after, after], _BASELINE)[0] == 4
+
+
+def test_a_baseline_gpu_the_probe_no_longer_lists_falls_back_to_the_plain_settle():
+    other = [(1, 9000)]
+    assert _settle([other, other, other], _BASELINE) == (2, 1)
+
+
+def test_a_release_that_never_shows_stops_at_the_bound_and_says_so():
+    log = _Warnings()
+    ctx, state = _patch_probe([_BEFORE])
+    with (
+        _Clock() as clock,
+        ctx,
+        _Sleeps(clock) as sleeps,
+        patch.object(llama_cpp_module, "logger", log),
+    ):
+        LlamaCppBackend._wait_for_vram_settle(
+            **_kw(max_wait = 2.0, interval = 0.25, baseline = _BASELINE)
+        )
+    assert sleeps.total == pytest.approx(LlamaCppBackend._VRAM_RELEASE_WAIT_S)
+    assert state["calls"] >= 2
+    assert len(log.messages) == 1 and "did not rise" in log.messages[0]
+
+
+def test_the_settle_budget_restarts_when_the_release_shows():
+    draining = [(0, 18000)]
+    log = _Warnings()
+    stale = int(LlamaCppBackend._VRAM_RELEASE_WAIT_S / 0.25) - 1
+    samples = [_BEFORE] * stale + [draining, _AFTER, _AFTER]
+    ctx, state = _patch_probe(samples)
+    with _Clock() as clock, ctx, _Sleeps(clock), patch.object(llama_cpp_module, "logger", log):
+        LlamaCppBackend._wait_for_vram_settle(
+            **_kw(max_wait = 2.0, interval = 0.25, baseline = _BASELINE)
+        )
+    assert state["calls"] == len(samples)
+    assert log.messages == []
+
+
+class _LiveThenDead:
+    def __init__(self, order):
+        self._order = order
+        self._dead = False
+
+    def poll(self):
+        return 0 if self._dead else None
+
+    def terminate(self):
+        self._order.append("terminate")
+        self._dead = True
+
+    def wait(self, timeout = None):
+        return 0
+
+    def kill(self):
+        self._dead = True
+
+
+def _killable_backend(order, buffers_mib):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._process = _LiveThenDead(order)
+    backend._healthy = True
+    backend._stats_logger = None
+    backend._stdout_thread = None
+    backend._llama_log_fh = None
+    backend._last_kill_monotonic = 0.0
+    backend._last_kill_vram_baseline = None
+    backend._child_gpu_physical_ids = tuple(range(len(buffers_mib)))
+    backend._stdout_lines = [
+        f"load_tensors:        CUDA{i} model buffer size = {mib:.2f} MiB"
+        for i, mib in enumerate(buffers_mib)
+    ]
+    return backend
+
+
+def _ordered_memory(order, rows):
+    def _probe(*_a, **_k):
+        order.append("probe")
+        return rows
+
+    return patch.object(LlamaCppBackend, "_get_gpu_memory", staticmethod(_probe))
+
+
+def test_kill_reads_free_vram_while_a_gpu_child_is_still_alive():
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD])
+    with _ordered_memory(order, [(0, 4000, 24000)]):
+        backend._kill_process()
+    assert order == ["probe", "terminate"]
+    assert backend._last_kill_vram_baseline == {0: (4000, _HELD)}
+
+
+def test_kill_keeps_a_baseline_per_gpu_the_child_occupies():
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD, 12000.0])
+    with _ordered_memory(order, [(0, 4000, 24000), (1, 10000, 24000), (2, 23000, 24000)]):
+        backend._kill_process()
+    assert backend._last_kill_vram_baseline == {0: (4000, _HELD), 1: (10000, 12000.0)}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(0, 24000, 24000)],
+        [(0, 20000, 24000)],
+        [(0, 4000, 0)],
+        [(1, 4000, 24000)],
+    ],
+    ids = ["ceiling", "own-allocations-only", "unknown-total", "gpu-not-listed"],
+)
+def test_a_reading_that_does_not_count_the_childs_weights_is_no_baseline(rows):
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD])
+    with _ordered_memory(order, rows):
+        backend._kill_process()
+    assert order == ["probe", "terminate"]
+    assert backend._last_kill_vram_baseline is None
+
+
+@pytest.mark.parametrize("untrusted", [False, True], ids = ["live-figure", "windows-rocm"])
+def test_windows_rocm_takes_no_baseline_even_when_studios_own_vram_passes_the_check(untrusted):
+    """Studio's own 6 GiB on a 24 GiB card passes the used check for 8 GiB of child weights."""
+    order: list[str] = []
+    backend = _killable_backend(order, [8192.0])
+    with (
+        _ordered_memory(order, [(0, 18432, 24576)]),
+        patch.object(
+            LlamaCppBackend,
+            "_free_vram_counts_only_this_process",
+            staticmethod(lambda: untrusted),
+        ),
+    ):
+        backend._kill_process()
+    if untrusted:
+        assert order == ["terminate"]
+        assert backend._last_kill_vram_baseline is None
+    else:
+        assert backend._last_kill_vram_baseline == {0: (18432, 8192.0)}
+
+
+def test_a_rocm_torch_imported_by_the_read_itself_still_drops_the_baseline():
+    """Before hardware detection the first check passes; the read then brings torch in."""
+    order: list[str] = []
+    backend = _killable_backend(order, [8192.0])
+    answers = iter([False, True])
+    with (
+        _ordered_memory(order, [(0, 18432, 24576)]),
+        patch.object(
+            LlamaCppBackend,
+            "_free_vram_counts_only_this_process",
+            staticmethod(lambda: next(answers)),
+        ),
+    ):
+        backend._kill_process()
+    assert order == ["probe", "terminate"]
+    assert backend._last_kill_vram_baseline is None
+
+
+@pytest.mark.parametrize(
+    "platform, is_rocm, torch_hip, expected",
+    [
+        ("win32", True, None, True),
+        ("win32", False, "6.4", True),
+        ("win32", False, None, False),
+        ("linux", True, "6.4", False),
+    ],
+    ids = ["detected-rocm", "rocm-torch-before-detection", "windows-cuda", "linux-rocm"],
+)
+def test_only_windows_rocm_free_vram_leaves_the_child_out(
+    monkeypatch, platform, is_rocm, torch_hip, expected
+):
+    import utils.hardware as hardware
+
+    fake_torch = _types.SimpleNamespace(
+        version = _types.SimpleNamespace(hip = torch_hip), __version__ = "2.14.1"
+    )
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(hardware, "rocm_windows_free_is_untrusted", lambda: is_rocm)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    assert LlamaCppBackend._free_vram_counts_only_this_process() is expected
+
+
+def test_one_untracked_gpu_drops_the_whole_baseline():
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD, _HELD])
+    with _ordered_memory(order, [(0, 4000, 24000), (1, 24000, 24000)]):
+        backend._kill_process()
+    assert backend._last_kill_vram_baseline is None
+
+
+@pytest.mark.parametrize("buffers", [[], [100.0]], ids = ["no-gpu-weights", "tiny"])
+def test_kill_does_not_probe_for_a_child_with_no_gpu_weights_to_see(buffers):
+    order: list[str] = []
+    backend = _killable_backend(order, buffers)
+    with _ordered_memory(order, [(0, 4000, 24000)]):
+        backend._kill_process()
+    assert order == ["terminate"]
+    assert backend._last_kill_vram_baseline is None
+
+
+def test_kill_takes_no_baseline_on_shutdown_or_for_an_exited_child():
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD])
+    backend._teardown_lock = __import__("threading").RLock()
+    backend._spawn_lock = __import__("threading").RLock()
+    backend._last_kill_vram_baseline = dict(_BASELINE)
+    with (
+        _ordered_memory(order, [(0, 4000, 24000)]),
+        patch("utils.process_lifetime.mark_process_shutting_down", lambda: None),
+    ):
+        backend._kill_process(teardown = True)
+    assert "probe" not in order
+    assert backend._last_kill_vram_baseline is None
+
+    order.clear()
+    backend = _killable_backend(order, [_HELD])
+    backend._process._dead = True  # crashed before the kill: its free figure is no baseline
+    with _ordered_memory(order, [(0, 4000, 24000)]):
+        backend._kill_process()
+    assert "probe" not in order
+    assert backend._last_kill_vram_baseline is None
+
+
+def test_a_kill_with_no_process_keeps_the_baseline_of_the_kill_before_it():
+    backend = _killable_backend([], [_HELD])
+    backend._process = None
+    backend._last_kill_vram_baseline = dict(_BASELINE)
+    backend._kill_process()
+    assert backend._last_kill_vram_baseline == _BASELINE
+
+
+def test_a_failed_baseline_read_leaves_the_kill_and_the_wait_as_before():
+    order: list[str] = []
+    backend = _killable_backend(order, [_HELD])
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("nvidia-smi wedged")
+
+    with patch.object(LlamaCppBackend, "_get_gpu_memory", staticmethod(_boom)):
+        backend._kill_process()
+    assert order == ["terminate"]
+    assert backend._last_kill_vram_baseline is None
+    assert backend._process is None
+
+
+def test_both_load_paths_hand_the_baseline_to_the_wait():
+    import inspect
+
+    src = inspect.getsource(LlamaCppBackend.load_model)
+    assert src.count("_wait_for_vram_settle(") == 2
+    assert src.count('baseline = getattr(self, "_last_kill_vram_baseline", None)') == 2

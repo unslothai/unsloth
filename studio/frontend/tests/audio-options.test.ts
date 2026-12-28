@@ -202,8 +202,8 @@ test("each workflow reads its own option list, else the primary one", () => {
   }
   // Clone and Edit rails show the list their requests are validated against.
   const page = readSrc("features/audio/audio-page.tsx");
-  assert.match(page, /audioOptionSpecs=\{clone\.audioOptionSpecs\}/);
-  assert.match(page, /audioOptionSpecs=\{edit\.audioOptionSpecs\}/);
+  assert.match(page, /audioOptionSpecs=\{(?:pageModelLoaded \? )?clone\.audioOptionSpecs(?: : \[\])?\}/);
+  assert.match(page, /audioOptionSpecs=\{(?:pageModelLoaded \? )?edit\.audioOptionSpecs(?: : \[\])?\}/);
 });
 
 test("a slider only shows for a bounded number with a default", () => {
@@ -214,14 +214,13 @@ test("a slider only shows for a bounded number with a default", () => {
     { name: "flag", type: "bool", default: false },
   ]);
   assert.equal(audioOptionUsesSlider(steps), true);
-  // No default: a number box with "Model default", not a slider resting at its minimum.
   assert.equal(audioOptionUsesSlider(guidance), false);
   assert.equal(audioOptionUsesSlider(free), false);
   assert.equal(audioOptionUsesSlider(flag), false);
   assert.equal(audioOptionDisplayValue(guidance, {}), undefined);
   const fields = readSrc("features/audio/audio-options-fields.tsx");
   assert.match(fields, /audioOptionUsesSlider\(spec\)/);
-  assert.match(fields, /"Model default"/);
+  assert.match(fields, /"Auto"/);
 });
 
 test("Reset model options returns every control to the recommended value", () => {

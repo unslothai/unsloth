@@ -1693,10 +1693,6 @@ class TestNetworkTargetResolution:
 
 
 class TestNetworkImportAliases:
-    """The screen resolves the callee through import aliases, as the shell-exec half of the same
-    analyzer already does. `import urllib.request as u; u.urlopen("http://attacker/")` matched no
-    network prefix, so a hardcoded attacker host was neither refused nor raised for approval."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -1756,8 +1752,7 @@ class TestNetworkImportAliases:
 
 
 class TestUnreadableNetworkHost:
-    """A host this screen cannot resolve is treated as untrusted. It reaches the same places a
-    literal does, and the python tool is not screened again anywhere downstream."""
+    """The python tool is not screened again downstream, so unresolved hosts are untrusted."""
 
     @pytest.mark.parametrize(
         "code",
@@ -1815,9 +1810,7 @@ class TestUnreadableNetworkHost:
 
 
 class TestRebindingDropsStaleAliases:
-    """An alias stops naming its module the moment the name is bound to something else. Keeping the
-    stale entry rewrote `requests.get` to `socket.get`, which matches no network prefix, so shadowing
-    an alias with the real import was enough to walk a hardcoded host past the screen."""
+    """Rebinding must drop the alias: a stale `requests.get` rewrites to `socket.get`, past the screen."""
 
     @pytest.mark.parametrize(
         "code",
@@ -2008,8 +2001,7 @@ class TestDestinationWhereverTheCallCarriesIt:
 
 
 class TestAliasResolutionOnlyEverAddsCandidates:
-    """Alias resolution only adds candidates; a nested never-called binding must not replace a known
-    name."""
+    """Aliases only add candidates; an uncalled nested binding must not replace a known name."""
 
     @pytest.mark.parametrize(
         "code",
@@ -2313,9 +2305,7 @@ class TestAliasResolutionOnlyEverAddsCandidates:
 
 
 class TestRequestWrapperMustProveItsCallee:
-    """`urlopen(Request(url))` is read one call further in, which is only sound once the callee is
-    known to be `urllib.request.Request`. Any callee merely SPELLED `Request` can return a
-    different URL than the one the screen reads."""
+    """Any callee merely spelled `Request` can return a different URL than the screen reads."""
 
     @pytest.mark.parametrize(
         "code",
@@ -2432,10 +2422,6 @@ class TestRequestWrapperMustProveItsCallee:
 
 
 class TestStarImportedNetworkFunctions:
-    """A star import binds the same bare callee an explicit `from X import f` does, under no name
-    the screen can enumerate, so the callee is resolved against the star-imported modules. Without
-    that, writing `*` where the function name would go was enough to skip the screen entirely."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -2531,9 +2517,7 @@ class TestStarImportedNetworkFunctions:
 
 
 class TestNameHoldingSeveralValues:
-    """A name is checked against every literal it can hold. Reading only the newest binding would
-    let `if f: url = evil` / `else: url = allowed` / `get(url)` through on the allowed spelling,
-    while collapsing any reassignment to unreadable refused two allowlisted endpoints in a row."""
+    """A name is checked against every literal it can hold, not only the newest binding."""
 
     def test_two_allowlisted_literals_in_sequence_allowed(self):
         _ok(
@@ -2708,8 +2692,7 @@ class TestUploadDenylist:
 
 
 class TestSandboxEnvIsolation:
-    """Sandbox env is built from a whitelist, so credential-shaped parent
-    vars stay absent regardless of operator config (Linux/macOS/WSL/Windows)."""
+    """Env is a whitelist, so credential-shaped vars stay absent whatever operators set."""
 
     _SECRET_KEYS = (
         "HF_TOKEN",
@@ -2759,6 +2742,15 @@ class TestSandboxEnvIsolation:
         for key in self._SECRET_KEYS:
             assert key not in env, f"parent env var {key!r} leaked into sandbox env"
 
+    _TORCH_SAFETY_ENV = (
+        "ONEDNN_MAX_CPU_ISA",
+        "DNNL_MAX_CPU_ISA",
+        "GPU_PINNED_MIN_XFER_SIZE",
+        "UNSLOTH_ROCM_PIN_COPIES",
+        "PAL_DISABLE_SDMA",
+        "AMD_SERIALIZE_COPY",
+    )
+
     def test_sandbox_env_is_minimal_whitelist(self, monkeypatch, tmp_path):
         from core.inference.tools import _build_safe_env
 
@@ -2770,8 +2762,11 @@ class TestSandboxEnvIsolation:
             "HOME",
             "TMPDIR",
             "LANG",
+            "TZ",
+            "TZDIR",
             "TERM",
             "PYTHONIOENCODING",
+            "PYTHONUNBUFFERED",
             "MPLBACKEND",
             "PYTHONPATH",
             "_UNSLOTH_SANDBOX_BLOCK_METADATA",
@@ -2783,12 +2778,30 @@ class TestSandboxEnvIsolation:
             "TMP",
             "HOMEDRIVE",  # Windows only; Path.home() at the workdir, never inherited
             "HOMEPATH",
+            *self._TORCH_SAFETY_ENV,  # only when Studio or the user set them
         }
         extras = set(env.keys()) - allowed
         assert not extras, f"sandbox env added unexpected keys: {extras}"
         assert env["MPLBACKEND"] == "Agg"
         assert env["PYTHONPATH"].endswith("sandbox_site")
         assert "leak-me" not in env["PYTHONPATH"]
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    @pytest.mark.parametrize("name", _TORCH_SAFETY_ENV)
+    def test_a_tool_call_keeps_the_settings_that_keep_torch_right(
+        self, monkeypatch, tmp_path, name, platform
+    ):
+        """Studio sets them where torch would crash or read wrong bytes; a value the user set arrives as it is."""
+        import core.inference.tools as tools_mod
+
+        for other in self._TORCH_SAFETY_ENV:
+            monkeypatch.delenv(other, raising = False)
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(tools_mod.shutil, "which", lambda *a, **k: None)
+        unset = tools_mod._build_safe_env(str(tmp_path))
+        assert not set(self._TORCH_SAFETY_ENV) & set(unset)
+        monkeypatch.setenv(name, "the user's")
+        assert tools_mod._build_safe_env(str(tmp_path)) == {**unset, name: "the user's"}
 
     def _trusted_git_bash(
         self,
@@ -2812,8 +2825,7 @@ class TestSandboxEnvIsolation:
         return prog, bin_dir
 
     def test_bash_userland_dirs_precede_system32(self, monkeypatch, tmp_path):
-        # `bash -c` is non-login, so Git's usr\bin never joins PATH (ls/cat/grep
-        # missing) and must sort ahead of System32's DOS twins (FIND.EXE).
+        # Non-login bash never adds Git usr/bin to PATH; it must precede System32's FIND.EXE.
         from core.inference.tools import _build_safe_env
 
         prog, bin_dir = self._trusted_git_bash(monkeypatch, tmp_path)
@@ -2856,8 +2868,7 @@ class TestSandboxEnvIsolation:
         assert _build_safe_env(str(tmp_path))["PATH"] == before
 
     def test_temp_and_tmp_point_inside_the_workdir_on_windows(self, monkeypatch, tmp_path):
-        # Windows reads TEMP/TMP, not TMPDIR; without them a child writes
-        # outside the sandbox workdir.
+        # Windows reads TEMP/TMP, not TMPDIR; else a child writes outside the sandbox workdir.
         from core.inference.tools import _SANDBOX_TEMP_DIRNAME, _build_safe_env
 
         self._trusted_git_bash(monkeypatch, tmp_path)
@@ -2952,9 +2963,7 @@ class TestSandboxEnvIsolation:
         assert _sandbox_temp_dir(str(tmp_path)) == str(tmp_path)
 
     def test_temp_dir_refuses_an_unwritable_existing_directory(self, tmp_path):
-        """tempfile abandons an unwritable TMPDIR for the platform default,
-        putting the child's temporary data outside the session sandbox.
-        """
+        """tempfile drops an unwritable TMPDIR for the platform default, so temp data leaves the sandbox."""
         from core.inference.tools import _SANDBOX_TEMP_DIRNAME, _sandbox_temp_dir
 
         scratch = tmp_path / _SANDBOX_TEMP_DIRNAME
@@ -2968,26 +2977,25 @@ class TestSandboxEnvIsolation:
             scratch.chmod(0o700)
 
     def test_the_scratch_dir_does_not_spend_a_path_segment(self, tmp_path):
-        """The scratch dir must not spend a path segment, or a deeper result path drops off the
-        artifact card."""
+        """Scratch dir adds no path segment, so a deeper result still gets an artifact card."""
         from core.inference.tools import (
+            _MAX_SANDBOX_PATH_SEGMENTS,
             _SANDBOX_TEMP_DIRNAME,
             _sandbox_temp_dir,
             _snapshot_workdir_files,
         )
 
+        folders = "/".join("abcdefghijklmnopqrstuvwxyz"[: _MAX_SANDBOX_PATH_SEGMENTS - 1])
         scratch = Path(_sandbox_temp_dir(str(tmp_path)))
-        (scratch / "a/b/c").mkdir(parents = True)
-        (scratch / "a/b/c/result.csv").write_bytes(b"x")
-        (scratch / "a/b/c/d").mkdir()
-        (scratch / "a/b/c/d/toodeep.csv").write_bytes(b"x")
+        (scratch / folders / "more").mkdir(parents = True)
+        (scratch / folders / "result.csv").write_bytes(b"x")
+        (scratch / folders / "more/toodeep.csv").write_bytes(b"x")
         assert sorted(_snapshot_workdir_files(str(tmp_path))) == [
-            f"{_SANDBOX_TEMP_DIRNAME}/a/b/c/result.csv"
+            f"{_SANDBOX_TEMP_DIRNAME}/{folders}/result.csv"
         ]
 
     def test_scratch_files_are_still_offered_as_artifacts(self, tmp_path):
-        """Scratch files must still get artifact cards; a dot-named scratch dir would be skipped by
-        the walk."""
+        """A dot-named scratch dir is skipped by the walk, so its files lose artifact cards."""
         from core.inference.tools import (
             _SANDBOX_TEMP_DIRNAME,
             _sandbox_temp_dir,
@@ -3001,8 +3009,6 @@ class TestSandboxEnvIsolation:
         ]
 
     def test_dependency_trees_do_not_spend_the_walk(self, tmp_path):
-        """node_modules, __pycache__ and a virtualenv are not walked: a big one used up the file budget and a file the
-        call wrote beside it got no download row."""
         from core.inference.tools import _MAX_SNAPSHOT_FILES, _snapshot_workdir_files
 
         deps = tmp_path / "node_modules" / "pkg"
@@ -3031,8 +3037,7 @@ class TestSandboxEnvIsolation:
         assert parts.index(str(git_dir)) > 0
 
     def test_host_path_dirs_not_inherited(self, monkeypatch, tmp_path):
-        """Host PATH dirs (user-writable, git-lookalike) are never inherited;
-        only the resolved git dir is. No git resolved -> nothing appended."""
+        """Host PATH dirs are not inherited (user-writable); only the resolved git dir joins."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         venv_scripts = tmp_path / "venv" / "Scripts"
         venv_scripts.mkdir(parents = True)
@@ -3049,8 +3054,7 @@ class TestSandboxEnvIsolation:
         assert str(fake_git) not in parts
 
     def test_git_cmd_shim_extension_added_to_pathext(self, monkeypatch, tmp_path):
-        """A host git resolved as a .cmd shim under a trusted root stays
-        resolvable under the restricted PATHEXT (cwd lookup disabled)."""
+        """A trusted-root git .cmd shim must stay resolvable under the restricted PATHEXT."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         prog = tmp_path / "Program Files"
         monkeypatch.setattr(tools_mod, "_windows_program_roots", lambda: [str(prog)])
@@ -3062,8 +3066,7 @@ class TestSandboxEnvIsolation:
         assert env["PATHEXT"] == ".EXE;.COM;.CMD"
 
     def test_user_writable_git_dir_refused(self, monkeypatch, tmp_path):
-        """Git resolved from a per-user manager (Scoop shims) is NOT trusted:
-        an attacker could drop rg.exe beside it and hit the auto-approve gate."""
+        """Per-user git (Scoop shims) is untrusted: a dropped rg.exe could auto-approve."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         monkeypatch.setattr(
             tools_mod, "_windows_program_roots", lambda: [str(tmp_path / "Program Files")]
@@ -3076,8 +3079,7 @@ class TestSandboxEnvIsolation:
         assert env["PATHEXT"] == ".EXE;.COM"
 
     def test_trust_uses_known_folder_not_env_override(self, monkeypatch, tmp_path):
-        """Trust is driven by the resolved Program Files roots, so a git under
-        an attacker-overridden %ProgramFiles% env value is still refused."""
+        """Trust follows resolved Program Files roots, not the %ProgramFiles% env value."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         real_prog = tmp_path / "RealProgramFiles"
         (real_prog).mkdir()
@@ -3092,8 +3094,7 @@ class TestSandboxEnvIsolation:
         assert str(evil / "Git" / "cmd") not in env["PATH"].split(os.pathsep)
 
     def test_canonical_git_dir_appended(self, monkeypatch, tmp_path):
-        """The PATH entry is the realpath of the trusted dir, not a junction
-        alias, so it cannot be retargeted after the trust check."""
+        """The PATH entry is the realpath, so a junction cannot be retargeted after the trust check."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         real_prog = tmp_path / "Program Files"
         real_git = real_prog / "Git" / "cmd"
@@ -3114,8 +3115,7 @@ class TestSandboxEnvIsolation:
         assert str(real_git) in parts
 
     def test_windows_temp_git_dir_refused(self, monkeypatch, tmp_path):
-        """A git under a world-writable %SystemRoot% subdir (Windows\\Temp) is
-        NOT trusted, even though it sits under the Windows root."""
+        """Git under world-writable Windows Temp is refused though under the Windows root."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         monkeypatch.setattr(
             tools_mod, "_windows_program_roots", lambda: [str(tmp_path / "Program Files")]
@@ -3127,8 +3127,7 @@ class TestSandboxEnvIsolation:
         assert str(temp_git) not in env["PATH"].split(os.pathsep)
 
     def test_trusted_program_dir_matches_via_realpath(self, monkeypatch, tmp_path):
-        """The trust check canonicalizes paths, so a symlinked/short alias of
-        Program Files still matches (stand-in for 8.3 PROGRA~1 on Windows)."""
+        """Paths are canonicalized, so a symlinked Program Files alias still matches."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         real_prog = tmp_path / "Program Files"
         (real_prog / "Git" / "cmd").mkdir(parents = True)
@@ -3145,8 +3144,7 @@ class TestSandboxEnvIsolation:
         assert os.path.normcase(str(real_prog / "Git" / "cmd")) in parts
 
     def test_scan_past_untrusted_git_shim(self, monkeypatch, tmp_path):
-        """When an untrusted shim sorts first on PATH, the scan still finds a
-        later trusted Program Files git."""
+        """An untrusted shim first on PATH must not stop the scan finding a later trusted git."""
         _build_safe_env, tools_mod = _shared_setup_1(monkeypatch)
         prog = tmp_path / "Program Files"
         trusted_git = prog / "Git" / "cmd"
@@ -3165,9 +3163,7 @@ class TestSandboxEnvIsolation:
         assert str(shim) not in parts
 
     def test_program_roots_fails_closed_without_known_folder_api(self, monkeypatch):
-        """When the known-folder API is unavailable, no roots are trusted: env
-        vars (even %SystemDrive%) are caller-overrideable, so we never derive a
-        trusted root from them."""
+        """Env vars like %SystemDrive% can be overridden, so they are not trusted."""
         import ctypes
 
         import core.inference.tools as tools_mod
@@ -3184,8 +3180,7 @@ class TestSandboxEnvIsolation:
         assert tools_mod._windows_program_roots() == []
 
     def test_augment_native_program_roots_derives_native_sibling(self):
-        """A 32-bit process only sees the x86 root; the native sibling is
-        derived by stripping the ` (x86)` suffix."""
+        """A 32-bit process sees only the x86 root; the native sibling drops the (x86) suffix."""
         import core.inference.tools as tools_mod
 
         roots = tools_mod._augment_native_program_roots([r"C:\Program Files (x86)"])
@@ -3253,9 +3248,6 @@ class TestMaxBodyDefault:
 
 
 class TestBashBlocklistPosition:
-    """The blocklist must fire at command position only, so args like
-    `grep -r curl .` and `echo source` are not falsely rejected."""
-
     @staticmethod
     def _find():
         from core.inference.tools import _find_blocked_commands
@@ -3728,8 +3720,7 @@ class TestBashBlocklistPosition:
         assert fourth_expected in self._find()(fourth_command)
 
     def test_sed_comment_ends_at_newline(self):
-        # A sed comment runs to a real newline, so an `e` on the line after one
-        # is a command; with a literal `;` it is still all comment.
+        # A sed comment ends at a real newline, so an `e` on the next line is a command.
         assert "rm" in self._find()("sed '# harmless\ne rm -f victim' input")
         assert "curl" in self._find()("sed 's/a/b/w out.txt\ne curl https://x' input")
         assert self._find()("sed '# harmless;e rm -f victim' input") == set()
@@ -3798,8 +3789,7 @@ class TestBashBlocklistPosition:
         assert "rm" in self._find()("POSIXLY_CORRECT=1 sed '1e rm -f victim' input --sandbox")
         assert self._find()("sed -n '1,3p' input --sandbox") == set()
         assert self._find()("sed 's/a/b/g' input --posix") == set()
-        # `--` ends option parsing, so a --sandbox behind it is an input
-        # FILENAME: the mode never turns on and the payload runs for real.
+        # `--` ends option parsing, so a later --sandbox is a filename and the payload runs.
         assert "rm" in self._find()("sed -- '1e rm -f victim' input --sandbox")
         assert "rm" in self._find()("sed '1e rm -f victim' -- input --sandbox")
         assert "rm" in self._find()("sed -e '1e rm -f victim' -- input --sandbox")
@@ -4291,8 +4281,7 @@ class TestEscapedNewlineIsNotACommandBoundary:
             pytest.param(
                 "(echo hi)#c \\\nrm -rf victim", "rm", id = "hash_after_a_subshell_close_is_a_comment"
             ),
-            # A case PATTERN closes with an unbalanced `)`, so it must not end the substitution.
-            # Checked against bash 5.2.21: this deletes the file.
+            # A case pattern's unbalanced `)` must not end the substitution.
             pytest.param(
                 'echo "$(case x in x) echo hi;; esac; echo ok # comment \\\nrm -f victim\n)"',
                 "rm",
@@ -4322,9 +4311,7 @@ class TestEscapedNewlineIsNotACommandBoundary:
 
 
 class TestBashBlocklistNewlineCommandPosition:
-    """bash starts a new command at a line break, so the first word of every line is command
-    position. shlex reads a newline as whitespace, which left the second line in argument position
-    and `echo hi\\nA=1 rsync -a ./ u@h:/tmp` came back with nothing blocked at all."""
+    """shlex reads a newline as whitespace, but bash starts a new command there."""
 
     @staticmethod
     def _find():
@@ -4389,8 +4376,7 @@ class TestBashBlocklistNewlineCommandPosition:
 
 
 class TestHfUploadImportGate:
-    """Upload-method blocking requires an HF import in scope, so paramiko /
-    boto3 / internal SDKs with the same method names don't false-positive."""
+    """Upload blocking needs an HF import in scope; same-named paramiko or boto3 methods pass."""
 
     @pytest.mark.parametrize(
         "code",
@@ -4449,9 +4435,7 @@ class TestHfUploadImportGate:
 
 
 class TestHfUploadSandboxLocalPaths:
-    """HF upload gate allows only files in the sandbox workdir. Absolute paths,
-    `..` traversal, home expansion, and Windows drives are rejected (they could
-    lift secrets from outside the sandbox)."""
+    """Only sandbox-workdir files may upload; absolute paths, `..`, ~ and drives could lift secrets."""
 
     @pytest.mark.parametrize(
         "code",
@@ -4701,8 +4685,7 @@ class TestHfUploadSandboxLocalPaths:
                 ")",
                 id = "shadowed_no_read_constructor_blocked",
             ),
-            # preupload_lfs_files ships the bytes to the LFS store by itself, so it
-            # exfiltrates without a create_commit ever running.
+            # preupload_lfs_files uploads bytes itself: exfiltration needs no create_commit.
             pytest.param(
                 "import huggingface_hub\n"
                 "from huggingface_hub import CommitOperationAdd\n"
@@ -4766,9 +4749,7 @@ class TestHfUploadSandboxLocalPaths:
 
 
 class TestHfUploadEnvAndSecretLeakBlock:
-    """HF upload gate rejects any arg sourced from os.environ / os.getenv /
-    subprocess env reads, since a script can reach the parent env directly
-    despite the safe-env shell wrapper."""
+    """Args read from os.environ, os.getenv or subprocess env are rejected; scripts reach the parent env."""
 
     @pytest.mark.parametrize(
         "code",
@@ -4876,9 +4857,6 @@ class TestHfUploadEnvAndSecretLeakBlock:
 
 
 class TestARebindingByAnImportOrAWalrusIsBelieved:
-    """Two shapes that rebind a name but were never recorded as shadows, so a stale network
-    candidate outlived them and refused calls that reach nothing of the sort."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -4940,9 +4918,6 @@ class TestARebindingByAnImportOrAWalrusIsBelieved:
 
 
 class TestAnAssignmentCarriesTheFunctionToo:
-    """An assignment carried the network MODULE it named but not the network FUNCTION, so it shed
-    the alias and recorded the target as shadowed, leaving the later call with no candidate."""
-
     @pytest.mark.parametrize(
         "code",
         [
@@ -4994,9 +4969,7 @@ class TestAnAssignmentCarriesTheFunctionToo:
 
 
 class TestWhitespaceCannotHideTheHost:
-    """The client strips leading whitespace before it parses the URL, so a space in front of the
-    scheme is not a different destination. Checked against requests 2.34.2: `" https://x/y"` is
-    prepared as `https://x/y` and really is fetched."""
+    """requests strips leading whitespace, so it still fetches the URL."""
 
     @pytest.mark.parametrize(
         "raw",
@@ -5044,9 +5017,7 @@ class TestWhitespaceCannotHideTheHost:
 
 
 class TestUrllib3RequestCarriesItsDestinationSecond:
-    """`urllib3.request(method, url, ...)` matches the broad `urllib3.` prefix but had no
-    destination signature, so the fallback read argument 0, the method, and never looked at the
-    URL. Signature checked against the installed urllib3 2.8.0."""
+    """`urllib3.request(method, url)` carries its destination in argument 1."""
 
     @pytest.mark.parametrize(
         "code",
@@ -5079,9 +5050,7 @@ class TestUrllib3RequestCarriesItsDestinationSecond:
 
 
 class TestTheFastPathChangesNothing:
-    """The screen skips its alias machinery for a tree that cannot name a network module. That is
-    an argument about reachability, so these pin both halves of it: the gate says yes for every
-    route to a recognised call, and the verdicts are the same either side of it."""
+    """The gate must say yes for every route to a recognised call, and verdicts match either side."""
 
     @staticmethod
     def _gate():

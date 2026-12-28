@@ -3,15 +3,24 @@
 
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
 import { sessionAccount, useLoginMode } from "../account-session";
-import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
+import {
+  fetchAuthStatus,
+  loginFromForm,
+  loginWithPassword,
+  loginWithProxySession,
+  setLoginMode,
+  type TokenResponse,
+} from "../login-client";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { pickHolidaySloth, useHolidayGreetings } from "@/features/holiday";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { Label } from "@/components/ui/label";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { SyntheticEvent } from "react";
@@ -55,7 +64,11 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const signalReady = useAppShellReadySignal();
   const t = useT();
   const navigate = useNavigate();
+  const { q } = useSearch({ strict: false });
   const isLoginMode = mode === "login";
+  const holiday = useHolidayGreetings();
+  const [holidaySloth] = useState(() => (holiday ? pickHolidaySloth(holiday) : null));
+  const loginSloth = isLoginMode ? holidaySloth : null;
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const loginMode = useLoginMode();
@@ -69,6 +82,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [proxyUsername, setProxyUsername] = useState<string | null>(null);
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const reloadReadySent = useRef(false);
@@ -112,11 +126,11 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           }
 
           if (mode === "login" && requiresChange) {
-            navigate({ to: "/change-password" });
+            navigate({ to: "/change-password", search: { q } });
             return;
           }
           if (mode === "change-password" && !requiresChange) {
-            navigate({ to: "/login" });
+            navigate({ to: "/login", search: { q } });
             return;
           }
 
@@ -125,15 +139,16 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
               const refreshed = await refreshSession();
               if (refreshed) {
                 if (!canceled) setStatusLoading(false);
-                navigate({ to: getPostAuthRoute() });
+                navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
                 return;
               }
             }
             if (hasAuthToken()) {
               if (!canceled) setStatusLoading(false);
-              navigate({ to: getPostAuthRoute() });
+              navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
               return;
             }
+            if (!canceled && !isTauri) setProxyUsername(result.proxy_username ?? null);
           }
         }
       } catch (err: unknown) {
@@ -150,7 +165,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     return () => {
       canceled = true;
     };
-  }, [navigate]);
+  }, [navigate, q]);
 
   useEffect(() => {
     if (statusLoading || reloadReadySent.current) return;
@@ -189,8 +204,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const switchLinkTo = "/login";
   const switchLinkText = t("auth.backToLogin");
   const currentPassword = password || window.__UNSLOTH_BOOTSTRAP__?.password || "";
-  // First boot reuses the injected bootstrap password; the Current password field is only for the
-  // admin-forced change path.
+  // First boot reuses the injected bootstrap password.
   const hasBootstrapPassword = Boolean(window.__UNSLOTH_BOOTSTRAP__?.password);
   const changingFromSetupCode =
     !isLoginMode && sessionAccount(getAuthToken())?.isOwner === false;
@@ -212,7 +226,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     confirmPassword.length > 0 &&
     newPassword !== confirmPassword;
 
-  async function handleSubmit(event: SyntheticEvent<HTMLFormElement>) {
+  async function handleSubmit(event: SyntheticEvent, proxyUser?: string) {
     event.preventDefault();
     setError(null);
 
@@ -248,7 +262,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     try {
       let token: TokenResponse;
 
-      if (isLoginMode) {
+      if (proxyUser) {
+        token = await loginWithProxySession(proxyUser);
+      } else if (isLoginMode) {
         const normalizedUsername = normalizeAccountUsername(username);
         const pending = pendingLogin.current;
         const result = pending?.username === normalizedUsername && pending.password === password
@@ -279,7 +295,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           const bootstrapToken = await loginWithPassword(username, currentPassword);
           const replaced = await transitionBrowserAccount(
             { username, accountId: bootstrapToken.account_id },
-            "/change-password",
+            q ? `/change-password?q=${encodeURIComponent(q)}` : "/change-password",
             () => {
               storeAuthTokens(bootstrapToken.access_token, bootstrapToken.refresh_token);
               setMustChangePassword(bootstrapToken.must_change_password);
@@ -302,12 +318,10 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         });
 
         if (!response.ok) {
-          let message = t("auth.updateFailed");
-          const errorPayload = (await response
-            .json()
-            .catch(() => null)) as { detail?: string } | null;
-          if (errorPayload?.detail) message = errorPayload.detail;
-          throw new Error(message);
+          const errorPayload = await response.json().catch(() => null);
+          throw new Error(
+            formatApiErrorBody(errorPayload) ?? t("auth.updateFailed"),
+          );
         }
 
         token = (await response.json()) as TokenResponse;
@@ -322,19 +336,19 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         storeAuthTokens(token.access_token, token.refresh_token);
       };
       // The transition keys on the immutable account id: a recreated username must not inherit the old browser data.
-      const signedInUsername = sessionAccount(token.access_token)?.username ?? username;
+      const signedInUsername = sessionAccount(token.access_token)?.username ?? proxyUser ?? username;
       const route = isLoginMode && token.must_change_password ? "/change-password" : "/chat";
       const replaced = await transitionBrowserAccount(
         { username: signedInUsername, accountId: token.account_id },
-        route,
+        q ? `${route}?q=${encodeURIComponent(q)}` : route,
         finishSession,
       );
       pendingLogin.current = null;
       if (replaced) return;
-      navigate({ to: getPostAuthRoute() });
+      navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
     } catch (err: unknown) {
-      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the
-      // Unsloth home dir.
+      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the Unsloth home dir.
+      if (proxyUser) setProxyUsername(null);
       const msg = err instanceof Error ? err.message : t("auth.failed");
       setError(msg);
     } finally {
@@ -347,7 +361,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     setLoading(true);
     try {
       if (await continueAsDesktopOwner()) {
-        navigate({ to: getPostAuthRoute() });
+        navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
       } else {
         setError(t("auth.signInWithUsername"));
       }
@@ -362,8 +376,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     <div className="w-full max-w-sm space-y-6">
       <div className="space-y-1.5 text-center">
         <MascotImg
-          src="Sloth emojis/large sloth wave.png"
+          src={loginSloth ? `Sloth emojis/${loginSloth.sloth}` : "Sloth emojis/large sloth wave.png"}
           className="mx-auto mb-2 h-20 w-20 object-contain"
+          style={loginSloth?.enlarge ? { scale: "1.15" } : undefined}
         />
         <h2 className="text-[calc(1.5rem*var(--ui-font-scale,1))] font-semibold text-foreground">{title}</h2>
         <p className="text-muted-foreground">{subtitle}</p>
@@ -377,6 +392,17 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
             t("auth.shutdownCountdown", { time: formatCountdown(deadlineAt - nowMs) })
           )}
         </p>
+      )}
+      {isLoginMode && proxyUsername && (
+        <Button
+          type="button"
+          variant="outline"
+          className="mx-auto flex h-auto max-w-full whitespace-normal break-all"
+          disabled={loading || statusLoading}
+          onClick={(event) => void handleSubmit(event, proxyUsername)}
+        >
+          {t("auth.continueAsProxyUser", { name: proxyUsername })}
+        </Button>
       )}
       <form className="space-y-5" onSubmit={handleSubmit}>
         {passwordManagerUsername && (
@@ -420,7 +446,8 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 id="password"
                 aria-describedby={loginMode === "multi" ? "setup-code-hint" : undefined}
                 type={showPassword ? "text" : "password"}
-                className="pr-10"
+                data-own-reveal
+                className="pr-10 tracking-[0.02em]"
                 autoComplete="current-password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -456,7 +483,8 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                       changingFromSetupCode ? "current-setup-code-hint" : undefined
                     }
                     type={showPassword ? "text" : "password"}
-                    className="pr-10"
+                    data-own-reveal
+                    className="pr-10 tracking-[0.02em]"
                     autoComplete="current-password"
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
@@ -493,7 +521,8 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 <Input
                   id="new-password"
                   type={showNewPassword ? "text" : "password"}
-                  className="pr-10"
+                  data-own-reveal
+                  className="pr-10 tracking-[0.02em]"
                   autoComplete="new-password"
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
@@ -520,6 +549,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
               <Input
                 id="confirm-password"
                 type="password"
+                className="tracking-[0.02em]"
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(event) => setConfirmPassword(event.target.value)}
@@ -548,7 +578,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           <p className="text-center text-sm text-amber-600">{helperText}</p>
         )}
         {error && (
-          <p className="text-center text-sm text-destructive [overflow-wrap:anywhere]">
+          <p className="text-center text-xs text-destructive [overflow-wrap:anywhere]">
             {error}
           </p>
         )}
@@ -585,7 +615,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       {showSwitchLink && (
         <p className="text-center text-sm text-muted-foreground">
           {switchText}
-          <Link to={switchLinkTo} className="text-primary hover:underline">
+          <Link to={switchLinkTo} search={{ q }} className="text-primary hover:underline">
             {switchLinkText}
           </Link>
         </p>

@@ -1,29 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""State-changing auth, MCP and provider handlers must keep running on the event loop thread.
-
-Each of these reads (a row, the server list, a rate-limit bucket) and then writes based on what
-it read, with nothing below them serializing the pair:
-
-  * import_mcp_servers builds `seen_urls` and then inserts, and `mcp_servers.url` has no
-    uniqueness constraint.
-  * update_provider_config / migrate_provider_api_key read the row and then save a credential,
-    and `credential_secrets` has no foreign key to `providers`.
-  * login clears its admission check before verify_password reaches _record_login_failure, so
-    the bucket lock guards each call but not the sequence.
-
-They are await-free, so the loop is what makes those sequences atomic. In the threadpool, two
-imports duplicate a server row, an update racing a delete writes a credential for a provider that
-is gone, and a burst of guesses passes admission together. The read-only handlers beside them do
-belong in the threadpool, so both directions are pinned here.
-
-Refresh used to be pinned to the loop too, because it consumed a token and inserted its replacement
-in two commits that a logout could land between. It now rotates in one SQLite transaction, so it
-runs in the threadpool, where a busy auth.db wait does not freeze every other request.
-
-Asserts which thread each handler ran on rather than racing two requests.
-"""
+"""MCP and provider writes must stay on the loop: nothing awaits between read and write."""
 
 from __future__ import annotations
 
@@ -39,6 +17,7 @@ import routes.mcp_servers as mcp_routes
 import routes.providers as provider_routes
 from auth.authentication import (
     authenticated_via_api_key,
+    current_session_id,
     get_current_credential,
     get_current_subject,
     get_current_subject_allow_password_change,
@@ -54,6 +33,7 @@ class _Case(NamedTuple):
     read: str
     result: object
     status: int
+    session_id: str | None = None
 
 
 _MUTATIONS = {
@@ -87,26 +67,6 @@ _MUTATIONS = {
         None,
         404,
     ),
-    "auth-login": _Case(
-        "post",
-        "/api/auth/login",
-        {"username": "u", "password": "p"},
-        auth_routes,
-        "storage",
-        "get_user_and_secret",
-        None,
-        401,
-    ),
-    "auth-logout": _Case(
-        "post",
-        "/api/auth/logout",
-        None,
-        auth_routes,
-        "storage",
-        "revoke_user_refresh_tokens",
-        None,
-        204,
-    ),
 }
 
 _READS = {
@@ -123,6 +83,16 @@ _READS = {
 
 
 _ATOMIC_MUTATIONS = {
+    "auth-login": _Case(
+        "post",
+        "/api/auth/login",
+        {"username": "u", "password": "p"},
+        auth_routes,
+        "storage",
+        "get_user_and_secret",
+        None,
+        401,
+    ),
     "auth-refresh": _Case(
         "post",
         "/api/auth/refresh",
@@ -132,6 +102,27 @@ _ATOMIC_MUTATIONS = {
         "rotate_refresh_token",
         None,
         401,
+    ),
+    "auth-logout": _Case(
+        "post",
+        "/api/auth/logout",
+        None,
+        auth_routes,
+        "storage",
+        "revoke_user_refresh_tokens",
+        None,
+        204,
+    ),
+    "auth-logout-device": _Case(
+        "post",
+        "/api/auth/logout",
+        None,
+        auth_routes,
+        "storage",
+        "revoke_sessions",
+        1,
+        204,
+        session_id = "s1",
     ),
 }
 
@@ -145,9 +136,9 @@ def _record(threads: list[int], result):
 
 
 def _drive(monkeypatch, case: _Case):
-    """Run one route through real FastAPI dispatch; return (handler threads, loop thread)."""
     threads: list[int] = []
     monkeypatch.setattr(getattr(case.module, case.store), case.read, _record(threads, case.result))
+    monkeypatch.setattr(auth_routes.storage, "list_sessions", lambda *_args: [])
     # A failed login from an earlier test would otherwise 429 this one.
     monkeypatch.setattr(auth_routes, "_LOGIN_BUCKETS", {})
     monkeypatch.setattr(auth_routes, "_LOGIN_IP_BUCKETS", {})
@@ -162,6 +153,7 @@ def _drive(monkeypatch, case: _Case):
     app.dependency_overrides[auth_routes.authenticated_without_credential] = lambda: False
     app.dependency_overrides[mcp_routes.request_admitted_without_credential] = lambda: False
     app.dependency_overrides[get_current_credential] = lambda: ("u", None)
+    app.dependency_overrides[current_session_id] = lambda: case.session_id
 
     loop_threads: list[int] = []
 

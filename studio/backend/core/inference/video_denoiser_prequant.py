@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted denoisers seed a video pipeline all or nothing; MoE expert 2 uses task slot, never filename."""
+"""Hosted denoisers seed a video pipeline all or nothing."""
 
 from __future__ import annotations
 
 from typing import Any, Optional
+
+from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
+from .diffusion_load_stop import raise_if_load_stopped
 
 MOE_SECOND_DENOISER = "transformer_2"
 
@@ -18,10 +21,7 @@ def hosted_denoiser_refused(
     component: Optional[str] = None,
     hf_token: Optional[str] = None,
 ) -> bool:
-    """Whether the loader would refuse hosted ``source`` from its header, asked BEFORE anything is staged:
-    the same base / min_features / component the loader checks, so a stale artifact is neither fetched nor
-    allowed to drop the dense shards. Offline (``HF_HUB_OFFLINE`` or a ``local_files_only`` load scope)
-    only a cached file is read. Unknown is never a refusal. Never raises."""
+    """Whether the loader would refuse hosted source by its header; asked before staging. Unknown is not a refusal."""
     if getattr(source, "kind", None) != "repo":
         return False
     try:
@@ -58,9 +58,7 @@ def denoiser_prequant_sources(
     *,
     hf_token: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """``{component: PrequantSource}`` for EVERY denoiser, or None (never partial). A hosted source whose
-    header the loader would refuse (``hosted_denoiser_refused``) counts as none, so planning keeps the
-    dense shards and never fetches it. Never raises."""
+    """Covers every denoiser or returns None: a partial set is never returned."""
     wanted = (scheme or "").strip().lower()
     if wanted in ("", "auto", "off", "none"):
         return None
@@ -68,6 +66,11 @@ def denoiser_prequant_sources(
         from .diffusion_nvfp4_flag import nvfp4_blocked
 
         if nvfp4_blocked(wanted):
+            return None
+        from .video_dmd import dmd_timesteps
+
+        if dmd_timesteps(base_repo) is not None:
+            # A DMD student never takes its base model's hosted denoiser.
             return None
         from .diffusion_prequant import resolve_prequant_source
         from .video_families import video_family_prequant_task_specific
@@ -108,9 +111,11 @@ def denoiser_prequant_pipe_kwargs(
     local_files_only: bool = False,
     cache_dir: Optional[str] = None,
     logger: Any = None,
+    placement_device: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Component overrides for pipeline assembly, or ``{}`` (not seeded whole: re-plan memory at bf16)."""
+    """``{}`` means re-plan memory at bf16; raises only HostMemoryLoadError."""
     try:
+        import functools
         import gc
 
         sources = denoiser_prequant_sources(fam, scheme, base_repo, hf_token = hf_token)
@@ -143,6 +148,7 @@ def denoiser_prequant_pipe_kwargs(
                 base_repo,
                 source,
                 device = device,
+                placement_device = placement_device,
                 dtype = dtype,
                 hf_token = hf_token,
                 scheme = scheme,
@@ -152,14 +158,14 @@ def denoiser_prequant_pipe_kwargs(
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
                 logger = logger,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is None:
                 seeded.clear()
                 gc.collect()
                 if logger is not None:
                     logger.info(
-                        "video.denoiser_prequant: no usable %s checkpoint for %s %s, so the "
-                        "dense denoiser(s) are loaded and quantised at runtime instead",
+                        "video.denoiser_prequant: the %s checkpoint for %s %s was not loaded",
                         scheme,
                         getattr(fam, "name", None),
                         component,
@@ -180,6 +186,8 @@ def denoiser_prequant_pipe_kwargs(
             )
         return seeded
     except Exception as exc:  # noqa: BLE001 -- seeding is an optimisation, never a blocker
+        raise_if_load_stopped()
+        raise_if_host_memory_error(exc, fam, "denoiser")
         _warn(logger, "pipe_kwargs", exc)
         return {}
 

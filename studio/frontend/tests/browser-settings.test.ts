@@ -565,6 +565,9 @@ test("files that run code are recognised however the name is cased, padded or pa
   for (const { name, dangerous } of fixture.cases) assert.equal(isDangerousDownload(name), dangerous, name);
   assert.equal(isDangerousDownload("C:\\Users\\a\\setup.exe"), true);
   assert.equal(isDangerousDownload("dir.exe/readme.txt"), false);
+  // Terminal opens a .term and runs its ExecutionString; tcsh sits with csh, ksh and zsh.
+  assert.equal(isDangerousDownload("notes.term"), true);
+  assert.equal(isDangerousDownload("run.tcsh"), true);
   // Saved names are cut to 240 bytes: a tail too long to keep as the extension is cut off, leaving .exe last.
   assert.equal(isDangerousDownload(`${"a".repeat(236)}.exe${"x".repeat(40)}`), true);
   assert.equal(isDangerousDownload(`${"a".repeat(300)}.txt`), false);
@@ -1192,7 +1195,7 @@ test("the agent's Downloads rule covers its tab while a chat run is using it, an
   const { agentDownloadRule, endBrowserAgentRun, patchAgentChat, useBrowserAgentStore } = await import(
     "../src/features/browser/agent/agent-store.ts"
   );
-  const blocked = { browsing: "ask", actions: "ask", downloads: "block", unlabelled: "ask" } as const;
+  const blocked = { browsing: "ask", actions: "ask", downloads: "block", unlabelled: "ask", scripts: "ask" } as const;
   useBrowserAgentStore.setState({ permissions: { defaults: blocked, sites: {} } });
   patchAgentChat("single:c1", { tabId: "t1", runKey: "run1" });
   assert.equal(agentDownloadRule("t1", "https://example.com/", "https://example.com/f.pdf"), "block");
@@ -1219,4 +1222,12 @@ test("file toolbars keep a Downloads button registered, and a hidden panel close
   assert.doesNotMatch(panel, /BusyDownloadsButton/);
   // The popover is portaled out of the panel, so it would stay up over the next page.
   assert.match(read("downloads-button.tsx"), /if \(!visible && mode !== "closed"\) \{\s*setMode\("closed"\);/);
+});
+
+test("ad blocking is on by default, and turning it off is remembered", async () => {
+  assert.equal(useBrowserPrefsStore.getState().blockAds, true);
+  useBrowserPrefsStore.getState().setBlockAds(false);
+  const saved = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
+  assert.equal(saved.state.blockAds, false);
+  useBrowserPrefsStore.getState().setBlockAds(true);
 });

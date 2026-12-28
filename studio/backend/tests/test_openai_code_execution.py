@@ -7,6 +7,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
@@ -264,12 +265,17 @@ def test_shell_call_emits_tool_start_and_end(monkeypatch):
     assert "total 24" in ends[0]["result"]
 
 
-def test_container_ready_emitted_when_new_id_surfaces(monkeypatch):
+@pytest.mark.parametrize("end_event", ["response.completed", "response.incomplete"])
+@pytest.mark.parametrize("source", ["response", "output", "item_done"])
+def test_container_ready_emitted_when_new_id_surfaces(monkeypatch, end_event, source):
+    shell_call = {"type": "shell_call", "id": "sc_1", "action": {"commands": ["ls"]}}
+    named = {**shell_call, "environment": {"container_id": "cntr_new_456"}}
+    response = {"response": {"container_id": "cntr_new_456"}, "output": {"output": [named]}}
+    done = named if source == "item_done" else shell_call
     sse_events = [
-        {
-            "type": "response.completed",
-            "response": {"container_id": "cntr_new_456"},
-        },
+        {"type": "response.output_item.added", "item": shell_call},
+        {"type": "response.output_item.done", "item": done},
+        {"type": end_event, "response": response.get(source, {})},
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -408,8 +414,7 @@ def test_expired_container_triggers_transparent_retry(monkeypatch):
     lines = _drive(run())
     events = _tool_events(lines)
 
-    # Two outbound calls: the expired-container attempt, then the retry
-    # without the container field.
+    # Two calls: the expired-container attempt, then a retry without the container field.
     assert len(calls) == 2
     shell_types = []
     for body in calls:
@@ -432,9 +437,7 @@ def test_expired_container_triggers_transparent_retry(monkeypatch):
 
 
 def test_expired_container_retries_only_once(monkeypatch):
-    """If the retry ALSO fails (any 4xx), the error surfaces normally —
-    no infinite retry loop.
-    """
+    """A retry that also fails with a 4xx surfaces its error; only one retry is ever made."""
     call_count = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:

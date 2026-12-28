@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VK_ERROR_DEVICE_LOST leaves the process alive, so the dead-process respawn never fires."""
+"""VK_ERROR_DEVICE_LOST leaves the process alive, so dead-process respawn never fires."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ if _BACKEND_DIR not in sys.path:
 from core.inference.llama_cpp import LlamaCppBackend
 from core.inference.stream_errors import stream_error_from_chunk
 
-# The reporter's exact llama-server error.
 DEVICE_LOST_ERROR = {
     "error": {
         "code": 500,
@@ -37,8 +36,7 @@ _PROGRESS = (
     'data: {"choices":[{"index":0,"delta":{}}],'
     '"prompt_progress":{"total":8,"cache":0,"processed":0,"time_ms":0}}\n\n'
 )
-# What llama-server sends when the loss happens after the 200 (Studio asks for
-# return_progress, so the headers and a progress event go out before the decode).
+# Device loss after the 200: with return_progress, headers and progress go out first.
 SSE_DEVICE_LOST = _PROGRESS + f"data: {DEVICE_LOST_BODY}\n\n"
 SSE_KV_STARVATION = (
     _PROGRESS + 'data: {"error":{"code":500,"message":"Context size has been exceeded.",'
@@ -176,7 +174,7 @@ def test_device_lost_after_output_fails_once_then_the_next_turn_recovers(harness
 
     with pytest.raises(RuntimeError) as info:
         _chat(backend)
-    # Output was already streamed, so this turn is not replayed; the server is retired.
+    # Output was already streamed, so this turn is not replayed.
     assert "ErrorDeviceLost" in str(info.value)
     assert first.poll() is not None and loads == []
     assert backend.port_closed.wait(5)
@@ -251,7 +249,6 @@ def test_a_late_caller_does_not_kill_the_replacement(harness):
     replacement = backend._process
     assert replacement is not first and len(loads) == 1
 
-    # A second request that also failed on the lost server reports it after the reload.
     backend._retire_device_lost_server(first)
 
     assert backend._process is replacement and replacement.poll() is None
@@ -286,8 +283,7 @@ def _logging_child(line: str):
     ids = ["server_error", "info_line", "unprefixed_request_dump"],
 )
 def test_a_device_loss_in_the_server_log_retires_the_server(monkeypatch, line, retired):
-    # The passthrough endpoints forward llama-server's error untouched, so the
-    # server's own error log is what retires the server for them.
+    # Passthrough endpoints forward llama-server's error, so its own error log must retire it.
     import core.inference.llama_cpp as llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_DEVICE_LOST_LOG_GRACE_S", 0.0)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 from dataclasses import dataclass, field
@@ -30,13 +31,7 @@ MIB = 1024**2
 
 
 class ContextPolicy(Enum):
-    """Whether the planner may shrink a context the user asked for.
-
-    llama.cpp's fitter shrinks context before spilling anything, and on
-    throughput grounds that is right: a resident smaller context beats a spilled
-    larger one. But context is a user-visible feature, not a free variable, so
-    quietly trading it away is not a safe default.
-    """
+    """Shrinking the user's context is a visible loss, so it is never the default."""
 
     NEVER_REDUCE = "never"
     # Shrink if that avoids spilling entirely.
@@ -46,15 +41,8 @@ class ContextPolicy(Enum):
 
 
 class SpillOrder(Enum):
-    """Which blocks to spill when only some are needed.
+    """Only all-or-none spills were measured, so the ordering rests on byte-minimality alone."""
 
-    UNMEASURED: every -ot measurement so far spilled all blocks or none, so the
-    ordering is justified by byte-minimality alone, not by benchmark. Contiguous
-    runs may schedule better (adjacent host blocks can merge into one graph
-    split), which would favour FRONT/BACK over LARGEST. Hence configurable.
-    """
-
-    # Best-fit-decreasing: fewest blocks and least overshoot (overshoot costs bandwidth).
     LARGEST_FIRST = "largest_first"
     FRONT_FIRST = "front_first"
     BACK_FIRST = "back_first"
@@ -62,11 +50,11 @@ class SpillOrder(Enum):
 
 @dataclass(frozen = True)
 class PlanOptions:
-    # Compute buffer + CUDA context + scratch per device. 1 GiB OOMed on prefill (measured 1.07 GiB).
+    # Compute buffer, CUDA context and scratch per device; 1 GiB OOMed on prefill.
     overhead_bytes_per_device: int = (3 * GIB) // 2
     # GPU-resident bytes outside the layout (mmproj, MTP draft), charged once to the pooled budget.
     extra_resident_bytes: int = 0
-    # Layer-split cost per device after the first, applied as max(0, n_gpus - 1); kept out of the per-device overhead, which would withhold a GiB on one card
+    # Layer-split cost for each device after the first.
     pipeline_overhead_bytes: int = 0
     # Host RAM this planner refuses to spend, so a spill does not push the box into swap.
     host_ram_headroom_bytes: int = 2 * GIB
@@ -74,19 +62,19 @@ class PlanOptions:
     min_ctx: int = 4096
     spill_order: SpillOrder = SpillOrder.LARGEST_FIRST
     allow_lm_head_spill: bool = True
-    # Spilled decode runs on CPU (ggml offloads ops only at batch >= 32), so cost scales with cores.
+    # Spilled decode runs on the CPU, so its cost scales with host cores.
     host: HostProfile = field(default_factory = HostProfile)
-    # q8_0 KV is ~35% slower; without GGML_CUDA_FA_ALL_QUANTS mismatched K/V pairs fall to CPU.
+    # Without GGML_CUDA_FA_ALL_QUANTS mismatched K/V cache types fall back to CPU.
     allow_kv_quant: bool = False
     kv_quant_type: str = "q8_0"
-    # -nkvo (or LLAMA_ARG_KV_OFFLOAD false) puts the whole KV cache on host (llama-kv-cache.cpp), so it is not charged to VRAM
+    # -nkvo or LLAMA_ARG_KV_OFFLOAD=false puts the whole KV cache in host RAM, so it is not charged to VRAM.
     kv_on_host: bool = False
     lazy_read_bytes: int = 0
 
 
 @dataclass(frozen = True)
 class Plan:
-    """False means emit nothing new: the planner abstained or the load needs no help; llama.cpp defaults then apply, always safe"""
+    """changed=False means the planner emits nothing and llama.cpp defaults apply."""
 
     changed: bool = False
     n_ctx: int = 0
@@ -100,7 +88,7 @@ class Plan:
     insufficient: bool = False
     vram_bytes: int = 0
     host_bytes: int = 0
-    # Predicted extra ms per token versus fully resident on the planned host; 0.0 when nothing spills.
+    # Extra ms per token versus fully resident.
     predicted_gen_penalty_ms: float = 0.0
     reason: str = ""
 
@@ -110,9 +98,6 @@ class Plan:
 
 
 def _usable_vram(vram_bytes_per_device: Sequence[int], opts: PlanOptions) -> int:
-    """Total creditable VRAM: every device pays the fixed per-device overhead,
-    the split pays for each device AFTER the first, then the pool pays once for
-    whatever sits on a card outside the layout."""
     pooled = sum(max(0, v - opts.overhead_bytes_per_device) for v in vram_bytes_per_device)
     split = max(0, len(vram_bytes_per_device) - 1) * max(0, opts.pipeline_overhead_bytes)
     return pooled - split - max(0, opts.extra_resident_bytes)
@@ -121,7 +106,6 @@ def _usable_vram(vram_bytes_per_device: Sequence[int], opts: PlanOptions) -> int
 def _select_blocks(
     blocks: Iterable[BlockLayout], deficit: int, order: SpillOrder
 ) -> tuple[list[BlockLayout], int]:
-    """Blocks to spill to free at least ``deficit``, and what they actually free."""
     remaining = [b for b in blocks if b.spillable_bytes > 0]
     if order is SpillOrder.FRONT_FIRST:
         remaining.sort(key = lambda b: b.index)
@@ -135,7 +119,7 @@ def _select_blocks(
     while freed < deficit and remaining:
         if order is SpillOrder.LARGEST_FIRST:
             residual = deficit - freed
-            # Prefer the SMALLEST block that closes the gap: the last pick must not overshoot by a whole large block.
+            # The last pick must not overshoot by a whole large block.
             covering = [b for b in remaining if b.spillable_bytes >= residual]
             pick = min(covering, key = lambda b: b.spillable_bytes) if covering else remaining[0]
         else:
@@ -149,7 +133,6 @@ def _select_blocks(
 def _spill_penalty_ms(
     layout: ModelLayout, chosen: Sequence[BlockLayout], spill_lm_head: bool, host: HostProfile
 ) -> float:
-    """Spilled weights run on the CPU, so cost tracks host cores; MoE pays only for routed experts."""
     groups: list[TensorGroup] = []
     spilled = sum(b.spillable_bytes for b in chosen)
     if spilled:
@@ -194,7 +177,7 @@ def resident_floor_bytes(
     kv_bytes_floor: int = 0,
     kv_on_host: bool = False,
 ) -> int:
-    """Minimum VRAM with every spillable tensor on host; below it only a smaller quant or context helps."""
+    """Minimum VRAM with every spillable tensor on host."""
     if kv_on_host:
         # Both caches follow the same scalar, so neither is VRAM here.
         return layout.block_resident_bytes + layout.lm_head_bytes + layout.other_resident_bytes
@@ -215,8 +198,7 @@ def all_resident_bytes(
     kv_bytes_floor: int = 0,
     kv_on_host: bool = False,
 ) -> int:
-    """VRAM needed with nothing spilled. token_embd is excluded: it is never
-    GPU-resident (llama-model.cpp pins dev_input to the CPU unconditionally)."""
+    """Excludes token_embd, which llama.cpp pins to the CPU."""
     return (
         resident_floor_bytes(
             layout,
@@ -238,7 +220,7 @@ def max_context_for(
     kv_quantised: bool = False,
     opts: Optional[PlanOptions] = None,
 ) -> int:
-    """Largest context whose cache fits, rounded down to 256 as CUDA wants."""
+    """Rounded down to 256, as CUDA wants."""
     opts = opts or PlanOptions()
     if not layout.complete or layout.kv_bytes_per_token_f16 <= 0:
         return 0
@@ -272,7 +254,7 @@ def plan_placement(
     split_weights_per_device: Sequence[float] = (),
     kv_layer_weights: Sequence[int] = (),
 ) -> Plan:
-    """Rungs ordered in ms per token, not percent (percent losses use different baselines); split_weights_per_device is raw free VRAM, not the budget"""
+    """split_weights_per_device is raw free VRAM, not the budget."""
     opts = opts or PlanOptions()
 
     if not layout.complete or not vram_bytes_per_device:
@@ -290,7 +272,7 @@ def plan_placement(
     if n_ctx <= 0:
         return Plan(reason = "no usable context length")
 
-    # PREFER_RESIDENT runs before the ladder: a smaller resident context beats a larger spilled one.
+    # A smaller resident context beats a larger spilled one, so this runs before the ladder.
     if (
         opts.context_policy is ContextPolicy.PREFER_RESIDENT
         and all_resident_bytes(
@@ -329,7 +311,6 @@ def plan_placement(
         if plan is not None:
             return plan
 
-    # Nothing fit at the requested context. Only now may FIT_ONLY shrink it.
     if opts.context_policy in (ContextPolicy.FIT_ONLY, ContextPolicy.PREFER_RESIDENT):
         for quantised in _kv_modes(opts):
             shrunk = max_context_for(
@@ -375,12 +356,11 @@ def plan_placement(
 
 
 def _kv_modes(opts: PlanOptions) -> tuple[bool, ...]:
-    """f16 first, then q8_0 only if the caller opted in."""
     return (False, True) if opts.allow_kv_quant else (False,)
 
 
 def _device_slots(n_slots: int, split_weights: Sequence[float]) -> list[list[int]]:
-    """Mirrors llama.cpp's default tensor split: free VRAM prefix-summed and normalised per device."""
+    """Mirrors llama.cpp's default tensor split: free VRAM prefix-summed and normalised."""
 
     def f32(value: float) -> float:
         return struct.unpack("=f", struct.pack("=f", value))[0]
@@ -404,6 +384,92 @@ def _device_slots(n_slots: int, split_weights: Sequence[float]) -> list[list[int
     return slots
 
 
+@dataclass(frozen = True)
+class DeviceLayerEstimate:
+    layer_count: int
+    has_output_layer: bool
+    weights_bytes: int
+    kv_bytes: Optional[int]
+    recurrent_bytes: Optional[int]
+
+
+def estimate_layer_split(
+    layout: ModelLayout,
+    gpu_layers: int,
+    split_weights: Sequence[float],
+    *,
+    kv_bytes: Optional[int],
+    n_parallel: int = 1,
+) -> list[DeviceLayerEstimate]:
+    """kv_bytes is the full target cache with recurrent state: 0 for host cache, None when unknown."""
+    # llama.cpp bounds block_count by LLAMA_MAX_LAYERS before allocating the slot array.
+    n_slots = layout.n_layers + layout.n_nextn_layers + 1
+    if (
+        not layout.complete
+        or layout.has_unplaced_tensors
+        or layout.per_layer_embd_bytes
+        or layout.n_layers <= 0
+        or len(layout.blocks) != layout.n_layers
+        or any(b.index != i for i, b in enumerate(layout.blocks))
+        or layout.n_nextn_layers < 0
+        or n_slots > 513
+        or not split_weights
+        or not all(math.isfinite(w) and w >= 0 for w in split_weights)
+        or not any(split_weights)
+    ):
+        return []
+    # gpu_layers includes the output slot. Blocks below the suffix stay on CPU.
+    active = n_slots if gpu_layers < 0 else min(gpu_layers, n_slots)
+    start = n_slots - active
+    try:
+        slots = _device_slots(active, split_weights)
+    except (OverflowError, ZeroDivisionError):
+        return []
+
+    mask = layout.attention_layers
+    attn_per_layer = recurrent_per_layer = None
+    if (
+        mask is not None
+        and len(mask) == layout.n_layers
+        and kv_bytes is not None
+        and n_parallel > 0
+    ):
+        attention = sum(mask)
+        recurrent = layout.recurrent_bytes * n_parallel
+        recurrent_layers = layout.n_layers - attention
+        if (
+            attention > 0
+            and kv_bytes >= recurrent
+            and (kv_bytes - recurrent) % attention == 0
+            and (not recurrent or recurrent_layers > 0)
+        ):
+            attn_per_layer = (kv_bytes - recurrent) // attention
+            recurrent_per_layer = recurrent // recurrent_layers if recurrent_layers else 0
+
+    estimates = []
+    for rows in slots:
+        target_layers = [start + r for r in rows if start + r < layout.n_layers]
+        has_output = bool(rows and rows[-1] + start == n_slots - 1)
+        weights = sum(
+            layout.blocks[i].resident_bytes + layout.blocks[i].spillable_bytes
+            for i in target_layers
+        )
+        if has_output:
+            weights += layout.lm_head_bytes + layout.other_resident_bytes
+        if not target_layers or kv_bytes == 0:
+            attn_bytes = state_bytes = 0
+        elif attn_per_layer is None or mask is None:
+            attn_bytes = state_bytes = None
+        else:
+            n_attn = sum(mask[i] for i in target_layers)
+            attn_bytes = n_attn * attn_per_layer
+            state_bytes = (len(target_layers) - n_attn) * recurrent_per_layer
+        estimates.append(
+            DeviceLayerEstimate(len(target_layers), has_output, weights, attn_bytes, state_bytes)
+        )
+    return estimates
+
+
 def _per_device_usage(
     layout: ModelLayout,
     opts: PlanOptions,
@@ -419,19 +485,20 @@ def _per_device_usage(
 ) -> tuple[Optional[str], list[int], list[list[int]]]:
     if len(vram_bytes_per_device) <= 1:
         return None, [], []
-    # Recurrent, partial-attention or SWA layouts matter only for an even split; no vector means abstain.
+    # An uneven cache cannot be split evenly, so abstain without per-layer weights.
+    n_cache = layout.n_cache_slots
     uneven_cache = (
-        layout.recurrent_bytes > 0 or layout.n_attention_layers != layout.n_layers or layout.has_swa
+        layout.recurrent_bytes > 0 or layout.n_attention_layers != n_cache or layout.has_swa
     )
     weights = [max(0, int(w)) for w in kv_layer_weights]
-    if len(weights) != layout.n_layers or not any(weights):
+    if len(weights) != n_cache or not any(weights):
         weights = []
     if uneven_cache and not weights:
         if layout.recurrent_bytes > 0:
             return "the recurrent state's per-layer split is not visible in the layout", [], []
-        if layout.n_attention_layers != layout.n_layers:
+        if layout.n_attention_layers != n_cache:
             return (
-                f"only {layout.n_attention_layers} of {layout.n_layers} layers hold a cache "
+                f"only {layout.n_attention_layers} of {n_cache} layers hold a cache "
                 "and the layout does not say which",
                 [],
                 [],
@@ -453,13 +520,19 @@ def _per_device_usage(
         if opts.kv_on_host
         else cache_bytes(layout, n_ctx, kv_quantised = quantised, kv_bytes_floor = kv_bytes_floor)
     )
-    # Scaled without under-booking the caller's total. Uniform when unsupplied.
+    # Rounded up so the per-layer shares never under-book the total.
     total_weight = sum(weights)
     if weights and total_weight > 0:
         kv_by_layer = [(cache * w + total_weight - 1) // total_weight for w in weights]
     else:
-        per = (cache + layout.n_layers - 1) // layout.n_layers if layout.n_layers else 0
-        kv_by_layer = [per] * layout.n_layers
+        per = (cache + n_cache - 1) // n_cache if n_cache else 0
+        kv_by_layer = [per] * n_cache
+    if layout.cache_slot_rows:
+        by_row = [0] * layout.n_layers
+        for slot, row in enumerate(layout.cache_slot_rows):
+            if slot < len(kv_by_layer) and row < len(by_row):
+                by_row[row] += kv_by_layer[slot]
+        kv_by_layer = by_row
     by_index = {b.index: b for b in layout.blocks}
     output_row_bytes = layout.other_resident_bytes + (0 if spill_lm_head else layout.lm_head_bytes)
 
@@ -499,7 +572,7 @@ def _per_device_shortfall(
     split_weights_per_device: Sequence[float] = (),
     kv_layer_weights: Sequence[int] = (),
 ) -> Optional[str]:
-    """A pooled budget is not a per-device fit: rows split by free VRAM, not budget bytes; a per-device shortfall is a hard throw, unguarded under --fit off"""
+    """Pooled VRAM can fit while one device does not, which llama.cpp throws on under --fit off."""
     error, usage, slots = _per_device_usage(
         layout,
         opts,
@@ -601,7 +674,6 @@ def _plan_at(
     split_weights_per_device: Sequence[float] = (),
     kv_layer_weights: Sequence[int] = (),
 ) -> Optional[Plan]:
-    """One pass of the ladder at a fixed context and cache dtype."""
     needed = all_resident_bytes(
         layout,
         n_ctx,
@@ -763,7 +835,6 @@ def _finish(
     kv_bytes_floor: int = 0,
     reason: str = "",
 ) -> Plan:
-    """Assemble patterns, decide the load mode, and account for both sides."""
     patterns: list[str] = []
     indices = sorted(b.index for b in chosen)
     if indices:
@@ -796,7 +867,7 @@ def _finish(
         - spilled_bytes
     )
 
-    # mmap costs 2-4.6x on host weight reads; disable only when host RAM fits the host side, else mmap keeps an over-commit pageable
+    # mmap is slower on host reads but keeps an over-commit pageable, so drop it only when RAM fits.
     if host_ram_bytes is None:
         load_mode_none = False
     else:
@@ -809,7 +880,6 @@ def _finish(
         n_ctx = n_ctx,
         ot_patterns = tuple(patterns),
         load_mode_none = load_mode_none,
-        # Matched K/V pairs only: unmatched ones are not compiled without GGML_CUDA_FA_ALL_QUANTS and fall back to CPU
         cache_type_k = cache_type,
         cache_type_v = cache_type,
         spilled_blocks = tuple(indices),
@@ -822,7 +892,6 @@ def _finish(
 
 
 def plan_to_args(plan: Plan) -> list[str]:
-    """The launch flags for ``plan``. Empty when it changes nothing."""
     args: list[str] = []
     for pattern in plan.ot_patterns:
         args.extend(["-ot", f"{pattern}=CPU"])
@@ -838,7 +907,7 @@ _SMART_OFFLOAD_ON = ("1", "true", "yes", "on", "enabled")
 
 
 def smart_offload_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Off unless enabled: it prices only generation, not prefill, and was slower on most planned cells."""
+    """Off by default: it prices only generation, not prefill, and was often slower."""
     raw = (os.environ if env is None else env).get("UNSLOTH_SMART_OFFLOAD")
     if raw is None:
         return False

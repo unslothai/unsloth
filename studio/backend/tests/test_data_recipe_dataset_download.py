@@ -329,6 +329,7 @@ def test_build_in_memory_job_dataset_download_pages_all_rows(monkeypatch, tmp_pa
             *,
             limit: int,
             offset: int = 0,
+            raw: bool = False,
         ):
             self.calls.append((limit, offset))
             page = self.rows[offset : offset + limit]
@@ -399,8 +400,7 @@ def _download_app(monkeypatch, tmp_path: Path, jobs_route):
 
 
 def test_download_link_is_minted_over_the_bearer_and_used_without_one(monkeypatch, tmp_path: Path):
-    """The URL is fetched without a header, so it carries a signed capability rather than the
-    session token, which download history would keep."""
+    """Download history would keep a session token, so the URL carries a signed capability."""
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -596,8 +596,7 @@ def test_jsonl_reader_preserves_a_high_precision_decimal_number(tmp_path: Path, 
 
 
 def test_to_jsonable_maps_pandas_missing_sentinels_to_none():
-    """NaT isoformat()s to "NaT" and NA hits the str() fallback as "<NA>", either of which writes
-    a real value where the dataset had none."""
+    """NaT and NA must become None, not the strings 'NaT' and '<NA>'."""
     pd = pytest.importorskip("pandas")
     from core.data_recipe.jsonable import to_jsonable, to_preview_jsonable
 
@@ -902,8 +901,6 @@ def test_jsonl_reader_preserves_columns_named_like_old_reader_helpers(tmp_path: 
 
 
 def test_minting_refuses_a_run_whose_shards_are_gone(tmp_path: Path, monkeypatch):
-    """A historical run's artifact path comes from the client, and nothing confirmed it still held
-    anything: the link minted fine and the browser then failed invisibly against it."""
     dataset_path = tmp_path / "recipe-datasets" / "job-swept"
     (dataset_path / "parquet-files").mkdir(parents = True)
     monkeypatch.setattr(
@@ -918,8 +915,7 @@ def test_minting_refuses_a_run_whose_shards_are_gone(tmp_path: Path, monkeypatch
 
 
 def test_minting_is_refused_for_a_keyless_caller(monkeypatch, tmp_path: Path):
-    """The capability outlives the setting that admitted the caller, so a keyless request may not
-    mint one. Same refusal the signed gallery-video links make."""
+    """Keyless callers cannot mint one: the capability outlives the setting that admitted them."""
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -936,8 +932,7 @@ def test_minting_is_refused_for_a_keyless_caller(monkeypatch, tmp_path: Path):
 
 
 def test_download_link_outlasts_the_native_save_dialog():
-    """The chooser opens before the request, so a link expiring while it sits open 401s after the
-    destination was picked."""
+    """The save chooser opens before the request, so _DOWNLOAD_LINK_TTL must outlast it."""
     jobs_route = pytest.importorskip("routes.data_recipe.jobs")
 
     assert jobs_route._DOWNLOAD_LINK_TTL >= 15 * 60
@@ -1044,9 +1039,7 @@ def test_jsonl_reader_preserves_hugging_face_image_struct_bytes(tmp_path: Path):
 
 
 def test_a_row_is_not_mistaken_for_an_image(tmp_path: Path):
-    """to_preview_jsonable's Hugging Face image detection matches any mapping carrying `bytes` or
-    `path`, and a row is one. Passing whole rows in replaced every column, labels included, with a
-    single JPEG preview payload."""
+    """Whole rows match the image detector, which would replace every column with a preview."""
     pyarrow = pytest.importorskip("pyarrow")
     import pyarrow.parquet as pyarrow_parquet
     from PIL import Image
@@ -1222,3 +1215,22 @@ def test_a_plain_row_is_written_without_the_per_value_walk(monkeypatch):
 
     assert _json_dumps_row(row) == json.dumps(row, ensure_ascii = False)
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("range_header", "status"), [("bytes=garbage", 400), ("bytes=999999-", 416)]
+)
+def test_rejected_download_ranges_leave_no_generated_file(
+    monkeypatch, tmp_path, range_header, status
+):
+    from fastapi.testclient import TestClient
+    from routes.data_recipe import jobs
+
+    app, token = _download_app(monkeypatch, tmp_path, jobs)
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/data-recipe/jobs/job-1/download",
+            headers = {"Authorization": f"Bearer {token}", "Range": range_header},
+        )
+    assert response.status_code == status
+    assert not (tmp_path / "out.jsonl").exists()

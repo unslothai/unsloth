@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""causal_conv1d and mamba_ssm are not installed on this path, so asserting them present would fail."""
+"""causal_conv1d and mamba_ssm are not installed on this path."""
 
 from __future__ import annotations
 
@@ -23,8 +23,6 @@ VENDORED = {
 
 
 def test_the_measured_configuration_passes():
-    """The exact shape the recon probe recorded. If this ever fails, the rule
-    has drifted away from the hardware rather than the hardware from the rule."""
     kernels = {
         "fla": VENDORED,
         "causal_conv1d": {"importable": False, "error": "ModuleNotFoundError"},
@@ -35,8 +33,6 @@ def test_the_measured_configuration_passes():
 
 
 def test_a_pip_installed_fla_is_not_the_vendored_one():
-    """ "importable" is the tempting assertion and it is the wrong one: it passes
-    on a copy that is not what ships."""
     kernels = {
         "fla": {"importable": True, "file": "/site-packages/fla/__init__.py", "vendored": False}
     }
@@ -51,9 +47,6 @@ def test_fla_missing_is_a_failure():
 
 
 def test_flash_attention_2_on_turing_is_a_failure():
-    """The regression that matters. FA2 cannot execute on sm_75, so a stack that
-    selects it fails at the first forward, and a leg that did not check would
-    report that as an unexplained crash."""
     broken = vision_kernel_failures(
         {"fla": VENDORED}, {"config": "flash_attention_2"}, capability = "7.5"
     )
@@ -61,8 +54,6 @@ def test_flash_attention_2_on_turing_is_a_failure():
 
 
 def test_flash_attention_2_is_not_flagged_off_turing():
-    """The same choice is correct on Ampere. A rule that fired everywhere would
-    be wrong rather than strict."""
     assert (
         vision_kernel_failures({"fla": VENDORED}, {"config": "flash_attention_2"}, capability = "8.6")
         == []
@@ -75,9 +66,6 @@ def test_a_missing_attention_record_is_a_failure_not_a_silence():
 
 
 def test_causal_conv1d_absence_is_reported_and_not_asserted():
-    """Measured absent on this path. The wheel-first machinery in ssm_runtime.py
-    belongs to Studio's training worker, which the notebook path never calls, so
-    an assertion here would go red on correct behaviour."""
     kernels = {
         "fla": VENDORED,
         "causal_conv1d": {"importable": False, "error": "ModuleNotFoundError"},
@@ -91,7 +79,7 @@ def test_no_provenance_at_all_is_a_failure():
 
 
 def test_both_capability_spellings_reach_the_turing_rule():
-    """The Turing rule must accept sm_75 as well as 7.5, since startswith('7.') silently misses sm_75."""
+    """startswith('7.') silently misses the sm_75 spelling."""
     for spelling in ("7.5", "sm_75", "75"):
         broken = vision_kernel_failures(
             {"fla": VENDORED}, {"config": "flash_attention_2"}, capability = spelling
@@ -108,13 +96,12 @@ def test_both_capability_spellings_reach_the_turing_rule():
 
 
 def test_the_payload_passes_the_capability_the_fingerprint_records():
-    """Asserted from the source: the wiring is where the two spellings meet."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert 'capability = str(env.get("gpu_capability"' in src
 
 
 def test_the_payload_never_calls_a_tokenizer_positionally():
-    """A vision processor takes a positional list as images, so prompts must go in the `text` keyword."""
+    """A vision processor takes a positional list as images, so pass prompts as `text`."""
     import re
 
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
@@ -127,7 +114,6 @@ def test_the_payload_never_calls_a_tokenizer_positionally():
 
 
 def test_prompt_token_lengths_index_past_the_batch_dimension():
-    """A processor returns input_ids with a batch dimension, so [0] is needed before len()."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert 'len(tokenizer(text = [p])["input_ids"][0]) for p in prompts' in src
     assert 'len(tokenizer(text = p)["input_ids"]) for p in prompts' not in src

@@ -65,8 +65,7 @@ def test_admission_config_defaults(monkeypatch):
 
     config = llama_admission_config_from_env()
 
-    # Literals, not the module constants: comparing a default to itself would let
-    # any future value change through silently.
+    # Literals, not constants: comparing a default to itself would hide any future change.
     assert config.enabled is True
     assert config.queue_timeout_s is None
     assert config.keepalive_interval_s == 5.0
@@ -113,6 +112,27 @@ def test_admission_config_positive_queue_timeout_env(monkeypatch):
     config = llama_admission_config_from_env()
 
     assert config.queue_timeout_s == 600.0
+
+
+def test_background_cancel_preserves_interactive_order_and_queue_limit():
+    async def run():
+        queue = get_llama_admission_queue("http://llama.test")
+        config = LlamaAdmissionConfig(max_queue = 3)
+        held = queue.reserve(capacity = 1, config = config, background = True).lease_nowait()
+        title = queue.reserve(capacity = 1, config = config, background = True)
+        first = queue.reserve(capacity = 1, config = config)
+        second = queue.reserve(capacity = 1, config = config)
+        with pytest.raises(LlamaAdmissionQueueFull):
+            queue.reserve(capacity = 1, config = config)
+        title.cancel()
+        held.release()
+        for request in (first, second):
+            lease = await request.wait(0.2)
+            assert lease.slot == held.slot
+            lease.release()
+        assert queue.snapshot().queued == queue.snapshot().active == 0
+
+    asyncio.run(run())
 
 
 def test_fifo_capacity_one_grants_next_waiter_on_release():
@@ -213,7 +233,6 @@ def test_shrinking_capacity_retires_slots_beyond_the_new_pool():
 
 
 def test_queue_limit_scales_with_the_serving_slots():
-    # wait line is 16 per slot, floored at 64 so a 1-slot backend keeps its old depth
     config = LlamaAdmissionConfig()
     assert config.queue_limit(4) == 64
     assert config.queue_limit(8) == 128
@@ -514,8 +533,7 @@ def test_grant_reclaims_the_slot_when_the_waiters_loop_is_gone():
 
 
 def test_cancel_returns_the_granted_slot_when_the_waiters_loop_is_gone():
-    # Routes cancel() from finally blocks, so a raise here would mask their
-    # exception and skip the release that hands the granted slot back.
+    # cancel() runs in finally: a raise would mask their error and skip freeing the slot.
     queue = get_llama_admission_queue("http://llama.test")
     config = LlamaAdmissionConfig()
     held = reservation = None
@@ -529,7 +547,6 @@ def test_cancel_returns_the_granted_slot_when_the_waiters_loop_is_gone():
             reservation = queue.reserve(capacity = 1, config = config)
 
         dead.run_until_complete(_fill_and_queue())
-        # promotes the waiter, so cancel() has a lease to return
         held.release()
     finally:
         dead.close()
@@ -662,8 +679,7 @@ def test_explicit_queue_per_slot_is_not_floored(monkeypatch):
 
 
 def test_module_imports_on_python_39(monkeypatch):
-    """No 3.10+ API on an import path. The package declares >=3.9 but CI only
-    runs 3.12, so a regression here would ship broken."""
+    """No 3.10+ API on an import path: the package declares >=3.9 but CI only runs 3.12."""
     import ast
     import pathlib
 
@@ -696,7 +712,6 @@ def test_module_imports_on_python_39(monkeypatch):
 
 
 def test_slots_gate_matches_the_running_interpreter():
-    """The gate is only worth having if it actually applies where it can."""
     import sys
 
     gated = (LlamaAdmissionConfig, llama_admission.LlamaAdmissionSnapshot, llama_admission._Waiter)
@@ -725,7 +740,6 @@ def test_held_count_tracks_the_bitmask():
         assert queue._held == popcount() == 3
         shrunk = queue.reserve(capacity = 2, config = config)
         assert queue._held == popcount() == 3
-        # else the shrunk reservation is granted a slot as the others drain
         shrunk.cancel()
         for lease in leases:
             lease.release()
@@ -794,8 +808,6 @@ def test_dead_waiters_stop_counting_against_the_queue_limit():
 
 
 def test_parking_frees_the_slot_for_a_waiter():
-    """Parked runs wait on a human, not the model, so parking must free the decode slot for others."""
-
     async def _run():
         queue = get_llama_admission_queue("http://llama.test")
         config = LlamaAdmissionConfig()
@@ -866,7 +878,6 @@ def test_unpark_waits_instead_of_putting_two_holders_on_one_slot():
         b_lease = await asyncio.wait_for(b.wait(timeout_s = 1), timeout = 2)
         assert b_lease is not None, "B was granted the parked slot"
 
-        # A answers the prompt while B is still decoding: it must WAIT.
         resumed = asyncio.ensure_future(a_lease.unpark_async(poll_s = 0.01))
         await asyncio.sleep(0.05)
         assert not resumed.done(), "A must not resume while B holds the slot"
@@ -1047,7 +1058,6 @@ def test_the_park_budget_is_shared_by_every_queue(monkeypatch):
 
 
 def test_the_park_budget_leaves_the_executor_room_to_work(monkeypatch):
-    # swept across executor sizes since a container gets a small one
     for cpus in (1, 2, 4, 8, 16, 28, 64):
         workers = min(32, cpus + 4)
         monkeypatch.setattr(llama_admission, "_executor_workers", lambda w = workers: w)

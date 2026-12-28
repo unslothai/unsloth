@@ -4,16 +4,15 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Stop this account's runs on a saved image connection. Kept out of api.ts, which is in the startup
- *  bundle; same no-retry, abortable contract as cancelDiffusionGeneration. */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
-): Promise<{ cancelled: boolean }> {
+  sequence?: string,
+): Promise<{ cancelled: boolean; ordered?: number }> {
   const response = await authFetch(
     "/api/inference/images/generate/cancel?target=connection",
-    { method: "POST", signal },
+    { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
     { retryNetworkErrors: false },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
-  return (await response.json()) as { cancelled: boolean };
+  return (await response.json()) as { cancelled: boolean; ordered?: number };
 }

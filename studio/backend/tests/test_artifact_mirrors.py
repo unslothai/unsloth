@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mirror targets that are also a model's own artifact repo (GGUF / FP8 checkpoints at the root, the official
-diffusers folders beside them): the opt-out must not rewrite them, and pipeline sizing must not count the quants."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -36,8 +33,6 @@ def test_the_new_targets_are_artifact_mirrors_and_the_old_full_mirrors_are_not()
 
 
 def test_the_opt_out_keeps_an_artifact_repo_and_still_unmirrors_a_full_mirror(monkeypatch):
-    """Under UNSLOTH_DIFFUSION_NO_MIRROR a pure mirror maps back to its upstream, but unsloth/Z-Image-GGUF holds the
-    GGUF being loaded, which Tongyi-MAI/Z-Image does not have: rewriting it 404s the denoiser fetch."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     assert df.prefer_ungated_mirror("unsloth/Z-Image-GGUF") == "unsloth/Z-Image-GGUF"
     assert (
@@ -82,9 +77,6 @@ def test_pipeline_sizing_of_an_artifact_repo_counts_only_the_diffusers_part(monk
 
 
 def test_a_direct_pipeline_pick_of_an_artifact_repo_is_still_refused():
-    """The official folders inside unsloth/Qwen-Image-2.1-Turbo-FP8 are what a pick of Qwen/Qwen-Image-2.1-Turbo
-    fetches; naming the FP8 repo itself as a pipeline stays refused, as it was before the folders arrived. The GGUF
-    repos keep their own -GGUF refusal."""
     assert "unsloth/qwen-image-2.1-turbo-fp8" in df.prequant_only_repo_ids()
     backend = DiffusionBackend()
     with pytest.raises(ValueError, match = "pre-quantised"):
@@ -97,7 +89,6 @@ def test_a_direct_pipeline_pick_of_an_artifact_repo_is_still_refused():
     ):
         with pytest.raises(ValueError):
             backend.validate_load_request(repo, model_kind = "pipeline")
-    # and the base pick itself still validates
     assert (
         backend.validate_load_request("Qwen/Qwen-Image-2.1-Turbo", model_kind = "pipeline").name
         == "qwen-image-2.1"
@@ -105,13 +96,11 @@ def test_a_direct_pipeline_pick_of_an_artifact_repo_is_still_refused():
 
 
 def test_a_full_mirror_whose_upstream_name_ends_in_fp8_is_not_an_artifact_mirror(monkeypatch):
-    """unsloth/ideogram-4-fp8 is a complete copy of ideogram-ai/ideogram-4-fp8 (the suffix is in the upstream name),
-    so the opt-out still maps it back to the upstream, as for every full mirror."""
+    """The -fp8 suffix belongs to the upstream name: a full mirror, not an artifact repo."""
     assert not df.mirror_hosts_artifacts("unsloth/ideogram-4-fp8")
     assert df.mirror_repo("ideogram-ai/ideogram-4-fp8") == "unsloth/ideogram-4-fp8"
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     assert df.prefer_ungated_mirror("unsloth/ideogram-4-fp8") == "ideogram-ai/ideogram-4-fp8"
-    # Every artifact mirror is a mirror target the table actually names.
     targets = {m.lower() for _u, m in df._MIRROR_PAIRS}
     assert df._ARTIFACT_MIRRORS <= targets
 
@@ -204,10 +193,7 @@ def _route_row(monkeypatch, tmp_path, repo: str, files: dict[str, int]) -> dict:
 def test_the_fp8_artifact_mirror_lists_as_its_checkpoint_not_as_a_pipeline(
     monkeypatch, tmp_path, scan, cached
 ):
-    """The Turbo base's folders sit inside unsloth/Qwen-Image-2.1-Turbo-FP8, but a pipeline pick of that id is refused.
-    Whatever part of them is cached, the row is the single-file checkpoint row (the shape the compatibility listing
-    gave the FP8 repo before the folders arrived): visible and deletable, never offered as a pipeline load the backend
-    rejects, never a companion-prefetch partial."""
+    """The mirror id is refused as a pipeline, so its row stays the checkpoint row."""
     if cached == "full" and scan is _inventory_row:
         pytest.skip(
             "a whole base pipeline lists as the base: test_a_base_pipeline_cached_in_an_artifact_mirror_..."
@@ -230,9 +216,7 @@ def test_the_fp8_artifact_mirror_lists_as_its_checkpoint_not_as_a_pipeline(
 def test_a_gguf_artifact_mirror_lists_only_its_gguf_row_which_counts_the_folders(
     monkeypatch, tmp_path, cached
 ):
-    """A bf16 pick of Tongyi-MAI/Z-Image caches the base's folders inside unsloth/Z-Image-GGUF. Deletes are whole-repo
-    or per-quant, so a second, non-GGUF row for those folders would delete the quants with them, and a pipeline pick
-    of the -GGUF id is refused. The folders fold into the GGUF row instead, whose size counts them."""
+    """A separate folders row would delete the quants too; fold it into the GGUF row."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -258,15 +242,12 @@ def test_a_gguf_artifact_mirror_lists_only_its_gguf_row_which_counts_the_folders
         if r["repo_id"] == repo
     ]
     assert len(gguf_rows) == 1
-    # model_index.json is rewritten with real JSON, so count every other file exactly and that one as present.
+    # model_index.json is rewritten as real JSON, so its size is not the fixture's.
     assert gguf_rows[0]["size_bytes"] > sum(v for k, v in files.items() if k != "model_index.json")
 
 
 @pytest.mark.parametrize("cached", ["companions", "full"])
 def test_on_device_lists_an_artifact_mirror_as_its_checkpoint_only(tmp_path, cached):
-    """The On Device scan applies the same rule: the GGUF repo shows only its GGUF row (folders counted), and the FP8
-    repo's row is never a loadable or resumable pipeline. A snapshot with no folders is left as released builds
-    listed it."""
     from hub.services.models import local_inventory
 
     extra = {**_FOLDERS, **(_DENOISER if cached == "full" else {})}
@@ -292,9 +273,6 @@ def test_on_device_lists_an_artifact_mirror_as_its_checkpoint_only(tmp_path, cac
 def test_load_progress_through_an_artifact_mirror_counts_only_the_pipeline_part(
     monkeypatch, tmp_path
 ):
-    """A bf16 Turbo load fetches only the diffusers folders of unsloth/Qwen-Image-2.1-Turbo-FP8, so expected_bytes
-    counts only those. FP8 / INT8 checkpoints already cached at the repo root must not count toward progress, while
-    the blob downloading right now must."""
     from core.inference.diffusion import _LoadingState
 
     pipeline = {
@@ -302,7 +280,6 @@ def test_load_progress_through_an_artifact_mirror_counts_only_the_pipeline_part(
         "vae/diffusion_pytorch_model.safetensors": 300,
         "text_encoder/model.safetensors": 600,
     }
-    # Sample renders and the root checkpoint are cached too; neither is a pipeline file the plan counted.
     _snapshot(
         tmp_path,
         _FP8_REPO,
@@ -332,9 +309,7 @@ def test_load_progress_through_an_artifact_mirror_counts_only_the_pipeline_part(
 
 
 def test_on_device_keeps_a_gguf_cached_in_an_older_revision_than_the_folders(tmp_path):
-    """An install that cached a quant before the diffusers folders were added, then a base pick that fetched those
-    folders from the newer revision: the newest snapshot holds only folders, the quant sits in the older one. The GGUF
-    row must survive, with the folders counted, rather than leave only a partial companion row."""
+    """A quant in an older snapshot than the folders must still give a GGUF row."""
     from hub.services.models import local_inventory
 
     repo_dir = tmp_path / "models--unsloth--Z-Image-GGUF"
@@ -361,8 +336,7 @@ def test_on_device_keeps_a_gguf_cached_in_an_older_revision_than_the_folders(tmp
 
 @pytest.mark.parametrize("repo", sorted(df._ARTIFACT_MIRRORS))
 def test_every_artifact_mirror_is_refused_as_a_pipeline_pick(repo):
-    """Its folders are its base's pipeline, reached by picking the base. An explicit pipeline pick of the repo id
-    itself is refused, naming that base, for the -GGUF mirrors as for the FP8 one."""
+    """Folders load via the base pick; the repo id itself is refused as a pipeline."""
     assert repo in df.prequant_only_repo_ids()
     with pytest.raises(ValueError, match = "pre-quantised") as excinfo:
         DiffusionBackend().validate_load_request(repo, model_kind = "pipeline")
@@ -372,9 +346,7 @@ def test_every_artifact_mirror_is_refused_as_a_pipeline_pick(repo):
 def test_progress_of_a_gguf_picked_from_an_artifact_mirror_counts_only_what_it_loads(
     monkeypatch, tmp_path
 ):
-    """unsloth/Z-Image-GGUF is both the pick and its base's companion repo. A sibling quant and the sample renders
-    already cached there are not part of this load; the selected quant, the pipeline folders and the in-flight blob
-    are."""
+    """The pick is also its base's companion repo; sibling quants there must not count."""
     from core.inference.diffusion import _LoadingState
 
     repo = "unsloth/Z-Image-GGUF"
@@ -414,9 +386,7 @@ def test_progress_of_a_gguf_picked_from_an_artifact_mirror_counts_only_what_it_l
 def test_a_gguf_and_its_folders_split_across_cache_roots_keep_one_row_per_root(
     monkeypatch, tmp_path
 ):
-    """The quant cached in one root, the base's folders (fetched after a cache-folder change) in the other. A delete
-    is scoped to one cache root, so each root keeps its own row and each row's size is what its delete frees: the
-    GGUF row counts only its own root, and the folders copy is the GGUF's companion, never a pick."""
+    """Deletes are scoped to one cache root, so each row counts only its own root."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory, local_inventory
@@ -466,9 +436,6 @@ def test_a_gguf_and_its_folders_split_across_cache_roots_keep_one_row_per_root(
 
 
 def test_a_custom_folder_with_the_gguf_and_folders_in_two_caches_keeps_one_row_per_cache(tmp_path):
-    """A registered custom scan folder can hold several HF caches; the GGUF in one and the mirror's folders in the
-    other are treated like the top-level roots: the GGUF row counts only its own cache, and any folders row is the
-    GGUF's companion prefetch, never a pick."""
     from hub.services.models import local_inventory
 
     repo = "unsloth/Z-Image-GGUF"
@@ -493,7 +460,6 @@ def test_a_custom_folder_with_the_gguf_and_folders_in_two_caches_keeps_one_row_p
 
 
 _SHAPES = {
-    # A bf16 pipeline whose files come from the FP8 artifact mirror (root checkpoints + samples cached beside them).
     "pipeline-through-mirror": dict(
         repo_id = "Qwen/Qwen-Image-2.1-Turbo",
         gguf = None,
@@ -508,7 +474,6 @@ _SHAPES = {
         dit = None,
         extra = {_FP8_REPO: {"Qwen-Image-2.1-Turbo-FP8.safetensors": 7_000, "samples/a.png": 900}},
     ),
-    # A GGUF picked from the artifact mirror that is also its companion repo (sibling quant + samples cached).
     "gguf-from-mirror": dict(
         repo_id = "unsloth/Z-Image-GGUF",
         gguf = "z-image-Q4_K_M.gguf",
@@ -520,7 +485,6 @@ _SHAPES = {
         dit = None,
         extra = {"unsloth/Z-Image-GGUF": {"z-image-Q8_0.gguf": 9_000, "assets/a.png": 900}},
     ),
-    # The Turbo pipeline with its hosted FP8 denoiser: companion and denoiser repo are the same mirror.
     "prequant-in-the-companion-repo": dict(
         repo_id = "Qwen/Qwen-Image-2.1-Turbo",
         gguf = None,
@@ -535,7 +499,6 @@ _SHAPES = {
         dit = (_FP8_REPO, "Qwen-Image-2.1-Turbo-FP8.safetensors", 7_000),
         extra = {_FP8_REPO: {"Qwen-Image-2.1-Turbo-INT8.safetensors": 7_100, "samples/a.png": 900}},
     ),
-    # A plain GGUF repo with its base on an ordinary full mirror.
     "plain-gguf": dict(
         repo_id = "unsloth/FLUX.1-dev-GGUF",
         gguf = "flux1-dev-Q4_K_M.gguf",
@@ -554,9 +517,7 @@ _SHAPES = {
 def test_progress_reaches_expected_exactly_when_every_planned_file_is_cached(
     monkeypatch, tmp_path, shape
 ):
-    """expected_bytes and the progress scan come from ONE list of planned files, so whatever else the repos hold
-    (sibling quants, other prequant schemes, sample renders), downloaded equals expected once every planned file is
-    cached, and stays below it while one is still in flight."""
+    """expected_bytes and the progress scan must count the same planned files."""
     from core.inference.diffusion import _LoadingState, _planned_progress_files
 
     s = _SHAPES[shape]
@@ -598,7 +559,6 @@ def test_progress_reaches_expected_exactly_when_every_planned_file_is_cached(
     done = backend.load_progress()
     assert done["bytes_downloaded"] == expected and done["phase"] == "finalizing"
 
-    # The largest planned file back in flight: half of it written, the snapshot entry not there yet.
     repo, name, size = max(planned, key = lambda p: p[2])
     repo_dir = tmp_path / f"models--{repo.replace('/', '--')}"
     (repo_dir / "snapshots" / "rev1" / name).unlink()
@@ -656,7 +616,6 @@ def test_run_load_counts_a_prequant_denoiser_hosted_in_the_companion_mirror(monk
         "_fetch_denoiser_prequant": lambda self, *a, **k: None,
         "_cache_file_bytes": staticmethod(lambda repo, f: on_disk.get((repo, f), 0)),
         "_hub_cache_repo_dirs": staticmethod(lambda repo: []),
-        # What the old scoped scan saw in the mirror: the diffusers folders only.
         "_cache_bytes": staticmethod(
             lambda repo, **k: sum(base_files.values()) if repo == _FP8_REPO else 0
         ),
@@ -685,8 +644,7 @@ def test_run_load_counts_a_prequant_denoiser_hosted_in_the_companion_mirror(monk
 
 
 def test_a_stale_incomplete_blob_from_a_cancelled_sibling_is_not_progress(monkeypatch, tmp_path):
-    """A cancelled download of another quant left a large ``.incomplete`` blob in the same repo before this load
-    started. Only what appears or grows after the load's baseline is this load's progress."""
+    """Only bytes appearing or growing after the load starts count; stale blobs do not."""
     from core.inference.diffusion import _LoadingState
 
     repo = "unsloth/FLUX.1-dev-GGUF"
@@ -719,9 +677,7 @@ def test_a_stale_incomplete_blob_from_a_cancelled_sibling_is_not_progress(monkey
 def test_a_folders_only_copy_in_the_other_root_is_a_companion_row_and_no_orphan(
     monkeypatch, tmp_path
 ):
-    """The GGUF in one cache root, the mirror's folders in the other: the compatibility cached-models route lists no
-    single-file row for the folders copy, and Free up space does not offer it, since the installed GGUF loads its
-    companions from it."""
+    """Not offered for Free up space: the installed GGUF loads its companions from this copy."""
     import asyncio
     from types import SimpleNamespace
 
@@ -738,7 +694,7 @@ def test_a_folders_only_copy_in_the_other_root_is_a_companion_row_and_no_orphan(
     monkeypatch.setattr(models_route, "_cached_repo_partial", lambda *_a, **_k: False)
     monkeypatch.setattr(models_route.account_access, "filter_model_rows", lambda rows: rows)
     rows = [r for r in models_route.cached_model_rows(scans) if r["repo_id"] == repo]
-    # Listed (its delete is scoped to its own root) but as the GGUF's companion, never a single-file pick.
+    # Listed as the GGUF's companion; its delete is scoped to its own cache root.
     assert len(rows) == 1 and rows[0].get("companion") is True and not rows[0].get("single_file")
 
     monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "app-cache")
@@ -751,9 +707,7 @@ def test_a_folders_only_copy_in_the_other_root_is_a_companion_row_and_no_orphan(
 def test_a_resumed_planned_blob_counts_its_earlier_bytes_and_a_siblings_never_counts(
     monkeypatch, tmp_path
 ):
-    """huggingface_hub writes a file to ``blobs/<blob key>.incomplete``. A planned shard resumed at 90% counts its
-    90% at once (not 0% until it finishes), while another download's blob in the same repo, new or old, counts
-    nothing."""
+    """huggingface_hub writes blobs/<key>.incomplete; only the planned file's blob counts toward progress."""
     from core.inference.diffusion import _LoadingState
 
     repo = "unsloth/FLUX.1-dev-GGUF"
@@ -761,8 +715,8 @@ def test_a_resumed_planned_blob_counts_its_earlier_bytes_and_a_siblings_never_co
     _snapshot(tmp_path, repo, {"README.md": 10})
     blobs = tmp_path / f"models--{repo.replace('/', '--')}" / "blobs"
     blobs.mkdir(parents = True, exist_ok = True)
-    (blobs / "a1b2.incomplete").write_bytes(b"\0" * 9_000)  # this file, resumed
-    (blobs / "ffff.incomplete").write_bytes(b"\0" * 4_000)  # a cancelled sibling quant
+    (blobs / "a1b2.incomplete").write_bytes(b"\0" * 9_000)
+    (blobs / "ffff.incomplete").write_bytes(b"\0" * 4_000)
     monkeypatch.setattr(
         DiffusionBackend,
         "_hub_cache_repo_dirs",
@@ -779,16 +733,158 @@ def test_a_resumed_planned_blob_counts_its_earlier_bytes_and_a_siblings_never_co
         planned_blob_keys = {(repo.lower(), planned[0][1]): "a1b2"},
     )
     assert backend.load_progress()["bytes_downloaded"] == 9_000
-    (blobs / "eeee.incomplete").write_bytes(
-        b"\0" * 3_000
-    )  # another download starting after the load
+    (blobs / "eeee.incomplete").write_bytes(b"\0" * 3_000)
     assert backend.load_progress()["bytes_downloaded"] == 9_000
 
 
+def _keyed_partial_load(monkeypatch, tmp_path, key, size):
+    from core.inference.diffusion import _LoadingState
+
+    repo = "unsloth/FLUX.1-dev-GGUF"
+    planned = ((repo, "flux1-dev-Q4_K_M.gguf", size),)
+    _snapshot(tmp_path, repo, {"README.md": 10})
+    blobs = tmp_path / f"models--{repo.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True, exist_ok = True)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_hub_cache_repo_dirs",
+        staticmethod(lambda repo_id: [tmp_path / f"models--{repo_id.replace('/', '--')}"]),
+    )
+
+    def start(backend):
+        backend._loading = _LoadingState(
+            repo_id = repo,
+            base_repo = "black-forest-labs/FLUX.1-dev",
+            gguf_filename = planned[0][1],
+            planned_files = planned,
+            expected_bytes = size,
+            incomplete_baseline = DiffusionBackend._incomplete_blob_sizes({repo}),
+            planned_blob_keys = {(repo.lower(), planned[0][1]): key},
+        )
+
+    return blobs, start
+
+
+def test_a_process_unique_partial_counts_while_a_dead_attempts_does_not(monkeypatch, tmp_path):
+    """Planned blobs are <key>.<8 hex>.incomplete; only the live attempt's file counts."""
+    key = "a1" * 32
+    blobs, start = _keyed_partial_load(monkeypatch, tmp_path, key, 10_000)
+    (blobs / f"{key}.0badf00d.incomplete").write_bytes(b"\0" * 4_000)
+    (blobs / f"{'f' * 64}.12345678.incomplete").write_bytes(b"\0" * 3_000)
+    backend = DiffusionBackend()
+    start(backend)
+    assert backend.load_progress()["bytes_downloaded"] == 0
+    (blobs / f"{key}.1a2b3c4d.incomplete").write_bytes(b"\0" * 2_500)
+    assert backend.load_progress()["bytes_downloaded"] == 2_500
+    with open(blobs / f"{key}.1a2b3c4d.incomplete", "ab") as fh:
+        fh.write(b"\0" * 2_500)
+    assert backend.load_progress()["bytes_downloaded"] == 5_000
+
+
+def test_a_preallocated_partial_counts_only_its_written_bytes(monkeypatch, tmp_path):
+    """A partial preallocated to its final length must not latch progress at finalizing."""
+    key = "b2" * 32
+    blobs, start = _keyed_partial_load(monkeypatch, tmp_path, key, 1 << 22)
+    backend = DiffusionBackend()
+    start(backend)
+    partial = blobs / f"{key}.1a2b3c4d.incomplete"
+    with open(partial, "wb") as fh:
+        fh.write(b"\1" * 4096)
+        fh.truncate(1 << 22)
+    blocks = getattr(partial.stat(), "st_blocks", None)
+    if blocks is None:
+        pytest.skip("this platform does not report allocated blocks")
+    if blocks * 512 >= 1 << 22:
+        pytest.skip("this filesystem does not keep the file sparse")
+    progress = backend.load_progress()
+    assert progress["phase"] == "downloading"
+    assert 4096 <= progress["bytes_downloaded"] < 1 << 21
+
+
+def test_a_poll_never_sees_the_plan_before_its_partial_baseline(monkeypatch, tmp_path):
+    """A lock-free poll racing the plan publish must not count a dead attempt's partial."""
+    import copy
+
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion import _LoadingState
+
+    base, vae, key = (
+        "Qwen/Qwen-Image-2.1-Turbo",
+        "vae/diffusion_pytorch_model.safetensors",
+        "d4" * 32,
+    )
+    base_files = {"model_index.json": 7, vae: 10_000}
+    blobs = tmp_path / f"models--{_FP8_REPO.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True)
+    (blobs / f"{key}.0badf00d.incomplete").write_bytes(b"\1" * 9_999)
+
+    def estimate(
+        *_a,
+        file_sizes_out = None,
+        fetch_repos_out = None,
+        file_keys_out = None,
+        **_k,
+    ):
+        file_sizes_out[base] = dict(base_files)
+        fetch_repos_out[base] = _FP8_REPO
+        file_keys_out[base] = {vae: key}
+        return sum(base_files.values()), list(base_files)
+
+    polls = []
+
+    def publish(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == "planned_files" and value:
+            polls.append((value, self.incomplete_baseline, self.planned_blob_keys))
+
+    for name, value in {
+        "_te_prequant_plan_files": staticmethod(lambda *a, **k: {}),
+        "_pipeline_planned_denoiser_scheme": lambda self, *a, **k: None,
+        "_dit_prequant_plan_source": lambda self, *a, **k: None,
+        "declared_footprint_shortfall": lambda self, *a, **k: None,
+        "_estimate_download_bytes": staticmethod(estimate),
+        "_prefetch_files": lambda self, *a, **k: None,
+        "_cache_file_bytes": staticmethod(
+            lambda repo, f: 7 if (repo, f) == (_FP8_REPO, "model_index.json") else 0
+        ),
+        "_hub_cache_repo_dirs": staticmethod(
+            lambda repo: [tmp_path / f"models--{repo.replace('/', '--')}"]
+        ),
+    }.items():
+        monkeypatch.setattr(DiffusionBackend, name, value)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dmod, "prefer_ungated_mirror", lambda b, *a, **k: _FP8_REPO if b == base else b
+    )
+    monkeypatch.setattr(dmod, "assert_flux2_pick_compatible", lambda *a, **k: None)
+    monkeypatch.setattr(dmod, "assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(_LoadingState, "__setattr__", publish)
+    loaded = []
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "load_pipeline",
+        lambda self, **kw: loaded.append(copy.copy(self._loading)),
+    )
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._load_token = 7
+    backend._run_load(_load_token = 7, repo_id = base, model_kind = "pipeline")
+    assert loaded and loaded[0].expected_bytes == sum(base_files.values()) and len(polls) == 1
+    progress = DiffusionBackend._progress_from(
+        loaded[0], DiffusionBackend._planned_progress_bytes(*polls[0])
+    )
+    assert progress["phase"] == "downloading"
+    done = loaded[0]
+    assert (
+        DiffusionBackend._planned_progress_bytes(
+            done.planned_files, done.incomplete_baseline, done.planned_blob_keys
+        )
+        == 7
+    )
+
+
 def test_the_mirror_is_chosen_again_once_the_plan_widens_to_transformer_shards(monkeypatch):
-    """FLUX.1-dev's companions are cached upstream but its transformer is not. An explicit transformer quant widens
-    the plan to the dense shards after the companion-only mirror choice kept the gated upstream; the final list must
-    move the fetch to unsloth/FLUX.1-dev, or the shards 401 for an anonymous user."""
+    """Widening to transformer shards must move the fetch to the mirror, else shards 401."""
     from types import SimpleNamespace
 
     from huggingface_hub import HfApi
@@ -812,7 +908,6 @@ def test_the_mirror_is_chosen_again_once_the_plan_widens_to_transformer_shards(m
 
     monkeypatch.setattr(HfApi, "model_info", model_info)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
-    # The upstream cache holds everything but the dense transformer shards.
     monkeypatch.setattr(
         df,
         "_upstream_is_cached",
@@ -861,8 +956,6 @@ def test_artifact_folder_bytes_counts_physical_blobs(tmp_path):
 def test_folders_left_by_a_deleted_gguf_are_offered_even_with_transformer_shards(
     monkeypatch, tmp_path
 ):
-    """No GGUF of the artifact mirror left in any root: its transformer/ shards (a GGUF speed load's dense fetch) are
-    no installed checkpoint, since a pipeline load of the mirror id is refused, so Free up space offers the folders."""
     import asyncio
     from types import SimpleNamespace
 
@@ -896,7 +989,6 @@ def test_an_installed_fp8_artifact_mirror_checkpoint_is_never_an_orphan(monkeypa
     monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: scans)
     monkeypatch.setattr(companion_cleanup.cache_inventory, "all_hf_cache_scans", lambda: scans)
     offered = asyncio.run(companion_cleanup.orphan_companions_response())["companions"]
-    # Its root checkpoint is the installed model; only an artifact mirror's transformer/ shards are not.
     assert [c for c in offered if c["repo_id"] == repo] == []
 
 
@@ -955,7 +1047,6 @@ _CASED_ARTIFACT_MIRRORS = sorted(m for _u, m in df._MIRROR_PAIRS if df.mirror_ho
 def test_a_base_pipeline_cached_in_an_artifact_mirror_lists_as_the_base(
     monkeypatch, tmp_path, repo, root_checkpoint
 ):
-    """A cached base pipeline in the FP8 mirror lists, loads, sizes and deletes as the base."""
     files = {**_FOLDERS, **_DENOISER, **(_FP8_ROOT if root_checkpoint else {})}
     cached = _cache_repo(tmp_path, repo, files)
     rows = _scan_rows(monkeypatch, [cached], tmp_path)
@@ -980,7 +1071,7 @@ def test_a_base_pipeline_in_a_mirror_outside_the_active_cache_pins_its_snapshot(
 
 
 def test_an_artifact_mirror_without_the_denoiser_keeps_its_checkpoint_row(monkeypatch, tmp_path):
-    """Folders without the denoiser do not load as the base, so the row stays the mirror's checkpoint row."""
+    """Without the denoiser, folders do not load as the base; the row stays the checkpoint."""
     cached = _cache_repo(tmp_path, _FP8_REPO, {**_FP8_ROOT, **_FOLDERS})
     rows = _scan_rows(monkeypatch, [cached], tmp_path)
     assert [(r["repo_id"], r["single_file"]) for r in rows] == [(_FP8_REPO, True)]
@@ -1004,9 +1095,42 @@ def test_deleting_the_base_row_targets_the_artifact_mirror_copy(monkeypatch, tmp
     )
     assert resolve(_FP8_REPO, str(fp8.repo_path)) is None
     assert resolve("Qwen/Qwen-Image-2512", None) is None
-    # A -GGUF mirror holding a quant: its folders belong to the GGUF row, never deleted through the base.
+    # Its folders belong to the GGUF row, so a delete through the base skips them.
     assert resolve("Tongyi-MAI/Z-Image", str(gguf.repo_path)) is None
     assert resolve("Tongyi-MAI/Z-Image", None) is None
+
+
+def test_reveal_of_the_base_row_opens_the_copy_it_was_listed_from(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    import routes.models as rm
+    from hub.services.models import cache_inventory
+    from hub.utils import hf_cache_state
+    from utils.paths import path_utils
+
+    root = tmp_path / "hub"
+    fp8 = _cache_repo(root, _FP8_REPO, {**_FOLDERS, **_DENOISER})
+    base = _cache_repo(root, "Qwen/Qwen-Image-2.1-Turbo", {**_FOLDERS, **_DENOISER})
+    scans = [SimpleNamespace(repos = [fp8, base])]
+    monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(rm, "_all_hf_cache_scans", lambda: scans)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **_kw: [root])
+    monkeypatch.setattr(rm.account_access, "require_installation_owner", lambda: None)
+    revealed = []
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", revealed.append)
+
+    for cached in (fp8, base):
+        revealed.clear()
+        asyncio.run(
+            rm.reveal_cached_model(
+                repo_id = "Qwen/Qwen-Image-2.1-Turbo",
+                variant = None,
+                cache_path = str(cached.repo_path),
+                current_subject = "x",
+            )
+        )
+        assert revealed == [cached.revisions[0].snapshot_path]
 
 
 def test_the_delete_route_passes_the_mirror_id_to_the_destructive_step(monkeypatch, tmp_path):

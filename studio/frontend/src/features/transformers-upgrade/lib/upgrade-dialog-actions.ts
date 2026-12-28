@@ -7,16 +7,12 @@ import type {
 } from "../types";
 
 export interface UpgradeDialogActions {
-  /** A released version, or transformers main, can be installed. */
   installable: boolean;
-  /** The install is transformers main: no release ships the architecture yet. */
   fromMain: boolean;
-  /** Only transformers main ships the architecture and its version is unknown. */
   devOnly: boolean;
   customCode: boolean;
 }
 
-/** The version an install sends: the PyPI release, else transformers main. */
 export function upgradeInstallVersion(
   upgrade: TransformersUpgradeInfo | null,
 ): string | null {
@@ -29,31 +25,36 @@ export function upgradeInstallVersion(
   return null;
 }
 
-/** Decide the dialog's actions from the check that raised it.
- *
- * The custom-code fallback used to appear only with nothing to install, or after an
- * install failed. It reads as a courtesy but is a correctness rule: the fallback loads
- * on the CURRENT transformers, the only path that still loads bnb 4-bit, since
- * installing activates the 16-bit sidecar. Hiding it behind Install leaves a QLoRA run
- * no way to start at its own precision. Whenever the fallback exists, it is offered. */
+export function canAutoInstallUpgrade(
+  upgrade: TransformersUpgradeInfo | null | undefined,
+  trustRemoteCodeFallback: boolean,
+): boolean {
+  return (
+    !trustRemoteCodeFallback &&
+    Boolean(upgrade?.supported_in_pypi && upgrade?.pypi_version)
+  );
+}
+
 export function upgradeDialogActions({
   upgrade,
   phase,
   trustRemoteCodeFallback,
+  installBlocked = false,
 }: {
   upgrade: TransformersUpgradeInfo | null;
   phase: TransformersUpgradePhase;
   trustRemoteCodeFallback: boolean;
+  installBlocked?: boolean;
 }): UpgradeDialogActions {
   const fromPypi = Boolean(upgrade?.supported_in_pypi && upgrade?.pypi_version);
   const fromMain =
     !fromPypi && Boolean(upgrade?.supported_in_main && upgrade?.main_version);
-  const installable = fromPypi || fromMain;
+  const installable = !installBlocked && (fromPypi || fromMain);
   return {
     installable,
     fromMain,
-    devOnly: !installable && Boolean(upgrade?.supported_in_main),
-    // Never mid-install: this button would abandon it.
+    devOnly: !installable && !installBlocked && Boolean(upgrade?.supported_in_main),
+    // Hide this button mid-install: using it would abandon the install.
     customCode: trustRemoteCodeFallback && phase !== "installing",
   };
 }

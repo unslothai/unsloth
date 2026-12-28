@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A projector that cannot fit on GPU retries with --no-mmproj-offload before the text-only fallback."""
-
 from __future__ import annotations
 
 import sys
@@ -47,6 +45,10 @@ _OOM_OUT = (
     "device 0: cudaMalloc failed: out of memory"
 )
 _BAD_ARCH_OUT = "llama_model_load: error loading model: unknown model architecture: 'qwen_image'"
+_BAD_PRETOKENIZER_OUT = (
+    "llama_model_load: error loading model: error loading model vocabulary: "
+    "unknown pre-tokenizer type: 'qwen4'"
+)
 _PORT_OUT = "srv start: failed to bind: address already in use"
 _MISSING_OUT = "error: failed to open GGUF file: no such file or directory"
 _HEALTHY_VISION_OUT = (
@@ -93,10 +95,6 @@ class TestProjectorIncompatibilityDetector:
 
 
 class TestSignalCrashDetector:
-    """_is_signal_crash flags a hard fault (SIGSEGV/SIGABRT/SIGILL/SIGFPE/SIGBUS
-    or a Windows 0xC0000000+ fault); not a clean exit, hung (None), or an
-    external kill (SIGKILL/SIGTERM/SIGINT) that an OOM/unload would cause."""
-
     @pytest.mark.parametrize("rc", [-11, -6, -4, -7, -8, 0xC0000005, 0xC000001D])
     def test_program_faults_are_hard_crashes(self, rc):
         assert _signal_crash(rc) is True
@@ -131,8 +129,6 @@ _VISION_CMD = [
 
 
 class TestMmprojCpuOffload:
-    """The low-VRAM recovery keeps the projector but pins it to CPU."""
-
     def test_appends_cpu_pin_last_and_keeps_vision(self):
         retry = _mmproj_cpu(_VISION_CMD, {})
         assert retry is not None
@@ -263,10 +259,6 @@ class TestStripMmprojArgs:
 
 
 class TestFlashAttnOff:
-    """_with_flash_attn_off is the least-destructive recovery rung: flip
-    '--flash-attn on' to 'off' (keeps vision + MTP), or None when there is
-    nothing to disable."""
-
     def test_flips_on_to_off_keeping_vision_and_mtp(self):
         out = _flash_off(_VISION_CMD)
         assert out is not None
@@ -336,7 +328,7 @@ _drop_env_v = LlamaCppBackend._drop_env_quantized_v_cache
 
 
 class TestFlashAttnOffQuantizedKvCache:
-    """Only a quantized V cache needs flash attention, so the FA-off retry resets V alone to f16."""
+    """Only a quantized V cache needs flash attention, so FA-off resets V alone to f16."""
 
     _QUANTIZED = ["q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"]
     _NON_QUANTIZED = ["f16", "bf16", "f32"]
@@ -354,7 +346,7 @@ class TestFlashAttnOffQuantizedKvCache:
         ]
         out = _flash_off(cmd)
         assert out is not None
-        # Quantized K is FA-independent, so only V is reset (K keeps its memory budget).
+        # Quantized K is FA-independent, so it keeps its memory budget.
         assert out[out.index("--flash-attn") + 1] == "off"
         assert out[out.index("--cache-type-k") + 1] == qtype
         assert out[out.index("--cache-type-v") + 1] == "f16"
@@ -467,8 +459,6 @@ class TestFlashAttnOffQuantizedKvCache:
 
 
 class TestDropEnvQuantizedVCache:
-    """The FA-off retry also drops a quantized V-cache env var, but never the K-cache one."""
-
     _QUANTIZED = ["q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"]
 
     @pytest.mark.parametrize("qtype", _QUANTIZED)
@@ -508,15 +498,15 @@ class TestDropEnvQuantizedVCache:
 
 
 class TestNonProjectorDiagnostic:
-    """_output_has_nonprojector_diagnostic gates the signal-only text-only retry:
-    a hard crash that already names OOM / a bad arch / a TP limit must surface
-    that error, not be silently downgraded to a non-vision session."""
+    """A crash naming OOM, bad arch or a TP limit must surface it, not retry text-only."""
 
     @pytest.mark.parametrize(
         "out",
         [
             _OOM_OUT,
             _BAD_ARCH_OUT,
+            _BAD_PRETOKENIZER_OUT,
+            "error loading model vocabulary: unknown tokenizer: 'mmbert'",
             "ggml_backend_cuda_buffer_type_alloc: failed to allocate buffer",
             "split_mode_tensor not implemented for this architecture",
         ],
@@ -538,8 +528,6 @@ class TestNonProjectorDiagnostic:
 
 
 class TestRetryContract:
-    """The two helpers compose into the load_model retry decision."""
-
     def test_gemma4_failure_yields_valid_text_only_command(self):
         assert _detect(_GEMMA4_OLD_LLAMACPP_OUT) is True
         retry_cmd = _strip(_VISION_CMD)
@@ -574,11 +562,15 @@ class TestRetryContract:
         should_retry = _detect(_BAD_ARCH_OUT) or (_signal_crash(-6) and not _nonproj(_BAD_ARCH_OUT))
         assert should_retry is False
 
+    def test_signal_crash_with_an_unknown_pre_tokenizer_does_not_drop_vision(self):
+        out = _BAD_PRETOKENIZER_OUT
+        should_retry = _detect(out) or (_signal_crash(-6) and not _nonproj(out))
+        assert should_retry is False
+
     def test_clean_nonzero_exit_with_mmproj_does_not_retry(self):
         assert (_detect(_MISSING_OUT) or _signal_crash(1)) is False
 
     def test_signal_crash_tries_non_destructive_rungs_before_dropping_vision(self):
-        # Ladder order: FA-off first, then projector-on-CPU.
         assert _signal_crash(-11) is True
         fa_retry = _flash_off(_VISION_CMD)
         assert fa_retry is not None
@@ -591,7 +583,7 @@ class TestRetryContract:
         assert "--mmproj" not in text_only
 
     def test_external_kill_skips_flash_attn_retry(self):
-        # SIGKILL (-9, OOM killer) is not a program fault: no FA-off retry.
+        # SIGKILL (-9, OOM killer) is not a program fault.
         assert _signal_crash(-9) is False
 
 

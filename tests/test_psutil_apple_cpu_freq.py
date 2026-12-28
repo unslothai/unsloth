@@ -16,7 +16,7 @@ from unsloth import import_fixes as IF
 
 
 def _table(raw_freqs):
-    """A voltage-statesN-sram blob: uint32 frequency + uint32 voltage pairs."""
+    """uint32 frequency + uint32 voltage pairs."""
     blob = b""
     for raw in raw_freqs:
         blob += raw.to_bytes(4, "little") + (900).to_bytes(4, "little")
@@ -48,7 +48,6 @@ def _reset_probe_cache():
 
 @pytest.fixture
 def fake_m4(monkeypatch):
-    """Pretend this interpreter is running on Apple Silicon."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
@@ -63,7 +62,6 @@ def _fake_ioreg(monkeypatch, entries):
 
 
 def _install_fake_psutil(monkeypatch, sample):
-    """Swap psutil.cpu_freq for one returning `sample` (value or callable)."""
     import psutil
 
     def cpu_freq(percpu = False):
@@ -363,13 +361,7 @@ class TestPatchApplication:
     reason = "Apple Silicon only: reads this host's real IORegistry tables",
 )
 def _raw_apple_reading():
-    """This host's own psutil reading, or None when it has none to give.
-
-    psutil gates cpu_freq on a runtime probe on macOS, so on Apple Silicon the
-    attribute can be missing outright (virtualised runners) or present and
-    raising (M5, whose tables are not at the indexes psutil hardcodes). Both are
-    supported hosts, so a test that needs a raw reading skips rather than fails.
-    """
+    """psutil's reading may be missing (virtualised runners) or raise (M5), so tests skip."""
     import psutil
 
     reader = getattr(psutil, "cpu_freq", None)

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,27 +14,19 @@ from typing import Any, Optional, Sequence
 
 BACKEND = Path(__file__).resolve().parent.parent / "studio" / "backend"
 
-# Mirrors core.inference.diffusion_prequant.DEFAULT_PREQUANT_COMPONENT; the backend joins sys.path only in main().
+# Mirrors core.inference.diffusion_prequant.DEFAULT_PREQUANT_COMPONENT.
 DEFAULT_COMPONENT = "transformer"
 
 
 def resolve_build_family(base: str, override: Optional[str] = None) -> Optional[Any]:
-    """The image family for ``base`` / ``override``, else the video family (Wan, HunyuanVideo), else None."""
     from core.inference.diffusion_families import detect_family
     from core.inference.video_families import detect_video_family
-
     return detect_family(base, override = override) or detect_video_family(base, override = override)
 
 
 def convrot_refusal(
     group: int, rotatable: Sequence[str], not_divisible: Sequence[str]
 ) -> Optional[str]:
-    """Why a ConvRot build must not be quantised and saved, or None when it is fine.
-
-    An empty rotatable set means the group divides no quantized input axis (a group larger than
-    every Linear, say). The build would still stamp the v2 tag and an empty fqn list, which
-    ``rotation_metadata_error`` refuses at load time, so the only thing it produces is a
-    multi-gigabyte artifact nothing can ever open. Refuse before the hours, not after."""
     if rotatable:
         return None
     return (
@@ -54,29 +47,7 @@ def upload_destination(
     component: str = DEFAULT_COMPONENT,
     convrot_group: Optional[int] = None,
 ) -> str:
-    """The repo-root filename this build should publish under.
-
-    The loader asks for the family's declared ``prequant_filenames`` name first and the derived
-    ``<Model>-<SCHEME>.pt`` second, so a ROTATED artifact published under the legacy
-    ``transformer_<scheme>.pt`` is either never resolved at all, or resolved as the fallback by a
-    build too old to honour the rotation, which then refuses the v2 tag and drops to the dense
-    download. A rotated build therefore goes to the declared name or nowhere. Plain builds keep
-    the legacy name they have always used.
-
-    A SAFETENSORS build is in the same position for a different reason: both derived names end in
-    ``.pt``, so no build ever asks the Hub for a safetensors artifact unless the family names it.
-    Uploading one under a derived name produces a file that is reachable by nothing and a repo that
-    looks like it has a checkpoint when it does not, so it is refused here rather than discovered
-    as a silent dense fallback later.
-
-    An ``override`` skips the family table, because naming the artifact by hand is the escape hatch
-    for a repo the table does not describe yet. It does NOT skip the container check: every loader
-    dispatches on the extension alone, so a safetensors build published as ``.pt`` is read as a
-    pickle and a pickle published as ``.safetensors`` is read from a header it does not have. Either
-    way the upload succeeds and the artifact is unopenable, after the hours the quantization took.
-
-    nvfp4 publishes safetensors only: Studio never resolves or opens an nvfp4 pickle.
-    """
+    """A rotated or safetensors build published under a name the loader never asks for is unreachable."""
     if (scheme or "").strip().lower() == "nvfp4" and not safetensors:
         raise ValueError(
             "nvfp4 checkpoints are published as .safetensors only (Studio never reads an nvfp4 "
@@ -125,7 +96,8 @@ def upload_destination(
     rotated_name = convrot_prequant_filename(scheme, family) if rotated else None
     if rotated_name:
         spec_group = convrot_spec_for_scheme(scheme, family)[0]
-        if convrot_group is not None and int(convrot_group) != spec_group:
+        # Group 0: no runtime path to match, the file's own metadata carries its group.
+        if spec_group and convrot_group is not None and int(convrot_group) != spec_group:
             raise ValueError(
                 f"{rotated_name} is reserved for the ConvRot group {spec_group} build that matches "
                 f"the runtime path; a group {convrot_group} build needs --upload-filename."
@@ -142,7 +114,6 @@ def upload_destination(
             f"{scheme!r}, so {why} has no name the loader would ask for. Add the "
             "entry to the family table, or pass --upload-filename."
         )
-    # Check both directions: the declared name's extension must match the container.
     wanted = ".safetensors" if safetensors else ".pt"
     if not preferred.lower().endswith(wanted):
         reads_as = "a pickle" if safetensors else "safetensors"
@@ -158,7 +129,7 @@ def upload_destination(
 
 
 def quant_filter_settings(scheme: str, family: Optional[str]) -> dict:
-    """Runtime ``quantize_`` filter inputs for ``scheme``; one dict feeds filter and metadata."""
+    """One dict feeds both the filter and the metadata."""
     from core.inference.diffusion_transformer_quant import (
         _REQUIRE_BF16_SCHEMES,
         divisible_for_scheme,
@@ -212,6 +183,13 @@ def main(argv = None) -> int:
         "activations of that list and nothing else. Writes the v2 format tag.",
     )
     p.add_argument(
+        "--nvfp4-weight-quant",
+        default = None,
+        choices = ["max6", "4over6"],
+        help = "nvfp4 block-scale choice: max6 (torchao's) or 4over6 (per 16-block max/6 vs max/4, "
+        "per-tensor scale for an E4M3 top of 256). Default: UNSLOTH_NVFP4_WEIGHT_QUANT, else 4over6.",
+    )
+    p.add_argument(
         "--upload-repo", default = None, help = "optional HF repo id to upload the checkpoint to"
     )
     p.add_argument("--upload-revision", default = None)
@@ -231,6 +209,9 @@ def main(argv = None) -> int:
             "give --out a .safetensors path",
             flush = True,
         )
+        return 2
+    if (args.scheme or "").strip().lower() != "nvfp4" and args.nvfp4_weight_quant:
+        print("error: --nvfp4-weight-quant applies to --scheme nvfp4 only", flush = True)
         return 2
 
     sys.path.insert(0, str(BACKEND))
@@ -265,8 +246,7 @@ def main(argv = None) -> int:
     convrot_group = int(args.convrot_groupsize)
     spec_group, spec_suffixes = convrot_spec_for_scheme(scheme, fam.name)
     convrot_suffixes: tuple = spec_suffixes if convrot_group and convrot_group == spec_group else ()
-    # The recorded base may differ from the one read: a local staging dir name would fail the
-    # loader's _same_base_model tail comparison, so --base-model-id (pinned to base_repo) overrides it.
+    # --base-model-id overrides: a local staging dir name would fail the loader's _same_base_model comparison.
     recorded_base = args.base_model_id or args.base
     if args.base_model_id:
         # Exact match, not _same_base_model, so a published file always records the canonical id.
@@ -294,7 +274,6 @@ def main(argv = None) -> int:
             )
             return 2
         # Importable helpers do not mean this scheme flattens (int8 does not through torchao 0.17).
-        # Probe on a tiny CPU Linear before the long download; None means the probe could not run, so proceed.
         from core.inference.diffusion_transformer_quant import _make_quant_config
 
         if scheme_is_flattenable(_make_quant_config(scheme)) is False:
@@ -369,6 +348,14 @@ def main(argv = None) -> int:
             flush = True,
         )
 
+    weight_quant = None
+    if scheme == "nvfp4":
+        from core.inference.diffusion_nvfp4_weight_quant import WEIGHT_QUANT_ENV, resolve_method
+
+        weight_quant = resolve_method(args.nvfp4_weight_quant)
+        os.environ[WEIGHT_QUANT_ENV] = weight_quant
+        print(f"  nvfp4 weight scales: {weight_quant}", flush = True)
+
     quantize_(transformer, _make_quant_config(scheme), filter_fn = filter_fn)
 
     state_dict = {
@@ -392,6 +379,8 @@ def main(argv = None) -> int:
         "torchao_version": getattr(torchao, "__version__", "?"),
         "diffusers_version": diffusers.__version__,
     }
+    if weight_quant is not None:
+        metadata["nvfp4_weight_quant"] = weight_quant
     from core.inference.diffusion_prequant import canonical_weight_fingerprint
 
     # Version-neutral, so a file built on one torchao generation verifies on every other.

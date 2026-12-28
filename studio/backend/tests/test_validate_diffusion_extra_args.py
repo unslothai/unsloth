@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/validate drops pass-through args for diffusion GGUFs only after classifying, like /load does."""
-
 import asyncio
 import importlib.util
 import unittest
@@ -73,8 +71,7 @@ class TestValidateDropsDiffusionExtraArgs(unittest.TestCase):
         self.assertEqual(self._validate(route, diffusion_kind = True), [[]])
 
     def test_an_ordinary_gguf_still_estimates_with_them(self):
-        # The drop is narrow on purpose: this is the path the editor exists for, and
-        # a --ctx-size here has to reach the estimate that approves the load.
+        # The drop is narrow: an ordinary GGUF's --ctx-size must reach the load estimate.
         route = _load_route_module("inf_route_diffusion_extra_args_2")
         self.assertEqual(
             self._validate(route, diffusion_kind = False),
@@ -82,8 +79,7 @@ class TestValidateDropsDiffusionExtraArgs(unittest.TestCase):
         )
 
     def test_an_inconclusive_gguf_keeps_them(self):
-        # None is "nothing to read yet", not "diffusion". Dropping on it would strip a
-        # working override from an ordinary model whose header has not arrived.
+        # None means unreadable, not diffusion; dropping then could strip an ordinary model's override.
         route = _load_route_module("inf_route_diffusion_extra_args_3")
         self.assertEqual(
             self._validate(route, diffusion_kind = None),
@@ -92,7 +88,7 @@ class TestValidateDropsDiffusionExtraArgs(unittest.TestCase):
 
 
 class TestValidateJudgesTheListBeforeRewritingIt(unittest.TestCase):
-    """Validate the extras before stripping -ngl from them, or a spelling /load refuses gets approved."""
+    """Validate extras before stripping -ngl, or a spelling /load refuses gets approved."""
 
     def _validate(
         self,
@@ -140,8 +136,7 @@ class TestValidateJudgesTheListBeforeRewritingIt(unittest.TestCase):
         self.assertIn("two separate arguments", str(caught.exception.detail))
 
     def test_a_malformed_layer_count_is_a_refusal_not_a_crash(self):
-        # parse_gpu_layers_override raises on a non-integer, and it used to run
-        # before the try that turns a bad list into a 400, so this was a 500.
+        # parse_gpu_layers_override raises on non-integers, so it must sit inside the 400 try.
         from fastapi import HTTPException
 
         route = _load_route_module("inf_route_validate_order_2")
@@ -156,7 +151,7 @@ class TestValidateJudgesTheListBeforeRewritingIt(unittest.TestCase):
 
 
 class TestValidateTranslatesManualNgl(unittest.TestCase):
-    """/validate must promote -ngl to gpu_layers as /load does, or it approves a different load."""
+    """/validate must promote -ngl to gpu_layers as /load does."""
 
     def _validate(
         self,
@@ -208,8 +203,7 @@ class TestValidateTranslatesManualNgl(unittest.TestCase):
         self.assertEqual(seen, [(20, [])])
 
     def test_a_zero_layer_override_is_read_the_same_way(self):
-        # The inverse pairing: asked for 20, overridden to 0. Judged as the CPU-only
-        # load it is, rather than refused for VRAM it never takes.
+        # A 0-layer override is a CPU-only load, not refused for VRAM it never uses.
         route = _load_route_module("inf_route_manual_ngl_2")
         seen = self._validate(route, gpu_layers = 20, extra_args = ["-ngl", "0"])
         self.assertEqual(seen, [(0, [])])
@@ -308,8 +302,6 @@ def test_load_normalizes_gpu_layer_keywords_before_model_work(monkeypatch, value
 
 
 class TestValidateTranslatesManualTensorSplit(unittest.TestCase):
-    """/validate must promote -ts to tensor_split as /load does, or it judges a different split."""
-
     def _validate(
         self,
         route,
@@ -385,9 +377,7 @@ if __name__ == "__main__":
 
 
 class TestValidateRefusesWhatLoadWouldRefuse(unittest.TestCase):
-    """The picker unloads the running model once /validate approves the switch, so a
-    list /load would answer 400 on has to be refused here instead: a refusal leaves
-    the current model alone, a failed switch does not."""
+    """The picker unloads the current model once /validate approves, so it must refuse as /load does."""
 
     def _validate(
         self,
@@ -447,9 +437,7 @@ class TestValidateRefusesWhatLoadWouldRefuse(unittest.TestCase):
 
 
 class TestEmbeddingSlotClampInTheBatchFloor(unittest.TestCase):
-    """--embedding caps the batch at the micro-batch and llama-server aborts when that
-    is below the slot count, so load_model reduces the slots to it before launching.
-    A floor sized from the pre-clamp count refuses a command the launcher would run."""
+    """--embedding caps batch at micro-batch; load_model clamps slots first, so the floor must too."""
 
     def _clamped(
         self,
@@ -493,8 +481,7 @@ class TestEmbeddingSlotClampInTheBatchFloor(unittest.TestCase):
         )
 
     def test_the_clamp_floors_at_one_slot(self):
-        # "-b 0" resolves to a zero micro-batch, and --parallel 0 is rejected at arg
-        # parse, which is the floor load_model applies too.
+        # -b 0 gives a zero micro-batch; --parallel 0 fails arg parse; the floor is one slot.
         route = _load_route_module("inf_route_embed_clamp_4")
         self.assertEqual(
             self._clamped(route, is_embedding = True, extra_args = ["-b", "0", "-ub", "0"]),
@@ -502,8 +489,7 @@ class TestEmbeddingSlotClampInTheBatchFloor(unittest.TestCase):
         )
 
     def test_an_unreadable_header_leaves_the_refusal_alone(self):
-        # _is_embedding_gguf answers False for a GGUF that is not on this disk yet, so
-        # nothing is relaxed on a guess.
+        # _is_embedding_gguf is False for a GGUF not yet on disk, so nothing is relaxed on a guess.
         route = _load_route_module("inf_route_embed_clamp_5")
         config = SimpleNamespace(identifier = "someone/gguf", gguf_file = None, gguf_hf_repo = None)
         self.assertFalse(route._is_embedding_gguf(config))
@@ -521,9 +507,6 @@ class TestEmbeddingSlotClampInTheBatchFloor(unittest.TestCase):
 
 
 class TestValidateAllowsTheEmbeddingClampedBatch(TestValidateRefusesWhatLoadWouldRefuse):
-    """The preflight has to allow exactly what the load allows, or the picker refuses a
-    switch the load it gates would have completed."""
-
     def test_an_embedding_gguf_may_batch_at_its_micro_batch(self):
         route = _load_route_module("inf_route_validate_embed_1")
         with patch.object(route, "_is_embedding_gguf", return_value = True):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prewarm must not consume unseen rows, must reuse the loader it fills, and must free its workers."""
-
 import multiprocessing
 import sys
 
@@ -29,8 +27,6 @@ ROWS = 400
 
 
 class _Tokenizer:
-    """Deterministic and module-level, so a forked worker inherits it intact."""
-
     bos_token = None
     chat_template = ""
 
@@ -47,7 +43,6 @@ class _Tokenizer:
 
 
 def _collate(rows):
-    """Keep the rows as they arrive: the assertions are about WHICH rows."""
     return [tuple(row["input_ids"]) for row in rows]
 
 
@@ -63,7 +58,7 @@ def _view():
 
 
 class _FakeTrainer:
-    """Rebuilds the loader per call, as transformers does; that is why memoize_train_dataloader exists."""
+    """transformers rebuilds the loader per call, hence memoize_train_dataloader."""
 
     def __init__(
         self,
@@ -89,9 +84,7 @@ class _FakeTrainer:
 
 
 def _prewarm(trainer, batches):
-    """The barrier from ``UnslothTrainer._preflight_first_batch``, verbatim:
-    memoize, pull ``batches`` microbatches, drop the local names. The memo keeps
-    the filled workers alive past this function."""
+    """Must mirror UnslothTrainer._preflight_first_batch."""
     memoize_train_dataloader(trainer)
     loader = trainer.get_train_dataloader()
     iterator = iter(loader)
@@ -105,7 +98,6 @@ def _prewarm(trainer, batches):
 
 
 def _expected_rows():
-    """Every row the view yields, in backing order, as `_collate` renders them."""
     return [tuple([len(f"row {i}")] * min(len(f"row {i}"), 8)) for i in range(ROWS)]
 
 
@@ -120,7 +112,6 @@ def _take(loader, count):
 
 @pytest.fixture(autouse = True)
 def _no_leaked_workers():
-    """A failing assertion must not leave worker processes behind for the next test."""
     before = set(multiprocessing.active_children())
     yield
     for child in set(multiprocessing.active_children()) - before:
@@ -129,7 +120,6 @@ def _no_leaked_workers():
 
 
 def test_the_prewarm_re_iterates_from_the_start_rather_than_continuing():
-    """The prewarm must re-iterate from the start, or training begins a prewarm's worth of rows short."""
     trainer = _FakeTrainer(_view())
     _prewarm(trainer, PREWARM)
 
@@ -142,8 +132,6 @@ def test_the_prewarm_re_iterates_from_the_start_rather_than_continuing():
 
 
 def test_a_shuffled_pass_after_prewarming_still_covers_every_row():
-    """Same claim with the sampler a real run uses: nothing is missing, and
-    nothing is served twice to make up the count."""
     torch.manual_seed(0)
     trainer = _FakeTrainer(_view(), shuffle = True)
     _prewarm(trainer, PREWARM)
@@ -156,8 +144,6 @@ def test_a_shuffled_pass_after_prewarming_still_covers_every_row():
 
 
 def test_train_uses_the_loader_the_barrier_filled():
-    """Without the memo the barrier forks workers, fills them, and train()
-    throws them away and forks a second set."""
     trainer = _FakeTrainer(_view())
     memoize_train_dataloader(trainer)
     first = trainer.get_train_dataloader()
@@ -170,8 +156,7 @@ def test_train_uses_the_loader_the_barrier_filled():
 
 
 def test_the_workers_are_gone_once_training_is_over():
-    """Persistent workers survive train() by design, so something has to end
-    them; otherwise Unsloth merges, quantizes and exports alongside them."""
+    """Persistent workers outlive train(), so release must end them before merge/export."""
     before = len(multiprocessing.active_children())
     trainer = _FakeTrainer(_view())
     _prewarm(trainer, PREWARM)
@@ -187,8 +172,6 @@ def test_the_workers_are_gone_once_training_is_over():
 
 
 def test_releasing_puts_the_real_getter_back_and_is_idempotent():
-    """It is called from a finally that two paths reach twice, and a trainer
-    reused afterwards must rebuild rather than be handed a dead loader."""
     trainer = _FakeTrainer(_view())
     _prewarm(trainer, PREWARM)
 
@@ -203,10 +186,6 @@ def test_releasing_puts_the_real_getter_back_and_is_idempotent():
 
 
 def test_a_wrapped_loader_reports_its_workers_once():
-    """`accelerator.prepare` returns a wrapper that shares the inner loader's
-    iterator, so a walk over both sees one worker set twice. Observed on a real
-    run as a count of 8 for 2 workers."""
-
     class _Wrapper:
         def __init__(self, inner):
             self.base_dataloader = inner
@@ -225,7 +204,6 @@ def test_a_wrapped_loader_reports_its_workers_once():
 
 
 def test_the_memoized_eval_workers_are_released_too():
-    """Memoized eval loaders keep forked workers alive after the eval loop, so release them too."""
     before = len(multiprocessing.active_children())
     trainer = _FakeTrainer(_view())
     _prewarm(trainer, PREWARM)

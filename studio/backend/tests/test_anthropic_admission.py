@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Admission wiring for /v1/messages; the FIFO queue itself is tested in test_llama_admission.py."""
-
 from __future__ import annotations
 
 import asyncio
@@ -225,8 +223,22 @@ def _snapshot(key = _KEY):
     return get_llama_admission_queue(key).snapshot()
 
 
+async def _until_queued(
+    task,
+    n = 1,
+    key = _KEY,
+    timeout = 5.0,
+):
+    """Poll the queue; a fixed 0.1 s sleep raced the handler on loaded runners."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _snapshot(key).queued < n:
+        assert not task.done(), "the request finished without queueing"
+        assert loop.time() < deadline, _snapshot(key)
+        await asyncio.sleep(0.01)
+
+
 def _occupy(key, capacity, n):
-    """Hold ``n`` slots on the queue so the next reserve must wait; returns leases."""
     leases = []
     for _ in range(n):
         reservation = get_llama_admission_queue(key).reserve(
@@ -395,7 +407,7 @@ def test_non_streaming_queued_then_admitted(monkeypatch):
         task = asyncio.create_task(
             anthropic_messages(_payload(), request = _Request(), current_subject = "t")
         )
-        await asyncio.sleep(0.1)
+        await _until_queued(task)
         assert _snapshot().queued == 1
         held[0].release()
         response = await asyncio.wait_for(task, timeout = 2)
@@ -413,7 +425,7 @@ def test_capacity_enforced_from_effective_parallel_slots(monkeypatch):
         task = asyncio.create_task(
             anthropic_messages(_payload(), request = _Request(), current_subject = "t")
         )
-        await asyncio.sleep(0.1)
+        await _until_queued(task)
         snap = _snapshot()
         assert snap.capacity == 3 and snap.active == 3 and snap.queued == 1
         for lease in held:
@@ -518,7 +530,6 @@ def test_streaming_disconnect_while_queued_frees_slot(monkeypatch):
 
 
 def test_shares_queue_with_openai_by_base_url(monkeypatch):
-    """Reserves through the OpenAI helper, so the test fails if either API derives a different queue key."""
     _install_backend(monkeypatch, slots = 1)
 
     async def _run():
@@ -532,7 +543,7 @@ def test_shares_queue_with_openai_by_base_url(monkeypatch):
         task = asyncio.create_task(
             anthropic_messages(_payload(), request = _Request(), current_subject = "t")
         )
-        await asyncio.sleep(0.1)
+        await _until_queued(task)
         assert _snapshot().queued == 1
         openai_lease.release()
         assert (await asyncio.wait_for(task, timeout = 2)).status_code == 200
@@ -589,7 +600,7 @@ def test_fifo_fairness_across_many_waiters(monkeypatch):
             order.append(i)
             return resp
 
-        # Admission awaits prompt preparation first: queue each waiter before the next so arrival order is fixed.
+        # Admission awaits prompt prep, so queue each waiter before the next to fix order.
         tasks = []
         for i in range(8):
             tasks.append(asyncio.create_task(_one(i)))
@@ -650,7 +661,6 @@ def test_streaming_midstream_cancel_finalizes_the_monitor(monkeypatch):
 
 
 def test_streaming_give_up_while_queued_finalizes_the_monitor(monkeypatch):
-    # Cancelled before the body ran, so the wrapper must close the entry.
     monkeypatch.setenv(ADMISSION_KEEPALIVE_INTERVAL_ENV, "0.05")
     _install_backend(monkeypatch, slots = 1)
 
@@ -794,7 +804,6 @@ def _passthrough_payload(**fields):
 
 
 def test_response_pre_start_cleanup_leaves_no_passthrough_tracker(monkeypatch):
-    """A disconnect before the body starts must return the slot and register no tracker."""
     backend = _install_backend(monkeypatch, slots = 1)
     backend.supports_tool_passthrough = True
     monkeypatch.setattr(inf_mod, "_CANCEL_REGISTRY", {})
@@ -824,7 +833,7 @@ def test_passthrough_dispatch_site_reserves_and_releases(monkeypatch):
         task = asyncio.create_task(
             anthropic_messages(_passthrough_payload(), request = _Request(), current_subject = "t")
         )
-        await asyncio.sleep(0.1)
+        await _until_queued(task)
         assert _snapshot().queued == 1
         for lease in held:
             lease.release()
@@ -854,7 +863,6 @@ def test_stream_setup_failure_returns_the_slot(monkeypatch):
 
 
 def test_queued_non_stream_cancel_does_not_leak_a_coroutine(monkeypatch):
-    # Giving up while queued must close the pre-built generation coroutine.
     _install_backend(monkeypatch, slots = 1)
 
     async def _run():
@@ -862,7 +870,7 @@ def test_queued_non_stream_cancel_does_not_leak_a_coroutine(monkeypatch):
         task = asyncio.create_task(
             anthropic_messages(_payload(), request = _Request(), current_subject = "t")
         )
-        await asyncio.sleep(0.1)
+        await _until_queued(task)
         assert _snapshot().queued == 1
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -900,8 +908,6 @@ def test_stream_timeout_marks_the_monitor_entry_as_error(monkeypatch):
 
 
 class _RespawnBackend:
-    """Backend whose base_url moves to a new port once respawned."""
-
     def __init__(
         self,
         *,

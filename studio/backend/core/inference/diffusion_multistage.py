@@ -1,20 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-stage render helpers keyed on pipeline attributes: encode once, hold denoiser under offload."""
-
 from __future__ import annotations
 
 import contextlib
 from typing import Any, Iterable
 
-# Headroom kept free beside a held denoiser while the modules between two calls run next to it.
 HOLD_MARGIN_BYTES = 2 * 2**30
 
 
 def module_bytes(module: Any) -> int:
+    from .diffusion_memory import CARD_BYTES_ATTR
     try:
-        return sum(p.numel() * p.element_size() for p in module.parameters())
+        return sum(
+            getattr(p, CARD_BYTES_ATTR, 0) or p.numel() * p.element_size()
+            for p in module.parameters()
+        )
     except Exception:  # noqa: BLE001 -- not a module (tests / absent component)
         return 0
 
@@ -28,9 +29,6 @@ def _denoisers(pipe: Any) -> list:
 
 
 def companions_fit_beside_denoiser(pipe: Any, companions: Iterable[Any]) -> bool:
-    """Whether the denoiser a call onloaded can stay while ``companions`` (the modules that run before it is needed
-    again) are onloaded beside it: free memory plus the allocator's idle cache (minus CUDA graph pools) covers them
-    with a margin."""
     try:
         import torch
 
@@ -38,8 +36,13 @@ def companions_fit_beside_denoiser(pipe: Any, companions: Iterable[Any]) -> bool
         param = next(dits[0].parameters()) if dits else None
         if param is None or param.device.type != "cuda":
             return False
-        free, total = torch.cuda.mem_get_info(param.device)
-        from .diffusion_memory import _user_budget_reserve_mib, cuda_reusable_cache_bytes
+        from .diffusion_memory import (
+            _user_budget_reserve_mib,
+            cuda_mem_get_info,
+            cuda_reusable_cache_bytes,
+        )
+
+        free, total = cuda_mem_get_info(param.device)
 
         idle = cuda_reusable_cache_bytes(param.device)
 
@@ -56,12 +59,7 @@ def hold_denoiser_between_calls(
     runner: Any,
     companions: Iterable[Any] = (),
 ):
-    """Around a pipeline call that another call of the same request follows. ``pipe`` owns the offload hooks
-    (``enable_model_cpu_offload``); ``runner`` is the pipeline actually called (``pipe`` or a pipeline derived from
-    its modules, which has no hook list of its own and so never offloads at its end). Without hooks: a no-op.
-
-    runner is pipe: its end-of-call ``maybe_free_model_hooks`` keeps the stateful-cache reset and skips the offload
-    when the companions fit. Derived runner: pipe's hooks are freed after the call only when they do not fit."""
+    """pipe owns the offload hooks; a derived runner has none, so it never offloads at its end."""
     companions = tuple(companions)
     if not getattr(pipe, "_all_hooks", None):
         yield
@@ -94,13 +92,11 @@ def hold_denoiser_between_calls(
             del pipe.maybe_free_model_hooks
 
 
+ENCODE_ONCE_MEMO_ATTR = "_unsloth_encode_once_memo"
+
+
 @contextlib.contextmanager
 def encode_once(runner: Any):
-    """For the span of one request: identical keyword-only ``encode_prompt`` calls (what the diffusers pipelines make)
-    after the first get a device copy of the first one's outputs (taken right after it, so its in-place edits never
-    reach them) instead of encoding or uploading again. Later calls share that copy: diffusers' pipelines build new
-    tensors from it (cat / repeat) and never write it. Calls with tensors or positional arguments pass through.
-    Restores the attribute it found."""
     encode = getattr(runner, "encode_prompt", None)
     if not callable(encode):
         yield
@@ -123,10 +119,16 @@ def encode_once(runner: Any):
         return out
 
     runner.encode_prompt = encode_prompt
+    # Read by LTX-2.5's connector reuse, which releases the memo's prompt rows.
+    exposed = getattr(runner, "__dict__", None)
+    if isinstance(exposed, dict):
+        exposed[ENCODE_ONCE_MEMO_ATTR] = memo
     try:
         yield
     finally:
         memo.clear()
+        if isinstance(exposed, dict) and exposed.get(ENCODE_ONCE_MEMO_ATTR) is memo:
+            del exposed[ENCODE_ONCE_MEMO_ATTR]
         if had_own:
             runner.encode_prompt = encode
         else:

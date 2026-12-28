@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ensure_dynamo_imported resolves .utils by attribute, runs single-flight, and precedes loads."""
-
 from __future__ import annotations
 
 import ast
@@ -19,15 +17,13 @@ _BACKEND = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def warm(monkeypatch):
-    """``utils.torch_warmup`` with its dynamo latch reset, so each test starts cold."""
     from utils import torch_warmup
-
     monkeypatch.setattr(torch_warmup, "_dynamo_done", False, raising = False)
     return torch_warmup
 
 
 def _fake_torch(monkeypatch, *, bind_utils: bool):
-    """bind_utils=False: torch._dynamo.utils is in sys.modules but never bound on the parent."""
+    """bind_utils=False: utils is in sys.modules but unbound on torch._dynamo."""
     torch = types.ModuleType("torch")
     dynamo = types.ModuleType("torch._dynamo")
     utils = types.ModuleType("torch._dynamo.utils")
@@ -41,9 +37,7 @@ def _fake_torch(monkeypatch, *, bind_utils: bool):
 
 
 def test_reports_false_when_utils_is_not_bound_on_the_parent(warm, monkeypatch):
-    """The failure an ``import`` cannot observe. Both imports succeed here; only the
-    attribute read distinguishes the broken state, so a probe that merely imported would
-    report success in exactly the case that matters."""
+    """An import probe would falsely pass; only an attribute read shows it."""
     _fake_torch(monkeypatch, bind_utils = False)
     assert warm.ensure_dynamo_imported() is False
 
@@ -55,13 +49,11 @@ def test_reports_true_and_latches_once_dynamo_is_whole(warm, monkeypatch):
 
 
 def test_absent_torch_is_not_fatal(warm, monkeypatch):
-    """A --no-torch host reports False rather than raising: callers keep their eager paths."""
     monkeypatch.setitem(sys.modules, "torch", None)
     assert warm.ensure_dynamo_imported() is False
 
 
 def test_concurrent_callers_import_once(warm, monkeypatch):
-    """Counts imports, not lock entries; the double-checked flag ensures the import body runs once."""
     _fake_torch(monkeypatch, bind_utils = True)
 
     real_import = builtins.__import__
@@ -91,7 +83,6 @@ def test_concurrent_callers_import_once(warm, monkeypatch):
 
 
 def test_the_warm_closes_the_window_before_it_starts_a_thread():
-    """Warm runs before any thread starts, so the first torch._dynamo import happens single-threaded."""
     import inspect
     from utils import torch_warmup
 
@@ -103,9 +94,7 @@ def test_the_warm_closes_the_window_before_it_starts_a_thread():
 
 
 def test_the_stage_list_and_its_purge_contract_are_untouched():
-    """The window is closed INSIDE an existing stage, not by adding one. _STAGES carries a
-    purge-on-failure mapping whose only plausible entry for a dynamo stage would be torch,
-    and purging torch is never right. This pins that decision."""
+    """Purging torch on a failed warm stage is never right."""
     from utils import torch_warmup
     assert [name for name, _ in torch_warmup._STAGES] == [
         "hardware",
@@ -125,9 +114,8 @@ def _load_pipeline_body():
 
 
 def test_load_path_closes_the_window_before_every_dynamo_consumer():
-    """The pre-import must precede all dynamo consumers, since the speed path may import first."""
     body = _load_pipeline_body()
-    # keyed on lineno: ast.walk is breadth-first, so a try/except wrapper would reorder it
+    # Use lineno: ast.walk is breadth-first, so a try wrapper would reorder calls.
     lines = {}
     for node in ast.walk(body):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -147,7 +135,7 @@ def test_load_path_closes_the_window_before_every_dynamo_consumer():
             lines["close_dynamo_import_window"] < lines[consumer]
         ), f"the dynamo pre-import runs after {consumer}, which can reach dynamo first"
 
-    # plain `import diffusers` pulls dynamo in too via @torch.compiler.disable() in diffusers.hooks
+    # A plain `import diffusers` pulls in dynamo too, via diffusers.hooks.
     src = (_BACKEND / "core/inference/diffusion.py").read_text(encoding = "utf-8").splitlines()
     first_diffusers = next(
         n for n, line in enumerate(src, 1) if line.strip() == "import diffusers" and n > body.lineno
@@ -158,9 +146,8 @@ def test_load_path_closes_the_window_before_every_dynamo_consumer():
 
 
 def test_the_video_path_closes_the_window_before_each_of_its_diffusers_imports():
-    """Each import diffusers in video.py needs the guard first; requests can arrive during the warm."""
     src = (_BACKEND / "core/inference/video.py").read_text(encoding = "utf-8").splitlines()
-    # assert_pipeline_class_available closes the window itself, ahead of its own import
+    # assert_pipeline_class_available closes the window before its own import
     guards = [
         n
         for n, line in enumerate(src, 1)
@@ -180,7 +167,6 @@ def test_the_video_path_closes_the_window_before_each_of_its_diffusers_imports()
 
 
 def test_the_pipeline_class_probe_closes_the_window_itself():
-    """Guard lives inside assert_pipeline_class_available, so every request-thread caller is covered."""
     tree = ast.parse(
         (_BACKEND / "core/inference/diffusion_families.py").read_text(encoding = "utf-8")
     )
@@ -211,8 +197,6 @@ def test_the_pipeline_class_probe_closes_the_window_itself():
 
 
 def test_every_request_thread_entry_point_reaches_that_probe():
-    """Pins the three callers the guard is there for, so a path that stops routing through
-    assert_pipeline_class_available and imports diffusers directly fails here."""
     for rel, caller in (
         ("core/inference/diffusion.py", "image validation"),
         ("core/inference/video.py", "video validation"),
@@ -225,8 +209,6 @@ def test_every_request_thread_entry_point_reaches_that_probe():
 
 
 def test_load_failure_is_logged_with_a_traceback():
-    """The client only ever receives str(exc), so without exc_info here a one-line failure
-    cannot be attributed to any call site. Both issues stalled for exactly this reason."""
     source = (_BACKEND / "core/inference/diffusion.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -243,9 +225,6 @@ def test_load_failure_is_logged_with_a_traceback():
 
 
 def test_the_dynamo_failure_is_rewritten_into_something_actionable():
-    """The raw text names a private torch module and reads as a bug in the model, while the
-    only remedy is a restart. Measured on torch 2.10: a process that has lost this import race
-    does not recover, so "try again" in the same process is wrong advice."""
     from core.inference.diffusion import dynamo_partial_init_message
 
     exc = AttributeError(
@@ -258,7 +237,6 @@ def test_the_dynamo_failure_is_rewritten_into_something_actionable():
 
 
 def test_the_rewrite_finds_the_failure_through_an_exception_chain():
-    """It surfaces from inside diffusers, so it arrives wrapped."""
     from core.inference.diffusion import dynamo_partial_init_message
     try:
         try:
@@ -270,9 +248,7 @@ def test_the_rewrite_finds_the_failure_through_an_exception_chain():
 
 
 def test_a_suppressed_context_is_not_followed():
-    """``raise ... from None`` means the raiser deliberately hid the inner error, so following
-    __context__ past it would answer a visible, unrelated failure with restart advice that does
-    not apply. Same walk as _gated_in_chain, which is what this file's neighbour already does."""
+    """`from None` hides the inner error on purpose."""
     from core.inference.diffusion import dynamo_partial_init_message
     try:
         try:
@@ -287,8 +263,7 @@ def test_a_suppressed_context_is_not_followed():
 
 
 def test_an_explicit_cause_is_still_followed():
-    """``raise ... from inner`` sets __suppress_context__ too, but the cause is explicit: the
-    raiser is pointing AT the inner error, so the rewrite must still find it."""
+    """`from inner` also sets __suppress_context__, but must be followed."""
     from core.inference.diffusion import dynamo_partial_init_message
     try:
         try:
@@ -301,8 +276,6 @@ def test_an_explicit_cause_is_still_followed():
 
 
 def test_a_cyclic_exception_chain_terminates():
-    """The walk is guarded by identity, not a depth counter, so a self-referential chain
-    cannot spin."""
     from core.inference.diffusion import dynamo_partial_init_message
 
     a = RuntimeError("a")
@@ -313,16 +286,12 @@ def test_a_cyclic_exception_chain_terminates():
 
 
 def test_an_unrelated_load_failure_keeps_its_own_text():
-    """Same contract as hub_access_message: rewrite only what it recognises, or a real error
-    would be replaced by advice that does not apply to it."""
     from core.inference.diffusion import dynamo_partial_init_message
-
     assert dynamo_partial_init_message(RuntimeError("CUDA out of memory")) is None
     assert dynamo_partial_init_message(FileNotFoundError("no such file")) is None
 
 
 def test_the_rewrite_is_wired_into_the_load_failure_handler():
-    """Asserted on source, since reaching the handler needs a GPU and a model."""
     body = ast.unparse(_load_pipeline_failure_handler())
     assert (
         "dynamo_partial_init_message" in body
@@ -343,9 +312,7 @@ def _load_pipeline_failure_handler():
 
 
 def test_trainer_reads_dynamo_config_defensively():
-    """A bare ``torch._dynamo.config`` at module scope triggers the lazy import and can bind a
-    half-built module, raising at import time where nothing handles it."""
-    # AST, not substring: the explanatory prose contains the wrong form itself
+    # AST, not substring: the prose contains the wrong form itself
     tree = ast.parse((_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8"))
     bare = [
         node

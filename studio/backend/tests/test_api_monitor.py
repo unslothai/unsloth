@@ -16,7 +16,6 @@ import routes.inference as inference_route
 
 
 def _start(monitor, **overrides):
-    """Begin a monitored request, defaulting the fields a test does not vary."""
     return monitor.start(
         **{
             "endpoint": "/v1/chat/completions",
@@ -82,7 +81,6 @@ def test_partial_terminal_api_usage_is_emitted_once(terminal, status):
 
 def test_terminal_callback_runs_outside_monitor_lock():
     lock_was_free = []
-    monitor = ApiMonitor()
 
     def callback(_receipt):
         acquired = monitor._lock.acquire(blocking = False)
@@ -91,7 +89,7 @@ def test_terminal_callback_runs_outside_monitor_lock():
             monitor._lock.release()
         assert monitor.snapshot()
 
-    monitor.set_terminal_callback(callback)
+    monitor = ApiMonitor(terminal_callback = callback)
     entry_id = _start(
         monitor,
         endpoint = "/v1/messages",
@@ -195,7 +193,7 @@ def test_non_external_and_non_request_rows_never_emit_usage_receipts():
 
 
 def _get_monitor(monkeypatch, *, enabled: bool):
-    """Swaps in a fresh monitor, since snapshot() ignores _enabled and a shared one leaks earlier rows."""
+    """A fresh monitor: snapshot() ignores _enabled, and a shared one leaks earlier rows."""
     monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(enabled = enabled))
     app = FastAPI()
     app.include_router(inference_route.studio_router)
@@ -223,6 +221,54 @@ def test_api_monitor_tracks_reply_usage_and_context():
     assert entry["total_tokens"] == 10
     assert entry["context_usage"] == 0.1
     assert entry["duration_ms"] is not None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_anthropic_monitor_counts_cache_reads_and_creation_in_context(monkeypatch, stream):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor, endpoint = "/v1/messages", context_length = 16_384)
+    usage = {
+        "input_tokens": 76,
+        "cache_read_input_tokens": 4130,
+        "cache_creation_input_tokens": 50,
+    }
+    if stream:
+        payloads = [
+            {"type": "message_start", "message": {"usage": usage}},
+            {"type": "message_delta", "usage": {"input_tokens": 76, "output_tokens": 114}},
+            {"type": "message_delta", "usage": {"output_tokens": 114}},
+            {"type": "message_delta", "usage": dict.fromkeys([*usage, "output_tokens"], 0)},
+        ]
+        for event in payloads:
+            inference_route._monitor_anthropic_sse_line(entry_id, "data: " + json.dumps(event))
+    else:
+        from fastapi.responses import JSONResponse
+        response = JSONResponse({"usage": {**usage, "output_tokens": 114}})
+        inference_route._monitor_anthropic_json_response(response, entry_id)
+    row = monitor.get(entry_id)
+    assert row["prompt_tokens"] == 4256
+    assert row["cached_prompt_tokens"] == 4130
+    assert row["total_tokens"] == 4370
+    assert row["context_usage"] == 4370 / 16_384
+
+
+@pytest.mark.parametrize("prefix", ["prompt", "input"])
+@pytest.mark.parametrize(
+    "cached, expected", [(0, 0), (70, 70), (101, None), (-1, None), (True, None)]
+)
+def test_cache_hits_are_part_of_openai_input(monkeypatch, prefix, cached, expected):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+    inference_route._monitor_usage(
+        entry_id,
+        {f"{prefix}_tokens": 100, f"{prefix}_tokens_details": {"cached_tokens": cached}},
+    )
+    inference_route._monitor_usage(entry_id, {"output_tokens": 5})
+    row = monitor.get(entry_id)
+    assert row["prompt_tokens"] == 100 and row["total_tokens"] == 105
+    assert row["cached_prompt_tokens"] == expected
 
 
 def test_api_monitor_summary_omits_full_prompt_and_reply():
@@ -379,9 +425,7 @@ def test_api_monitor_append_reply_exact_cap_then_more_marks_truncated():
 
 
 def test_clear_keeps_the_callers_own_request_that_is_still_running():
-    """Clear log drops history, and a request in flight is not history yet. Dropping it
-    loses the request outright: the active count falls to zero and the finish that follows
-    has no entry left to land on, so a completed call never appears at all."""
+    """Dropping an in-flight row zeroes the active count; its finish would then land nowhere."""
     monitor = ApiMonitor(max_entries = 4)
     done = _start(monitor, prompt = "finished", subject = "alice")
     monitor.finish(done)
@@ -550,7 +594,7 @@ def test_request_rows_report_kind_request():
 
 
 def test_clear_hides_shared_lifecycle_rows_for_that_caller_only():
-    """Clear hides shared lifecycle rows for that caller only; deleting them would erase others' history."""
+    """Hide shared rows rather than delete them: deleting would erase others' history."""
     monitor = ApiMonitor(max_entries = 10)
     mine = _start(monitor, model = "org/A", prompt = "user: hi", subject = "alice")
     monitor.finish(mine)
@@ -568,8 +612,6 @@ def test_clear_hides_shared_lifecycle_rows_for_that_caller_only():
 
 
 def test_clear_leaves_a_running_shared_row_visible():
-    """A load still in progress is live state, not history, so clearing the log
-    must not hide the row that shows it."""
     monitor = ApiMonitor(max_entries = 10)
     running = monitor.record_lifecycle(event = "load", model = "org/A", running = True)
     monitor.clear(subject = "alice")
@@ -577,8 +619,6 @@ def test_clear_leaves_a_running_shared_row_visible():
 
 
 def test_hidden_shared_ids_do_not_outlive_their_entries():
-    """The hidden set names rows that exist, so it stays bounded by the ring
-    buffer instead of growing for the life of the process."""
     monitor = ApiMonitor(max_entries = 2)
     monitor.record_lifecycle(event = "unload", model = "org/A")
     monitor.clear(subject = "alice")
@@ -612,7 +652,6 @@ def test_an_api_triggered_lifecycle_row_carries_the_attribution():
 
 
 def test_an_api_lifecycle_row_pops_the_overlay_only_for_its_own_caller():
-    """The row is shared, but via_api_key only opens the overlay for the caller that made the request."""
     monitor = ApiMonitor(max_entries = 5)
 
     row = monitor.record_lifecycle(
@@ -635,9 +674,6 @@ def test_an_api_lifecycle_row_pops_the_overlay_only_for_its_own_caller():
 
 
 def test_clearing_hides_a_shared_row_this_caller_owns_rather_than_deleting_it():
-    """An API-key load now owns its shared row. A subject-scoped clear drops that
-    subject's rows, so without this the owner's Clear would delete a row every
-    other caller can still see and wipe it out of their history too."""
     monitor = ApiMonitor(max_entries = 10)
     row = monitor.record_lifecycle(
         event = "unload", model = "org/Repo-GGUF", via_api_key = True, subject = "alice"
@@ -660,7 +696,7 @@ def test_sse_done_detection_accepts_both_spacings():
 
 
 def test_sse_done_detection_is_independent_of_the_monitor():
-    """The proxy sets sent_done from the line itself, so a logging flag cannot add a second [DONE]."""
+    """Done detection reads only the line, so the monitor can be None."""
     line = "data: [DONE]"
     assert inference_route._monitor_openai_sse_line(None, line) is None
     assert inference_route._is_openai_sse_done(line) is True
@@ -683,8 +719,6 @@ def test_monitor_route_reports_disabled(monkeypatch):
 
 
 def test_monitor_route_disabled_still_hides_recorded_rows(monkeypatch):
-    """A disabled monitor records nothing, so the route reports an empty list
-    even after traffic that would otherwise have shown up."""
     monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(enabled = False))
     _start(inference_route.api_monitor, subject = "test-user")
     app = FastAPI()
@@ -857,7 +891,7 @@ def test_parked_tool_resume_counts_as_queued():
 
 
 def test_free_never_reports_a_slot_admission_would_refuse():
-    """free must match _can_admit_locked, since a resume ticket holds a slot back from new arrivals."""
+    """free must match _can_admit_locked: a resume ticket holds a slot back."""
     from core.inference.llama_admission import LlamaAdmissionQueue
     for capacity, held, tickets in itertools.product(range(1, 5), range(0, 5), range(0, 3)):
         if held > capacity:
@@ -879,7 +913,6 @@ def test_free_never_reports_a_slot_admission_would_refuse():
 
 
 def test_queue_panel_never_shows_a_free_slot_next_to_a_resume(monkeypatch):
-    """The panel derives free from the snapshot, so it inherits that invariant."""
     from types import SimpleNamespace
 
     import routes.inference as inf
@@ -904,7 +937,7 @@ def test_queue_panel_never_shows_a_free_slot_next_to_a_resume(monkeypatch):
 
 
 def test_set_perf_survives_an_out_of_range_engine_number():
-    """float() of a huge int raises OverflowError, which a ValueError handler misses, inside a stream."""
+    """float() of a huge int raises OverflowError, which a ValueError handler misses."""
     monitor = ApiMonitor(max_entries = 3)
     entry_id = _start(monitor, model = "local-model", prompt = "user: hello")
     huge = int("9" * 400)
@@ -942,7 +975,7 @@ def test_monitor_chunk_never_raises_on_a_malformed_upstream_chunk(monkeypatch, c
 
 
 def test_direct_llama_counter_is_started_last_before_its_guarding_try():
-    """started() must come last before the try, since anything raised between them leaks a busy slot."""
+    """started() must directly precede the try: anything raised between leaks a busy slot."""
     import ast
     import inspect
     import textwrap
@@ -979,7 +1012,6 @@ def _llama_slot_readout(
     is_audio = False,
     slots = 4,
 ):
-    """Point the slot readout at a loaded llama-server with ``slots`` free slots."""
     from types import SimpleNamespace
 
     import routes.inference as inf
@@ -1003,7 +1035,6 @@ def _llama_slot_readout(
 
 
 def test_queue_state_counts_rag_vision_captioning(monkeypatch):
-    """RAG captioning reaches llama-server with no lease, so the panel must count it directly."""
     import routes.inference as inf
     from core.rag import captioner
 
@@ -1032,9 +1063,7 @@ def test_queue_state_counts_rag_vision_captioning(monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_rag_vision_call_balances_the_direct_counter(monkeypatch, fails):
-    """Both outcomes must return the count to zero: a failed vision call is swallowed
-    as non-fatal, so a leak here would pin the panel at busy for the whole session.
-    """
+    """Failures are swallowed as non-fatal, so a leak would pin the panel busy."""
     import routes.inference as inf
     from core.rag import captioner
 
@@ -1061,7 +1090,6 @@ def test_rag_vision_call_balances_the_direct_counter(monkeypatch, fails):
 
 
 def _run_gguf_tts(monkeypatch, backend, generate):
-    """Drive POST /audio/generate onto the GGUF (llama-server) branch."""
     import asyncio
 
     import routes.inference as inf
@@ -1082,7 +1110,6 @@ def _run_gguf_tts(monkeypatch, backend, generate):
 
 
 def test_queue_state_counts_gguf_tts(monkeypatch):
-    """GGUF TTS holds a llama-server slot for the whole request without a lease."""
     import routes.inference as inf
 
     backend = _llama_slot_readout(monkeypatch, is_audio = True)
@@ -1099,7 +1126,7 @@ def test_queue_state_counts_gguf_tts(monkeypatch):
 
 @pytest.mark.parametrize("outcome", ["completed", "raised", "disconnected"])
 def test_gguf_tts_balances_the_direct_counter(monkeypatch, outcome):
-    """Every exit from the TTS branch gives the slot back; the counter has no reset hook."""
+    """The counter has no reset hook, so every exit path must release the slot."""
     from fastapi import HTTPException
 
     import routes.inference as inf
@@ -1393,7 +1420,7 @@ def test_direct_busy_reads_the_live_counter(monkeypatch):
 
 
 def test_the_decode_span_comes_only_from_engine_timings(monkeypatch):
-    """duration_ms carries the queue wait, which read a 50 tok/s model as 5. decode_ms must not."""
+    """decode_ms must not come from duration_ms, which includes the queue wait."""
     monitor = ApiMonitor(max_entries = 3)
     monkeypatch.setattr(inference_route, "api_monitor", monitor)
     entry_id = _start(monitor, model = "local-model", prompt = "user: hello")
@@ -1633,3 +1660,135 @@ def test_progress_updates_advance_updated_at_on_a_frozen_clock(monkeypatch):
     seen.append(monitor.snapshot()[0]["updated_at"])
 
     assert seen[0] < seen[1] < seen[2]
+
+
+def test_mistral_reasoning_stream_reaches_the_client_and_the_monitor(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from core.inference import external_provider as ep
+    from models.inference import ChatCompletionRequest
+
+    thinking = [{"type": "thinking", "thinking": [{"type": "text", "text": "Multiply 17 by 23."}]}]
+    deltas = [
+        {"role": "assistant", "content": thinking},
+        {
+            "content": [
+                {"type": "thinking", "thinking": [{"type": "text", "text": ""}]},
+                {"type": "text", "text": "17 * 23"},
+            ]
+        },
+        {"content": " = 391"},
+    ]
+    chunks = [
+        {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas
+    ]
+    chunks.append({"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}]})
+    sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+
+    def handle(_request):
+        return httpx.Response(
+            200, headers = {"content-type": "text/event-stream"}, content = sse.encode()
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport = httpx.MockTransport(handle)) as client:
+            monkeypatch.setattr(ep, "_http_client", client)
+            monitor = ApiMonitor(max_entries = 3)
+            monkeypatch.setattr(inference_route, "api_monitor", monitor)
+            payload = ChatCompletionRequest(
+                messages = [{"role": "user", "content": "What is 17 * 23?"}],
+                stream = True,
+                provider_type = "mistral",
+                external_model = "mistral-medium-latest",
+            )
+
+            async def disconnected():
+                return False
+
+            request = SimpleNamespace(
+                headers = {},
+                state = SimpleNamespace(skip_api_monitor = False),
+                url = SimpleNamespace(path = "/v1/chat/completions"),
+                method = "POST",
+                is_disconnected = disconnected,
+            )
+            response = await inference_route._proxy_to_external_provider(payload, request)
+            body = [part async for part in response.body_iterator]
+            return body, monitor
+
+    body, monitor = asyncio.run(run())
+    sent = []
+    for part in body:
+        part = part.decode() if isinstance(part, bytes) else part
+        for line in part.splitlines():
+            if line.startswith("data: {"):
+                sent.append(json.loads(line[6:]))
+    assert not [chunk for chunk in sent if "error" in chunk]
+    contents = [
+        choice["delta"]["content"]
+        for chunk in sent
+        for choice in chunk.get("choices") or []
+        if choice.get("delta", {}).get("content")
+    ]
+    assert contents == [delta["content"] for delta in deltas]
+    row = monitor.snapshot()[0]
+    assert row["status"] == "completed"
+    assert row["reply"] == "17 * 23 = 391"
+
+
+def test_a_monitor_failure_does_not_abort_the_stream(monkeypatch):
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("monitor bug")
+
+    monkeypatch.setattr(monitor, "append_reply", boom)
+    line = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "hi"}}]})
+
+    assert inference_route._monitor_openai_sse_line(entry_id, line) is None
+
+
+def test_mistral_thinking_part_starts_token_generation(monkeypatch):
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+    thinking = [{"type": "thinking", "thinking": [{"type": "text", "text": "Hmm."}]}]
+    line = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": thinking}}]})
+
+    inference_route._monitor_openai_sse_line(entry_id, line)
+
+    row = monitor.snapshot()[0]
+    assert row["running_phase"] == "token_generation"
+    assert row["reply"] == ""
+
+
+def test_remove_drops_one_own_row_and_keeps_others_and_running():
+    monitor = ApiMonitor(max_entries = 10)
+    first = _start(monitor, prompt = "one", subject = "alice")
+    monitor.finish(first)
+    second = _start(monitor, prompt = "two", subject = "alice")
+    monitor.finish(second)
+    live = _start(monitor, prompt = "live", subject = "alice")
+    bob = _start(monitor, prompt = "bob", subject = "bob")
+    monitor.finish(bob)
+
+    assert monitor.remove(first, subject = "alice") == "removed"
+    assert {e["id"] for e in monitor.snapshot(subject = "alice")} == {second, live}
+    assert monitor.remove(live, subject = "alice") == "running"
+    assert monitor.remove(bob, subject = "alice") == "missing"
+    assert monitor.remove(first, subject = "alice") == "missing"
+    assert {e["id"] for e in monitor.snapshot(subject = "bob")} == {bob}
+
+
+def test_remove_hides_a_shared_row_for_that_caller_only():
+    monitor = ApiMonitor(max_entries = 10)
+    shared = monitor.record_lifecycle(event = "unload", model = "org/A")
+
+    assert monitor.remove(shared, subject = "alice") == "removed"
+    assert monitor.get(shared, subject = "alice") is None
+    assert monitor.get(shared, subject = "bob") is not None

@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query-chunked VAE attention on ROCm/MPS, where no fused SDPA takes head dim 384/512; exact."""
+"""Query-chunked VAE attention for ROCm/MPS, where no fused SDPA is right at head dim 384/512."""
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
+from .._rocm_wide_head_sdpa import linux_wide_heads_untrusted
 
 VAE_ATTN_CHUNK_ENV = "UNSLOTH_VAE_ATTN_CHUNKED"
 VAE_ATTN_CHUNK_MB_ENV = "UNSLOTH_VAE_ATTN_CHUNK_MB"
+VAE_ATTN_HALF_MATH_ENV = "UNSLOTH_VAE_ATTN_HALF_MATH"
 _FALSE = ("0", "false", "no", "off")
-# fp32 score bytes per chunk; a full matrix at or under this runs unchunked (FLUX.1 1024x1024 is exactly 1 GiB).
+# fp32 score bytes per chunk; a full matrix up to this size runs unchunked.
 DEFAULT_SCORE_BUDGET_MB = 1024
 MPS_SCORE_BUDGET_MB = 256
 _PATCHED = "_unsloth_vae_attn_chunked"
@@ -20,6 +24,63 @@ _PATCHED = "_unsloth_vae_attn_chunked"
 
 def chunking_disabled() -> bool:
     return os.environ.get(VAE_ATTN_CHUNK_ENV, "").strip().lower() in _FALSE
+
+
+def half_math_enabled() -> bool:
+    return os.environ.get(VAE_ATTN_HALF_MATH_ENV, "").strip().lower() not in _FALSE
+
+
+def half_math_sdpa(
+    q: Any,
+    k: Any,
+    v: Any,
+    scale: Optional[float] = None,
+) -> Any:
+    """Math SDPA in the input dtype, not touching the process-global reduction flag."""
+    import torch
+
+    s = 1.0 / math.sqrt(q.shape[-1]) if scale is None else scale
+    root = math.sqrt(abs(s))
+    attn = torch.matmul(q * (-root if s < 0 else root), k.transpose(-2, -1) * root)
+    # torch < 2.5 has no _safe_softmax; its math SDPA used plain softmax
+    softmax = getattr(torch.ops.aten, "_safe_softmax", None)
+    attn = softmax(attn, -1) if softmax is not None else attn.softmax(-1)
+    return torch.matmul(attn, v)
+
+
+def fp32_math_sdpa(
+    q: Any,
+    k: Any,
+    v: Any,
+    scale: Optional[float] = None,
+) -> Any:
+    import torch
+    if q.dtype not in (torch.float16, torch.bfloat16):
+        return half_math_sdpa(q, k, v, scale)
+    return half_math_sdpa(q.float(), k.float(), v.float(), scale).to(q.dtype)
+
+
+def _autocast_dtype(device_type: str) -> Any:
+    import torch
+    try:
+        return (
+            torch.get_autocast_dtype(device_type)
+            if torch.is_autocast_enabled(device_type)
+            else None
+        )
+    except (AttributeError, TypeError):  # torch without per-device autocast queries
+        return None
+
+
+def _half_math_call(q: Any) -> bool:
+    # bf16 only: fp16 VAE scores overflow to inf (NaN softmax).
+    import torch
+    return (
+        getattr(getattr(q, "device", None), "type", None) == "cuda"
+        and q.dtype == torch.bfloat16
+        and is_rocm_torch(torch)
+        and half_math_enabled()
+    )
 
 
 def score_budget_bytes(default_mb: int = DEFAULT_SCORE_BUDGET_MB) -> int:
@@ -31,8 +92,60 @@ def score_budget_bytes(default_mb: int = DEFAULT_SCORE_BUDGET_MB) -> int:
     return max(1, mb) * 2**20
 
 
+# AMD fused SDPA miscomputes wider heads on Windows and gfx11; some Linux wheels handle them on gfx11 (#25195).
+ROCM_FUSED_MAX_HEAD_DIM = 256
+
+
+def windows_rocm(torch: Any = None) -> bool:
+    import sys
+
+    if sys.platform != "win32":
+        return False
+    if torch is None:
+        try:
+            import torch
+        except Exception:  # noqa: BLE001
+            return False
+    return is_rocm_torch(torch)
+
+
+def _rocm_untrusted_head(q: Any, torch: Any) -> bool:
+    shape = getattr(q, "shape", None) or ()
+    if len(shape) == 0 or int(shape[-1]) <= ROCM_FUSED_MAX_HEAD_DIM:
+        return False
+    return windows_rocm(torch) or linux_wide_heads_untrusted(getattr(q, "device", None))
+
+
+def rocm_wide_heads_untrusted(device: Any = None) -> bool:
+    return windows_rocm() or linux_wide_heads_untrusted(device)
+
+
+def _attention_head_dim(module: Any) -> Optional[int]:
+    # Single-head blocks (Wan, Qwen-Image, HunyuanImage) carry no heads attribute: unknown.
+    heads, inner = getattr(module, "heads", None), getattr(module, "inner_dim", None)
+    try:
+        return int(inner) // int(heads) if heads and inner else None
+    except (TypeError, ValueError):
+        return None
+
+
+def vae_has_untrusted_head(vae: Any) -> bool:
+    """An uninspectable VAE counts as untrusted."""
+    named = getattr(vae, "named_modules", None)
+    if not callable(named):
+        return True
+    try:
+        for _, module in named():
+            if _is_attention_module(module):
+                head = _attention_head_dim(module)
+                if head is None or head > ROCM_FUSED_MAX_HEAD_DIM:
+                    return True
+    except Exception:  # noqa: BLE001
+        return True
+    return False
+
+
 def fused_sdpa_available(q: Any, k: Any, v: Any) -> bool:
-    """Whether a fused SDPA kernel (CUDA, or MPS prefill) takes this call; other devices or query errors count as yes."""
     import torch
 
     device_type = getattr(getattr(q, "device", None), "type", None)
@@ -41,6 +154,8 @@ def fused_sdpa_available(q: Any, k: Any, v: Any) -> bool:
         return mps_prefill_attention(q, k, v)
     if device_type != "cuda":
         return True
+    if _rocm_untrusted_head(q, torch):
+        return False
     cb = torch.backends.cuda
     try:
         try:
@@ -75,7 +190,6 @@ def chunked_sdpa(
     budget: int,
     scale: Optional[float] = None,
 ) -> Any:
-    """``sdpa(q, k, v)`` over query-row chunks whose fp32 score tile stays within ``budget`` bytes."""
     import torch
 
     length = int(q.shape[-2])
@@ -93,7 +207,6 @@ def _plain_call(args: tuple, kwargs: dict) -> Optional[tuple]:
     if len(args) > 4:
         return None
     extra = dict(kwargs)
-    # diffusers' dispatch_attention_fn passes query= / key= / value= by keyword
     qkv = list(args[:3])
     for name in ("query", "key", "value")[len(qkv) :]:
         if name not in extra:
@@ -119,14 +232,18 @@ def _plain_call(args: tuple, kwargs: dict) -> Optional[tuple]:
 
 
 def _mode_class() -> Any:
+    import torch
     import torch.nn.functional as F
     from torch.overrides import TorchFunctionMode
+
+    _BUILTIN_SDPA = torch._C._nn.scaled_dot_product_attention
 
     class ChunkedVaeAttentionMode(TorchFunctionMode):
         def __init__(self, budget: int):
             super().__init__()
             self.budget = budget
             self.chunked = 0
+            self.half = 0
 
         def __torch_function__(
             self,
@@ -136,13 +253,33 @@ def _mode_class() -> Any:
             kwargs: Any = None,
         ) -> Any:
             kwargs = kwargs or {}
-            if func is F.scaled_dot_product_attention:
+            # A non-redispatching wrapper leaves the mode seeing torch's builtin: match both.
+            if func is F.scaled_dot_product_attention or func is _BUILTIN_SDPA:
                 call = _plain_call(args, kwargs)
                 if call is not None:
                     q, k, v, scale = call
-                    if _score_bytes(q, k) > self.budget and not fused_sdpa_available(q, k, v):
-                        self.chunked += 1
-                        return chunked_sdpa(func, q, k, v, self.budget, scale)
+                    if not fused_sdpa_available(q, k, v):
+                        # Gate on the dtype autocast gives SDPA inputs (fp16 scores overflow).
+                        cast = _autocast_dtype(q.device.type)
+                        if cast is not None:
+                            q, k, v = (t.to(cast) for t in (q, k, v))
+                        if _half_math_call(q):
+                            self.half += 1
+                            with torch.autocast(q.device.type, enabled = False):
+                                if _score_bytes(q, k) > self.budget:
+                                    self.chunked += 1
+                                    return chunked_sdpa(half_math_sdpa, q, k, v, self.budget, scale)
+                                return half_math_sdpa(q, k, v, scale)
+                        if _rocm_untrusted_head(q, torch):
+                            # Default dispatch would still pick the fused kernels that miscompute this head.
+                            with torch.autocast(q.device.type, enabled = False):
+                                if _score_bytes(q, k) > self.budget:
+                                    self.chunked += 1
+                                    return chunked_sdpa(fp32_math_sdpa, q, k, v, self.budget, scale)
+                                return fp32_math_sdpa(q, k, v, scale)
+                        if _score_bytes(q, k) > self.budget:
+                            self.chunked += 1
+                            return chunked_sdpa(func, q, k, v, self.budget, scale)
             return func(*args, **kwargs)
 
     return ChunkedVaeAttentionMode
@@ -160,17 +297,15 @@ def chunked_attention_mode(budget: Optional[int] = None) -> Any:
 
 def _is_attention_module(module: Any) -> bool:
     name = type(module).__name__
-    # diffusers Attention (AutoencoderKL, FLUX.2) and the single-head blocks of Wan / Qwen-Image / HunyuanImage VAEs
+    # diffusers Attention and single-head blocks of Wan/Qwen-Image/HunyuanImage VAEs
     return name == "Attention" or name.endswith(("AttentionBlock", "AttnBlock"))
 
 
 def _patch(module: Any, default_mb: int) -> None:
-    import torch
-
     inner = module.forward
 
     def forward(*args: Any, **kwargs: Any) -> Any:
-        if chunking_disabled() or torch.compiler.is_compiling():
+        if chunking_disabled() or _thread_compiling():
             return inner(*args, **kwargs)
         with chunked_attention_mode(score_budget_bytes(default_mb)):
             return inner(*args, **kwargs)
@@ -197,7 +332,6 @@ def wants_install(vae: Any, target: Any = None) -> bool:
 
 
 def patch_attention_modules(vae: Any, default_mb: int = DEFAULT_SCORE_BUDGET_MB) -> int:
-    """Patch every attention module of ``vae`` (outermost only, idempotent). Returns the number newly patched."""
     n = 0
     covered: list = []
     for name, module in vae.named_modules():

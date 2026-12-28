@@ -148,9 +148,7 @@ class TestTheMemoryProbeFallsBackToNvml:
         assert LlamaCppBackend._child_visibility_for([0]) == "MIG-dddd4444-0"
 
     def test_the_child_pin_belongs_to_no_probe(self, monkeypatch, probe_script):
-        """The uuid each index stands for is derived from the last NVML inventory and the
-        mask in force when the launch asks, so another query answering in between (nvidia-smi
-        recovering, a concurrent preflight) neither blanks it nor leaves a stale one."""
+        """Each index's uuid is derived from the last NVML inventory and the mask at launch, not a probe."""
         _failing_smi(monkeypatch)
         slice_row = dict(_row(0, 9000, 20480, uuid = "MIG-cccc3333-0"), mig = "1")
         probe_script(
@@ -400,8 +398,7 @@ class TestAGpuCapableBuildIsPreferred:
         assert ps._fits_host({"cuda"}, set()) is False and ps._fits_host({"vulkan"}, set()) is True
 
     def test_host_vendors_read_the_wsl_runtimes(self, tmp_path, monkeypatch):
-        """WSL2 has no DRM card and no /dev/kfd or /dev/nvidiactl: the GPU is behind /dev/dxg
-        and the vendor is the runtime that drives it."""
+        """WSL2: the GPU is behind /dev/dxg."""
         from utils import llama_cpp_path_settings as ps
 
         monkeypatch.setattr(ps.sys, "platform", "linux")

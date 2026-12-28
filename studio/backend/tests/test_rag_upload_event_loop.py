@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Upload routes must not block the event loop; ingestion hashing and nvidia-smi probes run off-loop."""
-
 import asyncio
 import time
 
@@ -16,15 +14,12 @@ from .test_rag_native_drop_upload import SECRET, _sign
 BLOCK_SECONDS = 0.6
 PAYLOAD = b"alpha bravo charlie delta\n" * 320_000
 POLL_INTERVAL = 0.005
-# Count poller turns, not wall clock (blocked ~2, free ~100), so this can run under -n 4.
-# The floor is 10x the blocked count and a fifth of the free one.
+# Counts poller turns, not wall clock, so it runs under -n 4; floor is 10x blocked, 1/5 free.
 SERVED_FLOOR = 20
 
 
 @pytest.fixture
 def blocking_ingestion(monkeypatch):
-    """start_ingestion stands in for the real re-hash + nvidia-smi probe."""
-
     def slow_start_ingestion(*args, **kwargs):
         time.sleep(BLOCK_SECONDS)
         return "doc-1", "job-1"
@@ -65,7 +60,6 @@ def _app():
 
 
 async def _upload_then_ping(path: str, **post_kwargs) -> tuple[httpx.Response, int, float]:
-    """POST the upload while a trivial request is polled, counting the ones it answers."""
     latencies: list[float] = []
     done = asyncio.Event()
 

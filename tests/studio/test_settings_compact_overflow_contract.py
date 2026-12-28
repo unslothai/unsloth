@@ -1,4 +1,4 @@
-"""Responsive overflow contracts for the settings dialog."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import re
 from pathlib import Path
@@ -17,8 +17,7 @@ SETTINGS = REPO / "studio/frontend/src/features/settings"
 def test_dialog_content_can_shrink_inside_the_dialog_grid():
     source = SETTINGS_DIALOG.read_text(encoding = "utf-8")
     assert "flex h-full min-h-0 min-w-0 w-full" in source
-    # Stacks on the dialog's measured width, not a viewport breakpoint, since the UI scale
-    # does not change the viewport. The data variant reads its own element.
+    # Stacks on dialog width, since UI scale does not change the viewport.
     at = source.index("min-w-0 w-full data-stacked:flex-col")
     tag = source[source.rindex("<div", 0, at) : source.index(">", at)]
     assert (
@@ -30,12 +29,17 @@ def test_dialog_content_can_shrink_inside_the_dialog_grid():
 
 def test_api_monitor_entries_and_expanded_text_can_shrink():
     source = API_MONITOR_PAGE.read_text(encoding = "utf-8")
-    # Flex parents need min-w-0, or a long model id widens the layout past the viewport. Entry rows
-    # are rounded cards since #14455, so only the row's own sizing tokens are pinned.
-    assert '"flex w-full min-w-0 flex-col gap-1 ' in source
+    entry_cards = [
+        set(literal.split())
+        for literal in re.findall(r'"([^"\n]*)"', source)
+        if {"flex", "flex-col", "w-full"} <= set(literal.split())
+        and any(token.startswith("gap-") for token in literal.split())
+        and not any(token.startswith("max-w-") for token in literal.split())
+    ]
+    assert len(entry_cards) >= 2, "the API monitor entry card containers moved; re-derive this"
+    for tokens in entry_cards:
+        assert "min-w-0" in tokens, sorted(tokens)
     assert '<section className="flex min-w-0 flex-col gap-1.5">' in source
-    # Prompt and reply are unbounded user text: height-capped, scrollable, wrapped; read as tokens.
-    # The rounding is now conditional (pill for one line), so whitespace-pre-wrap marks the box.
     text_boxes = [
         set(literal.split())
         for literal in re.findall(r'"([^"\n]*)"', source)
@@ -52,11 +56,10 @@ def test_settings_monitor_link_can_shrink():
     assert "flex w-full min-w-0 items-center gap-3" in source
     assert '<span className="truncate text-sm font-semibold text-foreground">' in source
     assert '<span className="min-h-[1lh] truncate text-xs text-muted-foreground">' in source
-    # The monitor has a section of its own, not a card dropped among other sections.
     assert re.search(
         r'<SettingsSection\s+title=\{t\("settings\.resources\.liveMonitor\.apiTitle"\)\}', source
     ), "MonitorLink no longer renders its own titled SettingsSection"
-    # Where a page hides that heading (the API tab, #15467), the link must sit inside a titled section there.
+    # Where a page hides the heading (#15467), the link must sit in a titled section.
     for tsx in SETTINGS.rglob("*.tsx"):
         page = tsx.read_text(encoding = "utf-8")
         for use in re.finditer(r"<MonitorLink\b[^>]*\bhideHeading\b", page):
@@ -67,18 +70,36 @@ def test_settings_monitor_link_can_shrink():
             ), f"{tsx.name}: MonitorLink hides its heading outside a titled SettingsSection"
 
 
+def _divs_around(source, marker):
+    stack = []
+    for tag in re.finditer(r"<div\b[^>]*>|</div>", source[: source.index(marker)]):
+        text = tag.group(0)
+        if text == "</div>":
+            stack.pop()
+        elif not text.endswith("/>"):
+            classes = re.search(r'className="([^"]*)"', text)
+            stack.append(classes.group(1) if classes else "")
+    return stack
+
+
 def test_remote_access_card_can_shrink():
     source = REMOTE_ACCESS.read_text(encoding = "utf-8")
-    assert '<div className="flex min-w-0 items-start gap-3">' in source
-    assert '<div className="flex min-w-0 flex-col gap-0.5">' in source
-    # The URL box itself is the shared pill, which wraps rather than overflowing.
-    assert "<UrlPill url={url} />" in source
-    assert "block w-full break-all border" in URL_PILL.read_text(encoding = "utf-8")
-    assert "<RemoteUrlPanel url={status?.url ?? null} />" in source
+    assert re.search(r"<RemoteUrlPanel\b[^>]*\bstatus=\{status\}", source)
+    panel = source[source.index("function RemoteUrlPanel") :]
+    panel = panel[: panel.index("\n}\n")]
+    pill_use = re.search(r"<UrlPill\b[^>]*\burl=\{status\.url\}", panel)
+    assert pill_use, "the remote URL is no longer shown through UrlPill"
+    # A long URL wraps only if every flex row around the pill has min-w-0.
+    for classes in _divs_around(panel, pill_use.group()):
+        words = classes.split()
+        if "flex" in words and "flex-col" not in words:
+            assert "min-w-0" in words, f"the URL sits in a flex row that cannot shrink: {classes!r}"
+    pill = URL_PILL.read_text(encoding = "utf-8")
+    assert "block w-full break-all border" in pill
+    assert '"relative min-w-0"' in pill
 
 
 def test_embedding_model_controls_stack_on_the_narrowest_viewports():
-    # Follow the component, not a filename: the picker has moved tabs before.
     owners = [
         path
         for path in sorted(SETTINGS.rglob("*.tsx"))
@@ -90,8 +111,6 @@ def test_embedding_model_controls_stack_on_the_narrowest_viewports():
         str(path.relative_to(REPO))
         for path in owners
         if not (
-            # The quoted class string, whether it is the whole className or one argument of
-            # cn(...) beside a conditional class, which is how #12875 writes it.
             '"max-[360px]:flex-col max-[360px]:items-stretch max-[360px]:gap-3"'
             in (source := path.read_text(encoding = "utf-8"))
             and ("max-[360px]:w-full" in source or "max-[360px]:flex-1" in source)

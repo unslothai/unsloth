@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frontend-dist resolver in run.py, loaded via importlib so uvicorn and FastAPI are not imported."""
-
 import ast
 import importlib.util
 import os
@@ -16,8 +14,7 @@ _REPO_STUDIO_DIR = _RUN_PY.parent.parent
 
 
 def _load_helpers_only():
-    """Import just the resolver helpers from run.py, skipping server-side
-    imports (uvicorn, structlog, etc.)."""
+    """Skips run.py's uvicorn and structlog imports."""
     source = _RUN_PY.read_text(encoding = "utf-8")
     tree = ast.parse(source)
     keep = []
@@ -96,8 +93,6 @@ def test_resolver_falls_back_to_studio_home_site_packages(tmp_path, monkeypatch)
 
 
 def test_resolver_falls_back_via_editable_pth(tmp_path, monkeypatch):
-    """Simulates a `--local` install: dedicated venv with an editable .pth
-    pointing at a cloned repo owning the built dist."""
     studio_home = tmp_path / "studio_home"
     sp = studio_home / "unsloth_studio" / "lib" / "python3.13" / "site-packages"
     sp.mkdir(parents = True)
@@ -106,7 +101,7 @@ def test_resolver_falls_back_via_editable_pth(tmp_path, monkeypatch):
     repo_dist = repo_studio / "frontend" / "dist"
     repo_dist.mkdir(parents = True)
     (repo_dist / "index.html").write_text("<!doctype html>", encoding = "utf-8")
-    # mimics the MAPPING dict setuptools' editable install generator writes
+    # Mimics the MAPPING dict in setuptools' editable finder.
     finder = sp / "__editable___unsloth_0_0_0_finder.py"
     finder.write_text(
         "MAPPING: dict[str, str] = "
@@ -130,8 +125,7 @@ def test_iter_candidates_handles_missing_studio_home(tmp_path, monkeypatch):
 
 
 def test_resolver_falls_back_to_windows_layout_site_packages(tmp_path, monkeypatch):
-    """Pins the `Lib/site-packages` (capital L) Windows venv layout
-    alongside the POSIX `lib/python*/site-packages`."""
+    """Windows venvs use `Lib/site-packages` with a capital L."""
     studio_home = tmp_path / "studio_home"
     sp_dist = (
         studio_home / "unsloth_studio" / "Lib" / "site-packages" / "studio" / "frontend" / "dist"
@@ -147,13 +141,10 @@ def test_resolver_falls_back_to_windows_layout_site_packages(tmp_path, monkeypat
 
 
 def test_resolver_does_not_crash_on_non_dict_mapping_literal(tmp_path, monkeypatch):
-    """A finder whose MAPPING value is a set/list/non-dict literal (possible
-    if the regex matched a brace-delimited literal ast.literal_eval can parse)
-    must not AttributeError. The resolver should skip it and keep probing."""
     studio_home = tmp_path / "studio_home"
     sp = studio_home / "unsloth_studio" / "lib" / "python3.13" / "site-packages"
     sp.mkdir(parents = True)
-    # a set literal: literal_eval parses it, but .get() on it would raise
+    # literal_eval parses a set literal, but .get() on it would raise.
     (sp / "__editable___bad_0_0_0_finder.py").write_text(
         "MAPPING: dict[str, str] = {'studio', 'unsloth', 'unsloth_cli'}\n",
         encoding = "utf-8",
@@ -175,8 +166,6 @@ def test_resolver_does_not_crash_on_non_dict_mapping_literal(tmp_path, monkeypat
 
 
 def test_resolver_handles_multiline_mapping_dict(tmp_path, monkeypatch):
-    """A future setuptools/black reformat wrapping the MAPPING dict across
-    multiple lines must still parse and resolve. Locks in `[^}]*` + re.DOTALL."""
     studio_home = tmp_path / "studio_home"
     sp = studio_home / "unsloth_studio" / "lib" / "python3.13" / "site-packages"
     sp.mkdir(parents = True)
@@ -203,9 +192,7 @@ def test_resolver_handles_multiline_mapping_dict(tmp_path, monkeypatch):
 
 
 def test_systemexit_message_contains_actionable_fixes(tmp_path, monkeypatch):
-    """The user-facing recovery message is a contract: it must surface the
-    attempted paths and every concrete fix. Pin its structure so a refactor
-    doesn't drop one."""
+    """The recovery message must list the attempted paths and every concrete fix."""
     import os
     import sys
 
@@ -243,7 +230,6 @@ def test_systemexit_message_contains_actionable_fixes(tmp_path, monkeypatch):
 
 
 def _run_frontend_mount(*, tunnel_only, resolves):
-    """Slices the frontend-mount if out of run.py, so the abort-or-degrade branch runs for real."""
     import logging
 
     tree = ast.parse(_RUN_PY.read_text(encoding = "utf-8"))
@@ -259,6 +245,7 @@ def _run_frontend_mount(*, tunnel_only, resolves):
     )
     code = compile(ast.Module(body = [block], type_ignores = []), str(_RUN_PY), "exec")
     mounted = []
+    helpers = _load_helpers_only()
     ns = {
         "frontend_path": Path("/nonexistent/studio/frontend/dist"),
         "_serve_frontend": True,
@@ -267,7 +254,8 @@ def _run_frontend_mount(*, tunnel_only, resolves):
         "setup_frontend": lambda app, chosen, *, tunnel_only: (
             mounted.append((chosen, tunnel_only)) or True
         ),
-        "_missing_frontend_is_fatal": _load_helpers_only()["_missing_frontend_is_fatal"],
+        "_missing_frontend_is_fatal": helpers["_missing_frontend_is_fatal"],
+        "_studio_root": helpers["_studio_root"],
         "app": object(),
         "silent": True,
         "logger": logging.getLogger("test_frontend_resolution"),
@@ -286,13 +274,23 @@ def test_missing_frontend_is_fatal_everywhere_but_the_desktop_tunnel_path():
 
 
 def test_desktop_api_only_backend_starts_without_a_packaged_dist():
-    """The desktop spawns `studio --api-only` with no --frontend, and its
-    installer skips the frontend build, so a missing dist must not abort."""
+    """The desktop runs `studio --api-only` without a built frontend, so a missing dist must not abort."""
     assert _run_frontend_mount(tunnel_only = True, resolves = False) == []
 
 
 def test_a_missing_dist_still_aborts_a_web_ui_launch():
     with pytest.raises(SystemExit, match = "frontend build not found"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+
+
+def test_the_windows_message_names_the_launcher_that_is_there(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.cmd studio"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "unsloth.exe").write_bytes(b"MZ")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.exe studio"):
         _run_frontend_mount(tunnel_only = False, resolves = False)
 
 

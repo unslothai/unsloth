@@ -17,14 +17,7 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/**
- * Locks the nearest scrollable ancestor's scrollTop during a collapsible
- * animation so the page doesn't jump when content height changes.
- *
- * Unlike @assistant-ui/react's `useScrollLock`, this does NOT toggle
- * `scrollbar-width: none` on the container; hiding the scrollbar mid-animation
- * caused a visible flicker on tool-call collapsibles.
- */
+/** Never sets scrollbar-width none, which flickered. */
 export function useCollapseScrollLock(
   animatedElementRef: RefObject<HTMLElement | null>,
   animationDurationMs: number,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns ProfileChunk events into timed stacks; deltas can be negative, so sum them, never clamp."""
+"""ProfileChunk time deltas can be negative: sum them, never clamp."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ SYNTHETIC_FRAMES = frozenset({"(root)", "(program)", "(idle)", "(garbage collect
 
 DELTA_WALL_TOLERANCE = 0.02
 
-# At ~150 us sampling, short tasks give too few samples for a ranking; reported as `underpowered`.
 MIN_JS_SAMPLES_FOR_RANKING = 100
 
 
@@ -31,8 +30,7 @@ class CallFrame:
 
     @property
     def key(self) -> tuple[str, str, int, int]:
-        """Keyed on script id and source position, not name, which is often empty or collides when
-        minified."""
+        """Keyed by script id and position: minified names are often empty or collide."""
         return (self.function_name, self.script_id, self.line, self.column)
 
     @property
@@ -54,8 +52,6 @@ class Sample:
 
 @dataclass
 class CpuProfile:
-    """Accumulated V8 CPU profile for one profiled thread."""
-
     pid: int
     tid: int
     start_time: int
@@ -69,7 +65,6 @@ class CpuProfile:
     # Kept only to report clock skew against `ts`; never an anchor.
     declared_start_time: int = 0
     source: str = ""
-    # Exact stacks captured at instrumentation points, not sampled ones.
     trace_ids: dict[str, int] = field(default_factory = dict)
 
     @property
@@ -79,16 +74,13 @@ class CpuProfile:
         return self.start_time - self.declared_start_time
 
     def stack_for_sample_trace_id(self, sample_trace_id: int | str) -> list[CallFrame]:
-        """Exact stack of a tagged event via sampleTraceId, with none of the sampling error of short
-        windows."""
         node = self.trace_ids.get(str(sample_trace_id))
         if node is None:
             return []
         return self.stack(node)
 
     def stack(self, node_id: int) -> list[CallFrame]:
-        """Stops at a repeated node: a corrupt trace can hold a cyclic parent chain that hangs the
-        analysis."""
+        """Stops at a repeated node; a corrupt trace's cyclic parent chain would hang it."""
         out: list[CallFrame] = []
         seen: set[int] = set()
         cur: int | None = node_id
@@ -106,7 +98,7 @@ class CpuProfile:
         t0: int | None = None,
         t1: int | None = None,
     ) -> list[tuple[int, list[CallFrame]]]:
-        """The deliverable: (timestamp, stack) pairs, leaf first."""
+        """Stacks are leaf first."""
         return [(s.ts, self.stack(s.node_id)) for s in self.window(t0, t1)]
 
     def window(
@@ -123,7 +115,6 @@ class CpuProfile:
         t0: int | None = None,
         t1: int | None = None,
     ) -> dict[tuple[str, str, int, int], int]:
-        """Microseconds where a frame was the LEAF of the stack, by frame key."""
         out: dict[tuple[str, str, int, int], int] = {}
         for s in self.window(t0, t1):
             frame = self.nodes.get(s.node_id)
@@ -137,7 +128,6 @@ class CpuProfile:
         t0: int | None = None,
         t1: int | None = None,
     ) -> dict[tuple[str, str, int, int], int]:
-        """Microseconds where a frame appeared ANYWHERE on the stack."""
         out: dict[tuple[str, str, int, int], int] = {}
         for s in self.window(t0, t1):
             for frame in dict.fromkeys(self.stack(s.node_id)):
@@ -151,8 +141,6 @@ class CpuProfile:
         return None
 
     def assert_deltas_match_wall(self, tolerance: float = DELTA_WALL_TOLERANCE) -> dict[str, Any]:
-        """Deltas must sum to the profiled wall span; if not, every self time is off by an unknown
-        factor."""
         if not self.samples:
             raise CellFailure("cpuprofile_empty", "profile contained no samples")
         delta_sum = sum(s.delta for s in self.samples)
@@ -194,7 +182,7 @@ def _call_frame(raw: dict[str, Any]) -> CallFrame:
 
 
 def parse_cpu_profiles(trace: Trace) -> dict[str, CpuProfile]:
-    """Chunks sit on the V8 profiler thread, so they are matched by (pid, id), never by thread id."""
+    """Match chunks by (pid, id), never thread id: they sit on the V8 profiler thread."""
     profiles: dict[str, CpuProfile] = {}
     for e in trace.events:
         if e.get("name") != "Profile" or "cpu_profiler" not in str(e.get("cat", "")):
@@ -233,7 +221,6 @@ def parse_cpu_profiles(trace: Trace) -> dict[str, CpuProfile]:
             parent = raw.get("parent")
             if parent is not None:
                 prof.parents[nid] = int(parent)
-            # Some producers give `children` instead of `parent`.
             for child in raw.get("children") or ():
                 prof.parents.setdefault(int(child), nid)
 
@@ -265,7 +252,6 @@ def parse_cpu_profiles(trace: Trace) -> dict[str, CpuProfile]:
 
 
 def main_thread_profile(trace: Trace) -> CpuProfile:
-    """The CPU profile for the thread the renderer runs its main loop on."""
     pid, tid = trace.profiled_thread()
     profiles = parse_cpu_profiles(trace)
     for prof in profiles.values():
@@ -286,7 +272,6 @@ def rank_self_time(
     include_synthetic: bool = False,
     limit: int = 40,
 ) -> list[tuple[CallFrame, int]]:
-    """Leaf frames by self time, descending."""
     by_key = profile.self_time_us(t0, t1)
     frames: dict[tuple[str, str, int, int], CallFrame] = {}
     for f in profile.nodes.values():
@@ -310,7 +295,6 @@ def self_time_in_windows(
     include_synthetic: bool = False,
     limit: int = 40,
 ) -> tuple[list[tuple[CallFrame, int]], dict[str, Any]]:
-    """Check js_sample_count: synthetic V8 frames dominate short windows, so a few JS samples is noise."""
     totals: dict[tuple[str, str, int, int], int] = {}
     frames: dict[tuple[str, str, int, int], CallFrame] = {}
     js_samples = 0
@@ -350,7 +334,6 @@ def stacks_under(
     t0: int | None = None,
     t1: int | None = None,
 ) -> list[tuple[int, list[CallFrame]]]:
-    """Every sampled stack that contains a named function, leaf first."""
     out = []
     for ts, stack in profile.stacked_samples(t0, t1):
         if any(f.function_name == predicate_function_name for f in stack):
@@ -390,7 +373,6 @@ def iter_leaf_frames(
 
 
 def frames_matching(profile: CpuProfile, needles: Sequence[str]) -> list[CallFrame]:
-    """Every known frame whose function name contains any of `needles`."""
     out: list[CallFrame] = []
     seen: set[tuple[str, str, int, int]] = set()
     for f in profile.nodes.values():

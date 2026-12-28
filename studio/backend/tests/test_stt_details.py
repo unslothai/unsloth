@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""stt_details.normalize: audio.cpp ``/details`` answers (as the S4 spike recorded them) in seconds."""
-
 import pytest
 
 from core.inference import stt_details
@@ -33,7 +31,6 @@ def _moss(rate = 24000):
 
 
 def _seq(words, step = 0.5):
-    """``words`` back to back, ``step`` seconds each."""
     return [{"start": i * step, "end": i * step + step, "word": w} for i, w in enumerate(words)]
 
 
@@ -101,7 +98,7 @@ def test_word_grouping_splits_on_a_pause_a_long_run_and_a_sentence_end():
         "the great work is still done by patience, courage,",
         "memory and care.",
     ]
-    # CJK words run together; a CJK word next to a Latin one keeps its space. Korean keeps spaces.
+    # CJK words run together, except beside Latin words; Korean keeps spaces.
     assert (
         stt_details.group_words(_seq(["你好", "世界", "AI", "。"]))[0]["text"] == "你好世界 AI 。"
     )
@@ -177,16 +174,22 @@ def test_plain_text_and_nemotron_sub_word_spans_never_replace_text(payload, fami
     assert stt_details.normalize(payload, family, 16000) == {"text": text, "language": None}
 
 
+def test_requested_sub_word_spans_stay_words_and_never_become_segments():
+    payload = _payload(_seq(["f", "ever", "ed"]), "fevered")
+    result = stt_details.normalize(payload, "nemotron_asr", 16000, requested = True)
+    assert result["text"] == "fevered" and len(result["words"]) == 3
+    assert "segments" not in result
+
+
 @pytest.mark.parametrize("split", [["你好", "世界"], ["你", "好", "世", "界"]])
 def test_cjk_text_keeps_its_punctuation_through_alignment(split):
-    # Qwen3-ASR's punctuated Chinese has no spaces; the aligner splits it into words.
+    # Qwen3-ASR's Chinese has no spaces; the aligner splits it into words.
     result = stt_details.normalize(_payload(_seq(split, 0.3), "你好，世界。"), "qwen3_asr", 16000)
     assert result["text"] == "你好，世界。" and result["segments"][0]["text"] == "你好，世界。"
 
 
 def test_spans_come_back_in_time_order_whatever_order_the_runtime_used():
-    """A diarized answer grouped per speaker left segments out of order, and the player's binary
-    search and paragraph merge both assume time order."""
+    """The player's binary search and merge assume spans are in time order."""
     payload = {
         "text": "a b c",
         "sample_rate": 16000,
@@ -203,3 +206,75 @@ def test_spans_come_back_in_time_order_whatever_order_the_runtime_used():
     result = stt_details.normalize(payload, "moss_transcribe_diarize", 16000)
     assert [s["start"] for s in result["segments"]] == [0.0, 2.0, 5.0]
     assert [w["word"] for w in result["words"]] == ["a", "b"]
+
+
+_INTERRUPTION = (
+    ("S01", 0, 96000, "I recommend approval."),
+    ("S02", 24000, 48000, "I object."),
+)
+
+
+@pytest.mark.parametrize("family", ["moss_transcribe_diarize", "vibevoice_asr"])
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("with_segments", [True, False])
+def test_an_interruption_inside_a_turn_keeps_its_own_speaker(family, order, with_segments):
+    """Both turns overlap the whole interruption, so overlap alone cannot pick the speaker."""
+    spans = [
+        {"start_sample": start, "end_sample": end, "text": text}
+        for _, start, end, text in _INTERRUPTION[::order]
+    ]
+    turns = [
+        {**span, "speaker_id": speaker}
+        for span, (speaker, *_) in zip(spans, _INTERRUPTION[::order])
+    ]
+    payload = {"text": "", "speaker_turns": turns, "sample_rate": 24000}
+    if with_segments:
+        payload["segments"] = spans
+    result = stt_details.normalize(payload, family, 24000)
+    assert [(s["text"], s["speaker"]) for s in result["segments"]] == [
+        ("I recommend approval.", "S01"),
+        ("I object.", "S02"),
+    ]
+    assert result["speaker_ids"] == ["S01", "S02"]
+
+
+def test_an_interruption_across_two_turns_of_the_other_speaker_keeps_its_own_speaker():
+    """MOSS's spans for a live interruption."""
+    spoken = [
+        ("S01", 5600, 101440, "So I recommend approving the budget."),
+        ("S02", 69440, 123360, "I strongly object to this plan."),
+        ("S01", 101440, 156480, "And that we start hiring in March."),
+    ]
+    spans = [{"start_sample": a, "end_sample": b, "text": text} for _, a, b, text in spoken]
+    payload = {
+        "segments": spans,
+        "speaker_turns": [{**span, "speaker_id": s} for span, (s, *_) in zip(spans, spoken)],
+        "sample_rate": 16000,
+    }
+    result = stt_details.normalize(payload, "moss_transcribe_diarize", 16000)
+    assert [s["speaker"] for s in result["segments"]] == ["S01", "S02", "S01"]
+
+
+@pytest.mark.parametrize("with_segments", [True, False])
+def test_two_speakers_saying_the_same_words_at_once_keep_their_own_speakers(with_segments):
+    span = {"start_sample": 0, "end_sample": 24000, "text": "Yes."}
+    payload = {
+        "speaker_turns": [{**span, "speaker_id": "S01"}, {**span, "speaker_id": "S02"}],
+        "sample_rate": 24000,
+    }
+    if with_segments:
+        payload["segments"] = [span, dict(span)]
+    result = stt_details.normalize(payload, "moss_transcribe_diarize", 24000)
+    assert [s["speaker"] for s in result["segments"]] == ["S01", "S02"]
+    assert result["speaker_ids"] == ["S01", "S02"]
+
+
+def test_an_unpaired_segment_on_two_speakers_span_falls_back_to_overlap():
+    span = {"start_sample": 0, "end_sample": 24000, "text": "Yes."}
+    payload = {
+        "segments": [span],
+        "speaker_turns": [{**span, "speaker_id": "S01"}, {**span, "speaker_id": "S02"}],
+        "sample_rate": 24000,
+    }
+    result = stt_details.normalize(payload, "moss_transcribe_diarize", 24000)
+    assert result["segments"][0]["speaker"] == "S01"

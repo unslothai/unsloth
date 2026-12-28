@@ -48,6 +48,15 @@ def _sarvam_quant(**overrides):
     return quant
 
 
+try:
+    from transformers.quantizers.quantizers_utils import should_convert_module
+except ImportError:  # transformers 4.x
+    should_convert_module = None
+needs_skip_list_rule = pytest.mark.skipif(
+    should_convert_module is None,
+    reason = "this transformers has no should_convert_module, whose reading of the skip list is tested here",
+)
+
 # transformers 4.x only has dynamic block fp8, so the rewrite is skipped there.
 needs_per_tensor_fp8 = pytest.mark.skipif(
     not _transformers_accepts_fp8_plan(
@@ -57,9 +66,8 @@ needs_per_tensor_fp8 = pytest.mark.skipif(
 )
 
 
+@needs_skip_list_rule
 def test_plan_maps_sarvam_block_to_static_per_tensor_fp8():
-    from transformers.quantizers.quantizers_utils import should_convert_module
-
     plan = modelopt_fp8_plan(SimpleNamespace(quantization_config = _sarvam_quant()))
     skip = plan.pop("modules_to_not_convert")
     assert plan == {"quant_method": "fp8", "weight_block_size": None, "activation_scheme": "static"}
@@ -67,13 +75,12 @@ def test_plan_maps_sarvam_block_to_static_per_tensor_fp8():
     assert should_convert_module("model.layers.0.self_attn.q_proj", skip)
 
 
+@needs_skip_list_rule
 def test_plan_accepts_hf_quant_config_spelling_and_weight_only():
     legacy = {
         "quant_method": "modelopt",
         "quantization": {"quant_algo": "FP8", "exclude_modules": ["lm_head", "mlp.gate"]},
     }
-    from transformers.quantizers.quantizers_utils import should_convert_module
-
     plan = modelopt_fp8_plan(SimpleNamespace(quantization_config = legacy))
     skip = plan["modules_to_not_convert"]
     assert not should_convert_module("lm_head", skip)
@@ -499,7 +506,8 @@ def test_a_declined_modelopt_format_still_refuses_to_load_in_process(tmp_path):
     )
     LlamaForCausalLM(config).save_pretrained(tmp_path)
     raw = json.loads((tmp_path / "config.json").read_text())
-    raw["quantization_config"] = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
+    # A ModelOpt algorithm neither loader takes (FP8 -> modelopt_fp8, NVFP4 -> modelopt_nvfp4 since #17848).
+    raw["quantization_config"] = {"quant_method": "modelopt", "quant_algo": "W4A8_AWQ"}
     (tmp_path / "config.json").write_text(json.dumps(raw))
     code = f"""
 import os
@@ -591,6 +599,52 @@ def test_task_heads_stay_out_of_the_rewritten_plan_only_for_task_loads():
     assert "modules_to_not_convert" not in other.quantization_config
 
 
+@pytest.mark.parametrize("as_dict", [True, False])
+def test_fresh_task_heads_stay_out_of_a_4bit_checkpoint(as_dict):
+    from transformers import (
+        AutoModelForCausalLM,
+        AutoModelForSequenceClassification,
+        AutoModelForTokenClassification,
+    )
+    from unsloth.models.modelopt_fp8 import keep_task_heads_out_of_bnb
+
+    def config(
+        skip,
+        architecture = "Qwen3ForCausalLM",
+        method = "bitsandbytes",
+    ):
+        quant = {"quant_method": method, "load_in_4bit": True, "llm_int8_skip_modules": skip}
+        return SimpleNamespace(
+            architectures = [architecture],
+            quantization_config = quant if as_dict else SimpleNamespace(**quant),
+        )
+
+    def skipped(config):
+        quant = config.quantization_config
+        return quant["llm_int8_skip_modules"] if as_dict else quant.llm_int8_skip_modules
+
+    for auto_model in (AutoModelForSequenceClassification, AutoModelForTokenClassification):
+        loaded = config(["lm_head"])
+        assert keep_task_heads_out_of_bnb(loaded, auto_model)
+        assert keep_task_heads_out_of_bnb(loaded, auto_model)
+        assert skipped(loaded) == [
+            "lm_head",
+            "score",
+            "classifier",
+            "classification_head",
+            "qa_outputs",
+        ]
+    for untouched, auto_model in (
+        (config(["lm_head"]), AutoModelForCausalLM),
+        (config(["lm_head"], "Qwen3ForSequenceClassification"), AutoModelForSequenceClassification),
+        (config(["lm_head"], method = "gptq"), AutoModelForSequenceClassification),
+        (config(None), AutoModelForSequenceClassification),
+    ):
+        before = skipped(untouched)
+        assert not keep_task_heads_out_of_bnb(untouched, auto_model)
+        assert skipped(untouched) == before
+
+
 @pytest.mark.parametrize(
     "task",
     [
@@ -644,6 +698,7 @@ def test_both_loaders_keep_task_heads_out_of_the_rewrite():
     )
     vision_source = inspect.getsource(vision.FastBaseModel.from_pretrained)
     assert "keep_task_heads_unquantized(auto_config, auto_model, model_class)" in vision_source
+    assert "keep_task_heads_out_of_bnb(auto_config, auto_model, model_class)" in vision_source
 
 
 @needs_per_tensor_fp8
@@ -809,8 +864,6 @@ def test_a_reused_config_keeps_the_scale_renaming():
 
 @needs_per_tensor_fp8
 def test_modelopt_ignore_globs_keep_fnmatch_meaning():
-    from transformers.quantizers.quantizers_utils import should_convert_module
-
     quant = _sarvam_quant()
     quant["ignore"] = ["lm_head", "backbone.layers.16*", "*embed_tokens*", "visual*"]
     patterns = modelopt_fp8_plan(SimpleNamespace(quantization_config = quant))[
@@ -952,9 +1005,8 @@ def test_save_keeps_transformers_fp8_scale_names():
     assert model._weight_conversions == [other]
 
 
+@needs_skip_list_rule
 def test_exact_ignore_names_keep_their_module_boundary():
-    from transformers.quantizers.quantizers_utils import should_convert_module
-
     skip = modelopt_fp8_plan(
         SimpleNamespace(quantization_config = _sarvam_quant(ignore = ["model.layers.1", "lm_head"]))
     )["modules_to_not_convert"]
@@ -964,9 +1016,8 @@ def test_exact_ignore_names_keep_their_module_boundary():
     assert not should_convert_module("lm_head", skip)
 
 
+@needs_skip_list_rule
 def test_vlm_ignore_globs_follow_the_instantiated_names():
-    from transformers.quantizers.quantizers_utils import should_convert_module
-
     config = SimpleNamespace(
         quantization_config = _sarvam_quant(ignore = ["visual*", "lm_head"]),
         model_type = "qwen2_5_vl",
@@ -1011,12 +1062,16 @@ def test_standalone_hf_quant_config_is_rewritten(tmp_path):
     assert method == "fp8" and config.quantization_config["quant_method"] == "fp8"
     assert hasattr(config, UNSLOTH_MODELOPT_KEY_MAPPING_ATTR)
 
-    for other in (nvfp4, plain):
-        config = AutoConfig.from_pretrained(str(other))
-        _, _, method = check_and_disable_bitsandbytes_loading(
-            config, load_in_4bit = False, verbose = False
-        )
-        assert method is None and getattr(config, "quantization_config", None) is None
+    config = AutoConfig.from_pretrained(str(plain))
+    _, _, method = check_and_disable_bitsandbytes_loading(config, load_in_4bit = False, verbose = False)
+    assert method is None and getattr(config, "quantization_config", None) is None
+
+    # NVFP4 takes the compressed-tensors NVFP4A16 rewrite (modelopt_nvfp4.py), never the fp8 one.
+    config = AutoConfig.from_pretrained(str(nvfp4))
+    _, _, method = check_and_disable_bitsandbytes_loading(config, load_in_4bit = False, verbose = False)
+    assert method == "compressed-tensors"
+    assert config.quantization_config["format"] == "nvfp4-pack-quantized"
+    assert not hasattr(config, UNSLOTH_MODELOPT_KEY_MAPPING_ATTR)
 
     # vLLM reads ModelOpt itself, but load_in_4bit must still drop so bnb is not requested.
     config = AutoConfig.from_pretrained(str(fp8))

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Layer split tried after companion split, only when the one-card plan offloads the denoiser; one
-card, Keep multiple models loaded and kill switches keep the current plan unchanged; engine is
-stubbed until it lands."""
+"""Layer split planning, tried after the companion split when the one-card plan offloads the denoiser."""
 
 from __future__ import annotations
 
@@ -17,19 +15,15 @@ LAYER_SPLIT_ENV = "UNSLOTH_DIFFUSION_LAYER_SPLIT"
 _TE_ROLE = "text_encoder"
 _DIT_ROLE = "dit"
 _DENOISER_OFFLOAD_POLICIES = ("model", "sequential", "streaming")
-# A block-only secondary holds one block's working set (B200 1024px: 0.6 GiB klein-4B, 1.2 GiB FLUX.2-dev):
-# priced as twice the largest block, at least 1 GiB, never above the plan's denoise headroom.
+# A block-only secondary holds one block's working set, priced as twice the largest block, at least 1 GiB.
 _WORKING_SET_BLOCKS = 2
 _WORKING_SET_MIN_MIB = 1024
-_TE_ONLY_HEADROOM_MIB = (
-    1024  # diffusion_multigpu.TEXT_ENCODER_HEADROOM_MIB: an encoder-only phase on a card
-)
+FIT_DECLINE = "layer split does not fit the selected cards"
+_TE_ONLY_HEADROOM_MIB = 1024  # keep in sync with diffusion_multigpu.TEXT_ENCODER_HEADROOM_MIB
 
 
 def secondary_reserve_mib() -> int:
-    """ComfyUI's per-card floor (``minimum_inference_memory``: 0.8 GiB + EXTRA_RESERVED_VRAM, 400 MiB on Linux, 600 MiB
-    on Windows plus 100 MiB on a 16 GB+ card, taken here unconditionally) for a card that only runs blocks. The primary
-    keeps Studio's base overhead when that is larger."""
+    """MiB; ComfyUI's per-card floor (minimum_inference_memory + EXTRA_RESERVED_VRAM) for a block-only card."""
     return 800 + (700 if sys.platform == "win32" else 400)
 
 
@@ -42,7 +36,6 @@ def block_working_set_mib(
 
 
 def layer_split_mode() -> str:
-    """``off`` / ``auto`` (default) / ``force``; off whenever the whole multi-GPU lever is off."""
     from .diffusion_layer_split import layer_split_mode as engine_mode
     return engine_mode()
 
@@ -70,8 +63,7 @@ class LayerSplit:
     card_reserve_mib: tuple[tuple[int, int], ...] = ()
 
     def working_mib(self, ordinal: int) -> tuple[int, int]:
-        """(activation working set, fixed reserve) the plan held on card ``ordinal`` beside its weights, at the default
-        request. A request larger than that scales the first only."""
+        """(activation working set, fixed reserve) at the default request; a larger request scales only the first."""
         required = dict(self.card_required_mib).get(ordinal, 0)
         weights = dict(self.card_weights_mib).get(ordinal, 0)
         reserve = dict(self.card_reserve_mib).get(ordinal, 0)
@@ -79,7 +71,7 @@ class LayerSplit:
 
     @property
     def boundaries(self) -> int:
-        """Device crossings per pass of every denoiser, the return of the output to the primary included."""
+        """Device crossings per pass of every denoiser, including the output's return to the primary."""
         out = 0
         for name in dict.fromkeys(r.denoiser for r in self.ranges):
             path = [
@@ -114,15 +106,14 @@ class LayerSplit:
 
 @dataclasses.dataclass(frozen = True)
 class DenoiserLayout:
-    """Storage MiB of one denoiser: ``stem`` (everything outside the sequential blocks) and each block in order."""
+    """stem is everything outside the sequential blocks; blocks are in forward order."""
 
     stem_mib: int
     block_mib: tuple[int, ...]
 
 
 def _partition(blocks: Sequence[int], capacities: Sequence[int]) -> Optional[list[int]]:
-    """Cut points (len(capacities) + 1, first 0, last len(blocks)) of a contiguous partition with part i <= capacity i,
-    proportional to the capacities when that fits, else greedy first-fit. None when nothing fits."""
+    """Contiguous cut points (len(capacities) + 1): proportional when that fits, else greedy; None if nothing fits."""
     n = len(blocks)
     total = sum(blocks)
     cap_sum = sum(max(0, c) for c in capacities)
@@ -168,10 +159,7 @@ _SEARCH_BUDGET = 200_000
 def _search_cuts(
     layouts: Sequence[Sequence[int]], capacities: Sequence[int]
 ) -> Optional[list[list[int]]]:
-    """Cut points for several denoisers sharing the cards, by backtracking: each denoiser contiguous over the cards in
-    order, at least one keeping a block off the primary (a denoiser wholly on the primary is placed there unsplit),
-    each card's parts within its capacity. The fallback when cutting each denoiser in turn by proportion leaves a later one no fit.
-    None when nothing fits within the search budget."""
+    """Backtracking joint cuts for denoisers sharing cards; None when nothing fits or the search budget runs out."""
     k = len(capacities)
     prefixes = []
     for blocks in layouts:
@@ -227,15 +215,7 @@ def plan_layer_split(
     secondary_overhead_mib: Optional[int] = None,
     working_set_mib: Optional[int] = None,
 ) -> tuple[Optional[LayerSplit], str]:
-    """Pure decision: ``(LayerSplit, reason)`` or ``(None, decline reason)``.
-
-    ``card_limits`` maps every usable card (the primary included) to its resident limit. Fewest cards first: the
-    primary, then the secondaries by limit (largest first). ``phase_headroom_mib`` = ``(encode, denoise, decode)``.
-
-    The primary holds the stems, the VAE, the latents and the activation peak: it is charged the plan's full headroom
-    and ``max(overhead_mib, secondary reserve)``. A secondary runs blocks only: one block's working set
-    (``working_set_mib``, default :func:`block_working_set_mib`) plus ``secondary_overhead_mib`` (default
-    :func:`secondary_reserve_mib`), and the encode headroom when the text encoders live there."""
+    """Pure decision: (LayerSplit, reason) or (None, decline reason); tries the fewest cards first."""
     if primary not in card_limits:
         return None, "primary card limit unknown"
     if not denoisers or any(not d.block_mib for d in denoisers.values()):
@@ -268,7 +248,7 @@ def plan_layer_split(
     best_shortfall: Optional[int] = None
     for k in range(2, len(secondaries) + 2):
         cards = [primary, *secondaries[: k - 1]]
-        # TE home: last card first, primary last; streaming the TE from host (one paged encode per prompt) is the last resort
+        # Text encoder home: last card first, primary last; streaming from host is the last resort.
         te_homes = (
             [(o, False) for o in reversed(cards)] + [(None, True)] if te_mib else [(None, False)]
         )
@@ -299,7 +279,7 @@ def plan_layer_split(
                 )
                 n = len(layout.block_mib)
                 if cuts is not None and n > 1 and cuts[1] == n:
-                    # the cut rounded every block onto the primary, which the engine refuses: move its last block to the furthest card with room
+                    # The engine refuses a cut with every block on the primary: move the last block to the furthest card with room.
                     room = [
                         c
                         for c in range(len(cards) - 1, 0, -1)
@@ -336,7 +316,7 @@ def plan_layer_split(
             if te_home is not None:
                 used.add(te_home)
             if len(used) < 2:
-                continue  # everything landed on the primary: no split needed (and the caller only asks when it is)
+                continue  # everything landed on the primary: no split needed
             required = {
                 o: card_limits[o] - caps[i] + (caps[i] - remaining[i])
                 for i, o in enumerate(cards)
@@ -369,7 +349,7 @@ def plan_layer_split(
             - max(denoise, decode, encode if te_mib else 0)
             - (k - 1) * working
         )
-        # the text encoders can always stream from host memory, so they do not count against the cards
+        # Text encoders can always stream from host memory, so they do not count against the cards.
         shortfall = need_total - te_mib - available
         best_shortfall = shortfall if best_shortfall is None else min(best_shortfall, shortfall)
     shortfall_text = (
@@ -378,7 +358,7 @@ def plan_layer_split(
         else "no cut of the blocks fits every card"
     )
     return None, (
-        f"layer split does not fit the selected cards ({need_total - te_mib} MiB of denoiser and VAE weights with "
+        f"{FIT_DECLINE} ({need_total - te_mib} MiB of denoiser and VAE weights with "
         f"the text encoders streamed, {shortfall_text} after the per-card reserves and "
         f"{max(denoise, decode, encode if te_mib else 0)} MiB "
         f"of activations on cuda:{primary})"
@@ -386,8 +366,7 @@ def plan_layer_split(
 
 
 def split_blocks(module: Any) -> Optional[list[tuple[str, Any]]]:
-    """The denoiser's repeated blocks in forward order as ``(qualified name, module)`` (the engine's own list, so a
-    plan's indices name the blocks it places); None when the engine cannot cut this denoiser."""
+    """The engine's own block list, so plan indices name the blocks it places; None when it cannot cut."""
     from .diffusion_layer_split import find_blocks, layer_split_refusal
     try:
         if layer_split_refusal(module, step_cache_ok = True) is not None:
@@ -398,7 +377,6 @@ def split_blocks(module: Any) -> Optional[list[tuple[str, Any]]]:
 
 
 def engine_available() -> bool:
-    """Whether the layer split engine can run here (CUDA torch)."""
     try:
         import torch
         return bool(torch.cuda.is_available())
@@ -417,8 +395,7 @@ def place_layer_split(
     split: LayerSplit,
     logger: Any = None,
 ) -> dict:
-    """Place every block range on its card, the stems and non-TE companions on ``primary``, the text encoders on
-    ``split.text_encoders_card``, and install the device-crossing hooks. Raises on failure."""
+    """Stems and non-TE companions go on primary; raises on failure."""
     import torch
 
     from . import diffusion_multigpu as mg
@@ -496,7 +473,7 @@ def place_layer_split(
 
 
 def undo_layer_split(pipe: Any) -> None:
-    """Remove the crossing hooks a (partial) ``place_layer_split`` installed. Never raises."""
+    """Also cleans up a partial place_layer_split; never raises."""
     from . import diffusion_multigpu as mg
     from .diffusion_layer_split import undo_layer_split as engine_undo
 
@@ -540,8 +517,7 @@ UNIFIED_DECLINE = "unified memory"
 
 
 def _rocm_card_unified(ordinal: int) -> Optional[bool]:
-    """True for a ROCm APU (Strix Halo / Point, Phoenix: the GPU's memory is the host's), False for a discrete card,
-    None when unreadable. Studio's own classifier (the driver's integrated flag, then the gfx target)."""
+    """True for a ROCm APU (GPU memory is the host's), False for a discrete card, None when unreadable."""
     try:
         import torch
 
@@ -565,8 +541,7 @@ def note_unified_primary(
     selection: Any,
     logger: Any = None,
 ) -> None:
-    """``refine_plan_for_multigpu`` stopped on a unified-memory primary: on ROCm say why in the layer split status (a
-    multi-APU selection is otherwise silent). CUDA keeps today's silent no-op."""
+    """Records the decline on ROCm only; CUDA stays silent."""
     if selection is None or layer_split_mode() == "off" or not _is_rocm():
         return
     _record_decline(pipe, _unified_reason((int(selection.primary),)), logger)
@@ -575,9 +550,7 @@ def note_unified_primary(
 def _rocm_discrete_secondaries(
     pipe: Any, primary: int, secondaries: Sequence[int], logger: Any
 ) -> Optional[tuple[int, ...]]:
-    """ROCm: the secondaries a split may use (discrete cards); None after recording a decline. A unified primary
-    declines (its blocks and the host share one pool); a unified secondary is dropped (its blocks would sit in host
-    memory). An unreadable card is kept: the per-card budgets below still price it."""
+    """Unified cards share host memory, so blocks there save nothing; unreadable cards are kept."""
     if _rocm_card_unified(primary) is True:
         _record_decline(pipe, _unified_reason((int(primary),)), logger)
         return None
@@ -596,7 +569,7 @@ def _rocm_discrete_secondaries(
 
 
 def plan_offloads_denoiser(plan: Any) -> bool:
-    """The one-card plan pages the denoiser's weights per call (what a layer split exists to remove)."""
+    """The one-card plan pages the denoiser's weights per call."""
     policy = getattr(plan, "offload_policy", "none")
     if policy in _DENOISER_OFFLOAD_POLICIES:
         return True
@@ -636,7 +609,6 @@ def _denoiser_layouts(pipe: Any) -> Optional[dict[str, DenoiserLayout]]:
 
 
 def _layout_refusal(pipe: Any) -> str:
-    """The engine's reason the first unsplittable denoiser of ``pipe`` cannot be cut (for the decline status)."""
     from .diffusion_layer_split import layer_split_refusal
     from .diffusion_multigpu import DENOISER_ATTRS
 
@@ -662,8 +634,10 @@ def _backend_cards(
     primary: int,
     secondaries: Sequence[int],
     logger: Any = None,
+    *,
+    guard: bool = True,
 ) -> tuple[tuple[int, ...], Optional[str]]:
-    """``(secondaries the engaged attention backend runs on, that backend)``; a card of unknown capability is kept."""
+    """(secondaries the attention backend runs on, that backend); a card of unknown capability is kept."""
     from . import diffusion_multigpu as mg
 
     backend = None
@@ -677,7 +651,7 @@ def _backend_cards(
                 break
     cards = tuple(int(o) for o in secondaries)
     if _is_rocm():
-        return _rocm_backend_cards(pipe, primary, cards, logger)
+        return _rocm_backend_cards(pipe, primary, cards, logger, guard = guard)
     if backend is None:
         return cards, None
     need = mg._capability(primary)
@@ -707,6 +681,61 @@ def _denoiser_dtype(module: Any) -> Any:
         return None
 
 
+def _probe_dtype(dtype: Any) -> Any:
+    return dtype if str(dtype) in _PROBE_DTYPES else None
+
+
+def _projection_dtype(proj: Any) -> Any:
+    registry = getattr(proj, "_diffusers_hook", None)
+    get_hook = getattr(registry, "get_hook", None)
+    if callable(get_hook):
+        with contextlib.suppress(Exception):
+            dtype = _probe_dtype(getattr(get_hook("layerwise_casting"), "compute_dtype", None))
+            if dtype is not None:
+                return dtype
+    for dtype in (
+        getattr(proj, "compute_dtype", None),
+        getattr(getattr(proj, "weight", None), "dtype", None),
+        getattr(getattr(proj, "bias", None), "dtype", None),
+    ):
+        dtype = _probe_dtype(dtype)
+        if dtype is not None:
+            return dtype
+    return None
+
+
+def _attention_dtype(module: Any) -> Any:
+    # Only to_q / to_qkv: MiniMax-H3 proj_in and Krea-2 / FLUX.3 norm_q/norm_k stay fp32 under bf16 attention.
+    with contextlib.suppress(Exception):
+        for sub in module.modules():
+            proj = getattr(sub, "to_q", None)
+            if proj is None:
+                proj = getattr(sub, "to_qkv", None)
+            if proj is None:
+                continue
+            dtype = _projection_dtype(proj)
+            if dtype is not None:
+                return dtype
+    return None
+
+
+def _unpinned_param_dtype(module: Any) -> Any:
+    # diffusers' ModelMixin.dtype rule: skip _keep_in_fp32_modules.
+    keep = tuple(getattr(module, "_keep_in_fp32_modules", None) or ())
+    with contextlib.suppress(Exception):
+        for name, param in module.named_parameters():
+            if keep and any(k in name for k in keep):
+                continue
+            dtype = _probe_dtype(param.dtype)
+            if dtype is not None:
+                return dtype
+    return None
+
+
+def _module_compute_dtype(module: Any) -> Any:
+    return _attention_dtype(module) or _unpinned_param_dtype(module)
+
+
 def _rocm_flash_runs_on(ordinal: int, dtype: Any) -> bool:
     try:
         from types import SimpleNamespace
@@ -726,34 +755,67 @@ _PROBE_DTYPES = ("torch.float16", "torch.bfloat16", "torch.float32")
 
 
 def _rocm_attention_dtype(pipe: Any) -> Any:
-    """The compute dtype the SDPA probe should run at: the denoiser's, else the pipeline's; None (the probe's fp16
-    default) when only a quantized storage dtype is readable."""
     from . import diffusion_multigpu as mg
 
-    for name in mg.DENOISER_ATTRS:
-        module = getattr(pipe, name, None)
-        if module is not None:
-            dtype = _denoiser_dtype(module)
-            if str(dtype) in _PROBE_DTYPES:
-                return dtype
-    dtype = getattr(pipe, "dtype", None)
-    return dtype if str(dtype) in _PROBE_DTYPES else None
+    modules = [m for m in (getattr(pipe, n, None) for n in mg.DENOISER_ATTRS) if m is not None]
+    for module in modules:
+        dtype = _module_compute_dtype(module)
+        if dtype is not None:
+            return dtype
+    dtype = _probe_dtype(getattr(pipe, "dtype", None))
+    if dtype is not None:
+        return dtype
+    for module in modules:
+        dtype = _probe_dtype(_denoiser_dtype(module))
+        if dtype is not None:
+            return dtype
+    return None
 
 
-def _rocm_sdpa_math_only(ordinal: int, dtype: Any) -> bool:
-    """diffusion_attention's per-device SDPA probe: True only when math ran and every fused kernel refused on this
-    card at this dtype (an unanswered probe is False)."""
+def _rocm_sdpa_math_only(
+    ordinal: int,
+    dtype: Any,
+    *,
+    read_only: bool = False,
+) -> bool:
+    """True only if math SDPA ran and all fused kernels refused on this card and dtype; unanswered probes are False."""
     try:
         from types import SimpleNamespace
 
-        from .diffusion_attention import sdpa_math_only
-        return bool(
-            sdpa_math_only(
-                SimpleNamespace(device = "cuda", torch_device = f"cuda:{int(ordinal)}", dtype = dtype)
+        from .diffusion_attention import read_only_sdpa_probe, sdpa_math_only
+        with read_only_sdpa_probe() if read_only else contextlib.nullcontext():
+            return bool(
+                sdpa_math_only(
+                    SimpleNamespace(device = "cuda", torch_device = f"cuda:{int(ordinal)}", dtype = dtype)
+                )
             )
-        )
     except Exception:  # noqa: BLE001
         return False
+
+
+def _rocm_fused_sdpa_kernels(ordinal: int, dtype: Any) -> Optional[tuple[str, ...]]:
+    try:
+        from types import SimpleNamespace
+
+        from .diffusion_attention import (
+            _SDPA_SUBQUADRATIC,
+            _is_cuda_rocm,
+            _rocm_guard_allowed,
+            _sdpa_capability,
+            read_only_sdpa_probe,
+        )
+
+        if not _is_cuda_rocm(SimpleNamespace(device = "cuda")) or not _rocm_guard_allowed():
+            return None
+        with read_only_sdpa_probe():
+            available = _sdpa_capability(
+                SimpleNamespace(device = f"cuda:{int(ordinal)}", dtype = dtype)
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    if not available:
+        return None
+    return tuple(k for k in available if k in _SDPA_SUBQUADRATIC)
 
 
 def _rocm_drop_math_only(
@@ -761,32 +823,61 @@ def _rocm_drop_math_only(
     primary: int,
     cards: tuple[int, ...],
     logger: Any = None,
+    *,
+    guard: bool = True,
 ) -> tuple[int, ...]:
-    """Drop a secondary whose native SDPA is math-only when the primary's is not: the plan's activation figures were
-    priced for the primary's fused kernel, and math SDPA materialises the full score matrix on the card running the
-    block. A math-only primary priced that peak already, so cards matching it are kept."""
+    """Drops cards math-only when the primary is not (plan priced for fused SDPA) or sharing no fused kernel."""
     if not cards:
         return cards
     dtype = _rocm_attention_dtype(pipe)
     if _rocm_sdpa_math_only(primary, dtype):
         return cards
-    dropped = tuple(o for o in cards if _rocm_sdpa_math_only(o, dtype))
+    dropped = tuple(o for o in cards if _rocm_sdpa_math_only(o, dtype, read_only = True))
+    mismatched: list[int] = []
+    common = _rocm_fused_sdpa_kernels(primary, dtype)
+    if common:
+        for o in cards:
+            if o in dropped:
+                continue
+            fused = _rocm_fused_sdpa_kernels(o, dtype)
+            if fused is None:
+                continue
+            if any(k in fused for k in common):
+                common = tuple(k for k in common if k in fused)
+            else:
+                mismatched.append(o)
+        dropped = tuple(o for o in cards if o in dropped or o in mismatched)
     if dropped and logger is not None:
         logger.info(
             "diffusion.multigpu: layer split skips %s (%s at %s)",
             ", ".join(f"cuda:{o}" for o in dropped),
-            MATH_ONLY_DECLINE,
+            "no fused SDPA kernel shared with the primary" if mismatched else MATH_ONLY_DECLINE,
             dtype,
         )
-    return tuple(o for o in cards if o not in dropped)
+    kept = tuple(o for o in cards if o not in dropped)
+    if kept and guard:
+        _rocm_guard_common_sdpa(primary, kept, dtype, logger)
+    return kept
+
+
+def _rocm_guard_common_sdpa(
+    primary: int,
+    cards: Sequence[int],
+    dtype: Any,
+    logger: Any = None,
+) -> None:
+    with contextlib.suppress(Exception):
+        from .diffusion_attention import guard_rocm_fused_sdpa_cards
+        engaged = dict.fromkeys(int(o) for o in (primary, *cards))
+        guard_rocm_fused_sdpa_cards([f"cuda:{o}" for o in engaged], dtype, logger)
 
 
 def _math_only_reason(primary: int, cards: Sequence[int]) -> str:
     names = ", ".join(f"cuda:{int(o)}" for o in cards)
     has = "has" if len(cards) == 1 else "have"
     return (
-        f"{MATH_ONLY_DECLINE}: {names} {has} no fused SDPA kernel at the model dtype (cuda:{int(primary)} does), so its "
-        "attention would materialise the full score matrix"
+        f"{MATH_ONLY_DECLINE}: {names} {has} no fused SDPA kernel shared with cuda:{int(primary)} at the model dtype, so "
+        "its attention would materialise the full score matrix"
     )
 
 
@@ -795,11 +886,10 @@ def _rocm_backend_cards(
     primary: int,
     cards: tuple[int, ...],
     logger: Any = None,
+    *,
+    guard: bool = True,
 ) -> tuple[tuple[int, ...], Optional[str]]:
-    """ROCm: native SDPA runs on any gfx target (the load dtype is already matched by ``make_selection``), so every
-    card whose SDPA is not math-only where the primary's is fused is kept. A per-target kernel (flash_attn, AITER) the
-    primary verified keeps only cards of the primary's gfx target, and flash only where its own probe runs and matches
-    on that card (as the primary's did at load)."""
+    """Native SDPA runs on any gfx target; flash_attn/AITER need the primary's, and flash its own probe to match too."""
     from . import diffusion_multigpu as mg
 
     backend = module = None
@@ -814,13 +904,13 @@ def _rocm_backend_cards(
                 backend, module = tag, candidate
                 break
     if backend is None:
-        return _rocm_drop_math_only(pipe, primary, cards, logger), None
+        return _rocm_drop_math_only(pipe, primary, cards, logger, guard = guard), None
     need = _rocm_gfx(primary)
     if not need:
         return (), backend
     kept = tuple(o for o in cards if _rocm_gfx(o) == need)
     if backend == "flash":
-        dtype = _denoiser_dtype(module)
+        dtype = _module_compute_dtype(module) or _denoiser_dtype(module)
         kept = tuple(o for o in kept if _rocm_flash_runs_on(o, dtype))
     return kept, backend
 
@@ -837,9 +927,7 @@ def refine_plan_for_layer_split(
     overhead_mib: int,
     logger: Any = None,
 ) -> Any:
-    """Called by ``refine_plan_for_multigpu`` once the companion assignment found nothing (or under ``force``). The
-    plan unchanged unless a layer split fits; then a resident plan carrying ``layer_split`` and the one-card plan as
-    ``fallback_plan``. The caller has already checked the selection, mode, explicit offload and CUDA gates."""
+    """The caller must have checked the selection, mode, explicit offload and CUDA gates."""
     mode = layer_split_mode()
     if mode == "off" or not engine_available():
         return plan
@@ -855,7 +943,10 @@ def refine_plan_for_layer_split(
         _record_decline(pipe, f"denoiser cannot be split ({_layout_refusal(pipe)})", logger)
         return plan
     limits: dict[int, int] = {int(selection.primary): int(primary_limit_mib)}
-    secondaries, backend = _backend_cards(pipe, int(selection.primary), candidates, logger)
+    # the SDPA guard is process-wide, so it waits for a placement that fits and covers only the cards it uses
+    secondaries, backend = _backend_cards(
+        pipe, int(selection.primary), candidates, logger, guard = False
+    )
     if not secondaries:
         _record_decline(
             pipe,
@@ -865,6 +956,20 @@ def refine_plan_for_layer_split(
             logger,
         )
         return plan
+    # Blocks on a card below the primary must run their weights' kernels there (FP8 needs sm_89).
+    from .diffusion_multigpu import placement_refusal
+
+    denoisers = tuple(layouts)
+    refused = {
+        int(o): why
+        for o in secondaries
+        if (why := placement_refusal(pipe, denoisers, int(selection.primary), int(o))) is not None
+    }
+    if refused:
+        secondaries = tuple(o for o in secondaries if int(o) not in refused)
+        if not secondaries:
+            _record_decline(pipe, "; ".join(refused.values()), logger)
+            return plan
     for o in secondaries:
         limit = secondary_limit_mib(int(o))
         if limit is not None:
@@ -881,6 +986,10 @@ def refine_plan_for_layer_split(
     if split is None:
         _record_decline(pipe, reason, logger)
         return plan
+    if backend is None and _is_rocm():
+        dtype = _rocm_attention_dtype(pipe)
+        if not _rocm_sdpa_math_only(int(selection.primary), dtype, read_only = True):
+            _rocm_guard_common_sdpa(int(selection.primary), split.cards, dtype, logger)
     reason = f"{reason}; single card would use '{plan.offload_policy}'"
     if logger is not None:
         logger.info("diffusion.multigpu: %s", reason)
@@ -908,11 +1017,13 @@ def apply_layer_split_plan(
     placement: str,
     logger: Any = None,
 ) -> bool:
-    """Place a layer split plan. True when placed; on any failure the split is undone, the pipe returns to the host and
-    False is returned (the caller then applies ``fallback_plan``)."""
+    """On failure the split is undone and False returned; the caller then applies fallback_plan."""
     split = getattr(plan, "layer_split", None)
     if split is None:
         return False
+    with contextlib.suppress(Exception):
+        from .diffusion_flux3_attn import verify_cards
+        verify_cards(pipe, [o for o in split.cards if int(o) != int(split.primary)], logger)
     try:
         place_layer_split(pipe, primary = placement, split = split, logger = logger)
     except Exception as exc:  # noqa: BLE001 - fall back to one card
@@ -928,8 +1039,8 @@ def apply_layer_split_plan(
             pipe.to("cpu")
         _drop_stranded_fused_records(pipe)
         with contextlib.suppress(Exception):
-            import torch
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import empty_cache_synced
+            empty_cache_synced()
         _record_decline(pipe, f"placement failed ({exc})", None)
         return False
     with contextlib.suppress(TypeError):
@@ -957,7 +1068,7 @@ def _drop_stranded_fused_records(pipe: Any) -> None:
 
 
 def applied_layer_split(pipe: Any) -> Optional[LayerSplit]:
-    """The split placed on ``pipe``, or on a denoiser it shares with the pipeline that placed it."""
+    """The split placed on pipe, or on a denoiser it shares with the pipeline that placed it."""
     if pipe is None:
         return None
     try:
@@ -978,7 +1089,7 @@ def applied_layer_split(pipe: Any) -> Optional[LayerSplit]:
 
 
 def forget_applied_layer_split(pipe: Any) -> None:
-    """Teardown: the placed split's record goes (the pipeline's and its denoisers'), a decline reason stays."""
+    """Drops the placed split's record; a decline reason stays."""
     from .diffusion_multigpu import DENOISER_ATTRS
 
     with contextlib.suppress(TypeError):
@@ -994,15 +1105,14 @@ def is_layer_split(pipe: Any) -> bool:
 
 
 def forget_layer_split(pipe: Any) -> None:
-    """Unload / re-place: drop the record (the engine's ``undo_layer_split`` removes the hooks)."""
+    """Drops the record only; the engine's undo_layer_split removes the hooks."""
     forget_applied_layer_split(pipe)
     with contextlib.suppress(TypeError):
         _DECLINES.pop(pipe, None)
 
 
 def layer_split_status(pipe: Any) -> Optional[dict[str, Any]]:
-    """``status()["multi_gpu"]["layer_split"]``: the applied split, ``{"declined": reason}`` after an attempt that did
-    not engage, or None when none was considered."""
+    """The applied split, {"declined": reason} after a failed attempt, or None when none was considered."""
     split = applied_layer_split(pipe)
     if split is not None:
         return split.as_public_dict()
@@ -1014,11 +1124,7 @@ def layer_split_status(pipe: Any) -> Optional[dict[str, Any]]:
 
 
 def layer_split_card_floors(pipe: Any) -> Optional[tuple]:
-    """``vram_split_cards`` for the video guard: ``(ordinal, resident MiB, decodes, home, denoises, block headroom
-    MiB, reserve MiB)`` per card. The VAE and the stems stay on the primary, and every card runs blocks. The last two
-    fields are what the plan held on a card that holds only blocks: one block's working set at the family's default
-    request (it scales with the request) and the fixed per-card reserve (it does not); None on the primary, which the
-    whole-request estimate prices."""
+    """(ordinal, resident MiB, decodes, home, denoises, block headroom MiB, reserve MiB); last two None on primary."""
     split = applied_layer_split(pipe)
     if split is None:
         return None
@@ -1038,7 +1144,7 @@ def layer_split_card_floors(pipe: Any) -> Optional[tuple]:
 
 
 def secondary_block_cards(pipe: Any) -> tuple[int, ...]:
-    """Cards other than the primary that run blocks (each needs its own generate-time activation check)."""
+    """Cards other than the primary that run blocks; each needs its own generate-time activation check."""
     split = applied_layer_split(pipe)
     if split is None:
         return ()

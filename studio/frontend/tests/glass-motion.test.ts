@@ -15,8 +15,7 @@ const MATERIAL = readSrc("features/chat-background/material.ts");
 
 type Listener = (event: { target: unknown }) => void;
 
-// Tags stand for the selectors glass-motion.ts asks about: "surface" (GLASS_MOTION_SURFACES), "tooltip",
-// "sidebar", "frame", "thread" (the chat viewport), "field", "huge" (must never be searched), "class:NAME".
+// "huge" must never be searched.
 class FakeElement {
   attrs = new Map<string, string>();
   children: FakeElement[] = [];
@@ -192,6 +191,50 @@ test("a scroll inside a dialog pauses it with the standing glass; typing in a fi
   ctl.stop();
 });
 
+test("closing a portal drops its cached scroll targets before another scroller moves", () => {
+  const { doc, ctl } = page();
+  const pane = new FakeElement();
+  const dialog = new FakeElement(["surface"]).append(pane);
+  doc.body.append(dialog);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(dialog), [true]);
+  doc.body.children.pop();
+  dialog.parentElement = null;
+  observed[0].cb([{ addedNodes: [], removedNodes: [dialog] }]);
+  const reopened = new FakeElement(["surface"]).append(pane);
+  doc.body.append(reopened);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(reopened), [true]);
+  ctl.stop();
+});
+
+test("keys and edits pause the standing glass and the surface they land in through the burst", () => {
+  const { doc, ctl, sidebar, frame, composer, float } = page();
+  const field = new FakeElement(["field"]);
+  composer.append(field);
+  for (const type of motion.INTERACTION_EVENTS) {
+    doc.fire(type, field);
+    assert.deepEqual(moving(sidebar, frame, composer), [true, true, true], type);
+    assert.ok(!float.hasAttribute(ATTR), "glass the event did not land in and that does not stand stays blurred");
+    tick(motion.SETTLE_MS - 1);
+  }
+  assert.ok(sidebar.hasAttribute(ATTR), "each key extends the hold, so a burst of typing stays on the fill");
+  tick(1);
+  assert.deepEqual(moving(sidebar, frame, composer), [false, false, false], "the blur returns once the keys stop");
+  const button = new FakeElement();
+  const dialog = new FakeElement(["surface"]).append(button);
+  doc.body.append(dialog);
+  doc.fire("keydown", button);
+  assert.deepEqual(moving(dialog, sidebar, composer), [true, true, true], "a key in a dialog pauses the dialog too");
+  tick(motion.SETTLE_MS);
+  // Swapping the glass to its fill and back costs more than the frame or two a click draws.
+  assert.ok(!motion.INTERACTION_EVENTS.includes("pointerdown" as never), "a press pauses no glass");
+  doc.fire("pointerdown", button);
+  assert.deepEqual(moving(dialog, sidebar, composer), [false, false, false], "a press alone leaves every blur on");
+  doc.fire("keydown", doc);
+  ctl.stop();
+});
+
 test("a menu mounting is paused from its first frame with the standing glass; a tooltip only pauses itself", () => {
   const { ctl, sidebar, composer } = page();
   const [mo] = observed;
@@ -253,7 +296,7 @@ test("the standing glass is found again once it leaves the page", () => {
 
 test("stop() removes every listener, the observer and every flag, and is safe to call twice", () => {
   const { doc, ctl, sidebar } = page();
-  assert.equal(doc.count(), 4);
+  assert.equal(doc.count(), 4 + motion.INTERACTION_EVENTS.length);
   const a = new FakeElement(["surface"]);
   const c = new FakeElement(["surface"]);
   ctl.hold(a as unknown as Element, 10_000);
@@ -272,13 +315,51 @@ test("stop() removes every listener, the observer and every flag, and is safe to
   assert.equal(a.writes, 2, "the cancelled timer never fires a late write");
 });
 
+test("a script-driven animation holds its surface through the running controller, and nothing without one", () => {
+  const panel = new FakeElement(["surface"]);
+  motion.holdGlassMotion(panel as unknown as Element, 1000);
+  assert.ok(!panel.hasAttribute(ATTR), "no controller: glass motion is off, nothing changes");
+  const { ctl, sidebar, composer } = page();
+  motion.holdGlassMotion(panel as unknown as Element, motion.ANIMATION_HOLD_MS);
+  assert.ok(panel.hasAttribute(ATTR));
+  motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS);
+  tick(motion.SETTLE_MS);
+  assert.ok(!panel.hasAttribute(ATTR), "the end of the animation releases it SETTLE_MS later");
+  assert.deepEqual(moving(sidebar, composer), [true, true], "the standing glass is held too (ms when no page hold is given)");
+  ctl.stop();
+  const other = new FakeElement(["surface"]);
+  motion.holdGlassMotion(other as unknown as Element, 1000);
+  assert.ok(!other.hasAttribute(ATTR), "a stopped controller is no longer reachable");
+  motion.holdGlassMotion(null, 1000);
+});
+
+test("a script-driven fade holds the standing glass like an animation event: through its end, never cut short", () => {
+  const { doc, ctl, sidebar, frame, composer } = page();
+  const panel = new FakeElement(["surface"]);
+  doc.fire("keydown", doc);
+  motion.holdGlassMotion(panel as unknown as Element, motion.ANIMATION_HOLD_MS, motion.MOUNT_HOLD_MS);
+  tick(motion.SETTLE_MS + 1);
+  assert.deepEqual(moving(panel, sidebar, frame, composer), [true, true, true, true], "the key's hold ends, the fade's does not");
+  tick(motion.MOUNT_HOLD_MS - motion.SETTLE_MS - 2);
+  motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS);
+  tick(motion.SETTLE_MS - 1);
+  assert.deepEqual(moving(sidebar, composer), [true, true], "the end of the fade holds it SETTLE_MS more");
+  tick(1);
+  assert.deepEqual(moving(panel, sidebar, frame, composer), [false, false, false, false]);
+  doc.fire("keydown", doc);
+  motion.holdGlassMotion(panel as unknown as Element, motion.SETTLE_MS, 10);
+  tick(10);
+  assert.ok(sidebar.hasAttribute(ATTR), "a shorter page hold never cuts a longer one short");
+  ctl.stop();
+});
+
 // --- wiring and CSS contract -----------------------------------------------------------------------
 
-test("glass motion runs only with software compositing, where glass blurs: never solid, Transparent, out of scope or WebKitGTK", () => {
+test("glass motion runs only with software compositing, where glass blurs: never solid or out of scope, and Transparent only on Windows Desktop", () => {
   assert.match(MATERIAL, /import \{ startGlassMotion \} from "\.\/glass-motion";/);
   assert.match(
     MATERIAL,
-    /const on =\s*!WEBKIT_GTK &&\s*material !== "solid" &&\s*material !== "transparent" &&\s*here &&\s*softwareCompositing\(\);\s*document\.documentElement\.toggleAttribute\("data-glass-motion", on\);\s*return on \? startGlassMotion\(\)\.stop : undefined;\s*\}, \[material, here\]\);/,
+    /const clearBlur =\s*material === "transparent" &&\s*root\.classList\.contains\("tauri"\) &&\s*root\.classList\.contains\("client-windows"\);\s*const on =\s*material !== "solid" &&\s*\(material !== "transparent" \|\| clearBlur\) &&\s*here &&\s*softwareCompositing\(\);\s*document\.documentElement\.toggleAttribute\("data-glass-motion", on\);\s*return on \? startGlassMotion\(\)\.stop : undefined;\s*\}, \[material, here\]\);/,
   );
 });
 
@@ -294,15 +375,14 @@ test("the motion flag is keyed on the surface, never on html or body, and never 
     for (const sel of rule.selectors) {
       assert.doesNotMatch(sel, /html\[[^\]]*data-glass-moving|body\[[^\]]*data-glass-moving/, sel);
       assert.doesNotMatch(sel, /:has\(/, `${sel}: a :has() here would re-match on every DOM change`);
-      assert.match(sel, /^html(\.dark)?\[data-glass/, `${sel}: only with Glass on`);
+      assert.match(sel, /^html(\.dark)?(\[data-glass|:is\(\[data-glass\],\[data-glass-clear\]\)|\.tauri\.client-windows\[data-glass-clear\])/, `${sel}: only with Glass on (or Windows Transparent, which blurs)`);
       assert.match(sel, /^html[^ ]*\[data-glass-motion\]/, `${sel}: only with software compositing; with a GPU nothing changes`);
     }
     assert.equal(rule.parent?.type, "root", `${rule.selector}: unlayered, outside @layer and @media`);
   }
   for (const rule of movingRules) {
     for (const sel of rule.selectors) {
-      // Chromium indexes invalidation by attribute name: a descendant rule on data-state would search the
-      // subtree of every element whose data-state changes (the sidebar, collapsibles in the chat).
+      // A descendant rule on data-state makes Chromium search every changing subtree.
       assert.doesNotMatch(sel, /\[data-state[^\]]*\][^,]*\s+[^\s]/, `${sel}: no descendant keyed on data-state`);
       assert.ok(!/\[data-state/.test(sel) || /\[data-slot\$?="[^"]*-content"\]/.test(sel), `${sel}: only Radix content closing`);
     }
@@ -311,20 +391,20 @@ test("the motion flag is keyed on the surface, never on html or body, and never 
 });
 
 test("a moving or closing surface loses its blur at once and takes a near-opaque fill", () => {
-  const pause = movingRules.find((r) => r.selectors.includes("html[data-glass][data-glass-motion] [data-glass-moving]"));
+  const pause = movingRules.find((r) => r.selectors.includes("html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving]"));
   assert.ok(pause);
   for (const sel of [
-    "html[data-glass][data-glass-motion] [data-glass-moving]::before",
-    "html[data-glass][data-glass-motion] [data-glass-moving] .sticky",
-    'html[data-glass][data-glass-motion] [data-slot$="-content"][data-state="closed"]',
-    'html[data-glass][data-glass-motion] [data-slot$="-content"][data-state="closed"]::before',
+    "html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving]::before",
+    "html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving] .sticky",
+    'html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-slot$="-content"][data-state="closed"]',
+    'html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-slot$="-content"][data-state="closed"]::before',
   ]) assert.ok(pause.selectors.includes(sel), sel);
   const decl = (prop: string) => pause.nodes.find((n) => n.type === "decl" && n.prop === prop) as postcss.Declaration;
   assert.equal(decl("backdrop-filter").value, "none");
   assert.ok(decl("backdrop-filter").important);
   assert.ok(decl("-webkit-backdrop-filter").important);
   const still = movingRules.find(
-    (r) => r.selector === 'html[data-glass][data-glass-motion] [data-slot$="-content"]:is([data-glass-moving], [data-glass-settling], [data-state="closed"])',
+    (r) => r.selector === 'html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-slot$="-content"]:is([data-glass-moving], [data-glass-settling], [data-state="closed"])',
   );
   assert.ok(still, "Radix content pauses, settles and closes with its transitions off");
   assert.ok(
@@ -344,7 +424,7 @@ test("a moving or closing surface loses its blur at once and takes a near-opaque
 });
 
 test("no later important blur can win the cascade back from a moving surface", () => {
-  const at = CSS.indexOf("html[data-glass][data-glass-motion] [data-glass-moving],");
+  const at = CSS.indexOf("html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving],");
   assert.ok(at > 0);
   const tail = CSS.slice(at);
   assert.doesNotMatch(tail, /backdrop-filter:\s*blur[^;]*!important/);
@@ -364,4 +444,54 @@ test("in motion, Liquid 3D drops its wide blurred inner glows on dialogs and men
   }
   const dialog = rims.find((r) => r.selector.includes("dialog-content") && !r.selector.includes(".dark"));
   assert.ok(dialog?.nodes.some((n) => n.type === "decl" && n.prop === "box-shadow" && n.important), "set on the dialog itself, not inherited by its subtree");
+});
+
+test("the API monitor's script fade and the Settings pane's scrolling skip per-frame blur and raster work", () => {
+  const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
+  assert.match(overlay, /onAnimationStart=\{\(\) => holdGlassMotion\(monitorRef\.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS\)\}/);
+  assert.match(overlay, /const reducedMotion = useReducedMotionConfig\(\);/);
+  assert.match(overlay, /transition=\{reducedMotion \? \{ duration: 0 \} : undefined\}/);
+  assert.match(overlay, /onAnimationComplete=\{\(\) => holdGlassMotion\(monitorRef\.current, SETTLE_MS\)\}/);
+  assert.match(overlay, /"menu-soft-surface /, "the panel is a glass surface the pause rules cover");
+  assert.match(readSrc("features/settings/settings-dialog.tsx"), /ref=\{mainScrollRef\}\s+data-settings-main-scroll=""/);
+  const rule = postcss.parse(CSS).nodes.find(
+    (n): n is postcss.Rule => n.type === "rule" && n.selector === "html[data-glass][data-glass-motion] [data-settings-main-scroll]",
+  );
+  assert.ok(rule, "only with Glass under software compositing: GPU and the default look are unchanged");
+  assert.deepEqual(
+    rule.nodes.filter((n) => n.type === "decl").map((n) => `${(n as postcss.Declaration).prop}: ${(n as postcss.Declaration).value}`),
+    ["will-change: scroll-position"],
+  );
+});
+
+test("a sidebar painted from its still copy sits holds out: no flag, so its blurred copy is not rasterised again", () => {
+  for (const host of ["sidebar", "frame"] as const) {
+    const p = page();
+    p[host].setAttribute(motion.STATIC_GLASS_ATTR, "");
+    p.sidebar.writes = p.frame.writes = 0;
+    p.doc.fire("scroll", p.viewport);
+    p.doc.fire("keydown", p.viewport);
+    assert.deepEqual(moving(p.composer, p.sidebar, p.frame), [true, false, host === "sidebar"]);
+    tick(motion.SETTLE_MS + motion.SETTLING_MS);
+    assert.equal(p.sidebar.writes, 0);
+    p.ctl.stop();
+  }
+});
+
+test("losing the still copy mid-hold puts the sidebar on what is left of the hold, once", () => {
+  const { doc, ctl, sidebar, viewport } = page();
+  sidebar.setAttribute(motion.STATIC_GLASS_ATTR, "");
+  doc.fire("scroll", viewport);
+  tick(150);
+  sidebar.removeAttribute(motion.STATIC_GLASS_ATTR);
+  motion.resumeStandingGlass();
+  motion.resumeStandingGlass();
+  assert.ok(sidebar.hasAttribute(ATTR));
+  tick(motion.SETTLE_MS - 150);
+  assert.ok(!sidebar.hasAttribute(ATTR), "released with the rest");
+  tick(motion.SETTLE_MS);
+  motion.resumeStandingGlass();
+  assert.ok(!sidebar.hasAttribute(ATTR), "nothing left to resume");
+  ctl.stop();
+  motion.resumeStandingGlass();
 });

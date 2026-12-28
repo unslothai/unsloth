@@ -165,7 +165,6 @@ class TestTrainingRawSupport(unittest.TestCase):
         self.assertNotIn("lora_random_state", config)
 
     def test_mlx_max_grad_norm_is_honored_without_changing_the_default(self):
-        # Explicit thresholds must pass through; unset stays 0.0.
         from pydantic import ValidationError
 
         from core.training.worker import _resolve_mlx_max_grad_norm
@@ -193,8 +192,7 @@ class TestTrainingRawSupport(unittest.TestCase):
 
         with self.assertRaises(ValidationError):
             request(max_grad_norm = float("inf"))
-        # Unset must survive to the resolver rather than being coerced en route,
-        # so "no opinion" stays distinguishable from an explicit 0.
+        # Unset must reach the resolver uncoerced, keeping "no opinion" apart from explicit 0.
         self.assertIsNone(request().max_grad_norm)
         source = (_BACKEND_ROOT / "core" / "training" / "worker.py").read_text(encoding = "utf-8")
         self.assertIn(
@@ -213,8 +211,7 @@ class TestTrainingRawSupport(unittest.TestCase):
         )
 
     def test_start_training_leaves_unset_max_grad_norm_for_worker_default(self):
-        # None is what lets the worker apply the trainer's default; coercing it to
-        # 0.0 here would make "no opinion" indistinguishable from an explicit 0.
+        # None lets the worker apply the trainer default; coercing to 0.0 erases "no opinion".
         backend = TrainingBackend()
 
         class DummyProcess:
@@ -256,7 +253,7 @@ class TestTrainingRawSupport(unittest.TestCase):
         self.assertIsNone(config["max_grad_norm"])
 
     def test_route_forwards_all_grad_clipping_fields(self):
-        # The HTTP route builds the config dict by hand; an unforwarded schema field is silently dropped.
+        # The route builds the config dict by hand; an unforwarded schema field is silently dropped.
         source = (_BACKEND_ROOT / "routes" / "training.py").read_text(encoding = "utf-8")
         self.assertIn('"max_grad_norm": request.max_grad_norm', source)
         self.assertIn('"max_grad_value": request.max_grad_value', source)
@@ -297,8 +294,7 @@ class TestTrainingRawSupport(unittest.TestCase):
         )
 
     def test_training_backend_normalizes_explicit_none_seed_and_dtypes(self):
-        # None must not leak past start_training: set_seed(None) raises. The MLX clip knobs
-        # are the exception, where None means "owner picks the default".
+        # set_seed(None) raises; only for MLX clip knobs does None mean "owner picks the default".
         from core.training.training import (
             _coerce_seed,
             _coerce_optional_bool,

@@ -78,6 +78,12 @@ assuming every layer has the same seven projection modules.
 | `adamw_8bit` | 4 | BNB upcasts to fp32 during step |
 | `adamw_torch` | 6 | Fused, no master copy |
 | `paged_adamw_32bit` | 8 | Full fp32 states |
+| `adamw_torch_8bit` | 4 | Not calibrated; kept at the `adamw_8bit` figure |
+| `adamw_4bit_unsloth` | 2.1 | 1.0625 B of 4-bit state per element, scaled like `adamw_8bit` (4 for 2.03 B) |
+| `lion_8bit`, `paged_lion_8bit` | 2 | One 8-bit state (1.02 B), scaled like `adamw_8bit` |
+| `ademamix_8bit`, `paged_ademamix_8bit` | 6 | Three 8-bit states (m1, m2, nu: 3.05 B), scaled like `adamw_8bit` |
+| `lion_32bit`, `paged_lion_32bit` | 4 | One fp32 state |
+| `ademamix`, `paged_ademamix_32bit` | 12 | Three fp32 states |
 | `sgd` | 4 | |
 
 Trainable params = all params (Full FT) or LoRA params only.
@@ -107,8 +113,12 @@ Activations = max(Per_layer_with_gc, Non_flash_attention)
 ```
 
 Unsloth resolves the attention implementation with Unsloth's
-`resolve_attention_implementation` helper and uses that result directly. The
-estimator does not duplicate model-family attention policy.
+`resolve_attention_implementation` helper. Some families resolve to `eager` but
+train with Unsloth's own FlexAttention or SDPA code (gpt-oss, and Gemma 3 on GPUs
+without FlexAttention): `attention_used_in_training` names what really runs. Both
+live in Unsloth. `_attention_impl_without_core` answers the common families first, so
+the server does not import Unsloth to size a run; a test compares its answers with
+Unsloth's for every model type, and what it cannot tell is still asked of Unsloth.
 
 | GC Mode | Full FT | LoRA/QLoRA |
 |---------|---------|------------|

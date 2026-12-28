@@ -17,7 +17,7 @@ def _id3_prefix() -> bytes:
 
 
 def test_audio_container_sniffer_distinguishes_mpeg_layers_and_adts():
-    # MPEG-1 Layer III, MPEG-1 Layer II, and ADTS AAC respectively
+    # MPEG-1 Layer III, MPEG-1 Layer II, ADTS AAC
     assert inference_route._sniff_audio_container(b"\xff\xfb\x90\x64") == "mp3"
     assert inference_route._sniff_audio_container(b"\xff\xfd\x90\x64") is None
     assert inference_route._sniff_audio_container(b"\xff\xf1\x50\x80") is None
@@ -34,7 +34,7 @@ def test_aac_and_mp2_are_transcoded_instead_of_forwarded_as_mp3(monkeypatch):
     monkeypatch.setattr(
         inference_route,
         "_decode_audio_mono",
-        lambda raw: (decoded.append(raw) or np.zeros(0, np.float32), 16_000),
+        lambda raw: (decoded.append(raw) or np.zeros(16_000, np.float32), 16_000),
     )
     monkeypatch.setattr(
         inference_route,
@@ -115,8 +115,28 @@ def test_wma_and_amr_decode_with_no_librosa(monkeypatch):
         assert np.max(np.abs(samples)) > 0
 
 
+def test_pyav_keeps_audio_past_a_sample_rate_change(monkeypatch):
+    av = pytest.importorskip("av")
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+
+    def adts(rate: int) -> bytes:
+        buf = io.BytesIO()
+        with av.open(buf, mode = "w", format = "adts") as out:
+            stream = out.add_stream("aac", rate = rate, layout = "mono")
+            tone = (0.3 * np.sin(np.arange(2 * rate) * 0.06)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "flt", layout = "mono")
+            frame.sample_rate = rate
+            for packet in [*stream.encode(frame), *stream.encode(None)]:
+                out.mux(packet)
+        return buf.getvalue()
+
+    samples, sample_rate = inference_route._decode_audio_mono(adts(44_100) + adts(48_000))
+    assert sample_rate == 44_100
+    assert len(samples) / sample_rate > 3.9
+
+
 def test_pyav_output_is_not_held_twice(monkeypatch):
-    """Blocks are written into one output as decoded, since np.concatenate would hold two full copies."""
     raw = _encode_amr()
     monkeypatch.setitem(sys.modules, "soundfile", None)
     monkeypatch.setitem(sys.modules, "librosa", None)
@@ -190,10 +210,36 @@ def test_soundfile_duration_limit_stops_before_concatenating(monkeypatch):
     assert decoded_blocks == [4, 1]
 
 
+@pytest.mark.parametrize("winerror", [4551, 126])
+def test_audio_input_recovers_only_from_a_windows_policy_refusal(monkeypatch, winerror):
+    import builtins
+
+    raw = inference_route._mono_f32_to_wav_bytes(np.ones(4800, dtype = np.float32) * 0.25, 48000)
+    encoded = base64.b64encode(raw).decode("ascii")
+    real_import = builtins.__import__
+
+    def import_with_refusal(name, *args, **kwargs):
+        if name == "torchaudio":
+            cause = OSError("native load failed")
+            cause.winerror = winerror
+            raise OSError("Could not load this library") from cause
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(inference_route, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(builtins, "__import__", import_with_refusal)
+    if winerror == 126:
+        with pytest.raises(OSError, match = "Could not load this library"):
+            inference_route._decode_audio_base64(encoded)
+        return
+
+    pytest.importorskip("av")
+    samples = inference_route._decode_audio_base64(encoded)
+    assert samples.shape == (1600,)
+    assert samples.dtype == np.float32
+    np.testing.assert_allclose(samples[32:-32], 0.25, atol = 1e-4)
+
+
 def test_audio_input_decode_is_bounded_by_the_duration_limit(monkeypatch):
-    """The non-GGUF audio-input path decodes with torchaudio, which used to
-    materialize the whole waveform before any duration check. A low-bitrate AMR
-    or WMA under the 25 MB upload cap can still hold hours of PCM."""
     loads: list[dict] = []
 
     class _FakeTorchaudio:
@@ -219,9 +265,6 @@ def test_audio_input_decode_is_bounded_by_the_duration_limit(monkeypatch):
 
 
 def test_audio_input_decode_streams_a_container_that_hides_its_length(monkeypatch):
-    """A header that does not report num_frames cannot be bounded by num_frames:
-    with several channels the read would still outrun the ceiling, and trimming it
-    would silently truncate a file that is inside the limit. Stream it instead."""
     streamed: list[bytes] = []
 
     class _FakeTorchaudio:
@@ -247,8 +290,6 @@ def test_audio_input_decode_streams_a_container_that_hides_its_length(monkeypatc
 
 
 def test_a_wide_container_inside_the_clock_is_streamed_not_refused(monkeypatch):
-    """30 minutes of high-rate or multichannel audio is within the advertised
-    limit, so it must still decode; it just cannot be held at once."""
     streamed: list[bytes] = []
 
     class _FakeTorchaudio:
@@ -278,8 +319,7 @@ def test_a_wide_container_inside_the_clock_is_streamed_not_refused(monkeypatch):
 
 
 def test_audio_input_decode_passes_a_short_recording_through(monkeypatch):
-    # torch is only a source of fake tensors for the fake torchaudio below, so
-    # a machine without it should skip rather than fail, as the av cases do.
+    # Torch only feeds the fake torchaudio, so no torch means skip, not fail.
     torch = pytest.importorskip("torch")
 
     class _FakeTorchaudio:
@@ -300,9 +340,7 @@ def test_audio_input_decode_passes_a_short_recording_through(monkeypatch):
 
 
 def test_a_load_is_capped_by_the_sample_ceiling_not_only_by_the_clock(monkeypatch):
-    """num_frames is the value being distrusted, so a container that understates
-    it must not license a read up to the rate-relative limit: at 192 kHz that is
-    four times the sample ceiling."""
+    """A container may understate num_frames, so the sample ceiling must cap the load too."""
     torch = pytest.importorskip("torch")
 
     loads: list[dict] = []
@@ -335,8 +373,6 @@ def test_a_load_is_capped_by_the_sample_ceiling_not_only_by_the_clock(monkeypatc
 
 
 def test_an_honest_length_is_still_read_in_full(monkeypatch):
-    """Capping by both limits must not truncate a file that fits: the read window
-    stays at or above what info() reported."""
     torch = pytest.importorskip("torch")
 
     loads: list[dict] = []
@@ -374,8 +410,6 @@ def test_an_honest_length_is_still_read_in_full(monkeypatch):
 
 
 def test_audio_input_decode_stays_bounded_when_the_probe_fails(monkeypatch):
-    """info() failing does not license an unbounded load: a container it cannot
-    read is still handed to the bounded decoder rather than materialized whole."""
     bounded: list[bytes] = []
 
     class _FakeTorchaudio:
@@ -403,8 +437,6 @@ def test_audio_input_decode_stays_bounded_when_the_probe_fails(monkeypatch):
 
 
 def test_the_probe_failure_path_still_enforces_the_cap(monkeypatch):
-    """The bounded decoder raises at the cap, and that error is not swallowed."""
-
     class _FakeTorchaudio:
         @staticmethod
         def info(_path):
@@ -430,8 +462,6 @@ def test_the_probe_failure_path_still_enforces_the_cap(monkeypatch):
 
 
 def test_a_high_rate_container_is_capped_by_samples_not_only_by_clock(monkeypatch):
-    """The duration cap is rate-relative, so 30 minutes at a high rate retains far
-    more memory than the same speech at 16 kHz. The absolute ceiling bounds it."""
     decoded_blocks = []
 
     class FakeSoundFile:
@@ -452,8 +482,7 @@ def test_a_high_rate_container_is_capped_by_samples_not_only_by_clock(monkeypatc
             decoded_blocks.append(len(block))
             yield block
 
-    # A small ceiling: the check is what is under test, and the production
-    # constant would allocate 346 MB on every run of this file.
+    # Small ceiling: the production constant would allocate 346 MB.
     ceiling = 64
     monkeypatch.setattr(inference_route, "_MAX_DECODED_SAMPLES", ceiling)
     monkeypatch.setitem(sys.modules, "soundfile", types.SimpleNamespace(SoundFile = FakeSoundFile))
@@ -472,16 +501,12 @@ def test_a_high_rate_container_is_capped_by_samples_not_only_by_clock(monkeypatc
 
 
 def test_the_ceiling_never_bites_before_the_advertised_duration(monkeypatch):
-    """An ordinary rate keeps the full 30 minutes: the ceiling only refuses rates
-    above 48 kHz, so the documented limit still means what it says."""
     assert inference_route._MAX_DECODED_SAMPLES >= 48_000 * inference_route._MAX_AUDIO_SECONDS
     for rate in (8_000, 16_000, 44_100, 48_000):
         assert rate * inference_route._MAX_AUDIO_SECONDS <= inference_route._MAX_DECODED_SAMPLES
 
 
 def test_the_librosa_fallback_reads_only_up_to_the_cap(monkeypatch):
-    """audioread would otherwise materialize the whole waveform and let the check
-    after it run too late."""
     seen: dict = {}
 
     class _FakeLibrosa:
@@ -514,9 +539,6 @@ def test_the_librosa_fallback_reads_only_up_to_the_cap(monkeypatch):
 
 
 def test_an_unprobeable_rate_is_refused_rather_than_read_unbounded(monkeypatch):
-    """Without a sample rate there is no window that bounds the read: 30 minutes
-    is gigabytes at a high rate. Refusing beats loading it to find out."""
-
     class _FakeLibrosa:
         @staticmethod
         def get_samplerate(_path):
@@ -543,9 +565,7 @@ def test_an_unprobeable_rate_is_refused_rather_than_read_unbounded(monkeypatch):
 
 
 def test_the_block_size_counts_channels_not_only_frames(monkeypatch):
-    """blocks() sizes its buffer as frames * channels and yields a copy, so a
-    frame-only budget let a 255-channel container reach 49 MB twice over from an
-    upload capped at 25."""
+    """blocks() sizes its buffer as frames * channels and yields a copy."""
     sizes = []
 
     class FakeSoundFile:
@@ -575,7 +595,6 @@ def test_the_block_size_counts_channels_not_only_frames(monkeypatch):
 
 
 def test_ordinary_audio_keeps_its_block_size(monkeypatch):
-    """The divisor only bites past about 20 channels, so nothing common moves."""
     sizes = []
 
     class FakeSoundFile:
@@ -644,7 +663,7 @@ def _wav_header(
 
 
 def _mp3_frames(seconds: float, bitrate_kbps: int = 8) -> bytes:
-    """MPEG-2.5 Layer III frames at 8 kHz: 576 samples and 72 bytes each at 8 kbps."""
+    """MPEG-2.5 Layer III at 8 kHz: 576 samples per frame, 72 bytes at 8 kbps."""
     version_bits = 0x00 << 3
     layer_bits = 0x01 << 1
     bitrate_index = (0, 8, 16, 24, 32, 40, 48, 56, 64).index(bitrate_kbps)
@@ -656,8 +675,7 @@ def _mp3_frames(seconds: float, bitrate_kbps: int = 8) -> bytes:
 
 
 def test_a_forwarded_wav_is_bounded_by_its_own_header(monkeypatch):
-    """Passthrough returns before every bounded decoder, so the duration cap has
-    to come from the header."""
+    """Passthrough skips every bounded decoder, so the duration cap must come from the header."""
     # small cap, so the fixture can carry the PCM its header declares
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 1)
     long_wav = _wav_header(8_000, 1, 8, 8_000 * 2) + b"\x80" * (8_000 * 2)
@@ -674,6 +692,48 @@ def test_a_forwarded_wav_is_bounded_by_its_own_header(monkeypatch):
     )
     assert container == "wav"
     assert base64.b64decode(encoded) == short_wav
+
+
+def test_a_one_sample_wav_is_refused_before_llama_server(monkeypatch):
+    """mtmd aborts llama-server on a clip that decodes to one sample."""
+    one_sample = _wav_header(16_000, 1, 16, 2) + b"\x00\x00"
+    assert len(one_sample) == 46
+    # three samples at 48 kHz resample to one at 16 kHz
+    three_at_48k = _wav_header(48_000, 1, 16, 6) + bytes(6)
+    for wav in (one_sample, three_at_48k):
+        with pytest.raises(inference_route._AudioTooShortError):
+            inference_route._prepare_audio_for_llama(base64.b64encode(wav).decode())
+
+    ten_ms = _wav_header(16_000, 1, 16, 320) + bytes(320)
+    encoded, container = inference_route._prepare_audio_clips_for_llama(
+        [base64.b64encode(ten_ms).decode(), base64.b64encode(ten_ms).decode()]
+    )[1]
+    assert container == "wav"
+    assert base64.b64decode(encoded) == ten_ms
+
+
+def test_a_transcoded_clip_that_decodes_to_one_sample_is_refused(monkeypatch):
+    monkeypatch.setattr(
+        inference_route, "_decode_audio_mono", lambda raw: (np.zeros(1, np.float32), 16_000)
+    )
+    with pytest.raises(inference_route._AudioTooShortError):
+        inference_route._prepare_audio_for_llama(base64.b64encode(b"OggS tiny").decode())
+
+
+def test_a_switch_preflight_names_too_short_audio(monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    one_sample = _wav_header(16_000, 1, 16, 2) + b"\x00\x00"
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            inference_route._preflight_audio_for_switch(
+                {"clips": [base64.b64encode(one_sample).decode()]}, True
+            )
+        )
+    assert caught.value.status_code == 400
+    assert inference_route._AUDIO_TOO_SHORT_DETAIL in str(caught.value.detail)
 
 
 def test_an_inflated_block_align_cannot_shorten_a_forwarded_wav():
@@ -702,7 +762,6 @@ def test_a_forwarded_mp3_is_bounded_by_its_frame_headers(monkeypatch):
 
 
 def test_the_frame_walk_stops_at_the_cap(monkeypatch):
-    """Proving a file too long must not cost the whole walk."""
     hours = _mp3_frames(3 * 60 * 60)
     assert len(hours) > 1_000_000
     seconds = inference_route._mp3_seconds(hours, 60.0)
@@ -718,7 +777,6 @@ def test_a_container_that_cannot_say_reports_nothing():
 
 
 def _decode_instead_of_forwarding(monkeypatch):
-    """Replace the decoder with a marker, so a transcode is visible as one."""
     monkeypatch.setattr(
         inference_route,
         "_decode_audio_mono",
@@ -727,9 +785,6 @@ def _decode_instead_of_forwarding(monkeypatch):
 
 
 def test_a_container_that_cannot_say_is_decoded_rather_than_forwarded(monkeypatch):
-    """Forwarding an unreadable header applied the cap only to files honest
-    enough to describe themselves, which is the wrong way round. A transcode
-    costs a decode and puts the file back under both ceilings."""
     _decode_instead_of_forwarding(monkeypatch)
     unreadable = _mp3_frames(5) + b"\x01\x02\x03\x04"
     assert inference_route._mp3_seconds(unreadable, 60.0) is None
@@ -740,8 +795,7 @@ def test_a_container_that_cannot_say_is_decoded_rather_than_forwarded(monkeypatc
 
 
 def test_junk_between_frames_cannot_shorten_a_forwarded_mp3(monkeypatch):
-    """A decoder resynchronises past junk and plays the rest. Counting only the
-    frames before it let four stray bytes present two hours as two seconds."""
+    """Decoders resync past junk and play on, so frames before junk understated two hours."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 60)
     _decode_instead_of_forwarding(monkeypatch)
     one_frame = len(_mp3_frames(576 / 8_000))
@@ -755,7 +809,7 @@ def test_junk_between_frames_cannot_shorten_a_forwarded_mp3(monkeypatch):
 
 
 def test_a_compressed_wav_is_not_measured_with_pcm_arithmetic(monkeypatch):
-    """Only WAVE_FORMAT_PCM makes nBlockAlign one sample frame; other WAV codecs are decoded instead."""
+    """Only WAVE_FORMAT_PCM makes nBlockAlign one sample frame."""
     rate, block_align, samples_per_block = 8_000, 256, 505
     byte_rate = round(rate / samples_per_block * block_align)
     payload = b"\x00" * (byte_rate * 120)
@@ -772,8 +826,6 @@ def test_a_compressed_wav_is_not_measured_with_pcm_arithmetic(monkeypatch):
 
 
 def test_an_extensible_wav_is_measured_by_its_sub_format():
-    """WAVE_FORMAT_EXTENSIBLE carries the real tag in its SubFormat GUID, and a
-    file claiming the tag without the extension has not said what it holds."""
     payload = b"\x80" * 8_000
     pcm_sub = _wav_header(8_000, 1, 8, len(payload), format_tag = 0xFFFE, sub_format = 0x0001) + payload
     assert inference_route._wav_seconds(pcm_sub) == pytest.approx(1.0, rel = 1e-6)
@@ -788,7 +840,7 @@ def test_an_extensible_wav_is_measured_by_its_sub_format():
 
 
 def test_the_last_resort_decoder_reads_a_bounded_range(monkeypatch):
-    """torchaudio 2.9 load() decodes all samples before slicing, so the fallback reads a bounded range."""
+    """torchaudio 2.9 load() decodes all samples before slicing."""
     torch = pytest.importorskip("torch")
 
     ranges: list = []
@@ -852,7 +904,6 @@ def test_the_last_resort_decoder_refuses_an_overlong_file(monkeypatch):
 
 
 def test_the_last_resort_decoder_refuses_without_torchcodec(monkeypatch):
-    """No bounded reader means no read, not an unbounded one."""
     monkeypatch.setitem(sys.modules, "torchcodec", None)
     monkeypatch.setitem(sys.modules, "torchcodec.decoders", None)
     try:
@@ -864,16 +915,13 @@ def test_the_last_resort_decoder_refuses_without_torchcodec(monkeypatch):
 
 
 def test_a_free_format_frame_does_not_authorise_a_passthrough():
-    """Bitrate index 0 carries no length in the header, so the walk cannot
-    establish one and the file has to be bounded by decoding it instead."""
+    """Bitrate index 0 (free format) has no header length, so it must be decoded."""
     free = bytes([0xFF, 0xE0 | (0x00 << 3) | (0x01 << 1) | 0x01, 0x00, 0x00])
     assert inference_route._mp3_seconds(free + _mp3_frames(5), 60.0) is None
 
 
 def test_a_forged_byte_rate_cannot_shorten_a_forwarded_wav(monkeypatch):
-    """nAvgBytesPerSec is redundant with the fields around it, so it is the one
-    that can be moved alone. Multiplied by ten thousand it made a long recording
-    read as a fraction of a second, and a short file is forwarded untouched."""
+    """nAvgBytesPerSec is redundant, so it can be forged alone."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 1)
     payload = b"\x80" * (8_000 * 2)
     honest = _wav_header(8_000, 1, 8, len(payload)) + payload
@@ -890,7 +938,6 @@ def test_a_forged_byte_rate_cannot_shorten_a_forwarded_wav(monkeypatch):
 
 
 def test_an_id3v1_trailer_does_not_hide_the_duration():
-    """A trailing tag is metadata; the frames before it still count."""
     tagged = _mp3_frames(10) + b"TAG" + b"\x00" * 125
     seconds = inference_route._mp3_seconds(tagged, 60.0)
     assert seconds is not None
@@ -898,8 +945,6 @@ def test_an_id3v1_trailer_does_not_hide_the_duration():
 
 
 def test_a_switch_preflight_answers_an_overlong_upload_like_the_serving_path(monkeypatch):
-    """The same file must not read as 413 when the model is loaded and 400 when a
-    swap happens to be running."""
     import asyncio
 
     from fastapi import HTTPException
@@ -924,7 +969,6 @@ def test_a_switch_preflight_answers_an_overlong_upload_like_the_serving_path(mon
 
 
 def test_a_switch_preflight_still_reports_undecodable_audio_as_a_bad_value(monkeypatch):
-    """Only the duration case moves; a file that really cannot be read keeps 400."""
     import asyncio
 
     from fastapi import HTTPException
@@ -948,17 +992,14 @@ def test_a_switch_preflight_still_reports_undecodable_audio_as_a_bad_value(monke
 
 
 def test_every_path_names_the_limit_the_same_way(monkeypatch):
-    """One message, so a client sees one answer wherever the limit was found."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 90 * 60)
     assert inference_route._audio_too_long_detail() == "Audio is too long (max 90 minutes)."
-    # Explicitly UTF-8: read_text() follows the locale encoding, which is cp1252
-    # on a stock Windows runner, and the module holds bytes cp1252 cannot decode.
+    # Explicit UTF-8: read_text() follows the locale, which cp1252 on Windows cannot decode.
     source = (pathlib.Path(inference_route.__file__)).read_text(encoding = "utf-8")
     assert source.count('f"Audio is too long') == 1
 
 
 def _old_resample(arr, source_rate, target_rate):
-    """The whole-array pass this replaced, kept so the output can be compared."""
     duration = len(arr) / float(source_rate)
     target_len = max(1, int(round(duration * target_rate)))
     source_x = np.linspace(0.0, duration, num = len(arr), endpoint = False)
@@ -979,7 +1020,6 @@ def _old_resample(arr, source_rate, target_rate):
 def test_the_sliced_resampler_returns_what_the_whole_array_pass_did(
     count, source_rate, target_rate
 ):
-    """Slicing is a memory change, not an audio one: same samples, same dtype."""
     arr = np.random.default_rng(11).standard_normal(count).astype(np.float32)
     fitted = inference_route._resample_mono_linear(arr, source_rate, target_rate)
     expected = _old_resample(arr, source_rate, target_rate)
@@ -988,8 +1028,6 @@ def test_the_sliced_resampler_returns_what_the_whole_array_pass_did(
 
 
 def test_resampling_does_not_allocate_grids_the_length_of_the_recording():
-    """The two float64 grids were 8 bytes per input sample each, so a 30-minute
-    upload spent more on the coordinates than on the audio."""
     import tracemalloc
 
     arr = np.zeros(4_000_000, dtype = np.float32)
@@ -1006,7 +1044,6 @@ def test_resampling_does_not_allocate_grids_the_length_of_the_recording():
 
 
 def test_the_wav_encoder_writes_the_bytes_it_always_wrote():
-    """In place beyond the first copy, and the same file out."""
     rng = np.random.default_rng(3)
     for scale in (0.5, 3.0):
         arr = (rng.standard_normal(5_000) * scale).astype(np.float32)
@@ -1024,15 +1061,12 @@ def test_the_wav_encoder_writes_the_bytes_it_always_wrote():
 
 
 def test_the_wav_encoder_leaves_its_caller_s_array_alone():
-    """Scaling in place must happen on the copy, not on the decoded audio."""
     arr = np.array([0.5, -2.0, 0.25], dtype = np.float32)
     inference_route._mono_f32_to_wav_bytes(arr, 8_000)
     assert np.array_equal(arr, np.array([0.5, -2.0, 0.25], dtype = np.float32))
 
 
 class _CountingSoundFile:
-    """A libsndfile stand-in whose header count can disagree with what it yields."""
-
     samplerate = 8_000
     channels = 1
     blocks_yielded = 4
@@ -1073,7 +1107,6 @@ def _decode_with(monkeypatch, **attributes):
 
 
 def test_an_honest_header_decodes_into_one_array(monkeypatch):
-    """Holding every block and then joining them copied the whole recording twice."""
     arr, rate, joins = _decode_with(
         monkeypatch, blocks_yielded = 4, declared_frames = 4, block_len = 1_000
     )
@@ -1084,8 +1117,7 @@ def test_an_honest_header_decodes_into_one_array(monkeypatch):
 
 
 def test_a_header_claiming_more_than_it_holds_buys_no_buffer(monkeypatch):
-    """A buffer sized from an unread header is how a small file asks for a large
-    allocation, so the count is only trusted once the decode has met half of it."""
+    """The header count is trusted only once half is decoded."""
     sizes = []
     real_empty = np.empty
 
@@ -1103,7 +1135,6 @@ def test_a_header_claiming_more_than_it_holds_buys_no_buffer(monkeypatch):
 
 
 def test_a_header_that_undercounts_still_returns_every_sample(monkeypatch):
-    """A header that undercounts makes the buffer grow, never a second copy joined at the end."""
     arr, _rate, joins = _decode_with(
         monkeypatch, blocks_yielded = 5, declared_frames = 3, block_len = 1_000
     )
@@ -1113,7 +1144,6 @@ def test_a_header_that_undercounts_still_returns_every_sample(monkeypatch):
 
 
 def test_a_header_past_the_duration_cap_is_not_preallocated(monkeypatch):
-    """Allocations must stay inside the duration cap the decode enforces, not what the header claims."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 1)
     sizes = []
     real_empty = np.empty
@@ -1137,8 +1167,6 @@ def test_a_header_past_the_duration_cap_is_not_preallocated(monkeypatch):
 
 
 def test_a_header_that_undercounts_keeps_the_samples_in_order(monkeypatch):
-    """The first block that does not fit closes the buffer, so later short blocks cannot reorder audio."""
-
     class _VaryingSoundFile:
         samplerate = 8_000
         channels = 1
@@ -1168,7 +1196,7 @@ def test_a_header_that_undercounts_keeps_the_samples_in_order(monkeypatch):
 
 
 def test_torchaudio_alone_can_still_decode_audio(monkeypatch):
-    """torchaudio 2.9 removed info(), so decoding falls back to the bounded torchcodec reader."""
+    """torchaudio 2.9 removed info()."""
     torch = pytest.importorskip("torch")
 
     class _Metadata:
@@ -1207,7 +1235,6 @@ def test_torchaudio_alone_can_still_decode_audio(monkeypatch):
 
 
 def test_a_tag_in_the_middle_cannot_shorten_a_concatenated_mp3(monkeypatch):
-    """An ID3v1 trailer only ends the recording if it reaches EOF, not a tag between concatenated MP3s."""
     monkeypatch.setattr(inference_route, "_MAX_AUDIO_SECONDS", 60)
     joined = _mp3_frames(5) + b"TAG" + bytes(125) + _mp3_frames(300)
     assert inference_route._mp3_seconds(joined, 60.0) is None
@@ -1220,7 +1247,6 @@ def test_a_tag_in_the_middle_cannot_shorten_a_concatenated_mp3(monkeypatch):
 
 
 def test_a_trailer_that_reaches_eof_still_ends_the_count():
-    """The counterpart: real trailers must not cost a needless transcode."""
     frames = _mp3_frames(10)
     ape_size = 64
     ape = (
@@ -1238,7 +1264,6 @@ def test_a_trailer_that_reaches_eof_still_ends_the_count():
 
 
 def test_pyav_writes_into_one_buffer_rather_than_collecting_blocks(monkeypatch):
-    """Write each block into one output as it arrives; freed blocks return to the allocator, not the OS."""
     raw = _encode_amr()
     monkeypatch.setitem(sys.modules, "soundfile", None)
     monkeypatch.setitem(sys.modules, "librosa", None)
@@ -1251,9 +1276,6 @@ def test_pyav_writes_into_one_buffer_rather_than_collecting_blocks(monkeypatch):
 
 
 def test_a_forged_container_duration_cannot_ask_for_a_huge_buffer(monkeypatch):
-    """The duration only sizes the first allocation, so a lie costs a growth
-    copy, never a wrong result and never an allocation the decode would refuse."""
-
     class _Stream:
         duration = None
         time_base = None
@@ -1273,8 +1295,6 @@ def test_a_forged_container_duration_cannot_ask_for_a_huge_buffer(monkeypatch):
 
 
 def test_no_allocation_outgrows_the_limit_the_decode_enforces(monkeypatch):
-    """Allocations must respect both the sample and duration limits; the smaller one ends the decode."""
-
     class _Stream:
         duration = None
         time_base = None
@@ -1321,7 +1341,7 @@ class _FakeAv:
 
 
 def test_av_open_drops_metadata_errors_where_pyav_removed_it():
-    # PyAV 19 rejects the keyword; without the retry every PyAV-only upload (wma, amr, m4a) failed.
+    # PyAV 19 rejects metadata_errors; without the retry PyAV-only uploads failed.
     av = _FakeAv(TypeError("open() got an unexpected keyword argument 'metadata_errors'"))
     assert inference_route._av_open(av, "source") == "source"
     assert av.calls == [{"mode": "r", "metadata_errors": "ignore"}, {"mode": "r", "format": None}]
@@ -1338,3 +1358,10 @@ def test_av_open_does_not_swallow_an_unrelated_type_error():
     with pytest.raises(TypeError, match = "PathLike"):
         inference_route._av_open(av, "source")
     assert len(av.calls) == 1
+
+
+@pytest.fixture(autouse = True)
+def _fresh_prepared_audio_cache():
+    inference_route._clear_prepared_audio_cache()
+    yield
+    inference_route._clear_prepared_audio_cache()

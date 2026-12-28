@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_rocm_fused.py``: the switches (auto = RoPE on ROCm and on NVIDIA CUDA under Linux, AdaLN
-opt-in), install / uninstall wiring, and on a GPU the kernels against diffusers (RoPE bit-identical, AdaLN within one
-rounding of stock) plus tiny FLUX.1 / FLUX.2 transformers."""
-
 from __future__ import annotations
 
 import ast
@@ -23,8 +19,7 @@ fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
 from diffusers.models import normalization as nm  # noqa: E402
 from diffusers.models.embeddings import apply_rotary_emb as stock_rope  # noqa: E402
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# Studio also detects ROCm from a "+rocm" version tag, so faking NVIDIA needs a CUDA tag too.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 # another test file may leave Studio's eager AdaLN patch on the classes: start from stock
@@ -46,6 +41,8 @@ class _PipeLike:
 def _restore(monkeypatch):
     monkeypatch.delenv(rf.FUSED_ROPE_ENV, raising = False)
     monkeypatch.delenv(rf.FUSED_ADALN_ENV, raising = False)
+    # Fresh per test: an earlier load may have recorded Studio's eager forward here.
+    monkeypatch.setattr(rf, "_ADALN_ORIGINAL", {})
     rf.uninstall()
     ep.uninstall_patches()
     yield
@@ -137,7 +134,7 @@ def test_flux2_fp16_keeps_its_own_patch_on_nvidia(fake_kernels, monkeypatch):
 
 
 def test_auto_engages_rope_only_on_rocm(fake_kernels, monkeypatch):
-    # ROCm auto = bit-identical RoPE kernel; fused AdaLN gave no speed on gfx1151, so it is opt-in
+    # On ROCm, fused AdaLN gave no speed on gfx1151, so it is opt-in.
     monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
     got = rf.install_for_pipe(_PipeLike(), torch.bfloat16, "cuda")
     assert got == {"rope": True, "adaln": 0}
@@ -228,13 +225,12 @@ def test_load_and_teardown_wiring():
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "_uninstall_fused_dit_patches"
     )
-    # The teardown restores the registry's fused-DiT group, which carries the ROCm fused spec.
     assert "uninstall_group(GROUP_FUSED_DIT)" in ast.unparse(teardown)
     from core.inference.diffusion_autoopt import patches as ap
 
     spec = next(s for s in ap.specs(group = ap.GROUP_FUSED_DIT) if s.name == "rocm_fused")
     assert spec.stage == ap.STAGE_LOAD
-    # Both unload paths unwind the fused AdaLN again after the eager layer (deferred profile installs it on top).
+    # Both unload paths unwind fused AdaLN again after the eager layer installed on top.
     assert src.count("_uninstall_fused_dit_patches()") >= 4
     load = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_pipeline"
@@ -372,7 +368,7 @@ def test_adaln_matches_stock(monkeypatch, dtype, cls_name, D, S):
     if not torch.is_tensor(got):
         assert all(torch.equal(a, b) for a, b in zip(got[1:], want[1:]))
     diff = (got0.float() - want0.float()).abs()
-    # only the row reduction order differs: allow a one-ULP flip plus one rounding of product and sum
+    # Only row reduction order differs: allow a one-ULP flip plus one rounding of product and sum.
     with torch.no_grad():
         e = mod.linear(mod.silu(emb))
         scale = (
@@ -484,7 +480,7 @@ def test_tiny_flux2_transformer_default_on(monkeypatch):
 
 
 def test_teardown_survives_a_later_eager_layer(fake_kernels, monkeypatch):
-    # unload in diffusion.py's order: fused teardown first, eager after
+    # Unload order in diffusion.py: fused teardown first, eager after.
     monkeypatch.setenv(rf.FUSED_ADALN_ENV, "1")
     try:
         assert rf.install_adaln(torch.bfloat16, "cuda") == len(rf._ADALN_CLASSES)
@@ -570,3 +566,79 @@ def test_a_failed_adaln_launch_disables_the_fused_path_for_the_load(monkeypatch)
     with torch.no_grad():
         norm(x, cond)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "cls_name, call",
+    [
+        ("AdaLayerNormZero", lambda norm, x, emb: norm(x, emb = emb)[0]),
+        ("AdaLayerNormZeroSingle", lambda norm, x, emb: norm(x, emb = emb)[0]),
+        ("AdaLayerNormContinuous", lambda norm, x, emb: norm(x, emb)),
+    ],
+)
+def test_compiled_adaln_never_recompiles_per_call(fake_kernels, monkeypatch, cls_name, call):
+    monkeypatch.setenv(rf.FUSED_ADALN_ENV, "1")
+    assert rf.install_adaln(torch.bfloat16, "cuda") == 3
+    torch.manual_seed(0)
+    if cls_name == "AdaLayerNormContinuous":
+        norm = nm.AdaLayerNormContinuous(16, 16, elementwise_affine = False, eps = 1e-6)
+    else:
+        norm = getattr(nm, cls_name)(16)
+    x, emb = torch.randn(2, 5, 16), torch.randn(2, 16)
+    before = dict(rf.COUNTS)
+    with torch.no_grad():
+        want = call(norm, x, emb)
+    assert rf.COUNTS["adaln_stock"] == before["adaln_stock"] + 1
+    before = dict(rf.COUNTS)
+    torch._dynamo.reset()
+    compiled = torch.compile(call, backend = "eager", fullgraph = True, dynamic = False)
+    try:
+        with torch._dynamo.config.patch(error_on_recompile = True), torch.no_grad():
+            outs = [compiled(norm, x, emb) for _ in range(4)]
+    finally:
+        torch._dynamo.reset()
+    assert all(torch.equal(out, want) for out in outs)
+    assert rf.COUNTS == before
+
+
+def test_tiny_flux1_regional_compile_holds_its_graphs_across_steps(fake_kernels, monkeypatch):
+    from diffusers import FluxTransformer2DModel
+    from torch._dynamo.utils import counters
+
+    monkeypatch.setenv(rf.FUSED_ADALN_ENV, "1")
+    rf.install_adaln(torch.bfloat16, "cuda")
+    torch.manual_seed(0)
+    model = FluxTransformer2DModel(
+        patch_size = 1,
+        in_channels = 16,
+        num_layers = 2,
+        num_single_layers = 3,
+        attention_head_dim = 32,
+        num_attention_heads = 4,
+        joint_attention_dim = 64,
+        pooled_projection_dim = 32,
+        axes_dims_rope = (8, 12, 12),
+    ).eval()
+    B, img, txt = 1, 64, 8
+    inputs = dict(
+        hidden_states = torch.randn(B, img, 16),
+        encoder_hidden_states = torch.randn(B, txt, 64),
+        pooled_projections = torch.randn(B, 32),
+        img_ids = torch.randint(0, 8, (img, 3)).float(),
+        txt_ids = torch.zeros(txt, 3),
+        return_dict = False,
+    )
+    torch._dynamo.reset()
+    counters.clear()
+    try:
+        # Studio's FLUX.1 compile settings from diffusion_speed.
+        model.compile_repeated_blocks(backend = "eager", fullgraph = True, dynamic = False)
+        graphs = []
+        with torch.no_grad():
+            for t in (0.9, 0.6, 0.3):
+                model(timestep = torch.tensor([t]), **inputs)
+                graphs.append(counters["stats"]["unique_graphs"])
+    finally:
+        torch._dynamo.reset()
+    assert graphs[0] > 0
+    assert graphs[1:] == [graphs[0]] * 2, graphs

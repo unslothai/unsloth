@@ -21,6 +21,7 @@ if str(_BACKEND) not in sys.path:
 from utils import kernel_install, wheel_utils  # noqa: E402
 
 _REAL_LOCK_PATH = kernel_install._kernel_lock_path
+_REAL_REQUIRES_MSLK = getattr(kernel_install, "_xformers_requires_mslk", None)
 
 _REPO = _BACKEND.parent.parent
 _PT = "https://download.pytorch.org/whl"
@@ -156,9 +157,9 @@ def _nothing_installed_and_online(monkeypatch, tmp_path):
     )
     # Every copy of the module (and any child process) uses the test's folder too.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", str(tmp_path / "locks"))
-    # Tests that need an installed distribution say so; the host's own packages and offline
-    # switches must not decide them.
+    # Tests stub the installed version, so host packages and offline switches cannot decide them.
     monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: None)
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: False, raising = False)
     for name in ("UV_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(name, raising = False)
 
@@ -182,6 +183,26 @@ def test_no_published_wheel_installs_nothing(capsys):
     )
     assert run.calls == []
     assert "using the torch fallback" in capsys.readouterr().out
+
+
+_ROCM = {**_env("2.11.0+rocm7.13.0", ""), "hip_version": "7.13"}
+
+
+def test_rocm_mamba_ssm_names_the_source_build_not_a_torch_fallback(capsys):
+    assert (
+        kernel_install.install_kernel("mamba_ssm", _ROCM, run = _Runner([]), exists = lambda url: False)
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "no prebuilt mamba_ssm for torch 2.11.0+rocm7.13.0" in out
+    assert "hipcc" in out and "Nemotron-H" in out
+    assert "; using the torch fallback" not in out
+
+
+def test_rocm_causal_conv1d_keeps_the_torch_fallback_line(capsys):
+    kernel_install.install_kernel("causal_conv1d", _ROCM, run = _Runner([]), exists = lambda url: False)
+    out = capsys.readouterr().out
+    assert "using the torch fallback" in out and "hipcc" not in out
 
 
 def test_pip_reinstalls_the_matched_wheel_without_deps(uv):
@@ -425,8 +446,6 @@ def test_mamba_ssm_is_skipped_on_sm75_with_an_old_triton(monkeypatch, capsys, tr
     [("3.4.0", True), ("3.6.0+git1a2b3c", True), ("3.3.1", False), (None, False)],
 )
 def test_triton_is_read_from_the_module(uv, monkeypatch, triton, installs):
-    """pytorch-triton and other providers ship the `triton` import under another
-    distribution name, so the version comes from `triton.__version__`."""
     uv(False)
     monkeypatch.delenv("UNSLOTH_MAMBA_PRE_AMPERE_FAST", raising = False)
     run = _Runner([False, True], capability = "7 5", triton = triton)
@@ -497,8 +516,7 @@ def test_causal_conv1d_still_installs_below_sm80(uv):
     [("None", False), ("7 0", False), ("9 0", True)],
 )
 def test_mamba_ssm_needs_a_visible_sm80_gpu(uv, monkeypatch, capability, installs):
-    # No visible GPU or a pre-Ampere one skips. Linux, so Windows' triton-windows gate (its own
-    # test) does not answer first.
+    # Linux, so the Windows triton-windows gate does not answer first.
     uv(False)
     monkeypatch.setattr(kernel_install.sys, "platform", "linux")
     monkeypatch.setattr(kernel_install, "_triton_version", lambda run: (3, 3))
@@ -679,6 +697,25 @@ def test_the_default_run_lists_skipped_kernels_and_keeps_its_exit_code(monkeypat
     monkeypatch.setattr(kernel_install, "install_kernel", _install)
     assert kernel_install.main([]) == 0
     assert "not installed on this machine: mamba_ssm" in capsys.readouterr().out
+
+
+def test_an_unknown_kernel_name_is_still_refused(monkeypatch, capsys):
+    monkeypatch.setattr(kernel_install, "install_kernel", lambda *a, **k: pytest.fail("installed"))
+    with pytest.raises(SystemExit) as exc:
+        kernel_install.main(["causal_conv1d", "bogus"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'bogus'" in capsys.readouterr().err
+
+
+def test_no_kernel_names_parses_on_every_python(monkeypatch):
+    # Python < 3.12 argparse rejected the empty default of a nargs="*" argument with choices=.
+    seen = []
+    monkeypatch.setattr(kernel_install, "probe_torch_wheel_env", lambda **kwargs: _COLAB)
+    monkeypatch.setattr(
+        kernel_install, "install_kernel", lambda name, env, **k: seen.append(name) or 0
+    )
+    assert kernel_install.main([]) == 0
+    assert seen == list(kernel_install.KERNELS)
 
 
 def test_flash_attn_without_a_wheel_never_probes_the_gpu():
@@ -1021,19 +1058,14 @@ def test_install_wheel_never_falls_back_to_pip_under_uv_offline(monkeypatch):
 
 
 def _process_gone(pid):
-    """True once ``pid`` has exited: no such process, or a zombie waiting to be reaped.
-
-    Reaped by init once killed; a zombie still answers kill(0) briefly, so its /proc state is read too.
-    The process can be reaped between opening /proc/<pid>/stat and reading it, and that read then
-    raises ProcessLookupError (ESRCH) rather than FileNotFoundError: both mean it is gone.
-    """
+    """A zombie still answers kill(0), so its /proc state is read too."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     try:
         with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().split()[2] == "Z"
+            return stat.read().split()[2] in ("Z", "X", "x")
     except (FileNotFoundError, ProcessLookupError):
         return True
 
@@ -1198,3 +1230,82 @@ def test_the_cli_installs_under_the_studio_lock(uv, monkeypatch, capsys):
     )
     assert taken == ["causal_conv1d"] and run.installer_calls == []
     assert "install lock" in capsys.readouterr().out
+
+
+_COLAB_MSLK = f"{_PT}/cu130/mslk-1.1.1%2Bcu130-cp313-cp313-manylinux_2_28_x86_64.whl"
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        (_env("2.11.0+cu130", "13.0"), _COLAB_MSLK),
+        (
+            _env("2.10.0+cu126", "12.6", python_tag = "cp312"),
+            f"{_PT}/cu126/mslk-1.0.0%2Bcu126-cp312-cp312-manylinux_2_28_x86_64.whl",
+        ),
+        (
+            _env("2.13.0+cu130", "13.0", platform_tag = "win_amd64"),
+            f"{_PT}/cu130/mslk-1.3.0%2Bcu130-py3-none-win_amd64.whl",
+        ),
+        (
+            _env("2.11.0+cu129", "12.9"),
+            f"{_PT}/cu129/mslk-1.1.0%2Bcu129-cp313-cp313-manylinux_2_28_x86_64.whl",
+        ),
+        (_env("2.9.1+cu128", "12.8"), None),
+        (_env("2.11.0", ""), None),
+        (_env("2.11.0+cu130", "13.0", platform_tag = "macosx_11_0_arm64"), None),
+    ],
+)
+def test_mslk_wheel_matches_torch_minor_and_cuda(env, expected):
+    assert wheel_utils.mslk_wheel_url(env) == expected
+
+
+def test_xformers_requires_mslk_reads_the_metadata(monkeypatch):
+    real = kernel_install.importlib.metadata.requires
+
+    def check(declared):
+        monkeypatch.setattr(kernel_install.importlib.metadata, "requires", lambda name: declared)
+        result = _REAL_REQUIRES_MSLK()
+        monkeypatch.setattr(kernel_install.importlib.metadata, "requires", real)
+        return result
+
+    assert check(["torch>=2.10", "numpy", "mslk"]) is True
+    assert check(["mslk>=1.0 ; platform_system == 'Linux'"]) is True
+    assert check(["torch>=2.10", "numpy"]) is False
+    assert check(["mslk ; extra == 'fast'"]) is False
+    assert check(None) is False
+
+
+def test_installed_xformers_missing_mslk_gets_mslk_not_a_reinstall(uv, monkeypatch, capsys):
+    uv(False)
+    monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: "0.0.36")
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: True)
+    # Loads: no (mslk missing), then yes once mslk is in.
+    run = _Runner([False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_MSLK]
+    ]
+    assert "installed mslk" in capsys.readouterr().out
+
+
+def test_xformers_without_an_mslk_requirement_is_reinstalled(uv, monkeypatch):
+    uv(False)
+    monkeypatch.setattr(kernel_install, "_installed_version", lambda distribution: "0.0.35")
+    run = _Runner([False, False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_XFORMERS]
+    ]
+
+
+def test_a_fresh_xformers_that_needs_mslk_gets_it_before_the_verdict(uv, monkeypatch):
+    uv(False)
+    # The installed wheel declares mslk: verify fails, installs mslk, then loads.
+    monkeypatch.setattr(kernel_install, "_xformers_requires_mslk", lambda: True)
+    run = _Runner([False, False, True])
+    assert kernel_install.install_kernel("xformers", _COLAB, run = run, exists = lambda url: True) == 0
+    assert run.installer_calls == [
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_XFORMERS],
+        [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _COLAB_MSLK],
+    ]

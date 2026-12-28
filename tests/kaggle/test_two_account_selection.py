@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two Kaggle accounts: the failure is a green run that spent the wrong account or nothing at all."""
-
 from __future__ import annotations
 
 import collections
@@ -40,7 +38,6 @@ def _steps(workflow: dict) -> list[tuple[str, str, dict]]:
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_no_workflow_names_a_secret_that_does_not_exist(path):
-    """A workflow may name only the closed set of Kaggle secrets; a deleted one made both no-op."""
     referenced = set(re.findall(r"secrets\.([A-Z0-9_]+)", path.read_text(encoding = "utf-8")))
     kaggle = {s for s in referenced if "KAGGLE" in s}
     assert kaggle == set(gate.DEFAULT_ACCOUNT_ENVS), (
@@ -52,8 +49,6 @@ def test_no_workflow_names_a_secret_that_does_not_exist(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_every_step_that_runs_a_kaggle_script_is_given_a_token(path):
-    """Derived from the workflow, not from a list, so a step added later cannot
-    quietly run credential-less and report the skip as a normal outcome."""
     missing = []
     for job_name, step_name, step in _steps(_wf(path)):
         body = step.get("run") or ""
@@ -67,7 +62,6 @@ def test_every_step_that_runs_a_kaggle_script_is_given_a_token(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_only_the_gate_sees_both_accounts(path):
-    """Only the gate step may see both account tokens; a later step holding both could act as either."""
     for job_name, step_name, step in _steps(_wf(path)):
         env = step.get("env") or {}
         tokens = sorted(k for k in env if k.startswith("KAGGLE_API_TOKEN"))
@@ -85,7 +79,7 @@ def test_only_the_gate_sees_both_accounts(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_the_chosen_token_is_INDEXED_and_never_a_ternary(path):
-    """Index secrets by name, never a && || ternary: an empty first secret hands over the other token."""
+    """With a && || ternary, an empty first secret hands over the other token."""
     for job_name, step_name, step in _steps(_wf(path)):
         env = step.get("env") or {}
         expr = env.get("KAGGLE_API_TOKEN", "")
@@ -104,8 +98,6 @@ def test_the_chosen_token_is_INDEXED_and_never_a_ternary(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_no_token_is_ever_a_job_output(path):
-    """The matrix carries a secret NAME. A token in an output is a credential in
-    a place GitHub redacts by pattern rather than by promise."""
     for job_name, job in _wf(path)["jobs"].items():
         for key, value in (job.get("outputs") or {}).items():
             assert "secrets." not in str(value) and "secrets[" not in str(
@@ -119,7 +111,7 @@ def test_no_token_is_ever_a_job_output(path):
     ids = ("notebook", "studio"),
 )
 def test_the_concurrency_group_is_keyed_on_the_account(path, suffix):
-    """Kaggle's 2-session cap is per account, so the concurrency group must be keyed per account."""
+    """Kaggle's 2-session cap is per account."""
     groups = [
         (job.get("concurrency") or {}).get("group")
         for job in _wf(path)["jobs"].values()
@@ -146,7 +138,6 @@ def test_the_gpu_job_takes_the_account_through_a_one_element_matrix(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_no_kaggle_username_is_hardcoded_on_the_launch_path(path):
-    """A literal kernel owner belongs to one account, so the other cannot push or delete under it."""
     for job_name, step_name, step in _steps(_wf(path)):
         body = step.get("run") or ""
         if "launch.py" not in body:
@@ -160,7 +151,6 @@ def test_no_kaggle_username_is_hardcoded_on_the_launch_path(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_the_recheck_can_actually_stop_the_push(path):
-    """Both workflows recheck with the account slot held, and the push is gated on that answer."""
     steps = _steps(_wf(path))
     recheck = [s for _, _, s in steps if s.get("id") == "recheck"]
     assert recheck, f"{path.name} never re-asks the gate with the slot in hand"
@@ -177,8 +167,6 @@ def test_the_recheck_can_actually_stop_the_push(path):
 
 
 def test_the_split_follows_the_weekly_hours():
-    """60 and 30 must come out 2:1, and the weights are the accounts' own
-    totals rather than a number written here."""
     counts = collections.Counter(
         gate.weighted_pick(str(i), {"1": 60.0, "2": 30.0})[0] for i in range(60000)
     )
@@ -187,7 +175,6 @@ def test_the_split_follows_the_weekly_hours():
 
 
 def test_a_rerun_returns_to_the_same_account(monkeypatch):
-    """Account choice keys on the run id alone, so a rerun returns to the account holding its kernels."""
     weights = {"1": 60.0, "2": 30.0}
     for run_id in ("1", "17", "912837", "40000000001"):
         picks = set()
@@ -201,7 +188,7 @@ def test_a_rerun_returns_to_the_same_account(monkeypatch):
 
 
 def test_the_account_draw_is_salted_apart_from_the_sampling_draw():
-    """Salt asserted in source: a statistical test of the salt was tried and could not fail on it."""
+    """The salt is asserted in source because a statistical test could not fail on it."""
     source = (CI_DIR / "gate.py").read_text(encoding = "utf-8")
     picked = source.split("def weighted_pick", 1)[1].split("\ndef ", 1)[0]
     assert (
@@ -210,9 +197,7 @@ def test_the_account_draw_is_salted_apart_from_the_sampling_draw():
 
 
 def test_every_run_of_one_commit_lands_on_the_same_account():
-    """A label or a forced dispatch starts a second run of the SAME commit with
-    a new run id. Keyed on the run id the draw could pick the other account,
-    which cannot see the first's kernel, and dispatch a duplicate."""
+    """A rerun of one commit has a new run id and could pick the other account."""
     weights = {"1": 60.0, "2": 30.0}
     sha = "0123456789abcdef0123456789abcdef01234567"
     assert len({gate.weighted_pick(sha, weights)[0] for _ in range(5)}) == 1
@@ -232,9 +217,6 @@ def test_every_run_of_one_commit_lands_on_the_same_account():
 
 
 def test_an_account_with_no_readable_quota_gets_no_weight_but_keeps_its_turn():
-    """Unknown is not zero-sized and it is not disqualified either: the account
-    loses its share of the traffic, because a share is what its plan says and we
-    did not get to hear it, and keeps its place as a fallback."""
     chosen, _ = gate.weighted_pick("5", {"1": 60.0})
     assert chosen == "1"
     chosen, _ = gate.weighted_pick("5", {})
@@ -242,25 +224,18 @@ def test_an_account_with_no_readable_quota_gets_no_weight_but_keeps_its_turn():
 
 
 def test_the_reserve_is_a_fraction_of_the_plan_not_a_flat_number():
-    """20h held out of a 30h account is two thirds of it against one third of a
-    60h one, which silently makes the SMALLER account the stricter one -- on top
-    of it already taking less traffic by weight."""
     assert gate.scaled_reserve(20.0, 60.0, 60.0) == 20.0
     assert gate.scaled_reserve(20.0, 30.0, 60.0) == 10.0
     assert gate.scaled_reserve(10.0, 30.0, 60.0) == 5.0
 
 
 def test_an_unknown_plan_size_leaves_the_reserve_alone():
-    """Scaling by a total nobody could read would invent a number. The flat
-    value is the conservative answer and is what is kept."""
     assert gate.scaled_reserve(20.0, 0.0, 60.0) == 20.0
     assert gate.scaled_reserve(20.0, 30.0, 0.0) == 20.0
 
 
 def test_a_sweep_leaves_the_other_account_s_kernels_filed(tmp_path, monkeypatch):
-    """This token cannot delete that kernel. Trying turns a real leak into a
-    log line that reads exactly like a kernel already gone -- and DROPS the
-    record, which is the only thing that still knows the kernel exists."""
+    """This token cannot delete that kernel, and trying would drop the only record of it."""
     registry = tmp_path / "inflight.json"
     registry.write_text(
         json.dumps(
@@ -306,7 +281,6 @@ class types_simple:  # noqa: N801 - a stand-in CompletedProcess
 
 
 def _run_launcher(monkeypatch, tmp_path, username, *, user_arg):
-    """`launch.main()` with Kaggle stubbed, up to the point it decides to push."""
     outdir = tmp_path / "out"
     pushed: list = []
 
@@ -342,8 +316,6 @@ def _run_launcher(monkeypatch, tmp_path, username, *, user_arg):
 
 
 def test_the_launcher_refuses_a_username_the_token_does_not_own(tmp_path, monkeypatch):
-    """Launcher must refuse a username its token does not own, since cleanup could not delete the
-    kernels."""
     code, result, pushed = _run_launcher(monkeypatch, tmp_path, "alice", user_arg = "bob")
     assert pushed == [], "a kernel was pushed under a name the token does not own"
     assert result["verdict"] == "infra"
@@ -351,16 +323,13 @@ def test_the_launcher_refuses_a_username_the_token_does_not_own(tmp_path, monkey
 
 
 def test_the_launcher_refuses_a_token_that_cannot_name_its_account(tmp_path, monkeypatch):
-    """No owner, no push. The owner is not optional: it is half the kernel id."""
     code, result, pushed = _run_launcher(monkeypatch, tmp_path, None, user_arg = "bob")
     assert pushed == []
     assert "could not determine which Kaggle account" in result["reason"]
 
 
 def test_the_stand_down_still_writes_the_result_the_report_step_reads(tmp_path, monkeypatch):
-    """A bare `return 1` here would leave no launch_result.json, and the report
-    step reads that file: a configuration error would arrive looking exactly
-    like a runner that died mid-run."""
+    """Without launch_result.json, a config error looks like a runner that died."""
     _, result, _ = _run_launcher(monkeypatch, tmp_path, "alice", user_arg = "bob")
     assert result["verdict"] == "infra" and result["reason"]
 
@@ -373,8 +342,6 @@ def test_a_filed_slug_records_the_account_that_owns_it(tmp_path, monkeypatch):
 
 
 def test_neither_token_name_can_reach_the_kernel():
-    """The built notebook is what Kaggle receives. Both account env vars belong
-    in the forbidden list, not just the first one."""
     source = (REPO_ROOT / "tests" / "kaggle" / "test_t4_smoke_harness.py").read_text(
         encoding = "utf-8"
     )
@@ -385,13 +352,11 @@ def test_neither_token_name_can_reach_the_kernel():
 
 
 def test_a_kernel_already_running_this_commit_on_any_account_stands_the_run_down():
-    """A handover lands a retry on the other account, whose GPU job collects
-    with only its own token and sees nothing in flight. So the gate asks every
-    account it surveys before it picks one."""
+    """A retry may land on an account that sees only its own kernels."""
     sha = "abcdef0123456789" + "0" * 24
     own = [
-        "danielhanchen/unsloth-t4-ci-sabcdef012345-1111 (RUNNING)",  # studio, this commit
-        "danielhanchen/unsloth-t4-ci-nffffffffffff-2222 (RUNNING)",  # notebook, other commit
+        "danielhanchen/unsloth-t4-ci-sabcdef012345-1111 (RUNNING)",
+        "danielhanchen/unsloth-t4-ci-nffffffffffff-2222 (RUNNING)",
         "danielhanchen/unsloth-t4-ci-nabcdef01-3333 (QUEUED)",  # notebook, old slug form
     ]
     assert gate.in_flight_for_commit(own, sha, "notebook") == (
@@ -405,7 +370,6 @@ def test_a_kernel_already_running_this_commit_on_any_account_stands_the_run_down
     assert gate.in_flight_for_commit(["someone/unsloth-probe-x (RUNNING)"], sha, "notebook") is None
     source = (CI_DIR / "gate.py").read_text(encoding = "utf-8")
     main = source[source.index("def main(") :]
-    # Every candidate is surveyed before any is chosen.
     sweep, selection = main.split("for account_id in order:", 2)[1:]
     assert "in_flight_for_commit(survey" in sweep and "concurrency_verdict(" not in sweep
     assert "concurrency_verdict(" in selection and "in_flight_for_commit(" not in selection
@@ -433,9 +397,6 @@ def _drive_gate(
     clock = None,
     holder_slot = "1",
 ):
-    """Run gate.main() with two stub accounts. `holder` is the account whose
-    survey shows a notebook kernel of the commit under test; `outcomes` maps an
-    account to a probe outcome other than ok, the client still handed back."""
     sha = "abcdef0123456789" + "0" * 24
     outcomes = outcomes or {}
     apis = {"1": object(), "2": object()}
@@ -460,7 +421,7 @@ def _drive_gate(
         account_id = next(i for i, obj in apis.items() if obj is api)
         surveys_asked.append((account_id, k.get("budget_sec")))
         if clock is not None:
-            clock[0] += 170.0  # a slow survey
+            clock[0] += 170.0
         mark = "" if holder_slot == "1" else holder_slot
         own = (
             [f"user{holder}/unsloth-t4-ci-n{sha[:12]}-{mark}1111 (RUNNING)"]
@@ -524,9 +485,6 @@ def _other(sha: str) -> tuple[str, str]:
 def test_the_gate_stands_down_when_the_other_account_already_runs_this_commit(
     monkeypatch, tmp_path
 ):
-    """The sampled account is FREE and the other holds a kernel for this commit,
-    which is what a retry after a handover looks like. A gate that only asks the
-    account it is about to pick finds it clear and dispatches a duplicate."""
     _sampled, other = _other("abcdef0123456789" + "0" * 24)
     code, outputs, asked, _sha = _drive_gate(monkeypatch, tmp_path, holder = other)
     assert code == 0
@@ -539,9 +497,7 @@ def test_the_gate_stands_down_when_the_other_account_already_runs_this_commit(
 def test_an_account_that_cannot_launch_is_still_asked_whether_it_runs_this_commit(
     monkeypatch, tmp_path
 ):
-    """The account that dispatched this commit is the one likely to be short of
-    quota now. Skipping it in the sweep hands the retry to the other account,
-    which dispatches the same commit again."""
+    """Skipping a quota-short account in the survey would dispatch a duplicate."""
     _sampled, other = _other("abcdef0123456789" + "0" * 24)
     for outcome in ("insufficient_quota", "quota_unreadable"):
         code, outputs, asked, _sha = _drive_gate(
@@ -553,22 +509,16 @@ def test_an_account_that_cannot_launch_is_still_asked_whether_it_runs_this_commi
 
 
 def test_the_second_slot_is_not_a_duplicate_but_its_own_retry_is(monkeypatch, tmp_path):
-    """`slot: 2` is a second session on the same ref beside slot 1, so a slot-1
-    kernel must not stand it down, while a retry of the slot-2 run itself must.
-    The slot in the slug tells the two apart."""
     sampled, _unused = _other("abcdef0123456789" + "0" * 24)
-    # Slot 1 kernel up, slot 2 asked for: runs.
     _c, outputs, _a, _s = _drive_gate(
         monkeypatch, tmp_path, holder = sampled, extra = ("--slot", "2"), holder_slot = "1"
     )
     assert outputs["should_run"] == "true", outputs["reason"]
-    # Slot 2 kernel up, slot 2 asked for again: stands down.
     _c, outputs, _a, _s = _drive_gate(
         monkeypatch, tmp_path, holder = sampled, extra = ("--slot", "2"), holder_slot = "2"
     )
     assert outputs["should_run"] == "false", outputs["reason"]
     assert "slot 2" in outputs["reason"]
-    # Slot 2 kernel up, slot 1 asked for: runs, it is the other seat.
     _c, outputs, _a, _s = _drive_gate(
         monkeypatch, tmp_path, holder = sampled, extra = ("--slot", "1"), holder_slot = "2"
     )
@@ -588,8 +538,6 @@ def test_the_second_slot_is_not_a_duplicate_but_its_own_retry_is(monkeypatch, tm
 
 
 def test_the_surveys_share_one_budget(monkeypatch, tmp_path):
-    """Two surveys each bounded by SURVEY_BUDGET_SEC outlive the gate job back
-    to back. The second gets whatever the first left of ONE budget."""
     clock = [1000.0]
     _sampled, other = _other("abcdef0123456789" + "0" * 24)
     _code, _outputs, asked, _sha = _drive_gate(monkeypatch, tmp_path, holder = other, clock = clock)
@@ -600,9 +548,7 @@ def test_the_surveys_share_one_budget(monkeypatch, tmp_path):
 
 
 def test_the_gate_is_keyed_on_the_commit_the_gpu_job_will_test():
-    """A dispatch naming `unsloth_ref` tests that ref, not github.sha. Keyed on
-    github.sha the gate looks for the wrong kernel, and once the default branch
-    moves two runs of one ref can land on different accounts."""
+    """Using github.sha could split one unsloth_ref across accounts if the branch moves."""
     for path in (NOTEBOOK_WF, STUDIO_WF):
         gate_job = _wf(path)["jobs"]["gate"]
         steps = {s.get("id"): s for s in gate_job["steps"] if s.get("id")}
@@ -615,7 +561,6 @@ def test_the_gate_is_keyed_on_the_commit_the_gpu_job_will_test():
             "--head-sha '${{ steps.ref.outputs.head_sha }}'" in decide["run"]
         ), f"{path.name}: the gate is keyed on a commit the GPU job may not test"
         assert "github.sha" not in decide["run"]
-        # The GPU job reuses the gate's SHA instead of resolving a moving ref again.
         assert gate_job["outputs"]["head_sha"] == "${{ steps.ref.outputs.head_sha }}"
         gpu = next(
             s

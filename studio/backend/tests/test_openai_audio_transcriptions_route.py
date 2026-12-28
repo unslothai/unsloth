@@ -144,8 +144,6 @@ def test_whisper_ids_keep_the_default_engine():
 
 
 def test_the_studio_json_route_also_forwards_the_request(monkeypatch):
-    """The raw and OpenAI routes always passed the request; the base64 JSON route did not,
-    so a client that goes away left the sidecar transcribing under its lock."""
     import base64
 
     from fastapi import FastAPI
@@ -199,9 +197,7 @@ def test_verbose_json_works_when_the_caller_supplies_a_language(monkeypatch):
 
 
 def test_verbose_json_never_emits_a_null_duration(monkeypatch):
-    """A clip that decodes to no samples has no duration; OpenAI requires a number.
-
-    Unlike the language this is not a guess: such a clip really is zero seconds."""
+    """A clip with no samples has zero seconds, not an unknown duration; OpenAI requires a number."""
 
     async def _empty(raw):
         return {"text": "", "language": "en", "duration": None, "model": "small"}
@@ -304,9 +300,7 @@ def test_client_abort_records_a_cancelled_row(monkeypatch):
     ],
 )
 def test_a_dict_detail_never_strands_the_row(monkeypatch, detail):
-    """Only openai_error_body's shape nests the message. For any other dict the handler
-    called .get() on a non-dict and raised AttributeError out of the context manager,
-    which skipped finish() and left the row at "running" forever."""
+    """Dict details outside openai_error_body must not raise past finish() and strand the row."""
 
     async def _boom(raw):
         raise HTTPException(status_code = 400, detail = detail)
@@ -322,8 +316,7 @@ def test_a_dict_detail_never_strands_the_row(monkeypatch, detail):
 
 @pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
 def test_a_baseexception_still_closes_the_row(monkeypatch, exc):
-    """KeyboardInterrupt and SystemExit are not Exception, so they used to fall past
-    every handler and leave the row stuck at "running" for the life of the process."""
+    """KeyboardInterrupt and SystemExit are not Exception subclasses."""
 
     async def _boom(raw):
         raise exc("bang")
@@ -383,8 +376,7 @@ def test_the_monitor_label_never_carries_a_local_path(monkeypatch):
 
 
 def test_skip_api_monitor_suppresses_the_row(monkeypatch):
-    """Internal workflows set the flag; the media routes must honour it like the
-    text routes do, or an internal step shows up as user API traffic."""
+    """Media routes must honour the flag too, or internal steps show up as user API traffic."""
     cli, calls = _make_client(monkeypatch)
 
     @cli.app.middleware("http")
@@ -706,8 +698,7 @@ def test_external_client_sends_openai_compatible_multipart(monkeypatch):
 
 
 def test_verbose_json_is_forwarded_to_the_provider_verbatim(monkeypatch):
-    """The proxied arm returns the provider's own verbose_json, segments and all, so
-    the format has to reach it and the body must come back untouched."""
+    """Proxied arm returns provider verbose_json untouched, so the format must be forwarded."""
     cli, sidecar_calls = _make_client(monkeypatch)
     provider_body = (
         b'{"task":"transcribe","language":"en","duration":1.5,'
@@ -858,9 +849,7 @@ def test_the_provider_client_sends_granularities_as_a_repeated_field(monkeypatch
     ],
 )
 def test_a_sidecar_failure_does_not_leak_the_requested_path(monkeypatch, requested, expected):
-    """The relabel only lands on success, so a sidecar failure kept the raw client string
-    on the terminal row. Windows and UNC forms are covered because os.path.basename alone
-    would not split either one on a Linux host."""
+    """A failed sidecar kept the raw path on the row; Windows and UNC forms need more than basename."""
 
     async def _boom(raw):
         raise HTTPException(status_code = 409, detail = "Model is busy.")
@@ -876,8 +865,7 @@ def test_a_sidecar_failure_does_not_leak_the_requested_path(monkeypatch, request
 
 
 def test_the_proxied_row_never_carries_a_local_path(monkeypatch):
-    """The proxied arm never relabels at all, so whatever it opens with is what the row
-    keeps for its whole life, success included."""
+    """The proxied arm never relabels; the row keeps its opening value, success included."""
     cli, _sidecar_calls = _make_client(monkeypatch)
     _client_args, transcription_calls, _creds = _install_external(monkeypatch)
     api_monitor.clear()
@@ -1029,3 +1017,67 @@ def test_audio_cpp_verbose_json_needs_no_language_when_the_model_reports_one(
     assert resp.status_code == status, resp.text
     if status == 200:
         assert resp.json()["language"] == "English"
+
+
+def test_audio_cpp_options_return_words_and_speaker_turns(monkeypatch, tmp_path):
+    turns = [{"start": 0.0, "end": 1.0, "speaker": "speaker_0"}]
+    words = [{"start": 0.0, "end": 0.4, "word": "Hi", "speaker": "speaker_0"}]
+    timed = {**_TIMED, "text": "<spk:0> Hi", "words": words, "speaker_turns": turns}
+    cli, calls, _prepared = _audio_cpp(
+        monkeypatch, tmp_path, result = timed, timestamps = "unsupported", speakers = False
+    )
+    data = {
+        "response_format": "verbose_json",
+        "prompt": " Tag speakers ",
+        "options": '{"diarization": true}',
+    }
+    resp = _post(cli, data = data)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["text"], body["words"], body["speaker_turns"]) == ("<spk:0> Hi", words, turns)
+    assert [s["speaker"] for s in body["segments"]] == ["0", "1"]
+    assert (calls[0]["prompt"], calls[0]["options"]) == ("Tag speakers", {"diarization": True})
+    assert calls[0]["timestamps"] is False
+    for extra in ({"timestamp_granularities[]": "word"}, {"response_format": "diarized_json"}):
+        assert _post(cli, data = {**data, **extra}).status_code == 200
+        assert _post(cli, data = {**data, **extra, "options": ""}).status_code == 422
+
+
+@pytest.mark.parametrize("timestamps,aligned", [("on_request", True), ("always", False)])
+def test_requested_timestamps_load_the_aligner_only_where_one_exists(
+    monkeypatch, tmp_path, timestamps, aligned
+):
+    cli, calls, _prepared = _audio_cpp(monkeypatch, tmp_path, timestamps = timestamps)
+    data = {"response_format": "verbose_json", "options": '{"return_timestamps": "true"}'}
+    assert _post(cli, data = data).json()["words"]
+    assert calls[0]["timestamps"] is aligned
+
+
+@pytest.mark.parametrize("options", ["not-json", "[1, 2]", '"string"', "null"])
+def test_options_that_are_not_a_json_object_are_400(monkeypatch, tmp_path, options):
+    cli, calls, _prepared = _audio_cpp(monkeypatch, tmp_path)
+    assert _post(cli, data = {"options": options}).status_code == 400
+    assert calls == []
+
+
+@pytest.mark.parametrize("target", [{}, {"provider_id": "conn-1", "model": "whisper-1"}])
+def test_options_are_refused_where_no_engine_reads_them(monkeypatch, target):
+    cli, calls = _make_client(monkeypatch)
+    resp = _post(cli, data = {"options": '{"diarization": true}', **target})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["param"] == "options"
+    assert calls == []
+
+
+def test_prompt_reaches_a_saved_connection(monkeypatch):
+    cli, _calls = _make_client(monkeypatch)
+    sent = {}
+
+    async def _external(**kwargs):
+        sent.update(kwargs)
+        return routes_module.Response(content = b'{"text": "hi"}', media_type = "application/json")
+
+    monkeypatch.setattr(routes_module, "_external_stt_transcription", _external)
+    data = {"provider_id": "conn-1", "model": "whisper-1", "prompt": "Unsloth, GGUF"}
+    assert _post(cli, data = data).status_code == 200
+    assert sent["prompt"] == "Unsloth, GGUF"

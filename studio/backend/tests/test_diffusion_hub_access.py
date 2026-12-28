@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gated models must explain how to get access, not paste the raw 403 into the toast."""
-
 import sys
 from pathlib import Path
 
@@ -23,9 +21,7 @@ _GATED = (
 
 
 def _gated(text = _GATED):
-    """A real GatedRepoError by type, without hub's constructor: HfHubHTTPError.__init__ requires a
-    response on hub 1.x but not on 0.x, and the pin spans both. The helper screens on type and
-    str() only, so a message-carrying subclass pins the contract on either version."""
+    """Skips GatedRepoError's __init__: hub 1.x requires response there, 0.x does not."""
     from huggingface_hub.errors import GatedRepoError
 
     class _Gated(GatedRepoError):
@@ -55,9 +51,7 @@ def test_a_token_that_still_bounces_names_the_account():
 
 
 def test_a_metadata_api_url_names_the_model_not_the_endpoint():
-    """auth_check, and model_info on a gated private repo, raise with /api/models/<owner>/<repo>
-    (the shape hub's own GatedRepoError docstring shows); a plain two-segment match on that would
-    name "api/models" as the gated repo."""
+    """A two-segment match on /api/models/<owner>/<repo> would name api/models."""
     message = hub_access_message(
         _gated(
             "403 Client Error. (Request ID: ViT1Bf7O) Cannot access gated repo for url "
@@ -103,12 +97,11 @@ def test_an_unparseable_repo_still_gives_the_instruction():
     ],
 )
 def test_other_failures_keep_their_own_text(exc):
-    # None means fall back to str(exc); rewriting these would bury the cause.
     assert hub_access_message(exc, had_token = False) is None
 
 
 def test_a_wrapped_gated_error_is_still_rewritten():
-    """Transformers loads re-raise the 403 inside an OSError, so matching only the outermost exception misses the shape this exists for."""
+    """Transformers re-raises the 403 wrapped inside an OSError."""
     try:
         try:
             raise _gated()
@@ -129,8 +122,6 @@ def test_a_self_referential_chain_terminates():
 
 
 def test_an_ambient_token_counts_as_a_token(monkeypatch):
-    """With token=None the Hub still uses HF_TOKEN or the cached login, so keying off Unsloth's
-    own token alone tells an already-authenticated user to add a token they have."""
     import huggingface_hub.utils as hub_utils
 
     monkeypatch.setattr(hub_utils, "get_token_to_send", lambda _t: "hf_ambient")
@@ -142,15 +133,12 @@ def test_an_ambient_token_counts_as_a_token(monkeypatch):
 
 
 def test_a_disabled_implicit_token_is_not_a_token(monkeypatch):
-    """HF_HUB_DISABLE_IMPLICIT_TOKEN leaves get_token() answering with the cached login while
-    build_hf_headers sends no authorization header, so the refusal was anonymous."""
     from huggingface_hub import constants
     from huggingface_hub.utils import _headers
 
     monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
     monkeypatch.setattr(_headers, "get_token", lambda: "hf_cached_login", raising = False)
 
-    # Uses the real get_token_to_send to pin hub's actual policy, not a stand-in.
     assert _hf_token_in_play(None) is False
     assert _hf_token_in_play("hf_explicit") is True
 

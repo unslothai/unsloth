@@ -28,10 +28,7 @@ _LPIPS = {"fn": None}
 
 
 def _lpips(ref_arr, arr):
-    """Perceptual LPIPS (alexnet) vs reference; lower is closer. None if unavailable.
-
-    Runs on CPU so the scorer never holds CUDA memory: each row resets peak VRAM, so a
-    resident GPU LPIPS module would inflate the reported load/gen VRAM and could even OOM."""
+    """On CPU so the scorer does not inflate peak VRAM."""
     try:
         import torch
         import lpips
@@ -108,9 +105,7 @@ def _quant_config(name):
 
 
 def _make_filter_fn(min_features):
-    """Keep only the FLOP-heavy linears: nn.Linear with both in/out >= min_features.
-    The int8 dynamic path uses torch._int_mm (needs activation M>16), and the tiny
-    timestep/pooled projections (in_features=256) run at M=1 and crash it -- skip them."""
+    """torch._int_mm crashes on tiny M=1 projections; it needs M>16."""
     import torch.nn as nn
 
     def filter_fn(module, fqn = ""):

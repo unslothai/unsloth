@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ends stopWhenUnattended runs once no follower for _GRACE_S; attendance, not a close request, counts"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,14 +16,12 @@ from state import run_subscribers
 
 logger = get_logger(__name__)
 
-# Comfortably past a reload and the follower's longest reconnect backoff, short enough that a run
-# the user meant to stop does not keep its model busy for long.
+# Outlasts a reload and reconnect backoff, yet short enough not to pin the model.
 _GRACE_DEFAULT_S = 30.0
 _CHECK_INTERVAL_S = 5.0
 
 
 def _grace_from_env() -> float:
-    """Read the grace once, at import. A value nobody can parse falls back rather than raising on the chat path."""
     raw = os.environ.get("UNSLOTH_STUDIO_UNATTENDED_RUN_GRACE_S")
     if raw is None or not raw.strip():
         return _GRACE_DEFAULT_S
@@ -53,7 +49,6 @@ class _Watch:
 
 
 _LOCK = threading.Lock()
-# (account_id, attendance_id) -> watch
 _WATCHES: dict[tuple[str, str], _Watch] = {}
 _task: asyncio.Task | None = None
 
@@ -70,14 +65,7 @@ def watch(
     cancel: Callable[[], Awaitable[None]],
     replace: bool = False,
 ) -> None:
-    """Stop ``attendance_id`` once it has gone ``_GRACE_S`` with no follower.
-
-    ``attendance_id`` is the id its followers stamp in ``run_subscribers``. Idempotent by default:
-    a run already watched keeps the watch it has, so re-arming on every reattach cannot reset its
-    grace. ``replace`` is for a new attempt under the same id (a rebound or retried Deep Research
-    run), which must not inherit the previous attempt's grace. Safe from any thread; nothing here
-    touches the loop.
-    """
+    """Re-arming keeps the grace clock, replace resets it; thread-safe."""
     if not attendance_id:
         return
     key = _key(account_id, attendance_id)
@@ -94,20 +82,18 @@ def watch(
 
 
 def unwatch(attendance_id: str, account_id: str = "") -> None:
-    """Let ``attendance_id`` run on unattended, e.g. a run id rebound to an attempt that keeps running."""
     with _LOCK:
         _WATCHES.pop(_key(account_id, attendance_id), None)
 
 
 def _drop(key: tuple[str, str], entry: _Watch) -> None:
     with _LOCK:
-        # Only this entry: a run re-armed after it settled holds a newer one under the same key.
+        # Only this entry: a re-armed run holds a newer one under the same key.
         if _WATCHES.get(key) is entry:
             del _WATCHES[key]
 
 
 async def check_once(now: float | None = None) -> list[str]:
-    """One pass over the watched runs. Returns the attendance ids it stopped."""
     now = time.monotonic() if now is None else now
     with _LOCK:
         entries = list(_WATCHES.items())
@@ -118,7 +104,7 @@ async def check_once(now: float | None = None) -> list[str]:
                 _drop(key, entry)
                 continue
         except Exception as exc:
-            # A locked database or a deleted account must not end the watch for good.
+            # A locked database must not end the watch for good.
             logger.warning("Unattended run check failed for %s: %s", entry.attendance_id, exc)
             continue
         if run_subscribers.is_attended(entry.attendance_id, entry.account_id):
@@ -129,7 +115,6 @@ async def check_once(now: float | None = None) -> list[str]:
         try:
             await entry.cancel()
         except Exception as exc:
-            # Kept, so the next pass tries again: a lost writer-lock race must not let the run go on for good.
             logger.warning("Stopping unattended run %s failed: %s", entry.attendance_id, exc)
             continue
         _drop(key, entry)
@@ -152,7 +137,6 @@ async def _run() -> None:
 
 
 def start() -> None:
-    """Start the watchdog on the running loop. Idempotent within one lifespan."""
     global _task
     if _task is not None and not _task.done():
         return

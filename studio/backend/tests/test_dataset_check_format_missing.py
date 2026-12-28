@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A deleted upload must report itself, without swallowing other failures."""
-
 import sys
 from pathlib import Path
 
@@ -18,14 +16,13 @@ from routes import datasets as datasets_route  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def isolated_studio_home(tmp_path, monkeypatch):
-    """Keep fixtures out of the developer's real Unsloth uploads directory."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     return tmp_path
 
 
 @pytest.fixture
 def no_hub(monkeypatch):
-    """Fail Hub lookups in-process: HF_HUB_OFFLINE is read at import, so setting it in a test is a no-op."""
+    """HF_HUB_OFFLINE is read at import, so setting it in a test is a no-op."""
     import huggingface_hub
 
     attempts: list[str] = []
@@ -75,8 +72,7 @@ def test_missing_upload_reports_404(no_hub):
     ],
 )
 def test_every_spelling_of_a_missing_upload_reports_404(spelling, no_hub):
-    """resolve_dataset_path strips before testing absoluteness, so a guard on the
-    raw string disagrees here and ships the local path to the Hub as a repo id."""
+    """resolve_dataset_path strips first, so a raw-string guard ships a local path to the Hub."""
     from utils.paths import dataset_uploads_root
 
     missing = dataset_uploads_root() / "deleted-upload-test-fixture.jsonl"
@@ -108,11 +104,28 @@ def test_corrupt_local_file_keeps_its_own_error(no_hub):
 
 
 def test_hub_repo_id_never_reports_a_deleted_file(no_hub):
-    """A relative reference stays a Hub lookup, however local it looks."""
     error = _check("uploads/private-or-unreachable")
 
     assert error.status_code != 404
     assert no_hub, "the Hub branch is where a relative reference belongs"
+
+
+@pytest.mark.parametrize("dataset_name", ["pandas", "json", "text"])
+def test_a_datasets_builder_name_is_not_a_hub_repo_id(dataset_name, no_hub):
+    error = _check(dataset_name)
+
+    assert error.status_code == 400
+    assert no_hub == []
+
+
+def test_a_folder_under_the_working_directory_is_not_a_hub_repo_id(tmp_path, monkeypatch, no_hub):
+    started_from = tmp_path / "started-from"
+    (started_from / "org" / "taxes").mkdir(parents = True)
+    monkeypatch.chdir(started_from)
+
+    for dataset_name in ("org", "org/taxes"):
+        assert _check(dataset_name).status_code == 400
+    assert no_hub == []
 
 
 @pytest.mark.parametrize(
@@ -124,11 +137,9 @@ def test_hub_repo_id_never_reports_a_deleted_file(no_hub):
     ],
 )
 def test_rejected_paths_are_client_errors(dataset_name, expected, isolated_studio_home, no_hub):
-    """A path resolve_dataset_path refuses is the caller's mistake, not a server
-    fault, and must never reach the Hub. Matches the hub check-format twin."""
     from utils.paths import dataset_uploads_root
 
-    # Anchor on the studio home: a hardcoded "/etc/x" is relative on Windows and misses the branch.
+    # Anchor on the studio home; a hardcoded "/etc/x" is relative on Windows.
     error = _check(
         dataset_name.format(
             anchor = isolated_studio_home.anchor,

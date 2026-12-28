@@ -10,6 +10,7 @@ import type { AudioToolPanel } from "./types";
 export const EDIT_TOOL_PANELS: readonly AudioToolPanel<null>[] =
   EDIT_PANEL_LOGIC.map((logic) => ({
     ...logic,
+    inline: true,
     Component: ({ core }) => {
       const edit = core?.edit;
       const changes = !edit
@@ -25,7 +26,7 @@ export const EDIT_TOOL_PANELS: readonly AudioToolPanel<null>[] =
           <h3 className="text-ui-13 font-medium text-foreground">
             {EDIT_COPY.howItEditsTitle}
           </h3>
-          <p className="text-ui-11p5 leading-snug text-muted-foreground">
+          <p className="text-ui-12 leading-normal text-muted-foreground">
             {logic.adapter.howItEdits(changes)}
           </p>
         </section>

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Early stopping on eval loss, driven through a real transformers Trainer on CPU."""
-
+import importlib.util
 import math
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,9 +14,15 @@ from transformers import Trainer, TrainingArguments
 from core.training import early_stopping as es
 from core.training.early_stopping import attach_early_stopping, early_stopping_patience
 
+# These need unsloth_zoo, which CI installs only for a later step that reruns this file.
+needs_unsloth = pytest.mark.skipif(
+    importlib.util.find_spec("unsloth_zoo") is None,
+    reason = "imports unsloth, which needs unsloth_zoo",
+)
+
 
 class _Line(nn.Module):
-    """y = w, so loss is (w - target)^2 and the step direction is fully determined by the data."""
+    """y = w, so loss is (w - target)^2 and the data fully determines the step direction."""
 
     def __init__(self):
         super().__init__()
@@ -53,8 +60,7 @@ def _trainer(
     eval_dataset = True,
     **args,
 ):
-    # Training pulls w toward +1 and evaluation scores it against eval_target, so with -1 every step makes
-    # eval loss worse and with +1 every step makes it better.
+    # Training pulls w to +1; eval_target -1 worsens eval loss each step, +1 improves it.
     config = dict(
         output_dir = str(tmp_path),
         per_device_train_batch_size = 2,
@@ -110,7 +116,7 @@ def test_stops_after_patience_and_keeps_the_best_weights(tmp_path):
     callback = attach_early_stopping(trainer, 2)
     trainer.train()
 
-    # Step 1 is the first evaluation and so the best; steps 2 and 3 are worse, which is patience 2.
+    # Step 1 is the best and steps 2 and 3 are worse, which is patience 2.
     assert trainer.state.global_step == 3
     assert callback.stopped_at == 3 and callback.best_step == 1 and callback.restored
     assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
@@ -178,7 +184,7 @@ def test_a_nan_first_eval_never_becomes_the_best():
 
 
 def test_a_user_stop_keeps_the_current_weights(tmp_path):
-    # Stop-and-save writes a resume checkpoint with this step's optimizer state, so the weights must match it.
+    # Stop-and-save writes this step's optimizer state, so the weights must match it.
     from transformers import TrainerCallback
 
     class _UserStop(TrainerCallback):
@@ -198,14 +204,72 @@ def test_a_user_stop_keeps_the_current_weights(tmp_path):
     assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
 
 
-def test_too_large_to_copy_still_stops_with_the_final_weights(tmp_path, monkeypatch):
+def test_large_best_weights_are_saved_to_disk_and_restored(tmp_path, monkeypatch):
+    from transformers import TrainerCallback
+
     monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    seen = {}
+
+    class ObserveSnapshots(TrainerCallback):
+        def on_evaluate(self, args, state, control, **kwargs):
+            seen[state.global_step] = list(tmp_path.glob(".studio-early-stopping-*"))
+
+    # eval_target 0.1: eval loss improves over steps 1-2, then worsens at 3 and 4.
+    trainer = _trainer(tmp_path, eval_target = 0.1)
+    callback = attach_early_stopping(trainer, 2)
+    trainer.add_callback(ObserveSnapshots())
+    trainer.train()
+
+    assert trainer.state.global_step == 4 and callback.stopped_at == 4 and callback.best_step == 2
+    assert callback.restored
+    assert len(seen[1]) == 1 and len(seen[2]) == 1 and seen[2][0] != seen[1][0]
+    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
+    assert trainer.model.w.item() != pytest.approx(_w_after_steps(tmp_path, 1))
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+
+def test_non_zero_ddp_rank_skips_disk_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    args = SimpleNamespace(output_dir = str(tmp_path), process_index = 1, world_size = 2)
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = False)
+    model = _Line()
+    callback = es.create_early_stopping_callback(2)
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+    assert callback._best_weights is None
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+    with torch.no_grad():
+        model.w.fill_(5.0)
+    state.global_step = 3
+    callback.on_train_end(args, state, None, model = model)
+    assert not callback.restored and not callback.restore_failed and model.w.item() == 5.0
+
+
+def test_mapped_best_weights_are_released_before_the_snapshot_is_deleted(tmp_path, monkeypatch):
+    # Windows cannot delete a file while a tensor still maps it.
+    import weakref
+
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    mapped = []
+    load, close = es._DiskBestWeights.load, es._DiskBestWeights.close
+
+    def tracked_load(self):
+        weights = load(self)
+        mapped.extend(weakref.ref(value) for value in weights.values())
+        return weights
+
+    def checked_close(self):
+        assert all(ref() is None for ref in mapped)
+        close(self)
+
+    monkeypatch.setattr(es._DiskBestWeights, "load", tracked_load)
+    monkeypatch.setattr(es._DiskBestWeights, "close", checked_close)
     trainer = _trainer(tmp_path)
     callback = attach_early_stopping(trainer, 2)
     trainer.train()
 
-    assert trainer.state.global_step == 3 and callback.stopped_at == 3 and not callback.restored
-    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 3))
+    assert mapped and callback.restored and not callback.restore_failed
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
 
 
 def test_request_model_accepts_and_validates_patience():
@@ -230,8 +294,7 @@ def test_worker_config_carries_patience():
 
 
 def test_mlx_worker_hands_patience_to_zoo_only_when_it_can_take_it():
-    # MLXTrainingConfig implements patience and best-adapter restore itself; the worker only forwards the
-    # setting, gated on the fields so an older unsloth-zoo still constructs its config.
+    # Forwarding is gated on the fields so an older unsloth-zoo still constructs its config.
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -247,7 +310,7 @@ def test_mlx_worker_hands_patience_to_zoo_only_when_it_can_take_it():
 
 
 def test_mlx_manual_stop_turns_off_the_best_adapter_restore():
-    # Zoo restores the best adapters before the stop checkpoint is written; a manual stop must keep the current ones.
+    # Zoo restores best adapters before the stop checkpoint; a manual stop must keep current ones.
     import queue
     import time
     import types
@@ -269,19 +332,26 @@ def test_mlx_manual_stop_turns_off_the_best_adapter_restore():
     stop_thread.join(timeout = 5)
 
 
+@needs_unsloth
 def test_status_reports_an_early_stop_even_without_a_restore(tmp_path, monkeypatch):
     import types
 
     from core.training.trainer import UnslothTrainer
 
     monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+
+    def disk_full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(torch, "save", disk_full)
     trainer = _trainer(tmp_path)
     callback = attach_early_stopping(trainer, 2)
     trainer.train()
     summary = UnslothTrainer._early_stopping_summary(
         types.SimpleNamespace(_early_stopping = callback)
     )
-    assert summary == "Stopped early at step 3. "
+    assert summary == "Stopped early at step 3. Could not restore the best weights from step 1. "
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
     assert callback._best_weights is None
 
 
@@ -293,7 +363,7 @@ def test_the_best_weight_copy_is_released_when_not_needed(tmp_path):
 
 
 def test_a_new_best_refills_the_copy_in_place():
-    # Building a fresh dict per improvement would hold two full copies of the trainable weights at once.
+    # A fresh dict per improvement would hold two full copies of the trainable weights.
     callback = es.create_early_stopping_callback(3)
     model = _Line()
 
@@ -342,13 +412,155 @@ def test_mlx_early_stop_is_named_in_the_final_status():
     )
 
 
+@pytest.mark.parametrize(("legacy_sidecar", "disk"), [(False, False), (True, False), (False, True)])
+def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
+    tmp_path, monkeypatch, legacy_sidecar, disk
+):
+    from transformers import TrainerCallback
+
+    if disk:
+        monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    stopped = False
+
+    class StopAfterSecondSave(TrainerCallback):
+        def on_evaluate(self, args, state, control, **kwargs):
+            nonlocal stopped
+            if state.global_step == 2:
+                stopped = True
+                control.should_training_stop = True
+
+    original = _trainer(tmp_path)
+    callback = attach_early_stopping(original, 2, user_stopped = lambda: stopped)
+    original.add_callback(StopAfterSecondSave())
+    original.train()
+    assert original.state.global_step == 2
+    original._save_checkpoint(original.model, trial = None)
+    callback.save_checkpoint(original.args, original.state)
+    callback.release_best_weights()
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+    checkpoint = tmp_path / "checkpoint-2"
+    assert [path.name for path in checkpoint.glob("*.safetensors")] == ["model.safetensors"]
+    if legacy_sidecar:
+        filename = es._EARLY_STOPPING_STATE
+        (checkpoint / es._EARLY_STOPPING_DIR / filename).rename(checkpoint / filename)
+    assert original.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
+
+    resumed = _trainer(tmp_path)
+    restored = attach_early_stopping(resumed, 2, resume_from_checkpoint = checkpoint)
+    resumed.train(resume_from_checkpoint = str(checkpoint))
+    assert resumed.state.global_step == 3
+    assert restored.best_step == 1
+    assert resumed.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
+
+
+@needs_unsloth
+def test_pipeline_checkpoint_restores_each_stages_own_weights(tmp_path):
+    checkpoint = tmp_path / "checkpoint-2"
+    checkpoint.mkdir()
+    for rank in range(2):
+        args = SimpleNamespace(
+            output_dir = str(tmp_path), process_index = rank, world_size = 2, eval_strategy = "steps"
+        )
+        state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = rank == 0)
+        model = nn.ParameterDict({f"stage{rank}": nn.Parameter(torch.tensor([rank + 1.0]))})
+
+        trainer = SimpleNamespace(
+            args = args,
+            eval_dataset = [0],
+            add_callback = lambda _: None,
+            _unsloth_pipeline_parallel = object(),
+        )
+        callback = attach_early_stopping(trainer, 2)
+        callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+
+        state.global_step = 2
+        callback.on_save(args, state, None)
+        with torch.no_grad():
+            for param in model.parameters():
+                param.zero_()
+
+        resumed = attach_early_stopping(trainer, 2, resume_from_checkpoint = checkpoint)
+        resumed.on_train_begin(args, state, None, model = model)
+        state.global_step = 3
+        resumed.on_train_end(args, state, None, model = model)
+        assert resumed.restored
+        assert model[f"stage{rank}"].item() == rank + 1.0
+
+
+def test_checkpoint_keeps_patience_when_weights_cannot_be_serialized(tmp_path):
+    checkpoint = tmp_path / "checkpoint-2"
+    checkpoint.mkdir()
+    args = SimpleNamespace(output_dir = str(tmp_path))
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = True)
+    weights = torch.sparse_coo_tensor([[0]], [1.0], (2,))
+    model = nn.ParameterDict({"weight": nn.Parameter(weights)})
+    callback = es.create_early_stopping_callback(2)
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+    state.global_step = 2
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 2.0}, model = model)
+    callback.on_save(args, state, None)
+
+    resumed = es.create_early_stopping_callback(2, resume_from_checkpoint = checkpoint)
+    resumed.on_train_begin(args, state, None, model = model)
+    assert resumed.best_step == 1
+    assert resumed.bad_evals == 1
+    assert resumed._best_weights is None
+
+
+@needs_unsloth
+def test_fsdp2_resume_restores_shards_after_evaluation(tmp_path):
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(reason = "needs a gloo-enabled PyTorch build")
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+    from unsloth.models.fsdp2_native import _fsdp_api
+
+    checkpoint = tmp_path / "checkpoint-2"
+    checkpoint.mkdir()
+    args = SimpleNamespace(output_dir = str(tmp_path), process_index = 0, world_size = 1)
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = True)
+    dist.init_process_group("gloo", init_method = (tmp_path / "store").as_uri(), rank = 0, world_size = 1)
+    try:
+        model = nn.Linear(2, 2, bias = False).eval()
+        with torch.no_grad():
+            model.weight.fill_(2.0)
+        _, _, fully_shard = _fsdp_api()
+        fully_shard(model, mesh = init_device_mesh("cpu", (1,)), reshard_after_forward = False)
+
+        callback = es.create_early_stopping_callback(2, sharded = True)
+        with torch.no_grad():
+            model(torch.ones(1, 2))
+        assert not isinstance(model.weight, DTensor)
+        callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+        state.global_step = 2
+        callback.on_save(args, state, None)
+
+        model.reshard()
+        with torch.no_grad():
+            model.weight.to_local().fill_(7.0)
+        resumed = es.create_early_stopping_callback(
+            2, resume_from_checkpoint = checkpoint, sharded = True
+        )
+        resumed.on_train_begin(args, state, None, model = model)
+        with torch.no_grad():
+            model(torch.ones(1, 2))
+        assert not isinstance(model.weight, DTensor)
+        state.global_step = 3
+        resumed.on_train_end(args, state, None, model = model)
+        assert resumed.restored
+        assert torch.all(model.weight.to_local() == 2.0)
+    finally:
+        dist.destroy_process_group()
+
+
 def test_steps_after_the_best_evaluation_roll_back_like_load_best_model_at_end(tmp_path):
-    # Zoo's MLX trainer restores the best adapters whenever the run finishes; the CUDA path keeps the same contract.
     trainer = _trainer(tmp_path, eval_target = 1.0, max_steps = 5, eval_steps = 2)
     callback = attach_early_stopping(trainer, 3)
     trainer.train()
 
-    # transformers 5 also evaluates the final step, leaving no tail; older releases stop evaluating at step 4.
+    # transformers 5 also evaluates the final step; older releases stop evaluating at step 4.
     assert trainer.state.global_step == 5 and callback.best_step in (4, 5)
     assert callback.restored == (callback.best_step == 4)
     assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, callback.best_step))
@@ -390,3 +602,17 @@ def test_running_out_of_patience_on_the_last_step_is_not_an_early_stop(tmp_path)
     assert callback.restored and trainer.model.w.item() == pytest.approx(
         _w_after_steps(tmp_path, 1)
     )
+
+
+def test_the_unsloth_cases_run_in_the_ci_step_that_installs_unsloth_zoo():
+    workflow = (
+        Path(__file__).resolve().parents[3] / ".github" / "workflows" / "studio-cross-tests-ci.yml"
+    )
+    if not workflow.is_file():
+        pytest.skip(reason = "needs the repository checkout")
+    text = workflow.read_text(encoding = "utf-8")
+    install = text.index("pip install unsloth_zoo")
+    run = text.index("tests/test_early_stopping.py", install)
+    assert (
+        "- name:" not in text[install:run]
+    ), "test_early_stopping.py must run in the step that installs unsloth_zoo"

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# FastDecisionModel and DecisionTrainer on Apple Silicon, over unsloth-zoo's MLX decision models.
 # Loaded by path as unsloth._decision_mlx, because importing unsloth.models needs torch.
 
 __all__ = [
@@ -15,6 +14,7 @@ import functools
 import inspect
 import importlib.util
 import json
+import os
 import random
 import sys
 import tempfile
@@ -37,6 +37,7 @@ from unsloth._decision_common import (
     QUESTION_TYPES,
     TRAIN_MAX_LEN,
     _ADAPTER_CONFIG,
+    _MemoTokenizer,
     _calibrate_clef,
     _checkpoint_folder,
     _clef_question,
@@ -49,6 +50,9 @@ from unsloth._decision_common import (
     _option_keys,
     _parsed,
     _predicted,
+    _reads_apart_from_its_object,
+    _refuse_private_push_to_public_repo,
+    _report_json_text_states,
     _row_images,
     _rows_problem,
     _served_lengths,
@@ -87,13 +91,20 @@ def _row_audio(row: dict) -> list:
     return found
 
 
-def _decision_clef_items(rows, options: Callable, encode: Callable, validate, report, skip) -> list:
-    # One item per row. `options(question)` names a question's options in the head's order and
-    # `encode(state, questions, images, audio)` returns the backend's tokenized fields, raising when they do not fit.
-    items = []
+def _decision_clef_items(
+    rows,
+    options: Callable,
+    encode: Callable,
+    validate,
+    report,
+    skip,
+    d1 = False,
+) -> list:
+    # `encode` returns the backend's tokenized fields and raises when they do not fit.
+    items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
-        state = _parsed(row.get("state"))
+        state = row.get("state")
         questions = _parsed(row.get("questions"))
         gold = _parsed(row["gold"] if row.get("gold") is not None else row.get("answers"))
         if state is None or not isinstance(questions, dict) or not isinstance(gold, dict):
@@ -122,6 +133,7 @@ def _decision_clef_items(rows, options: Callable, encode: Callable, validate, re
             )
         if not kept:
             continue
+        read, json_text = read + 1, json_text + _reads_apart_from_its_object(state, d1)
         try:
             encoded = encode(state, kept, _row_images(row), _row_audio(row))
         except (TypeError, ValueError, OSError) as exc:
@@ -137,6 +149,7 @@ def _decision_clef_items(rows, options: Callable, encode: Callable, validate, re
                 "source": {"state": state, "questions": kept},
             }
         )
+    _report_json_text_states(json_text, read, report, d1)
     return items
 
 
@@ -150,7 +163,11 @@ def _decision_dataset(
     # `clef` builds a Clef model's items: the backend's (rows, tokenizer, max_len, validate, report, skip).
     max_len = int(config.get("max_len", 512))
     head_max_len = int(config.get("head_max_len", 192))
-    items, report, skips = [], {"total": 0, "skipped": 0, "reason": None, "truncated": 0}, {}
+    items, report, skips = (
+        [],
+        {"total": 0, "skipped": 0, "reason": None, "truncated": 0, "json_text_states": 0},
+        {},
+    )
 
     def skip(
         index,
@@ -165,7 +182,7 @@ def _decision_dataset(
         items = clef(rows, tokenizer, max_len, validate, report, skip)
         rows = ()
     else:
-        common = _laya().common
+        common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
         state = _parsed(row.get("state"))
@@ -392,6 +409,7 @@ def _clef_push(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
+    _refuse_private_push_to_public_repo(repo_id, private, api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained(folder, tokenizer)
         api.upload_folder(folder_path = folder, repo_id = repo_id)
@@ -419,6 +437,8 @@ def _decision_save_gguf(
     **kwargs,
 ) -> dict:
     """GGUF for llama.cpp's decision server in <save_directory>/gguf, from a temporary merged save."""
+    from unsloth.disk_utils import gguf_folder_name
+
     gguf = _decision_gguf()
     # Fail before the merge when llama.cpp cannot convert.
     gguf._converter_dir(print_output)
@@ -428,8 +448,10 @@ def _decision_save_gguf(
     prefix = gguf._temp_prefix(".unsloth-merged-")
     with (
         gguf._exit_on_sigterm(),
-        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as merged,
+        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as temp,
     ):
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(merged, tokenizer)
         return gguf.export_decision_gguf(
             merged,
@@ -482,6 +504,7 @@ def _clef_items(pipeline, rows, tokenizer, max_len, validate, report, skip) -> l
         validate,
         report,
         skip,
+        d1 = _is_d1(pipeline),
     )
 
 
@@ -562,6 +585,7 @@ def _decision_push_merged(
 
     api = HfApi(token = token)
     repo_id = api.create_repo(repo_id, private = private, exist_ok = True).repo_id
+    _refuse_private_push_to_public_repo(repo_id, private, api)
     with tempfile.TemporaryDirectory() as folder:
         self.save_pretrained_merged(folder, tokenizer, save_method)
         api.upload_folder(folder_path = folder, repo_id = repo_id)
@@ -681,6 +705,20 @@ def _d1_temperatures(folder) -> dict:
     }
 
 
+def _refuse_model_file(folder):
+    # mlx-lm / mlx-vlm exec a config.json `model_file` on load, and decision models never take remote code.
+    path = Path(folder) / "config.json"
+    try:
+        declared = json.loads(path.read_text(encoding = "utf-8")).get("model_file")
+    except (OSError, ValueError, AttributeError):
+        return
+    if declared:
+        raise ValueError(
+            f"Unsloth: {folder} names its own model code ({declared!r}) in config.json. "
+            "Decision models do not run repository code, so it cannot be loaded."
+        )
+
+
 def _load_lm_as_d1(
     zoo,
     folder,
@@ -753,6 +791,7 @@ def _load_lm_as_clef(
             f"Unsloth: {folder} holds LoRA adapters over a base model, which MLX does not load. "
             "Merge them into the base model first."
         )
+    _refuse_model_file(folder)
     zoo = _decision_zoo()
     d1 = getattr(zoo, "FAMILIES", {}).get("d1")
     if decision_head == "d1" or (d1 is not None and d1.matches(folder)):
@@ -814,6 +853,7 @@ class FastDecisionModel:
         lm = kwargs.get("decision_head") is not None
         if not lm:
             folder = _checkpoint_folder(model_name, subfolder, token, revision, local_files_only)
+            _refuse_model_file(folder)
         if (lm or is_clef_checkpoint(folder)) and dtype is not None:
             raise NotImplementedError(
                 f"Unsloth: Clef on MLX trains at its checkpoint's precision, not {dtype}."
@@ -888,7 +928,7 @@ class FastDecisionModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        random_state = 3407,  # unsloth_zoo's MLX LoRA needs an int seed
         max_seq_length = None,
         use_rslora = False,
         use_dora = False,
@@ -993,19 +1033,14 @@ class FastDecisionModel:
         images = None,
         audio = None,
     ) -> dict:
-        """Answers one Decision API request: {name: answer} at the calibrated temperatures.
-        `images` (as in a row: PIL images, data URLs, or bytes / path dicts) are read by a Clef whose base model has a vision tower.
-        `audio` (as in a row: data URLs, bytes / path dicts, or decoded 16 kHz mono clips) is heard by a Clef whose base model has an audio tower.
-        Each answer is the Decision API's (choice / confidence, score / legend, or noul) plus
-        "answer" (the option, True / False for noul, the level number for score) and
-        "probabilities" over every option."""
+        """Answers a Decision API request; images need a vision tower, audio an audio tower."""
         import torch
 
         from unsloth._vendor.clef.joint_schema_model import systemone_answer
 
         if not isinstance(questions, dict) or not questions:
             raise DecisionDataError("questions must be a non-empty dict of name to question")
-        state, config, zoo = _parsed(state), model.decision_config, _decision_zoo()
+        config, zoo = model.decision_config, _decision_zoo()
         images, audio = _row_images({"images": images}), _row_audio({"audio": audio})
         if _is_clef(model):
             pipeline = model._unsloth_pipeline
@@ -1020,8 +1055,8 @@ class FastDecisionModel:
             if images or audio:
                 raise DecisionDataError("Laya reads text only; images and audio need a Clef model.")
             common, max_len = _laya().common, int(config.get("max_len", 512))
-            tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-            items, keys = [], []
+            tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
+            state, items, keys = _parsed(state), [], []
             for name, question in questions.items():
                 internal = _internal(question, name)
                 ids, markers = common.build_sequence(
@@ -1127,12 +1162,6 @@ def _decision_arguments(args):
 
 
 class DecisionTrainer:
-    """The MLX decision trainer behind the torch DecisionTrainer's arguments.
-
-    Everything else, such as `train(resume_from_checkpoint = ...)`, `evaluate` and `predict`,
-    is the MLX trainer's own.
-    """
-
     def __init__(
         self,
         model = None,

@@ -1,14 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turn-end stop tokens for chat models: some checkpoints set eos to a bare document terminator
-while chat turns end with <|im_end|>, so generation runs on. Markers come from the chat_template,
-not vocab membership, since base models may carry unused ChatML tokens. Dependency-light for unit
-tests."""
+"""Markers come from chat_template, as base model vocabs may carry unused ChatML."""
 
 from typing import Optional
 
-# Canonical assistant-turn-end markers per chat family.
 _CHAT_TURN_END_TOKENS = (
     "<|im_end|>",
     "<|eot_id|>",
@@ -16,9 +12,9 @@ _CHAT_TURN_END_TOKENS = (
     "<end_of_turn>",
     "<turn|>",
     "<|end|>",
-    "<|end_of_turn|>",  # OpenChat, distinct from Gemma's
+    "<|end_of_turn|>",
 )
-# harmony/gpt-oss uses <|end|> as a channel delimiter, not the turn end.
+# gpt-oss uses <|end|> as a channel delimiter.
 _HARMONY_MARKERS = ("<|channel|>", "<|constrain|>")
 
 
@@ -31,7 +27,6 @@ def _eos_id_set(eos_token_id) -> set:
 
 
 def _collect_template_text(chat_template) -> str:
-    """Gathers every string leaf of chat_template, as multi-variant models store it as a dict or list."""
     if isinstance(chat_template, str):
         return chat_template
     if isinstance(chat_template, dict):
@@ -45,7 +40,6 @@ def _collect_template_text(chat_template) -> str:
 
 
 def resolve_chat_turn_end_eos_ids_using(template_tokenizer, id_tokenizer) -> list:
-    """Resolve ids on the original tokenizer; a mapped one can fold turn-end onto the doc-eos id."""
     ids = _eos_id_set(getattr(id_tokenizer, "eos_token_id", None))
     template = _collect_template_text(getattr(template_tokenizer, "chat_template", None))
     if not template or any(h in template for h in _HARMONY_MARKERS):
@@ -63,16 +57,32 @@ def resolve_chat_turn_end_eos_ids_using(template_tokenizer, id_tokenizer) -> lis
 
 
 def resolve_chat_turn_end_eos_ids(tokenizer) -> list:
-    """tokenizer.eos plus any canonical turn-end marker the model's chat_template
-    actually uses. Cheap (convert_tokens_to_ids per marker, no get_vocab); intended
-    to be resolved once at load. Returns eos unchanged for harmony templates."""
     return resolve_chat_turn_end_eos_ids_using(tokenizer, tokenizer)
 
 
+def merge_chat_eos_ids(checkpoint_eos, turn_end_ids) -> list:
+    """generate() replaces the checkpoint's stops with this list."""
+    return sorted(_eos_id_set(checkpoint_eos) | set(turn_end_ids or ()))
+
+
+# Gemma 4 may reopen the handoff after a tool result; as a stop token, that ends the reply empty.
+_TOOL_RESULT_END = "<tool_response|>"
+_TOOL_RESULT_START = "<|tool_response>"
+
+
+def post_tool_suppress_ids(tokenizer, prompt, stop_token_ids) -> list:
+    if not isinstance(prompt, str) or not prompt.endswith(_TOOL_RESULT_END):
+        return []
+    try:
+        tid = tokenizer.convert_tokens_to_ids(_TOOL_RESULT_START)
+    except Exception:
+        return []
+    if tid is None or tid == getattr(tokenizer, "unk_token_id", None):
+        return []
+    return [int(tid)] if int(tid) in _eos_id_set(stop_token_ids) else []
+
+
 def chat_eos_repair(current_eos, turn_end_ids) -> Optional[list]:
-    """Merged eos_token_id list, or None if ``current_eos`` already covers every
-    resolved turn-end id. Used to repair a model's generation_config at load so
-    every ``.generate()`` path (vision, tool loops) stops at the turn boundary."""
     if not turn_end_ids:
         return None
     current_set = _eos_id_set(current_eos)

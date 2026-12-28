@@ -44,13 +44,15 @@ def test_minimax_listed():
 
 
 def test_minimax_lists_chat_models_live():
+    from core.inference.providers import provider_default_models
+
     info = get_provider_info("minimax")
     assert info.get("model_list_mode") != "curated"
     chat = ["MiniMax-M3.1-Flash", "MiniMax-M3"]
     retired = ["MiniMax-M2.7", "MiniMax-M2.5-highspeed", "MiniMax-M2"]
     listed = chat + retired + ["speech-2.8-hd", "MiniMax-Hailuo-2.3", "image-01"]
     assert [m for m in listed if info["model_id_allowlist"].match(m)] == chat
-    assert info["default_models"] == chat
+    assert provider_default_models("minimax", {"minimax": listed}) == chat
 
 
 def test_minimax_body_shape(monkeypatch):
@@ -76,6 +78,18 @@ def test_minimax_m31_flash_effort_and_never_disabled(monkeypatch, effort, sent):
     )
     assert cap["body"].get("reasoning_effort") == sent
     assert "thinking" not in cap["body"]
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max", None, "none"])
+def test_minimax_m4_reasoning_controls(monkeypatch, effort):
+    cap = _capture(monkeypatch, "MiniMax-M4", enable_thinking = False, reasoning_effort = effort)
+    body = cap["body"]
+    if effort in (None, "none"):
+        assert "reasoning_effort" not in body
+    else:
+        assert body["reasoning_effort"] == effort
+    assert "thinking" not in body
+    assert body["reasoning_split"] is True
 
 
 def test_minimax_history_keeps_reasoning():

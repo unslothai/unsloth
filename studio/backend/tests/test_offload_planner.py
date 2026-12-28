@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The -ot planner must never emit -ngl or --no-kv-offload or charge token_embd to VRAM."""
-
 from __future__ import annotations
 
 import os
@@ -26,10 +24,12 @@ from core.inference.offload_planner import (
     _device_slots,
     _per_device_shortfall,
     ContextPolicy,
+    DeviceLayerEstimate,
     Plan,
     PlanOptions,
     SpillOrder,
     all_resident_bytes,
+    estimate_layer_split,
     max_context_for,
     plan_placement,
     plan_to_args,
@@ -47,9 +47,6 @@ MOE_PATH = f"{_MODELS}/qwen36moe/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
 needs_gguf = pytest.mark.skipif(
     not os.path.exists(Q4_PATH), reason = "local GGUF fixtures not present"
 )
-
-
-# Byte totals measured on Qwen3.8-27B, so the ladder uses real arithmetic sans fixtures.
 
 
 def _uniform_layout(
@@ -103,7 +100,6 @@ def q2_layout() -> ModelLayout:
 
 
 def uneven_layout() -> ModelLayout:
-    """Four blocks with deliberately lopsided FFN, for selection policy."""
     sizes = [100 * MIB, 400 * MIB, 200 * MIB, 50 * MIB]
     blocks = tuple(
         BlockLayout(index = i, spillable_bytes = s, resident_bytes = 10 * MIB)
@@ -133,7 +129,6 @@ def test_a_load_that_fits_spills_nothing():
 
 
 def test_a_load_that_does_not_fit_spills_ffn_and_keeps_the_cache():
-    """The whole point: weights move, the cache does not."""
     plan = plan_placement(q4_layout(), [12 * GIB], 64 * GIB, 32768)
     assert plan.spilled_blocks, "should have spilled something"
     assert plan.spilled_lm_head is False, "lm_head is the LAST rung, not the first"
@@ -143,7 +138,6 @@ def test_a_load_that_does_not_fit_spills_ffn_and_keeps_the_cache():
 
 
 def test_lm_head_is_only_spilled_after_every_block():
-    """43% of generation alone, 16% after FFN. Never take it first."""
     layout = q4_layout()
     plan = plan_placement(layout, [7 * GIB], 64 * GIB, 8192)
     assert plan.spilled_lm_head is True
@@ -157,8 +151,6 @@ def test_partial_spill_takes_only_what_is_needed():
 
 
 def test_a_load_that_cannot_fit_keeps_mmap_and_says_so():
-    """Below the resident floor, -ot has nothing left to give. mmap must stay:
-    it is the only thing that makes an over-commit pageable instead of killed."""
     plan = plan_placement(q4_layout(), [4 * GIB], 64 * GIB, 131072)
     assert plan.insufficient is True
     assert plan.changed is False
@@ -170,7 +162,6 @@ def test_a_load_that_cannot_fit_keeps_mmap_and_says_so():
 @pytest.mark.parametrize("vram", [4 * GIB, 8 * GIB, 12 * GIB, 16 * GIB, 24 * GIB])
 @pytest.mark.parametrize("ctx", [4096, 32768, 131072])
 def test_no_plan_ever_moves_the_kv_cache(vram, ctx):
-    """-ngl and --no-kv-offload both cost 22x to 73x. Neither may ever appear."""
     for layout in (q2_layout(), q4_layout()):
         args = plan_to_args(plan_placement(layout, [vram], 64 * GIB, ctx))
         for banned in ("-ngl", "--gpu-layers", "--n-gpu-layers", "-nkvo", "--no-kv-offload"):
@@ -178,7 +169,6 @@ def test_no_plan_ever_moves_the_kv_cache(vram, ctx):
 
 
 def test_token_embd_is_never_charged_to_vram():
-    """llama.cpp pins dev_input to the CPU, so the embedding is charged to host RAM, never VRAM."""
     small = q4_layout()
     big = ModelLayout(**{**small.__dict__, "token_embd_bytes": 4 * GIB})
 
@@ -192,8 +182,6 @@ def test_token_embd_is_never_charged_to_vram():
 
 
 def test_load_mode_none_is_withheld_when_host_ram_cannot_hold_the_spill():
-    """Turning mmap off on a host that cannot hold the spill turns a pageable
-    load into an OOM kill."""
     layout = q4_layout()
     roomy = plan_placement(layout, [12 * GIB], 64 * GIB, 8192)
     cramped = plan_placement(layout, [12 * GIB], 3 * GIB, 8192)
@@ -207,8 +195,7 @@ def test_unreadable_host_ram_keeps_mmap():
 
 
 def test_every_emitted_pattern_is_anchored():
-    """Unanchored is a live trap: 'output\\.weight' also matches every
-    blk.N.attn_output.weight, which silently moved 16 attention projections."""
+    """Unanchored also matches attn_output.weight."""
     for layout in (q2_layout(), q4_layout()):
         for vram in (6 * GIB, 12 * GIB, 16 * GIB):
             plan = plan_placement(layout, [vram], 64 * GIB, 8192)
@@ -232,8 +219,7 @@ def test_the_dense_pattern_does_not_catch_the_router():
 
 
 def test_the_moe_pattern_spills_experts_but_not_shared_experts():
-    """Shared experts run on EVERY token, like a dense FFN, for 0.6% of the
-    model. Spilling them buys nothing and costs dense-like bandwidth."""
+    """Shared experts run on every token, so spilling them only costs bandwidth."""
     moe = _uniform_layout(
         n_blocks = 40,
         spillable_total = 19_671_285_760,
@@ -274,8 +260,6 @@ def test_plan_to_args_shape():
 
 
 def test_largest_first_minimises_overshoot():
-    """Best-fit-decreasing: cover a small residual with a small block, not by
-    dragging a 400 MiB block across the bus on every token."""
     layout = uneven_layout()
     floor = resident_floor_bytes(layout, 4096)
     budget = floor + layout.spillable_bytes - 40 * MIB + 1 * GIB
@@ -329,7 +313,6 @@ def test_a_device_smaller_than_its_own_overhead_abstains():
 
 
 def test_every_device_pays_the_fixed_overhead():
-    """Every split device pays a CUDA context and scratch, so two 8 GiB cards hold less than one 16 GiB."""
     layout = q4_layout()
     one_big = max_context_for(layout, [16 * GIB], spill_all_ffn = True)
     two_small = max_context_for(layout, [8 * GIB, 8 * GIB], spill_all_ffn = True)
@@ -338,7 +321,7 @@ def test_every_device_pays_the_fixed_overhead():
 
 
 def test_a_partial_spill_across_two_gpus_abstains():
-    """A partial spill across two GPUs must abstain: -ot can relieve one card and leave the other over."""
+    """-ot can relieve one card and leave the other over, so a two-GPU partial spill abstains."""
     layout = q4_layout()
     one_card = plan_placement(layout, [16 * GIB], 64 * GIB, 8192)
     assert one_card.spilled_blocks
@@ -482,7 +465,6 @@ def test_output_device_shortfall_can_reach_the_lm_head_rung():
 
 
 def test_a_full_spill_is_checked_per_device_not_assumed():
-    """A full spill is checked per device: 65 rows over two equal cards is 33/32, not a pooled fit."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     half = _ALL_SPILL_VRAM // 2
     plan = plan_placement(layout, [half, half], 256 * GIB, 4096, opts = _NO_OVERHEAD)
@@ -495,7 +477,7 @@ def test_a_full_spill_is_checked_per_device_not_assumed():
 
 
 def test_a_full_spill_abstains_when_the_cache_layout_is_unknown():
-    """A hybrid's recurrent layers are not recorded per layer, so a multi-card full spill must abstain."""
+    """Recurrent state is not recorded per layer, so a multi-card full spill abstains."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     hybrid = replace(layout, recurrent_bytes = 8 * MIB)
     half = _ALL_SPILL_VRAM // 2
@@ -508,9 +490,7 @@ def test_a_full_spill_abstains_when_the_cache_layout_is_unknown():
 
 
 def test_the_row_split_matches_llama_cpp():
-    """_device_slots is a transcription of llama-model.cpp:1439-1457, so pin the
-    two properties that matter: contiguous ranges, and sizes in proportion to
-    free VRAM with the remainder landing on the EARLIER device."""
+    """Mirrors llama-model.cpp:1439-1457: rows follow free VRAM, remainders go to earlier GPUs."""
     assert [len(r) for r in _device_slots(65, [8 * GIB, 8 * GIB])] == [33, 32]
     assert [len(r) for r in _device_slots(65, [24 * GIB, 8 * GIB])] == [49, 16]
     assert [len(r) for r in _device_slots(65, [8 * GIB, 8 * GIB, 8 * GIB])] == [22, 22, 21]
@@ -561,9 +541,6 @@ def test_a_float32_split_boundary_cannot_approve_an_oom():
 
 
 def test_the_per_device_check_passes_when_the_shares_really_fit():
-    """The check must not be a disguised "never plan on two GPUs". Cards sized so
-    that each one's row share fits with room to spare return None -- no abstain
-    reason -- for the same full spill the tight case rejects."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     spilled = {b.index for b in layout.blocks}
     tight = _ALL_SPILL_VRAM // 2
@@ -727,15 +704,11 @@ def test_context_is_clamped_to_what_the_model_was_trained_on():
 
 
 def test_kv_quantisation_is_off_by_default():
-    """35% slower generation, and only matched pairs are compiled."""
     plan = plan_placement(q4_layout(), [12 * GIB], 64 * GIB, 65536)
     assert plan.cache_type_k is None and plan.cache_type_v is None
 
 
 def test_kv_quantisation_rescues_a_load_f16_cannot_fit():
-    """9 GiB with 64K of context: the f16 cache alone puts the resident floor
-    at 9.73 GiB against 8 GiB usable, so no rung of the ladder fits. Halving the
-    cache brings the floor to 7.73 and it does."""
     layout = q4_layout()
     without = plan_placement(layout, [9 * GIB], 64 * GIB, 65536)
     assert without.insufficient is True
@@ -749,12 +722,11 @@ def test_kv_quantisation_rescues_a_load_f16_cannot_fit():
     )
     assert with_quant.insufficient is False
     assert with_quant.cache_type_k == "q8_0"
-    # Matched K/V pair: mixed types need GGML_CUDA_FA_ALL_QUANTS or fall back to CPU.
+    # Mixed K/V types need GGML_CUDA_FA_ALL_QUANTS or fall back to CPU.
     assert with_quant.cache_type_k == with_quant.cache_type_v
 
 
 def test_f16_is_preferred_when_it_fits_even_with_quant_allowed():
-    """q8_0 costs 35% of generation, so it is a rescue, not a default."""
     plan = plan_placement(
         q2_layout(),
         [24 * GIB],
@@ -765,7 +737,7 @@ def test_f16_is_preferred_when_it_fits_even_with_quant_allowed():
     assert plan.cache_type_k is None
 
 
-# Independently computed table: max context with FFN spilled, f16 cache, 1 GiB overhead.
+# These expected context sizes were computed independently.
 @pytest.mark.parametrize(
     "budget_gib,expected_k",
     [(8, 20), (10, 52), (12, 84), (16, 148), (20, 212)],
@@ -777,8 +749,6 @@ def test_q4_ffn_spilled_context_ladder(budget_gib, expected_k):
     assert expected_k * 1024 <= got < (expected_k + 1) * 1024, got
 
 
-# Arithmetic against a stated overhead, not measurements; the constant is pinned by
-# test_the_overhead_reserve_covers_the_measured_prefill_buffer.
 FIXED_OVERHEAD_OPTS = PlanOptions(overhead_bytes_per_device = GIB)
 
 
@@ -802,7 +772,6 @@ def test_q4_cannot_be_fully_resident_below_18_gib(budget_gib):
 
 
 def test_the_ladder_never_regresses_as_vram_grows():
-    """More VRAM must never mean more spill."""
     layout = q4_layout()
     counts = [
         len(
@@ -838,8 +807,6 @@ def test_layout_matches_the_measured_buckets(
 
 @needs_gguf
 def test_the_hybrid_cache_is_priced_on_attention_layers_only():
-    """qwen35 is 1-in-4 attention, so a naive all-layers cache would be 4x too
-    big and would refuse fits that are really there."""
     layout = layout_from_gguf(Q4_PATH)
     assert layout.n_layers == 64
     assert layout.n_attention_layers == 16
@@ -867,8 +834,6 @@ class _StubTensor:
 
 
 class _StubReader:
-    """The handful of attributes ``_layout_from_reader`` touches."""
-
     def __init__(self, fields, tensors):
         self.fields = {k: _StubField(v) for k, v in fields.items()}
         self.tensors = tensors
@@ -898,14 +863,12 @@ def _shard_tensors(indices):
 
 
 def test_a_single_file_gguf_is_still_read():
-    """The guard below must not catch an ordinary one-file model."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     assert layout.complete
     assert len(layout.blocks) == 64
 
 
 def test_the_layout_reader_totals_every_tensor_from_a_real_gguf(tmp_path):
-    """tensor_bytes includes every tensor while token_embd_bytes is embedding-only."""
     import numpy as np
     from gguf import GGUFWriter
 
@@ -974,7 +937,6 @@ def test_reading_the_layout_does_not_walk_the_vocabulary(tmp_path, monkeypatch, 
 
 
 def test_token_embd_norm_is_not_an_input_embedding():
-    """token_embd_norm follows the repeating layers rather than the input layer."""
     tensors = _shard_tensors(range(64)) + [
         _StubTensor("token_embd.weight", 400 * MIB),
         _StubTensor("token_embd_norm.weight", 4 * MIB),
@@ -986,7 +948,7 @@ def test_token_embd_norm_is_not_an_input_embedding():
 
 
 def test_a_split_gguf_abstains_instead_of_planning_on_one_shard():
-    """A split GGUF must abstain on one shard: undercounting the model is the optimistic direction."""
+    """Undercounting a split GGUF from one shard errs in the optimistic direction."""
     partial = _StubReader(_shard_fields(**{"split.count": 4}), _shard_tensors(range(16)))
     assert _layout_from_reader(partial).complete is False
 
@@ -996,7 +958,6 @@ def test_a_split_gguf_abstains_instead_of_planning_on_one_shard():
 
 
 def _dense_q4() -> ModelLayout:
-    """Measured Qwen3.8-27B UD-Q4_K_XL buckets."""
     return _uniform_layout(
         spillable_total = int(10.092 * GIB),
         resident_total = int(4.614 * GIB),
@@ -1006,9 +967,6 @@ def _dense_q4() -> ModelLayout:
 
 
 def test_a_unified_memory_host_never_spills():
-    """Apple Silicon, an AMD APU and a Vulkan iGPU all report host RAM as VRAM,
-    so moving a tensor to "host" frees nothing on the device. The planner must
-    abstain rather than emit -ot flags that buy no memory and cost real speed."""
     plan = plan_placement(
         _dense_q4(),
         [8 * GIB],
@@ -1022,7 +980,6 @@ def test_a_unified_memory_host_never_spills():
 
 
 def test_a_spilling_plan_reports_what_it_will_cost():
-    """A plan that spills is not free, and the number has to travel with it."""
     tight = plan_placement(_dense_q4(), [8 * GIB], 64 * GIB, 32768, opts = FIXED_OVERHEAD_OPTS)
     roomy = plan_placement(_dense_q4(), [48 * GIB], 64 * GIB, 32768, opts = FIXED_OVERHEAD_OPTS)
     assert tight.spills_anything and tight.predicted_gen_penalty_ms > 0.0
@@ -1030,9 +987,6 @@ def test_a_spilling_plan_reports_what_it_will_cost():
 
 
 def test_a_small_host_is_predicted_to_suffer_more_for_the_same_spill():
-    """Spilled decode runs on the CPU backend (ggml migrates an op only at
-    batch >= 32, and decode is batch 1), so the penalty tracks core count. A
-    desktop must not be told a server's story."""
     layout, vram, ram, ctx = _dense_q4(), [8 * GIB], 64 * GIB, 32768
     big = plan_placement(
         layout,
@@ -1053,7 +1007,7 @@ def test_a_small_host_is_predicted_to_suffer_more_for_the_same_spill():
 
 
 def test_routed_experts_are_charged_less_than_a_dense_ffn_of_equal_size():
-    """Only n_expert_used of n_expert experts are read per token, so MoE spills move fewer bytes."""
+    """Only n_expert_used experts are read per token, so MoE spills move fewer bytes."""
     dense = _dense_q4()
     moe = _uniform_layout(
         spillable_total = int(10.092 * GIB),
@@ -1072,14 +1026,7 @@ def test_routed_experts_are_charged_less_than_a_dense_ffn_of_equal_size():
 
 @needs_gguf
 def test_the_mtp_block_is_not_counted_as_spillable():
-    """blk.<nextn> is not part of the target model and llama.cpp does not load it
-    unless a draft is engaged, so an -ot pattern naming it moves nothing.
-
-    Measured against the real binary: spilling ONLY that block leaves the host
-    buffer at exactly token_embd (682.03 MiB) and the device buffer unchanged at
-    15718.48 MiB. Counting it would credit the plan 209 MiB it can never free,
-    which is the optimistic direction that claims a fit that is not there.
-    """
+    """blk.<nextn> is not loaded without a draft, so spilling it frees nothing."""
     layout = layout_from_gguf(Q4_PATH)
     assert layout.n_layers == 64
     assert [b.index for b in layout.blocks] == list(range(64)), "no nextn block"
@@ -1087,7 +1034,6 @@ def test_the_mtp_block_is_not_counted_as_spillable():
 
 
 def test_the_overhead_reserve_covers_the_measured_prefill_buffer():
-    """The per-device reserve must cover the prefill compute buffer plus the CUDA primary context."""
     reserve = PlanOptions().overhead_bytes_per_device
     measured_prefill_buffer = int(594.16 * 1024 * 1024)
     inferred_cuda_context = GIB - measured_prefill_buffer
@@ -1102,7 +1048,7 @@ _ALL_SPILL_VRAM = 3 * GIB + 64 * MIB
 
 
 def _nextn_reader(nextn: int, total_blocks: int = 66):
-    """block_count includes trailing nextn/MTP blocks: they are the MTP head, carrying real ffn weights."""
+    """block_count includes trailing nextn/MTP blocks, which carry real ffn weights."""
     fields = _shard_fields(
         **{"llama.block_count": total_blocks, "llama.nextn_predict_layers": nextn}
     )
@@ -1110,7 +1056,6 @@ def _nextn_reader(nextn: int, total_blocks: int = 66):
 
 
 def _tied_reader(*, with_output: bool):
-    """The 64-block stub plus a vocabulary matrix, tied or untied."""
     tensors = list(_shard_tensors(range(64)))
     tensors.append(_StubTensor("token_embd.weight", GIB))
     if with_output:
@@ -1119,7 +1064,7 @@ def _tied_reader(*, with_output: bool):
 
 
 def test_a_tied_embedding_gguf_still_charges_a_vocabulary_matrix_to_vram():
-    """A tied output matrix is duplicated from token_embd on the output device, so it costs VRAM."""
+    """A tied output matrix is duplicated from token_embd on the output device, costing VRAM."""
     tied = _layout_from_reader(_tied_reader(with_output = False))
     untied = _layout_from_reader(_tied_reader(with_output = True))
     assert tied.complete and untied.complete
@@ -1142,7 +1087,7 @@ def test_a_tied_embedding_gguf_still_charges_a_vocabulary_matrix_to_vram():
 
 
 def test_excluded_mtp_block_bytes_are_kept_so_a_draft_can_be_charged():
-    """Keep trailing MTP block bytes: --spec-type draft-mtp makes those blocks resident for the draft."""
+    """--spec-type draft-mtp makes the trailing MTP blocks resident for the draft."""
     layout = _layout_from_reader(_nextn_reader(2))
     assert layout.has_excluded_blocks is True
 
@@ -1172,7 +1117,7 @@ def test_a_nextn_gguf_is_marked_as_having_excluded_blocks():
 
 
 def test_the_spill_pattern_never_reaches_an_excluded_mtp_block():
-    """Spill patterns must not reach excluded MTP blocks; the unbounded ^blk form matched them."""
+    """An unbounded ^blk pattern would also match excluded MTP blocks."""
     layout = _layout_from_reader(_nextn_reader(2))
     plan = plan_placement(layout, [_ALL_SPILL_VRAM], 256 * GIB, 4096, opts = _NO_OVERHEAD)
     assert len(plan.spilled_blocks) == len(layout.blocks), "every block goes"
@@ -1186,8 +1131,6 @@ def test_the_spill_pattern_never_reaches_an_excluded_mtp_block():
 
 
 def test_a_gguf_without_excluded_blocks_keeps_the_compact_pattern():
-    """The bound is only paid where it buys something: with nothing excluded the
-    global form is still used, which is the shape the benchmarks measured."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     plan = plan_placement(layout, [_ALL_SPILL_VRAM], 256 * GIB, 4096, opts = _NO_OVERHEAD)
     assert len(plan.spilled_blocks) == len(layout.blocks)
@@ -1195,9 +1138,6 @@ def test_a_gguf_without_excluded_blocks_keeps_the_compact_pattern():
 
 
 def test_extra_resident_bytes_are_charged_against_the_pooled_budget():
-    """GPU-resident bytes outside the layout -- a vision projector, an MTP draft
-    reserve -- have to shrink the budget, or the deficit comes out too small on
-    a load the caller already judged not to fit."""
     layout = q4_layout()
     base = PlanOptions(overhead_bytes_per_device = GIB)
     charged = PlanOptions(overhead_bytes_per_device = GIB, extra_resident_bytes = 3 * GIB)
@@ -1213,7 +1153,7 @@ def test_extra_resident_bytes_are_charged_against_the_pooled_budget():
 
 
 def test_row_ownership_is_modelled_on_raw_free_not_on_the_budget():
-    """Row ownership must use raw free VRAM, as llama.cpp does, not the budget, or the split shifts."""
+    """llama.cpp assigns rows by raw free VRAM, not by the budget."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     spilled = {b.index for b in layout.blocks}
     budgets = [2 * GIB, 2 * GIB]
@@ -1245,7 +1185,7 @@ def test_row_ownership_is_modelled_on_raw_free_not_on_the_budget():
 
 
 def test_a_sliding_window_model_abstains_on_a_multi_gpu_split():
-    """Sliding-window models abstain on multi-GPU: an even spread under-books the full-context cards."""
+    """An even cache spread under-books the full-context cards of sliding-window models."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(64))))
     swa = replace(layout, has_swa = True)
     assert swa.n_attention_layers == swa.n_layers, "the earlier guard does NOT cover this"
@@ -1260,7 +1200,6 @@ def test_a_sliding_window_model_abstains_on_a_multi_gpu_split():
 
 
 def _moe_reader(names):
-    """A 2-block MoE GGUF whose expert tensors use ``names``."""
     fields = dict(_shard_fields())
     fields["llama.block_count"] = 2
     fields["llama.expert_count"] = 64
@@ -1284,7 +1223,6 @@ def _moe_reader(names):
     ],
 )
 def test_every_expert_spelling_is_spillable(label, names, expect_mib):
-    """Fused expert tensors like ffn_gate_up_exps are spillable experts, not only the split spelling."""
     layout = _layout_from_reader(_moe_reader(names))
     assert layout.is_moe
     assert layout.blocks[0].spillable_bytes == expect_mib * MIB
@@ -1295,9 +1233,7 @@ def test_every_expert_spelling_is_spillable(label, names, expect_mib):
 
 
 def test_routed_latent_projections_are_never_spilled():
-    """kimi-k3's ffn_routed_up/down read like experts and are not: no expert axis
-    and plain GGML_OP_MUL_MAT, so every token crosses them. Spilling one puts a
-    hot tensor on the host at the rate the cost model reserves for cold ones."""
+    """ffn_routed_up/down have no expert axis, so every token hits them; never spill them."""
     layout = _layout_from_reader(_moe_reader(["ffn_routed_up", "ffn_routed_down"]))
     assert layout.blocks[0].spillable_bytes == 0
     pattern = spill_pattern_for(layout, None)
@@ -1306,16 +1242,11 @@ def test_routed_latent_projections_are_never_spilled():
 
 
 def _swa_layout(n_blocks = 64):
-    """Every layer is attention AND the cache is per-layer uneven -- the shape
-    n_attention_layers cannot describe."""
     layout = _layout_from_reader(_StubReader(_shard_fields(), _shard_tensors(range(n_blocks))))
     return replace(layout, has_swa = True)
 
 
 def test_a_per_layer_vector_replaces_the_sliding_window_abstain():
-    """Gemma3 interleaves 5:1, so a window layer's cache is a fraction of a
-    full-context one. Without a vector the planner would have to spread the cache
-    evenly, so it refuses; with one it knows where the big caches land."""
     layout = _swa_layout()
     half = _ALL_SPILL_VRAM // 2
     spilled = {b.index for b in layout.blocks}
@@ -1348,8 +1279,7 @@ def test_a_per_layer_vector_replaces_the_sliding_window_abstain():
 
 
 def test_the_vector_places_the_cache_it_does_not_resize_it():
-    """Scaled to the total the caller already priced, so changing only its SHAPE
-    moves the cache between devices without changing how much cache there is."""
+    """Vector scaled to the priced total; only its shape moves cache between devices."""
     layout = _swa_layout()
     spilled = {b.index for b in layout.blocks}
     n = layout.n_layers
@@ -1385,7 +1315,6 @@ def test_the_vector_places_the_cache_it_does_not_resize_it():
 
 
 def test_a_wrong_length_vector_is_ignored_rather_than_trusted():
-    """A vector of the wrong length is not evidence: abstain, do not stretch it."""
     layout = _swa_layout()
     spilled = {b.index for b in layout.blocks}
     half = _ALL_SPILL_VRAM // 2
@@ -1404,7 +1333,6 @@ def test_a_wrong_length_vector_is_ignored_rather_than_trusted():
 
 
 def test_every_shard_handed_over_prices_the_whole_split():
-    """Two readers summing to one layout, token_embd in its bucket whichever shard holds it."""
     first = _StubReader(
         _shard_fields(**{"split.count": 2, "split.no": 0}),
         _shard_tensors(range(32)) + [_StubTensor("output.weight", GIB)],
@@ -1430,11 +1358,7 @@ def test_a_partial_shard_set_still_abstains():
 
 def test_split_shard_paths_follow_llama_cpp_naming():
     paths = split_shard_paths("/m/model-Q4-00002-of-00003.gguf")
-    assert paths == [
-        "/m/model-Q4-00001-of-00003.gguf",
-        "/m/model-Q4-00002-of-00003.gguf",
-        "/m/model-Q4-00003-of-00003.gguf",
-    ]
+    assert paths == [os.path.join("/m", f"model-Q4-0000{i}-of-00003.gguf") for i in (1, 2, 3)]
     assert split_shard_paths("/m/model-Q4.gguf") is None
 
 
@@ -1462,3 +1386,146 @@ def test_layout_from_gguf_reads_the_sibling_shards_only_when_asked(tmp_path):
 
     shards[1].unlink()
     assert not layout_from_gguf(str(shards[0]), all_shards = True).complete
+
+
+def _asymmetric_layers():
+    fields = _shard_fields(**{"llama.block_count": 4, "split.count": 2})
+    return _layout_from_readers(
+        [
+            _StubReader(
+                fields,
+                [
+                    _StubTensor("token_embd.weight", 4 * GIB),
+                    _StubTensor("blk.0.ffn_up.weight", 8 * GIB),
+                    _StubTensor("blk.1.ffn_up.weight", 9 * GIB),
+                ],
+            ),
+            _StubReader(
+                {},
+                [
+                    _StubTensor("blk.2.ffn_up.weight", 4 * GIB),
+                    _StubTensor("blk.3.ffn_up.weight", 3 * GIB),
+                    _StubTensor("output_norm.weight", 128),
+                ],
+            ),
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "split, n_layers, weights, kv",
+    [
+        ([24, 16], [3, 1], [21, 7], [816, 272]),
+        ([16, 24], [2, 2], [17, 11], [544, 544]),
+    ],
+)
+def test_fixed_split_prices_actual_blocks_and_tied_output_in_device_order(
+    split, n_layers, weights, kv
+):
+    layout = _asymmetric_layers()
+    # Q8_0 costs 34 bytes per 32 values.
+    cache = 4 * 131072 * 8 * (128 + 128) * 34 // 32
+    rows = estimate_layer_split(layout, 5, split, kv_bytes = cache)
+    assert rows == [
+        DeviceLayerEstimate(n_layers[0], False, weights[0] * GIB, kv[0] * MIB, 0),
+        DeviceLayerEstimate(n_layers[1], True, weights[1] * GIB + 128, kv[1] * MIB, 0),
+    ]
+
+
+def test_fixed_partial_offload_starts_at_the_suffix_and_counts_output_as_one_slot():
+    layout = _asymmetric_layers()
+    cache = 4 * 272 * MIB
+    assert estimate_layer_split(layout, 2, [1, 1], kv_bytes = cache) == [
+        DeviceLayerEstimate(1, False, 3 * GIB, 272 * MIB, 0),
+        DeviceLayerEstimate(0, True, 4 * GIB + 128, 0, 0),
+    ]
+    assert estimate_layer_split(layout, 0, [1, 1], kv_bytes = cache) == [
+        DeviceLayerEstimate(0, False, 0, 0, 0),
+        DeviceLayerEstimate(0, False, 0, 0, 0),
+    ]
+
+
+def _qwen_hybrid(*, missing_state = False):
+    # Eight target blocks (2 attention, 6 recurrent) plus an inactive MTP block; state is 112 B each.
+    fields = {
+        "general.architecture": "qwen35",
+        "qwen35.block_count": 9,
+        "qwen35.nextn_predict_layers": 1,
+        "qwen35.full_attention_interval": 4,
+        "qwen35.attention.head_count_kv": 1,
+        "qwen35.attention.key_length": 128,
+        "qwen35.ssm.inner_size": 8,
+        "qwen35.ssm.state_size": 2,
+        "qwen35.ssm.group_count": 1,
+        "qwen35.ssm.conv_kernel": 2,
+    }
+    tensors = [_StubTensor("output.weight", 10), _StubTensor("token_embd.weight", 1000)]
+    for i in range(9):
+        if i in (3, 7, 8):
+            name = "attn_q.weight"
+        elif missing_state and i == 2:
+            name = "attn_norm.weight"
+        else:
+            name = "ssm_a"
+        tensors.append(_StubTensor(f"blk.{i}.{name}", i + 1))
+    return _layout_from_reader(_StubReader(fields, tensors))
+
+
+def test_fixed_qwen_hybrid_assigns_q8_kv_and_per_sequence_state_to_their_own_blocks():
+    layout = _qwen_hybrid()
+    # Dropping the inactive MTP slot before partitioning would move block 7 to GPU 1.
+    cache_per_attention = 131072 * (128 + 128) * 34 // 32
+    state_per_layer = 2 * 112
+    cache = 2 * cache_per_attention + 6 * state_per_layer
+    rows = estimate_layer_split(layout, -1, [72, 28], kv_bytes = cache, n_parallel = 2)
+    assert rows == [
+        DeviceLayerEstimate(8, False, 36, 2 * cache_per_attention, 6 * state_per_layer),
+        DeviceLayerEstimate(0, True, 10, 0, 0),
+    ]
+    assert estimate_layer_split(layout, 4, [1, 1], kv_bytes = cache, n_parallel = 2) == [
+        DeviceLayerEstimate(2, False, 15, cache_per_attention, state_per_layer),
+        DeviceLayerEstimate(0, True, 10, 0, 0),
+    ]
+
+
+def test_unpriced_cache_preserves_known_weights_and_host_cache_is_zero():
+    layout = _qwen_hybrid(missing_state = True)
+    rows = estimate_layer_split(layout, 10, [6, 4], kv_bytes = 1200)
+    assert rows == [
+        DeviceLayerEstimate(6, False, 21, None, None),
+        DeviceLayerEstimate(2, True, 25, None, None),
+    ]
+    host = estimate_layer_split(layout, 10, [6, 4], kv_bytes = 0)
+    assert [(r.kv_bytes, r.recurrent_bytes) for r in host] == [(0, 0), (0, 0)]
+
+
+def test_fixed_split_prices_llama3_rope_freqs_on_the_output_device():
+    layout = _layout_from_reader(
+        _StubReader(
+            _shard_fields(**{"llama.block_count": 2}),
+            _shard_tensors([0, 1])
+            + [_StubTensor("token_embd.weight", 600), _StubTensor("rope_freqs.weight", 256)],
+        )
+    )
+    first, second = estimate_layer_split(layout, 3, [1, 1], kv_bytes = 0)
+    assert (first.layer_count, first.has_output_layer) == (2, False)
+    assert (second.layer_count, second.has_output_layer) == (0, True)
+    # llama.cpp also allocates tied token_embd on the output device.
+    assert second.weights_bytes == 600 + 256
+
+
+def test_fixed_split_abstains_on_missing_blocks_unknown_globals_and_unusable_split():
+    layout = _asymmetric_layers()
+    assert not estimate_layer_split(
+        replace(layout, blocks = layout.blocks[1:]), 5, [1, 1], kv_bytes = 0
+    )
+    globals_unknown = _layout_from_reader(
+        _StubReader(
+            _shard_fields(**{"llama.block_count": 1}),
+            _shard_tensors([0])
+            + [_StubTensor("token_embd.weight", 600), _StubTensor("cls.weight", 400)],
+        )
+    )
+    assert not estimate_layer_split(globals_unknown, 2, [1, 1], kv_bytes = 0)
+    for invalid in ([], [0, 0], [1, -1], [float("nan"), 1], [1e100, 1], [1e-90, 1e-90]):
+        assert not estimate_layer_split(layout, 5, invalid, kv_bytes = 0)
