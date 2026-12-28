@@ -241,7 +241,6 @@ def test_the_real_engine_reports_idle_and_a_finished_render_holds_no_persist_wai
     waits, real_wait = [], threading.Condition.wait
     owner = threading.get_ident()
 
-    # Condition.wait is patched for the whole process, so count only this thread's waits.
     def counted(self, *a, **k):
         if threading.get_ident() == owner:
             waits.append(1)

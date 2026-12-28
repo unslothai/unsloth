@@ -6,7 +6,7 @@ import time
 
 
 def own_thread_sleep(fake):
-    """`fake` for the calling thread's sleeps; a patched time.sleep is process-wide, so others get the real one."""
+    """`fake` for sleeps on the thread that calls this; others get the real `time.sleep`, since patching it is process-wide."""
     real, owner = time.sleep, threading.get_ident()
 
     def sleep(seconds):

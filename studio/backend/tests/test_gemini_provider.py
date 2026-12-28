@@ -517,7 +517,6 @@ def _drive_with_statuses(
     real_sleep = asyncio.sleep
     owner = threading.get_ident()
 
-    # ep_mod.asyncio is the real module, so only this thread's sleeps are the retry loop's.
     async def fake_sleep(delay, *args, **kwargs):
         if threading.get_ident() != owner:
             return await real_sleep(delay, *args, **kwargs)
@@ -582,7 +581,6 @@ def test_gemini_transient_retry_keeps_the_penalty_rewrite(monkeypatch):
 
     real_sleep = asyncio.sleep
 
-    # Yields, so another thread's polling loop does not spin.
     async def fake_sleep(delay, *args, **kwargs):
         return await real_sleep(0, *args, **kwargs)
 

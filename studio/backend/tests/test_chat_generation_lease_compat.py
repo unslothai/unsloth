@@ -438,7 +438,6 @@ def test_the_heartbeat_renews_the_lease_while_preparation_runs(clock, monkeypatc
     real_sleep = asyncio.sleep
     owner = threading.get_ident()
 
-    # runs_mod.asyncio is the real module: another thread's sleeps must not move the clock.
     async def _sleep(seconds, *args, **kwargs):
         if threading.get_ident() != owner:
             return await real_sleep(seconds, *args, **kwargs)

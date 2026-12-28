@@ -290,7 +290,6 @@ def test_g1_a_single_image_job_takes_the_slot_without_waiting(monkeypatch):
     real_sleep = asyncio.sleep
     owner = threading.get_ident()
 
-    # image_routes.asyncio is the real module, so only this thread's sleeps are the queue's.
     async def _sleep(delay, *args, **kwargs):
         if threading.get_ident() != owner:
             return await real_sleep(delay, *args, **kwargs)
