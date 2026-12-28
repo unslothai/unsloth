@@ -1290,6 +1290,16 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
     return out
 
 
+def _unlocked_blocks_mib(denoiser: Any) -> int:
+    """Blocks a small Radeon PC reads from the file in every step: a conditioner copy in their place sent 13 GB to swap."""
+    from .video_minimax_h3_residency import _small_radeon_pc, h3_offload_groups
+
+    if denoiser is None or not _small_radeon_pc():
+        return 0
+    waiting = _streamed_host_tensors(denoiser, h3_offload_groups(denoiser)[1])
+    return _host_mib([host for _group, tensor, host in waiting if tensor.device.type == "cpu"])
+
+
 _TE_CLIP_ROOM_ATTR = "_unsloth_te_clip_room_mib"
 
 
@@ -1356,6 +1366,8 @@ def keep_h3_te_resident(
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
         if need <= 0:
             return 0
+        if available is not None:
+            available = max(0, int(available) - _unlocked_blocks_mib(denoiser))
         share, why = encoder_resident_share_mib(
             need,
             host_total_mib = total,
@@ -1487,6 +1499,7 @@ class _MappedLayerReadAhead:
         from .diffusion_minimax_h3_image_te_read import read_ahead, wanted
         from .diffusion_small_host import host_ram_mib
         from .pinned_file_read import pinned_file_reader
+        from .video_minimax_h3_residency import _small_radeon_pc
 
         layers = list(target.language_model.layers)
         groups = [_offload_groups(layer) for layer in layers]
@@ -1496,8 +1509,9 @@ class _MappedLayerReadAhead:
         # This is the order the weights run in; norms are too small to be read ahead.
         hosts = [[host for g in row for host in g.cpu_param_dict.values()] for row in groups]
         sizes = None
+        rocm = _small_radeon_pc()
         if self._outgrows is None:
-            files = pinned_file_reader(host for row in hosts for host in row)
+            files = pinned_file_reader((host for row in hosts for host in row), rocm = rocm)
             available = host_ram_mib()[1]
             if files is None or available is None:
                 return
@@ -1508,7 +1522,9 @@ class _MappedLayerReadAhead:
             if not self._outgrows:
                 return
         # No pin budget is asked: the ring replaces the 128 MiB pin each large weight gets without it.
-        self.reader = read_ahead(self, [(host, True) for row in hosts for host in row], device)
+        self.reader = read_ahead(
+            self, [(host, True) for row in hosts for host in row], device, rocm = rocm
+        )
         for row in groups:
             for group in row:
                 group._unsloth_read_ahead = self.reader
@@ -1523,7 +1539,7 @@ class _MappedLayerReadAhead:
 
 
 def install_h3_te_read_ahead(text_encoder: Any, *, logger: Any = None) -> None:
-    """For a "stream_lazy" conditioner on Linux with an NVIDIA card, when mapped layers outgrow the page cache."""
+    """For a "stream_lazy" conditioner whose mapped layers outgrow the page cache. Linux: NVIDIA, or ``_small_radeon_pc``."""
     import os
 
     target = getattr(text_encoder, "model", None)
@@ -1867,7 +1883,7 @@ def _stop_h3_te_prefetch(target: Any) -> bool:
     return True
 
 
-def _mapped_page_release(mappings: list) -> Any:
+def _mapped_page_release(mappings: list, advice: int = _MADV_DONTNEED) -> Any:
     import bisect
     import ctypes
     import ctypes.util
@@ -1892,7 +1908,7 @@ def _mapped_page_release(mappings: list) -> Any:
                 return 0  # not wholly on a clean file mapping: never zap anonymous or COW pages
             lo = -(-ptr // page) * page
             hi = end // page * page
-            if hi > lo and madvise(lo, hi - lo, _MADV_DONTNEED) == 0:
+            if hi > lo and madvise(lo, hi - lo, advice) == 0:
                 return hi - lo
         except Exception:  # noqa: BLE001 -- accounting only
             pass
