@@ -755,6 +755,9 @@ from core.inference.tool_call_parser import (
     repeated_result_message as _repeated_result_message,
     starved_result_message as _starved_result_message,
     reprompt_to_act_message as _reprompt_to_act_message,
+    MAX_UNREAD_CALLS as _MAX_UNREAD_CALLS,
+    UNREAD_CALL_MESSAGE as _UNREAD_CALL_MESSAGE,
+    unread_call as _unread_call,
     reasoning_cap_spent_message as _reasoning_cap_spent_message,
     thinking_exhausted_message as _thinking_exhausted_message,
     unfinished_thought_progress as _unfinished_thought_progress,
@@ -16573,6 +16576,7 @@ class _PinOptIn:
     archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
+    two_gpus: bool = False  # only launches that name two GPUs, =on: two or more
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
     when: Optional[Callable[[Sequence[str], Mapping[str, str]], bool]] = None
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
@@ -16700,6 +16704,7 @@ _CARD24_SM86_DESKTOP = (
     ((20992, 23000), "2048", 1376),
     ((22 * 1024, 23552), "1536", 1216),
 )
+_CARD24_DFLASH_FIT_TARGETS = {_CARD24_DFLASH_UBATCH: _CARD24_DFLASH_FIT_TARGET_MIB, "1536": 1216}
 
 
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
@@ -16738,19 +16743,18 @@ def _card24_one_key(
         return False
 
 
-def _card24_fit_target_argv(
+def _card24_reserve_mib(
     cmd: Sequence[str],
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
     sm86: bool = False,
-) -> Optional[list[str]]:
-    flags = frozenset({"--fit-target", "-fitt"})
+) -> int:
+    """The fit target a 24 GB card needs for this Qwen4 launch, 0 when the usual one does."""
     try:
-        have = int(_last_flag_value(cmd, flags) or 0)
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
-        return None
+        return 0
     # Below 22 GiB only the cards timed there apply: RTX 4090 (has step kernels) or RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
     free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
@@ -16764,10 +16768,13 @@ def _card24_fit_target_argv(
             if ubatch == size and room[0] < have_free <= room[1]:
                 free, want = room, target
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if free == (0, 0) and env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS:
+        # The longer drafts need the same room with any other micro-batch.
+        free = _KV_LEND_FREE_MIB_24
+        want = _CARD24_DFLASH_FIT_TARGETS.get(ubatch, _CARD24_DFLASH_FIT_TARGET_MIB)
     if (
         arch not in _QWEN4_ARCHS
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or not 0 < have < want
         or ctx <= _CARD24_DFLASH_MIN_CTX
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
@@ -16775,6 +16782,24 @@ def _card24_fit_target_argv(
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
     ):
+        return 0
+    return want
+
+
+def _card24_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+    sm86: bool = False,
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    want = _card24_reserve_mib(cmd, env, arch, free_mib, sm86)
+    if not 0 < have < want:
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
@@ -17893,6 +17918,19 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_MULTI_GPU_PLANS_SWITCH = "UNSLOTH_MULTI_GPU_PLANS"
+
+
+def _qwen4_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """llama.cpp works on several prompt batches at once only when whole layers fill the GPUs."""
+    return (
+        _extra_args_split_mode(cmd, env) in (None, "layer")
+        and _qwen4_q4_mtp_on_gpu(cmd, env)
+        and _x86_64_linux()
+        and not _is_wsl()
+    )
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
@@ -18075,8 +18113,13 @@ def _qwen4_prompts_24gb_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> b
     return not _is_wsl() and _qwen4_prompts_from_ram_24gb(cmd, env)
 
 
+def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Other files have no measured reserve, and the longer drafts need up to 80 MiB of a nearly full card.
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
+
+
 def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # Other files get no larger fit target here, and the longer drafts need up to 80 MiB of a nearly full card.
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
@@ -18110,12 +18153,38 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
+def _qwen4_long_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return (
+        not _is_wsl()
+        and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _qwen4_prompts_from_ram_24gb(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-dflash"}
+        and ctx.isdigit()
+        and int(ctx) > _CARD24_DFLASH_MIN_CTX
+    )
+
+
+def _qwen4_pool_range_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # With 16-bit K/V Studio sets LLAMA_QSA_COMPACT_INDEXER, which has the same short mask.
+    return _qwen4_long_prompts_24gb(cmd, env) and _effective_main_cache_types(cmd, env) == (
+        "q8_0",
+        "q8_0",
+    )
+
+
 def _qwen4_prompts_24gb_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_prompts_24gb_sm86(cmd, env)
 
 
 def _qwen4_copy_drafts_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop_sm86(cmd, env) and _dflash_beside_moe_cache(cmd, env)
+
+
+def _card24_short_context(cmd: Sequence[str]) -> bool:
+    ctx = str(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or "")
+    return ctx.isdecimal() and 0 < int(ctx) <= _CARD24_DFLASH_MIN_CTX
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19269,6 +19338,15 @@ def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_step_kernels(cmd, env)
 
 
+_QWEN4_24GB_DESKTOP_LAUNCH = (
+    _qwen4_prompts_24gb_desktop,
+    _qwen4_copy_drafts_desktop,
+    _qwen4_step_kernels_24gb,
+    _qwen4_prompts_24gb_desktop_sm86,
+    _qwen4_copy_drafts_desktop_sm86,
+)
+
+
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Timed here with UD-Q4_K_XL only.
     return (
@@ -19522,6 +19600,17 @@ _PIN_OPT_INS = (
         "UNSLOTH_DEV_TOPK_NUCLEUS",
         _LLAMA_COMMON_LIB_GLOBS,
         None,
+        gpu_only = True,
+    ),
+    # Two cards wait for each other at every new memory plan; this keeps the plans.
+    _PinOptIn(
+        "GGML_ALLOC_PLANS_COPIES",
+        _MULTI_GPU_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        single_gpu = False,
+        two_gpus = True,
+        when = _qwen4_split_by_layers,
         gpu_only = True,
     ),
     # Plain temperature-1 chains (Inkling 2's defaults) draw from GPU-side sums.
@@ -21041,6 +21130,30 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    _PinOptIn(
+        "LLAMA_ROWS_AHEAD",
+        "UNSLOTH_ROWS_AHEAD",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_long_prompts_24gb,
+        host = _x86_64_linux,
+        free_mib = _QWEN4_4090_FREE_MIB,
+        cuda_sms = frozenset({89}),
+        sets = (("LLAMA_MOE_PROMPT_KEEP", "2"), ("LLAMA_KQ_MASK_FAST", "1")),
+        # Older builds could give one chat the rows of another.
+        markers = (b"never shared by two chats",),
+    ),
+    _PinOptIn(
+        "LLAMA_QSA_PROMPT_RANGE",
+        "UNSLOTH_QSA_PROMPT_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_ROWS_AHEAD",),
+        when = _qwen4_pool_range_24gb,
+        host = _x86_64_linux,
+        free_mib = _QWEN4_4090_FREE_MIB,
+        cuda_sms = frozenset({89}),
+    ),
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
     # the same. At the fullest 406 instead of 484 MiB and 296 instead of 288 MiB stay free.
@@ -21058,7 +21171,7 @@ _PIN_OPT_INS = (
             cuda_sms = sms,
         )
         for sms, free, when in (
-            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
+            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
@@ -21127,6 +21240,8 @@ def _pin_opt_in_env(
         if any(env.get(req) != "1" for req in row.requires):
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
+            continue
+        if row.two_gpus and ((n_gpus or 0) < 2 or switch != "on" and n_gpus > 2):
             continue
         if switch != "on" and not _card_fits(row):
             continue
@@ -30989,6 +31104,21 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"compute_cap probe failed: {e}")
             return {}
+
+    @classmethod
+    def _two_alike_cuda_cards(cls, ids: Optional[Sequence[int]], sms: Iterable[int]) -> bool:
+        if len(ids or ()) != 2:
+            return False
+        caps = cls._cuda_compute_caps()
+        if not all(caps.get(i) in sms for i in ids):
+            return False
+        try:
+            from utils.hardware import nvidia
+            names = dict(nvidia.query_rows("index,name", timeout = 10) or ())
+            return names[str(ids[0])] == names[str(ids[1])]
+        except Exception as e:  # noqa: BLE001 -- unknown cards count as different
+            logger.debug("GPU name query failed: %s", e)
+            return False
 
     @classmethod
     def _single_cuda_gpu_sm(cls, gpu_idx: int) -> Optional[int]:
@@ -45856,19 +45986,40 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
+        reserve = (
+            _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and not os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        )
         self._card24_sm86 = (
             _arch in _QWEN4_ARCHS
-            and margin is None
+            and reserve
             and _x86_64_linux()
             and not _is_wsl()
-            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and _pin_backend() == "cuda"
             and _pin_cuda_sm() == 86
         )
-        if not self._card24_sm86:
-            # Without the reserve the longer drafts do not fit beside a desktop.
-            alone = (_qwen4_prompts_24gb_desktop_sm86, _qwen4_copy_drafts_desktop_sm86)
-            rows = tuple(r for r in rows if r.when not in alone)
+        typed_room = False
+        if _arch in _QWEN4_ARCHS and reserve and margin is not None:
+            # A target the user set is never raised, so it must already leave what the longer drafts need.
+            longer = {**_env, _DFLASH_COPY_DRAFTS_ENV: _DFLASH_COPY_DRAFTS}
+            if _pin_backend() == "cuda" and _pin_cuda_sm() == 89:
+                longer["GGML_CUDA_HC_STEP_FUSE"] = "1"
+            free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            need = _card24_reserve_mib(cmd, longer, _arch, free_mib, self._card24_sm86)
+            typed_room = 0 < need <= (_single_device_fit_margin(cmd, _env) or 0)
+            reserve = typed_room
+            self._card24_sm86 = self._card24_sm86 and typed_room
+        if _arch in _QWEN4_ARCHS and not reserve:
+            # Without the reserve the longer drafts and the desktop launch run out of video memory.
+            short = _card24_short_context(cmd)
+            usual = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+            desktop = short and (_single_device_fit_margin(cmd, _env) or 0) >= usual
+            rows = tuple(
+                r
+                for r in rows
+                if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
+                and (short or r.env != _DFLASH_COPY_DRAFTS_ENV)
+            )
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -45909,6 +46060,13 @@ class LlamaCppBackend:
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
             rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
+        if (
+            _arch in _QWEN4_ARCHS
+            and _moe_switch(_MULTI_GPU_PLANS_SWITCH) not in ("on", "off")
+            and not self._two_alike_cuda_cards(child_gpu_physical_ids, (86, 89))
+        ):
+            # Timed on two RTX 30 and on two RTX 40 cards of the same model.
+            rows = tuple(r for r in rows if not r.two_gpus)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -45930,7 +46088,7 @@ class LlamaCppBackend:
             row is None
             and _x86_64_linux()
             and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
-            and _card24_fit_target_argv(
+            and (_card24_reserve_mib if typed_room else _card24_fit_target_argv)(
                 cmd,
                 _env,
                 _arch,
@@ -45951,7 +46109,7 @@ class LlamaCppBackend:
             floor
             and _LM_GROW_FLOOR_ENV not in _env
             # The floor without the raised target is slower.
-            and margin is None
+            and (margin is None or typed_room)
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):
@@ -74061,6 +74219,7 @@ class LlamaCppBackend:
         _reprompt_count = 0
         # Budgeted apart from _reprompt_count so a pre-tool nudge can't spend it.
         _post_tool_reprompts = 0
+        _unread_calls = 0
         # Browser tasks span many steps: nudge budget is one per tool turn, not per request.
         _browser_turns = any(
             ((tool.get("function") or {}).get("name") in STEPWISE) for tool in (tools or [])
@@ -74177,6 +74336,31 @@ class LlamaCppBackend:
             return _tokens + _reply_floor(self._effective_context_length) <= (
                 self._effective_context_length
             )
+
+        def _asks_again(text: str) -> bool:
+            """A call nobody could read is asked for again: its values are neither guessed nor run."""
+            nonlocal _unread_calls, _extra, _accumulated_completion_tokens
+            words = (
+                auto_heal_tool_calls
+                and active_tools
+                and _unread_calls < _MAX_UNREAD_CALLS
+                and _iter_finish_reason not in ("length", "content_filter")
+                and _unread_call(text)
+            )
+            if not words:
+                return False
+            _unread_calls += 1
+            _extra += 1
+            append_assistant_turn(
+                conversation,
+                {"role": "assistant", "content": words},
+                continue_final_message = continue_final_message,
+            )
+            conversation.append(LoopNotice(role = "user", content = _UNREAD_CALL_MESSAGE))
+            _spent = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+            _accumulated_completion_tokens += _spent.get("completion_tokens", 0)
+            _prior_passes.append(_iter_timings or {})
+            return True
 
         def _loop_budget_left(spent_this_attempt: int) -> "Optional[int]":
             """What is left of the caller's max_tokens; None when unset or equal to the window, meaning no limit."""
@@ -75903,6 +76087,10 @@ class LlamaCppBackend:
                         enabled_tool_names = _enabled_tool_names,
                     )
                     if not _safety_tc:
+                        if _asks_again(content_accum):
+                            yield {"type": "status", "text": ""}
+                            yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
+                            continue
                         _visible_raw = content_accum.strip()
                         _visible = (
                             _strip_tool_markup(content_accum, final = True).strip()
@@ -76383,6 +76571,9 @@ class LlamaCppBackend:
                                     "provenance": provisional_tool_provenance(_pname),
                                 }
                         yield {"type": "status", "text": ""}
+                        if _asks_again(content_accum):
+                            yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
+                            continue
                         if content_accum:
                             content_accum = _strip_tool_markup(content_accum, final = True)
                         if content_accum and active_tools and auto_heal_tool_calls:
@@ -77879,6 +78070,7 @@ class LlamaCppBackend:
                     # MCP loads don't count; a budget of one could never call what it found.
                     if decision.tool_name != "mcp_tool_search":
                         _turn_executed_real_tool = True
+                        _unread_calls = 0
                     _forced_choice_resolved = True
                     _tool_end = completion.tool_end_event()
                     yield _tool_end

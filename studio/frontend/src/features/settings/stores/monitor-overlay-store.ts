@@ -16,13 +16,12 @@ import {
 
 interface MonitorOverlayState {
   isOpen: boolean;
-  isMinimized: boolean;
-  /** Off by default: the monitor looks as it always has until a user opts in. */
   showDetails: boolean;
+  showSpeed: boolean;
+  setShowSpeed: (show: boolean) => void;
   detailMetrics: MonitorDetailMetric[];
   refreshMs: number;
   setIsOpen: (open: boolean) => void;
-  toggleMinimized: () => void;
   setShowDetails: (show: boolean) => void;
   showUnslothShare: boolean;
   setShowUnslothShare: (show: boolean) => void;
@@ -36,14 +35,14 @@ export const useMonitorOverlayStore = create<MonitorOverlayState>()(
   persist(
     (set) => ({
       isOpen: false,
-      isMinimized: false,
-      showDetails: false,
+      showDetails: true,
+      showSpeed: true,
       showUnslothShare: false,
       showModelBreakdown: false,
       detailMetrics: [...MONITOR_DETAIL_METRICS],
       refreshMs: DEFAULT_MONITOR_REFRESH_MS,
       setIsOpen: (isOpen) => set({ isOpen }),
-      toggleMinimized: () => set((state) => ({ isMinimized: !state.isMinimized })),
+      setShowSpeed: (showSpeed) => set({ showSpeed }),
       setShowDetails: (showDetails) => set({ showDetails }),
       setShowUnslothShare: (showUnslothShare) => set({ showUnslothShare }),
       setShowModelBreakdown: (showModelBreakdown) => set({ showModelBreakdown }),
@@ -58,6 +57,11 @@ export const useMonitorOverlayStore = create<MonitorOverlayState>()(
         }),
       setRefreshMs: (ms) => set({ refreshMs: monitorRefreshMs(ms) }),
     }),
-    { name: "unsloth_monitor_overlay" }
+    {
+      name: "unsloth_monitor_overlay",
+      version: 1,
+      // Version 0 saved the old "off" default for everyone.
+      migrate: (stored) => ({ ...(stored as MonitorOverlayState), showDetails: true }),
+    }
   )
 );
