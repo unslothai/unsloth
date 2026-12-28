@@ -8273,7 +8273,9 @@ class VideoJobCreateRequest(BaseModel):
         None, description = "Clip duration in seconds, snapped to the loaded family's frame lattice."
     )
     size: Optional[str] = Field(
-        None, description = "'<width>x<height>', a resolution preset of the loaded family."
+        None,
+        description = "'<width>x<height>', a resolution preset of the loaded family. Left out, a clip "
+        "with a start or end picture takes a canvas near the picture's shape.",
     )
     # Unsloth Studio extensions; a plain OpenAI request leaves them all out.
     seed: MediaSeed = Field(

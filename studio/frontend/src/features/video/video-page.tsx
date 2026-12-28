@@ -1503,6 +1503,7 @@ function VideoGenerator({
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [matchSource, setMatchSource] = useState(false);
+  const restoredSizeRef = useRef(false);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
@@ -1969,6 +1970,7 @@ function VideoGenerator({
   const applyVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
       restoredClip.current = null;
+      restoredSizeRef.current = false;
       const size = fitVideoSize(params.width, params.height, sizeLimits);
       const rate = presetFps(params.fps);
       const options = presetDurationOptions(rate);
@@ -2065,16 +2067,15 @@ function VideoGenerator({
     [keepsCanvas, matchedResolution, sourceSized, videoSize],
   );
   const hadKeyframeRef = useRef(false);
-  const restoredSizeRef = useRef(false);
   useEffect(() => {
     const has = canvasSource != null;
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution) return;
     hadKeyframeRef.current = has;
-    // A restored clip's own size stays when its picture is added again.
-    setMatchSource(has && autoMatchSource && !restoredSizeRef.current);
+    // A restored MiniMax-H3 clip's own size stays when its picture is added again.
+    setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, matchedResolution]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
 
   const prevFamilyRef = useRef<string | null>(null);
   const prevFpsRef = useRef(fps);
@@ -4955,7 +4956,7 @@ function VideoGenerator({
                   {videoSize[1]}.{matchedResolution ? " Pick Match source under Aspect ratio to keep its shape." : ""}
                 </p>
               )}
-              {canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && (
+              {canvasKeyframe && !matchedResolution && canvasRefusesAspect && !keepsCanvas && (
                 <p className="text-ui-11 leading-snug text-destructive">
                   This picture is too far from square for MiniMax-H3, which was trained between
                   1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
