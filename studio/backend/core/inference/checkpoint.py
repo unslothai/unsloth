@@ -1145,17 +1145,6 @@ def fit_old_thoughts_first(
     most = prompt_ceiling(window, kwargs.get("max_tokens"), kwargs.get("attachment_window"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
-    before = None
-    if not (
-        sticky_thoughts
-        or kwargs.get("sticky_dropped")
-        or kwargs.get("force_reset")
-        or _counted_overflow(messages, target, count_tokens, estimate, protected)
-    ):
-        before = count_tokens(messages)
-        if before <= target:
-            return messages, None
-
     # Turn end for each thought that may leave; what already left stays out.
     ends = {id(m.source): 0 for m in messages if isinstance(m, WithoutThought)}
     stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
@@ -1188,19 +1177,50 @@ def fit_old_thoughts_first(
             for row in given
         ]
 
+    as_whole = lambda row: estimate(whole(row))
+
+    counted: dict[tuple, tuple[list, int]] = {}
+
     def count_off(given: list[dict]) -> int:
-        token = counted_without_thoughts.set(True)
-        try:
-            return count_tokens(given)
-        finally:
-            counted_without_thoughts.reset(token)
+        # The fit may cut a file inside its message. `held` stays, so no id is used again.
+        held = [part for row in given for part in (row, row.get("content"))]
+        key = tuple(map(id, held))
+        if key not in counted:
+            token = counted_without_thoughts.set(True)
+            try:
+                counted[key] = held, count_tokens(given)
+            finally:
+                counted_without_thoughts.reset(token)
+        return counted[key][1]
 
     def fit_off(given: list[dict]):
-        as_whole = lambda row: estimate(whole(row))
         options = {**kwargs, "count_tokens": count_off, "estimate_message": as_whole}
         return fit(given, **options) or (given, None)
 
     bare = leaving_out(messages, len(messages))
+
+    def over_without_thoughts() -> bool:
+        """Tags in place of a thought can be longer than it, hence the margin per answer."""
+        window, _, size = _counted_overflow(bare, target, count_off, as_whole, protected) or (
+            (),
+            0,
+            0,
+        )
+        return (
+            size - _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in window) > target
+        )
+
+    before = None
+    if not (
+        sticky_thoughts
+        or kwargs.get("sticky_dropped")
+        or kwargs.get("force_reset")
+        or over_without_thoughts()
+        or _counted_overflow(messages, target, count_tokens, estimate, protected)
+    ):
+        before = count_tokens(messages)
+        if before <= target:
+            return messages, None
     fitted, truncation = fit_off(bare)
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
