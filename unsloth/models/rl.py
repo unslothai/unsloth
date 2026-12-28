@@ -20,6 +20,7 @@ import inspect
 import math
 import os
 import re
+import shutil
 import sys
 import textwrap
 import warnings
@@ -5362,6 +5363,10 @@ def _patch_base_reference_resume(cls):
             if getattr(self, "_unsloth_base_reference", False):
                 with open(path, "w", encoding = "utf-8") as f:
                     f.write("1\n")
+                if is_native_fsdp2(
+                    self.model
+                ):  # its unused copy must not come back as the reference
+                    shutil.rmtree(os.path.join(folder, "ref"), ignore_errors = True)
             elif os.path.isfile(path):
                 os.remove(path)
         return result
@@ -5374,20 +5379,37 @@ def _patch_base_reference_resume(cls):
         **kwargs,
     ):
         trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
+        native = is_native_fsdp2(self.model)
+        # This run took the base as reference, but the checkpoint has its own: SFT was trained before.
+        saved_ref = os.path.join(resume_from_checkpoint, "ref")
+        saved_ref = (
+            model is None
+            and getattr(self, "_unsloth_base_reference", None) is True
+            and getattr(self, "ref_model", None) is None
+            and os.path.isfile(os.path.join(saved_ref, "adapter_config.json"))
+            and saved_ref
+        )
+        if saved_ref and "ref" not in self.model.peft_config:
+            # Loading fills the adapters it knows; transformers 4 would even skip the policy beside an unknown one.
+            _add_frozen_adapter(self.model, "ref", saved_ref)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if saved_ref:
+            self._unsloth_base_reference = False
+            trainer_ref = True
+            _rescore_base_reference(self, "-unsloth-saved-ref-" + _file_hashes(saved_ref))
         if trainer_ref:
             self.model._unsloth_trainer_ref = True
-        # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
+        # FSDP passes its own model and cannot drop an adapter; native FSDP2 keeps an unused copy.
         if (
             model is None
-            and not is_native_fsdp2(self.model)
             and getattr(self, "_unsloth_base_reference", None) is False
             and getattr(self, "ref_model", None) is None
             and "ref" in getattr(self.model, "peft_config", {})
             and os.path.isfile(os.path.join(resume_from_checkpoint, marker))
             and not os.path.isdir(os.path.join(resume_from_checkpoint, "ref"))
         ):
-            self.model.delete_adapter("ref")
+            if not native:
+                self.model.delete_adapter("ref")
             self._unsloth_base_reference = True
             _rescore_base_reference(self)
             logger.info(
@@ -5400,12 +5422,37 @@ def _patch_base_reference_resume(cls):
     cls._load_from_checkpoint = _load_from_checkpoint
 
 
-def _rescore_base_reference(trainer):
+def _add_frozen_adapter(model, name, folder):
+    from peft import LoraConfig, PeftConfig
+
+    config = PeftConfig.from_pretrained(folder, local_files_only = True)
+    if isinstance(config, LoraConfig):
+        config.init_lora_weights = True  # PiSSA and friends would split the base weights again
+    config.inference_mode = True
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    model.add_adapter(name, config)
+    for p in trainable:  # PEFT freezes the active adapter here
+        p.requires_grad_(True)
+
+
+def _file_hashes(folder):
+    import hashlib
+
+    digest = hashlib.sha256()
+    for name in sorted(os.listdir(folder)):
+        if name.startswith("adapter_"):
+            with open(os.path.join(folder, name), "rb") as f:
+                for piece in iter(lambda: f.read(1 << 24), b""):
+                    digest.update(piece)
+    return digest.hexdigest()
+
+
+def _rescore_base_reference(trainer, reference = "-unsloth-base"):
     args = trainer.args
     if not getattr(args, "precompute_ref_log_probs", False):
         return
     if getattr(trainer, "_precompute_model_hash", None) is not None:
-        trainer._precompute_model_hash += "-unsloth-base"
+        trainer._precompute_model_hash += reference
 
     def rescore(dataset, name, batch_size):
         columns = [c for c in dataset.column_names if re.fullmatch(r"ref(erence)?_(\w+_)?logps", c)]

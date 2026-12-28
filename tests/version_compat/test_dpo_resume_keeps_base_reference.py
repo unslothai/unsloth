@@ -165,6 +165,29 @@ def test_a_new_run_from_a_trained_adapter_still_gets_its_own_reference(tmp_path)
     assert _largest_change(whole, resumed) == 0.0
 
 
+@pytest.mark.parametrize("precompute", [False, True])
+@pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
+def test_resume_with_a_new_lora_restores_the_saved_reference(trainer_name, precompute, tmp_path):
+    if not _uses_ref_copy(trainer_name):
+        pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
+    _run(trainer_name, tmp_path / "start")
+    trained = tmp_path / "start" / "checkpoint-2"
+    first, whole = _run(
+        trainer_name, tmp_path / "first", adapter = str(trained), precompute = precompute
+    )
+    checkpoint = tmp_path / "first" / "checkpoint-2"
+    assert (checkpoint / "ref").is_dir()
+    again, resumed = _run(
+        trainer_name, tmp_path / "again", resume = str(checkpoint), precompute = precompute
+    )
+    assert "ref" in again.model.peft_config
+    assert len(first.logged) == len(again.logged) == 4
+    for a, b in zip(first.logged, again.logged):
+        assert a == pytest.approx(b, abs = 2e-6)
+    assert _largest_change(whole, resumed) <= 1e-5
+    assert not (tmp_path / "again" / "checkpoint-4" / MARKER).exists()
+
+
 def _stand_in():
     from types import SimpleNamespace
 
@@ -215,4 +238,4 @@ def test_a_sharded_model_keeps_its_adapters(sharded, tmp_path):
     setattr(trainer.model, _NATIVE_FLAG, sharded)
     trainer._load_from_checkpoint(str(tmp_path))
     assert ("ref" in trainer.model.peft_config) is sharded
-    assert trainer._unsloth_base_reference is not sharded
+    assert trainer._unsloth_base_reference is True  # a sharded model keeps the copy, unused
