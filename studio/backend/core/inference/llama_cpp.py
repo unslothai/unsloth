@@ -18152,6 +18152,11 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 _QWEN4_12GB_LEND_SMS = frozenset({86, 120})
+# (free MiB, compute capabilities). RTX 40 only below 11,136 MiB: with more it starts another launch.
+_QWEN4_12GB_LEND_CARDS = (
+    (_KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS),
+    ((_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]), frozenset({89})),
+)
 _QWEN4_12GB_MISS_MIN_CORES = 6
 _QWEN4_12GB_MISS_MAX_GBPS = 16.0  # faster links were not timed: there an upload may beat the CPU
 
@@ -19783,6 +19788,7 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
     ),
     # RTX 5060 Ti. Held to 10,600 / 11,705 MiB free, Q4: 8K prompts 1.38x / 1.25x. 15,900 MiB free, IQ3: 1.30x.
+    # RTX 4060 Ti held to 10,600 MiB free, Q4 with the next two rows: 8K prompts 1.40x, 27K 1.54x, writing 1.07x.
     *(
         _PinOptIn(
             name,
@@ -19797,7 +19803,7 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for when, free_mib, sms, rows in (
-            (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
+            *((_qwen4_q4_k_xl_lending_mtp_prompts, *card, 3) for card in _QWEN4_12GB_LEND_CARDS),
             (_qwen4_iq3_xxs_prompts, _QWEN4_IQ3_12GB_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
@@ -19808,41 +19814,47 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
-        "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = "0.10",
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_q4_k_xl_lending_mtp_prompts,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB,
-        cuda_sms = _QWEN4_12GB_LEND_SMS,
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+            "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = "0.10",
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = _qwen4_q4_k_xl_lending_mtp_prompts,
+            host = _x86_64_linux,
+            free_mib = free_mib,
+            cuda_sms = sms,
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    _PinOptIn(
-        _KV_LEND_KEEP_ENV,
-        "UNSLOTH_KV_LEND_KEEP",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = _KV_LEND_KEEP_SETS[1][1],
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_q4_k_xl_gives_back,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB,
-        sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
-        markers = (_KV_LEND_KEEP_MARKER,),
-        cuda_sms = _QWEN4_12GB_LEND_SMS,
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    *(
+        _PinOptIn(
+            _KV_LEND_KEEP_ENV,
+            "UNSLOTH_KV_LEND_KEEP",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = _KV_LEND_KEEP_SETS[1][1],
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = _qwen4_q4_k_xl_gives_back,
+            host = _x86_64_linux,
+            free_mib = free_mib,
+            sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
+            markers = (_KV_LEND_KEEP_MARKER,),
+            cuda_sms = sms,
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
     _PinOptIn(
