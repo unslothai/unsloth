@@ -60526,10 +60526,11 @@ class LlamaCppBackend:
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
-                    _image_tokens = (
-                        _image_detail_tokens(
+
+                    def _detail_tokens(size: int) -> Optional[int]:
+                        return _image_detail_tokens(
                             self._mmproj_projector_type,
-                            mmproj_size,
+                            size,
                             effective_ctx // max(1, n_parallel or 1),
                             reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
                             shared_memory = any(
@@ -60543,6 +60544,9 @@ class LlamaCppBackend:
                             ),
                             extra_args = extra_args,
                         )
+
+                    _image_tokens = (
+                        _detail_tokens(mmproj_size)
                         if gpus
                         and not use_fit
                         and not _mmproj_cpu_pinned
@@ -60555,10 +60559,23 @@ class LlamaCppBackend:
                     if _image_tokens and _build_caps_image_tokens(binary):
                         _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
                         cmd.extend(_image_detail_flags)
+                        _detail_cut = ""
+                        if (
+                            mmproj_path
+                            and launch_mmproj_path != mmproj_path
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                        ):
+                            _full = _detail_tokens(self._mmproj_vram_bytes(mmproj_path))
+                            if _full and _full > _image_tokens:
+                                _detail_cut = (
+                                    f" with {Path(launch_mmproj_path).name}, in place of {_full} "
+                                    f"with {Path(mmproj_path).name}"
+                                )
                         logger.info(
-                            "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
+                            "Pictures may take up to %d tokens each%s, for small print (%s=0 keeps "
                             "llama.cpp's lower default).",
                             _image_tokens,
+                            _detail_cut,
                             _IMAGE_DETAIL_ENV,
                         )
                     # Projector ignores --gpu-layers: pin to CPU; emit after extras, last wins.

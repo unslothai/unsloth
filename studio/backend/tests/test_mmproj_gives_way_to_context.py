@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -93,3 +94,14 @@ def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
         auto, f16, q8, q4 = (p["ctx"] for p in plans)
         assert max(auto, f16) <= q8 <= q4, (f, auto, f16, q8, q4)
         assert not any(p["cpu"] for p in plans), (f, plans)
+
+
+def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
+    profiles = {"small": {**CARD, "free_mib": 21701, "image_cap_lib": True}}
+    log = {**os.environ, "LAUNCH_PLAN_LOG_LEVEL": "INFO"}
+    H.plan_variants(tmp_path, [([MUSE + "small"], {}, log)], profiles = profiles)
+    text = "".join(p.read_text() for p in tmp_path.rglob("studio.log"))
+    assert (
+        "up to 2048 tokens each with mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf, "
+        "in place of 4096 with mmproj-Muse-Glimmer-1.5-30B-BF16.gguf" in text
+    ), text[-3000:]
