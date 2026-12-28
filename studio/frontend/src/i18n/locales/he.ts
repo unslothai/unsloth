@@ -1574,6 +1574,8 @@ export const he = {
   },
   settings: {
     connectors: {
+      trustProject: "יש לי אמון ב-{project}",
+      guideHint: "Unsloth לא בדק את זה. התחברו רק אם אתם סומכים על הפרויקט הזה.",
       reviewServer: "בדיקת השרת",
       reviewHint: "מציג מה השרת הזה מריץ או למה הוא מתחבר. שום דבר לא מתחיל עד שלוחצים על {connect}.",
       skillMenuHint: "למדו את המודל איך אתם אוהבים לעבוד",

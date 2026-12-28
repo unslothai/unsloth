@@ -4,6 +4,7 @@
 import "@/i18n/en/surfaces";
 import { FlowActions, FlowDetails, FlowHead, FlowHero, FlowStep, focusesFields, useInFlow } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { McpPasteServer } from "@/features/chat/api/mcp-servers-api";
 import { useT } from "@/i18n";
@@ -107,6 +108,7 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
   const formId = useId();
   const [name, setName] = useState(draft.name);
   const [fill, setFill] = useState<Record<string, string>>({});
+  const [trusted, setTrusted] = useState(!project);
   const [insists, setInsists] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [asked, setAsked] = useState<string[]>([]);
@@ -123,7 +125,7 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
   const keys = [...draft.missing, ...asked.filter((key) => !draft.missing.includes(key))];
   const blanks = onFill ? (draft.blanks ?? []) : [];
   const elsewhere = app && !insists ? app : null;
-  const complete = !draft.cannot_start && draft.missing.every((key) => values[key]?.trim())
+  const complete = trusted && !draft.cannot_start && draft.missing.every((key) => values[key]?.trim())
     && (asked.length === 0 || asked.some((key) => values[key]?.trim())) && blanks.every(({ text }) => fill[text]?.trim())
     && (wants !== "token" || token.trim()) && (!draft.needs_secret || secret.trim());
 
@@ -183,7 +185,7 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
         {shownCommand ? <Command>{inPlace(shownCommand)}</Command>
           : t(draft.local ? "settings.connectors.runsLocalHint" : "settings.connectors.connectsToHint")}
       </Fact>
-      {draft.local && !pick && (
+      {draft.local && !pick && !project && (
         <Fact icon={Alert02Icon} tone="warn" title={t("settings.connectors.trust")}>{t("settings.connectors.trustHint")}</Fact>
       )}
       {draft.package && (
@@ -192,13 +194,15 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
         </Fact>
       )}
       {project && (
-        <Fact icon={GithubIcon} title={t("settings.connectors.fromGuide")}>
+        <Fact icon={GithubIcon} tone="warn" title={t("settings.connectors.fromGuide")}>
           <button
-            type="button" dir="ltr" className="rounded text-start underline-offset-4 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+            type="button" dir="ltr" className="block rounded text-start underline-offset-4 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
             onClick={() => openExternalLink(`https://github.com/${project}`)} data-draft-project=""
           >
             {project}
           </button>
+          {t("settings.connectors.guideHint")}
+          {draft.local && ` ${t("settings.connectors.trustHint")}`}
         </Fact>
       )}
       <Fact icon={SecurityCheckIcon} title={t("settings.connectors.asks")}>
@@ -334,6 +338,11 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
           <Button type="button" variant="ghost" className="-ms-3 text-muted-foreground" onClick={() => setInsists(true)} data-use-server="">
             {t("settings.connectors.useServer")}
           </Button>
+        ) : project && !busy ? (
+          <label className="flex min-w-0 cursor-pointer items-center gap-2.5 text-sm [overflow-wrap:anywhere]">
+            <Checkbox checked={trusted} onCheckedChange={(on) => setTrusted(on === true)} data-draft-trust="" />
+            {t("settings.connectors.trustProject", { project })}
+          </label>
         ) : undefined}
       >
         {(busy || !inFlow) && <Button type="button" variant="ghost" disabled={step === 1} onClick={cancel}>{t("common.cancel")}</Button>}

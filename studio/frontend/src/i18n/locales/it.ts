@@ -1303,6 +1303,8 @@ export const it = {
   },
   settings: {
     connectors: {
+      trustProject: "Mi fido di {project}",
+      guideHint: "Unsloth non l'ha controllato. Connettilo solo se ti fidi di questo progetto.",
       reviewServer: "Controlla il server",
       reviewHint: "Mostra cosa esegue questo server o a cosa si connette. Non parte nulla finché non premi {connect}.",
       skillMenuHint: "Insegna al modello come ti piace fare le cose",

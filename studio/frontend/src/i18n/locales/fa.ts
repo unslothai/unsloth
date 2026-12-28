@@ -1635,6 +1635,8 @@ export const fa = {
   },
   settings: {
     connectors: {
+      trustProject: "به {project} اعتماد دارم",
+      guideHint: "Unsloth این را بررسی نکرده است. فقط اگر به این پروژه اعتماد دارید وصل شوید.",
       reviewServer: "بررسی سرور",
       reviewHint: "نشان می‌دهد این سرور چه چیزی اجرا می‌کند یا به کجا وصل می‌شود. تا وقتی {connect} را نزنید چیزی شروع نمی‌شود.",
       skillMenuHint: "به مدل یاد دهید کارها را چطور دوست دارید",

@@ -15,8 +15,9 @@ import { useEffect, useRef, useState } from "react";
 import { type Added, connectDraft } from "./connect-draft";
 import { AppIcon, serverLogoId } from "./connector-layout";
 
-export function DraftList({ drafts, errors, done, onOpen, onAdded, onBack, onClose }: {
+export function DraftList({ drafts, project, errors, done, onOpen, onAdded, onBack, onClose }: {
   drafts: readonly McpPasteServer[];
+  project?: string;
   errors: readonly string[];
   done: ReadonlySet<number>;
   onOpen: (index: number) => void;
@@ -39,7 +40,7 @@ export function DraftList({ drafts, errors, done, onOpen, onAdded, onBack, onClo
         : draft.blanks?.length ? t("settings.connectors.needsDetails")
         : draft.use_oauth ? t("settings.connectors.signInNeeded")
           : draft.exists ? t("chatExtras.projectFiles.added") : null;
-  const simple = drafts.flatMap((draft, index) => (done.has(index) || needs(draft) || notes.has(index) ? [] : [index]));
+  const simple = drafts.flatMap((draft, index) => (project || done.has(index) || needs(draft) || notes.has(index) ? [] : [index]));
 
   async function connectAll() {
     for (const index of simple) {
@@ -60,7 +61,7 @@ export function DraftList({ drafts, errors, done, onOpen, onAdded, onBack, onClo
     <>
       <FlowHead
         title={t("settings.connectors.listTitle", { count: drafts.length })}
-        description={t("settings.connectors.listHint")}
+        description={t(project ? "settings.connectors.guideHint" : "settings.connectors.listHint")}
         onBack={working === null ? onBack : undefined}
       />
       <ul className={DIVIDED_ROWS} data-draft-list="">

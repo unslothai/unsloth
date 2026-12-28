@@ -1639,6 +1639,8 @@ export const tr = {
   },
   settings: {
     connectors: {
+      trustProject: "{project} projesine güveniyorum",
+      guideHint: "Unsloth bunu denetlemedi. Yalnızca bu projeye güveniyorsanız bağlanın.",
       reviewServer: "Sunucuyu incele",
       reviewHint: "Bu sunucunun ne çalıştırdığını veya nereye bağlandığını gösterir. {connect} düğmesine basana kadar hiçbir şey başlamaz.",
       skillMenuHint: "Modele işlerin nasıl yapılmasını istediğinizi öğretin",

@@ -1595,6 +1595,8 @@ export const sv = {
   },
   settings: {
     connectors: {
+      trustProject: "Jag litar på {project}",
+      guideHint: "Unsloth har inte kontrollerat detta. Anslut bara om du litar på projektet.",
       reviewServer: "Granska servern",
       reviewHint: "Visar vad servern kör eller ansluter till. Inget startar förrän du trycker på {connect}.",
       skillMenuHint: "Lär modellen hur du vill ha saker gjorda",

@@ -61,6 +61,8 @@ test("reading a config never connects or saves: only the review's own button doe
   assert.doesNotMatch(read("add-box.tsx"), /testMcpServer|createMcpServer|connectDraft\(/);
   const card = read("draft-card.tsx");
   assert.match(card, /if \(busy \|\| elsewhere \|\| !complete\) return;/);
+  assert.match(card, /useState\(!project\)[\s\S]*const complete = trusted && /, "a GitHub project has to be trusted first");
+  assert.match(read("draft-list.tsx"), /\(project \|\| done\.has/, "and is never connected in bulk");
 });
 
 test("a saved server is matched to the listed one it came from", async () => {

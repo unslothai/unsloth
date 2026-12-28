@@ -1653,6 +1653,8 @@ export const pl = {
   },
   settings: {
     connectors: {
+      trustProject: "Ufam {project}",
+      guideHint: "Unsloth tego nie sprawdził. Połącz tylko, jeśli ufasz temu projektowi.",
       reviewServer: "Sprawdź serwer",
       reviewHint: "Pokazuje, co ten serwer uruchamia lub z czym się łączy. Nic się nie uruchomi, dopóki nie naciśniesz {connect}.",
       skillMenuHint: "Naucz model, jak lubisz pracować",

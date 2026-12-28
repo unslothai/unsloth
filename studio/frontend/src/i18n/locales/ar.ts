@@ -1539,6 +1539,8 @@ export const ar = {
   },
   settings: {
     connectors: {
+      trustProject: "أثق في {project}",
+      guideHint: "لم يتحقق Unsloth منه. اتصل فقط إذا كنت تثق في هذا المشروع.",
       reviewServer: "مراجعة الخادم",
       reviewHint: "يعرض ما يشغّله هذا الخادم أو ما يتصل به. لن يبدأ أي شيء حتى تضغط على {connect}.",
       skillMenuHint: "علّم النموذج الطريقة التي تفضّلها",

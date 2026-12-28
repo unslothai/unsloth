@@ -1657,6 +1657,8 @@ export const nl = {
   },
   settings: {
     connectors: {
+      trustProject: "Ik vertrouw {project}",
+      guideHint: "Unsloth heeft dit niet gecontroleerd. Verbind alleen als je dit project vertrouwt.",
       reviewServer: "Server bekijken",
       reviewHint: "Laat zien wat deze server uitvoert of waarmee hij verbindt. Er start niets tot je op {connect} drukt.",
       skillMenuHint: "Leer het model hoe jij dingen graag doet",

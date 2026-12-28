@@ -1543,6 +1543,8 @@ export const ptBR = {
   },
   settings: {
     connectors: {
+      trustProject: "Confio em {project}",
+      guideHint: "O Unsloth não verificou isto. Conecte só se você confiar neste projeto.",
       reviewServer: "Revisar servidor",
       reviewHint: "Mostra o que este servidor executa ou a que ele se conecta. Nada começa até você clicar em {connect}.",
       skillMenuHint: "Ensine ao modelo como você gosta das coisas",

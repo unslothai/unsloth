@@ -1643,6 +1643,8 @@ export const vi = {
   },
   settings: {
     connectors: {
+      trustProject: "Tôi tin tưởng {project}",
+      guideHint: "Unsloth chưa kiểm tra nội dung này. Chỉ kết nối nếu bạn tin tưởng dự án này.",
       reviewServer: "Xem lại máy chủ",
       reviewHint: "Cho biết máy chủ này chạy gì hoặc kết nối tới đâu. Chưa có gì khởi chạy cho đến khi bạn nhấn {connect}.",
       skillMenuHint: "Dạy mô hình cách bạn muốn mọi việc được làm",

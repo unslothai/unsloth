@@ -1546,6 +1546,8 @@ export const fr = {
   },
   settings: {
     connectors: {
+      trustProject: "Je fais confiance à {project}",
+      guideHint: "Unsloth ne l’a pas vérifié. Connectez-le seulement si vous faites confiance à ce projet.",
       reviewServer: "Vérifier le serveur",
       reviewHint: "Montre ce que ce serveur exécute ou à quoi il se connecte. Rien ne démarre avant d’appuyer sur {connect}.",
       skillMenuHint: "Apprenez au modèle votre façon de faire",

@@ -1536,6 +1536,8 @@ export const zhCN = {
   },
   settings: {
     connectors: {
+      trustProject: "我信任 {project}",
+      guideHint: "Unsloth 未检查过它。仅在你信任此项目时才连接。",
       reviewServer: "查看服务器",
       reviewHint: "显示此服务器会运行什么或连接到哪里。在你按下“{connect}”之前，不会启动任何内容。",
       skillMenuHint: "教模型按你喜欢的方式做事",

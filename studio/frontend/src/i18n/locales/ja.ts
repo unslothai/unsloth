@@ -1540,6 +1540,8 @@ export const ja = {
   },
   settings: {
     connectors: {
+      trustProject: "{project} を信頼する",
+      guideHint: "Unsloth は確認していません。このプロジェクトを信頼できる場合だけ接続してください。",
       reviewServer: "サーバーを確認",
       reviewHint: "このサーバーが実行する内容や接続先を表示します。「{connect}」を押すまで何も始まりません。",
       skillMenuHint: "好みのやり方をモデルに教えます",

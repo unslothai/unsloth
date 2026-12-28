@@ -1543,6 +1543,8 @@ export const hi = {
   },
   settings: {
     connectors: {
+      trustProject: "मुझे {project} पर भरोसा है",
+      guideHint: "Unsloth ने इसे नहीं जाँचा है। तभी कनेक्ट करें जब आपको इस प्रोजेक्ट पर भरोसा हो।",
       reviewServer: "सर्वर की समीक्षा करें",
       reviewHint: "दिखाता है कि यह सर्वर क्या चलाता है या किससे जुड़ता है। {connect} दबाने तक कुछ भी शुरू नहीं होता।",
       skillMenuHint: "मॉडल को सिखाएँ कि आपको काम कैसे पसंद है",

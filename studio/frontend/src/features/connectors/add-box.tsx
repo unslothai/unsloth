@@ -365,6 +365,7 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
     return (
       <DraftList
         drafts={drafts}
+        project={found.project}
         errors={found.errors}
         done={done}
         onOpen={setOpen}

@@ -1644,6 +1644,8 @@ export const id = {
   },
   settings: {
     connectors: {
+      trustProject: "Saya memercayai {project}",
+      guideHint: "Unsloth belum memeriksanya. Hubungkan hanya jika Anda memercayai proyek ini.",
       reviewServer: "Tinjau server",
       reviewHint: "Menampilkan apa yang dijalankan server ini atau ke mana ia terhubung. Tidak ada yang dimulai sampai Anda menekan {connect}.",
       skillMenuHint: "Ajari model cara kerja yang Anda suka",

@@ -1538,6 +1538,8 @@ export const ko = {
   },
   settings: {
     connectors: {
+      trustProject: "{project}을(를) 신뢰합니다",
+      guideHint: "Unsloth가 확인하지 않았습니다. 이 프로젝트를 신뢰하는 경우에만 연결하세요.",
       reviewServer: "서버 검토",
       reviewHint: "이 서버가 실행하는 내용이나 연결하는 곳을 보여 줍니다. {connect}을(를) 누르기 전에는 아무것도 시작되지 않습니다.",
       skillMenuHint: "원하는 작업 방식을 모델에게 알려주세요",

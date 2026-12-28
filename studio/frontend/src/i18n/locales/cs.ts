@@ -1645,6 +1645,8 @@ export const cs = {
   },
   settings: {
     connectors: {
+      trustProject: "Důvěřuji {project}",
+      guideHint: "Unsloth to nezkontroloval. Připojte jen tehdy, když projektu důvěřujete.",
       reviewServer: "Zkontrolovat server",
       reviewHint: "Ukáže, co tento server spouští nebo k čemu se připojuje. Nic se nespustí, dokud nestisknete {connect}.",
       skillMenuHint: "Naučte model, jak máte věci rádi",

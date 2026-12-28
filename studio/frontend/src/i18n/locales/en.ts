@@ -1550,6 +1550,8 @@ export const en = {
   },
   settings: {
     connectors: {
+      trustProject: "I trust {project}",
+      guideHint: "Unsloth hasn't checked it. Only connect if you trust this project.",
       reviewServer: "Review server",
       reviewHint: "Shows what this server runs or connects to. Nothing starts until you press {connect}.",
       skillMenuHint: "Teach the model how you like things done",
