@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LoRA on compressed-tensors checkpoints that quantize activations: training and answers read the rounded input."""
 
 import types
 
@@ -49,7 +48,6 @@ def quantized(
     scale = SCALES["outer"],
     output = None,
 ):
-    """What compressed-tensors makes of a Linear whose weight it unpacked at load."""
     linear.weight.requires_grad_(False)
     linear.quantization_scheme = QuantizationScheme(
         targets = ["Linear"],
@@ -128,7 +126,6 @@ def o(block, x):
 
 
 def reference(block, x, which):
-    """The checkpoint's own forward with PEFT's adapter."""
     if which is mlp:
         return block.down_proj(block.act_fn(block.gate_proj(x)) * block.up_proj(x))
     if which is qkv:
@@ -305,7 +302,6 @@ def test_a_layer_that_is_still_packed_waits_for_its_own_forward(args, before):
 @pytest.mark.parametrize("which", [mlp, qkv, o])
 @pytest.mark.parametrize("name", FUSED)
 def test_a_first_step_that_is_compiled_runs_the_fused_kernels(name, which):
-    # Each layer must get an equal rounding while it is traced, or the projections fall back to PEFT's forward.
     block, x = lora_block(FUSED[name]), data()
     input_rounding.prepare_input_rounding(block)
     slow = []

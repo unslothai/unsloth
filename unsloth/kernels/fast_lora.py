@@ -1042,7 +1042,6 @@ def _rounded_lora(rounded, X, W, W_quant, A, B, S, XA, fused, checked):
 
 
 def _rounding_args(rounding, *defaults):
-    # Nothing at all for other models: their kernels get the arguments they always got.
     return () if rounding is None else (*defaults, rounding)
 
 

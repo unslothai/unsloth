@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""compressed-tensors checkpoints that also quantize activations (W8A8, W4A8, FP8, MXFP4).
-
-The base weight reads the rounded input and the LoRA the exact one, as in the checkpoint's own forward.
-"""
 
 import os
 
@@ -20,8 +16,6 @@ __all__ = [
     "shared_input_rounding",
 ]
 
-# "1": LoRA layers train and answer with the checkpoint's activation rounding. Best for a LoRA that is served on that
-# checkpoint; a merged 16-bit model does not round, and a LoRA trained without rounding is better there.
 _ENABLED = os.environ.get("UNSLOTH_LORA_ACTIVATION_ROUNDING", "").strip() == "1"
 _NOTED = [False]
 _CACHE = "_unsloth_input_rounding"
@@ -40,7 +34,7 @@ def _not_zero(scale):
 
 
 def _mx_scale(groups, offset):
-    # The power of 2 below 4/3 of the largest value: compressed-tensors adds 0.25 to the mantissa and drops it.
+    # Largest value's exponent, rounded up at mantissa 0.75 (compressed-tensors adds 0.25, drops it), less emax.
     top = groups.abs().amax(-1, keepdim = True).to(torch.float32)
     bits = top.view(torch.int32) + (1 << 21)
     exponent = (bits >> 23).clamp(offset, 254) - offset
@@ -48,7 +42,6 @@ def _mx_scale(groups, offset):
 
 
 def apply_rounding(how, x):
-    """x as the base weight reads it. how: the tuple input_rounding() returns, all torch ops, so it also traces."""
     strategy, kind, bits, size, scale, dtype = how
     if strategy == "fixed":
         value = x.to(torch.promote_types(x.dtype, dtype)) / scale
@@ -88,7 +81,6 @@ def _find(base):
             base.weight.dtype in (torch.bfloat16, torch.float16, torch.float32)
             or values.get("_unsloth_compressed_tensors_fp8", False)
         )
-        # NVFP4 trains and answers as W4A16, packed or not.
         or _name(args.strategy) == "tensor_group"
     ):
         return None
@@ -120,7 +112,6 @@ def _find(base):
 
 
 def input_rounding(base):
-    """None: `base` reads its input as it is. A tuple: apply_rounding(). False: only compressed-tensors' own code can."""
     values = getattr(base, "__dict__", ())
     if not _ENABLED or "quantization_scheme" not in values:
         return None
@@ -129,7 +120,6 @@ def input_rounding(base):
     if _CACHE in values:
         return values[_CACHE]
     if getattr(base, "weight", None) is None:
-        # Still packed: compressed-tensors unpacks it before the layer's own first forward.
         scheme = values["quantization_scheme"]
         return None if getattr(scheme, "input_activations", None) is None else False
     found = _find(base)
@@ -139,7 +129,6 @@ def input_rounding(base):
 
 
 def _note_rounding_is_off(module):
-    """MXFP4 only: for 8 bits the LoRA is as good without rounding."""
     args = getattr(module.__dict__.get("quantization_scheme"), "input_activations", None)
     if _ENABLED or _NOTED[0] or args is None or os.environ.get("RANK", "0") != "0":
         return
@@ -152,7 +141,6 @@ def _note_rounding_is_off(module):
 
 
 def prepare_input_rounding(model):
-    """Before the first step: a compiled forward can read the cached tuple, but not a fixed scale's number."""
     training = any(p.requires_grad for p in model.parameters())
     for module in model.modules():
         if "quantization_scheme" in module.__dict__:
@@ -162,7 +150,6 @@ def prepare_input_rounding(model):
 
 
 def shared_input_rounding(projs):
-    """One rounding for projections that read the same input; False when a fused kernel cannot run them."""
     if not _ENABLED:
         return None
     first = None
@@ -178,7 +165,6 @@ def shared_input_rounding(projs):
 
 
 def mlp_input_rounding(gate_proj, up_proj, down_proj):
-    """None, False or (rounding of the MLP's input, rounding of the down projection's input)."""
     if not _ENABLED:
         return None
     outer, inner = shared_input_rounding((gate_proj, up_proj)), shared_input_rounding((down_proj,))
@@ -198,7 +184,6 @@ class _StraightThrough(torch.autograd.Function):
 
 
 def round_input(base, x):
-    """For a replaced forward of `base`: its rounded input, with the gradient passed straight through."""
     rounding = input_rounding(base)
     if rounding is None or x.numel() == 0:
         return x
@@ -216,7 +201,6 @@ def rounds_output(module):
 
 
 def keep_rounding_forward(module, state):
-    """detach_fp8_lora_base puts `state.module_methods` back, so the layer rounds again after training."""
     _note_rounding_is_off(module)
     if "forward" in module.__dict__ and input_rounding(module) is not None:
         state.module_methods = {"forward": module.__dict__["forward"]}
