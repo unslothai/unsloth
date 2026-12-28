@@ -583,7 +583,7 @@ async def load_video_model_gated(
         from core.inference.same_media_load import load_key, same_load
 
         same_key = (
-            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
             if user_initiated
             else None
         )
@@ -2063,7 +2063,7 @@ async def move_gallery_video(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one video to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one video to just after ``after_id``."""
     from core.inference import video_gallery
 
     try:
@@ -2110,13 +2110,11 @@ async def update_gallery_video_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one clip. Omitted fields are left alone."""
+    """Archive or restore one clip. Omitted fields are left alone."""
     from core.inference import video_gallery
 
     try:
-        record = await asyncio.to_thread(
-            video_gallery.set_flags, video_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(video_gallery.set_flags, video_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("video_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this video.")
@@ -2152,7 +2150,7 @@ async def clear_gallery_videos(current_subject: str = Depends(get_current_subjec
         logger.warning("video_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived videos.",
         )
     _forget_terminal_video(None)
@@ -2748,6 +2746,7 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
     if not audios:
         return None
     from core.inference.video import _decode_b64_media
+    from utils.media_tracks import UnreadableTrack
 
     try:
         from core.inference.video_minimax_h3 import (
@@ -2762,6 +2761,10 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
             decoded.append(decode_h3_reference_audio(_decode_b64_media(item)))
         except ImportError:
             return None
+        except UnreadableTrack as exc:
+            raise _openai_video_error(
+                400, f"reference_audios[{index}]: {exc}", param = "reference_audios"
+            )
         except Exception:  # noqa: BLE001 -- any decode failure is client input feedback
             raise _openai_video_error(
                 400, f"reference_audios[{index}] is not readable audio.", param = "reference_audios"

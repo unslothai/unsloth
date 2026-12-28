@@ -16,14 +16,13 @@ function parse(relative: string) {
   );
 }
 
-// The `hint` expression on the Field wrapping the prompt Textarea.
 function promptFieldHint(relative: string): string {
   const tree = parse(relative);
   const hints: string[] = [];
   const visit = (node: ts.Node) => {
     if (
       ts.isJsxElement(node) &&
-      node.openingElement.tagName.getText(tree) === "Field" &&
+      node.openingElement.tagName.getText(tree) === "ComposerPrompt" &&
       node.children.some(
         (child) =>
           (ts.isJsxSelfClosingElement(child) || ts.isJsxElement(child)) &&
@@ -35,7 +34,7 @@ function promptFieldHint(relative: string): string {
       const hint = node.openingElement.attributes.properties.find(
         (prop) => ts.isJsxAttribute(prop) && prop.name.getText(tree) === "hint",
       );
-      assert.ok(hint && ts.isJsxAttribute(hint) && hint.initializer, `${relative}: prompt Field has no hint`);
+      assert.ok(hint && ts.isJsxAttribute(hint) && hint.initializer, `${relative}: the prompt has no hint`);
       const init = hint.initializer;
       assert.ok(ts.isJsxExpression(init) && init.expression);
       hints.push(init.expression.getText(tree));
@@ -43,7 +42,7 @@ function promptFieldHint(relative: string): string {
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  assert.equal(hints.length, 1, `${relative}: expected one prompt Field`);
+  assert.equal(hints.length, 1, `${relative}: expected one prompt`);
   return hints[0];
 }
 
@@ -56,7 +55,7 @@ function evaluate(expression: string, scope: Record<string, unknown>): unknown {
 
 const TIP = "Write the change you want as an instruction.";
 
-test("the Images prompt Field shows the loaded model's tip, but not for an external model", () => {
+test("the Images prompt shows the loaded model's tip, but not for an external model", () => {
   const hint = promptFieldHint("features/images/images-page.tsx");
   assert.equal(evaluate(hint, { external: null, status: { prompt_hint: TIP } }), TIP);
   assert.equal(evaluate(hint, { external: null, status: { prompt_hint: null } }), undefined);
@@ -71,7 +70,7 @@ test("the Images prompt Field shows the loaded model's tip, but not for an exter
   );
 });
 
-test("the Video prompt Field shows the loaded model's tip", () => {
+test("the Video prompt shows the loaded model's tip", () => {
   const hint = promptFieldHint("features/video/video-page.tsx");
   assert.equal(evaluate(hint, { hosted: null, status: { prompt_hint: TIP } }), TIP);
   assert.equal(evaluate(hint, { hosted: { id: "veo" }, status: { prompt_hint: TIP } }), undefined);
@@ -83,23 +82,5 @@ test("the Video prompt Field shows the loaded model's tip", () => {
 test("both status types declare prompt_hint", () => {
   for (const file of ["features/images/api.ts", "features/video/api.ts"]) {
     assert.match(readSrc(file), /^\s*prompt_hint\?: string \| null;$/m, file);
-  }
-});
-
-test("each page's Field renders InfoHint only for a truthy hint", () => {
-  for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
-    const tree = parse(file);
-    let body = "";
-    const visit = (node: ts.Node) => {
-      if (ts.isFunctionDeclaration(node) && node.name?.getText(tree) === "Field") {
-        body = node.getText(tree);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(tree);
-    assert.ok(body, `${file}: no local Field`);
-    const infoHints = body.match(/<InfoHint>/g) ?? [];
-    assert.equal(infoHints.length, 1, file);
-    assert.match(body, /\{hint && <InfoHint>\{hint\}<\/InfoHint>\}/, file);
   }
 });

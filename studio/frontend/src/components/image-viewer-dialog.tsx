@@ -3,7 +3,7 @@
 
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { type ViewerImage, useImageViewerStore } from "@/components/image-viewer";
-import { FLOATING, MediaViewer, type MediaViewerActions } from "@/components/media-viewer";
+import { FLOATING, MediaViewer, type MediaViewerActions, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import {
   addLibraryItemToProject,
@@ -11,6 +11,7 @@ import {
   useLibraryFavorite,
   useLibraryFavoritesStore,
 } from "@/features/library";
+import { useLibraryStore } from "@/features/library/store";
 import { useT } from "@/i18n";
 import { asPng } from "@/lib/copy-to-clipboard";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
@@ -73,7 +74,7 @@ const describe = (error: unknown) => ({ description: error instanceof Error ? er
 export default function ImageViewerDialog({ images, index, open }: { images: ViewerImage[]; index: number; open: boolean }) {
   const t = useT();
   const navigate = useNavigate();
-  const { close, step, pick, drop } = useImageViewerStore.getState();
+  const { close, step, pick, add, drop } = useImageViewerStore.getState();
   const image = images[index];
   const fetched = useImageBlob(open ? image : undefined);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
@@ -88,6 +89,12 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
   const libraryId = image?.libraryId;
   const itemId = typeof libraryId === "string" ? libraryId : ((image && saved.get(image.key)) ?? null);
   const { favorite } = useLibraryFavorite(itemId, open);
+  const listed = useLibraryStore((state) => (itemId ? state.items.find(({ id }) => id === itemId) : undefined));
+  const known = listed !== undefined;
+  useEffect(() => {
+    if (open && itemId && !known) void useLibraryStore.getState().refresh();
+  }, [open, itemId, known]);
+  const givenName = listed && listed.name !== (listed.fileName ?? listed.name) ? listed.name : null;
   const keep = async (): Promise<string> => {
     if (typeof libraryId === "string") return libraryId;
     if (!libraryId) throw new Error("This image has no file to save.");
@@ -175,12 +182,35 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
     actions.onDelete = () => (image.remove?.confirm ? setRemoving(image) : remove(image));
   }
 
+  const editor: ViewerEditor | undefined =
+    image && blob
+      ? {
+          read: () => Promise.resolve(blob),
+          galleryId: image.galleryId,
+          temporaryChat: image.temporaryChat,
+          before: image.before,
+          onEdited: (edited, _show, from) =>
+            void import("@/features/images/edit-bar/edit-job").then(({ galleryViewerImage }) =>
+              add(from, galleryViewerImage(edited)),
+            ),
+        }
+      : undefined;
+
   return (
     <>
       <MediaViewer
         open={open}
         onOpenChange={(next) => !next && close()}
-        title={image?.title || t("imageViewer.title")}
+        title={givenName ?? (image?.title || t("imageViewer.title"))}
+        onRename={
+          listed
+            ? (name) =>
+                void useLibraryStore
+                  .getState()
+                  .patchItem(listed.id, { name })
+                  .catch((error: unknown) => toast.error(t("library.toast.renameFailed"), describe(error)))
+            : undefined
+        }
         media={!failed}
         noun="image"
         variant="lightbox"
@@ -218,6 +248,7 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
           ) : undefined
         }
         actions={actions}
+        editor={editor}
       >
         {failed ? (
           <p className="m-auto text-sm text-muted-foreground">{t("imageViewer.failed")}</p>

@@ -6,7 +6,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect } from "react";
 const FADE_PX = 104;
 const FADE_SHARE = 0.2;
 
-export function useEdgeFades(ref: RefObject<HTMLElement | null>, content: unknown): () => void {
+export function useEdgeFades(ref: RefObject<HTMLElement | null>, content: unknown, reach = 1): () => void {
   const measure = useCallback(() => {
     const el = ref.current;
     if (!el) return;
@@ -14,13 +14,13 @@ export function useEdgeFades(ref: RefObject<HTMLElement | null>, content: unknow
     const at = sideways ? el.scrollLeft : el.scrollTop;
     const room = sideways ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
     const most = Math.min(FADE_PX, (sideways ? el.clientWidth : el.clientHeight) * FADE_SHARE);
-    const length = (left: number) => (left > 1 ? Math.min(most, left) : 0);
+    const length = (left: number) => (left > 1 ? Math.min(most, left * reach) : 0);
     const [before, after] = [length(at), length(room - at)];
     el.style.setProperty("--fade-to", sideways ? "right" : "bottom");
     el.style.setProperty("--fade-before", `${before}px`);
     el.style.setProperty("--fade-after", `${after}px`);
     el.toggleAttribute("data-faded", before > 0 || after > 0);
-  }, [ref]);
+  }, [ref, reach]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured again when the content changes
   useLayoutEffect(measure, [measure, content]);
   useEffect(() => {

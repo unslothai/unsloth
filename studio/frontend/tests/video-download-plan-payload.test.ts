@@ -34,7 +34,7 @@ test("the staged plan pins its controls through the eventual load", () => {
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
-  const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(opts.kind, familyOverrideRequired);");
+  const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);");
   const planAt = flow.indexOf("await getVideoDownloadPlan({");
   assert.ok(advancedAt >= 0, "the staged flow must compute the advanced snapshot");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");

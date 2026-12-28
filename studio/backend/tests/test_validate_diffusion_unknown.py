@@ -2,10 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
-import importlib
 import importlib.util
 import os as _os
-import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,9 +18,6 @@ _BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_route_module(name: str):
-    # Some llama_cpp tests install a tiny httpx stub; inference.py needs the real one.
-    sys.modules.pop("httpx", None)
-    sys.modules["httpx"] = importlib.import_module("httpx")
     spec = importlib.util.spec_from_file_location(name, _BACKEND_ROOT / "routes/inference.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

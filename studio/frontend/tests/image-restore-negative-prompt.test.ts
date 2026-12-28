@@ -10,6 +10,7 @@ import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-o
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
 import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/lib/fast-cfg.ts";
 import * as workflows from "../src/features/images/workflows.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
 function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
@@ -61,6 +62,8 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     fastCfgNotApplied,
     externalModelId,
     status: undefined,
+    recipeModelToReload,
+    restoredFrom: { current: null },
     offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,

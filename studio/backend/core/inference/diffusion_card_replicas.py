@@ -978,6 +978,11 @@ class ImageReplicaPool(ReplicaPool):
             _load_lora_specs(getattr(getattr(self, "state", None), "pipe", None))
         )
 
+    def _default_lora_signature(self) -> tuple[tuple[str, float], ...]:
+        from core.inference.diffusion import _default_lora_specs
+        from core.inference.diffusion_families import load_lora_signature
+        return load_lora_signature(_default_lora_specs(getattr(self.state, "pipe", None)))
+
     def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
         # Speed=Auto compiles a dense load adapter-free, so only adapter-free requests may use a replica.
         state = getattr(self, "state", None)
@@ -1018,10 +1023,7 @@ class ImageReplicaPool(ReplicaPool):
         if expected is not None and expected != loaded_id:
             raise DiffusionModelReplacedError(expected, loaded_id)
         expected_loras = kwargs.get("expected_load_loras")
-        if (
-            expected_loras is not None
-            and tuple(expected_loras) != self._pinned_load_lora_signature()
-        ):
+        if expected_loras is not None and tuple(expected_loras) != self._default_lora_signature():
             raise DiffusionModelReplacedError(expected or loaded_id, loaded_id)
         require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
 
