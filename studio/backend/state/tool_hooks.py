@@ -345,7 +345,7 @@ def _brace_words(word: str) -> list[str]:
                     words.extend(_brace_words(pre + word[left + 1 : right] + post))
                     if len(words) > _MAX_BRACE_WORDS:
                         break
-                return [w for w in words if w][: _MAX_BRACE_WORDS]
+                return [w for w in words if w][:_MAX_BRACE_WORDS]
         elif char == "," and depth == 1:
             commas.append(i)
     return [word]
