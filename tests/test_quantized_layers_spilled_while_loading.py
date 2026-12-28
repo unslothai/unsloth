@@ -138,6 +138,48 @@ def test_a_modelopt_checkpoint_loads_the_same_through_the_disk(tmp_path, formats
     assert capsys.readouterr().out == said
 
 
+@pytest.mark.parametrize("on_disk", [True, False], ids = ["disk", "ram"])
+@pytest.mark.parametrize("packed", [True, False], ids = ["packed", "unpacked"])
+@pytest.mark.parametrize("other", ["NVFP4", "MXFP8", "FP8"])
+def test_a_modelopt_checkpoint_loads_the_same_through_the_loader(
+    tmp_path, monkeypatch, other, packed, on_disk
+):
+    from unsloth.models import _utils, loader_utils
+
+    if not on_disk:
+        monkeypatch.delenv("UNSLOTH_OFFLOAD_HOST_LIMIT")
+    # Without a GPU no layer is routed to the NVFP4 kernels.
+    monkeypatch.setattr(
+        loader_utils,
+        "_nvfp4_module_routable",
+        lambda m: packed and "weight_packed" in m._parameters,
+    )
+    path = _write(str(tmp_path / "model"), NVFP4 | {"o_proj": other, "down_proj": other})
+    plain, _ = _load(path)
+    loader_utils._prepare_compressed_tensors_model(plain)
+    with block_swap.load_layers_to_host(range(2)) as state:
+        loader_utils.unpack_compressed_tensors_while_loading(state)
+        model, info = _load(path)
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    loader_utils._prepare_compressed_tensors_model(model)
+    _utils.check_layers_on_disk(state)
+    want = dict(plain.model.layers.named_parameters())
+    got = dict(model.model.layers.named_parameters())
+    # A normal load leaves the scales on the layers it unpacks.
+    left = set(want) - set(got)
+    assert set(got) <= set(want) and all(name.endswith("scale") for name in left)
+    assert not (packed and left)
+    assert any(name.endswith("weight_packed") for name in got) == packed
+    assert bool(state.disk) == on_disk
+    for name, p in got.items():
+        ref = disk.disk_ref(p)
+        data = p.data if ref is None else disk.read_bytes(ref.store, ref.offset, ref.nbytes)[0]
+        assert torch.equal(_bytes(data), _bytes(want[name])), name
+    for i, layer in enumerate(model.model.layers):
+        weights = {n for n, p in layer.named_parameters() if n.endswith(("weight", "_packed"))}
+        assert weights <= state.owned_names[i] and weights <= set(state.decl[i])
+
+
 def test_mxfp4_experts_of_remote_code_are_stacked_before_the_spill(tmp_path, monkeypatch):
     from unsloth.models.mxfp4_compressed_linear import install_compressed_tensors_keep_packed
     from unsloth_zoo.mxfp4_stacked_experts import Mxfp4StackedExperts
