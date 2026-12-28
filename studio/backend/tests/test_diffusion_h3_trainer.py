@@ -840,7 +840,7 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
-        streams = types.SimpleNamespace(audio = [0])
+        streams = types.SimpleNamespace(audio = [0], video = [])
 
         def __init__(self, n):
             self._n = n
@@ -889,7 +889,7 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
 
     def container_of(fill):
         class _Container:
-            streams = types.SimpleNamespace(audio = [0])
+            streams = types.SimpleNamespace(audio = [0], video = [])
 
             def __enter__(self):
                 return self
@@ -1357,7 +1357,7 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
-        streams = types.SimpleNamespace(audio = [0])
+        streams = types.SimpleNamespace(audio = [0], video = [])
 
         def __enter__(self):
             return self

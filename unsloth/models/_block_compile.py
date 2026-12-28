@@ -127,10 +127,7 @@ def _count_layer(
 
 
 def _runs_in_parts(function):
-    """Whether Dynamo tried `function` and holds no graph for it: it met something it cannot trace, runs the function
-    eagerly and compiles only what that calls. A decorator's own frame says nothing (it may keep a call to the
-    function): the innermost one tried decides, and one traced inside its decorator was never tried by itself.
-    False when this torch cannot tell."""
+    """True if Dynamo tried `function` (innermost tried wrapper) but holds no graph; False if torch can't tell."""
     try:
         from torch._dynamo import eval_frame
         from torch._dynamo.convert_frame import input_codes
@@ -739,8 +736,7 @@ _CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
-    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel.
-    A kernel that already ran saves nothing by itself, so each lookup must follow a save by that kernel object."""
+    """torch >= 2.14 lazy C++ launch looks up kernels by name only: each lookup must follow that kernel's own save."""
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
         from torch._inductor.codecache import CudaKernelParamCache
@@ -774,6 +770,27 @@ def _install_cpp_wrapper_param_fix():
     run_triton_kernel_with_autotune._unsloth_saves_params = True
     lazy.run_triton_kernel_with_autotune = run_triton_kernel_with_autotune
     return True
+
+
+def _softcapped_attention(layer):
+    cached = layer.__dict__.get("_unsloth_softcapped")
+    if cached is not None:
+        return cached
+    attn = getattr(layer, "self_attn", None)
+    cap = _config_get(attn, "attn_logit_softcapping")
+    if cap is None:
+        config = getattr(attn, "config", None)
+        if config is None:
+            config = getattr(layer, "config", None)
+        cap = _config_get(config, "attn_logit_softcapping")
+    if cap is not None:
+        _rank0_note(
+            "cpp_wrapper_softcap",
+            "Unsloth: keeping Inductor's Python wrapper for softcapped attention "
+            "to avoid memory growth during training.",
+        )
+    layer.__dict__["_unsloth_softcapped"] = cap is not None
+    return cap is not None
 
 
 def _as_checkpoint_replay():
@@ -2256,8 +2273,7 @@ def _nonreentrant_refuses(layer):
     )
 
 
-# 16-bit and NF4 MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
-# Auto mode needs zoo's Triton grouped GEMM for every expert GEMM: torch._grouped_mm copies offsets to the host.
+# 16-bit/NF4 MoE: graph grad-mode only (no-grad gave NaN). Auto needs zoo's GEMM; torch's copies to host.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
@@ -3097,8 +3113,7 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# UNSLOTH_BLOCK_CUDAGRAPHS_DDP must match on every rank and be set before import.
-# Every rank joins each scheduled all_reduce(MIN): a local refusal votes 0, it never skips the vote.
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP: same on all ranks, set before import. A refusing rank votes 0, never skips.
 _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
@@ -3335,8 +3350,7 @@ def _auto_ddp_step(ddp, compiling):
     auto = session["auto"]
     live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
     if _join_enabled(ddp):
-        # No vote under join (a joined rank shadows only DDP's own collectives) and no count, so the schedule stays
-        # the same on every rank afterwards.
+        # No vote or count under join: joined ranks shadow only DDP's collectives, and schedules must stay aligned.
         if live:
             _auto_ddp_veto(auto, "DDP join (uneven inputs)")
         return
@@ -4973,6 +4987,10 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
+    try:
+        from ._gdn_op import valid_seq_idx
+    except ImportError:
+        valid_seq_idx = lambda *args: False
     # SiLU runs on the fp32 accumulator: rounding to fp16 first overflows past 65504.
 
     @functools.wraps(original, updated = ())
@@ -4986,6 +5004,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         # Qwen4's PLE short conv passes dilation = ngram_size; the fused op supports dilation 1 only.
         dilation = kwargs.get("dilation")
         dilation = 1 if dilation is None else dilation
+        seq_idx = kwargs.get("seq_idx")
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -4996,20 +5015,44 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and activation in (None, "silu", "swish")
             and type(dilation) is int
             and dilation >= 1
-            and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
+            and (seq_idx is None or valid_seq_idx(hidden_states, seq_idx))
+            and all(kwargs.get(key) is None for key in ("cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
-                _count_at_trace(_count_conv_op)
-                return torch.ops.unsloth.gdn_causal_conv1d(
-                    hidden_states.transpose(1, 2), weight, activation is not None
-                ).transpose(1, 2)
-            _count_at_trace(_count_conv_torch)
-            if dilation == 1:
-                out = depthwise_conv(hidden_states, weight)
+            if seq_idx is None:
+                if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d(
+                        hidden_states.transpose(1, 2), weight, activation is not None
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                if dilation == 1:
+                    out = depthwise_conv(hidden_states, weight)
+                else:
+                    out = depthwise_conv(hidden_states, weight, dilation)
             else:
-                out = depthwise_conv(hidden_states, weight, dilation)
+                if seq_idx.device != hidden_states.device:
+                    seq_idx = seq_idx.to(
+                        device = hidden_states.device,
+                        non_blocking = hidden_states.device.type != "cpu",
+                    )
+                if seq_idx.dtype not in (torch.int32, torch.int64):
+                    seq_idx = seq_idx.to(torch.int64)
+                if not seq_idx.is_contiguous():
+                    seq_idx = seq_idx.contiguous()
+                if dilation == 1 and conv_op_ready(
+                    hidden_states, weight, bias, activation, seq_idx
+                ):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d_seq_idx(
+                        hidden_states.transpose(1, 2),
+                        weight,
+                        seq_idx,
+                        activation is not None,
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                out = depthwise_conv(hidden_states, weight, dilation, seq_idx)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -5136,8 +5179,7 @@ def _route_gdn_instance(gdn):
     if callable(scan) and not getattr(scan, "_unsloth_block_adapter", False):
         _route_fla_kernel()
         scan = gdn.__dict__.get("chunk_gated_delta_rule")
-        # Packing's scan wrapper (@wraps copies fla's __module__) injects cu_seqlens, so it stays outermost; route its
-        # `_orig` kernel.
+        # Packing's scan wrapper injects cu_seqlens, so it stays outermost: route its `_orig` kernel instead.
         packed = (
             gdn.__dict__.get("_unsloth_varlen_wrapped", False)
             and "_unsloth_varlen_orig_scan" in gdn.__dict__
@@ -5153,12 +5195,18 @@ def _route_gdn_instance(gdn):
     _route_causal_conv(gdn)
     conv = gdn.__dict__.get("causal_conv1d_fn")
     # Packing's per-instance varlen wrapper must stay outermost: it injects seq_idx the adapter reads.
-    if (
-        callable(conv)
-        and not getattr(conv, "_unsloth_block_adapter", False)
-        and not gdn.__dict__.get("_unsloth_varlen_wrapped", False)
-    ):
-        gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
+    if callable(conv) and not getattr(conv, "_unsloth_block_adapter", False):
+        if (
+            gdn.__dict__.get("_unsloth_varlen_wrapped", False)
+            and "_unsloth_varlen_orig_conv" in gdn.__dict__
+            and conv is not gdn.__dict__["_unsloth_varlen_orig_conv"]
+        ):
+            defaults = getattr(conv, "__kwdefaults__", None)
+            inner = defaults.get("_orig") if isinstance(defaults, dict) else None
+            if callable(inner) and not getattr(inner, "_unsloth_block_adapter", False):
+                defaults["_orig"] = _causal_conv1d_adapter(inner, _causal_depthwise_conv)
+        elif not gdn.__dict__.get("_unsloth_varlen_wrapped", False):
+            gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
     gdn.__dict__["_unsloth_gdn_routed"] = True
 
 
@@ -5346,12 +5394,77 @@ def _stable_parametrized_classes():
     parametrize._inject_new_class = _inject_new_class
 
 
-# zoo's Gemma-4 sliding router declines while compiling, so the block scans the mask eagerly.
+# zoo's Gemma-4 / Muse sliding routers decline while compiling, so the block scans the mask eagerly.
 _BAND_MODULE = "unsloth_zoo.temporary_patches.gemma4_banded_attention"
 _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
+_MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
+_MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
+_MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
+_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_SLIDING", "1").strip() != "0"
+_NON_DECODER_SLIDING_TAGS = ("Vision", "Audio", "Encoder", "Cross", "Merged", "NeoMME")
+_NOT_PLAIN_LOGITS = (
+    "attn_logit_softcapping",
+    "softcap",
+    "sinks",
+    "s_aux",
+    "rel_extent",
+    "relative_attention_bias",
+)
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _BAND_CHECK = [None]
+
+
+def _config_get(config, name):
+    try:
+        return getattr(config, name, None)
+    except Exception:  # a config with per-layer values refuses the global one
+        return None
+
+
+def _module_sliding_window(module):
+    """The window if this is a causal text attention that slides on its layer, else None."""
+    name = type(module).__name__
+    muse = name.startswith(_MUSE_SLIDING_PREFIXES)
+    if not (_MUSE_BLOCK_SLIDING if muse else _BLOCK_SLIDING or name.startswith("Gemma4")):
+        return None
+    if not (name.endswith("Attention") or name.startswith("Gemma4")) or any(
+        tag in name for tag in _NON_DECODER_SLIDING_TAGS
+    ):
+        return None
+    config = getattr(module, "config", None)
+    if (
+        getattr(module, "is_causal", True) is not True
+        or any(getattr(module, n, None) is not None for n in _NOT_PLAIN_LOGITS)
+        or _config_get(config, "attn_logit_softcapping") is not None
+    ):
+        return None
+    slides = getattr(module, "is_sliding", None)
+    if slides is None:
+        slides = getattr(module, "is_local_attention", None)
+    kind = getattr(module, "layer_type", None) or getattr(module, "attention_type", None)
+    if slides is None and kind is not None and "sliding" not in str(kind):
+        return None
+    if slides is not None and not slides:
+        return None
+    window = getattr(module, "sliding_window", None)
+    # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
+    if window is None and (slides or not hasattr(module, "sliding_window")):
+        types = _config_get(config, "layer_types")
+        index = getattr(module, "layer_idx", None)
+        if _config_get(config, "use_sliding_window") is False or (
+            isinstance(types, (list, tuple))
+            and isinstance(index, int)
+            and 0 <= index < len(types)
+            and "sliding" not in str(types[index])
+        ):
+            return None
+        window = _config_get(config, "sliding_window")
+    return window if type(window) is int and window > 0 else None
+
+
+def _is_block_sliding_router_module(module):
+    return _module_sliding_window(module) is not None
 
 
 def _gemma4_router_hook():
@@ -5361,16 +5474,31 @@ def _gemma4_router_hook():
     except Exception:
         return
     router = ALL_ATTENTION_FUNCTIONS.get("sdpa")
-    if not getattr(router, "_unsloth_gemma4_flash", False) or getattr(
-        router, "_unsloth_block_band", False
-    ):
+    if not (
+        getattr(router, "_unsloth_gemma4_flash", False)
+        or (_MUSE_BLOCK_SLIDING and getattr(router, "_unsloth_muse_glimmer_banded", False))
+    ) or getattr(router, "_unsloth_block_band", False):
         return
-    # The head_dim 512 kernel's module lacks _ORIG_SDPA, so fall back to zoo's module.
+    # head_dim 512 kernel lacks _ORIG_SDPA: fall back to the other zoo modules; unwrap stacked zoo sliding routers.
     plain = None
-    for name in (router.__module__, _FLASH_MODULE):
+    for name in (router.__module__, _FLASH_MODULE, _MUSE_BAND_MODULE):
         plain = getattr(sys.modules.get(name), "_ORIG_SDPA", [None])[0]
         if plain is not None:
             break
+    seen_plain = set()
+    while (
+        plain is not None
+        and id(plain) not in seen_plain
+        and (
+            getattr(plain, "_unsloth_gemma4_flash", False)
+            or getattr(plain, "_unsloth_muse_glimmer_banded", False)
+        )
+    ):
+        seen_plain.add(id(plain))
+        nxt = getattr(sys.modules.get(getattr(plain, "__module__", "")), "_ORIG_SDPA", [None])[0]
+        if nxt is None or nxt is plain:
+            break
+        plain = nxt
     check = getattr(sys.modules.get(_BAND_MODULE), "_mask_is_plain_band", None)
     if plain is None or not callable(check):
         return
@@ -5392,16 +5520,26 @@ def _gemma4_router_hook():
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
-            and getattr(module, "is_sliding", False)
-            and type(module).__name__.startswith("Gemma4")
+            and _is_block_sliding_router_module(module)
             and query.dim() == 4
             and query.shape[-1] <= 256
         ):
-            window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
+            kw_window = kwargs.get("sliding_window", None)
+            window = (
+                kw_window
+                if (type(kw_window) is int and kw_window > 0)
+                else _module_sliding_window(module)
+            )
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            plain_logits = (
+                kwargs.get("softcap", None) is None
+                and kwargs.get("s_aux", None) is None
+                and kwargs.get("position_bias", None) is None
+            )
             # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
+                and plain_logits
                 and (
                     causal
                     if attention_mask is None
@@ -5424,7 +5562,7 @@ def _gemma4_router_hook():
             if (
                 segments is not None
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[2] == key.shape[2]
@@ -5437,7 +5575,7 @@ def _gemma4_router_hook():
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
@@ -5519,7 +5657,7 @@ def _band_kernel_ready(layer, hidden_states):
 def _band_kernel_check(layer, device):
     head_dim = None
     for module in layer.modules():
-        if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
+        if _module_sliding_window(module) is not None:
             head_dim = getattr(module, "head_dim", None)
             break
     if head_dim not in (64, 128, 256):
@@ -5555,8 +5693,8 @@ def _sliding_window(layer):
     if window == 0:
         window = None
         for module in layer.modules():
-            if getattr(module, "is_sliding", False) and getattr(module, "sliding_window", None):
-                window = module.sliding_window
+            window = _module_sliding_window(module)
+            if window is not None:
                 break
         layer.__dict__["_unsloth_block_window"] = window
     return window
@@ -5716,8 +5854,7 @@ def _segment_mask(layer, hidden_states, kwargs):
     attn = getattr(layer, "self_attn", None)
     if (
         mask is None
-        or not getattr(attn, "is_sliding", False)
-        or not type(attn).__name__.startswith("Gemma4")
+        or not _is_block_sliding_router_module(attn)
         or getattr(mask, "_unsloth_block_band", None) is not False
         or getattr(mask, _LONG_BAND_ATTR, None) is not False
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
@@ -5741,7 +5878,8 @@ def _segment_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     # The layers of a step share the mask, so they share its scan until the SDPA policy changes.
-    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    head_dim = getattr(attn, "head_dim", None)  # Dots3 Note has none
+    key = (mask._version, window, hidden_states.dtype, head_dim, _sdpa_state())
     cached = getattr(mask, _SEGMENTS_CACHE, None)
     if cached is None or cached[0] != key:
         segments = None
@@ -6392,8 +6530,12 @@ def _layer_kind(layer):
         type(attn).__name__,
         type(mlp).__name__,
         getattr(layer, "attention_type", None),
-        getattr(attn, "is_sliding", None),
-        getattr(attn, "sliding_window", None),
+        (
+            getattr(attn, "is_sliding", None)
+            if hasattr(attn, "is_sliding")
+            else getattr(attn, "is_local_attention", None)
+        ),
+        getattr(attn, "sliding_window", None) or _module_sliding_window(attn),
         getattr(attn, "head_dim", None),
         # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
         tuple(
@@ -6670,8 +6812,6 @@ def _wrap(
     # Failures are kept per layer: a recompute must not switch graph.
     state = {"reported": set(), "start": {}, "cause": {}}
     ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
-    # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
-    # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
     if auto:
         _watch_compile_time()
@@ -6688,8 +6828,7 @@ def _wrap(
         plain = compiled
     # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
-    # C++ wrapper region: never for CUDA graphs; its slow build waits for _CPP_WRAPPER_AFTER calls per layer.
-    # Not before auto mode stops timing launches: its thresholds were measured on the Python wrapper.
+    # C++ wrapper: not with CUDA graphs, nor while auto mode times launches (thresholds assume Python wrapper).
     cpp = {
         "on": _CPP_WRAPPER_REASON is None and not graphs,
         "region": None,
@@ -6701,7 +6840,7 @@ def _wrap(
         "marked": False,
     }
 
-    def cpp_wanted(kwargs):
+    def cpp_wanted(self, kwargs):
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
@@ -6711,10 +6850,11 @@ def _wrap(
                 or _CUDAGRAPH_STATE["auto"]["phase"] == "off"
                 or (_packed_kwargs(kwargs) and not _packed_graphable(kwargs))
             )
+            and not _softcapped_attention(self)
         )
 
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
-        if not cpp_wanted(kwargs):
+        if not cpp_wanted(self, kwargs):
             return False
         if cpp["region"] is None:
             if cpp["warm"] is None:
@@ -6798,8 +6938,8 @@ def _wrap(
                     grad_fn.register_hook(mark)
         return out
 
-    def fast(kwargs):
-        if cpp["region"] is None or not cpp_wanted(kwargs):
+    def fast(self, kwargs):
+        if cpp["region"] is None or not cpp_wanted(self, kwargs):
             return compiled
         return cpp["region"] if cpp["marked"] else cpp_marked
 
@@ -6934,7 +7074,7 @@ def _wrap(
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
@@ -6944,7 +7084,7 @@ def _wrap(
                                 self,
                                 hidden_states,
                                 # What the run uses without graphs: nothing extra compiles for the timing.
-                                lambda: (fast(kwargs) if _quiet_probe() else compiled)(
+                                lambda: (fast(self, kwargs) if _quiet_probe() else compiled)(
                                     self, hidden_states, *args, **kwargs
                                 ),
                             ),
@@ -6999,7 +7139,7 @@ def _wrap(
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if ddp_run:
                     # DDP: a veto can leave every later call plain; release the pool on those too.
@@ -7035,9 +7175,9 @@ def _wrap(
                     return _measure_saved(
                         self,
                         hidden_states,
-                        lambda: fast(kwargs)(self, hidden_states, *args, **kwargs),
+                        lambda: fast(self, kwargs)(self, hidden_states, *args, **kwargs),
                     )
-                return fast(kwargs)(self, hidden_states, *args, **kwargs)
+                return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
@@ -7233,8 +7373,7 @@ def _wrap(
             trial_due = trial_due or packed_sig not in trials
             trials.add(packed_sig)
         if trial_due:
-            # The grad-mode trial runs first: recomputes must not demote below it.
-            # Detaching hooks keep the trial out of non-reentrant checkpoint frames; the RNG is forked.
+            # Grad-mode trial first, so recomputes can't demote below it; detach hooks avoid non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
             hooks = (
                 torch.autograd.graph.saved_tensors_hooks(_detached, _same)
@@ -7857,8 +7996,7 @@ def _raise_cache_limit(kinds):
 
 
 def _install_router_capture_hooks(model):
-    """Dynamo does not guard on module hooks: install transformers' capture hooks before any block compiles.
-    Needs the zoo collector mirror: the stock ContextVar.get graph-breaks every compiled block."""
+    """Install capture hooks before blocks compile (Dynamo doesn't guard them); needs zoo's collector mirror."""
     try:
         from transformers.utils import output_capturing
     except Exception:
@@ -7939,8 +8077,7 @@ def disable_block_compile(model):
 
 
 def pin_compile_on_one_rank():
-    """Inductor's first compile sets compile_on_one_rank in the main thread only: backward guards would fail.
-    Never pin True: torch patches the option to False while it traces patterns."""
+    """Pin False or backward guards fail; never pin True, as torch patches it to False while tracing patterns."""
     try:
         from torch.compiler import config
         entry = config._config["compile_on_one_rank"]
@@ -7970,6 +8107,13 @@ def patch_block_compile(model):
         else:
             layer.__dict__["_unsloth_forced_float32"] = bool(forced)
     forced = env if forced is None else forced
+    if getattr(model, "_unsloth_load_env", None):
+        from ._load_env import load_disables_compile
+        if load_disables_compile(model):
+            # Another model may have wrapped the class of these layers.
+            for layer, _ in layers:
+                layer.__dict__["_unsloth_block_mode"] = _OFF
+            return []
     if (
         forced
         or not _enabled()

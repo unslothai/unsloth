@@ -133,7 +133,7 @@ def is_behind(installed: Optional[str], latest: Optional[str]) -> bool:
 
 
 def is_withdrawn(record: dict, installed: Optional[str], latest: Optional[str]) -> bool:
-    """Whether the installed release was taken back; the caller checks UNSLOTH_AUDIO_CPP_TAG first."""
+    """The caller checks UNSLOTH_AUDIO_CPP_TAG first."""
     return _flow.is_withdrawn(record, installed, latest)
 
 

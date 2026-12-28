@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gpt-oss packs text rows like other models once unsloth_zoo's gpt-oss attention keeps documents apart."""
-
 import sys
 import types
 

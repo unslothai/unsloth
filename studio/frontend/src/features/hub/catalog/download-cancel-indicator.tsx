@@ -5,7 +5,6 @@ import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-/** HTTP pauses; Xet cancels. */
 export type DownloadStopMode = "cancel" | "pause";
 
 export function DownloadStopIndicator({ mode }: { mode: DownloadStopMode }) {

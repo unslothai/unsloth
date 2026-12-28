@@ -1036,7 +1036,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         list_tools_async,
         oauth_client_kwargs,
         oauth_sign_in_state,
-        parse_server_headers,
+        connection_headers,
         probe_timeout,
     )
 
@@ -1056,7 +1056,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     flow.loading_tools = True
     tools = await list_tools_async(
         url = url,
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         # Consent already happened for scoped and native sign-ins: discovery is a plain probe.
         timeout = probe_timeout(url, True, OAUTH_FLOW_WEB)
         if scoped or native

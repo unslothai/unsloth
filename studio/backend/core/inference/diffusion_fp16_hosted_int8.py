@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
 FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN"
 FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
@@ -165,6 +167,7 @@ def fp16_card_hosted_int8_transformer(
             )
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the at-load build
+        raise_if_load_stopped()
         from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 

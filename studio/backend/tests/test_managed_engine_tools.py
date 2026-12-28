@@ -1001,7 +1001,7 @@ def test_memory_replay_reaches_plain_managed_chat(native, monkeypatch, stream, e
     route_test._install(monkeypatch, backend, supports_tools = False)
     monkeypatch.setattr(chat_memory, "thread_context", lambda _: {"projectId": None})
     monkeypatch.setattr(
-        chat_memory, "context", lambda *_: {"text": "Remembered fact: prefers Rust"}
+        chat_memory, "context", lambda *_, persist = False: {"text": "Remembered fact: prefers Rust"}
     )
     history = [
         {"role": "user", "content": "Remember I prefer Rust"},

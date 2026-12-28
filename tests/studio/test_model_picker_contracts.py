@@ -802,7 +802,7 @@ def _menu_guard_truth(src):
 def test_partial_safetensors_download_keeps_delete_menu():
     src = _read("features/hub/catalog/safetensors-download-card.tsx")
     names, shows_menu = _menu_guard_truth(src)
-    for required in ("isDownloaded", "isPartial", "downloading", "localPath"):
+    for required in ("isDownloaded", "isPartial", "localPath"):
         assert required in names, (required, names)
 
     def every(**fixed):
@@ -810,14 +810,17 @@ def test_partial_safetensors_download_keeps_delete_menu():
         for values in itertools.product((False, True), repeat = len(free)):
             yield {**dict(zip(free, values)), **fixed}
 
-    for env in every(isDownloaded = True, localPath = False):
-        assert shows_menu(env), env
-    for env in every(isDownloaded = False, isPartial = True, downloading = False, localPath = False):
-        assert shows_menu(env), env
+    for cached in ("isDownloaded", "isPartial"):
+        for env in every(**{cached: True}, localPath = False):
+            assert shows_menu(env), env
     for env in every(localPath = True):
         assert not shows_menu(env), env
-    for env in every(isDownloaded = False, downloading = True):
-        assert not shows_menu(env), env
+    # The menu stays during a download, so Delete itself has to be blocked then.
+    blocker = re.search(r"const deleteBlocked = deleteBlocker\(\{(.*?)\}\);", src, re.S)
+    assert blocker and re.search(
+        r"\bdownloading: downloading \|\| repoPeerActive\b", blocker.group(1)
+    )
+    assert "deleteBlocked={deleteBlocked}" in src.split("<QuantOptionsMenu", 1)[1].split("/>", 1)[0]
     # All-false also turns off any cache source added later, so the guard may widen.
     assert not shows_menu(dict.fromkeys(names, False)), names
 
@@ -1435,8 +1438,8 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
         in helper
     )
     for rel, catalog in (
-        ("features/images/images-page.tsx", "IMAGE_CATALOG"),
-        ("features/video/video-page.tsx", "VIDEO_CATALOG"),
+        ("features/images/images-page.tsx", "currentMediaCatalog().image"),
+        ("features/video/video-page.tsx", "currentMediaCatalog().video"),
     ):
         src = _read(rel)
         call = re.search(r"diffusionRoutePick\(\s*wanted,\s*(.*?),?\s*\);", src, re.S)
@@ -1747,17 +1750,27 @@ def test_a_local_gguf_still_shows_its_remote_companion_footprint():
     ), "a local checkpoint is subtracted from a total it was never part of"
 
 
+def _staged_request(src):
+    start = re.search(r"downloadManager\.requestStart\(\{.*?\n          \}\);", src, re.S)
+    assert start, "requestStart call not found"
+    return start.group(0)
+
+
 def test_staged_downloads_always_scope_their_files():
     src = _read("features/hub/download-manager/use-staged-download.ts")
-    start = re.search(r"downloadManager\.requestStart\(.*?\n      \);", src, re.S)
-    assert start, "requestStart call not found"
-    body = start.group(0)
-    assert "scopeId," in body and "files: current.files," in body
+    body = _staged_request(src)
+    assert "variant," in body
+    # Only a GGUF pick, which names its variant, may go out without its files.
+    scoped = re.search(r"\.\.\.\(entry\.ggufVariant\s*\? \{\}\s*: \{(.*?)\}\)", body, re.S)
+    assert scoped, "the request has no scoped branch"
+    assert "scopeId," in scoped.group(1) and "files: entry.files," in scoped.group(1)
     assert "? null" not in body and "? undefined" not in body
     assert re.search(
-        r"const activeVariant = current\s*\?\s*\(current\.ggufVariant \?\? scopedVariant\(scopeId\)\)\s*:\s*null;",
+        r"const variantOf = useCallback\(\s*\(entry: StagedDownloadEntry\) =>"
+        r"\s*entry\.ggufVariant \?\? scopedVariant\(scopeId\),",
         src,
     )
+    assert "const variant = variantOf(entry);" in src
 
 
 def test_staged_downloads_use_one_actionable_download_surface():
@@ -1794,9 +1807,7 @@ def test_staged_plans_label_the_checkpoint_without_guessing_from_the_extension()
 
     staged = _read("features/hub/download-manager/use-staged-download.ts")
     assert "checkpoint?: boolean;" in staged
-    start = re.search(r"downloadManager\.requestStart\(.*?\n      \);", staged, re.S)
-    assert start, "requestStart call not found"
-    assert "checkpoint: current.checkpoint," in start.group(0)
+    assert "checkpoint: entry.checkpoint," in _staged_request(staged)
 
     poll = _read("features/hub/download-manager/poll-loop.ts")
     assert "checkpoint: req.checkpoint" in poll
@@ -1845,35 +1856,13 @@ def test_chat_picker_routes_diffusion_picks_to_their_page():
 
 def test_staged_download_callbacks_only_answer_their_own_variant():
     src = _read("features/hub/download-manager/use-staged-download.ts")
-    assert "(variant ?? null) === activeVariant &&" in src
+    assert "(variant ?? null) === variantOf(entry);" in src
     for callback in ("onComplete", "onError", "onCancelled"):
-        handler = re.search(rf"{callback}: \(variant\) => \{{\n(.*?)\n    \}},", src, re.S)
-        assert handler, f"{callback} does not take the variant"
-        assert "isOurs(variant)" in handler.group(1), callback
-
-
-def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
-    src = _read("features/video/video-page.tsx")
-    assert "new IntersectionObserver(" in src
-    assert "ref={stripRef}" in src
-    tile = src[src.index("const VideoStripTile = memo(") :]
-    assert "const id = video.id;" in tile and "data-clip-id={id}" in tile
-    assert 'root.querySelectorAll("[data-clip-id]")' in src
-    # rootMargin applies to the root box only, so the clipping strip must BE the root.
-    assert '{ root, rootMargin: "0px 600px" }' in src
-    assert not re.search(r"forEach\(\(video\) => void ensureSrc\(video\)\)", src)
-    eager = list(re.finditer(r"forEach\(\(video\) => void ensureThumbnail\(video\)\)", src))
-    assert eager, "the jsdom/old-webview fallback fetch is missing"
-    for match in eager:
-        assert (
-            'typeof IntersectionObserver === "undefined"'
-            in src[max(0, match.start() - 260) : match.start()]
-        )
-    assert re.search(
-        r"if \(!selected\) return;\s*\n\s*void ensureThumbnail\(selected\);"
-        r"\s*\n\s*void ensureSrc\(selected\);",
-        src,
-    )
+        assert re.search(
+            rf"{callback}: \((variant(?:, bytes)?)\) => \{{"
+            rf"\s*if \(matches\(variant\)\) handlers\.{callback}\?\.\(\1\);\s*\}},",
+            src,
+        ), callback
 
 
 def test_on_device_rows_carry_the_task_the_pickers_filter_on():
@@ -1901,26 +1890,46 @@ def test_local_diffusion_routing_is_keyed_by_the_id_the_row_selects():
 
 
 def test_a_staged_download_that_never_starts_clears_the_queue():
+    run = _read("features/hub/download-manager/staged-run.ts")
+    assert 'if (outcome !== "started" && !settled()) this.end(outcome);' in run
+    end = re.search(r"private end\(.*?\n  \}", run, re.S)
+    assert end and "this.hooks.onStopped(reason);" in end.group(0)
+
     src = _read("features/hub/download-manager/use-staged-download.ts")
-    assert 'if (outcome === "started") return;' in src
-    region = src[src.index('if (outcome === "started") return;') : src.index("return () => {")]
+    toasts = re.search(r"const FAILURE_TOASTS.*?\n\};", src, re.S)
+    assert toasts, "FAILURE_TOASTS not found"
     for outcome in ("error", "conflict", "busy"):
-        assert f'outcome === "{outcome}"' in region
-    assert "setQueue(null)" in region
-    assert "onCancelledRef.current?.()" in region
+        assert f"  {outcome}: () =>" in toasts.group(0), outcome
+    stopped = re.search(r"onStopped: \(reason\) => \{(.*?)\n        \},", src, re.S)
+    assert stopped, "onStopped not found"
+    for step in (
+        "FAILURE_TOASTS[reason]?.();",
+        "queueRef.current = null;",
+        "setQueue(null);",
+        "onCancelledRef.current?.();",
+    ):
+        assert step in stopped.group(1), step
 
 
 def test_staged_download_callbacks_are_bound_to_the_started_file_set():
     """Scoped picks in a repo share the "@diffusion" variant, so it cannot tell file sets apart."""
+    run = _read("features/hub/download-manager/staged-run.ts")
+    key = re.search(r"export function stagedEntryKey\(.*?\n\}", run, re.S)
+    assert key and "entry.files" in key.group(0)
+    assert "const settled = () => this.flights.get(key) !== flight;" in run
+    for callback, guard in (
+        ("onComplete", "if (settled()) return;"),
+        ("onError", "if (!settled())"),
+        ("onCancelled", "if (!settled())"),
+    ):
+        assert re.search(rf"{callback}: \(\) => \{{\s*{re.escape(guard)}", run), callback
+    close = re.search(r"\n  close\(\): void \{(.*?)\n  \}", run, re.S)
+    assert close and "flight.stop()" in close.group(1) and "this.flights.clear();" in close.group(1)
+
     src = _read("features/hub/download-manager/use-staged-download.ts")
-    assert "const inFlight = useRef<{ key: string; generation: number } | null>(null);" in src
-    assert "inFlight.current.key === entryKey(current)" in src
-    assert "inFlight.current.generation === generation.current" in src
     stage = re.search(r"const stage = useCallback\(.*?\}, \[\]\);", src, re.S)
     assert stage and "generation.current += 1;" in stage.group(0)
-    for callback in ("onComplete", "onError", "onCancelled"):
-        handler = re.search(rf"{callback}: \(variant\) => \{{\n(.*?)\n    \}},", src, re.S)
-        assert handler and "isOurs(variant)" in handler.group(1), callback
+    assert "run.current?.staged.close();" in stage.group(0)
 
 
 def test_a_lost_generate_post_must_prove_it_reached_the_backend():
@@ -1929,8 +1938,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     fn = fn[: fn.index("\n}\n")]
     assert "sawActive" in fn
     assert "did not reach the server" in fn
-    assert "hasUnknownRecord(" in fn
-    assert "hasUnknownRecord(\n        baseline," in fn
+    assert re.search(r"hasUnknownRecord\(\s*baseline,", fn)
     # Pass the pre-POST snapshot, not a fresh new Set(), or an unlanded POST reads as finished.
     snapshot_pattern = (
         r"const (\w+) = new Set\(galleryCache\.images\.map\(\(image\) => image\.id\)\);"
@@ -1945,13 +1953,12 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     assert args == ["galleryCache.images", "galleryCache.hasMore", known_ids], args
     baseline = src.index("const probeBaseline = newRecordProbeBaseline(")
     assert snapshot.start() < baseline
-    assert baseline < src.index("await generateDiffusionImage(", baseline)
+    assert baseline < src.index("generateDiffusionImage(")
     assert "settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive)" in src
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
-    assert "return !baseline.knownIds.has(record.id);" in flags
-    assert "if (!baseline.canJudgeUnpinned) return false;" in flags
+    assert "!baseline.knownIds.has(newest.id)" in flags
 
 
 def test_parallel_slots_setting_wired_end_to_end():

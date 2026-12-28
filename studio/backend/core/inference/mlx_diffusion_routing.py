@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from core.inference import media_load_ids
 from core.inference.generation_ticket import bind_generation_cancel, generation_lock
 from loggers import get_logger
 from utils.account_context import current_account_id
@@ -466,6 +467,11 @@ class RoutedMlxEngine:
         return self._logical_load
 
     @property
+    def _second_resident(self) -> Any:
+        """Read by same_media_load: the other resident model keeps the token it was loaded with."""
+        return self._diffusers() if self._mlx_resident() and self._diffusers_resident() else None
+
+    @property
     def _generate_lock(self) -> Any:
         # Same lock order as a render: the route lock, then each engine's.
         engines = (self._mlx(), self._diffusers())
@@ -646,6 +652,8 @@ class RoutedMlxEngine:
             if cancel.is_set() or self._epoch != epoch:
                 diffusers.unload()
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            if dropped:
+                media_load_ids.forget_key("diffusion")
             logger.info(
                 "mlx_routing.fallback_loaded: diffusers in %.1fs (mlx unloaded first: %s)",
                 time.perf_counter() - started,

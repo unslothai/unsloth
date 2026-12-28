@@ -13,7 +13,7 @@ from .schema import Measure
 
 
 class IncomparableRuns(AssertionError):
-    """Raised when two runs cannot be put in the same table."""
+    """Raised when two runs cannot share a table."""
 
 
 @dataclass(frozen = True)
@@ -130,7 +130,7 @@ class MetricComparison:
 
     @property
     def unresolved(self) -> bool:
-        """A missing CI counts as unresolved."""
+        """A missing CI is unresolved."""
         return self.beyond_noise and not self.ci_rules_out_no_effect
 
     @property
@@ -210,7 +210,7 @@ class AbResult:
             if any(m.unresolved for m in self.metrics):
                 return "INCONCLUSIVE"
             return "NO READING"
-        # A dropped unresolved mover must not leave flat metrics reading as no difference.
+        # A dropped unresolved mover must not let flat metrics read as no difference.
         if any(m.unresolved for m in self.metrics) and not any(
             m.resolves_direction for m in self.metrics
         ):
@@ -292,7 +292,7 @@ def compare(
             if not comparison.beyond_noise:
                 comparison.verdict = "within noise"
             elif worse:
-                # Asymmetric on purpose: unresolved wins are withheld, losses still count.
+                # Deliberately asymmetric: withhold unresolved wins, still count losses.
                 comparison.verdict = (
                     "regressed (unresolved)" if comparison.ci_spans_no_effect else "regressed"
                 )
@@ -336,7 +336,7 @@ def compare(
 def noise_floor_from_null_control(
     null_control: AbResult, *, minimum_pct: float = 1.0
 ) -> tuple[float, str]:
-    """Measure spread only: bounded ratios are excluded, since they state a bound, not a deviation."""
+    """Exclude bounded ratios: they state a bound, not a spread."""
 
     bounded = sum(1 for m in null_control.metrics if m.ratio_geomean is not None and m.bounded)
     deviations = [

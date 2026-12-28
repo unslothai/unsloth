@@ -141,6 +141,42 @@ test("a re-raised approval keeps the app connection it was asked on", async () =
   assert.deepEqual(connections, ["conn-a", "conn-a"]);
 });
 
+test("a re-raised approval still says that the call is a quote", async () => {
+  for (const quotedCall of [true, undefined]) {
+    const quotes: (boolean | undefined)[] = [];
+    const hooks = {
+      register: (...[, , , , , quoted]: [string, string, string, string?, string?, boolean?]) =>
+        void quotes.push(quoted),
+      resolve: () => {},
+    };
+    const carried: { at: number; part: unknown }[] = [];
+    const start = parkedStart("appr-1");
+    Object.assign(start._toolEvent, { quoted_call: quotedCall });
+    createGenerationToolRecovery(carried, "run-1", 0, hooks).apply(start, 0, 1, "sess-1");
+    const saved = JSON.parse(JSON.stringify(carried));
+    await createGenerationToolRecovery(saved, "run-1", 1, hooks).armSeededApprovals("sess-1");
+    assert.deepEqual(quotes, [quotedCall === true, quotedCall === true]);
+  }
+});
+
+test("a re-raised question about paid pictures still names the bill", async () => {
+  const cards: unknown[] = [];
+  const hooks = {
+    register: (...given: unknown[]) => void cards.push(given[6]),
+    resolve: () => {},
+  };
+  const card = { model: "GPT Image", provider: "OpenAI", limit: 10 };
+  const carried: { at: number; part: unknown }[] = [];
+  const start = parkedStart("appr-1");
+  Object.assign(start._toolEvent, { tool_name: "generate_image", paid_picture: card });
+  createGenerationToolRecovery(carried, "run-1", 0, hooks).apply(start, 0, 1, "sess-1");
+
+  const saved = JSON.parse(JSON.stringify(carried));
+  await createGenerationToolRecovery(saved, "run-1", 1, hooks).armSeededApprovals("sess-1");
+
+  assert.deepEqual(cards, [card, card]);
+});
+
 test("a finished card is never re-armed from the seed", async () => {
   const spy = spyConfirmations();
   const carried = [

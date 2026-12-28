@@ -191,7 +191,6 @@ _CLI_SECRET_OPTION = re.compile(
     r"(?i)(?:^|\s)--?(api[-_]?key|token|(?:[a-z]+[-_])?(?:password|passwd)|secret|client[-_]?secret"
     r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"-][^\s'\"]*)"
 )
-# Words that follow an option name in a question, not values.
 _CLI_PROSE_VALUES = frozenset(
     "option options flag flags argument arguments parameter parameters prompt field value "
     "usage example examples is not and or the to for in with without does doesnt required "
@@ -470,7 +469,7 @@ def _loose_credential(label: str, previous: str) -> bool:
 
 
 def _has_loose_assignment(query: str) -> bool:
-    # YAML and INI values may hold spaces, so a loosely assigned credential followed by more words is ambiguous.
+    # YAML and INI values may hold spaces, so a credential followed by more words is ambiguous.
     tokens = query.split()
     for index, token in enumerate(tokens):
         word = lambda offset: tokens[index + offset] if 0 <= index + offset < len(tokens) else ""

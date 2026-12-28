@@ -2,13 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After an install is interrupted, decide whether the desktop app WOULD report the resulting venv as healthy, reproducing the Tauri preflight probes so the regression is testable without building the app.
+"""After an interrupted install, decide whether the desktop app WOULD call the venv healthy, with the Tauri preflight probes.
 
-The reported bug: quitting the app during the dependency pass SIGTERMs the installer (install.rs stop_install), and landing in "studio deps" drops studio/backend/requirements/studio.txt, where structlog is declared. Preflight probes `unsloth -h` (managed.rs:419) and `studio desktop-capabilities` (managed.rs:318); both SUCCEED because typer/click/rich are core, so the app reports ManagedReady with can_auto_repair=false while the backend dies on `import structlog`.
+Bug: quitting the app in the dependency pass can drop studio/backend/requirements/studio.txt (structlog). `unsloth -h` and `studio desktop-capabilities` succeed, so it reports ManagedReady while the backend dies on `import structlog`.
 
-ONE implementation for all three platforms. The bespoke inline PowerShell probe it replaced ran only `-h` and `desktop-capabilities`, so it could not observe `studio_install_ok`, `verify-install` or `desktop-runtime-check`, and would have failed the very PRs that add them: a probe that cannot see the fix is worse than no probe.
-
-Verdicts: HEALTHY (the backend boots AND desktop-capabilities reports the install complete, so preflight would report ManagedReady and be right), REPAIRABLE (the backend is broken AND a probe the DESKTOP consumes reports it, so the app can offer a repair), FALSE_READY (the backend is broken and every probe says ready, THE BUG).
+Verdicts: HEALTHY (the backend boots AND desktop-capabilities reports the install complete), REPAIRABLE (the backend is broken AND a probe the DESKTOP reads reports it), FALSE_READY (the backend is broken and every probe says ready, THE BUG).
 
 Exit: 0 for HEALTHY/REPAIRABLE/NO_CLI, 1 for FALSE_READY, 2 for a usage error.
 """

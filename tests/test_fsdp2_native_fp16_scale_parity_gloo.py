@@ -21,7 +21,7 @@ from test_fsdp2_native_trainer_ckpt_gloo import _free_port  # noqa: E402
 
 SCALE = 2.0**16
 TOKENS = 8
-FP16_GRAD = 40000.0  # one GPU's scaled per-token output gradient: below the float16 max (65504)
+FP16_GRAD = 40000.0  # one GPU's scaled per-token output gradient: below float16 max (65504)
 
 
 def _data(world):

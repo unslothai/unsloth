@@ -9,6 +9,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 from unsloth.kernels import large_head_attention as LH  # noqa: E402
+from unsloth.kernels import nvfp4 as NVFP4  # noqa: E402
 from unsloth.kernels import rope_embedding as ROPE  # noqa: E402
 from unsloth.kernels import swiglu as GLU  # noqa: E402
 from unsloth.kernels import triton_launch  # noqa: E402
@@ -26,7 +27,7 @@ def calls(monkeypatch):
         assert set(options) <= {"num_warps", "num_stages", "enable_fp_fusion"}
         seen.append((kernel, dict(zip(names, args))))
 
-    for module in (LH, ROPE, GLU):
+    for module in (LH, ROPE, GLU, NVFP4):
         monkeypatch.setattr(module, "launch_eager", record)
         if hasattr(module, "torch_gpu_device"):
             monkeypatch.setattr(module, "torch_gpu_device", lambda d: contextlib.nullcontext())
@@ -62,6 +63,65 @@ def test_swiglu(calls):
     GLU.swiglu_fg_kernel(x, x)
     GLU.swiglu_DWf_DW_dfg_kernel(x, x, x)
     assert [c[0] for c in calls] == [GLU._fg_kernel, GLU._DWf_DW_dfg_kernel]
+
+
+def test_nvfp4(calls, monkeypatch):
+    monkeypatch.setattr(NVFP4, "_fp8_triton_device_context", lambda t: contextlib.nullcontext())
+    monkeypatch.setattr(NVFP4, "_gemv_config", lambda M, device: (2, 4, 512, 2))
+    monkeypatch.setattr(NVFP4, "_CONFIG_HOOK", lambda *a: (16, 64, 64, 4, 3, 2))
+    out, half, rows = 128, 256, 3
+    packed = torch.zeros((out, half), dtype = torch.uint8)
+    scale, global_scale = torch.ones((out, half // 8), dtype = torch.float8_e4m3fn), torch.ones(1)
+    x, grad = torch.zeros(rows, 2 * half).half(), torch.zeros(rows, out).half()
+    NVFP4._nvfp4_dequantize_triton(packed, scale, global_scale, torch.float16)
+    assert NVFP4._nvfp4_matmul_fwd_gemv(x, packed, scale, global_scale) is not None
+    NVFP4._nvfp4_matmul_fwd_fused(x, packed, scale, global_scale)
+    NVFP4._nvfp4_matmul_dx_fused(grad, packed, scale, global_scale)
+    assert [c[0] for c in calls] == [
+        NVFP4._nvfp4_dequant_kernel,
+        NVFP4._nvfp4_gemv_rows_kernel,
+        NVFP4._nvfp4_matmul_fwd_kernel,
+        NVFP4._split_sum_kernel,
+        NVFP4._nvfp4_matmul_dx_kernel,
+        NVFP4._split_sum_kernel,
+    ]
+    bound = calls[0][1]
+    assert (bound["rows"], bound["half_cols"], bound["scale_cols"]) == (out, half, half // 8)
+    for _, bound in (calls[1], calls[2], calls[4]):
+        assert (bound["M"], bound["N"], bound["K"]) == (rows, out, 2 * half)
+        assert bound["packed_ptr"] is packed and bound["global_scale_ptr"] is global_scale
+        assert (bound["half_cols"], bound["scale_cols"]) == (half, half // 8)
+        assert (bound["stride_pr"], bound["stride_sr"]) == (half, half // 8)
+
+
+@pytest.mark.parametrize("message, kept", [("out of resources", True), ("out of memory", False)])
+def test_nvfp4_sees_a_failed_first_launch(monkeypatch, message, kept):
+    def triton_run(self, *args, **kwargs):
+        raise RuntimeError(f"Triton Error [CUDA]: {message}" if not kept else message)
+
+    launch_eager, reached = triton_launch.launch_eager, []
+
+    def on_a_card(*args, **options):
+        reached.append(args[0])
+        launch_eager(*args[:5], torch.device("cuda", 0), **options)
+
+    monkeypatch.setattr(NVFP4, "launch_eager", on_a_card)
+    monkeypatch.setattr(NVFP4, "_fp8_triton_device_context", lambda t: contextlib.nullcontext())
+    monkeypatch.setattr(NVFP4, "_gemv_config", lambda M, device: (2, 4, 512, 2))
+    monkeypatch.setattr(NVFP4, "_GEMV_BROKEN", set())
+    monkeypatch.setattr(triton_launch.triton.runtime.jit.JITFunction, "run", triton_run)
+    monkeypatch.setattr(torch.Tensor, "data_ptr", lambda self: 0)
+    for name, value in dict(_HIP = False, _ENABLED = True, _CACHE = {}, _KERNELS = {}).items():
+        monkeypatch.setattr(triton_launch, name, value)
+    operands = torch.zeros((8, 64), dtype = torch.uint8), torch.ones(8, 8), torch.ones(1)
+    x = torch.zeros(2, 128).half()
+    if kept:
+        assert NVFP4._nvfp4_matmul_fwd_gemv(x, *operands) is None
+    else:
+        with pytest.raises(RuntimeError, match = message):
+            NVFP4._nvfp4_matmul_fwd_gemv(x, *operands)
+    assert reached == [NVFP4._nvfp4_gemv_rows_kernel]
+    assert len(NVFP4._GEMV_BROKEN) == kept and not triton_launch._CACHE
 
 
 def test_large_head_attention(calls, monkeypatch):

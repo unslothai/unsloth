@@ -79,6 +79,7 @@ import {
   MessageResponseModelBadge,
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
+import { SentMessageText } from "@/components/assistant-ui/sent-message-text";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
@@ -153,6 +154,7 @@ import {
   takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
+  useDeleteMessageDialogStore,
 } from "@/features/chat";
 import { RenderHtmlToolUI } from "@/components/assistant-ui/tool-ui-render-html";
 import { PythonToolUI } from "@/components/assistant-ui/tool-ui-python";
@@ -295,7 +297,6 @@ import {
 import {
   NativeAttachmentDragContext,
   useNativeAttachmentTargetKey,
-  useNativeAttachmentOwnerScope,
 } from "@/features/native-intents";
 import { readAttachment, wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
 import {
@@ -309,6 +310,7 @@ import {
   ingestResearchUpdate,
   useResearchRunStore,
 } from "@/features/chat/stores/research-run-store";
+import { pickedKbIds } from "@/features/chat/utils/rag-source";
 import { researchReplyOwnsRun } from "@/features/chat/utils/research-run-binding";
 import { persistChatModelSelection } from "@/features/chat/utils/chat-model-selection-persistence";
 import {
@@ -325,6 +327,10 @@ import {
   runningReplyTail,
   ToolCallsPausedNotice,
 } from "@/features/chat";
+import { useChatIsRefused } from "@/features/token-limit/chat-limit";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
+import { offerStoppedReply } from "@/features/token-limit/stopped-reply";
+import { refreshTokenLimit } from "@/features/token-limit/store";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -435,7 +441,10 @@ import {
   shouldAbortPendingQueueForSettingsChange,
   resolveDeferredQueuedModelSettings,
   snapshotQueuedChatRunSettings,
+  draftMemoryIsOff,
   flushComposerDraft,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   latestDraft,
   NEW_CHAT_DRAFT_ID,
   stageComposerDraft,
@@ -633,13 +642,22 @@ import {
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
 import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
-import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import {
+  composerDraftClosed,
+  endTemporaryDraft,
+  isQueryDraftId,
+  isSentTemporaryChat,
+  isTemporaryDraft,
+  temporaryDraftId,
+} from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
-import { addDraftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { keepDraftFiles } from "@/features/chat/utils/draft-files";
+import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
+import { returnDraftMemoryOff, useDraftMemoryOff, useFilesDraftMemoryOff, useSentDraftMemoryOff } from "@/features/chat/hooks/use-draft-memory-off";
 import {
   ArrowUpIcon,
   Loader2Icon,
@@ -681,7 +699,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
-import { useNativeAttachmentDrain } from "./use-native-attachment-drain";
+import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
@@ -730,7 +748,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
-  knowledgeBaseId: string | null;
+  knowledgeBaseIds: string[];
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   researchStarted: () => boolean;
@@ -942,10 +960,12 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
-function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+function liveIndexingCoversKnowledgeBases(knowledgeBaseIds: string[]) {
   const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
   return (
-    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+    !ragEnabled ||
+    ragSource.type !== "kb" ||
+    pickedKbIds(ragSource).every((id) => knowledgeBaseIds.includes(id))
   );
 }
 
@@ -964,8 +984,7 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
         return true;
       }
     }
-    const kbId = item.target.knowledgeBaseId;
-    if (kbId) {
+    for (const kbId of item.target.knowledgeBaseIds) {
       if (knowledgeBaseUploadCount(kbId) > 0) {
         return true;
       }
@@ -2920,6 +2939,7 @@ export const Thread: FC<{
         </IntentAwareScrollProvider>
       </ThreadPrimitive.Root>
       <RewindDialogMount />
+      <DeleteMessageDialogMount />
       </PageDragContext.Provider>
     </GeneratedImageOverlayProvider>
   );
@@ -3491,9 +3511,11 @@ const ComposerAnimated: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
+      <LimitBanner threadId={threadKey} />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -3916,14 +3938,19 @@ const Composer: FC<{
   const composerAttachmentSignature = useAuiState(({ composer }) =>
     composer.attachments.map((attachment) => attachment.id).join(","),
   );
+  const composerHasFiles = useAuiState(({ composer }) =>
+    composer.attachments.some(({ file }) => draftPasteOf(file) === undefined),
+  );
   const hasPendingAudio = useChatRuntimeStore((s) =>
     Boolean(s.pendingAudioName),
   );
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey();
-  const nativeAttachmentOwnerScope = useNativeAttachmentOwnerScope();
+  const threadListItemRemoteId = useAuiState(
+    ({ threadListItem }) => threadListItem.remoteId,
+  );
+  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey(threadListItemId, threadListItemRemoteId);
   const nativeAttachmentTargetKeyRef = useRef(nativeAttachmentTargetKey);
   nativeAttachmentTargetKeyRef.current = nativeAttachmentTargetKey;
 
@@ -3986,12 +4013,11 @@ const Composer: FC<{
   // A parked send must not fire on a failed drop; assigned below.
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
-  const nativeAttachmentOwner = nativeAttachmentOwnerScope
-    ? JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? ""])
-    : threadListItemId ?? "";
+  const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
-    owner: nativeAttachmentOwner,
+    owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),
+    draftEpoch: threadListItemRemoteId === undefined ? draftEpoch : undefined,
     disabled,
     cancelQueuedSendRef,
   };
@@ -4012,9 +4038,6 @@ const Composer: FC<{
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
-  const threadListItemRemoteId = useAuiState(
-    ({ threadListItem }) => threadListItem.remoteId,
-  );
   const referenceThreadId = threadId ?? activeThreadId ?? null;
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
@@ -4061,7 +4084,7 @@ const Composer: FC<{
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4152,10 +4175,12 @@ const Composer: FC<{
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =
     !threadListItemRemoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
+  const temporaryId =
+    incognito && !detached && !threadListItemRemoteId ? temporaryDraftId(newChatNonce) : null;
   const shareDraft =
-    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId;
+    useChatPreferencesStore((s) => s.shareComposerDraft) && !draftQueryId && !temporaryId;
   // Route and active IDs can lead the runtime switch; drafts belong to the composer on screen.
-  const draftThreadId = threadListItemRemoteId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
+  const draftThreadId = threadListItemRemoteId ?? temporaryId ?? draftQueryId ?? NEW_CHAT_DRAFT_ID;
   const restoredDraftScopeRef = useRef<string | undefined>(undefined);
   const previousDraftIdentityRef = useRef({
     draftThreadId,
@@ -4165,14 +4190,15 @@ const Composer: FC<{
   const draftKey = composerDraftKey(draftThreadId, shareDraft);
   const formRef = useRef<HTMLFormElement | null>(null);
   const submittedChoice = useRef<{ threadId: string; draft: string } | null>(null);
-  const draftScope = incognito
+  const draftScope = incognito && !temporaryId
     ? INCOGNITO_DRAFT_SCOPE
     : `${draftKey}:${threadListItemId}`;
   // Text that came from Compare, so saving it back can't overwrite a newer write.
   const remoteDraftRef = useRef<string | null>(null);
   const [draftSource] = useState(() => Symbol("chat composer"));
   // A temporary chat's pastes never cross into the saved draft, nor back.
-  const pasteKeyShownRef = useRef<string | null>(incognito ? null : draftKey);
+  const shownDraftKey = draftScope === INCOGNITO_DRAFT_SCOPE ? null : draftKey;
+  const pasteKeyShownRef = useRef(shownDraftKey);
   const pasteDraftKey = composerPasteDraftKey(draftThreadId, shareDraft);
   const lastDraftScopeRef = useRef(draftScope);
   // save only after this chat's paste restore finishes to avoid premature clearing
@@ -4219,13 +4245,30 @@ const Composer: FC<{
         writeComposerDraft(draftKey, text);
         stageComposerDraft(draftKey, text);
         writePasteDraft(pasteDraftKey, pastes);
+        moveDraftMemoryOff(previousKey, draftKey);
         pasteKeyShownRef.current = draftKey;
       }
       writeComposerDraft(previousKey, "");
       writePasteDraft(previousPasteKey, []);
       void keepDraftFiles(previousKey, []);
     }
+    const next = composer.getState();
+    if (
+      previous.incognito &&
+      !incognito &&
+      !shareDraft &&
+      previous.draftThreadId === threadListItemRemoteId &&
+      !isThreadIncognito(threadListItemRemoteId) &&
+      (next.text || next.attachments.length > 0)
+    ) {
+      writeComposerDraft(draftKey, next.text);
+      pasteKeyShownRef.current = draftKey;
+    }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
+      if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
+        pasteKeyShownRef.current = null;
+        return;
+      }
       if (!detached) composer.setText(temporaryQueryDraft(draftKey));
       return;
     }
@@ -4252,6 +4295,8 @@ const Composer: FC<{
     draftSource,
     draftThreadId,
     threadListItemId,
+    threadListItemRemoteId,
+    newChatNonce,
     incognito,
     detached,
     aui,
@@ -4279,13 +4324,16 @@ const Composer: FC<{
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
-    if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
-      const leftTemporary = pasteKeyShownRef.current === null;
+    restoredPasteScopeRef.current = undefined;
+    if (pasteKeyShownRef.current !== shownDraftKey) {
+      const { current: left } = pasteKeyShownRef;
+      if (shownDraftKey === null || left === null || isTemporaryDraft(left)) {
+        void flushResourcesSync(() => composer.clearAttachments()).catch(() => undefined);
+      }
       const pasted = composer
         .getState()
         .attachments.filter(
           (attachment) =>
-            leftTemporary ||
             draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
@@ -4295,7 +4343,7 @@ const Composer: FC<{
         return;
       }
     }
-    pasteKeyShownRef.current = incognito ? null : draftKey;
+    pasteKeyShownRef.current = shownDraftKey;
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       restoredPasteScopeRef.current = draftScope;
       return;
@@ -4338,7 +4386,7 @@ const Composer: FC<{
         }
       }
     });
-  }, [draftScope, draftKey, incognito, pasteDraftKey, composerAttachmentSignature, aui]);
+  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, aui]);
   // Keyed on paste ids, not bodies, so typing does not rewrite large pastes to localStorage.
   useEffect(() => {
     if (
@@ -4356,7 +4404,16 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  const restoreDraftFiles = useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend);
+  useEffect(() => {
+    if (!incognito) return;
+    const composer = aui.composer();
+    for (const { id, name, file } of composer.getState().attachments) {
+      if (!file || !isToolOnlyFile(file)) continue;
+      toast.error(temporaryChatRefusal(name));
+      void composer.attachment({ id }).remove();
+    }
+  }, [incognito, aui]);
+  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -4435,6 +4492,10 @@ const Composer: FC<{
       clearTemporaryQueryDraft(draftKeyRef.current);
       return;
     }
+    if (isTemporaryDraft(draftThreadIdRef.current)) {
+      endTemporaryDraft(draftThreadIdRef.current);
+      return;
+    }
     if (shareDraftRef.current) publishDraft("", draftSource);
     if (draftKeyRef.current) writeComposerDraft(draftKeyRef.current, "");
     writePasteDraft(pasteDraftKeyRef.current, []);
@@ -4477,6 +4538,16 @@ const Composer: FC<{
       observer.disconnect();
     };
   }, []);
+  useFilesDraftMemoryOff(incognito ? null : draftKey, composerHasFiles);
+  useDraftMemoryOff(
+    incognito || threadListItemRemoteId ? null : draftThreadId,
+    shareDraft,
+    composerText + composerAttachmentSignature,
+  );
+  useSentDraftMemoryOff(
+    incognito || !threadListItemRemoteId ? null : draftKey,
+    composerText + composerAttachmentSignature,
+  );
   const effectiveMenuSide = menuSide ?? "bottom";
 
   const [indexingActive, setIndexingActive] = useState(false);
@@ -4607,11 +4678,9 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
-    const knowledgeBaseIdAtQueueStart =
-      chatStateAtQueueStart.ragEnabled &&
-      chatStateAtQueueStart.ragSource.type === "kb"
-        ? chatStateAtQueueStart.ragSource.kbId
-        : null;
+    const knowledgeBaseIdsAtQueueStart = chatStateAtQueueStart.ragEnabled
+      ? pickedKbIds(chatStateAtQueueStart.ragSource)
+      : [];
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -4910,11 +4979,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
-        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
+        liveIndexingCoversKnowledgeBases(knowledgeBaseIdsAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
-      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
+      knowledgeBaseIds: knowledgeBaseIdsAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,
@@ -5068,7 +5137,11 @@ const Composer: FC<{
     { text: unsentText, attachments: unsentFiles }: { text: string; attachments: readonly { file?: File }[] } =
       aui.composer().getState(),
   ) => {
+    const inTemporaryChat = () =>
+      draftScopeRef.current === INCOGNITO_DRAFT_SCOPE || isTemporaryDraft(draftThreadIdRef.current);
     const unsentFrom = {
+      temporaryChat: inTemporaryChat(),
+      memoryOff: draftKeyRef.current !== null && draftMemoryIsOff(draftKeyRef.current),
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
       pasteDraftKey: pasteDraftKeyRef.current,
@@ -5078,14 +5151,17 @@ const Composer: FC<{
       const aboveTyped = (text: string) =>
         [message, text === message ? "" : text].filter((part) => part.trim()).join("\n\n");
       justSentRef.current = null;
-      if (!stillOnScreen(unsentFrom.composer)) {
+      const shown = stillOnScreen(unsentFrom.composer) && (!unsentFrom.temporaryChat || inTemporaryChat());
+      const putBackIn = shown ? draftKeyRef.current : unsentFrom.draftKey;
+      if (putBackIn && unsentFrom.memoryOff && !unsentFrom.temporaryChat) returnDraftMemoryOff(putBackIn);
+      if (!shown) {
         const { draftKey, pasteDraftKey } = unsentFrom;
         if (!draftKey || unsentFrom.temporary) return;
         writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
         const pastes = unsentFiles.flatMap(({ file }) => draftPasteOf(file) ?? []);
         if (pastes.length > 0) writePasteDraft(pasteDraftKey, [...pastes, ...latestPasteDraft(pasteDraftKey)]);
         const files = unsentFiles.flatMap(({ file }) => (file && draftPasteOf(file) === undefined ? [file] : []));
-        if (files.length > 0) void addDraftFiles(draftKey, files);
+        if (files.length > 0) void saveDraftFiles(draftKey, files, true);
         return;
       }
       const composer = aui.composer();
@@ -5834,6 +5910,7 @@ const Composer: FC<{
       if (!session || phase === "ended") return;
       const temporary =
         draftScopeRef.current === INCOGNITO_DRAFT_SCOPE ||
+        isTemporaryDraft(draftThreadIdRef.current) ||
         isThreadIncognito(composerIdentity);
       if (
         !draftKeyLeft ||
@@ -7387,7 +7464,7 @@ const ComposerToolsMenu: FC<{
       const byRecent = [...rows].sort((a, b) => b.updatedAt - a.updatedAt);
       const pinnedIds = usePlusMenuPrefsStore.getState().pinnedPromptIds;
       const pinned = byRecent.filter((p) => pinnedIds.includes(p.id));
-      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.slice(0, 3));
+      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.filter((p) => !p.kind).slice(0, 3));
     } catch {
       // Clear on error: a stale list row would run its cached items.
       if (seq === recentSeqRef.current) setRecentPrompts([]);
@@ -7843,9 +7920,13 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const chat = aui.threadListItem().getState().id;
+            const pickOwner = () => {
+              const { id, remoteId } = aui.threadListItem().getState();
+              return detached ? id : nativeAttachmentOwner(id, useChatRuntimeStore.getState().draftEpoch, remoteId !== undefined);
+            };
+            const owner = pickOwner();
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => pickOwner() === owner);
           }}
         />
       </PlusMenuGroup>
@@ -8584,13 +8665,14 @@ function useContinuation() {
     [metadata, partial, thoughtSignature, thoughtParts, answerParts],
   );
   const stamped = readIncompleteInfo(metadata);
-  // An interrupted tool-calling turn hands its finished rounds to the sibling run; a Gemini ledger replays its own.
+  const cutShort =
+    stamped?.reason === "interrupted" || stamped?.reason === "token_limit";
   const toolTurn = useMemo(
     () =>
-      stamped?.reason === "interrupted" && geminiReplayTurns.length === 0
+      cutShort && geminiReplayTurns.length === 0
         ? splitInterruptedToolTurn(messageContent)
         : null,
-    [stamped?.reason, messageContent, geminiReplayTurns],
+    [cutShort, messageContent, geminiReplayTurns],
   );
   const resumed = useMemo(() => {
     if (!toolTurn) return { partial, reasoning };
@@ -8705,6 +8787,28 @@ function useContinuation() {
   };
 }
 
+const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, onClick }) => {
+  const t = useT();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      className="shrink-0 gap-1.5 text-xs"
+      onClick={() => {
+        onClick();
+      }}
+    >
+      {retry ? (
+        <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
+      ) : (
+        <QueueResumeIcon className="size-3.5" />
+      )}
+      <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
+    </Button>
+  );
+};
+
 const ContinueMessageBar: FC = () => {
   const isLast = useAuiState(({ message }) => message.isLast);
   if (!isLast) {
@@ -8720,6 +8824,25 @@ const ContinueMessageBarForLastMessage: FC = () => {
     useContinuation();
 
   const resumable = Boolean(reason) && canResume;
+
+  const atTokenLimit = reason === "token_limit";
+  const refused = useChatIsRefused() && atTokenLimit;
+  const chatActive = useChatActive();
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
+  const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
+  const retryable = atTokenLimit && !resumable && !reloadUnavailable;
+  const goOn = useCallback(
+    () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
+    [aui, resumable, retryable, startContinuation],
+  );
+  const offered = atTokenLimit && chatActive;
+  useEffect(
+    () => (offered ? offerStoppedReply(threadKey, goOn) : undefined),
+    [offered, threadKey, goOn],
+  );
+  useEffect(() => {
+    if (atTokenLimit) void refreshTokenLimit();
+  }, [atTokenLimit, messageId]);
 
   const remedy = reason ? incompleteRemedyKey(reason) : null;
 
@@ -8788,7 +8911,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
     runThreadId,
   ]);
 
-  if (!reason || (!remedy && !resumable)) {
+  if (!reason || (!remedy && !resumable && !atTokenLimit)) {
     return null;
   }
   if (autoContinuing) {
@@ -8805,21 +8928,9 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy && !(reason === "repeating" && resumable) ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="shrink-0 gap-1.5 text-xs"
-          onClick={() => {
-            startContinuation();
-          }}
-        >
-          <QueueResumeIcon className="size-3.5" />
-          {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
-          <span>{t("messageActions.resume")}</span>
-        </Button>
-      )}
+      {(resumable || retryable) && !refused && (!remedy || reason === "repeating") ? (
+        <GoOnButton retry={!resumable} onClick={goOn} />
+      ) : null}
     </div>
   );
 };
@@ -8923,6 +9034,7 @@ const ASSISTANT_PART_COMPONENTS = {
       code_execution: CodeExecutionToolUIConfirmable,
       image_generation: ImageGenerationToolUIConfirmable,
       generate_image: ImageGenerationToolUIConfirmable,
+      edit_picture: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
       ask_user: AskUserToolUI,
@@ -9424,15 +9536,27 @@ function useDeleteMessage() {
 
 const DeleteMessageButton: FC = () => {
   const t = useT();
+  const aui = useAui();
   const { handleDelete, isRunning, hidden } = useDeleteMessage();
   if (hidden) {
     return null;
   }
+  const requestDelete = () => {
+    if (!useChatPreferencesStore.getState().confirmDeleteMessages) {
+      void handleDelete();
+      return;
+    }
+    useDeleteMessageDialogStore.getState().ask({
+      threadKey: aui.threadListItem().getState().id,
+      role: aui.message().getState().role === "user" ? "user" : "assistant",
+      confirm: () => void handleDelete(),
+    });
+  };
   return (
     <TooltipIconButton
       tooltip={t("common.delete")}
       disabled={isRunning}
-      onClick={() => void handleDelete()}
+      onClick={requestDelete}
       className="hover:!text-destructive"
     >
       <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
@@ -9464,6 +9588,19 @@ const RewindDialogMount: FC = () => {
     </Suspense>
   ) : null;
 };
+
+const LazyDeleteMessageDialog = lazy(() =>
+  import("@/components/assistant-ui/delete-message-dialog").then((module) => ({
+    default: module.DeleteMessageDialog,
+  })),
+);
+
+const DeleteMessageDialogMount: FC = () =>
+  useDeleteMessageDialogStore((s) => s.request !== null) ? (
+    <Suspense fallback={null}>
+      <LazyDeleteMessageDialog />
+    </Suspense>
+  ) : null;
 
 const LazyContextReport = lazy(() =>
   import("@/components/assistant-ui/context-report").then((module) => ({
@@ -9909,6 +10046,8 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 );
 
 
+const FORMATTED_USER_PARTS = { Text: SentMessageText };
+
 const UserMessage: FC = () => {
   const t = useT();
   const focusReveal = useActionBarFocusReveal();
@@ -9926,6 +10065,7 @@ const UserMessage: FC = () => {
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
   const characterParts = useCharacterUserParts();
+  const plain = useChatPreferencesStore((s) => s.plainTextComposer);
   return (
     <MessagePrimitive.Root
       className={cn(
@@ -9947,8 +10087,8 @@ const UserMessage: FC = () => {
             {hasContent ? (
               <div
                 dir="auto"
-                className="aui-user-message-content wrap-break-word [&_p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                <MessagePrimitive.Parts />
+                className="aui-user-message-content wrap-break-word [&>p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
+                <MessagePrimitive.Parts components={plain ? undefined : FORMATTED_USER_PARTS} />
               </div>
             ) : null}
             <UserMessageFooter>

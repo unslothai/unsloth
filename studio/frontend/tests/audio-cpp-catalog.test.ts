@@ -795,13 +795,12 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   const page = readAudioWorkspaceSource();
   assert.match(
     page,
-    // Advanced always renders because the load device lives there.
-    /<AdvancedDisclosure[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
+    /<RailAdvanced>[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
   assert.match(page, /\{ audio_options: requestOptions \}/);
-  assert.match(page, /"Voice or style description"/);
+  assert.match(page, /"Voice and style"/);
 });
 
 test("pickers, toasts, downloads and loaded models show no engine name", () => {
@@ -830,8 +829,8 @@ test("an Audio GGUF pick downloads its quant as the standard variant job", () =>
   const page = readAudioWorkspaceSource();
   assert.match(page, /ggufVariant: meta\.ggufVariant,/);
   const staged = readSrc("features/hub/download-manager/use-staged-download.ts");
-  assert.match(staged, /current\.ggufVariant \?\? scopedVariant\(scopeId\)/);
-  assert.match(staged, /variant: current\.ggufVariant,/);
+  assert.match(staged, /entry\.ggufVariant \?\? scopedVariant\(scopeId\)/);
+  assert.match(staged, /const variant = variantOf\(entry\);[\s\S]*?repoId: entry\.repoId,\s+variant,/);
 });
 
 test("recommended speech and music picks are refused when the runtime cannot run them", () => {

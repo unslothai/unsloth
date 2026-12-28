@@ -18,6 +18,7 @@ from loggers import get_logger
 from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,7 @@ LTX23_EXTRAS_REPO = "unsloth/LTX-2.3-GGUF"
 
 
 def _live_cache_dir() -> str:
-    """Read from utils: importing diffusion.hub_cache_dir would be circular."""
+    """Importing diffusion.hub_cache_dir would be circular."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -1079,6 +1080,7 @@ def load_ltx23_prequant_transformer(
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
@@ -1117,15 +1119,6 @@ def ensure_recompile_limit(limit: int = LTX2_RECOMPILE_LIMIT) -> None:
             pass
 
 
-def _recompile_limit_hit(exc: BaseException) -> bool:
-    try:
-        import torch
-        kind = getattr(torch._dynamo.exc, "FailOnRecompileLimitHit", None)
-    except Exception:  # noqa: BLE001
-        return False
-    return isinstance(kind, type) and isinstance(exc, kind)
-
-
 LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
 
 
@@ -1150,6 +1143,8 @@ def _run_only(inner: Any, torch: Any) -> Any:
 
 
 def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
+    from .diffusion_speed import recompile_limit_hit
+
     run_only: list = [None]
 
     def adapted(*args: Any, **kwargs: Any) -> Any:
@@ -1162,7 +1157,7 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
         try:
             return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 -- reraised unless the recompile limit was hit
-            if guard is None or guard.error is not None or not _recompile_limit_hit(exc):
+            if guard is None or guard.error is not None or not recompile_limit_hit(exc):
                 raise
             exc.__traceback__ = None
             keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
@@ -1184,6 +1179,8 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
     adapted._unsloth_stg_adapter = True
     if guard is not None:
         adapted._unsloth_compile_guard = guard
+        if hasattr(guard, "passes_limit"):
+            guard.passes_limit = True
     # A compile moved below an offload hook rebuilds the callable, so re-apply the adapter around it.
     adapted._unsloth_rewrap = lambda new_inner: _stg_adapted(new_inner, guard, transformer, torch)
     return adapted
@@ -1508,7 +1505,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _module_devices(module: Any) -> set:
-    """All devices the submodules are on; a move that failed partway leaves more than one."""
+    """Submodule devices; a move that failed partway leaves more than one."""
     devices = set()
     for sub in module.modules():
         own = next(iter(sub.parameters(recurse = False)), None)
@@ -2080,7 +2077,9 @@ def vocoder_fp32_extra_bytes(mel_spec: Any) -> int:
 def _cuda_room(device: Any) -> Optional[int]:
     try:
         import torch
-        free, _ = torch.cuda.mem_get_info(device)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _ = cuda_mem_get_info(device)
         return (
             int(free)
             + int(torch.cuda.memory_reserved(device))

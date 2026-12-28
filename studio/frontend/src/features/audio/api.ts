@@ -141,7 +141,6 @@ export interface AudioGalleryClip {
   sample_rate: number;
   duration_s: number;
   created_at: string;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
   /** Older servers omit it; read it through clipWorkflow. */
@@ -165,13 +164,11 @@ export interface AudioGalleryListResponse {
   has_more: boolean;
   next_before_mtime: number | null;
   next_before_id: string | null;
-  next_before_pin?: number | null;
 }
 
 export interface AudioGalleryCursor {
   mtime: number;
   id: string;
-  pin?: number | null;
 }
 
 export function audioGalleryCursor(
@@ -181,7 +178,6 @@ export function audioGalleryCursor(
     ? {
         mtime: page.next_before_mtime,
         id: page.next_before_id,
-        pin: page.next_before_pin ?? null,
       }
     : null;
 }
@@ -192,12 +188,8 @@ export async function listAudioGallery(
   before?: AudioGalleryCursor | null,
   archived = false,
 ): Promise<AudioGalleryListResponse> {
-  const pin =
-    before?.pin !== null && before?.pin !== undefined
-      ? `&before_pin=${encodeURIComponent(before.pin)}`
-      : "";
   const cursor = before
-    ? `&before_mtime=${encodeURIComponent(before.mtime)}&before_id=${encodeURIComponent(before.id)}${pin}`
+    ? `&before_mtime=${encodeURIComponent(before.mtime)}&before_id=${encodeURIComponent(before.id)}`
     : "";
   const response = await authFetch(
     `/api/inference/audio/gallery?offset=${offset}&limit=${limit}&archived=${archived}${cursor}`,
@@ -207,7 +199,7 @@ export async function listAudioGallery(
 
 export async function setAudioClipFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<AudioGalleryClip> {
   const response = await authFetch(
     `/api/inference/audio/gallery/${encodeURIComponent(id)}`,

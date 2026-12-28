@@ -784,6 +784,8 @@ def _routers_main_imports() -> set[str]:
 def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module = ModuleType("routes")
     routes_module.__path__ = []
+    backup_module = ModuleType("routes.backup")
+    backup_module.router = APIRouter()
     settings_module = ModuleType("routes.settings")
     settings_module.router = APIRouter()
     claude_desktop_module = ModuleType("routes.claude_desktop")
@@ -820,6 +822,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     profile_stats_module.router = APIRouter()
     accounts_module = ModuleType("routes.accounts")
     accounts_module.router = APIRouter()
+    media_catalog_updates_module = ModuleType("routes.media_catalog_updates")
+    media_catalog_updates_module.router = APIRouter()
     system_live_module = ModuleType("routes.system_live")
     system_live_module.router = APIRouter()
     tool_tasks_module = ModuleType("routes.tool_tasks")
@@ -842,6 +846,12 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     browser_module.BROWSER_FRAME_PATH = "/api/browser/frame"
     browser_module.BROWSER_PRINT_PATH = "/api/browser/print"
     browser_module.EXPOSED_HEADERS = ()
+    network_settings_module = ModuleType("routes.network_settings")
+    network_settings_module.router = APIRouter()
+    usage_cap_module = ModuleType("routes.usage_cap")
+    usage_cap_module.router = APIRouter()
+    web_search_settings_module = ModuleType("routes.web_search_settings")
+    web_search_settings_module.router = APIRouter()
 
     # Derived from main.py's imports; a hand-written list goes stale.
     for name in _routers_main_imports():
@@ -854,6 +864,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module.llama = llama_module
 
     monkeypatch.setitem(sys.modules, "routes", routes_module)
+    monkeypatch.setitem(sys.modules, "routes.backup", backup_module)
     monkeypatch.setitem(sys.modules, "routes.settings", settings_module)
     monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
     monkeypatch.setitem(sys.modules, "routes.llama", llama_module)
@@ -869,6 +880,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
+    monkeypatch.setitem(sys.modules, "routes.media_catalog_updates", media_catalog_updates_module)
     monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
     monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
@@ -876,6 +888,9 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
+    monkeypatch.setitem(sys.modules, "routes.network_settings", network_settings_module)
+    monkeypatch.setitem(sys.modules, "routes.usage_cap", usage_cap_module)
+    monkeypatch.setitem(sys.modules, "routes.web_search_settings", web_search_settings_module)
 
     import studio.backend.main as backend_main
 

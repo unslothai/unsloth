@@ -100,10 +100,13 @@ def slabs_reserved_bytes(sizes: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> in
     return sum(cap for cap, _ in slabs)
 
 
-def _packable(tensor: Any) -> bool:
-    # Group offload's ``_to_cpu`` hands a device-resident tensor to the stock per-tensor pin.
+# The stock pin takes a weight on the card through pageable memory first.
+_SLAB_DEVICES = ("cpu", "cuda")
+
+
+def _packable(tensor: Any, devices: tuple = ("cpu",)) -> bool:
     return (
-        tensor.device.type == "cpu"
+        tensor.device.type in devices
         and tensor.is_contiguous()
         and tensor.numel() > 0
         and not tensor.dtype.is_complex
@@ -171,11 +174,11 @@ class PinnedArena:
         return any(used == 0 for _slab, used in self._slabs)
 
     def pin_plain(self, tensor: Any) -> Any:
-        if tensor.device.type != "cpu" or not _packable(tensor):
-            return tensor.pin_memory()
+        if not _packable(tensor, _SLAB_DEVICES):
+            return tensor.detach().cpu().pin_memory()
         nbytes = tensor.numel() * tensor.element_size()
         dst = self._take(nbytes).view(tensor.dtype).view(tensor.shape)
-        dst.copy_(tensor)
+        dst.copy_(tensor.detach())
         self.payload_bytes += nbytes
         return dst
 
@@ -203,7 +206,7 @@ def packable_bytes(tensors: Any) -> int:
         int(leaf.numel()) * int(leaf.element_size())
         for tensor in tensors
         for leaf in _plain_leaves(tensor)
-        if _packable(leaf)
+        if _packable(leaf, _SLAB_DEVICES)
     )
 
 
@@ -216,7 +219,7 @@ def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> 
             nbytes = int(leaf.numel()) * int(leaf.element_size())
             if nbytes <= 0:
                 continue
-            if not _packable(leaf):
+            if not _packable(leaf, _SLAB_DEVICES):
                 loose += _pow2_ceil(nbytes)
                 continue
             sizes.append(nbytes)
@@ -247,7 +250,7 @@ def pinned_arena_for_group_offload(
         return
     try:
         from diffusers.hooks import group_offloading as go
-    except Exception:  # noqa: BLE001 -- no group offloading in this diffusers
+    except Exception:  # no group offloading in this diffusers
         yield None
         return
     group_cls = getattr(go, "ModuleGroup", None)
@@ -261,13 +264,13 @@ def pinned_arena_for_group_offload(
         if (
             low_cpu_mem_usage
             or getattr(tensor, "device", None) is None
-            or tensor.device.type != "cpu"
+            or tensor.device.type not in _SLAB_DEVICES
         ):
             return original.__func__(tensor, low_cpu_mem_usage)
         raise_if_load_stopped()  # outside the try: a cancelled load must not take the stock pin instead
         try:
             pinned = arena.pin(tensor)
-        except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
+        except Exception:  # any surprise keeps the stock per-tensor pin
             try:
                 return original.__func__(tensor, low_cpu_mem_usage)
             except RuntimeError as exc:
@@ -275,9 +278,11 @@ def pinned_arena_for_group_offload(
                 if not wsl2_pin_refused(exc):
                     raise
                 return original.__func__(tensor, True)
+        if tensor.device.type != "cpu":
+            return pinned  # stays on the card until its group is offloaded
         try:
             _repoint(tensor, pinned)
-        except Exception:  # noqa: BLE001 -- the stock path re-points at the first offload anyway
+        except Exception:  # the stock path re-points at the first offload anyway
             pass
         return pinned
 

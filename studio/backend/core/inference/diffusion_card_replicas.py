@@ -802,6 +802,8 @@ class ReplicaLaneBackend:
         from core.inference.generation_ticket import bind_generation_cancel
         if self._check is not None:
             self._check(kwargs)
+            # The child may still hold the LoRAs from before a change on the primary: its render puts these on.
+            kwargs.pop("expected_load_loras", None)
         with self._generate_lock:
             cancel = threading.Event()
             bind_generation_cancel(cancel)
@@ -860,24 +862,29 @@ class _PrimaryOwner:
                     ", ".join(moved),
                     lane.ordinal,
                 )
+        short = 0
         try:
             need = pool.plan.need_mib
             if need is not None:
                 limit = replica_card_limit_mib(lane.ordinal)
                 if limit is None or int(need) > int(limit):
+                    short = int(need) - int(limit or 0)
                     raise RuntimeError(
                         f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
                     )
             logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
             started = time.monotonic()
+            load_kwargs = pool.current_load_kwargs(self._load_kwargs)
             info = (
-                server.start(self._load_kwargs, lambda: pool.closed, account = self._load_account)
+                server.start(load_kwargs, lambda: pool.closed, account = self._load_account)
                 if self._load_account is not None
-                else server.start(self._load_kwargs, lambda: pool.closed)
+                else server.start(load_kwargs, lambda: pool.closed)
             )
         except BaseException:
             if moved:
                 self._restore_after_failed_start(pool, lane, server, moved)
+            if short:
+                pool.short[lane.ordinal] = (short, replica_card_limit_mib(lane.ordinal) or 0)
             raise
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
         return ReplicaLaneBackend(
@@ -967,6 +974,8 @@ class ImageReplicaPool(ReplicaPool):
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
+        # card -> (MiB the copy missed, MiB free after the reserve with the model's own parts back)
+        self.short: dict[int, tuple[int, int]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
         from core.inference.diffusion import _load_lora_specs
@@ -974,6 +983,11 @@ class ImageReplicaPool(ReplicaPool):
         return load_lora_signature(
             _load_lora_specs(getattr(getattr(self, "state", None), "pipe", None))
         )
+
+    def _default_lora_signature(self) -> tuple[tuple[str, float], ...]:
+        from core.inference.diffusion import _default_lora_specs
+        from core.inference.diffusion_families import load_lora_signature
+        return load_lora_signature(_default_lora_specs(getattr(self.state, "pipe", None)))
 
     def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
         # Speed=Auto compiles a dense load adapter-free, so only adapter-free requests may use a replica.
@@ -987,6 +1001,19 @@ class ImageReplicaPool(ReplicaPool):
         ):
             return ()
         return self._pinned_load_lora_signature()
+
+    def current_load_kwargs(self, load_kwargs: Mapping[str, Any]) -> dict[str, Any]:
+        """A copy started after a LoRA change loads the new set where the change equals a load with it (LoRAs merged into
+        the weights). LoRAs beside the weights keep the shapes of the first set, so there the copy starts with that one."""
+        from .diffusion_lora_quant_merge import merged
+
+        out = dict(load_kwargs)
+        now = self._pinned_load_lora_signature()
+        if merged(getattr(self.state, "pipe", None)) and now != _active_lora_signature(
+            out.get("loras")
+        ):
+            out["loras"] = list(now)
+        return out
 
     def check_dispatch(self, kwargs: Mapping[str, Any]) -> None:
         """The child sees neither the checkpoint pin nor a parent reload, so both are checked here."""
@@ -1002,10 +1029,7 @@ class ImageReplicaPool(ReplicaPool):
         if expected is not None and expected != loaded_id:
             raise DiffusionModelReplacedError(expected, loaded_id)
         expected_loras = kwargs.get("expected_load_loras")
-        if (
-            expected_loras is not None
-            and tuple(expected_loras) != self._pinned_load_lora_signature()
-        ):
+        if expected_loras is not None and tuple(expected_loras) != self._default_lora_signature():
             raise DiffusionModelReplacedError(expected or loaded_id, loaded_id)
         require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
 
@@ -1056,9 +1080,25 @@ class ImageReplicaPool(ReplicaPool):
         )
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
-        if isinstance(exc, ReplicaFailure):
+        from .diffusion_lora import LoraReloadRequiredError
+
+        # A copy only gets the LoRAs that the primary holds: when it cannot take them, the primary renders on.
+        if isinstance(exc, (ReplicaFailure, LoraReloadRequiredError)):
             return True
         return server is not None and not server.is_alive()
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        from .diffusion_lora import LoraReloadRequiredError
+
+        # Another copy would refuse for the same reason.
+        return isinstance(exc, LoraReloadRequiredError)
+
+    def _room_is_back(self, lane: Any) -> bool:
+        limit = replica_card_limit_mib(lane.ordinal) or 0
+        if lane.ordinal in self.started:  # its start moved the model's own parts off the card
+            return limit >= (self.plan.need_mib or 0)
+        short, then = self.short.get(lane.ordinal, (0, 0))
+        return not short or limit - then >= short
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"

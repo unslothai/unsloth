@@ -214,6 +214,7 @@ test("the bar shows each stop reason as the label the model is sent, as a senten
     "empty",
     "quote_cut",
     "repeating",
+    "token_limit",
   ] as const) {
     assert.equal(enText(incompleteNoticeKey(reason)), `${incompleteLabel(reason)}.`);
   }
@@ -289,6 +290,17 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
   );
 });
 
+test("a reply stopped at the token limit keeps its reason, and never goes on by itself", () => {
+  const metadata = { custom: { incomplete: { reason: "token_limit" as const } } };
+  assert.deepEqual(readIncompleteInfo(metadata), { reason: "token_limit" });
+  assert.equal(incompleteRemedy("token_limit"), null);
+  assert.equal(shouldAutoContinue("token_limit", "parent-1"), false);
+  assert.deepEqual(restoredAssistantStatus(metadata), {
+    type: "incomplete",
+    reason: "length",
+  });
+});
+
 test("a reply ended because it went in circles says so, and never goes on by itself", () => {
   assert.equal(
     incompleteLabel("repeating"),
@@ -308,7 +320,7 @@ test("a reply ended because it went in circles says so, and never goes on by its
   // It arrives beside finish_reason "length", so it has to win.
   assert.match(
     CHAT_ADAPTER,
-    /const finalIncompleteReason =\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
+    /const finalIncompleteReason =\s*\(tokenLimit \? "token_limit" : null\) \?\?\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
   );
 });
 
@@ -458,7 +470,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /if \(!reason \|\| \(!remedy && !resumable\)\) \{\n\s*return null;/,
+    /if \(!reason \|\| \(!remedy && !resumable && !atTokenLimit\)\) \{\n\s*return null;/,
     "the way out is gated on the turn being resumable again",
   );
   assert.match(
@@ -473,7 +485,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{remedy && !\(reason === "repeating" && resumable\) \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
+    /\{\(resumable \|\| retryable\) && !refused && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
     "the resume button is offered again for a cut it cannot help",
   );
 });

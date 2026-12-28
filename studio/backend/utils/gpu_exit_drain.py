@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: exit with unsynced GPU work hangs HIP DLL detach."""
+"""Windows ROCm: unsynced GPU work at exit hangs HIP detach."""
 
 from __future__ import annotations
 
