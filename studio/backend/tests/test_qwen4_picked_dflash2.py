@@ -74,7 +74,7 @@ def plans(tmp_path_factory):
     }
     ids["win"] = cell.format("win", q4, 32, "pick")
     ids.update({k: cell.format("win", q4, 32, k) for k in several})
-    for k in ("auto2", "auto4", "mtp_4", "q8_4", "q8_2", "f16_4", "auto4_wsl"):
+    for k in ("auto2", "auto4", "auto4_q8", "mtp_2", "mtp_4", "q8_4", "q8_2", "f16_4", "auto4_wsl"):
         ids["linux_" + k] = cell.format("linux", q4, 32, k)
     ids["iq3"] = cell.format("linux", iq3, 32, "pick")
     ids["iq3_auto4"] = cell.format("win", iq3, 32, "auto4")
@@ -113,7 +113,9 @@ def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
         ("q8_4", 309248),
         ("f16_2", 205824),
         ("f16_4", 196608),
+        ("linux_auto2", 192000),
         ("linux_auto4", 182784),
+        ("linux_mtp_2", 192000),
         ("linux_mtp_4", 182784),
         ("linux_q8_4", 312064),
     ],
@@ -146,7 +148,7 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
             "auto16",
             "auto4_ub",
             "auto4_text",
-            "linux_auto2",
+            "linux_auto4_q8",
             "linux_auto4_wsl",
             "iq3_auto4",
         ),
