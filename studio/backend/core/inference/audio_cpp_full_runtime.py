@@ -18,6 +18,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
+# audio.cpp's own words: weights or an operation only the full package has, or one llama.cpp's GPU backend refuses.
 _REFUSED = re.compile(
     r"shared (?:llama\.cpp )?runtime|contains unsupported backend op", re.IGNORECASE
 )
