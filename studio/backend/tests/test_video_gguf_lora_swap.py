@@ -341,13 +341,21 @@ def test_the_next_clip_is_priced_with_the_new_lora(monkeypatch, lora, policy, ra
 
 
 def test_the_room_beside_a_staged_model_follows_the_lora(monkeypatch):
-    clip = vid._default_clip_mib(g._family("ltx-2.5"))
-    state = types.SimpleNamespace(family = g._family("ltx-2.5"), clip_room_mib = clip + 5_000)
-    monkeypatch.setattr(vid, "_gguf_lora_weights", lambda state: (7_000 << 20, None, None))
-    vid._reprice_clips(state, (4_000 << 20, None, None))
-    assert state.clip_room_mib == clip + 2_000
-    vid._reprice_clips(state, (0, None, None))
-    assert state.clip_room_mib == clip
+    fam, mib = g._family("ltx-2.5"), 1 << 20
+    clip = vid._default_clip_mib(fam)
+    state = types.SimpleNamespace(
+        family = fam, clip_room_mib = clip + 5_000, offload_policy = "none", device = "mps"
+    )
+    small, large = 4_000 * mib, 7_000 * mib + 5
+    for old, new, room in ((small, large, 2_000), (large, small, 5_000)):
+        assert vid._gguf_lora_fits(state, new - old)
+        monkeypatch.setattr(vid, "_gguf_lora_weights", lambda state, new = new: (new, None, None))
+        vid._reprice_clips(state, (old, None, None))
+        assert state.clip_room_mib == clip + room
+    assert not vid._gguf_lora_fits(state, 5_000 * mib)
+    state.clip_room_mib = clip
+    assert not vid._gguf_lora_fits(state, -1_000 * mib)
+    assert vid._gguf_lora_fits(state, 0)
 
 
 @pytest.mark.parametrize("at", [0, 2])

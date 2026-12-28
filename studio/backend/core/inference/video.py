@@ -5342,11 +5342,19 @@ def _reprice_clips(state: Any, before: tuple) -> None:
             object.__setattr__(state, name, held + new - old)
     room = getattr(state, "clip_room_mib", None)
     if room is not None:
-        room -= (after[0] - before[0]) >> 20
-        object.__setattr__(state, "clip_room_mib", max(room, _default_clip_mib(state.family)))
+        # Each side rounded by itself: there and back again gives the same room.
+        object.__setattr__(state, "clip_room_mib", room + (before[0] >> 20) - (after[0] >> 20))
 
 
 def _gguf_lora_fits(state: Any, more: int) -> bool:
+    room = getattr(state, "clip_room_mib", None)
+    # A load raises a smaller room to the default clip's, so the real one is unknown from there down.
+    if (
+        room is not None
+        and more
+        and min(room, room - (more >> 20)) <= _default_clip_mib(state.family)
+    ):
+        return False
     if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
         from . import diffusion_memory as memory
 
