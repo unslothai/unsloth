@@ -92,6 +92,9 @@ class _WindowsFromWSL:
         self.reading = None  # bytes Windows had, bytes torch held, bytes the VM used
         self.asked = None
         self.asking = self.failed = False
+        self.lost = (
+            False  # a question failed: what other programs took since the reading is unknown
+        )
 
     @staticmethod
     def _held(device):
@@ -140,7 +143,7 @@ class _WindowsFromWSL:
             windows = self._ask(lambda: seen.append((self._held(device), _vm_used_bytes())))
             self.reading = (windows, min(held for held, _ in seen), min(vm for _, vm in seen))
         except Exception:
-            self.failed = True
+            self.failed = self.lost = True
         finally:
             self.asking = False
             self.answered.set()
@@ -174,13 +177,15 @@ class _WindowsFromWSL:
         if (fresh or self.reading is None) and not self.failed:
             left = self.WAIT - (time.monotonic() - self.asked)
             self.answered.wait(max(0.0, left))
-        if self.reading is None:
+        reading, lost, limits = self.reading, self.lost, []
+        if reading is None or lost:
             import torch
             free, total = torch.cuda.mem_get_info(device)
-            return int(self.SHARE * total) - (total - free) - _vm_used_bytes()
-        windows, held, vm = self.reading
-        taken = self._held(device) - held + max(0, _vm_used_bytes() - vm)
-        return windows - taken
+            limits.append(int(self.SHARE * total) - (total - free) - _vm_used_bytes())
+        if reading is not None:
+            windows, held, vm = reading
+            limits.append(windows - (self._held(device) - held) - max(0, _vm_used_bytes() - vm))
+        return min(limits)
 
 
 _FROM_WSL = _WindowsFromWSL()

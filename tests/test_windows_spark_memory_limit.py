@@ -257,6 +257,18 @@ def test_a_wsl_that_cannot_ask_takes_a_careful_share(monkeypatch):
     assert pc.asked == 1
 
 
+@pytest.mark.parametrize("windows, left", [(50, 24), (20, 16)])
+def test_after_a_failed_refresh_the_smaller_count_holds(monkeypatch, windows, left):
+    """What other programs took since the last answer is unknown."""
+    pc = _WSL(monkeypatch)
+    pc.windows = windows * GB
+    assert pc.spare() == (windows - 4) * GB
+    pc.tracker.asked -= pc.tracker.REFRESH + 1
+    monkeypatch.setattr(pc, "ask", lambda answer: _refused())
+    for cached in (1, 0):  # plus 1 GB of unused blocks for a plan, which also waits for the answer
+        assert pc.spare(cached = bool(cached)) == pytest.approx((left + cached) * GB, abs = 2)
+
+
 def test_a_windows_that_never_answers_does_not_stop_the_run(monkeypatch):
     release = threading.Event()
     pc = _WSL(monkeypatch, answer = lambda: release.wait(30) and 50 * GB)
