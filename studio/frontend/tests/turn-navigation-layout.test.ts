@@ -67,6 +67,17 @@ test("turn navigation is on by default and stays off once turned off", async () 
   assert.match(prefs, /showTurnNavigation: saved\?\.showTurnNavigation !== false,/);
 });
 
+test("the visual novel view keeps the rail above the composer's fade and refits it as the composer grows", () => {
+  const css = readSrc("index.css");
+  assert.match(
+    css,
+    /\.character-novel-dialogue \.aui-turn-navigator-anchor \{\n\s*top: calc\(50% - \(var\(--thread-header-offset, 1rem\) \+ var\(--novel-dock\)\) \/ 2\);/,
+  );
+  assert.match(css, /\.character-novel-dialogue \.aui-turn-navigator-gutter \{\n\s*height: var\(--novel-dock\);/);
+  const source = readSrc("components/assistant-ui/turn-navigation.tsx");
+  assert.match(source, /const gutter = anchorRef\.current\?\.firstElementChild;\n\s*if \(gutter\) \{\n\s*resize\.observe\(gutter\);/);
+});
+
 test("Bookmark is offered only once the rail shows, from the rail's own turn minimum", () => {
   const source = readSrc("components/assistant-ui/turn-navigation.tsx");
   const item = source.slice(source.indexOf("const BookmarkTurnMenuItemInner"));

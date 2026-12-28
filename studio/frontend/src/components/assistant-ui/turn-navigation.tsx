@@ -568,6 +568,11 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     const resize = new ResizeObserver(refit);
     resize.observe(rail);
     resize.observe(viewport);
+    // The visual novel view gives the gutter the height that the composer covers.
+    const gutter = anchorRef.current?.firstElementChild;
+    if (gutter) {
+      resize.observe(gutter);
+    }
     return () => {
       viewport.removeEventListener("scroll", schedule);
       rail.removeEventListener("scroll", fadeEnds);
