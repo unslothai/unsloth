@@ -57267,6 +57267,7 @@ class LlamaCppBackend:
                                 )
                                 and int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
                                 < _QWEN4_SEVERAL_CHATS_UBATCH
+                                and _extra_args_n_parallel(extra_args, {}) in (None, n_parallel)
                                 and self._qwen4_several_chats_ubatch(
                                     binary,
                                     gguf_path or model_path,

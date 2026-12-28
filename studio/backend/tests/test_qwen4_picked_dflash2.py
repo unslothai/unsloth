@@ -31,6 +31,21 @@ def plans(tmp_path_factory):
         "auto3": {**seen, "n_parallel": 3},
         "auto4": {**seen, "n_parallel": 4},
         "auto5": {**seen, "n_parallel": 5},
+        "auto8": {**seen, "n_parallel": 8},
+        "auto16": {**seen, "n_parallel": 16},
+        "q8_auto3": {**seen, "n_parallel": 3, "kv": "q8_0"},
+        "q8_auto8": {**seen, "n_parallel": 8, "kv": "q8_0"},
+        "q5_auto2": {**seen, "n_parallel": 2, "kv": "q5_0"},
+        "q5_auto4": {**seen, "n_parallel": 4, "kv": "q5_0"},
+        "q5_4": {**seen, "spec": "dflash", "kv": "q5_0", "n_parallel": 4},
+        "q5_free": {**seen, "spec": "dflash", "kv": "q5_0"},
+        "q8_3": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 3},
+        "q8_5": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 5},
+        "f16_2": {**seen, "spec": "dflash", "n_parallel": 2},
+        "f16_4": {**seen, "spec": "dflash", "n_parallel": 4},
+        "auto4_np3": {**seen, "n_parallel": 4, "extra_args": ["--parallel", "3"]},
+        "auto4_np8": {**seen, "n_parallel": 4, "extra_args": ["-np", "8"]},
+        "auto3_np4": {**seen, "n_parallel": 3, "extra_args": ["--parallel", "4"]},
         "auto4_ub": {**seen, "n_parallel": 4, "n_ubatch": 512},
         "auto4_text": {**seen, "n_parallel": 4, "disable_vision": True},
         "auto4_q8": {**seen, "n_parallel": 4, "kv": "q8_0"},
@@ -100,12 +115,33 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
 
 
 @pytest.mark.parametrize(
-    "cell", ["auto3", "auto5", "auto4_ub", "auto4_text", "auto4_q8", "linux_auto4", "iq3_auto4"]
+    "cell",
+    [
+        *(
+            "auto3",
+            "auto5",
+            "auto8",
+            "auto16",
+            "auto4_ub",
+            "auto4_text",
+            "linux_auto4",
+            "iq3_auto4",
+        ),
+        *("auto4_q8", "q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
+        # Typed arguments decide the slots, so these launches are not the measured ones.
+        *("auto4_np3", "auto4_np8", "auto3_np4"),
+    ],
 )
 def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
     new, old, _ = plans[cell]
     assert _ub(new) == _ub(old) == "512"
-    assert H.flag(new[2], "-c") == H.flag(old[2], "-c")
+    assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+@pytest.mark.parametrize("cell,ctx", [("f16_2", 193792), ("f16_4", 184832), ("q8_3", 292352)])
+def test_dflash_picked_for_other_launches_stays_as_it_was(plans, cell, ctx):
+    new = plans[cell][0]
+    assert (_ub(new), H.flag(new[2], "-c")) == ("1024", str(ctx))
 
 
 @pytest.mark.parametrize("cell", ["pick", "win"])
