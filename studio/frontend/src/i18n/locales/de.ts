@@ -3235,7 +3235,7 @@ export const de = {
         reindexWarning:
           "Betrifft nur neu indexierte Dokumente. Betten Sie bestehende nach einer Modelländerung neu ein.",
         largeCollections:
-          "Sehr große Dokumentsammlungen laden einmalig eine kleine Suchbibliothek herunter, höchstens 13 MB.",
+          "Sehr große Sammlungen laden einmalig eine Suchbibliothek herunter (bis 13 MB).",
         reembed: {
           label: "Dokumente neu einbetten",
           staleOne:
@@ -10124,7 +10124,7 @@ export const de = {
   },
   recipePackages: {
     title: "Data Recipes wird eingerichtet",
-    body: "Data Recipes braucht noch einige Pakete (etwa 100 MB). Das passiert nur einmal und dauert etwa eine halbe Minute, danach geht es mit deinem Rezept weiter.",
+    body: "Einmalige Einrichtung, etwa 100 MB. Danach geht dein Rezept weiter.",
     preparing: "Wird vorbereitet...",
     waiting: "Eine andere Installation muss erst fertig werden...",
     downloading: "{packages} wird heruntergeladen...",

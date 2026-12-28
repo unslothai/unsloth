@@ -3161,7 +3161,7 @@ export const zhCN = {
         searchPlaceholder: "搜索 HF 上的任意模型",
         reindexWarning: "仅影响新建立索引的文档。更改模型后请重新嵌入已有文档。",
         largeCollections:
-          "非常大的文档集合会一次性下载一个小型搜索库，最多 13 MB。",
+          "非常大的集合会一次性下载一个搜索库（最多 13 MB）。",
         reembed: {
           label: "重新嵌入文档",
           staleOne: "有 1 个文档使用其他嵌入模型建立索引，语义搜索会跳过它。",
@@ -9851,7 +9851,7 @@ export const zhCN = {
   },
   recipePackages: {
     title: "正在准备 Data Recipes",
-    body: "Data Recipes 还需要几个软件包（约 100 MB）。此操作只进行一次，大约需要半分钟，之后你的配方会继续运行。",
+    body: "只需设置一次，约 100 MB，之后你的配方会继续运行。",
     preparing: "正在准备...",
     waiting: "正在等待另一个安装完成...",
     downloading: "正在下载 {packages}...",

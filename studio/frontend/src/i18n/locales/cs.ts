@@ -3423,7 +3423,7 @@ export const cs = {
         reindexWarning:
           "Týká se jen nově indexovaných dokumentů. Po změně modelu existující dokumenty znovu vektorizujte.",
         largeCollections:
-          "Velmi rozsáhlé sbírky dokumentů si jednorázově stáhnou malou vyhledávací knihovnu, nejvýše 13 MB.",
+          "Velmi rozsáhlé sbírky si jednou stáhnou vyhledávací knihovnu (až 13 MB).",
         reembed: {
           label: "Znovu vektorizovat dokumenty",
           staleOne:
@@ -10444,7 +10444,7 @@ export const cs = {
   },
   recipePackages: {
     title: "Příprava Data Recipes",
-    body: "Data Recipes potřebuje několik dalších balíčků (asi 100 MB). Stane se to jen jednou a trvá to asi půl minuty, potom recept pokračuje.",
+    body: "Jednorázová příprava, asi 100 MB. Potom recept pokračuje.",
     preparing: "Příprava...",
     waiting: "Čeká se na dokončení jiné instalace...",
     downloading: "Stahování: {packages}...",

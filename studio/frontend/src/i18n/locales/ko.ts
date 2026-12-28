@@ -3179,7 +3179,7 @@ export const ko = {
         searchPlaceholder: "HF의 모든 모델 검색",
         reindexWarning: "새로 인덱싱되는 문서에만 적용됩니다. 모델을 변경한 후 기존 문서를 다시 임베딩하세요.",
         largeCollections:
-          "매우 큰 문서 모음은 작은 검색 라이브러리(최대 13MB)를 한 번만 다운로드합니다.",
+          "매우 큰 모음은 검색 라이브러리를 한 번 다운로드합니다(최대 13MB).",
         reembed: {
           label: "문서 다시 임베딩",
           staleOne: "문서 1개가 다른 임베딩 모델로 인덱싱되어 시맨틱 검색에서 제외됩니다.",
@@ -9954,7 +9954,7 @@ export const ko = {
   },
   recipePackages: {
     title: "Data Recipes 준비 중",
-    body: "Data Recipes에 패키지가 몇 개 더 필요합니다(약 100MB). 처음 한 번만 진행되며 30초 정도 걸립니다. 그런 다음 레시피가 계속됩니다.",
+    body: "처음 한 번만 설정합니다(약 100MB). 그런 다음 레시피가 계속됩니다.",
     preparing: "준비 중...",
     waiting: "다른 설치가 끝나기를 기다리는 중...",
     downloading: "{packages} 다운로드 중...",

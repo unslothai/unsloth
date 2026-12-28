@@ -3220,7 +3220,7 @@ export const ptBR = {
         reindexWarning:
           "Afeta apenas documentos recém-indexados. Reincorpore os documentos existentes após alterar o modelo.",
         largeCollections:
-          "Coleções de documentos muito grandes baixam uma única vez uma pequena biblioteca de busca, de até 13 MB.",
+          "Coleções muito grandes baixam uma única vez uma biblioteca de busca (até 13 MB).",
         reembed: {
           label: "Reincorporar documentos",
           staleOne:
@@ -10062,7 +10062,7 @@ export const ptBR = {
   },
   recipePackages: {
     title: "Preparando o Data Recipes",
-    body: "O Data Recipes precisa de mais alguns pacotes (cerca de 100 MB). Isso acontece só uma vez e leva cerca de meio minuto; depois, sua receita continua.",
+    body: "Configuração única, cerca de 100 MB. Depois, sua receita continua.",
     preparing: "Preparando...",
     waiting: "Aguardando o término de outra instalação...",
     downloading: "Baixando {packages}...",

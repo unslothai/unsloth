@@ -3405,7 +3405,7 @@ export const id = {
         reindexWarning:
           "Hanya memengaruhi dokumen yang baru diindeks. Lakukan embedding ulang dokumen yang ada setelah mengganti model.",
         largeCollections:
-          "Koleksi dokumen yang sangat besar mengunduh pustaka pencarian kecil satu kali, hingga 13 MB.",
+          "Koleksi yang sangat besar mengunduh pustaka pencarian satu kali (hingga 13 MB).",
         reembed: {
           label: "Embedding ulang dokumen",
           staleOne:
@@ -10430,7 +10430,7 @@ export const id = {
   },
   recipePackages: {
     title: "Menyiapkan Data Recipes",
-    body: "Data Recipes memerlukan beberapa paket lagi (sekitar 100 MB). Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    body: "Penyiapan satu kali, sekitar 100 MB. Setelah itu resep Anda dilanjutkan.",
     preparing: "Menyiapkan...",
     waiting: "Menunggu instalasi lain selesai...",
     downloading: "Mengunduh {packages}...",

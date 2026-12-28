@@ -3437,7 +3437,7 @@ export const pl = {
         reindexWarning:
           "Dotyczy tylko nowo indeksowanych dokumentów. Po zmianie modelu ponownie wygeneruj osadzenia istniejących dokumentów.",
         largeCollections:
-          "Bardzo duże zbiory dokumentów jednorazowo pobierają małą bibliotekę wyszukiwania, najwyżej 13 MB.",
+          "Bardzo duże zbiory jednorazowo pobierają bibliotekę wyszukiwania (do 13 MB).",
         reembed: {
           label: "Ponownie wygeneruj osadzenia dokumentów",
           staleOne:
@@ -10482,7 +10482,7 @@ export const pl = {
   },
   recipePackages: {
     title: "Przygotowywanie Data Recipes",
-    body: "Data Recipes potrzebuje jeszcze kilku pakietów (około 100 MB). Dzieje się to tylko raz i trwa około pół minuty, a potem przepis jest kontynuowany.",
+    body: "Jednorazowa konfiguracja, około 100 MB. Potem przepis jest kontynuowany.",
     preparing: "Przygotowywanie...",
     waiting: "Oczekiwanie na zakończenie innej instalacji...",
     downloading: "Pobieranie: {packages}...",

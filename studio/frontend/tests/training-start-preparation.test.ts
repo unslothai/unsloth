@@ -18,10 +18,7 @@ test("a preparation step routes to the resource row it belongs to", () => {
   assert.equal(classifyPreparation('Tokenizing ["text"]'), "dataset");
   assert.equal(classifyPreparation("Loading dataset"), "dataset");
   assert.equal(classifyPreparation("Map"), "dataset");
-  assert.equal(
-    classifyPreparation("Installing S3 dataset support (only once, about 18 MB)"),
-    "dataset",
-  );
+  assert.equal(classifyPreparation("Installing S3 dataset support (18 MB, once)"), "dataset");
   assert.equal(classifyPreparation("Unsloth: Formatting dataset"), "dataset");
   assert.equal(classifyPreparation("Loading checkpoint shards"), "model");
   assert.equal(classifyPreparation("Loading model"), "model");

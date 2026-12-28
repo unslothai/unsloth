@@ -3236,7 +3236,7 @@ export const fr = {
         reindexWarning:
           "N'affecte que les documents nouvellement indexés. Ré-encodez les documents existants après avoir changé de modèle.",
         largeCollections:
-          "Les très grandes collections de documents téléchargent une seule fois une petite bibliothèque de recherche, 13 Mo au maximum.",
+          "Les très grandes collections téléchargent une seule fois une bibliothèque de recherche (jusqu’à 13 Mo).",
         reembed: {
           label: "Ré-encoder les documents",
           staleOne:
@@ -10133,7 +10133,7 @@ export const fr = {
   },
   recipePackages: {
     title: "Préparation de Data Recipes",
-    body: "Data Recipes a besoin de quelques paquets supplémentaires (environ 100 Mo). Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    body: "Installation unique, environ 100 Mo. Votre recette continue ensuite.",
     preparing: "Préparation...",
     waiting: "En attente de la fin d’une autre installation...",
     downloading: "Téléchargement de {packages}...",

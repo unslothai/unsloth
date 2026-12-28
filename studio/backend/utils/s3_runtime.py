@@ -24,7 +24,7 @@ S3_INSTALL_MESSAGE = (
     f'{INSTALL_COMMAND} (or: uv pip install --python "{sys.executable}" "unsloth[s3]")'
 )
 # "dataset" puts it on the dataset row of the page's start overlay.
-S3_INSTALLING_MESSAGE = "Installing S3 dataset support (only once, about 18 MB)..."
+S3_INSTALLING_MESSAGE = "Installing S3 dataset support (18 MB, once)..."
 logger = logging.getLogger(__name__)
 _INSTALL_ENV_KEYS = {
     "PATH",

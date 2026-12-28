@@ -3267,7 +3267,7 @@ export const zhTW = {
         reindexWarning:
           "只會影響新建立索引的文件。變更模型後，請重新嵌入現有文件。",
         largeCollections:
-          "非常大的文件集合會一次性下載一個小型搜尋程式庫，最多 13 MB。",
+          "非常大的集合會一次性下載搜尋程式庫（最多 13 MB）。",
         reembed: {
           label: "重新嵌入文件",
           staleOne:
@@ -10025,7 +10025,7 @@ export const zhTW = {
   },
   recipePackages: {
     title: "正在準備 Data Recipes",
-    body: "Data Recipes 還需要幾個套件（約 100 MB）。這只會進行一次，大約需要半分鐘，之後你的配方會繼續執行。",
+    body: "只需設定一次，約 100 MB，之後你的配方會繼續執行。",
     preparing: "正在準備...",
     waiting: "正在等待另一個安裝完成...",
     downloading: "正在下載 {packages}...",
