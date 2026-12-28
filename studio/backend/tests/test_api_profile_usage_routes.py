@@ -37,7 +37,8 @@ def _monitor_start_keywords(function) -> list[set[str]]:
         inference_route.openai_responses,
         inference_route.anthropic_messages,
         inference_route.openai_completions,
-        inference_route.openai_embeddings,
+        inference_route._studio_embeddings,
+        inference_route._resident_embeddings,
     ],
 )
 def test_every_profile_tracked_route_preserves_external_identity(function):
@@ -46,6 +47,29 @@ def test_every_profile_tracked_route_preserves_external_identity(function):
     for keywords in starts:
         assert "via_api_key" in keywords
         assert "subject" in keywords
+
+
+def test_embeddings_forward_request_and_subject_to_each_monitor_path():
+    # Both API usage and energy group completions by the authenticated caller.
+    route = inference_route.openai_embeddings
+    tree = ast.parse(textwrap.dedent(inspect.getsource(route)))
+    assert not _monitor_start_keywords(route), "the wrapper must not double count a request"
+    for helper in (inference_route._studio_embeddings, inference_route._resident_embeddings):
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == helper.__name__
+        ]
+        assert calls, f"missing delegation to {helper.__name__}"
+        for call in calls:
+            bound = inspect.signature(helper).bind(
+                *call.args, **{kw.arg: kw.value for kw in call.keywords}
+            )
+            for key in ("request", "current_subject"):
+                value = bound.arguments[key]
+                assert isinstance(value, ast.Name) and value.id == key
 
 
 def test_production_lifespan_installs_and_removes_the_usage_sink():
