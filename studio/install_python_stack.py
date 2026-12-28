@@ -7104,12 +7104,17 @@ def _remove_stale_ssm_kernels() -> None:
                 removed = _uninstall_distribution(distribution)
             except OSError:
                 removed = False
+        why = (
+            "is blocked by Windows Smart App Control"
+            if code_integrity_block_reason(tail)
+            else "does not load with this torch"
+        )
         if removed:
-            _step("warning", f"{name} does not load with this torch; removed it ({tail})", _warn)
+            _step("warning", f"{name} {why}; removed it ({tail})", _warn)
         else:
             _step(
                 "warning",
-                f"{name} does not load with this torch and could not be removed; "
+                f"{name} {why} and could not be removed; "
                 f"uninstall {distribution} manually ({tail})",
                 _warn,
             )

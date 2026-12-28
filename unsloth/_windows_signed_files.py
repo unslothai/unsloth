@@ -213,7 +213,7 @@ def _pack_bytes(name, refused = False):
     # Never from the installers: PowerShell 5.1 ends a program that writes to stderr.
     if refused and pack["size"] > LARGE and sys.stderr is not None:
         print(
-            f"Unsloth: Windows refused a library. Fetching our signed copy ({pack['size'] / 1e6:.0f} MB), once.",
+            f"Unsloth: fetching the signed copy of a large library ({pack['size'] / 1e6:.0f} MB), once.",
             file = sys.stderr,
             flush = True,
         )
@@ -321,12 +321,26 @@ def before_load(file, refused = False):
         return False
 
 
-def main(folders):
+def _files_of(package):
+    import importlib.metadata
+    try:
+        files = importlib.metadata.distribution(package).files or ()
+        found = [str(file.locate()) for file in files if str(file).lower().endswith(NATIVE)]
+    except importlib.metadata.PackageNotFoundError:
+        return []
+    return [path for path in found if os.path.isfile(path)]
+
+
+def main(places):
+    """Folders and package names. A package gets its large files too: the installers try it once, then remove it."""
     if not wanted():
         return 0
     start, files = time.monotonic(), []
-    for folder in folders:
-        files.extend(native_files(folder))
+    for place in places:
+        if os.path.isdir(place):
+            files.extend(native_files(place))
+        elif os.path.basename(place) == place:
+            files.extend(_files_of(place))
     try:
         names = signed_list()["names"]
         packs = {names.get(_sha256(path)) for path in files if is_unsigned(path)} - {None}

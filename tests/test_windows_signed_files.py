@@ -289,3 +289,17 @@ def test_the_hook_loads_no_client_without_smart_app_control(monkeypatch):
         module.importlib.util, "spec_from_file_location", lambda *a, **k: pytest.fail("loaded")
     )
     assert not module._signed_copy("first.pyd")
+
+
+def test_a_package_by_name_gets_its_large_files_too(place, load, monkeypatch):
+    signed = load()
+    monkeypatch.setattr(signed, "LARGE", 100)
+    info = place.site / "pkg-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pkg\nVersion: 1\n")
+    (info / "RECORD").write_text("".join(f"{name},,\n" for name in place.old))
+    monkeypatch.syspath_prepend(str(place.site))
+    signed.main([str(place.site)])
+    assert place.now() == place.old
+    assert signed.main(["pkg", "not-installed", str(place.site / "no-such-folder")]) == 0
+    assert place.now() == place.new
