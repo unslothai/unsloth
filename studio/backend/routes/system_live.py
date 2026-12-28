@@ -85,7 +85,7 @@ def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
         if not sys.platform.startswith("linux"):
             counters = psutil.disk_io_counters()
             return None if counters is None else (counters.read_bytes, counters.write_bytes)
-        # psutil's total counts a write again on every LUKS, LVM and RAID layer.
+        # psutil's total double-counts writes through LUKS, LVM and RAID layers.
         disks = {
             name: disk
             for name, disk in (psutil.disk_io_counters(perdisk = True) or {}).items()
