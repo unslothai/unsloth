@@ -653,8 +653,7 @@ RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
 def _unsloth_rloo_mark_scored(trainer):
-    """Remember the step the answers were scored at; with dropout two scores of one policy differ for a reason.
-    Kept on the state: a second train() replaces it and counts from 0 again, but reuses the buffered answers."""
+    """Record the scored step, or None under dropout. Stored on the state, which a second train() replaces while buffered answers carry over."""
     import os
     from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
 
