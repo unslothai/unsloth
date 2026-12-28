@@ -20148,7 +20148,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = _ONE_PASS_SETS,
         cuda_sms = frozenset({120}),
-        max_link_gbps = -1.0,  # off by itself: other replies than without it. Timed up to _SLOW_LINK_MAX_GBPS
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
     *(
