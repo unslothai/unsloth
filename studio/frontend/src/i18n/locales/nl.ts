@@ -112,6 +112,11 @@ export const nl = {
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
+  clipStop: {
+    oneOrdered: "Gestopt. Eén clip was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} clips waren al besteld en worden toch opgeslagen.",
+    coming: "Al besteld. De clip wordt opgeslagen zodra die klaar is.",
+  },
   paidPicture: {
     ask: "Afbeeldingen maken met {model}? {provider} brengt je elke afbeelding in rekening. Je keuze geldt voor dit hele antwoord (hoogstens {count} afbeeldingen).",
     setting: "Vragen vóór betaalde afbeeldingen",
@@ -133,6 +138,7 @@ export const nl = {
     download: "Downloaden",
     close: "Sluiten",
     previous: "Vorige afbeelding",
+    thumbnails: "Afbeeldingen",
     next: "Volgende afbeelding",
     zoomIn: "Inzoomen",
     zoomOut: "Uitzoomen",
@@ -1422,7 +1428,6 @@ export const nl = {
       exportDescription: "Modellen exporteren",
       trainChecking:
         "Deze computer controleren op ondersteuning voor training...",
-      videoChecking: "Deze computer controleren op ondersteuning voor video...",
       more: "Meer",
       customizeSidebar: "Zijbalk aanpassen",
       customizeProfileMenu: "Profielmenu aanpassen",
@@ -7581,6 +7586,7 @@ export const nl = {
       chatAboutThis: "Hierover chatten",
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
+      makeVideo: "Video maken",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",
@@ -7733,6 +7739,7 @@ export const nl = {
       moreActionsClip: "Meer acties voor deze clip",
       moreActionsFile: "Meer acties voor dit bestand",
       openImage: "Afbeelding openen",
+      edit: "Bewerken",
       openImageNamed: "Afbeelding openen: {prompt}",
       openVideo: "Video openen",
       untitledImage: "Naamloze afbeelding",

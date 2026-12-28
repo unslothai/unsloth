@@ -48,6 +48,7 @@ DESKTOP_UPDATE_POLICY = REPO / "studio/src-tauri/src/desktop_update_policy.rs"
 APP_PROVIDER = FRONTEND / "app/provider.tsx"
 ROOT_ROUTE = FRONTEND / "app/routes/__root.tsx"
 IMAGES_PAGE = FRONTEND / "features/images/images-page.tsx"
+GALLERY_STRIP = FRONTEND / "components/gallery-strip-parts.tsx"
 AUDIO_PAGE = FRONTEND / "features/audio/audio-page.tsx"
 
 DIFFUSION_TRAIN_PANEL = FRONTEND / "features/images/train/diffusion-train-panel.tsx"
@@ -1996,7 +1997,8 @@ def test_image_page_structural_panes_share_the_container_breakpoint():
     assert "panel-scroll-fade-action" in section
     assert "gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto" in section
     assert "p-6 px-10 @[50rem]:pt-[60px]" in section
-    assert "border-t border-foreground/10 px-10 max-sm:px-5 py-3" in section
+    assert "<StripFrame" in section
+    assert "border-t border-foreground/10" in _ui_source(GALLERY_STRIP)
 
 
 def test_audio_page_matches_the_image_rail_header_and_action_footer():
@@ -2206,7 +2208,7 @@ _CLASS_STARTS = r"(?:(?<=[\s\"'`])|^)"
 _CLASS_ENDS = r"(?=[\s\"'`]|$)"
 
 
-_COLOURS_THAT_MUST_KEEP_THEIR_GAIN = ((IMAGES_PAGE, "border", "--foreground", "10", "edge", 1),)
+_COLOURS_THAT_MUST_KEEP_THEIR_GAIN = ((GALLERY_STRIP, "border", "--foreground", "10", "edge", 1),)
 
 
 _PIN_SELECTOR = ".sidebar-row-action.is-unpin-action"
