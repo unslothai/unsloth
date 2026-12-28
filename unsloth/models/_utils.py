@@ -16776,6 +16776,9 @@ def _attach_block_swap(
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed
         offload_prepared_gguf_packed(restored)
+    if swapper is not None:
+        from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+        save_swapped_int4_in_checkpoint_order(swapper, layers)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
