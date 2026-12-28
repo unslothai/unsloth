@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from functools import lru_cache, partial
 from heapq import heapify, heappop, heappush, heapreplace
 from itertools import accumulate, chain, groupby, islice, takewhile, zip_longest
-from sys import intern
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin, task_list
@@ -120,7 +119,6 @@ _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _FOLDED, _FOLDED_LINES = 256, 8192
-_LAST = 16
 _RARE_ENOUGH = 0.25
 # A word in this many passages, or this share of them, does not tell them apart.
 _COMMON = 3
@@ -539,14 +537,14 @@ def _plain(
     lead: str,
     text: str,
     wanted: frozenset,
-    same: Callable = lambda found: found,
+    same: Callable = lambda found, _order: found,
 ) -> tuple[str, frozenset, str]:
     """Of a passage that is kept whole: how it is quoted, its features and its shape."""
     kept = text.split("\n")
     leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
     said = f"{lead}\n{text}".strip() if leads else text.strip()
     found = _features(said, wanted) if _LETTER.search(said) else frozenset()
-    return said, same(found), _numberless(said)
+    return said, same(found, tuple(found)), _numberless(said)
 
 
 def _name(heading: str) -> str:
@@ -842,9 +840,10 @@ def _gives_value(text: str, asked: frozenset) -> bool:
     )
 
 
-def _plain_words(text: str) -> tuple[str, ...]:
+def _plain_words(text: str, same: Callable = lambda word, _: word) -> tuple[str, ...]:
     words = {word for word, *_ in _words(_URL.sub(" ", text))}
-    return tuple(intern(word) for word in words - _FUNCTION_WORDS if word.isalpha())
+    found = [word for word in words - _FUNCTION_WORDS if word.isalpha()]
+    return tuple(map(same, found, found))
 
 
 def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> list[_Unit]:
@@ -1319,7 +1318,6 @@ class TurnRecord:
                 _features,
                 _numberless,
                 _content_words,
-                _plain_words,
                 _gives_value,
             )
         }
@@ -1327,10 +1325,14 @@ class TurnRecord:
         line = lru_cache(maxsize = _FOLDED_LINES)(_features)
         for work, size in ((_folded, _FOLDED), (_window, _FOLDED), (_extra_words, _PASSAGES)):
             self.once[work] = lru_cache(maxsize = size)(partial(work, features_of = line))
-        self.once[_lines] = lru_cache(maxsize = _LAST)(_lines)
+        self.once[_lines] = lru_cache(maxsize = _FOLDED)(_lines)
         # Many passages have the same few words of the request, or none: one set for all.
-        same = lru_cache(maxsize = _FOLDED_LINES)(lambda found: found)
+        # Not across orders: below Python 3.12 the order of a float sum can change a rank.
+        same = lru_cache(maxsize = _FOLDED_LINES)(lambda found, _order: found)
         self.once[_plain] = lru_cache(maxsize = _PASSAGES)(partial(_plain, same = same))
+        # Not sys.intern: Python 3.12.0 to 3.12.4 never frees those.
+        words = partial(_plain_words, same = {}.setdefault)
+        self.once[_plain_words] = lru_cache(maxsize = _PASSAGES)(words)
         self.judged: dict = {}
 
     def preview(self) -> "TurnRecord":

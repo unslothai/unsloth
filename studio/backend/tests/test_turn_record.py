@@ -1755,3 +1755,30 @@ def test_a_long_run_holds_only_the_last_judgement():
         assert len(record.judged) <= 1
         assert all(len(found) == 1 for *_, found in record.judged.values())
     assert len(judged) > 2
+
+
+def test_passages_share_words_only_where_the_rank_stays_the_same():
+    words = (
+        "harbour fee tariff berth anchor pilot tonnage mooring customs ledger quay crane".split()
+    )
+    draw, plain = random.Random(0), turn_record._plain
+    once = TurnRecord(lambda: []).once
+    texts = [" the ".join(draw.sample(words, 12)) for _ in range(200)]
+    alone = [plain("", text, frozenset(words))[1] for text in texts]
+    shared = [once[plain]("", text, frozenset(words))[1] for text in texts]
+    assert list(map(list, shared)) == list(map(list, alone))
+    assert len({id(found) for found in shared}) == len(set(map(tuple, alone))) < 200
+    said = [once[turn_record._plain_words](text) for text in texts]
+    assert len({id(word) for own in said for word in own}) == 12
+
+
+def test_logs_that_read_alike_are_split_once_for_a_compaction():
+    logs = [
+        "\n".join([f"changed file {n}", *(f"case {k} of the suite passed" for k in range(50))])
+        for n in range(40)
+    ]
+    dropped = exchanged(*(call(n, name = "terminal", body = log) for n, log in enumerate(logs)))
+    once = TurnRecord(lambda: []).once
+    for _ in range(3):
+        turn_record._recent(dropped, list(range(40)), 8000, frozenset(), frozenset(), once)
+    assert once[turn_record._lines].cache_info().misses == 40
