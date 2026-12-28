@@ -5314,6 +5314,24 @@ def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
     return free + cuda_reusable_cache_bytes(state.device) >= more + beside
 
 
+def _gguf_lora_fits(state: Any, more: int) -> bool:
+    """As ``_h3_lora_fits``. On a Mac the check of free RAM has counted the same memory."""
+    if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP) or state.device == "mps":
+        return True
+    free = _h3_free_device_bytes(state.device)
+    if free is None:
+        return False
+    from .diffusion_memory import _module_weight_mib, cuda_reusable_cache_bytes
+
+    width, height = state.family.resolution_presets[0]
+    beside = estimate_video_runtime_mib(
+        width = width, height = height, num_frames = state.family.default_num_frames
+    )
+    if state.offload_policy != OFFLOAD_NONE:
+        beside += _module_weight_mib(state.pipe.transformer)  # comes back for the next clip
+    return free + cuda_reusable_cache_bytes(state.device) >= more + (beside << 20)
+
+
 # "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
 H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
@@ -17645,6 +17663,18 @@ class VideoBackend:
             paths = [e[1] for e in baked]
             if video_lora.h3_curve_replaced_target([*paths, *(m[1] for m in held)]) is not None:
                 return False
+            packed = video_lora_swap.packed(state)
+            from .diffusion_lora import recommended_scheduler
+
+            # A load puts a distill LoRA's sampler on the scheduler.
+            if packed and recommended_scheduler(i for i, _w in specs):
+                return False
+            # The full LTX-2.5 model got its upscaler, and so its two passes, at the load.
+            two_passes = getattr(state.pipe, "_unsloth_ltx25_upsampler", None) is not None
+            if getattr(state.pipe, "_unsloth_ltx25_dev", False) and two_passes != _ltx25_refines(
+                state.family, state.kind, baked
+            ):
+                return False
             source = video_lora.side_branch_source(request, specs, paths)
         except Exception as exc:  # noqa: BLE001
             logger.info("video.lora_swap: loading the model instead: %s", exc)
@@ -17664,7 +17694,11 @@ class VideoBackend:
                         family = state.family.name,
                         component = component,
                         residency = state.h3_residency,
-                        fits = lambda more: _h3_lora_fits(state, component, more),
+                        fits = lambda more: (
+                            _gguf_lora_fits(state, more)
+                            if packed
+                            else _h3_lora_fits(state, component, more)
+                        ),
                     )
             except Exception as exc:  # noqa: BLE001
                 self._raise_if_video_load_superseded(token)

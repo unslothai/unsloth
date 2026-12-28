@@ -982,9 +982,10 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
 
     monkeypatch.setattr(ltx, "_ltx2_modules", modules)
 
-    path = _ltx_lora(tmp_path, ltx._backend(monkeypatch, [])._state.pipe.transformer, 0.2)
+    dit = ltx._backend(monkeypatch, [])._state.pipe.transformer
+    path = _ltx_lora(tmp_path, dit, 0.2)
 
-    def loaded(strength):
+    def loaded(strength, path = path):
         backend = ltx._backend(monkeypatch, [])
         pipe = backend._state.pipe
         _pack(pipe.transformer.transformer_blocks)
@@ -1020,6 +1021,17 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
         m.lora_A, m.lora_B = a, b
     assert _change(monkeypatch, backend, [(path, 1.0)])
     assert same(clip(backend, "back"), first)
+    vars(backend._state).update(kind = "gguf", offload_policy = "streaming")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
+    layers = [
+        n for n, m in dit.named_modules() if isinstance(m, torch.nn.Linear) and ".attn1." in n
+    ]
+    other = _factor_file(tmp_path, dit, "other", 6, torch.float16, None, layers)
+    assert _change(monkeypatch, backend, [(other, 0.1)])
+    got = clip(backend, "another LoRA")
+    assert same(got, clip(loaded(0.1, other), "loaded with it")) and not same(got, first)
+    assert _change(monkeypatch, backend, [(path, 1.0)])
+    assert same(clip(backend, "back again"), first)
 
 
 def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp_path):
