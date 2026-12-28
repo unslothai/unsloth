@@ -291,7 +291,7 @@ def save_swapped_int4_in_checkpoint_order(layers) -> None:
         and _unpack_saved_words not in layers._state_dict_hooks.values()
         and any(isinstance(m, Int4PackedLinear) for m in layers.modules())
     ):
-        # On the list, not on a layer: the swapper re-adds its layer hooks when it takes more layers, these must stay last.
+        # On the list, not a layer: the swapper re-adds layer hooks when it takes more layers; this must run after them.
         layers._register_state_dict_hook(_unpack_saved_words)
 
 
