@@ -306,11 +306,7 @@ def test_only_the_saving_rank_writes_the_marker(tmp_path):
         (None, True, True, False),
     ],
 )
-def test_a_layout_that_loads_only_the_policy_refuses_another_reference(
-    base, marked, saved, refused, tmp_path
-):
-    from unsloth.models import rl
-
+def test_a_wrapped_model_refuses_another_reference(base, marked, saved, refused, tmp_path):
     _, trainer = _stand_in()
     trainer._unsloth_base_reference = base
     if marked:
@@ -320,6 +316,6 @@ def test_a_layout_that_loads_only_the_policy_refuses_another_reference(
         (tmp_path / "ref" / "adapter_config.json").write_text("{}", encoding = "utf-8")
     if refused:
         with pytest.raises(ValueError, match = "was trained against"):
-            rl._refuse_other_reference(trainer, str(tmp_path))
+            trainer._load_from_checkpoint(str(tmp_path), model = trainer.model)
     else:
-        rl._refuse_other_reference(trainer, str(tmp_path))
+        trainer._load_from_checkpoint(str(tmp_path), model = trainer.model)

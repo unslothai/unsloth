@@ -5362,8 +5362,8 @@ def _refuse_other_reference(trainer, checkpoint):
     saved = os.path.isfile(os.path.join(checkpoint, "ref", "adapter_config.json"))
     if was_base and saved and not marked:
         raise ValueError(
-            f"Unsloth: {checkpoint} was trained against the adapter in its ref/ folder, which tensor, pipeline and "
-            "expert parallel training cannot restore. Resume on one GPU, with DDP or with UNSLOTH_FSDP2=1."
+            f"Unsloth: {checkpoint} was trained against the adapter in its ref/ folder, which this kind of parallel "
+            "training cannot restore. Resume on one GPU, with DDP or with UNSLOTH_FSDP2=1."
         )
     if marked and not was_base:
         raise ValueError(
@@ -5409,6 +5409,8 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        if model is not None:
+            _refuse_other_reference(self, resume_from_checkpoint)
         was_base = getattr(self, "_unsloth_base_reference", None)
         configs = getattr(self.model, "peft_config", None)
         if (
