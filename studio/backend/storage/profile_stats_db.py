@@ -141,6 +141,8 @@ def _model_label(model_id: str) -> str:
 class _MessageFold:
     def __init__(self) -> None:
         self.threads: set[str] = set()
+        # (conversation, created_at) of every counted message, for takeover markers.
+        self.counted: set[tuple[str, int]] = set()
         self.messages = 0
         self.user_messages = 0
         self.assistant_messages = 0
@@ -179,10 +181,11 @@ class _MessageFold:
         bucket["messages"] += 1
         bucket["threads"][thread_id] += 1
 
-    def move_day_chat(self, day: date, to_chat: str, from_chat: str) -> None:
+    def move_day_chat(self, day: date, to_chat: str, from_chat: Optional[str]) -> None:
         bucket = self.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": Counter()})
         bucket["threads"][to_chat] += 1
-        bucket["threads"][from_chat] -= 1
+        if from_chat is not None:
+            bucket["threads"][from_chat] -= 1
 
 
 class _ApiUsageFold:
@@ -434,6 +437,7 @@ def _count_event(
     fold: _MessageFold, event: _ChatEvent, zone, on_usage: Optional[UsageSink]
 ) -> None:
     fold.messages += 1
+    fold.counted.add((event.conversation_id, event.created_at))
     if event.role == "user":
         fold.user_messages += 1
     elif event.role == "assistant":
@@ -491,6 +495,7 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
         "WHERE thread_id NOT IN (SELECT id FROM chat_threads) "
         "ORDER BY thread_id, created_at, id"
     )
+    takeovers = []
     for row in rows:
         event = _ChatEvent(*row)._replace(has_usage = bool(row["has_usage"]))
         # Chat time is stored as what each delete removed, so no gap is measured here.
@@ -499,11 +504,17 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
         if event.role is not None:
             _count_event(fold, event, zone, on_usage)
         elif event.replaced_by:
-            # A surviving fork's clone now counts this message: the day keeps the deleted chat, not
-            # the fork, as it did before the delete.
-            stamp = _local_stamp(event.created_at, zone)
-            if stamp is not None:
-                fold.move_day_chat(stamp.date(), event.conversation_id, event.replaced_by)
+            takeovers.append(event)
+    for event in takeovers:
+        # A surviving fork's clone counted this message: the day keeps the deleted chat, and the
+        # fork loses that one count only while the clone is still counted (live or archived).
+        stamp = _local_stamp(event.created_at, zone)
+        if stamp is None:
+            continue
+        cloned = (event.replaced_by, event.created_at) in fold.counted
+        fold.move_day_chat(
+            stamp.date(), event.conversation_id, event.replaced_by if cloned else None
+        )
 
 
 def _fold_messages(
