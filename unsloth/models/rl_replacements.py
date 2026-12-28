@@ -8602,7 +8602,6 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
 
 
 def _paged_generation_takes_id_lists():
-    """Transformers before 5.5 compares each paged token with a single id, so a list never stops an answer."""
     try:
         from transformers.generation.continuous_batching import RequestState
     except ImportError:
@@ -8615,10 +8614,6 @@ def rollout_stop_ids(
     tokenizer,
     model = None,
 ):
-    """Every id that ends an answer: what `generate` was given, else the model's own list and the tokenizer's EOS.
-
-    With `model`, the value for the trainer's GenerationConfig.
-    """
     import os
 
     ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)

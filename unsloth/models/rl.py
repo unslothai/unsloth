@@ -5614,7 +5614,6 @@ def _mask_hash_in_strings(source):
 
 
 def _stop_rollouts_on_every_eos(source):
-    """TRL below 1.15 ends an answer only at the tokenizer's EOS; newer releases have `self.eos_token_ids`."""
     if "self.eos_token_ids =" in source:
         return source
     owner = r"(self\._tokenizer|tokenizer|self)\.eos_token_id"
