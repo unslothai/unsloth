@@ -3227,6 +3227,8 @@ export const es = {
         searchPlaceholder: "Buscar cualquier modelo en HF",
         reindexWarning:
           "Solo afecta a los documentos recién indexados. Vuelve a incrustar los existentes tras cambiar el modelo.",
+        largeCollections:
+          "Las colecciones muy grandes descargan una sola vez una biblioteca de búsqueda (hasta 13 MB).",
         reembed: {
           label: "Volver a incrustar documentos",
           staleOne:
@@ -8720,8 +8722,6 @@ export const es = {
     toast: {
       chatNotFound: "Chat no encontrado",
       chatNotFoundDescription: "Ese chat ya no existe, así que hemos abierto uno nuevo.",
-      connectionsDisabled: "Proveedores de modelos desactivados",
-      connectionsDisabledDescription: "Se dejó de usar el modelo alojado.",
       alreadyLoading: "Este modelo ya se está cargando",
       alreadyLoadingDescription: "Se está descargando como parte de la carga en curso.",
       downloadingInBackground: "Descargando en segundo plano",
@@ -10104,7 +10104,7 @@ export const es = {
   },
   recipePackages: {
     title: "Preparando Data Recipes",
-    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    body: "Configuración única, unos 100 MB. Después, tu receta continúa.",
     preparing: "Preparando...",
     waiting: "Esperando a que termine otra instalación...",
     downloading: "Descargando {packages}...",

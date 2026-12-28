@@ -3439,6 +3439,8 @@ export const es419 = {
         searchPlaceholder: "Buscar cualquier modelo en HF",
         reindexWarning:
           "Solo afecta a los documentos que se indexen a partir de ahora. Vuelve a generar los embeddings de los existentes después de cambiar el modelo.",
+        largeCollections:
+          "Las colecciones muy grandes descargan una sola vez una biblioteca de búsqueda (hasta 13 MB).",
         reembed: {
           label: "Volver a generar embeddings de documentos",
           staleOne:
@@ -9139,8 +9141,6 @@ export const es419 = {
     toast: {
       chatNotFound: "Chat no encontrado",
       chatNotFoundDescription: "Ese chat ya no existe, así que abrimos uno nuevo.",
-      connectionsDisabled: "Proveedores de modelos desactivados",
-      connectionsDisabledDescription: "Se dejó de usar el modelo alojado.",
       alreadyLoading: "Este modelo ya se está cargando",
       alreadyLoadingDescription: "Se está descargando como parte de la carga en curso.",
       downloadingInBackground: "Descargando en segundo plano",
@@ -10524,7 +10524,7 @@ export const es419 = {
   },
   recipePackages: {
     title: "Preparando Data Recipes",
-    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    body: "Configuración única, unos 100 MB. Después, tu receta continúa.",
     preparing: "Preparando...",
     waiting: "Esperando a que termine otra instalación...",
     downloading: "Descargando {packages}...",

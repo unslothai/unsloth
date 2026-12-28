@@ -1429,30 +1429,25 @@ export function AudioPage({
   >(null);
   const transcribeRepo = (selectedSttRepo ?? lastSttRepo) || null;
   const connections = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const dictationProviderId = useVoiceSettingsStore((s) => s.sttProviderId);
   const dictationModel = useVoiceSettingsStore((s) => s.sttProviderModel);
   const transcribeExternalModels = useMemo<ExternalModelOption[]>(
     () =>
-      connectionsEnabled
-        ? connections
-            .filter((c) => servesMediaRequests(c))
-            .flatMap((c) =>
-              connectionTranscribeModels(
-                c,
-                c.id === dictationProviderId ? dictationModel.trim() : undefined,
-              ).map((model) => ({
-                id: buildExternalModelId(c.id, model),
-                name: model,
-                providerId: c.id,
-                providerName: c.name,
-                providerType: c.providerType,
-              })),
-            )
-        : [],
-    [connections, connectionsEnabled, dictationProviderId, dictationModel],
+      connections
+        .filter((c) => servesMediaRequests(c))
+        .flatMap((c) =>
+          connectionTranscribeModels(
+            c,
+            c.id === dictationProviderId ? dictationModel.trim() : undefined,
+          ).map((model) => ({
+            id: buildExternalModelId(c.id, model),
+            name: model,
+            providerId: c.id,
+            providerName: c.name,
+            providerType: c.providerType,
+          })),
+        ),
+    [connections, dictationProviderId, dictationModel],
   );
   const connectionModel = useAudioTranscribeStore(
     (state) => state.connectionModel,

@@ -165,13 +165,16 @@ del fix_transformers_torchao_checkpoint_message
 from .import_fixes import (
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
+    patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
+patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
+del patch_peft_slow_adapter_filter
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -512,15 +515,15 @@ def _attach_cpu_lora_gguf(model):
                 outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
-        _load_by_file(
-            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
-        ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
         direct = _cpu_stream_merged_gguf(
             self, save_directory, tokenizer, quantization_method, dict(kwargs)
         )
         if direct is not None:
             return direct
+        _load_by_file(
+            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
+        ).refuse_merged_deepseek_v41_gguf(self)
         with (
             _gguf_packed_module().gguf_source_tokenizer_for_export(self),
             _text_only_config_for_converter(self),

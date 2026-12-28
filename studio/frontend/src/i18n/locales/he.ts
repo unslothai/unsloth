@@ -3267,6 +3267,8 @@ export const he = {
         searchPlaceholder: "חפש כל מודל ב-HF",
         reindexWarning:
           "משפיע רק על מסמכים שיאונדקסו מעתה ואילך. לאחר שינוי המודל, הטמע מחדש מסמכים קיימים.",
+        largeCollections:
+          "אוספים גדולים מאוד מורידים פעם אחת ספריית חיפוש (עד 13 MB).",
         reembed: {
           label: "הטמעה מחדש של מסמכים",
           staleOne: "מסמך אחד אונדקס במודל הטמעה אחר, ולכן החיפוש הסמנטי מדלג עליו.",
@@ -8706,8 +8708,6 @@ export const he = {
     toast: {
       chatNotFound: "הצ'אט לא נמצא",
       chatNotFoundDescription: "השיחה הזו כבר לא קיימת, ולכן פתחנו צ'אט חדש.",
-      connectionsDisabled: "ספקי המודלים הושבתו",
-      connectionsDisabledDescription: "עברת למודל שאינו מתארח.",
       alreadyLoading: "המודל הזה כבר נטען",
       alreadyLoadingDescription: "הוא יורד כחלק מהטעינה שמתבצעת כעת.",
       downloadingInBackground: "מוריד ברקע",
@@ -10090,7 +10090,7 @@ export const he = {
   },
   recipePackages: {
     title: "מכין את Data Recipes",
-    body: "Data Recipes צריך עוד כמה חבילות. זה קורה פעם אחת בלבד ונמשך כחצי דקה, ואז המתכון שלך ממשיך.",
+    body: "הגדרה חד-פעמית, כ-100 MB. לאחר מכן המתכון שלך ממשיך.",
     preparing: "מתבצעת הכנה...",
     waiting: "ממתין לסיום התקנה אחרת...",
     downloading: "מוריד את {packages}...",

@@ -8890,7 +8890,7 @@ def _unsloth_grpo_rollout_logps_as_old(
 def _unsloth_grpo_old_logps_from_new(trainer):
     """Skip TRL's old-policy forward under vLLM IS when generation is aligned to the optimizer step:
     pi_old is then the policy the loss scores (TRL uses per_token_logps.detach() too). Not with a
-    stochastic forward (dropout), where two passes score different policies."""
+    stochastic forward (dropout, NEFTune), where two passes score different policies."""
     import os
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
 
@@ -8919,7 +8919,10 @@ def _unsloth_grpo_old_logps_from_new(trainer):
         try:
             from unsloth_zoo.rl_replacements import grpo_old_logps_from_new  # noqa: F401
             from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
-            supported = not grpo_policy_is_stochastic(getattr(trainer, "model", None))
+            supported = not (
+                grpo_policy_is_stochastic(getattr(trainer, "model", None))
+                or getattr(trainer.args, "neftune_noise_alpha", None)
+            )
         except Exception:
             supported = False
         trainer._unsloth_old_logps_from_new_ok = supported
@@ -9068,7 +9071,7 @@ def _unsloth_grpo_score_micro_batches(
 
 def _unsloth_grpo_old_logps_store(trainer):
     """num_iterations > 1, generation aligned to an optimizer step: the first loss pass of each micro-batch
-    scores the rollout policy (pi_old), so reuse it. Not with dropout or a zoo that cannot return logps."""
+    scores the rollout policy (pi_old), so reuse it."""
     import os
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
 
@@ -9097,7 +9100,10 @@ def _unsloth_grpo_old_logps_store(trainer):
         try:
             from unsloth_zoo.rl_replacements import grpo_old_logps_store  # noqa: F401
             from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
-            supported = not grpo_policy_is_stochastic(getattr(trainer, "model", None))
+            supported = not (
+                grpo_policy_is_stochastic(getattr(trainer, "model", None))
+                or getattr(trainer.args, "neftune_noise_alpha", None)
+            )
         except Exception:
             supported = False
         trainer._unsloth_old_logps_store_ok = supported

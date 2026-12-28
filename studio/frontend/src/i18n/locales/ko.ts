@@ -3178,6 +3178,8 @@ export const ko = {
           "문서 인덱싱 및 검색에 사용할 Hugging Face 모델이나 로컬 경로를 지정합니다. 기본값은 {defaultModel}입니다.",
         searchPlaceholder: "HF의 모든 모델 검색",
         reindexWarning: "새로 인덱싱되는 문서에만 적용됩니다. 모델을 변경한 후 기존 문서를 다시 임베딩하세요.",
+        largeCollections:
+          "매우 큰 모음은 검색 라이브러리를 한 번 다운로드합니다(최대 13MB).",
         reembed: {
           label: "문서 다시 임베딩",
           staleOne: "문서 1개가 다른 임베딩 모델로 인덱싱되어 시맨틱 검색에서 제외됩니다.",
@@ -8570,8 +8572,6 @@ export const ko = {
     toast: {
       chatNotFound: "채팅을 찾을 수 없음",
       chatNotFoundDescription: "해당 채팅이 더 이상 없어 새 채팅을 열었습니다.",
-      connectionsDisabled: "모델 제공업체가 꺼졌습니다",
-      connectionsDisabledDescription: "호스팅 모델에서 다른 모델로 전환했습니다.",
       alreadyLoading: "이 모델은 이미 로드 중입니다",
       alreadyLoadingDescription: "진행 중인 로드의 일부로 다운로드되고 있습니다.",
       downloadingInBackground: "백그라운드에서 다운로드 중",
@@ -9952,7 +9952,7 @@ export const ko = {
   },
   recipePackages: {
     title: "Data Recipes 준비 중",
-    body: "Data Recipes에 패키지가 몇 개 더 필요합니다. 처음 한 번만 진행되며 30초 정도 걸립니다. 그런 다음 레시피가 계속됩니다.",
+    body: "처음 한 번만 설정합니다(약 100MB). 그런 다음 레시피가 계속됩니다.",
     preparing: "준비 중...",
     waiting: "다른 설치가 끝나기를 기다리는 중...",
     downloading: "{packages} 다운로드 중...",

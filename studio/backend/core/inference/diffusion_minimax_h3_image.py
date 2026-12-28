@@ -6959,8 +6959,12 @@ def demote_dit_blocks(
         getattr(plan, "te_card", None) is not None
         and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
     ):
-        # The encoder's host copies hold the RAM these blocks need; the next prompt reloads it.
-        pipe._drop_text_encoder()
+        # Only the host copies compete with the extra blocks on the first card.
+        fill = getattr(pipe, "_unsloth_h3_te_fill", None)
+        if fill is not None and fill.release_host_copies():
+            gc.collect()  # free group cycles before measuring room for the extra blocks
+        else:
+            pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )

@@ -3442,6 +3442,8 @@ export const nl = {
         searchPlaceholder: "Zoek een model op HF",
         reindexWarning:
           "Geldt alleen voor nieuw geïndexeerde documenten. Embed bestaande documenten opnieuw nadat je het model hebt gewijzigd.",
+        largeCollections:
+          "Zeer grote verzamelingen downloaden eenmalig een zoekbibliotheek (maximaal 13 MB).",
         reembed: {
           label: "Documenten opnieuw embedden",
           staleOne:
@@ -9111,8 +9113,6 @@ export const nl = {
       chatNotFound: "Chat niet gevonden",
       chatNotFoundDescription:
         "Die thread bestaat niet meer, dus we hebben een nieuwe chat geopend.",
-      connectionsDisabled: "Modelaanbieders uitgeschakeld",
-      connectionsDisabledDescription: "Niet langer op het gehoste model.",
       alreadyLoading: "Dit model wordt al geladen",
       alreadyLoadingDescription: "Het wordt gedownload als onderdeel van de lopende laadbeurt.",
       downloadingInBackground: "Downloaden op de achtergrond",
@@ -10496,7 +10496,7 @@ export const nl = {
   },
   recipePackages: {
     title: "Data Recipes wordt voorbereid",
-    body: "Data Recipes heeft nog een paar pakketten nodig. Dit gebeurt maar één keer en duurt ongeveer een halve minuut; daarna gaat je recept verder.",
+    body: "Eenmalige installatie, ongeveer 100 MB. Daarna gaat je recept verder.",
     preparing: "Voorbereiden...",
     waiting: "Wachten tot een andere installatie klaar is...",
     downloading: "{packages} downloaden...",

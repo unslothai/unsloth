@@ -3408,6 +3408,8 @@ export const vi = {
         searchPlaceholder: "Tìm kiếm bất kỳ mô hình nào trên HF",
         reindexWarning:
           "Chỉ ảnh hưởng đến tài liệu được lập chỉ mục mới. Hãy nhúng lại các tài liệu hiện có sau khi đổi mô hình.",
+        largeCollections:
+          "Các bộ sưu tập rất lớn sẽ tải thư viện tìm kiếm một lần (tối đa 13 MB).",
         reembed: {
           label: "Nhúng lại tài liệu",
           staleOne:
@@ -9036,8 +9038,6 @@ export const vi = {
       chatNotFound: "Không tìm thấy cuộc trò chuyện",
       chatNotFoundDescription:
         "Cuộc trò chuyện đó không còn tồn tại nên chúng tôi đã mở một cuộc trò chuyện mới.",
-      connectionsDisabled: "Đã tắt nhà cung cấp mô hình",
-      connectionsDisabledDescription: "Đã chuyển khỏi mô hình được lưu trữ từ xa.",
       alreadyLoading: "Mô hình này đang được nạp",
       alreadyLoadingDescription: "Mô hình đang được tải xuống trong quá trình nạp hiện tại.",
       downloadingInBackground: "Đang tải xuống trong nền",
@@ -10421,7 +10421,7 @@ export const vi = {
   },
   recipePackages: {
     title: "Đang chuẩn bị Data Recipes",
-    body: "Data Recipes cần thêm một vài gói. Việc này chỉ diễn ra một lần và mất khoảng nửa phút; sau đó công thức của bạn sẽ tiếp tục.",
+    body: "Thiết lập một lần, khoảng 100 MB. Sau đó công thức của bạn sẽ tiếp tục.",
     preparing: "Đang chuẩn bị...",
     waiting: "Đang chờ một lượt cài đặt khác hoàn tất...",
     downloading: "Đang tải {packages}...",
