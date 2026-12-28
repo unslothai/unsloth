@@ -154,7 +154,7 @@ _UTIL_SETTLE_S = 1.2
 
 
 def _settled_util_pct(ordinal: int, util: Optional[float], own_mib: int) -> Optional[float]:
-    """This load's encoder may just have run on the card, so a busy reading is re-read once it has finished."""
+    """This load may just have run on the card itself, so a busy reading is re-read once that has finished."""
     if not own_mib or util is None or float(util) <= idle_util_limit_pct():
         return util
     time.sleep(_UTIL_SETTLE_S)
@@ -4869,6 +4869,7 @@ class CfgParallelRouter:
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
         self.dropped = False  # a copy whose memory on the card may still be held
+        self.had_copy = False  # a busy reading may be the last picture of the copy that was dropped
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -4983,7 +4984,8 @@ class CfgParallelRouter:
             self.worker.close()
             self.worker = None
         self._drop_pending()
-        self.dropped = self.dropped or self.replica is not None
+        if self.replica is not None:
+            self.dropped = self.had_copy = True
         self.replica = None
         self.kv_mirrors.clear()
         self.kv_declined.clear()
@@ -5865,7 +5867,9 @@ class CfgParallelRouter:
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
                 _settled_util_pct(
-                    self.secondary.index, _smi_util_pct(self.secondary.index), own_mib
+                    self.secondary.index,
+                    _smi_util_pct(self.secondary.index),
+                    own_mib or int(self.had_copy),
                 )
                 if automatic
                 else None
