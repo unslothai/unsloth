@@ -6,6 +6,8 @@ import pytest
 
 import _launch_plan_harness as H
 
+pytestmark = pytest.mark.xdist_group("test_qwen4_12gb_iq3_kernels")
+
 KERNELS = {
     "GGML_CUDA_HC_STEP_FUSE",
     "GGML_CUDA_Q8_1_ONCE",
