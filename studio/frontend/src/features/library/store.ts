@@ -39,6 +39,8 @@ interface LibraryState {
   error: string | null;
   refresh: () => Promise<void>;
   patchItem: (id: string, patch: ItemPatch) => Promise<void>;
+  /** Files an edit in the folder of the picture it was made from (an item or a gallery id). */
+  keepBeside: (id: string, from: string) => void;
   removeItem: (id: string, fingerprint: string | undefined) => Promise<void>;
   markOpened: (id: string) => void;
   upload: (batch: LibraryUploadBatch, folderId: string | null) => Promise<string[]>;
@@ -189,6 +191,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         () => updateLibraryItem(id, patch).finally(star?.settle),
         star?.undo,
       );
+    },
+    keepBeside: (id, from) => {
+      const { items, patchItem } = get();
+      const folderId = items.find((item) => item.id === from || item.id === `image:${from}`)?.folderId;
+      const made = items.find((item) => item.id === id);
+      if (folderId && made && !made.folderId) void patchItem(id, { folderId }).catch(() => undefined);
     },
     // A refresh since the confirmation opened may list a replacement file.
     removeItem: (id, fingerprint) => {

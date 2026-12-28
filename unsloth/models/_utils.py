@@ -5227,6 +5227,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._ddp_defaults import patch_trainer_evaluation_before_train
+
+patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
+
 # Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
 from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
 

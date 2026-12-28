@@ -238,6 +238,7 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     if not family or family in _MERGES_LORAS_AT_LOAD:
         return []
     from core.inference import diffusion_lora
+    from hub.services.models import account_access
 
     try:
         entries = diffusion_lora.list_loras(family = family)
@@ -249,11 +250,16 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     tp = status.get("tp_lora") is True
     if baked or (quant in _BAKING_SCHEMES and not tp):
         known = {entry.id: entry for entry in entries}
+        offered = dict(_load_specs(status, "load_lora_specs")) if baked else {}
+        for i, w in baked:
+            # One that a request put in place of the load's may be another account's private file.
+            if i in known or not account_access.managed_account():
+                offered.setdefault(i, w)
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
             if i in known
             else _ChatLora(i, i, w or 1.0)
-            for i, w in baked
+            for i, w in offered.items()
         ]
     offers = _installed_offers(entries, engine = status.get("engine"), tp = tp)
     for lora_id, weight in _load_specs(status, "load_lora_specs"):

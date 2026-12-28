@@ -105,6 +105,8 @@ import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
+import { useTokenLimitIsOn } from "@/features/token-limit/store";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -336,7 +338,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -1465,6 +1466,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const tokenLimitIsOn = useTokenLimitIsOn();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1491,8 +1493,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1536,8 +1536,6 @@ export function AppSidebar() {
             ?
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
 
   useEffect(() => {
     if (detectionDeferred) return;
@@ -3558,10 +3556,6 @@ export function AppSidebar() {
       label: t("shell.navigation.video"),
       description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
-      pendingTooltip: t("shell.navigation.videoChecking"),
       onClick: () => {
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();
@@ -7256,6 +7250,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
+            <SidebarLimit />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7271,6 +7266,10 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                    tokenLimitIsOn &&
+                      (updateButton
+                        ? "pr-[calc(119px*var(--ui-space-scale,1))]"
+                        : "pr-[calc(79px*var(--ui-space-scale,1))]"),
                   )}
                 >
                   <div className="flex shrink-0 items-center">
@@ -7429,7 +7428,10 @@ export function AppSidebar() {
             {updateButton && (
               <SidebarUpdateButton
                 {...updateButton}
-                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+                className={cn(
+                  "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
+                  tokenLimitIsOn && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                )}
               />
             )}
             {/* settings cog; sibling of the trigger, because buttons cannot nest. */}

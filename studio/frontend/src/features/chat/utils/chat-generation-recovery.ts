@@ -87,6 +87,7 @@ export function generationChunkCountsTowardTiming(payload: unknown): boolean {
         context_truncated?: unknown;
         quote_cut?: unknown;
         repeating?: unknown;
+        token_limit?: unknown;
         usage?: unknown;
         choices?: unknown[];
       }
@@ -100,7 +101,8 @@ export function generationChunkCountsTowardTiming(payload: unknown): boolean {
     "_generationProgress" in chunk ||
     chunk.context_truncated ||
     chunk.quote_cut ||
-    chunk.repeating
+    chunk.repeating ||
+    chunk.token_limit
   ) {
     return false;
   }
@@ -734,6 +736,7 @@ export function generationRecoveryMetadata(options: {
   lengthLimited: boolean;
   quoteCut?: boolean;
   repeating?: boolean;
+  tokenLimit?: boolean;
   firstChunkAt?: number;
   totalChunks?: number;
   usage?: unknown;
@@ -748,6 +751,7 @@ export function generationRecoveryMetadata(options: {
     lengthLimited,
     quoteCut = false,
     repeating = false,
+    tokenLimit = false,
     firstChunkAt,
     totalChunks,
     usage,
@@ -769,7 +773,9 @@ export function generationRecoveryMetadata(options: {
     serverManaged: true,
   };
   if (status === "completed") {
-    if (repeating) {
+    if (tokenLimit) {
+      next.incomplete = { reason: "token_limit" };
+    } else if (repeating) {
       next.incomplete = { reason: "repeating" };
     } else if (lengthLimited) {
       next.incomplete = { reason: "length" };

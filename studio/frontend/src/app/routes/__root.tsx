@@ -15,11 +15,13 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { useEditDownload } from "@/features/images/edit-bar/edit-download";
+import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { noteHardwarePageOpened, routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeNeedsHardware } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -264,6 +266,19 @@ const CreateImageDownloads = lazy(() =>
   })),
 );
 
+const EditDownloadHost = lazy(() => import("@/features/images/edit-bar/edit-download-host"));
+
+function EditDownloadMount() {
+  const offer = useEditDownload((state) => state.now?.offer);
+  return offer ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <EditDownloadHost offer={offer} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
+
 const ImagesPage = lazy(() =>
   loadImagesPage().then((m) => ({ default: m.ImagesPage })),
 );
@@ -471,17 +486,9 @@ function RootLayout() {
   const isAuthFlowRoute = useMatches({
     select: (matches) => matches.some((match) => match.staticData.isAuthFlow),
   });
-  const chatOnlyMeasured = usePlatformStore(
-    (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
-  );
   const trainBlocked = usePlatformStore(
     (s) => s.isTrainUnavailable() && !s.capabilitiesUnknown(),
   );
-  const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
-  const videoDisabled =
-    videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining) !== undefined;
   const isChatRoute = pathname === "/chat";
   // The data-windows-* titlebar names also cover Linux.
   const windowsTitlebar = shouldUseCustomWindowTitlebar();
@@ -587,6 +594,7 @@ function RootLayout() {
     }
     void backfillModelOverrides();
     void hydratePins();
+    if (hasUnfinishedEdits()) void import("@/features/images/edit-bar/edit-finish").then((m) => m.finishEarlierEdits());
   }, [isAuthFlowRoute, desktopShellReady]);
 
   useEffect(() => {
@@ -713,7 +721,7 @@ function RootLayout() {
     "go-train": goAction(routeShortcutEnabled && !trainBlocked, goTo("/studio")),
     "go-recipes": goAction(routeShortcutEnabled, goTo("/data-recipes")),
     "go-images": goAction(routeShortcutEnabled, goTo("/images")),
-    "go-video": goAction(routeShortcutEnabled && !videoDisabled, goTo("/video")),
+    "go-video": goAction(routeShortcutEnabled, goTo("/video")),
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
@@ -740,7 +748,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
   useShortcut("switchToVideo", goTo("/video"), {
-    enabled: routeShortcutEnabled && !videoDisabled,
+    enabled: routeShortcutEnabled,
   });
   useShortcut("switchToAudio", goTo("/audio"), {
     enabled: routeShortcutEnabled,
@@ -930,6 +938,7 @@ function RootLayout() {
           </Suspense>
         </LazyImportBoundary>
       )}
+      {!isAuthFlowRoute && <EditDownloadMount />}
     </>
   );
 

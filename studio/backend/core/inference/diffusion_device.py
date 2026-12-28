@@ -628,6 +628,15 @@ def _faster_card(
 
 
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
+    missing = _ordinals_without_torch_kernels()
+    return _rank_by_free_vram([o for o in ordinals if o not in missing]) + sorted(
+        o for o in ordinals if o in missing
+    )
+
+
+def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
+    if len(ordinals) < 2:
+        return ordinals
     outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
@@ -645,6 +654,49 @@ def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
             return -(1 << 62)
 
     return sorted(ordinals, key = lambda ordinal: (-_free_vram(ordinal), ordinal))
+
+
+def _ordinals_without_torch_kernels() -> set[int]:
+    try:
+        from utils.hardware import hardware as hw
+        return hw.rocm_ordinals_without_torch_kernels() if hw.IS_ROCM else set()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def rocm_card_with_torch_kernels() -> Optional[int]:
+    missing = _ordinals_without_torch_kernels()
+    if not missing:
+        return None
+    if 0 not in missing:
+        return 0
+    try:
+        import torch
+
+        from .host_pinning import device_integrated_status
+
+        covered = [o for o in range(int(torch.cuda.device_count())) if o not in missing]
+        # An APU's free reading is the host pool, so it would outbid a discrete card.
+        discrete = [o for o in covered if device_integrated_status(o) is False]
+        ranked = _rank_by_free_vram(discrete or covered)
+        return ranked[0] if ranked else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def refuse_card_without_torch_kernels(ordinal: Optional[int]) -> None:
+    """The first op on such a card is a native crash that ends the server, so it cannot be caught later."""
+    missing = _ordinals_without_torch_kernels()
+    if not missing:
+        return
+    try:
+        import torch
+        index = int(torch.cuda.current_device()) if ordinal is None else int(ordinal)
+    except Exception:  # noqa: BLE001
+        return
+    if index in missing:
+        from utils.hardware.hardware import torch_kernels_refusal
+        raise ValueError(torch_kernels_refusal(index))
 
 
 def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
@@ -701,7 +753,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
         from utils.hardware import hardware as hw
 
         if hw.IS_ROCM:
-            return None
+            return rocm_card_with_torch_kernels()
         visible = hw.get_parent_visible_gpu_ids()
         if len(visible) < 2:
             return None
@@ -921,7 +973,7 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     if planned is not _UNPLANNED:
         return planned
     if not auto_cuda_ranking_possible():
-        return None
+        return rocm_card_with_torch_kernels()
     if resolve_diffusion_device_target().device != "cuda":
         return None
     return resolve_auto_cuda_ordinal(**rule)
