@@ -7,7 +7,6 @@ import contextlib
 import errno
 import functools
 import gc
-import importlib
 import json
 import os
 import re
@@ -183,12 +182,15 @@ def _set_offline():
     if on == (_before is not None):
         return
     if on:
-        flags = []
-        for module in ("huggingface_hub.constants", "transformers.utils.hub"):
-            try:
-                owner = importlib.import_module(module)
-            except Exception:
-                continue
+        import huggingface_hub.constants as constants
+
+        owners, flags = [constants], []
+        try:
+            import transformers.utils.hub as hub
+            owners.append(hub)
+        except Exception:
+            pass
+        for owner in owners:
             for name in ("HF_HUB_OFFLINE", "_is_offline_mode", "OFFLINE"):
                 if name in vars(owner):
                     flags.append((owner, name, vars(owner)[name]))
