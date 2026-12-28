@@ -992,8 +992,6 @@ class StreamToolCallHealer:
         only_at_end: bool = False,
         asks_again: bool = False,
     ) -> None:
-        """only_at_end: the server sends real calls, so a call with text after it is an example.
-        asks_again: the caller's own loop asks for an unreadable call again, a client could not."""
         self._asks_again = asks_again
         self._only_at_end = only_at_end
         self._at_end: list = []

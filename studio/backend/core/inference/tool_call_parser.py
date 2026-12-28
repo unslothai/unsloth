@@ -377,12 +377,10 @@ UNREAD_CALL_MESSAGE = (
     "Your last tool call was not run: its tags were damaged, so it could not be read. "
     "If it is still needed, write the whole call again."
 )
-# In a row; the count starts again after a tool has run.
 MAX_UNREAD_CALLS = 3
 
 
 def unread_call(text: str) -> str:
-    """For a reply no call was read from: its words outside the thought if it closes with a call, not an example."""
     text = text.rpartition("</think>")[2].strip()
     if (
         not text.endswith(_CALL_ENDS)

@@ -836,7 +836,6 @@ def run_safetensors_tool_loop(
     unread_calls = 0
 
     def _asks_again(text: str) -> bool:
-        """A call nobody could read is asked for again: its values are neither guessed nor run."""
         nonlocal unread_calls, _extra_iters
         if not (
             auto_heal_tool_calls

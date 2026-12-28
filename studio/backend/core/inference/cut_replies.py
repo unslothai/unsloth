@@ -163,7 +163,6 @@ class CutReplies:
         self.drops_last = False
         # The calls of a reply that is only calls Studio does not run.
         self.unrun: list[str] = []
-        # Steps given on top of the count, for calls asked for again.
         self.extra_steps = 0
         self._per_token = 0.0
         self._refused = False

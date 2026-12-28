@@ -205,7 +205,6 @@ _FUNC_CLOSE_TAG = "</function>"
 _FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
-# What may follow a value, and the ways a call's own tags get damaged.
 _AFTER_VALUE = r"<parameter=[\w-]+>|</function>|</tool_call>|<\|end_message\|>|\Z"
 _AFTER_VALUE_RE = re.compile(rf"\s*(?:{_AFTER_VALUE})")
 _DAMAGED_CALL_RE = re.compile(
@@ -219,14 +218,12 @@ _BROKEN_OPEN_RE = re.compile(
     r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s][^<\n]*\s*</parameter>)"
     r"|<parameter=(?=[A-Za-z][\w-]*[ \t]*\n(?!\s*</parameter>)))([\w-]+)[ \t]*[>\n]"
 )
-# Up to the next tag of the call, if that tag can follow the value.
 _REST_RE = re.compile(
     rf"((?:(?!</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>).){{0,120}})"
     rf"(?:</parameter>(?=\s*(?:{_AFTER_VALUE}))|(?={_AFTER_VALUE}))",
     re.DOTALL,
 )
 _CALL_TAG_RE = re.compile(r"</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>")
-# Tags of no document, so behind a value's close tag they are the call's own.
 _REST_IS_MARKUP_RE = re.compile(
     r"\s*(?:[^\n<]{0,40}</?(?:param|function|tool|arg_|value|invoke)|</?[<?|=]|</\s|</?[a-z_]*\Z"
     r"|<?=[\w-]+(?:>|\s*\n)|[\s<>='/]*\Z|[^\n<]{0,40}\w>\W*(?:\n|\Z))"
@@ -1189,8 +1186,7 @@ def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
 
 
 def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]]":
-    """Mends tags between a call's values, never a value. Also (new, old) positions where the text goes on, and
-    the calls that hold markup nobody can read: those must not run."""
+    """Mends tags between a call's values, never a value; also returns (new, old) offsets and unreadable calls."""
     moved: list[tuple[int, int]] = []
     unread: set[int] = set()
     if "<function=" not in content or _DAMAGED_CALL_RE.search(content) is None:
@@ -1210,7 +1206,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
         moved.append((length, end))
         return end
 
-    # Tags inside the arguments of a JSON or Gemma call are its data.
     covered = marker_coverage(content)
     ends = list(itertools.accumulate((end for _start, end in covered), max))
     pos = 0
@@ -1223,7 +1218,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
         opened = length + call.start() - done
         if not call.group(2):
             put(call.start(), at, call.group(1) + ">")
-        # A call may hold its values as one JSON object.
         if not _VALUE_OR_JSON_RE.match(content, at) and not _BROKEN_OPEN_RE.match(content, at):
             first = _CALL_TAG_RE.search(content, at)
             if first is not None and first.group() == _PARAM_CLOSE_TAG:
@@ -1233,7 +1227,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
             if opener is not None:
                 at = opener.end()
             elif (opener := _BROKEN_OPEN_RE.match(content, at)) is not None:
-                # A lost ">" leaves the value's own line break in the match.
                 end = "" if opener.group().endswith(">") else "\n"
                 at = put(at, opener.end(), f"<parameter={opener.group(1)}>{end}")
             else:
@@ -1241,7 +1234,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
             depth = 0
             closed = quotes = False
             for tag in _VALUE_TAG_RE.finditer(content, at):
-                # A value that quotes calls keeps every tag it holds.
                 quotes = quotes or content.find("<parameter", at, tag.start()) >= 0
                 at = tag.end()
                 if tag.group() != _PARAM_CLOSE_TAG:
@@ -1251,7 +1243,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
                     depth -= 1
                 elif _AFTER_VALUE_RE.match(content, at):
                     closed = True
-                # A close tag inside a line is the value's own text.
                 elif quotes or not content[max(0, at - 200) : tag.start()].rstrip(" \t").endswith(
                     "\n"
                 ):
@@ -1391,9 +1382,7 @@ def parse_tool_calls_from_text(
     client_calls: bool = False,
     skip_unread: bool = True,
 ):
-    """skip_unread: the caller asks for an unreadable call again; else it is read as well as it can be.
-
-    Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
     moved, unread = [], ()
     if allow_incomplete or client_calls:
         content, moved, unread = _mend_call_tags(content)
