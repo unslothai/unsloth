@@ -2484,6 +2484,16 @@ def _shim_remember(X, W, quant_state, bias):
             kept[X.numel()] = plan
 
 
+def _python_decides(X, W, quant_state):
+    """A layer of up to 4 million weights waits for Python, not for the card, unless a recorded step replays it: two
+    launches with a dequantized weight need less Python. The first step takes the one launch, so a recording finds it ready."""
+    return (
+        W.numel() <= 1 << 21
+        and X.numel() in getattr(quant_state, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
+        and not torch.cuda.is_current_stream_capturing()
+    )
+
+
 def shim_one_launch_again(
     X,
     W,
@@ -2819,8 +2829,10 @@ def fast_linear_forward(
             result += bias
         return result
 
+    two_launches = False
     if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
-        rows = shim_one_launch_again(X, W, W_quant, bias, out)
+        two_launches = _python_decides(X, W, W_quant)
+        rows = None if two_launches else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
             return rows
 
@@ -3001,6 +3013,7 @@ def fast_linear_forward(
         _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
+        and not two_launches
         and 2 <= bsz <= shim_most_rows(X)
         and (rows := _shim_one_launch(X.view(bsz, in_dim), W, W_quant, bias, out)) is not None
     ):

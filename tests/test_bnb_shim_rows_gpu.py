@@ -237,6 +237,7 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
         major, minor = torch.cuda.get_device_capability()
         U._SHIM_ONE_LAUNCH = (10 * major + minor,)
         U._gemv_rows_cap = lambda device: 4
+        U._python_decides = lambda *a: False
         res = {}
         for biased in (False, True):
             lin = bnb.nn.Linear4bit(1152, 1024, bias = biased, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
@@ -266,6 +267,40 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
     for case, (took, same_buffer, err) in out.items():
         assert took == (2 if 5 <= int(case.split()[0]) <= 256 else 0), (case, took)
         assert same_buffer and err < 2**-6, (case, err)
+
+
+def test_a_small_layer_takes_the_one_launch_first_and_in_recorded_steps():
+    # In a plain step a layer this small waits for Python: a dequantized weight needs less of it.
+    out = run(
+        """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        U._gemv_rows_cap = lambda device: 4
+        res = {}
+        for N, K in ((1024, 1152), (2048, 2304)):
+            lin = bnb.nn.Linear4bit(K, N, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+            ref = reference(torch.eye(K, dtype = dtype, device = "cuda"), lin.weight.data, lin.weight.quant_state).t()
+            for M in (8, 16):
+                X, buffer = torch.randn(M, 1, K, dtype = dtype, device = "cuda"), torch.empty(M, 1, N, dtype = dtype, device = "cuda")
+                far = lambda y: float((y.reshape(M, N).float() - X.reshape(M, K).float() @ ref.t()).abs().max() / (X.reshape(M, K).float() @ ref.t()).abs().max())
+                took, errs = [], []
+                with torch.inference_mode():
+                    for step in range(4):
+                        before = U.SHIM_ROWS_STATS["one"]
+                        if step == 2:
+                            graph = torch.cuda.CUDAGraph()
+                            with torch.cuda.graph(graph): U.fast_linear_forward(lin, X, out = buffer)
+                            took.append(U.SHIM_ROWS_STATS["one"] - before)
+                            X.copy_(torch.randn_like(X)); graph.replay(); errs.append(far(buffer)); continue
+                        errs.append(far(U.fast_linear_forward(lin, X, out = buffer)))
+                        took.append(U.SHIM_ROWS_STATS["one"] - before)
+                res[f"{N} {M}"] = [took, max(errs)]
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for case, (took, err) in out.items():
+        assert took == ([1, 0, 1, 0] if case.startswith("1024") else [1, 1, 1, 1]), (case, took)
+        assert err < 2**-6, (case, err)
 
 
 def test_kill_switch_dequantizes():
