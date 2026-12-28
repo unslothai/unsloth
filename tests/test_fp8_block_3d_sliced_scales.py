@@ -30,9 +30,7 @@ def _make_3d_inputs(
     g = torch.Generator().manual_seed(42)
     A = (torch.randn(B, T, K, generator = g) * 2.0).to(FP8).to(device)
     B_w = (torch.randn(N, K, generator = g) * 0.5).to(FP8).to(device)
-    Bs = (torch.rand(N // block_n, G, generator = g) + 0.5).to(
-        device = device, dtype = torch.float32
-    )
+    Bs = (torch.rand(N // block_n, G, generator = g) + 0.5).to(device = device, dtype = torch.float32)
 
     if layout == "sliced":
         # Non-contiguous slice across the sequence dimension: stride(0) != T * stride(1).
@@ -54,7 +52,14 @@ def _make_3d_inputs(
     return A, B_w, As, Bs
 
 
-def _fp64_reference(A, B_w, As, Bs, block_n = 128, block_k = 128):
+def _fp64_reference(
+    A,
+    B_w,
+    As,
+    Bs,
+    block_n = 128,
+    block_k = 128,
+):
     a_deq = A.double() * As.double().repeat_interleave(block_k, dim = -1)
     bs_full = Bs.double().repeat_interleave(block_n, dim = 0).repeat_interleave(block_k, dim = 1)
     b_deq = B_w.double() * bs_full
@@ -81,9 +86,7 @@ def _can_run_triton():
 def test_w8a8_block_fp8_matmul_triton_3d_scales_pointer_indexing(monkeypatch, layout):
     B, T, N, K = 2, 5, 128, 256
     block_n, block_k = 128, 128
-    A, B_w, As, Bs = _make_3d_inputs(
-        layout, B = B, T = T, N = N, K = K, block_n = block_n, block_k = block_k
-    )
+    A, B_w, As, Bs = _make_3d_inputs(layout, B = B, T = T, N = N, K = K, block_n = block_n, block_k = block_k)
     ref = _fp64_reference(A, B_w, As, Bs, block_n = block_n, block_k = block_k)
 
     captured = {}
@@ -163,9 +166,7 @@ def test_w8a8_block_fp8_matmul_triton_3d_scales_pointer_indexing(monkeypatch, la
 def test_w8a8_block_fp8_matmul_triton_3d_sliced_scales_tma_args(monkeypatch):
     B, T, N, K = 2, 5, 128, 256
     block_n, block_k = 128, 128
-    A, B_w, As, Bs = _make_3d_inputs(
-        "sliced", B = B, T = T, N = N, K = K, block_n = block_n, block_k = block_k
-    )
+    A, B_w, As, Bs = _make_3d_inputs("sliced", B = B, T = T, N = N, K = K, block_n = block_n, block_k = block_k)
 
     seen = {}
 
