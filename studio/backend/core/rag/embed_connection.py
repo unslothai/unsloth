@@ -70,7 +70,7 @@ def _client_for(model_name: str):
     destination = ("base_url", "provider_type", "api_type", "extra_headers")
     for _ in range(3):
         provider, model = resolve_connection_model(model_name)
-        api_key = credential_secrets.get_provider_api_key(provider["id"]) or ""
+        api_key = credential_secrets.resolve_provider_api_key(provider["id"], None)
         # Re-read: an edit between the two reads must not send the new key to the old URL.
         again, _ = resolve_connection_model(model_name)
         if all(provider.get(k) == again.get(k) for k in destination):

@@ -13645,6 +13645,10 @@ _INKLING_VK_APU_UB512_MIN_CTX = 524288
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
+# llama.cpp gives up CUDA graphs, and writes slower, when its own process sees under about 180 MiB free (nvidia-smi shows ~500 more).
+_QWEN4_WIN_GRAPH_ROOM_MIB = 256
+_QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB = 28672
+_QWEN4_WIN_GRAPH_ROOM_ENV = "UNSLOTH_WINDOWS_GRAPH_ROOM"
 # Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
 _SPARK_WIN_RESIDENT_UBATCH = {
     "qwen35moe": (4096, "Qwen3.6", "UNSLOTH_QWEN36_UBATCH"),
@@ -17185,6 +17189,7 @@ class _PromptFreeFloor(NamedTuple):
     hip_archs: frozenset = frozenset()
     draft_min_link_gbps: Optional[float] = None
     switch: Optional[str] = None
+    min_link_gbps: Optional[float] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -17562,6 +17567,7 @@ _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
+_QWEN4_IQ3_12GB_FREE_MIB = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1])
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
@@ -18557,16 +18563,23 @@ _PROMPT_FREE_FLOORS = (
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[1],
-        (11 * 1024, _KV_LEND_FREE_MIB[1]),
-        384,
-        384,
-        launch = (131072, 1536, "f16", "draft-mtp"),
-        pinned = True,
-        beside = "LLAMA_MOE_PROMPT_CHAIN",
-        cuda_sms = frozenset({89}),
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[1],
+            free,
+            384,
+            384,
+            launch = (131072, 1536, "f16", "draft-mtp"),
+            pinned = True,
+            beside = "LLAMA_MOE_PROMPT_CHAIN",
+            cuda_sms = frozenset({sm}),
+            min_link_gbps = link,
+        )
+        for sm, free, link in (
+            (89, (11 * 1024, _KV_LEND_FREE_MIB[1]), None),
+            (120, _QWEN4_IQ3_12GB_FREE_MIB, _PCIE_4_X8_GBPS),
+        )
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -19012,7 +19025,12 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1" and _qwen4_step_kernels(cmd, env)
+    # Timed here with UD-Q4_K_XL only.
+    return (
+        not _is_qwen4_iq3_xxs(cmd)
+        and env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
+        and _qwen4_step_kernels(cmd, env)
+    )
 
 
 _QWEN4_STEP_CARDS = (
@@ -19238,6 +19256,7 @@ _PIN_OPT_INS = (
             if row.graph_reserve_mib
             else (),
             cuda_sms = row.cuda_sms,
+            min_link_gbps = row.min_link_gbps,
             markers = (row.beside.encode(),) if row.beside else (),
             hip_archs = row.hip_archs,
             backends = frozenset({"rocm" if row.hip_archs else "cuda"}),
@@ -19760,7 +19779,7 @@ _PIN_OPT_INS = (
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = _qwen4_iq3_xxs_prompts,
         host = _x86_64_linux,
-        free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
+        free_mib = _QWEN4_IQ3_12GB_FREE_MIB,
         cuda_sms = frozenset({89}),
     ),
     # RTX 5060 Ti. Held to 10,600 / 11,705 MiB free, Q4: 8K prompts 1.38x / 1.25x. 15,900 MiB free, IQ3: 1.30x.
@@ -19779,6 +19798,7 @@ _PIN_OPT_INS = (
         )
         for when, free_mib, sms, rows in (
             (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
+            (_qwen4_iq3_xxs_prompts, _QWEN4_IQ3_12GB_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
         )
@@ -55443,7 +55463,33 @@ class LlamaCppBackend:
                                 + _cc_bytes(ctx, _res_n)
                             ) / (1024 * 1024)
 
+                        _res_graph_room_mib = (
+                            _QWEN4_WIN_GRAPH_ROOM_MIB
+                            if _sysmem_fallback  # Windows CUDA only
+                            and _res_arch == "qwen4exp"
+                            and _qwen4_vk_quant(gguf_path or model_path) == "q4"
+                            and (cache_type_kv or "").lower() == "q8_0"
+                            and len(_res_on) == 1
+                            and not _res_ext_default
+                            and not explicit_ctx
+                            and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+                            and not any(
+                                str(os.environ.get(name) or "").strip()
+                                for name in _CTX_OVERRIDE_ENVS
+                            )
+                            and n_parallel == 1
+                            and not mmproj_size
+                            and float(total_by_idx.get(_res_on[0][0]) or 0)
+                            >= _QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB
+                            and not _env_switch_off(_QWEN4_WIN_GRAPH_ROOM_ENV)
+                            else 0
+                        )
                         _res_before_mib = _res_footprint_mib(0, effective_ctx)
+                        if _res_graph_room_mib and (
+                            _res_before_mib - _res_footprint_mib(0, int(effective_ctx * 0.95))
+                            < _res_graph_room_mib
+                        ):
+                            _res_graph_room_mib = 0  # would cost more than about 5% of the context
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
@@ -55520,7 +55566,7 @@ class LlamaCppBackend:
                                 _res_on
                                 and ctx > 0
                                 and self._can_estimate_kv()
-                                and _res_need_mib <= _res_budget_mib
+                                and _res_need_mib + _res_graph_room_mib <= _res_budget_mib
                                 and _res_free_mib - _res_need_mib
                                 >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
                                 and _res_each_card_fits

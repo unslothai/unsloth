@@ -66,6 +66,7 @@ import {
 } from "@/features/native-intents";
 import { useImageCrop } from "@/hooks/use-image-crop";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildImagesTourSteps } from "./tour";
 import { Button } from "@/components/ui/button";
@@ -693,13 +694,15 @@ import {
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 function withEngagedFamily(
-  { repoId, kind, filename, textEncoderFiles, vaeFile }: RememberedImageModel,
-  status: Pick<DiffusionStatus, "resolved">,
+  { repoId, kind, filename, displayRepoId, textEncoderFiles, vaeFile }: RememberedImageModel,
+  status: Pick<DiffusionStatus, "resolved" | "display_repo_id">,
 ): RememberedImageModel {
   const family = explicitFamily(resolvedFamilyOverrideSelection(status.resolved?.family_override));
+  const name = displayRepoId ?? status.display_repo_id;
   return {
     repoId,
     kind,
+    ...(name ? { displayRepoId: name } : {}),
     ...(filename ? { filename } : {}),
     ...(family ? { familyOverride: family } : {}),
     ...(textEncoderFiles?.length ? { textEncoderFiles } : {}),
@@ -1797,7 +1800,7 @@ export function ImagesPage({
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
   const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
-  const [snapback, setSnapback] = usePersistedToggle("unsloth_images_snapback");
+  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked();
@@ -1851,6 +1854,7 @@ export function ImagesPage({
     sizeChosen.current = false;
   }, []);
   const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
+  const restoredFrom = useRef<GalleryImage | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
     if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
@@ -1985,7 +1989,7 @@ export function ImagesPage({
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_images_live_preview_off");
   const livePreview = !livePreviewOff;
   const [draftFirst, setDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
-  const [fastCfgOn, setFastCfgOn] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
+  const [fastCfgOn, setFastCfgOn, showFastCfg] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
   // A restored recipe's Fast CFG stop, sent until the switch is touched; null means the preset's.
   const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
   const changeFastCfg = useCallback(
@@ -2107,6 +2111,15 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision } = useRestoredPrecision(
+    { transformerQuant, textEncoderQuant },
+    (choice) => {
+      setTransformerQuant(choice.transformerQuant);
+      setTextEncoderQuant(choice.textEncoderQuant);
+    },
+    status,
+    ggufQuantLabel,
+  );
   const isOwner = useIsAccountOwner();
   const [swapSetting, setSwapSetting] = useState<ChatImageSwapSetting | null>(null);
   const [savingSwap, setSavingSwap] = useState(false);
@@ -2669,6 +2682,19 @@ export function ImagesPage({
   const samplerOptions = (!external && status?.loaded ? status.samplers : null) ?? NO_SAMPLERS;
   const sdCaps = (!external && status?.loaded ? status.sd_controls : null) ?? null;
   // Keyed by checkpoint, since community SDXL files all share the SDXL base repo.
+  const residentKey = status?.loaded ? `${status.repo_id}|${status.gguf_filename}|${status.model_kind}` : "";
+  useEffect(() => {
+    const from = restoredFrom.current;
+    if (!residentKey || !from) return;
+    if (from.model_kind !== "connection" && recipeModelToReload(from, status, ggufQuantLabel) === null) return;
+    restoredFrom.current = null;
+    setRestoredSampler(null);
+    showFastCfg(null);
+    setFastCfgEnd(null);
+    showSnapback(null);
+    setDetailerOptionsState(readDetailerOptions());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- residentKey stands for the status
+  }, [residentKey]);
   const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
   const samplerChoice = normalizeSamplerChoice(
     samplerOptions,
@@ -3063,16 +3089,20 @@ export function ImagesPage({
       sampler: image.sampler ?? DEFAULT_SAMPLER,
       scheduleType: image.schedule_type ?? AUTOMATIC_SCHEDULE,
     };
-    if (samplerOptions.length > 0) changeSamplerChoice(restoredChoice);
+    // Another model's picture must not change the sampler the loaded model keeps.
+    if (samplerOptions.length > 0 && recipeModelToReload(image, status, ggufQuantLabel) === null) changeSamplerChoice(restoredChoice);
     else setRestoredSampler(restoredChoice);
     setSdChoice(sdControlsFromRecipe(image));
     // Restore the base batch seed, or a batched replay advances the derived seed again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    restoredFrom.current = image;
     if (via === "restore" && image.model_kind !== "connection") {
-      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
-      if (precision) setTransformerQuant(precision);
-      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
-      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+      // MLX picks its own precision; an explicit one would load without MLX.
+      const mlx = image.engine === "mlx";
+      showPrecisionOf(image, {
+        transformerQuant: mlx ? null : clipPrecisionSelection(image.transformer_quant, image.model_kind),
+        textEncoderQuant: mlx ? null : clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind),
+      });
     }
     // Hires fix records the output size; Width/Height take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
@@ -3090,7 +3120,7 @@ export function ImagesPage({
     setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
     const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
-    setFastCfgOn(restoredFastCfgEnd !== null);
+    showFastCfg(restoredFastCfgEnd !== null);
     setFastCfgEnd(restoredFastCfgEnd);
     const m = matchAspect(restored.width, restored.height);
     setAspect(m.key);
@@ -3113,7 +3143,7 @@ export function ImagesPage({
     if (typeof image.upscale === "number") setUpscaleFactor(image.upscale);
     const detail = restoredDetailer(image);
     setDetailerOn(detail.enabled);
-    if (detail.enabled) setDetailerOptions({ ...readDetailerOptions(), ...detail.options });
+    if (detail.enabled) setDetailerOptionsState({ ...readDetailerOptions(), ...detail.options });
     const maskOptions = restoredInpaintMaskOptions(image);
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
@@ -3129,7 +3159,7 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
-    if (reopened === "edit") setSnapback(typeof image.snapback === "boolean");
+    if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
@@ -3183,7 +3213,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -4016,8 +4046,7 @@ export function ImagesPage({
     handledFailedLoadReseed.current = failedLoadReseed;
     const action = reseedAction(status, record != null, afterFailedLoad);
     if (action === "auto") {
-      setTransformerQuant("auto");
-      setTextEncoderQuant("auto");
+      reseedPrecision({ transformerQuant: "auto", textEncoderQuant: "auto" }, afterFailedLoad);
       setMemoryMode("auto");
       setAttentionBackend("auto");
       setInt8Attention("auto");
@@ -4033,14 +4062,13 @@ export function ImagesPage({
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (quant) setTransformerQuant(quant);
     const encoder = resolvedSelectValue(record.text_encoder_quant, (v) =>
       // "off" maps to Dense, NOT Default, or a pinned Dense would silently take the family scheme.
       (["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const).find(
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (encoder) setTextEncoderQuant(encoder);
+    reseedPrecision({ transformerQuant: quant, textEncoderQuant: encoder }, afterFailedLoad);
     const memory = resolvedSelectValue(record.memory_mode, (v) =>
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
     );
@@ -4072,13 +4100,19 @@ export function ImagesPage({
   );
 
   const currentLoadAdvanced = useCallback(
-    (repoId: string, familyOverrideRequired = true, preserveSelection = false): LoadAdvanced => {
+    (
+      repoId: string,
+      familyOverrideRequired = true,
+      preserveSelection = false,
+      file?: { filename?: string | null; displayRepoId?: string },
+    ): LoadAdvanced => {
       const baked = bakedLorasFor(repoId, preserveSelection);
+      const precision = precisionFor(repoId, file?.filename, file?.displayRepoId);
       return {
         cpu_offload: cpuOffload,
         speed_mode: speedMode === "auto" ? undefined : speedMode,
-        transformer_quant: transformerQuant === "auto" ? undefined : transformerQuant,
-        text_encoder_quant: textEncoderQuant === "auto" ? undefined : textEncoderQuant,
+        transformer_quant: precision.transformerQuant === "auto" ? undefined : precision.transformerQuant,
+        text_encoder_quant: precision.textEncoderQuant === "auto" ? undefined : precision.textEncoderQuant,
         attention_backend: attentionBackend === "auto" ? undefined : attentionBackend,
         // The backend reads "auto" as no per-load override.
         int8_attention: int8Attention,
@@ -4104,8 +4138,7 @@ export function ImagesPage({
       bakedLorasFor,
       cpuOffload,
       speedMode,
-      transformerQuant,
-      textEncoderQuant,
+      precisionFor,
       attentionBackend,
       int8Attention,
       loraFuse,
@@ -4179,7 +4212,7 @@ export function ImagesPage({
       // Snapshot first: a load that fails to START leaves the previous model resident.
       const prevLastLoad = lastLoad.current;
       // torchao int8/fp8 takes adapters only at load time, so a reload must keep the LoRA selection.
-      const picked = pinned ?? currentLoadAdvanced(repoId);
+      const picked = pinned ?? currentLoadAdvanced(repoId, true, false, opts);
       const advanced = nativeLoadAdvanced(
         picked,
         engineFor(repoId, opts, picked),
@@ -4602,7 +4635,7 @@ export function ImagesPage({
               vae_file: picked.vaeFile || undefined,
             }
           : a;
-      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
+      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired, false, opts));
       // Plan retired FLUX.3 copies: only the backend knows if one is complete.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
@@ -4809,7 +4842,7 @@ export function ImagesPage({
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
       if (!meta.ggufFilename) return null;
       const opts = { kind: "gguf", filename: meta.ggufFilename } as const;
-      const advanced = currentLoadAdvanced(repoId, false);
+      const advanced = currentLoadAdvanced(repoId, false, false, opts);
       const { files } = componentFilesForModel(
         { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() },
         componentFieldsOwner.current,
@@ -4858,7 +4891,6 @@ export function ImagesPage({
     ): Promise<boolean> => {
       const downloadOnly = modelSelectionAction === "download";
       const token = downloadOnly ? 0 : pickGuard.claim();
-      const downloadSnapshot = downloadOnly ? currentLoadAdvanced(repoId, false) : undefined;
       const isCurrent = () => isMounted.current &&
         (downloadOnly || pickGuard.holds(token));
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
@@ -4889,7 +4921,14 @@ export function ImagesPage({
           }
         },
         load: (filename) =>
-          loadOrStage(repoId, { kind: "gguf", filename }, source, token, false, downloadSnapshot),
+          loadOrStage(
+            repoId,
+            { kind: "gguf", filename },
+            source,
+            token,
+            false,
+            downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename }) : undefined,
+          ),
       });
     },
     [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, revertPick],
@@ -5009,7 +5048,7 @@ export function ImagesPage({
     }
     const files = pickComponentFiles({ repoId: l.repoId, kind: l.kind, filename: l.filename });
     void handleLoad(l.repoId, opts, {
-      ...currentLoadAdvanced(l.repoId, true, keepLoras),
+      ...currentLoadAdvanced(l.repoId, true, keepLoras, l),
       text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
       vae_file: files.vaeFile || undefined,
     }, undefined, true);
@@ -5019,6 +5058,7 @@ export function ImagesPage({
     reapplyLoad(false);
   }, [reapplyLoad]);
 
+  // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",
@@ -5026,8 +5066,7 @@ export function ImagesPage({
     settings: {
       cpuOffload,
       speedMode,
-      transformerQuant,
-      textEncoderQuant,
+      ...residentPrecision,
       attentionBackend,
       int8Attention,
       loraFuse,
@@ -6478,9 +6517,9 @@ export function ImagesPage({
     const recalled = recalledComponentFiles(rememberedModel);
     const started = await handleLoad(
       rememberedModel.repoId,
-      { kind: rememberedModel.kind, filename: rememberedModel.filename },
+      { kind: rememberedModel.kind, filename: rememberedModel.filename, displayRepoId: rememberedModel.displayRepoId },
       {
-        ...currentLoadAdvanced(rememberedModel.repoId, false, true),
+        ...currentLoadAdvanced(rememberedModel.repoId, false, true, rememberedModel),
         family_override: rememberedModel.familyOverride,
         text_encoder_file: recalled.textEncoderFiles,
         vae_file: recalled.vaeFile,

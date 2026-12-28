@@ -4130,6 +4130,44 @@ def _torchao_apply(
 _torchao_apply.__name__ = "_apply"
 
 
+class _Float8TensorLinearAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        from ..kernels.fp8 import fp8_linear_onto
+        from ..kernels.utils import _fp8_add_operands
+
+        ctx.weight = weight
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, X, codes, scale, product = torch.bfloat16)
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = dY @ ctx.weight.dequantize().to(dY.dtype) if ctx.needs_input_grad[1] else None
+        return dY, dX, None
+
+
+def _float8_tensor_lora_add(self, x):
+    from ..kernels.fp8 import fp8_linear_onto
+    from ..kernels.utils import _fp8_add_operands
+
+    weight = self.weight
+    if (
+        weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or _fp8_add_operands(weight, None) is None
+    ):
+        return None
+
+    def add(delta):
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _Float8TensorLinearAdd.apply(delta, x, weight)
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, x, codes, scale, product = torch.bfloat16)
+
+    return add
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4152,6 +4190,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         ):
             forward = types.MethodType(_float8_tensor_linear_forward, module)
             setattr(module, forward_slot(module), forward)
+            if isinstance(getattr(weight, "data", weight), Float8Tensor):
+                module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
