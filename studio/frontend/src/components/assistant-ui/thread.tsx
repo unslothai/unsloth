@@ -466,9 +466,7 @@ import {
   markChatThreadDeleted,
   type PromptQueueRunFailedEventDetail,
   type PromptQueueStopEventDetail,
-  dictationFailed,
-  dictationProducedClip,
-  dictationProducedTranscript,
+  currentDictationOutcome,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
   type PromptQueueUIItemStatus,
@@ -5582,8 +5580,11 @@ const Composer: FC<{
     }
   }, []);
 
-  const sendAfterDictationRef = useRef(false);
-  const heldTextRef = useRef<string | null>(null);
+  const sendAfterDictationRef = useRef<{
+    id: string;
+    outcome: ReturnType<typeof currentDictationOutcome>;
+    heldText?: string;
+  } | null>(null);
 
   const cancelQueuedSend = useCallback(() => {
     if (pendingSendRef.current) cancelReplyRef.current?.();
@@ -5591,8 +5592,7 @@ const Composer: FC<{
     pendingSendRef.current = false;
     pendingFollowUpBehaviorRef.current = "queue";
     setPendingSend(false);
-    sendAfterDictationRef.current = false;
-    heldTextRef.current = null;
+    sendAfterDictationRef.current = null;
     dismissWaitToast();
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
@@ -6046,7 +6046,6 @@ const Composer: FC<{
   }, []);
   usePublishedFrame(composerEl);
   const dictationBaseTextRef = useRef("");
-  const dictationComposerRef = useRef("");
   useEffect(() => {
     setIsWritingExpanded(false);
   }, [composerIdentity]);
@@ -6156,8 +6155,7 @@ const Composer: FC<{
     };
   }, [chatActive, composerIdentity]);
   const sendAfterDictation = useCallback(() => {
-    sendAfterDictationRef.current = true;
-    dictationComposerRef.current = composerIdentity;
+    sendAfterDictationRef.current = { id: composerIdentity, outcome: currentDictationOutcome() };
     aui.composer().stopDictation();
   }, [aui, composerIdentity]);
 
@@ -6245,46 +6243,36 @@ const Composer: FC<{
     if (isDictating) {
       if (wasDictatingRef.current) return;
       wasDictatingRef.current = true;
-      sendAfterDictationRef.current = false;
-      heldTextRef.current = null;
+      sendAfterDictationRef.current = null;
       dictationBaseTextRef.current = aui.composer().getState().text;
       return;
     }
     wasDictatingRef.current = false;
-    if (!sendAfterDictationRef.current) return;
-    const text = composerText;
+    const pending = sendAfterDictationRef.current;
+    if (!pending) return;
+    const { outcome, heldText } = pending;
     const sendable =
-      !dictationFailed() &&
+      !outcome.failed &&
+      (heldText === undefined || heldText === composerText) &&
       shouldSubmitDictation({
-        originComposer: dictationComposerRef.current,
+        originComposer: pending.id,
         currentComposer: composerIdentity,
-        producedTranscript: dictationProducedTranscript(),
+        producedTranscript: outcome.transcript,
         producedClip: clipStillAttached(
-          dictationProducedClip(),
+          outcome.clip,
           aui.composer().getState().attachments,
         ),
         baseText: dictationBaseTextRef.current,
-        text,
+        text: composerText,
       });
-    if (!sendable) {
-      sendAfterDictationRef.current = false;
-      heldTextRef.current = null;
+    if (sendable && (dictationBlocked || settingsBlocked ||
+      (splitOpen && useChatRuntimeStore.getState().threadScopedSettingsPending))) {
+      pending.heldText = composerText;
       return;
     }
-    if (dictationBlocked) {
-      // The hold lasts only for the transcript it was pressed for; an edit hands control back.
-      if (heldTextRef.current === null) {
-        heldTextRef.current = text;
-      } else if (heldTextRef.current !== text) {
-        sendAfterDictationRef.current = false;
-        heldTextRef.current = null;
-      }
-      return;
-    }
-    sendAfterDictationRef.current = false;
-    heldTextRef.current = null;
-    formRef.current?.requestSubmit();
-  }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
+    sendAfterDictationRef.current = null;
+    if (sendable) formRef.current?.requestSubmit();
+  }, [isDictating, aui, composerIdentity, dictationBlocked, composerText, settingsBlocked, splitOpen]);
 
   const focusSubmit = useRef<{ id: string; text: string; intent: ComposerSubmitIntent } | null>(null);
   useEffect(() => {

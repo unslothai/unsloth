@@ -724,6 +724,7 @@ export {
 } from "./hooks/use-chat-projects";
 export { subscribeDictationLevel } from "./adapters/dictation-level";
 export {
+  currentDictationOutcome,
   dictationFailed,
   dictationProducedClip,
   dictationProducedTranscript,

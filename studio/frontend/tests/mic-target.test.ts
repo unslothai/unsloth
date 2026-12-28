@@ -136,7 +136,7 @@ test("a held stop-and-send drops the clip once it is removed from the composer",
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /producedClip: clipStillAttached\(\s*dictationProducedClip\(\),\s*aui\.composer\(\)\.getState\(\)\.attachments,\s*\)/,
+    /producedClip: clipStillAttached\(\s*outcome\.clip,\s*aui\.composer\(\)\.getState\(\)\.attachments,\s*\)/,
   );
 });
 
