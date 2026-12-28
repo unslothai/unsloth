@@ -4905,6 +4905,14 @@ _STR = r"""\s*(?:'[^']*'|"[^"]*")\s*"""
 _CONST = r"""\s*(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|none|True|False|None)\s*"""
 _CONSTANT_SEQUENCE_RE = re.compile(rf"(?:{_STR}(?:,{_STR})*,?)?\s*")
 _CONSTANT_MAPPING_RE = re.compile(rf"(?:{_STR}:{_CONST}(?:,{_STR}:{_CONST})*,?)?\s*")
+# A copy of the request's level, with at most a constant for when it is unset.
+_EFFORT_IS_SET = r"reasoning_effort(?:\s+is\s+(?:defined|string|not\s+none))?"
+_EFFORT_COPY = (
+    rf"\s*reasoning_effort\s*(?:\|\s*default\s*\({_CONST}(?:,{_CONST})?\)\s*"
+    rf"|if\s+{_EFFORT_IS_SET}(?:\s+and\s+{_EFFORT_IS_SET})*\s+else\b{_CONST})?-?%\}}"
+)
+_EFFORT_COPY_RE = re.compile(_EFFORT_COPY)
+_EFFORT_COPY_NAME_RE = re.compile(r"\{%-?\s*set\s+([A-Za-z_]\w*)\s*=" + _EFFORT_COPY)
 
 
 def _literal_members(literal: str, is_mapping_or_set: bool) -> Optional[list]:
@@ -4950,9 +4958,25 @@ def _set_variable_members(chat_template: str, name: str, before: int) -> Optiona
     return _literal_members(found.group(1) if found.group(1) is not None else found.group(2), False)
 
 
+def _name_effort_copies(chat_template: str) -> str:
+    """NemoChonk checks `effort`, set from reasoning_effort: name the original so the guard is found."""
+    names = {found.group(1) for found in _EFFORT_COPY_NAME_RE.finditer(chat_template)}
+    if not names:
+        return chat_template
+
+    def original(use):
+        start = _assigned_value_start(chat_template, use.group(1), use.start())
+        copied = start is not None and _EFFORT_COPY_RE.match(chat_template, start)
+        return "reasoning_effort" if copied else use.group(0)
+
+    checked = rf"(?<![\w.])({'|'.join(sorted(names))})(?=\s+(?:not\s+)?in\b|\s+is\b)"
+    return re.sub(checked, original, chat_template)
+
+
 @functools.lru_cache(maxsize = 16)
 def _reasoning_effort_guard(chat_template: str):
     """("allow"/"deny", levels) for a raising list; ("unknown", ()) if its set is unreadable; else (None, ())."""
+    chat_template = _name_effort_copies(chat_template)
     scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
     unknown, denied = False, None
     for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
