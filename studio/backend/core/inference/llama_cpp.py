@@ -19126,6 +19126,39 @@ _QWEN4_STEP_CARDS = (
 )
 
 
+# RTX 50 (120), timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
+_QWEN4_STEP_RTX50_KERNELS = (
+    "GGML_CUDA_Q8_1_ONCE",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    # The block selection past 2,048 tokens of chat, and the projections beside it.
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
+_QWEN4_PROJECTIONS_CTX = 300_000
+_QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
+
+
+def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
+    return (
+        not _is_wsl()
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and not _moe_cache_on(cmd, env)
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+def _qwen4_projections_beside_selection(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # With 16-bit K/V it holds 0.8 MiB per 1,024 tokens of context: UD-IQ3_XXS at 520,960 fell to 137 MiB free.
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return _qwen4_step_kernels_whole(cmd, env) and (
+        not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
+        or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
+    )
+
+
 def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_step_kernels(cmd, env) and _argv_moe_cache_auto(cmd)
 
@@ -20621,6 +20654,41 @@ _PIN_OPT_INS = (
                     None,
                 )
                 for name in _QWEN4_STEP_EXPERT_KERNELS
+            ),
+            *(
+                (
+                    name,
+                    globs,
+                    requires,
+                    when,
+                    frozenset({120}),
+                    _QWEN4_STEP_RTX50_FREE_MIB,
+                )
+                for name, globs, requires, when in (
+                    *(
+                        (
+                            n,
+                            _GGML_CUDA_LIB_GLOBS,
+                            (),
+                            _qwen4_projections_beside_selection
+                            if n == "GGML_CUDA_MIXER_STREAM_PAD"
+                            else _qwen4_step_kernels_whole,
+                        )
+                        for n in _QWEN4_STEP_RTX50_KERNELS
+                    ),
+                    (
+                        _RS_PENDING_FIRST_ENV,
+                        _LLAMA_LIB_GLOBS,
+                        (),
+                        _qwen4_state_copies_joined(_qwen4_step_kernels_whole),
+                    ),
+                    (
+                        _CUDA_GET_ROWS_JOIN_ENV,
+                        _GGML_CUDA_LIB_GLOBS,
+                        (_RS_PENDING_FIRST_ENV,),
+                        _qwen4_state_copies_joined(_qwen4_step_kernels_whole),
+                    ),
+                )
             ),
             (
                 _MOE_CACHE_IDS_IN_PLACE_ENV,
