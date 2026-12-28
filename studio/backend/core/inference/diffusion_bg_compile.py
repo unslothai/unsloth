@@ -413,9 +413,17 @@ def _holds_lock(frame: Any) -> bool:
 
 
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
-# Not dynamo's eval_frame: Python that its cache lookup calls runs under the lock of the compiled code it checks.
-_FREEZE_INSIDE = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
-_GUARDS_MODULE = "torch._dynamo.guards"
+_FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
+# Beside a compile of a later size, compiled pictures run too. A guard check locks the code it checks: frozen in one,
+# every picture of a compiled size would hang. Python that dynamo's cache lookup calls has only eval_frame below it.
+_FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
+
+
+def _checks_guards(frame: Any) -> bool:
+    if frame.f_globals.get("__name__") != "torch._dynamo.guards":
+        return False
+    code = frame.f_code
+    return code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname
 
 
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
@@ -447,6 +455,7 @@ def _freeze_tool() -> Optional[int]:
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
+                _checks_guards,
                 _holds_lock,
                 _lock_spans,
                 _compile_lock_owned,
@@ -496,21 +505,21 @@ def _frame_refusal(frame: Any) -> Optional[str]:
     for deny in _FREEZE_DENY_MODULES:
         if name == deny or name.startswith(deny + "."):
             return name
-    if name == _GUARDS_MODULE:
-        code = frame.f_code
-        # A guard check locks the compiled code: frozen in it, every picture of an already compiled size would hang.
-        if code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname:
-            return f"{name}:{code.co_name}"
     if name.startswith(_STUDIO_ROOTS) and _holds_lock(frame):
         return f"{name}:{frame.f_code.co_name}"
     return None
 
 
-def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
+def _freeze_refusal(
+    frame: Any,
+    memo: Optional[dict] = None,
+    later: bool = False,
+) -> Optional[str]:
     """None when the compile thread may park at frame, else why not; memo caches per-frame verdicts."""
     chain = []
     depth = 0
     run_code = BackgroundCompile._run.__code__
+    roots = _FREEZE_INSIDE_LATER if later else _FREEZE_INSIDE
     refusal: Optional[str] = None
     inside = False
     f = frame
@@ -533,9 +542,9 @@ def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
         depth += 1
     for g in reversed(chain):
         if refusal is None:
-            refusal = _frame_refusal(g)
+            refusal = "a guard check" if later and _checks_guards(g) else _frame_refusal(g)
         if not inside:
-            inside = (g.f_globals.get("__name__") or "").startswith(_FREEZE_INSIDE)
+            inside = (g.f_globals.get("__name__") or "").startswith(roots)
         if memo is not None:
             memo[id(g)] = (g, refusal, inside)
     if refusal is None and not inside:
@@ -1705,7 +1714,7 @@ class BackgroundCompile:
         memo = self._frame_memo
         if len(memo) > 200_000:
             memo.clear()
-        why = _freeze_refusal(frame, memo)
+        why = _freeze_refusal(frame, memo, self.later)
         if why is not None:
             self._refusals[why] = self._refusals.get(why, 0) + 1
             return

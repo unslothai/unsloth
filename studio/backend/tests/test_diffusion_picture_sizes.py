@@ -168,10 +168,28 @@ def test_a_compile_never_stops_inside_a_guard_check():
     nested = "def run():\n    def fn(x):\n        return sys._getframe()\n    return fn(1)"
     checks = "def check(x):\n    return sys._getframe()\nrun = lambda: check(1)"
     plain = "def run():\n    return sys._getframe()"
-    assert bg._frame_refusal(frame_in("torch._dynamo.guards", nested))
-    assert bg._frame_refusal(frame_in("torch._dynamo.guards", checks))
-    assert bg._frame_refusal(frame_in("torch._dynamo.guards", plain)) is None
-    assert not "torch._dynamo.eval_frame".startswith(bg._FREEZE_INSIDE)
+    assert bg._checks_guards(frame_in("torch._dynamo.guards", nested))
+    assert bg._checks_guards(frame_in("torch._dynamo.guards", checks))
+    assert not bg._checks_guards(frame_in("torch._dynamo.guards", plain))
+
+    def stack(*names):
+        frame = SimpleNamespace(
+            f_globals = {"__name__": bg.__name__}, f_code = bg.BackgroundCompile._run.__code__
+        )
+        for name, code in names:
+            frame = SimpleNamespace(f_globals = {"__name__": name}, f_code = code, f_back = frame)
+        return frame
+
+    check = frame_in("torch._dynamo.guards", nested).f_code
+    run, other = stack.__code__, ("torch._dynamo.eval_frame", stack.__code__)
+    trace = stack(other, ("torch._dynamo.convert_frame", run))
+    lookup = stack(other, ("torch.nn.modules.module", run))  # what a guard calls: no convert_frame
+    assert bg._freeze_refusal(trace, None, True) is None
+    assert bg._freeze_refusal(lookup, None, True) == "outside the compile"
+    inside = stack(other, ("torch._dynamo.convert_frame", run), ("torch._dynamo.guards", check))
+    assert bg._freeze_refusal(inside, None, True) == "a guard check"
+    # A first compile has only uncompiled pictures beside it: it stops where it did.
+    assert bg._freeze_refusal(lookup) is None and bg._freeze_refusal(inside) is None
 
 
 def test_a_size_whose_compile_failed_stays_uncompiled_and_the_others_compiled(unet):
