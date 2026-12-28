@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 STUDIO_DIR = PACKAGE_ROOT / "studio"
@@ -733,7 +734,7 @@ def _windows_refuses(
 
     # Swap the module's os, never os.name: pathlib reads os.name at runtime.
     monkeypatch.setattr(core, "os", FakeOs())
-    monkeypatch.setattr(core.time, "sleep", waits.append)
+    monkeypatch.setattr(core.time, "sleep", own_thread_sleep(waits.append))
     return waits
 
 
@@ -774,7 +775,7 @@ def test_ctrl_c_while_waiting_puts_the_old_install_back(monkeypatch, tmp_path):
     def ctrl_c(_delay):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(core.time, "sleep", ctrl_c)
+    monkeypatch.setattr(core.time, "sleep", own_thread_sleep(ctrl_c))
     with pytest.raises(KeyboardInterrupt):
         core.swap_into_place(staged_root, install_dir)
     assert (install_dir / "version").read_text() == "old"

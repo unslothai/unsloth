@@ -28,6 +28,7 @@ export interface AddChoice {
   icon: IconSvgElement;
   blocked?: string | true;
   apart?: boolean;
+  onPick?: () => void;
   file?: { accept: string; onFile: (file: File) => void };
   grid?: {
     title: string;
@@ -63,8 +64,9 @@ export function AddMenu({
   const grid = opened ? opened.grid : undefined;
   const focusPrompt = () => promptBox(button.current)?.focus();
 
-  const pick = ({ id, file, grid }: AddChoice) => {
-    if (grid) next.current = id;
+  const pick = ({ id, file, grid, onPick }: AddChoice) => {
+    if (onPick) onPick();
+    else if (grid) next.current = id;
     else if (file && input.current) {
       read.current = file.onFile;
       input.current.accept = file.accept;

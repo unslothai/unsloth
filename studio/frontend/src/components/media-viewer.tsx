@@ -18,6 +18,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useEffect, useRef, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import {
   Dialog,
   DialogClose,
@@ -44,6 +45,7 @@ import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
 import { MediaTitle } from "./media-title";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
+import "@/features/create/create.css";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
@@ -102,7 +104,7 @@ export function ScaleMenu({
   fitScale,
   onChange,
   className,
-  contentClassName,
+  contentClassName = "unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu",
   floating = false,
 }: {
   value: MediaZoom;
@@ -159,10 +161,11 @@ function lightboxInset(rail: boolean, bar: boolean): MediaInset {
   const rem = (Number.parseFloat(root.fontSize) || 16) * (Number.parseFloat(root.getPropertyValue("--ui-space-scale")) || 1);
   const phone = window.innerWidth < 640;
   const side = phone ? 12 : 7 * rem;
+  const low = window.innerHeight < 480;
   return {
-    top: (bar ? 4.75 : 6.5) * rem,
+    top: (low ? 3.75 : bar ? 4.75 : 6.5) * rem,
     right: side,
-    bottom: ((phone && rail ? 6.5 : bar ? 1.5 : 4.5) + (bar ? 8 : 0)) * rem,
+    bottom: low ? (bar ? 6.75 : 1) * rem : ((phone && rail ? 6.5 : bar ? 1.5 : 4.5) + (bar ? 8 : 0)) * rem,
     left: rail && !phone ? 10 * rem : side,
   };
 }
@@ -243,7 +246,6 @@ export function MediaViewer({
   tools,
   extra,
   moreItems,
-  compact = false,
   onKeyDown,
   focusDialog = false,
   flush = false,
@@ -270,7 +272,6 @@ export function MediaViewer({
   tools?: ReactNode;
   extra?: ReactNode;
   moreItems?: ReactNode;
-  compact?: boolean;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   // Opens with no control focused, for a body that takes the focus once it has loaded.
   focusDialog?: boolean;
@@ -424,7 +425,7 @@ export function MediaViewer({
               event.preventDefault();
               setRenaming(true);
             }}
-            className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-56"
+            className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
           >
             {moreItems && (
               <>
@@ -587,7 +588,7 @@ export function MediaViewer({
               "top-[var(--studio-window-chrome-top,0px)] right-0 bottom-0 left-0 flex h-auto max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] w-auto max-w-none translate-none flex-col gap-0 overflow-hidden rounded-none bg-transparent p-0 ring-0 duration-150 sm:max-w-none max-sm:h-auto"
             : cn(
                 "flex max-w-none flex-col gap-0 overflow-hidden rounded-3xl p-0 sm:max-w-none",
-                compact ? "w-[min(92vw,820px)] max-sm:h-auto" : "h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] w-[min(92vw,1200px)]",
+                "h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] w-[min(92vw,1200px)]",
               )
         }
       >
@@ -652,11 +653,15 @@ export function MediaViewer({
             {footer && (
               <div
                 className={cn(
-                  "pointer-events-none absolute inset-x-0 z-20 mx-auto w-full max-w-172 px-3",
+                  "pointer-events-none absolute inset-x-0 z-20 mx-auto max-w-172 px-3",
                   rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4",
                 )}
               >
-                <div className="pointer-events-auto flex w-full items-center gap-4 rounded-[20px] bg-card p-3 pl-5 text-foreground shadow-[var(--composer-shadow,0_0_0_1px_var(--border))] max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:pl-3">
+                <div
+                  data-viewer-footer=""
+                  className="pointer-events-auto flex w-full items-center gap-4 rounded-[20px] bg-card p-3 pl-5 text-foreground shadow-[var(--composer-shadow,0_0_0_1px_var(--border))] max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:pl-3"
+                >
+                  <ClearCornerCards of="[data-viewer-footer]" />
                   {footer}
                 </div>
               </div>
@@ -702,8 +707,8 @@ export function MediaViewer({
           </>
         ) : (
           <>
-            <div className={cn("flex items-center gap-2 py-3 pl-6 pr-4", compact && "max-sm:flex-wrap max-sm:pl-4")}>
-              <div className={cn("min-w-0 flex-1", compact && "max-sm:basis-full")}>
+            <div className="flex items-center gap-2 py-3 pl-6 pr-4">
+              <div className="min-w-0 flex-1">
                 <MediaTitle title={title} editing={renaming} onEditing={setRenaming} onRename={onRename} className="text-ui-15 font-medium" />
                 <DialogDescription className="mt-0.5 truncate text-ui-13">
                   {meta}

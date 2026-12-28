@@ -45,7 +45,7 @@ from core.tool_healing import (
     parse_tool_calls_from_text as _parse_text,
 )
 
-parse_tool_calls_from_text = partial(_parse_text, client_calls = True, skip_unread = False)
+parse_tool_calls_from_text = partial(_parse_text, client_calls = True)
 
 # A loop-only marker here would buffer a streamed call as prose without promoting it.
 _HEAL_SIGNALS = (
@@ -990,11 +990,8 @@ class StreamToolCallHealer:
         skip_leading_think: bool = False,
         prefilled_thought_closers: tuple[str, ...] = (),
         only_at_end: bool = False,
-        asks_again: bool = False,
     ) -> None:
-        """only_at_end: the server sends real calls, so a call with text after it is an example.
-        asks_again: the caller's own loop asks for an unreadable call again, a client could not."""
-        self._asks_again = asks_again
+        """only_at_end: the server sends real calls, so a call with text after it is an example."""
         self._only_at_end = only_at_end
         self._at_end: list = []
         self._allowed = set(allowed_tools)
@@ -1134,7 +1131,6 @@ class StreamToolCallHealer:
                     id_offset = self._id_offset,
                     allow_incomplete = False,
                     with_spans = True,
-                    skip_unread = self._asks_again,
                 )
                 if may_parse
                 else ([], [])
@@ -1241,7 +1237,6 @@ class StreamToolCallHealer:
             id_offset = self._id_offset,
             allow_incomplete = True,
             with_spans = True,
-            skip_unread = self._asks_again,
         )
         events: list = []
         pos = 0

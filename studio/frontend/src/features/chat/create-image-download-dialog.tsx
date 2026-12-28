@@ -32,7 +32,6 @@ import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { toast } from "@/lib/toast";
 import {
   useDiffusionPickToast,
-  usePickToastProgress,
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -199,7 +198,7 @@ export function CreateImageDownloads() {
     wasEnabled: boolean;
   } | null>(null);
 
-  const { stage, progress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       const done = staged.current;
@@ -220,7 +219,6 @@ export function CreateImageDownloads() {
       pickToast.dismiss(done?.toastId);
     },
   });
-  usePickToastProgress(pickToast, progress);
 
   const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -299,7 +297,8 @@ export function CreateImageDownloads() {
       encoder,
       wasEnabled: useCreateImageStore.getState().enabled,
     };
-    pickToast.setPhase(toastId, "downloading", stage(entries), name);
+    stage(entries);
+    pickToast.setPhase(toastId, "downloading", name);
   };
 
   return (

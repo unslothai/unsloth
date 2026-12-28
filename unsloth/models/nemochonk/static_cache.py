@@ -18,6 +18,9 @@ def static_supported():
         return (
             layer is cache_utils.LinearAttentionLayer
             and "conv_kernel_size" in inspect.signature(layer.update_conv_state).parameters
+            and hasattr(
+                layer, "increase_count"
+            )  # not in 5.18: its layers do not count their tokens
         )
     except (ImportError, AttributeError, KeyError):
         return False

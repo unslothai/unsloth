@@ -94,9 +94,11 @@ export function PanelGroup({
 }
 
 export function AdvancedSettings({
+  label = "Advanced",
   changed = false,
   children,
 }: {
+  label?: string;
   changed?: boolean;
   children: ReactNode;
 }) {
@@ -106,7 +108,7 @@ export function AdvancedSettings({
   return (
     <div ref={ref} className="min-w-0">
       <CollapsibleSection
-        label="Advanced"
+        label={label}
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
@@ -223,6 +225,7 @@ export function PanelSlider({
   max: number;
   step: number;
   onChange: (value: number) => void;
+  onDraft?: (value: number | null) => void;
   initial?: number;
   disabled?: boolean;
 }) {
@@ -422,6 +425,7 @@ export function SizeBoxes({
   onFlip: () => void;
 }) {
   return (
+    <div className="@container/boxes min-w-0">
     <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&>div]:h-10">
       {width}
       <button
@@ -438,6 +442,7 @@ export function SizeBoxes({
         />
       </button>
       {height}
+    </div>
     </div>
   );
 }

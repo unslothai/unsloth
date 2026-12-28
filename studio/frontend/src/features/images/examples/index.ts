@@ -27,6 +27,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Poppy against the sky",
     src: poppy,
     size: [960, 1152],
+    bytes: 49_814,
     prompt:
       "Realistic photograph of a single wild orange poppy in tall grass against a deep blue sky, seen from low on the ground, sunlight on the crinkled petals",
     style:
@@ -37,6 +38,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Cat on a rainy day",
     src: cat,
     size: [864, 1152],
+    bytes: 45_852,
     prompt:
       "Realistic photograph of a black cat resting on a stack of old books beside a rainy window, eyes half open, soft gray daylight, raindrops on the glass",
     style:
@@ -47,6 +49,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Pool letters",
     src: float,
     size: [1152, 864],
+    bytes: 102_552,
     prompt:
       'Aerial photograph straight down on a turquoise swimming pool: big glossy inflatable letters spell the word "FLOAT" on the water in coral, yellow, white and pink, bright noon sun, rippling caustic light, crisp shadows on the pool floor, pale stone edge, playful editorial photo',
     style:
@@ -57,6 +60,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Fox in the forest",
     src: fox,
     size: [1024, 1024],
+    bytes: 145_154,
     prompt:
       "Realistic wildlife photograph of a red fox sitting on a forest path, bushy tail curled around its feet, looking at the camera, soft green light through tall trees, telephoto lens, blurred background",
     style:
@@ -81,6 +85,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Cloud in a room",
     src: cloud,
     size: [1152, 864],
+    bytes: 30_864,
     prompt:
       "Surreal photograph of a fluffy white cloud floating inside an empty pastel pink room, a small yellow armchair beneath it, tall arched window, long soft shadows",
     style:
@@ -91,6 +96,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Balloon at sunrise",
     src: balloon,
     size: [960, 1040],
+    bytes: 36_700,
     prompt:
       "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over misty green fields at sunrise, soft pink and gold sky, lots of open sky",
     style:
@@ -101,6 +107,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Pistachio and rose cake",
     src: cake,
     size: [896, 1120],
+    bytes: 94_964,
     prompt:
       "Editorial food photography in a bright, sun-drenched pastel kitchen, shot from a 45-degree high three-quarter angle. At the center sits a two-layer golden sponge cake. Thick, glossy white glaze drips generously down the sides of both naked cake layers, and the top is scattered with crushed green pistachios and dried magenta rose petals. The cake rests on a glossy pale pistachio-green milk-glass pedestal stand set on a white marble countertop with soft gray veining. Behind the counter is a backsplash of glossy, slightly uneven handmade pastel pink square ceramic tiles with white grout. Arranged casually around the centerpiece: a square vintage translucent pink depression glass plate in the left-center foreground holding a slice of the two-layer cake resting on its side; a smaller matching glazed cake on a vintage silver pedestal stand partially cropped on the right; a small round white floral porcelain plate with a slice of cake softly out of focus in the bottom right; a white scalloped plate with a slice on the far left; and a vintage silver fork resting on a folded white-and-sage-green striped linen napkin in the bottom left corner. Warm, direct natural sunlight enters from the upper left, casting soft yet defined directional shadows to the right across the pink tiles and marble. Warm rosy-golden color grading, shallow depth of field with crisp focus on the main cake, rich sponge and glaze textures, high-end commercial food styling photography.",
     style:
@@ -131,6 +138,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Sea turtle",
     src: turtle,
     size: [1152, 864],
+    bytes: 103_928,
     prompt:
       "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
     style:
@@ -141,6 +149,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Watermelon slope",
     src: watermelon,
     size: [864, 1152],
+    bytes: 131_850,
     prompt:
       "Risograph print of an enormous slice of watermelon used as a ski slope, tiny skiers in colorful suits gliding down the red flesh between giant black seeds, a small chairlift climbing the green rind, overprinted hot pink, green and navy inks, visible halftone grain, slight misregistration, flat butter yellow sky, bold shapes, summery and surreal",
     style:
@@ -151,6 +160,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Frog chef",
     src: frog,
     size: [1152, 864],
+    bytes: 84_998,
     prompt:
       "Handmade claymation film still: a small green frog chef in a tall white hat flipping a pancake in a cozy kitchen inside a mushroom, tiny copper pans, visible fingerprints in the clay, warm lamplight, miniature set, shallow depth of field, delightful and funny",
     style:
@@ -161,6 +171,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Flamingos from above",
     src: flamingos,
     size: [1152, 864],
+    bytes: 152_790,
     prompt:
       "Aerial drone photograph of a flock of flamingos flying over a shallow lake with swirling natural patterns of rose, rust, white and teal, long shadows on the water, straight down view, abstract and graphic, crisp early morning light, award winning nature photography",
     style:
@@ -171,6 +182,7 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     name: "Chrome lettering",
     src: afterglow,
     size: [1152, 864],
+    bytes: 45_998,
     prompt:
       'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
     style:
