@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { DisclosureSummary } from "@/components/context-summary";
+import { useT } from "@/i18n";
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
+import { useEffect, useRef, useState } from "react";
+import {
+  type Archive, type ArchivePage, allDates, archiveCsv, pageSize, validDates,
+} from "./energy-archive.ts";
+import { guardArchive, readArchive, removeArchiveDays, usePower } from "./energy-collector";
+import { ShareRows } from "./energy-shares";
+
+const button = "min-w-0 rounded-md border bg-background px-2 py-1 text-sm hover:bg-muted disabled:opacity-40";
+const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+const kwh = (n: number) => n < 1 ? fmt(n * 1000) + " Wh" : fmt(n) + " kWh";
+
+function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () => void }) {
+  const t = useT();
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
+  const [range, setRange] = useState(allDates);
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<ArchivePage>();
+  const [error, setError] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const exporting = useRef<AbortController | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const dates = { first:first || allDates.first, last:last || allDates.last };
+  const changed = dates.first !== range.first || dates.last !== range.last;
+  const valid = validDates(dates);
+  const disabled = changed || !page?.count || busy;
+  const all = range.first === allDates.first && range.last === allDates.last;
+
+  useEffect(() => () => exporting.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(undefined);
+    setError("");
+    setConfirm(false);
+    readArchive(archive, range, offset, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPage(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError(t("electricity.serverError"));
+    });
+    return () => controller.abort();
+  }, [archive, range, offset, t]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [page]);
+
+  async function saveCsv() {
+    const controller = new AbortController();
+    exporting.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const file = await archiveCsv(archive, range,
+        start => readArchive(archive, range, start, controller.signal));
+      controller.signal.throwIfAborted();
+      guardArchive(archive);
+      await downloadBlobStreaming(file, "unsloth-energy-" + archive.currency + "-" + archive.id.slice(0, 8) + ".csv");
+    } catch (e) {
+      if (!controller.signal.aborted && !isDownloadCancelled(e)) setError(t("electricity.serverError"));
+    } finally {
+      exporting.current = null;
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (disabled || !confirm) return;
+    setBusy(true);
+    setError("");
+    setConfirm(false);
+    try {
+      await removeArchiveDays(archive, range);
+      onDeleted();
+    } catch (e) {
+      setError(e instanceof Error && e.message === "revision"
+        ? t("electricity.changed") : t("electricity.serverError"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-2 text-xs">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] items-end gap-2">
+        <label className="grid min-w-0 gap-1">{t("electricity.from")}
+          <input type="date" disabled={busy} className={button} value={first}
+            min={allDates.first} max={last || allDates.last}
+            onChange={e => { setFirst(e.target.value); setConfirm(false); }} />
+        </label>
+        <label className="grid min-w-0 gap-1">{t("electricity.until")}
+          <input type="date" disabled={busy} className={button} value={last}
+            min={first || allDates.first} max={allDates.last}
+            onChange={e => { setLast(e.target.value); setConfirm(false); }} />
+        </label>
+        <button type="button" className={button} disabled={!valid || busy}
+          onClick={() => { setRange(dates); setOffset(0); }}>{t("common.search")}</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {!valid && <p role="alert">{t("electricity.from")} ≤ {t("electricity.until")}</p>}
+      {(!page && !error || busy) && <p role="status">{t("common.loading")}</p>}
+      {page?.count === 0 && <p role="status">{t("shell.commandPalette.noResults")}</p>}
+      {page && page.count > 0 && !changed && (
+        <>
+          <div className="max-h-56 divide-y overflow-y-auto" ref={list} tabIndex={0}>
+            {page.days.map(row => (
+              <div key={row.day} className="space-y-1 py-2 tabular-nums">
+                <div className="flex flex-wrap justify-between gap-1 font-medium">
+                  <time>{row.day}</time>
+                  <span>{kwh(row.kwh)}</span>
+                  <span>{row.unpriced && !row.cost ? "—" : fmt(row.cost) + " " + archive.currency}</span>
+                </div>
+                <p className="text-muted-foreground">
+                  CPU {kwh(row.cpu)} · GPU {kwh(row.gpu)} · {t("electricity.tokens")} {fmt(row.tokens)}
+                </p>
+                {row.unpriced > 0 && <p>{t("electricity.unpriced")} · {kwh(row.unpriced)}</p>}
+                {row.missing > 0 && <p>{t("electricity.missing")} · {fmt(row.missing)} s</p>}
+                {!!row.rows?.length && <ShareRows rows={row.rows} currency={archive.currency} />}
+              </div>
+            ))}
+          </div>
+          {page.count > pageSize && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={button} disabled={busy || offset === 0}
+                aria-label={t("shell.find.previous")} onClick={() => setOffset(offset - pageSize)}>←</button>
+              <span>{offset + 1}–{offset + page.days.length} / {page.count}</span>
+              <button type="button" className={button} disabled={busy || offset + pageSize >= page.count}
+                aria-label={t("shell.find.next")} onClick={() => setOffset(offset + pageSize)}>→</button>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={disabled}
+              onClick={saveCsv}>{t("common.export")} CSV</button>
+            <button type="button" className={button} disabled={disabled}
+              onClick={() => setConfirm(true)}>
+              {all ? t("common.delete") + " · " + t("electricity.all") : t("electricity.range")}
+            </button>
+          </div>
+          {confirm && (
+            <div role="alert" className="flex flex-wrap items-center gap-2">
+              {t("electricity.confirm")} {archive.currency} · {all ? t("electricity.all") : range.first + " – " + range.last}
+              <button type="button" className={button} onClick={() => setConfirm(false)}>{t("common.cancel")}</button>
+              <button type="button" className={button} disabled={disabled} onClick={remove}>{t("common.delete")}</button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ArchiveCosts({ onDeleted }: { onDeleted: () => void }) {
+  const t = useT();
+  const archives = usePower(s => s.archives);
+  const [open, setOpen] = useState(false);
+  const [selected, select] = useState("");
+  if (!archives?.length) return null;
+  return (
+    <details className="energy-archives" onToggle={e => setOpen(e.currentTarget.open)}>
+      <DisclosureSummary>{t("electricity.archives")} ({archives.length})</DisclosureSummary>
+      {open && archives.map((archive, i) => (
+        <div key={archive.id} className="mt-2 space-y-1 border-t pt-2 text-xs">
+          <button type="button" className={button + " w-full text-left tabular-nums"}
+            aria-expanded={archive.id === selected}
+            onClick={() => select(selected === archive.id ? "" : archive.id)}>
+            <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <span>{selected === archive.id ? "▾ " : "▸ "}
+                {archive.label && <bdi>{archive.label} · </bdi>}
+                {archive.first && archive.last
+                  ? <bdi>{archive.first} – {archive.last}</bdi>
+                  : "#" + (i + 1)}
+              </span>
+              <span className="font-semibold">{archive.unpriced && !archive.cost
+                ? "—" : fmt(archive.cost)} {archive.currency}</span>
+            </span>
+            <span className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
+              <bdi>{archive.timezone}</bdi>
+              <span>{kwh(archive.kwh)}</span>
+            </span>
+          </button>
+          <p className="text-muted-foreground">
+            {t("electricity.tokens")} {fmt(archive.tokens)}
+            {archive.unpriced > 0 && " · " + t("electricity.unpriced") + " " + kwh(archive.unpriced)}
+            {archive.missing > 0 && " · " + t("electricity.missing") + " " + fmt(archive.missing) + " s"}
+          </p>
+          {archive.id === selected && <ArchiveRows key={archive.revision} archive={archive} onDeleted={onDeleted} />}
+        </div>
+      ))}
+    </details>
+  );
+}

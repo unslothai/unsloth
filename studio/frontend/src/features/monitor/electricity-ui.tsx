@@ -5,6 +5,8 @@ import { useT } from "@/i18n";
 import { useRef, useState } from "react";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { usePower, changePlan, removeDays } from "./energy-collector";
+import { ShareRows, amount, energy, fmt, symbols } from "./energy-shares";
+import { ArchiveCosts } from "./energy-archive-ui";
 import {
   type Plan,
   meterKey,
@@ -29,22 +31,6 @@ import {
 const field =
   "min-w-0 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground";
 const button = field + " hover:bg-muted disabled:opacity-40";
-const fmt = (x: number) =>
-  x.toLocaleString(undefined, {
-    maximumFractionDigits: 5,
-    minimumFractionDigits: 2,
-  });
-const symbols: Record<string, string> = {
-  RUB: "₽",
-  USD: "$",
-  EUR: "€",
-  UAH: "₴",
-  GBP: "£",
-  CNY: "¥",
-};
-const amount = (n: number | null, c: string) =>
-  n == null ? "—" : fmt(n) + " " + (symbols[c] ?? c);
-const energy = (k: number) => (k < 1 ? fmt(k * 1000) + " Wh" : fmt(k) + " kWh");
 function Line({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
@@ -77,6 +63,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         <button type="button" className={button} onClick={open}>
           {t("electricity.setup")}
         </button>
+        {s.host && <ShareRows rows={s.host.rows} currency={s.host.currency} total={s.host} />}
       </div>
     );
   const now = Date.now();
@@ -221,8 +208,9 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
       </div>
       <p className="text-xs text-muted-foreground">
         {message} {warnings && <>{partial && "* "}{warnings} · </>}
-        {t("electricity.info")}
+        {server && <>{t("electricity.personal")} </>}{t("electricity.info")}
       </p>
+      {s.host && <ShareRows rows={s.host.rows} currency={s.host.currency} total={s.host} />}
     </section>
   );
 }
@@ -655,6 +643,9 @@ function ElectricityForm({ server }: { server: boolean }) {
       </div>
       </>}
       {!ok && <p role="alert">{rangeError || t("electricity.invalid")}</p>}
+      {server && p.currency !== current.currency && (
+        <p role="status" className="text-xs text-muted-foreground">{t("electricity.archiveNotice")}</p>
+      )}
       <button
         type="button"
         className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
@@ -663,8 +654,10 @@ function ElectricityForm({ server }: { server: boolean }) {
       >
         {t("electricity.save")}
       </button>
+      <ArchiveCosts onDeleted={() => show(t("electricity.deleted"))} />
       <details>
         <DisclosureSummary>{t("electricity.delete")}</DisclosureSummary>
+        {server && <p className="mt-2 text-xs text-muted-foreground">{t("electricity.archiveKeep")}</p>}
         <div className="energy-delete mt-2 flex flex-wrap items-center gap-2">
           <label>
             {t("electricity.from")}{" "}

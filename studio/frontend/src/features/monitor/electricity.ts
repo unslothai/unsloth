@@ -817,9 +817,12 @@ export function removeZone(p: Plan, index: number): Plan {
 }
 
 export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number; resetAt?: number; removed?: {from:string;to:string;at:number}[] };
-const previousKey = "studio.electricity.v1";
-export const key = "studio.electricity.v2";
-export const liveKey = key + ".current";
+// Empty scope is reserved for reading archives from before account separation.
+export function energyKeys(scope = "") {
+  const root = scope ? "studio.electricity." + encodeURIComponent(scope) : "studio.electricity";
+  return { previousKey: root + ".v1", key: root + ".v2", liveKey: root + ".v2.current" };
+}
+export const { key, liveKey } = energyKeys();
 function checkHistory(h: Book) {
   const sum = (s: Sum) =>
     s &&
@@ -873,7 +876,9 @@ function checkHistory(h: Book) {
 // a crash before removing the old delta cannot resurrect deleted days.
 export function energyStore(
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+  scope = "",
 ) {
+  const { previousKey, key, liveKey } = energyKeys(scope);
   let cached: Disk | undefined,
     baseline: string | null = null;
   // Invalidate before changing the archive. A crash or quota error leaves a

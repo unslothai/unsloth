@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const cs = {
   electricity: {
+    personal: "Váš odhad zahrnuje celý počítač podle vašich sazeb. V přehledu vlastníka se spotřeba dělí mezi uživatele.",
+    host: "Náklady serveru",
+    hostHint: "Celé aktuální období podle sazeb vlastníka. Aktivní uživatelé se o náklady dělí rovným dílem. Nečinnost a neznámá aktivita se účtují zvlášť.",
+    idle: "Nečinnost",
+    unknown: "Nepřiřazeno",
+    retired: "Odstranění uživatelé",
+    archives: "Archiv nákladů",
+    archiveNotice: "Po uložení se dosavadní součty archivují v původní měně. Upravte ceny pro novou měnu.",
+    archiveKeep: "Odstranění se týká jen aktuálního období. Archivy zůstanou zachovány.",
     serverTrack: "Měřit spotřebu energie, dokud běží server Studio",
     serverHint: "Server ukládá měření přibližně každé 3 s i při zavřených kartách. Cena generování vyžaduje protokol API Monitor. Pokud není dostupný příkon CPU, vyberte GPU.",
     serverSchedule: "Denní rozvrh",

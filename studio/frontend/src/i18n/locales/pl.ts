@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const pl = {
   electricity: {
+    personal: "Twój szacunek obejmuje cały komputer według Twoich stawek. Raport właściciela dzieli zużycie między użytkowników.",
+    host: "Koszty serwera",
+    hostHint: "Cały bieżący okres według stawek właściciela. Koszt jest dzielony po równo między aktywnych użytkowników. Bezczynność i nieznana aktywność są rozliczane osobno.",
+    idle: "Bezczynność",
+    unknown: "Nieprzypisane",
+    retired: "Usunięci użytkownicy",
+    archives: "Archiwum kosztów",
+    archiveNotice: "Po zapisaniu poprzednie sumy trafią do archiwum w oryginalnej walucie. Zaktualizuj ceny dla nowej waluty.",
+    archiveKeep: "Usuwanie dotyczy tylko bieżącego okresu. Archiwa zostaną zachowane.",
     serverTrack: "Mierz zużycie energii, gdy działa serwer Studio",
     serverHint: "Serwer zapisuje pomiary co około 3 s, nawet przy zamkniętych kartach. Koszt generowania wymaga dziennika API Monitor. Jeśli moc CPU jest niedostępna, wybierz GPU.",
     serverSchedule: "Harmonogram dobowy",

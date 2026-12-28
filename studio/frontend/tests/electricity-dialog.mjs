@@ -41,6 +41,9 @@ if(location.search.includes("server")) {
     return Response.json({
       initialized:true,canImport:false,revision:1,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
+      host:{currency:"USD",kwh:1,cost:8.21,unpriced:0,missing:0,rows:[
+        {label:"example_really_long_account_name",kind:"user",kwh:0.6,cost:4.21,unpriced:0},
+        {label:"",kind:"retired",kwh:0.4,cost:4,unpriced:0}]},
       totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today:"2026-03-01",
@@ -73,6 +76,12 @@ if(location.search.includes("server")) {
       return;
     }
     if(stage===2&&!sensing&&!warning&&text.includes("0.03 $")&&text.includes("150")&&!sampled) {
+      container.querySelector("details summary")?.click();
+      stage=3;
+      return;
+    }
+    if(stage===3&&text.includes("8.21 $")&&text.includes("example_really_long_account_name")&&
+       text.includes(translate("electricity.retired",{},getLocale()))&&!sampled) {
       const price=[...container.querySelectorAll("strong")].find(el=>
         el.innerText.replaceAll(",",".")==="0.20 $");
       const range=document.createRange();
@@ -94,12 +103,17 @@ if(location.search.includes("server")) {
   });
   changePlan({...initial,enabled:true},0).then(()=>view.render(<EnergyCollector/>));
 } else {
-usePower.setState({source:location.search.includes("edit")?"legacy":"server",
-  timezone:"America/Argentina/ComodRivadavia",plan:addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)})});
+const plan=addZone({...initial,enabled:true,rates:["8.50","9.25","11.00"],slots:preset(3)});
+const init=location.search.includes("edit")?changePlan(plan,0):Promise.resolve(usePower.setState({
+  source:"server",timezone:"America/Argentina/ComodRivadavia",plan,
+  archives:[{id:"b".repeat(32),revision:1,source:"legacy",currency:"EUR",timezone:"America/Argentina/ComodRivadavia",first:"2025-01-03",last:"2026-01-03",cost:6.16,kwh:0.7,tokens:19,missing:4,unpriced:0.03}],
+}));
+init.then(()=>{
 useSettingsDialogStore.getState().openDialog("resources");
 const route=createRootRoute({component:()=> <TooltipProvider><SettingsDialog/></TooltipProvider>});
 const router=createRouter({routeTree:route,history:createMemoryHistory({initialEntries:["/"]})});
 createRoot(document.querySelector("#root")).render(<RouterProvider router={router}/>);
+});
 }
 `;
 const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">CSS<style>*{animation:none!important;transition:none!important}</style><body><div id="root"></div><script>
@@ -108,6 +122,10 @@ const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="
 window.fetch=async input=>{
  const path=new URL(input.url??input,location.href).pathname;
  if(path==="/api/energy")return new Response("",{status:404});
+ if(path==="/api/auth/account")return Response.json({account_id:"fixture",role:"member",via_api_key:false});
+ if(path==="/api/energy/archive/"+"b".repeat(32))return Response.json({
+   revision:1,count:1,days:[{day:"2026-01-03",kwh:0.7,cpu:0.2,gpu:0.5,cost:6.16,tokens:19,missing:4,unpriced:0.03,
+     rows:[{kind:"user",label:"history_test_user",kwh:0.7,cost:6.16,unpriced:0.03}]}]});
  if(location.search.includes("sampler")){
    if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
    if(path==="/api/inference/monitor/energy")return Response.json({
@@ -116,6 +134,7 @@ window.fetch=async input=>{
  return new Response("{}",{status:503});
 };
 window.onerror=(msg)=>parent.postMessage({error:String(msg)},location.origin);
+window.onunhandledrejection=e=>parent.postMessage({error:String(e.reason)},location.origin);
 let n=0;
 const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  const form=document.querySelector(".energy-form"),scroll=document.querySelector("[data-settings-main-scroll]");
@@ -142,7 +161,7 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
      for(const field of fields) await change(field,field.value.replaceAll("07:00","08:00"));
      const save=form.querySelector(":scope > button");
      await click(save);
-     const saved=()=>JSON.parse(localStorage.getItem("studio.electricity.v2"))?.plan.slots[1].start;
+     const saved=()=>JSON.parse(localStorage.getItem("studio.electricity.id%3Afixture.v2"))?.plan.slots[1].start;
      for(let i=0;i<60 && saved()!=="08:00";i++) await frame();
      if(saved()!=="08:00") throw Error("schedule did not save");
      await change(fields[0],"");
@@ -155,6 +174,18 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
    } catch (error) {parent.postMessage({error:String(error)},location.origin)}
    return;
  }
+ const archive=form.querySelector(".energy-archives");
+ const frame=()=>new Promise(r=>requestAnimationFrame(r));
+ archive.open=true;
+ for(let i=0;i<60&&!archive.querySelector("button");i++)await frame();
+ archive.querySelector("button").click();
+ for(let i=0;i<60&&!archive.querySelector("time");i++)await frame();
+ // Restrict the click to the nested day. A plain "details summary" also
+ // matches the summary of the outer archive disclosure itself.
+ archive.querySelector(":scope > div details > summary")?.click();
+ for(let i=0;i<60&&!archive.innerText.includes("history_test_user");i++)await frame();
+ if(!archive.innerText.includes("history_test_user")||archive.querySelector("time")?.textContent!=="2026-01-03"||archive.scrollWidth>archive.clientWidth+1)
+   throw Error("archive display or overflow");
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
  const cuts=[...form.querySelectorAll('input,button,select,.energy-grid')].filter(x=>x.offsetWidth&&(x.scrollWidth>x.clientWidth+1||x.scrollHeight>x.clientHeight+1)).map(x=>x.outerHTML.slice(0,80));
@@ -183,6 +214,7 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  }
  const anchor=location.search.includes("schedule")?form.querySelector(":scope > strong"):form.closest("section");
  if(location.search.includes("schedule"))scroll.scrollTop+=rect(anchor).top-pane.top-18;
+ if(location.search.includes("archive"))scroll.scrollTop+=rect(archive).top-pane.top-18;
  setTimeout(()=>parent.postMessage(r,location.origin),150);
  });
 },50)
@@ -358,7 +390,7 @@ try {
       console.log(size, JSON.stringify(r));
       results.push(r);
       if (output)
-        for (const view of ["form", "schedule", "ranges"])
+        for (const view of ["form", "schedule", "ranges", "archive"])
           await run(
             process.env.CHROMIUM,
             [

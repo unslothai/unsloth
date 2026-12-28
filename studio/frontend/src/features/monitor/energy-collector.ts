@@ -2,14 +2,20 @@
 import { useEffect } from "react";
 import {
   authFetch,
+  fetchAuthStatus,
   isAccountOwner,
   getAuthSessionEpoch,
+  getAuthSessionMark,
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
   AUTH_SESSION_MARK_KEY,
 } from "@/features/auth";
 import { getApiPort, isTauri } from "@/lib/api-base";
 import { create } from "zustand";
+import {
+  type Archive, type ArchiveDates, type ArchivePage, type HostRow,
+  checkPage, pageSize, validDates, validRows,
+} from "./energy-archive.ts";
 import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
@@ -18,9 +24,8 @@ import {
   type Disk,
   type Sum,
   energyStore,
+  energyKeys,
   deferred,
-  key,
-  liveKey,
   day,
   type Sample,
   type RequestWindow,
@@ -35,16 +40,31 @@ import {
   erase,
 } from "./electricity";
 
-let store: ReturnType<typeof energyStore> | undefined;
+const ownerScope = "id:owner";
+function openLegacy(scope: string, mark: string | null) {
+  return { ...energyKeys(scope), mark, store: energyStore(localStorage, scope) };
+}
+let legacyStore: ReturnType<typeof openLegacy> | undefined;
+function currentStore() {
+  if (!legacyStore || legacyStore.mark !== getAuthSessionMark()) throw Error("revision");
+  return legacyStore;
+}
 function db() {
-  return (store ??= energyStore(localStorage));
+  return currentStore().store;
 }
 function write<T>(fn: () => T) {
   if (!navigator.locks)
     throw Error("Energy tracking requires a secure context with Web Locks.");
-  return navigator.locks.request(key + ".write", fn);
+  const owner = currentStore();
+  return navigator.locks.request(owner.key + ".write", () => {
+    if (owner !== currentStore()) throw Error("revision");
+    return fn();
+  });
 }
-type Snapshot = Disk & {
+type Usage = {kwh:number; cost:number; unpriced:number};
+type Host = Usage & {currency:string; missing:number; rows:HostRow[]};
+type Summaries = {archives?: Archive[]; host?: Host};
+type Snapshot = Disk & Summaries & {
   initialized: boolean;
   canImport: boolean;
   timezone: string;
@@ -57,7 +77,7 @@ type Snapshot = Disk & {
   waiting?: boolean;
   error: boolean;
 };
-type State = Disk & {
+type State = Disk & Summaries & {
   source: "checking" | "server" | "legacy";
   timezone?: string;
   today?: string;
@@ -86,6 +106,7 @@ export const usePower = create<State>(() => ({
 // Only a missing endpoint on the first probe permits browser accounting.
 // An outage after a successful probe must never start a second meter.
 let serverKnown = false;
+let serverMark: string | null = null;
 let serial = 0;
 let writing = false;
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -98,11 +119,26 @@ function isTotal(s: Sum | undefined) {
     [s.seconds, s.cost, s.kwh, s.cpu, s.gpu, s.genSeconds, s.genCost, s.missing, s.unpriced]
       .every(n => Number.isFinite(n) && n >= 0);
 }
+function validSummaries({archives, host}: Summaries) {
+  const nonnegative = (n: number) => Number.isFinite(n) && n >= 0;
+  const usage = (s: Usage) => s && [s.cost, s.kwh, s.unpriced].every(nonnegative);
+  const summary = (s: Host | Archive) => usage(s) && nonnegative(s.missing) &&
+    typeof s.currency === "string" && /^[A-Z]{3}$/.test(s.currency);
+  return (archives === undefined || (Array.isArray(archives) && archives.every(a =>
+    summary(a) && typeof a.timezone === "string" && Number.isSafeInteger(a.tokens) && a.tokens >= 0 &&
+    typeof a.id === "string" && /^[a-f0-9]{32}$/.test(a.id) &&
+    Number.isSafeInteger(a.revision) && a.revision >= 0 && (a.label === undefined || typeof a.label === "string") &&
+    ((a.first === undefined && a.last === undefined) ||
+      (typeof a.first === "string" && typeof a.last === "string" && validDates({first:a.first,last:a.last}))) &&
+    ["legacy","currency","zone"].includes(a.source)))) &&
+    (host === undefined || (summary(host) && validRows(host.rows)));
+}
 
 function operation() {
   const id = ++serial;
   const epoch = getAuthSessionEpoch();
-  const current = () => id === serial && epoch === getAuthSessionEpoch();
+  const mark = getAuthSessionMark();
+  const current = () => id === serial && epoch === getAuthSessionEpoch() && mark === getAuthSessionMark();
   const guard = () => {
     if (!current()) throw Error("revision");
   };
@@ -134,7 +170,7 @@ function operation() {
     if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
         (s.waiting !== undefined && typeof s.waiting !== "boolean") ||
         typeof s.initialized !== "boolean" || !valid(s.plan) ||
-        !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" ||
+        !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" || !validSummaries(s) ||
         (s.rate !== null && (!Number.isFinite(s.rate) || s.rate < 0)) ||
         !["Session", "Today", "Month", "All time", "Generation"].every(k => isTotal(s.totals[k])))
       throw Error("server");
@@ -144,10 +180,13 @@ function operation() {
 }
 
 function display(s: Snapshot) {
+  serverMark = getAuthSessionMark();
   // A poll updates totals, but should not re-render up to 1,440 tariff rows.
   const current = usePower.getState();
   const samePlan = current.source === "server" && current.session === s.session &&
     current.revision === s.revision;
+  const sameArchives = current.session === s.session && current.archives?.length === s.archives?.length &&
+    s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision);
   usePower.setState({
     source: "server",
     plan: samePlan ? current.plan : s.plan,
@@ -155,6 +194,8 @@ function display(s: Snapshot) {
     session: s.session,
     history: s.history,
     totals: s.totals,
+    archives: sameArchives ? current.archives : s.archives,
+    host: s.host,
     today: s.today,
     timezone: s.initialized ? s.timezone : localZone(),
     sample: s.sample,
@@ -166,6 +207,43 @@ function display(s: Snapshot) {
   });
 }
 
+function hasArchive(scope = "") {
+  const {key, previousKey} = energyKeys(scope);
+  return localStorage.getItem(key) !== null || localStorage.getItem(previousKey) !== null;
+}
+async function localOwnerArchive() {
+  // Only an authenticated local Desktop owner can migrate the old unscoped
+  // keys. A shared server cannot establish who wrote those keys.
+  if (hasArchive(ownerScope)) return energyStore(localStorage, ownerScope);
+  if (hasArchive() && (await fetchAuthStatus()).login_mode === "single")
+    return energyStore(localStorage);
+}
+async function openBrowserMeter(guard: () => void) {
+  // The token subject may be renamed or reused. Only the server knows the
+  // immutable ID. On a pre-accounts server fall back to a single login.
+  const mark = getAuthSessionMark();
+  const account = await authFetch("/api/auth/account", {
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
+  }, {retryNetworkErrors:false, beforeRetry:guard});
+  guard();
+  let scope: string;
+  if (account.ok) {
+    const identity = await account.json();
+    if (typeof identity.account_id !== "string" || !identity.account_id ||
+        identity.via_api_key !== false || (identity.account_id === "owner" && identity.role !== "owner"))
+      throw Error("server");
+    scope = "id:" + identity.account_id;
+  } else if (account.status === 404 || account.status === 405) {
+    if (isAccountOwner() && (await fetchAuthStatus()).login_mode === "single")
+      scope = ownerScope;
+    else if (mark) scope = "login:" + mark;
+    else throw Error("server");
+  } else throw Error("server");
+  guard();
+  if (mark !== getAuthSessionMark()) throw Error("revision");
+  legacyStore = openLegacy(scope, mark);
+}
+
 async function refresh() {
   if (writing) return;
   const op = operation();
@@ -174,6 +252,8 @@ async function refresh() {
     const response = await op.send();
     op.guard();
     if (!serverKnown && (response.status === 404 || response.status === 405)) {
+      await openBrowserMeter(op.guard);
+      op.guard();
       usePower.setState({ source: "legacy" });
       syncLocal();
       return;
@@ -183,8 +263,10 @@ async function refresh() {
     op.guard();
     if (!s.initialized && s.canImport === true && isTauri && getApiPort() && isAccountOwner()) {
       importing = true;
-      if (localStorage.getItem(key) !== null || localStorage.getItem("studio.electricity.v1") !== null) {
-        const { plan, history } = db().read();
+      const archive = await localOwnerArchive();
+      op.guard();
+      if (archive) {
+        const { plan, history } = archive.read();
         const { days, generation, start, end, last } = history;
         // Never send the browser's request cursor or in-flight identifiers.
         const result = await op.send("/import", {
@@ -208,9 +290,13 @@ async function refresh() {
   }
 }
 
-async function mutate(expected: number, path: "/settings" | "/delete", body: object) {
+async function mutate(
+  expected: number, path: "/settings" | "/delete" | `/archive/${string}/delete`, body: object,
+  archive?: Archive,
+) {
   const s = usePower.getState();
-  if (s.source !== "server" || writing || expected !== s.revision) throw Error("revision");
+  if (s.source !== "server" || writing || serverMark !== getAuthSessionMark() ||
+      expected !== (archive?.revision ?? s.revision)) throw Error("revision");
   const op = operation(); // Invalidate any poll already in flight.
   writing = true;
   try {
@@ -229,6 +315,49 @@ async function mutate(expected: number, path: "/settings" | "/delete", body: obj
   } finally {
     if (op.current()) writing = false;
   }
+}
+
+export function guardArchive(archive: Archive) {
+  const s = usePower.getState();
+  if (s.source !== "server" || serverMark !== getAuthSessionMark() ||
+      !s.archives?.some(a => a.id === archive.id && a.revision === archive.revision))
+    throw Error("revision");
+}
+
+// Archive reads must not cancel live polls. Pin them to this session and
+// archive revision independently, including while a CSV export is running.
+export async function readArchive(
+  archive: Archive, range: ArchiveDates, offset: number, signal: AbortSignal,
+) {
+  if (!validDates(range) || !Number.isSafeInteger(offset) || offset < 0) throw Error("invalid");
+  const epoch = getAuthSessionEpoch();
+  const guard = () => {
+    signal.throwIfAborted();
+    if (getAuthSessionEpoch() !== epoch) throw Error("revision");
+    guardArchive(archive);
+  };
+  guard();
+  const query = new URLSearchParams({ ...range, offset: String(offset), limit: String(pageSize) });
+  const response = await authFetch("/api/energy/archive/" + archive.id + "?" + query, {
+    cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  }, {retryNetworkErrors:false, beforeRetry:guard});
+  guard();
+  if (!response.ok) {
+    if ([401,403,404,409].includes(response.status)) await refresh();
+    throw Error("server");
+  }
+  const page: ArchivePage = await response.json();
+  guard();
+  checkPage(page, archive, range, offset);
+  return page;
+}
+
+export async function removeArchiveDays(archive: Archive, range: ArchiveDates) {
+  guardArchive(archive);
+  if (!validDates(range)) throw Error("invalid");
+  await mutate(archive.revision, `/archive/${archive.id}/delete`, {
+    from: range.first, to: range.last,
+  }, archive);
 }
 
 function syncLocal() {
@@ -270,7 +399,7 @@ export async function changePlan(plan: Plan, expected: number) {
   if (usePower.getState().source === "checking") await refresh();
   const s = usePower.getState();
   if (s.source !== "legacy")
-    return mutate(expected, "/settings", { plan, timezone: s.timezone });
+    return mutate(expected, "/settings", { plan, timezone: s.timezone, archiveOnChange: true });
   await write(() => {
     const d = db().read();
     if (d.revision !== expected) throw Error("revision");
@@ -327,7 +456,7 @@ function sensor(w: number | null | undefined) {
   return w != null && Number.isFinite(w) && w >= 0 ? w : null;
 }
 export function EnergyCollector() {
-  const enabled = usePower((s) => s.source === "legacy" && s.plan.enabled);
+  const sampler = usePower((s) => s.source === "legacy" && s.plan.enabled ? legacyStore : undefined);
   useEffect(() => {
     let timer: number | undefined;
     let active = true;
@@ -355,7 +484,7 @@ export function EnergyCollector() {
       writing = false;
       window.clearTimeout(timer);
       changes.length = 0;
-      store = undefined;
+      legacyStore = undefined;
       usePower.setState(usePower.getInitialState(), true);
     }
     function startSession() {
@@ -363,19 +492,20 @@ export function EnergyCollector() {
       void poll();
     }
     const onStorage = (event: StorageEvent) => {
-      if (event.key === AUTH_SESSION_MARK_KEY || (event.key === null && usePower.getState().source !== "legacy")) {
+      if (event.key === AUTH_SESSION_MARK_KEY || event.key === null) {
         if (event.newValue) startSession();
         else clearSession();
         return;
       }
-      if (usePower.getState().source !== "legacy") return;
+      if (usePower.getState().source !== "legacy" || !legacyStore) return;
+      const {key, liveKey} = legacyStore;
       if (event.key === liveKey && event.newValue) {
         try {
           publish(db().read(false, day(Date.now())));
         } catch {
           failed();
         }
-      } else if (event.key === key || event.key === null) syncLocal();
+      } else if (event.key === key) syncLocal();
     };
     if (usePower.getState().source === "legacy") syncLocal();
     else void poll();
@@ -395,20 +525,22 @@ export function EnergyCollector() {
     };
   }, []);
   useEffect(() => {
-    if (!enabled) return;
-    return samplerLifecycle(document, window, collect);
-  }, [enabled]);
+    if (!sampler) return;
+    return samplerLifecycle(document, window, () => collect(sampler));
+  }, [sampler]);
   return null;
 }
 
-function collect() {
-    let cancelled = false,
-      timer: number | undefined;
+function collect(owner: ReturnType<typeof openLegacy>) {
+    const key = owner.key;
+    const cancelled = () => controller.signal.aborted || owner !== legacyStore ||
+      owner.mark !== getAuthSessionMark();
+    let timer: number | undefined;
     let session = String(performance.timeOrigin);
     const controller = new AbortController();
     let release: () => void = () => {};
     const run = async () => {
-      if (cancelled) return;
+      if (cancelled()) return;
       usePower.setState({ session, tracking: true });
       let starting = true;
       let lastServer = 0;
@@ -433,7 +565,7 @@ function collect() {
             force: true, gpuMaxAgeMs: 1000, powerHistory: d.plan.mode !== "cpu", cpuHistory: true,
           });
           const measured = Date.now(), mono = performance.now();
-          if (cancelled) return;
+          if (cancelled()) return;
           // Read the cursor after the sensor boundary so a slow sensor cannot
           // hide a completion between polls. Keep the hardware timestamp fixed.
           let deadline: number | undefined;
@@ -443,7 +575,7 @@ function collect() {
               deadline = window.setTimeout(() => resolve(null), 2500);
             }),
           ]).finally(() => window.clearTimeout(deadline));
-          if (cancelled) return;
+          if (cancelled()) return;
           const gpu = system?.gpu?.available
             ? system.gpu
             : system?.inference_gpu;
@@ -577,7 +709,7 @@ function collect() {
             let committedRevision: number | undefined;
             let retry = false;
             await write(() => {
-              if (cancelled) return;
+              if (cancelled()) return;
               const recoveredDay = requests.some(q => q.done && day(q.end) !== day(sample.t)) ||
                 (pending?.cpuThrough != null && day(pending.cpuThrough) !== day(sample.t));
               const latest = recoveredDay ? db().read() : db().read(false, day(sample.t));
@@ -632,7 +764,7 @@ function collect() {
                 publish(updated);
               }
             });
-            if (cancelled || retry) return;
+            if (cancelled() || retry) return;
             if (committedRevision !== undefined) {
               revision = committedRevision;
             } else if (usePower.getState().revision !== d.revision) {
@@ -667,9 +799,9 @@ function collect() {
           });
         } catch {
           // Keep the last durable baseline. record() marks outages over 15 s.
-          if (!cancelled) failed();
+          if (!cancelled()) failed();
         } finally {
-          if (!cancelled) {
+          if (!cancelled()) {
             const now = performance.now();
             timer = window.setTimeout(tick, Math.max(nextDelay(now - started), earliestCpuPoll - now));
           }
@@ -685,24 +817,25 @@ function collect() {
       // Web Locks forbids combining ifAvailable and signal. Only the queued
       // request can be aborted, so check lifetime again inside the probe.
       void navigator.locks.request(key, {ifAvailable:true}, async lock => {
-        if (cancelled) return;
+        if (cancelled()) return;
         if (lock) return run();
         // Follow the current session when ownership moves between live tabs.
         return navigator.locks.request(key, {signal}, () => {
-          if (cancelled) return;
+          if (cancelled()) return;
           const d = db().read(false, day(Date.now()));
           session = d.history.session || session;
           publish(d);
           return run();
         });
-      }).catch(() => { if (!cancelled) failed(); });
+      }).catch(() => { if (!cancelled()) failed(); });
     } else failed();
     return () => {
-      cancelled = true;
-      changes.length = 0;
       controller.abort();
       window.clearTimeout(timer);
       release();
-      usePower.setState({ tracking: false, sample: null, busy: false, waiting: false });
+      if (owner === legacyStore) {
+        changes.length = 0;
+        usePower.setState({ tracking: false, sample: null, busy: false, waiting: false });
+      }
     };
 }

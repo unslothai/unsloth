@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from auth import policy, storage
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -233,7 +233,11 @@ def regenerate_setup_code(account_id: str):
 
 
 @router.patch("/{account_id}", response_model = AccountResponse)
-def set_account_active(account_id: str, payload: AccountActiveRequest):
+def set_account_active(
+    account_id: str,
+    payload: AccountActiveRequest,
+    request: Request = None,
+):
     with _account_errors():
         result = storage.set_account_active(account_id, payload.is_active)
         if payload.is_active:
@@ -263,6 +267,8 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             cancel_account_runs(account_id)
             retire_account_loads(account_id)
             account_access.retire_resident_shares(account_id)
+            if request is not None and (energy := getattr(request.app.state, "energy", None)):
+                energy.retire_account(account_id)
         return result
 
 
@@ -295,11 +301,13 @@ def set_account_permissions(account_id: str, payload: AccountPermissionsRequest)
 
 
 @router.delete("/{account_id}", status_code = status.HTTP_204_NO_CONTENT)
-def delete_account(account_id: str):
+def delete_account(account_id: str, request: Request = None):
     from core.training.account_jobs import AccountRetirementError
     with _account_errors():
         try:
             storage.delete_account(account_id, retire_account_roots)
+            if request is not None and (energy := getattr(request.app.state, "energy", None)):
+                energy.retire_account(account_id)
         except (OSError, AccountRetirementError) as exc:
             detail = "Could not retire account files. The account is disabled; retry deletion."
             if isinstance(exc, AccountRetirementError):

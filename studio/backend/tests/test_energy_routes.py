@@ -86,6 +86,39 @@ def test_import_is_atomic_single_use_and_isolated(api):
         assert client.put("settings", json = {}).status_code == expected
 
 
+def test_archive_access_and_revision_do_not_cross_accounts(api):
+    from test_energy_store import disk
+
+    c, who = api
+    first = who[0]
+    data = disk(3)
+    data["plan"]["enabled"] = False
+    assert c.post("import", json = data).status_code == 200
+    switch = dict(plan = dict(PLAN, currency = "EUR"), archiveOnChange = True, timezone = "UTC", expected = 1)
+    response = c.put("settings", json = switch)
+    assert response.status_code == 200
+    archive = response.json()["archives"][0]
+    path = "archive/" + archive["id"]
+    change = {"from": "2025-01-01", "to": "2025-01-02", "expected": archive["revision"]}
+    assert c.get(path, params = dict(limit = 0)).status_code == 422
+    assert c.get(path, params = dict(limit = 1)).json()["count"] == 3
+    for account, status in (
+        (AccountContext("id2", "a", "user", "session"), 404),
+        (AccountContext("id1", "a", "owner", "key", via_api_key = True), 403),
+        (None, 401),
+    ):
+        who[0] = account
+        assert c.get(path).status_code == status
+        assert c.post(path + "/delete", json = change).status_code == status
+    who[0] = first
+    result = c.post(path + "/delete", json = change)
+    assert result.status_code == 200
+    assert result.json()["plan"]["currency"] == "EUR"
+    assert result.json()["archives"][0]["currency"] == "RUB"
+    assert c.post(path + "/delete", json = change).status_code == 409
+    assert c.get(path).json()["count"] == 1
+
+
 def test_invalid_input_never_enables_a_meter(api):
     c, _ = api
     assert c.post("import", json = {}).status_code == 422

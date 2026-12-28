@@ -9,14 +9,16 @@ import json
 import math
 import os
 import re
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, timedelta, timezone, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from storage import sqlite_gate
-from utils.energy_math import _Curve, _credit, _dated_rows, _deleted, _settle, _unpriced
+from utils import energy_archives
+from utils.energy_math import _Curve, _credit, _dated_rows, _deleted, _settle, _unpriced, new_book
 
+LIVE = "\x01live"
 _MAX_SAFE = 2**53 - 1
 _LAST_MS = 253402300799999  # Last millisecond in calendar year 9999.
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
@@ -321,6 +323,7 @@ class EnergyStore:
                     PRIMARY KEY (account, subject, day)
                 ) WITHOUT ROWID;
                 """
+                + energy_archives.SCHEMA
             )
 
     @contextmanager
@@ -331,10 +334,69 @@ class EnergyStore:
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield conn
 
+    def batch(self):
+        return self._transaction(write = True)
+
+    def open_ledgers(self, people):
+        """Leave pre-upgrade days in place. Only copy settings to the ID-based ledger."""
+        with self.batch() as db:
+            rows = db.execute(
+                "SELECT account, subject, revision, timezone, plan FROM energy_meters "
+                "WHERE subject <> ? ORDER BY revision DESC, subject",
+                (LIVE,),
+            ).fetchall()
+            preferred = {}
+            for account, subject, revision, zone, plan in rows:
+                energy_archives.register_legacy(db, (account, subject))
+                if account not in preferred or subject == people.get(account, (None,))[0]:
+                    preferred[account] = (revision, zone, plan)
+            for account, (revision, zone, plan) in preferred.items():
+                if account not in people:
+                    continue
+                settings = validate_plan(json.loads(plan))
+                settings["enabled"] &= people[account][1]
+                db.execute(
+                    "INSERT OR IGNORE INTO energy_meters VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        account,
+                        LIVE,
+                        revision + 1,
+                        settings["enabled"],
+                        zone,
+                        _pack(settings),
+                        _pack(new_book()),
+                    ),
+                )
+            return set(
+                db.execute(
+                    "SELECT account, subject FROM energy_meters WHERE enabled = 1 AND subject = ?",
+                    (LIVE,),
+                )
+            )
+
+    def archives(self, account):
+        with self._transaction() as db:
+            return energy_archives.summaries(db, account)
+
+    def archive_page(
+        self,
+        account,
+        *args,
+        people = None,
+    ):
+        with self._transaction() as db:
+            return energy_archives.page(db, account, *args, people = people)
+
+    def delete_archive(self, account, *args):
+        with self.batch() as db:
+            energy_archives.delete(db, account, *args)
+
     def active(self) -> list[tuple[str, str]]:
         with self._transaction() as db:
             return db.execute(
-                "SELECT account, subject FROM energy_meters WHERE enabled = 1"
+                "SELECT account, subject FROM energy_meters AS m WHERE enabled = 1 "
+                "AND NOT EXISTS (SELECT 1 FROM energy_archives AS a "
+                "WHERE a.account=m.account AND a.legacy_subject=m.subject)"
             ).fetchall()
 
     def load(
@@ -378,6 +440,8 @@ class EnergyStore:
         *,
         replace_days: bool = False,
         delete_range: tuple[str, str] | None = None,
+        connection = None,
+        archive = None,
     ) -> None:
         """Commit a delta, with an optional bounded deletion, or replace the archive on import."""
         _scope(scope)
@@ -396,11 +460,16 @@ class EnergyStore:
         # supply private recovery inputs outside the public import schema.
         if not replace_days:
             _checkpoint(disk["history"], d, delete_range)
+            # Only the internal sampler may supply host shares, never a browser import.
+            for key, row in rows.items():
+                split = disk["history"]["days"][key].get("split")
+                if split:
+                    row["split"] = split
         if delete_range is not None:
             _check(not any(first <= key <= last for key in rows))
         records = [(*scope, key, _pack(row)) for key, row in rows.items()]
         plan, history = _pack(d["plan"]), _pack(d["history"])
-        with self._transaction(write = True) as db:
+        with self.batch() if connection is None else nullcontext(connection) as db:
             current = db.execute(
                 "SELECT revision, timezone, plan FROM energy_meters WHERE account = ? AND subject = ?",
                 scope,
@@ -419,6 +488,19 @@ class EnergyStore:
                 )
             ):
                 raise Conflict("Electricity revision did not advance")
+            if archive is not None:
+                _check(revision > expected and delete_range is None)
+                source = (
+                    "legacy"
+                    if not current
+                    else (
+                        "currency"
+                        if archive["plan"]["currency"] != d["plan"]["currency"]
+                        else "zone"
+                    )
+                )
+                energy_archives.archive(db, scope[0], archive, source)
+                db.execute("DELETE FROM energy_days WHERE account=? AND subject=?", scope)
             db.execute(
                 "INSERT INTO energy_meters VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(account, subject) DO UPDATE SET "

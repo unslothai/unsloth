@@ -8,6 +8,18 @@ The Studio backend samples the host about every three seconds while tracking is 
 
 A session lasts for the lifetime of the backend. Reopening a window or opening another tab shows the same session. Signed-in accounts have separate settings, daily totals and request counts. Each meter measures the same host, including other applications. Adding several accounts’ estimates would count shared hardware more than once.
 
+## Shared servers
+
+Enable the owner's meter and API Monitor logging to see the host breakdown on the owner's dashboard. The breakdown covers the current ledger across sessions. It uses the owner's meter settings, time zone and prices. Other users may have different personal estimates or leave their meters off. Only an authenticated owner can see the breakdown.
+
+The server splits each measured interval equally among the distinct accounts with overlapping requests. Two requests from the same account count as one active user. When Alice is active for two seconds and Bob joins for the second half, constant power gives Alice 75% of that interval and Bob 25%. The method estimates a share of host usage from activity windows. It cannot measure a process's physical power draw.
+
+Idle time is separate. Disabled logging, a disconnected cursor or overflow of the 4,096-completion host buffer can prevent attribution. The affected interval is marked unknown. Missing sensor coverage has its own duration. A blank tariff keeps kWh without assigning a price. The daily checkpoint stores aggregate shares by account ID, without prompts, responses or request IDs.
+
+Renaming a user preserves their history. Deactivation and deletion stop their meter. Previously recorded charges remain in the database. The owner's breakdown groups deleted accounts under a single label. A new account that reuses a name starts with a new ID and cannot access the former account's records.
+
+## Persistence
+
 The browser reads authenticated snapshots from `GET /api/energy`. These include current power, the active rate, dates in the meter’s time zone, a limited history for the current day and totals for each selectable period. A hidden tab stops refreshing its view. Showing it refreshes the snapshot. Disabling tracking slows display updates. These refreshes never advance the meter.
 
 The server keeps settings and daily totals in `energy/electricity.sqlite3` under the Studio data directory. One process owns the writer lock. If the database is busy, the sampler waits once per poll across accounts and keeps collecting in memory. It retries pending writes on the next poll. The dashboard warns when a write fails. A longer outage puts more unsaved readings at risk.
@@ -22,9 +34,15 @@ Use one, two or three tariff zones as a starting template, or add more with + Zo
 
 Timeline accepts digits such as 0700 and inserts the separator. Edit start times in ascending order from midnight. Each interval ends at the next start. Use Split to create an extra interval. By zone accepts unordered ranges separated by semicolons or newlines. For example, enter `7.00-10.00; 17.00-21.00` for one zone and `23:00-07:00` for an overnight zone. Assign every minute once. The editor identifies the first gap or overlap and requires every zone to be used. Minute resolution allows up to 1,440 intervals.
 
-The first setup or Desktop import sends the browser’s time zone. Later devices use the saved zone shown above the schedule. Prices affect future readings. Historical charges retain their original price. Changing currency requires clearing priced history. Currency labels do not convert currencies.
+The first setup or Desktop import sends the browser’s time zone. Later devices use the saved zone shown above the schedule. Prices affect future readings. Historical charges retain their original price. On the current backend a change of currency archives the previous ledger before starting an empty one. Enter the new prices when changing currency. No exchange rate is applied. A change of accounting time zone can also close the previous ledger so that older days keep their original boundaries.
 
-Settings and date-range deletions carry the revision seen by the editor. After another window writes a change, reload the latest revision or review your edits before saving them against that revision. Delete statistics removes an inclusive range of meter dates or all history after confirmation. It leaves prices unchanged. Keeping tracking enabled starts a new reading after deletion.
+Settings and date-range deletions carry the revision seen by the editor. After another window writes a change, reload the latest revision or review your edits before saving them against that revision. Delete statistics removes an inclusive range of dates or the entire current ledger after confirmation. It leaves prices and archives unchanged. Keeping tracking enabled starts a new reading after deletion.
+
+## Archives
+
+Open the archives section under Electricity cost. Select a ledger and optionally set both date bounds. The table loads 100 days per page, newest first. Export CSV covers the full selected range and includes daily totals, CPU and GPU kWh, prices, output tokens, unpriced energy and missing seconds. Per-user details are visible only to the owner on days recorded with the shared meter. CSV omits account names. Each archive has its own revision. A concurrent change invalidates a stale deletion or export.
+
+Archive deletion permanently removes the selected days after confirmation. Export the range first if you need a copy. Old per-name SQLite records are registered in place on first startup. Deleting dates from those archives also removes those dates from the original rows. Older records cannot be retrospectively split among users.
 
 ## Hardware and coverage
 
@@ -44,11 +62,15 @@ On Windows the optional LibreHardwareMonitor bridge provides timestamped CPU tem
 
 ## Upgrade and rollback
 
-Close older Studio windows before upgrading. On the first connection to an uninitialized local Desktop backend, the signed-in owner’s client can import the browser v2 archive and current-day update, falling back to v1 when needed. The server accepts the import only once. The client omits the request cursor and in-flight request identifiers. An unfinished generation is marked incomplete. Other accounts, remote servers and ordinary browser clients never receive an automatic import. If the import fails, the original records remain available and the client retries.
+Stop older Studio processes before upgrading. Back up the Studio data directory before a downgrade. The backend preserves existing SQLite day rows in place and starts a separate ledger using the saved settings for each account ID. Multiple former names stay in separate archives. The matching current name takes precedence when selecting settings. A downgrade cannot interpret the new per-ID ledgers and may restart old meters. Restore a consistent pre-upgrade backup before running an older server.
+
+An uninitialized local Desktop backend can accept the signed-in owner's browser archive once. The client checks the owner-specific v2 archive and current-day update, falling back to v1 when needed. Old browser keys without an account ID are eligible only in single-user Desktop mode. Settings carry forward, and past daily totals appear separately in Archives. The client omits request cursors and in-flight identifiers. If import fails, the original records remain available for retry.
 
 The browser backup is left unchanged for rollback. New server readings, price changes and deletions do not update that old copy. A downgrade to a browser-only release will see the older data. Preserve the Studio data directory across upgrades. Clearing browser data will remove the local backup but leaves server history intact.
 
 An older backend that returns HTTP 404 or 405 on the initial probe uses browser collection. That mode needs a running client, secure storage and Web Locks. One tab samples the system and API Monitor and saves a daily update in local storage. Its authenticated request cursor can recover buffered completions. A server with only the original 50-entry monitor has limited token coverage. Once the client recognizes server accounting, connection failures and subsequent 404 responses show an error and never start a parallel browser sampler.
+
+Browser collection scopes its keys and locks to the account ID when available. With a server too old to identify accounts it may use a login-specific key. Server archives and the owner's shared breakdown require the updated backend.
 
 ## Verification
 
@@ -57,3 +79,5 @@ From `studio/frontend` run `node --test tests/monitor-electricity.test.ts tests/
 After a frontend build, set `CHROMIUM` to a local Chrome or Edge executable. Run `node tests/electricity-layout.mjs` to check the editor with English and Russian labels at multiple scales. Run `node tests/electricity-dialog.mjs` to exercise the full settings dialog in both orientations, a real browser lock for the legacy sampler and a server snapshot with a deliberately different browser clock. These fixtures use isolated profiles and a simulated coarse pointer for the dialog. Set `SCREEN_DIR` to save dialog screenshots.
 
 From `studio/backend` run `python -m pytest tests/test_energy_math.py tests/test_energy_store.py tests/test_energy_service.py tests/test_energy_routes.py tests/test_api_monitor.py`. These cover delayed readings, independent clocks, time-zone changes, partial generation groups, writer exclusion, account isolation, restart and checkpoint recovery.
+
+Run `python -m pytest tests/test_energy_accounts.py tests/test_energy_host.py tests/test_energy_archives.py tests/test_energy_sensor_boundaries.py tests/test_api_monitor_energy.py` for account lifecycle, cost allocation, archives, hardware freshness and cursor regressions. Run `node --test tests/monitor-energy-archive.test.ts` from the frontend for export and paging checks.

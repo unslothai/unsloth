@@ -16,9 +16,16 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     clearTimeout(id: number) { callbacks.delete(id); },
   });
   let rejectWrite=false, rejectBackup=false;
+  let account="alice", epoch=1;
+  const locks=new Set<string>();
   let cpu:number|null=100;
   let stamp:number | undefined;
   const fixtures = {
+    getAuthSessionEpoch:()=>epoch,
+    getAuthSessionMark:()=>String(epoch),
+    authFetch:async(path:string)=>path==="/api/auth/account"
+      ? Response.json({account_id:account,role:"member",via_api_key:false})
+      : new Response("",{status:404}),
     useEffect(fn: () => (() => void) | undefined) { effects.push(fn); },
     async fetchSystemInfo({gpuMaxAgeMs}:{gpuMaxAgeMs:number}) {
       if(gpuCache && now-gpuCache.at>=gpuMaxAgeMs) {
@@ -35,10 +42,11 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   };
   Object.assign(globalThis, {document:new EventTarget(), window:win, fixtures,
     localStorage: {getItem:(k:string)=>items.get(k)??null,
-      setItem:(k:string,v:string)=>{if(rejectWrite || (rejectBackup && k==="studio.electricity.v1")) throw Error("quota");items.set(k,v);},removeItem:(k:string)=>items.delete(k)}});
+      setItem:(k:string,v:string)=>{if(rejectWrite || (rejectBackup && k.endsWith(".v1"))) throw Error("quota");items.set(k,v);},removeItem:(k:string)=>items.delete(k)}});
   Object.defineProperty(navigator,"locks",{configurable:true,value:{
     request:async (_:string,options: {ifAvailable?:boolean;signal?:AbortSignal} | (()=>void),
       fn?:(lock:object)=>void) => {
+        locks.add(_);
         if(typeof options === "function") return options();
         if(options.signal && options.ifAvailable) throw Error("Incompatible Web Locks options");
         return fn!({});
@@ -47,8 +55,9 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   t.mock.method(Date,"now",()=>now);
   t.mock.method(performance,"now",()=>now);
   const stubs = `export const {useEffect,getApiMonitor}=globalThis.fixtures;
-    export const authFetch=async()=>new Response("",{status:404});
-    export const isTauri=false, getApiPort=()=>null, isAccountOwner=()=>true, getAuthSessionEpoch=()=>0;
+    export const {authFetch,getAuthSessionEpoch,getAuthSessionMark}=globalThis.fixtures;
+    export const isTauri=false, getApiPort=()=>null, isAccountOwner=()=>false;
+    export const fetchAuthStatus=async()=>({login_mode:"multi"});
     export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
     export const fetchSystemInfo=opts=>globalThis.fixtures.fetchSystemInfo(opts);
     export const getEnergyMonitor=cursor=>globalThis.fixtures.getEnergyMonitor(cursor);`;
@@ -83,7 +92,41 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     await wait();
   }
   const plan=(enabled:boolean)=>changePlan({...initial,rates:["10"],enabled},state().revision);
-  await plan(true);
+  await t.test("legacy archives and writes stay with the immutable account, including a queued edit",async()=>{
+    const stop=await begin();
+    try {
+      await plan(false);
+      const aliceKey=[...items.keys()].find(k=>k.endsWith(".v2"))!;
+      const original=items.get(aliceKey);
+      assert.equal(state().plan.rates[0],"10");
+      const changed=async(id:string)=>{
+        epoch++; account=id;
+        win.dispatchEvent(new Event("cleared"));
+        win.dispatchEvent(new Event("stored"));
+        await wait();
+      };
+      const originalRequest=navigator.locks.request;
+      let queued!:()=>void;
+      navigator.locks.request=((_:string,fn:()=>void)=>new Promise<void>((ok,fail)=>{
+        queued=()=>{try{fn();ok();}catch(e){fail(e);}};
+      })) as typeof navigator.locks.request;
+      const stale=plan(true);
+      navigator.locks.request=originalRequest;
+      await changed("bob");
+      queued();
+      await assert.rejects(stale,/revision/);
+      assert.equal(state().revision,0);
+      assert.deepEqual(state().plan.rates,initial.rates);
+      win.dispatchEvent(Object.assign(new Event("storage"),{key:aliceKey,newValue:original}));
+      assert.equal(state().revision,0);
+      await changePlan({...initial,rates:["4"]},0);
+      assert.equal(items.get(aliceKey),original);
+      assert.equal(locks.size,2);
+      await changed("alice");
+      assert.equal(state().plan.rates[0],"10");
+    } finally {stop();items.clear();}
+  });
+  await changePlan({...initial,rates:["10"],enabled:true},0);
   let stop=await begin();
   t.after(()=>stop());
   await advance();

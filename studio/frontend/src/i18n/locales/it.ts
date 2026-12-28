@@ -3,6 +3,15 @@
 
 export const it = {
   electricity: {
+    personal: "La tua stima copre l’intero computer alle tue tariffe. Il riepilogo del proprietario ripartisce i consumi tra gli utenti.",
+    host: "Costi del server",
+    hostHint: "Intero periodo corrente alle tariffe del proprietario. Il costo è ripartito in parti uguali tra gli utenti attivi. Inattività e attività sconosciute sono conteggiate a parte.",
+    idle: "Inattività",
+    unknown: "Non attribuito",
+    retired: "Utenti eliminati",
+    archives: "Archivio costi",
+    archiveNotice: "Al salvataggio, i totali precedenti saranno archiviati nella valuta originale. Aggiorna i prezzi per la nuova valuta.",
+    archiveKeep: "L’eliminazione riguarda solo il periodo corrente. Gli archivi saranno conservati.",
     serverTrack: "Misura l’energia mentre il server di Studio è attivo",
     serverHint: "Il server salva i dati ogni 3 s circa, anche a schede chiuse. Il costo di generazione richiede il registro di API Monitor. Se la potenza della CPU non è disponibile, scegli GPU.",
     serverSchedule: "Piano giornaliero",

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+export type HostRow = {
+  label: string;
+  kind: "user" | "retired" | "idle" | "unknown";
+  kwh: number;
+  cost: number;
+  unpriced: number;
+};
+export function validRows(rows: HostRow[]) {
+  return Array.isArray(rows) && rows.every(r => r && typeof r.label === "string" &&
+    ["user", "retired", "idle", "unknown"].includes(r.kind) &&
+    [r.cost, r.kwh, r.unpriced].every(n => Number.isFinite(n) && n >= 0));
+}
+export type Archive = {
+  id: string;
+  source: "legacy" | "currency" | "zone";
+  revision: number;
+  label?: string;
+  first?: string;
+  last?: string;
+  currency: string;
+  timezone: string;
+  kwh: number;
+  cost: number;
+  unpriced: number;
+  missing: number;
+  tokens: number;
+};
+export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "unpriced" | "missing" | "tokens"> & {
+  day: string;
+  cpu: number;
+  gpu: number;
+  rows?: HostRow[];
+};
+export type ArchivePage = { count: number; revision: number; days: ArchiveDay[] };
+export type ArchiveDates = { first: string; last: string };
+export const pageSize = 100;
+export const allDates = { first: "0001-01-01", last: "9999-12-31" };
+
+function dateOnly(s: string) {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s) || s < allDates.first) return false;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === s;
+}
+export function validDates({first, last}: ArchiveDates) {
+  return dateOnly(first) && dateOnly(last) && first <= last;
+}
+
+export function checkPage(
+  page: ArchivePage, archive: Archive, range: ArchiveDates, offset: number,
+) {
+  if (page?.revision !== archive.revision) throw Error("revision");
+  if (!Number.isSafeInteger(page.count) || page.count < 0 ||
+      !Array.isArray(page.days) || page.days.length !== Math.max(0, Math.min(pageSize, page.count - offset)) ||
+      !page.days.every(d => d && dateOnly(d.day) && d.day >= range.first && d.day <= range.last &&
+        (d.rows === undefined || validRows(d.rows)) &&
+        Number.isSafeInteger(d.tokens) && d.tokens >= 0 &&
+        [d.kwh, d.cpu, d.gpu, d.cost, d.unpriced, d.missing].every(n => Number.isFinite(n) && n >= 0)))
+    throw Error("server");
+}
+
+// Export only validated dates, ISO currency codes and numbers. Free-form labels
+// never reach spreadsheet cells. Never save a partial or mixed-revision file.
+export async function archiveCsv(
+  archive: Archive, range: ArchiveDates,
+  read: (offset: number) => Promise<ArchivePage>,
+) {
+  const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens\r\n"];
+  const days = new Set<string>();
+  let total: number | undefined;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await read(offset);
+    checkPage(page, archive, range, offset);
+    if (total !== undefined && page.count !== total) throw Error("revision");
+    total = page.count;
+    for (const d of page.days) {
+      if (days.has(d.day)) throw Error("revision");
+      days.add(d.day);
+      chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
+        d.unpriced, d.missing, d.tokens].join(",") + "\r\n");
+    }
+    if (days.size === total) return new Blob(chunks, { type: "text/csv;charset=utf-8" });
+  }
+}

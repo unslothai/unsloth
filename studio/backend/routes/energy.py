@@ -20,6 +20,16 @@ router = APIRouter()
 _log = logging.getLogger(__name__)
 
 
+def _directory():
+    from auth.storage import get_connection
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT account_id, username, is_active FROM auth_user")
+        return {key: (name, bool(active)) for key, name, active in rows}
+    finally:
+        conn.close()
+
+
 def start_service(monitor, read_gpus):
     from utils.paths import studio_root
     try:
@@ -28,6 +38,7 @@ def start_service(monitor, read_gpus):
             monitor,
             lambda: hardware_sample(read_gpus),
             loop = asyncio.get_running_loop(),
+            directory = _directory,
             final_sampler = lambda: hardware_sample(read_gpus, settle = True),
         )
         service.start()
@@ -71,6 +82,8 @@ def _response(access, action, *args):
     service, scope, owner = access
     try:
         data = getattr(service, action)(scope, *args)
+        if not owner:
+            data.pop("host", None)
         data["canImport"] = owner and not data["initialized"]
         return JSONResponse(data, headers = {"Cache-Control": "no-store"})
     except Conflict as exc:
@@ -79,6 +92,8 @@ def _response(access, action, *args):
         raise HTTPException(400, "currency") from exc
     except (ValueError, TypeError, OverflowError, KeyError) as exc:
         raise HTTPException(422, "Invalid electricity data") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "Electricity archive not found") from exc
     except Exception as exc:
         _log.warning("Electricity operation failed (%s)", type(exc).__name__)
         raise HTTPException(503, "Unable to access electricity data") from exc
@@ -93,7 +108,13 @@ def snapshot(access = Depends(_access)):
 async def configure(request: Request, access = Depends(_access)):
     obj = await _body(request)
     return await run_in_threadpool(
-        _response, access, "configure", obj.get("plan"), obj.get("timezone"), obj.get("expected")
+        _response,
+        access,
+        "configure",
+        obj.get("plan"),
+        obj.get("timezone"),
+        obj.get("expected"),
+        obj.get("archiveOnChange", False),
     )
 
 
@@ -111,3 +132,43 @@ async def migrate(request: Request, access = Depends(_access)):
         raise HTTPException(403, "Only the signed-in owner can import a desktop archive")
     obj = await _body(request, 32 * 1024 * 1024)
     return await run_in_threadpool(_response, access, "migrate", obj)
+
+
+@router.get("/archive/{archive_id}")
+def archive_page(
+    archive_id: str,
+    first: str = "0001-01-01",
+    last: str = "9999-12-31",
+    offset: int = 0,
+    limit: int = 100,
+    access = Depends(_access),
+):
+    service, scope, owner = access
+    try:
+        people = service.directory() if owner and service.directory else None
+        data = service.store.archive_page(
+            scope[0], archive_id, first, last, offset, limit, people = people
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Electricity archive not found") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid archive selection") from exc
+    return JSONResponse(data, headers = {"Cache-Control": "no-store"})
+
+
+@router.post("/archive/{archive_id}/delete")
+async def delete_archive(
+    archive_id: str,
+    request: Request,
+    access = Depends(_access),
+):
+    obj = await _body(request)
+    return await run_in_threadpool(
+        _response,
+        access,
+        "delete_archive",
+        archive_id,
+        obj.get("from"),
+        obj.get("to"),
+        obj.get("expected"),
+    )

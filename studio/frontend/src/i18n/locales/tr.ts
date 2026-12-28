@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const tr = {
   electricity: {
+    personal: "Tahmininiz kendi tarifenizle tüm cihazı kapsar. Sunucu sahibinin raporunda tüketim kullanıcılar arasında paylaştırılır.",
+    host: "Sunucu maliyetleri",
+    hostHint: "Geçerli dönemin tamamı için sunucu sahibinin tarifesi uygulanır. Maliyet etkin kullanıcılar arasında eşit paylaşılır. Boşta geçen süre ve bilinmeyen etkinlik ayrı hesaplanır.",
+    idle: "Boşta",
+    unknown: "Atanmamış",
+    retired: "Silinen kullanıcılar",
+    archives: "Maliyet arşivi",
+    archiveNotice: "Kaydedildiğinde önceki toplamlar asıl para biriminde arşivlenir. Fiyatları yeni para birimine göre güncelleyin.",
+    archiveKeep: "Silme işlemi yalnızca geçerli dönemi etkiler. Arşivler korunur.",
     serverTrack: "Studio sunucusu çalışırken enerjiyi ölç",
     serverHint: "Sunucu, tüm sekmeler kapalıyken bile ölçümleri yaklaşık 3 saniyede bir kaydeder. Üretim maliyeti için API Monitor kaydı gerekir. CPU gücü yoksa GPU seçin.",
     serverSchedule: "Günlük program",

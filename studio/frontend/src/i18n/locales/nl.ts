@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const nl = {
   electricity: {
+    personal: "Uw schatting omvat de hele computer tegen uw tarieven. Het overzicht van de eigenaar verdeelt het verbruik over gebruikers.",
+    host: "Serverkosten",
+    hostHint: "De hele huidige periode tegen de tarieven van de eigenaar. Actieve gebruikers delen de kosten gelijk. Inactieve tijd en onbekende activiteit worden apart berekend.",
+    idle: "Inactief",
+    unknown: "Niet toegewezen",
+    retired: "Verwijderde gebruikers",
+    archives: "Kostenarchief",
+    archiveNotice: "Bij het opslaan worden eerdere totalen in de oorspronkelijke valuta gearchiveerd. Pas de prijzen aan de nieuwe valuta aan.",
+    archiveKeep: "Alleen gegevens uit de huidige periode worden verwijderd. Archieven blijven behouden.",
     serverTrack: "Energie meten zolang de Studio-server actief is",
     serverHint: "De server bewaart metingen ongeveer elke 3 s, ook als alle tabbladen gesloten zijn. Generatiekosten vereisen logboeken in API Monitor. Kies GPU als het CPU-vermogen ontbreekt.",
     serverSchedule: "Dagschema",

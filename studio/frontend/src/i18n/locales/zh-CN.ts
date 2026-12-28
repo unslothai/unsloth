@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const zhCN = {
   electricity: {
+    personal: "个人估算按你的费率计算整台主机的能耗。所有者的明细会将能耗分摊给各用户。",
+    host: "服务器费用",
+    hostHint: "按所有者的费率统计本期全部费用，由活跃用户平均分摊。空闲时间和未知活动单独计算。",
+    idle: "空闲",
+    unknown: "未分配",
+    retired: "已删除用户",
+    archives: "费用归档",
+    archiveNotice: "保存后，之前的总额将以原货币归档。请按新货币更新价格。",
+    archiveKeep: "仅删除本期数据，保留归档。",
     serverTrack: "在 Studio 服务器运行时记录能耗",
     serverHint: "服务器约每 3 秒保存一次读数，即使关闭所有标签页也会继续。计算生成费用需要启用 API Monitor 日志。无法获取 CPU 功耗时请选择 GPU。",
     serverSchedule: "每日计划",

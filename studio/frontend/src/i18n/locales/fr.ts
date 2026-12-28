@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const fr = {
   electricity: {
+    personal: "Votre estimation couvre toute la machine à vos tarifs. Le bilan du propriétaire répartit la consommation entre les utilisateurs.",
+    host: "Coûts du serveur",
+    hostHint: "Toute la période en cours, aux tarifs du propriétaire. Les utilisateurs actifs partagent les coûts à parts égales. L’inactivité et les activités inconnues sont comptées séparément.",
+    idle: "Inactivité",
+    unknown: "Non attribué",
+    retired: "Utilisateurs supprimés",
+    archives: "Archives des coûts",
+    archiveNotice: "L’enregistrement archive les totaux précédents dans leur devise d’origine. Mettez les prix à jour pour la nouvelle devise.",
+    archiveKeep: "La suppression concerne uniquement la période en cours. Les archives sont conservées.",
     serverTrack: "Suivre l’énergie tant que le serveur Studio fonctionne",
     serverHint: "Le serveur enregistre les mesures toutes les 3 s environ, même si les onglets sont fermés. Le coût de génération nécessite le journal API Monitor. Choisissez GPU si la puissance du CPU est indisponible.",
     serverSchedule: "Programme quotidien",

@@ -11,6 +11,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
   let delay = 0;
   let seq = 0, epoch = 0, samples = 0, reads = 0, writes = 0;
   let owner = true, desktopPort: number | null = 12345;
+  let multi = false;
   const calls: {path:string; method:string; body?:any}[] = [];
   const doc = Object.assign(new EventTarget(), {hidden:false});
   const win = Object.assign(new EventTarget(), {
@@ -39,6 +40,8 @@ test("the server owns accounting, migration and revisions", async (t) => {
     getEnergyMonitor:async()=>{samples++;return null;},
     getApiPort:()=>desktopPort,
     isAccountOwner:()=>owner,
+    fetchAuthStatus:async()=>({login_mode:multi?"multi":"single"}),
+    getAuthSessionMark:()=>String(epoch),
     getAuthSessionEpoch:()=>epoch,
   };
   Object.assign(globalThis,{
@@ -50,7 +53,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     }
   });
   const stubs = `
-    export const {useEffect,authFetch,fetchSystemInfo,getEnergyMonitor,getApiPort,isAccountOwner,getAuthSessionEpoch}=globalThis.fixtures;
+    export const {useEffect,authFetch,fetchSystemInfo,getEnergyMonitor,getApiPort,isAccountOwner,getAuthSessionEpoch,getAuthSessionMark,fetchAuthStatus}=globalThis.fixtures;
     export const isTauri=true,AUTH_SESSION_CLEARED_EVENT="cleared",AUTH_SESSION_STORED_EVENT="stored",AUTH_SESSION_MARK_KEY="account";`;
   const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
@@ -65,7 +68,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
       return next(id,c);
     }`;
   register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
-  const {EnergyCollector,usePower,changePlan,removeDays} = await import("../src/features/monitor/energy-collector.ts");
+  const {EnergyCollector,usePower,changePlan,removeDays,readArchive,removeArchiveDays} = await import("../src/features/monitor/energy-collector.ts");
   const state=usePower.getState;
   const wait=async()=>{for(let i=0;i<3;i++)await new Promise<void>(r=>setImmediate(r));};
   const advance=async()=>{
@@ -135,6 +138,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     const edit=calls.at(-1)!;
     assert.equal(edit.method,"PUT");
     assert.equal(edit.body.expected,1);
+    assert.equal(edit.body.archiveOnChange,true);
     assert.equal(edit.body.timezone,"Europe/Moscow");
     release(Response.json(snapshot(1)));
     win.dispatchEvent(Object.assign(new Event("storage"),{key}));
@@ -188,6 +192,13 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(reads,initialReads);
     assert.ok(calls.every(x=>x.method==="GET"));
     assert.equal(writes,0);
+  });
+  await t.test("unattributed browser history cannot auto-import in a shared Desktop installation",async()=>{
+    desktopPort=8888;multi=true;calls.length=0;respond=fresh;
+    await changeUser();
+    assert.ok(calls.every(x=>x.method==="GET"));
+    assert.equal(state().revision,0);
+    multi=false;
   });
   await t.test("legacy v1 import survives a race with another window",async()=>{
     desktopPort=8888;items.clear();items.set("studio.electricity.v1",JSON.stringify(disk));
@@ -289,6 +300,8 @@ test("the server owns accounting, migration and revisions", async (t) => {
       {totals:{...raw.totals,Today:{}}},
       {totals:{...raw.totals,Today:{...raw.totals.Today,estimated:"yes"}}},
       {waiting:1},
+      {archives:[{currency:"RUB",cost:-1}]},
+      {host:{currency:"USD",cost:10,rows:[{}]}},
     ]) {
       respond=()=>Response.json({...raw,...bad});
       await advance();
@@ -299,6 +312,56 @@ test("the server owns accounting, migration and revisions", async (t) => {
     }
     respond=()=>Response.json(snapshot(2));
     await advance();
+  });
+  await t.test("a new currency keeps old totals distinct and owner allocations clear on session changes",async()=>{
+    const archives=[{id:"f".repeat(32),revision:1,source:"currency",currency:"RUB",timezone:"UTC",first:"2026-03-01",last:"2026-03-31",kwh:1,cost:8,unpriced:0,missing:0,tokens:100}];
+    const row={label:"old", kind:"retired",cost:2,kwh:0.5,unpriced:0};
+    const host={currency:"USD",cost:2,kwh:0.5,unpriced:0,missing:0,rows:[row]};
+    const next={...plan,currency:"USD",rates:["4"]};
+    respond=()=>Response.json({...snapshot(3),plan:next,archives,host});
+    await changePlan(next,2);
+    assert.equal(state().plan.currency,"USD");
+    assert.deepEqual(state().archives,archives);
+    assert.deepEqual(state().host,host);
+    const archive=state().archives![0];
+    const dates={first:"2026-03-01",last:"2026-03-31"};
+    const signal=new AbortController().signal;
+    const day={day:dates.first,kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100};
+    respond=()=>Response.json({revision:1,count:1,days:[day]});
+    const page=await readArchive(archive,dates,0,signal);
+    assert.equal(page.days[0].cost,8);
+    assert.match(calls.at(-1)!.path,/archive\/f{32}\?first=2026-03-01&last=2026-03-31&offset=0&limit=100$/);
+    respond=()=>Response.json({revision:2,count:1,days:[day]});
+    await assert.rejects(readArchive(archive,dates,0,signal),/revision/);
+    respond=()=>Response.json({revision:1,count:1,days:[{...day,cost:-1}]});
+    await assert.rejects(readArchive(archive,dates,0,signal),/server/);
+    let release!:(r:Response)=>void;
+    respond=()=>new Promise<Response>(r=>{release=r;});
+    const late=readArchive(archive,dates,0,signal);
+    respond=()=>Response.json(snapshot(3));
+    await changeUser();
+    release(Response.json({revision:1,count:1,days:[day]}));
+    await assert.rejects(late,/revision/);
+    await assert.rejects(removeArchiveDays(archive,dates),/revision/);
+    assert.equal(state().archives,undefined);
+    assert.equal(state().host,undefined);
+    assert.equal(state().plan.currency,"RUB");
+  });
+  await t.test("archive deletion uses its own revision, handles a conflict and leaves the active plan intact",async()=>{
+    const archive={id:"e".repeat(32),revision:7,source:"legacy",currency:"RUB",timezone:"UTC",kwh:1,cost:8,unpriced:0,missing:0,tokens:100};
+    respond=()=>Response.json({...snapshot(3),archives:[archive]});
+    await advance();
+    const next={...archive,revision:8};
+    respond=path=>path.endsWith("delete")?new Response("",{status:409}):Response.json({...snapshot(3),archives:[next]});
+    const dates={first:"2026-01-02",last:"2026-01-03"};
+    await assert.rejects(removeArchiveDays(state().archives![0],dates),/revision/);
+    assert.equal(state().archives![0].revision,8);
+    respond=()=>Response.json(snapshot(3));
+    await removeArchiveDays(state().archives![0],dates);
+    assert.equal(calls.at(-1)?.path,"/api/energy/archive/"+archive.id+"/delete");
+    assert.deepEqual(calls.at(-1)?.body,{from:dates.first,to:dates.last,expected:8});
+    assert.equal(state().revision,3);
+    assert.equal(state().totals?.Today.tokens,135);
   });
   await t.test("a reply waiting on sensors hides an old group, including an unsettled group", async () => {
     const prior = { ...empty(), tokens: 7, genCost: 0.02, genSeconds: 1, seconds: 1, cost: 0.02 };

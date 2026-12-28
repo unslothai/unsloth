@@ -2998,6 +2998,9 @@ def _get_cached_system_gpu_info(
         except Exception as e:
             logger.debug(f"Failed to get GPU utilization info: {e}")
             utilization_info = {"devices": []}
+        # A slow probe can extend this cache across several energy polls.
+        # Keep its original publication time when the values are reused.
+        power_sampled_at_ms = time.time_ns() // 1_000_000
 
         # Never overlay CUDA/ROCm metrics on Vulkan ordinals.
         visibility_backend = visibility_info.get("backend")
@@ -3048,6 +3051,7 @@ def _get_cached_system_gpu_info(
             _flag_rocm_gpus_without_llama_kernels(enriched_devices)
         gpu_info = {
             **visibility_info,
+            "power_sampled_at_ms": power_sampled_at_ms,
             "available": visibility_info.get("available", False),
             "devices": enriched_devices,
             "backend": visibility_info.get("backend"),

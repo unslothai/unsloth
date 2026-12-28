@@ -3,6 +3,15 @@
 
 export const sv = {
   electricity: {
+    personal: "Din uppskattning gäller hela datorn till dina priser. I ägarens rapport fördelas förbrukningen mellan användarna.",
+    host: "Serverkostnader",
+    hostHint: "Hela den aktuella perioden med ägarens priser. Aktiva användare delar lika på kostnaden. Inaktiv tid och okänd aktivitet räknas separat.",
+    idle: "Inaktivitet",
+    unknown: "Ej tilldelat",
+    retired: "Borttagna användare",
+    archives: "Kostnadsarkiv",
+    archiveNotice: "När du sparar arkiveras tidigare summor i den ursprungliga valutan. Uppdatera priserna för den nya valutan.",
+    archiveKeep: "Bara den aktuella perioden påverkas av borttagningen. Arkiven sparas.",
     serverTrack: "Mät energin medan Studio-servern körs",
     serverHint: "Servern sparar mätningar ungefär var tredje sekund, även när alla flikar är stängda. Kostnaden för generering kräver loggning i API Monitor. Välj GPU om CPU-effekten saknas.",
     serverSchedule: "Dagligt schema",

@@ -3,6 +3,15 @@
 
 export const en = {
   electricity: {
+    personal: "Your estimate covers the entire host at your rates. The owner's breakdown shares the same energy between users.",
+    host: "Server costs",
+    hostHint: "All dates in this period, at the owner's rates. Active users share the cost equally. Idle time and unknown activity are separate.",
+    idle: "Idle",
+    unknown: "Unattributed",
+    retired: "Deleted users",
+    archives: "Archived costs",
+    archiveNotice: "Saving will archive the previous totals in their original currency. Update prices for the new currency.",
+    archiveKeep: "Deletion applies only to the current period. Archives are kept.",
     serverTrack: "Track energy while the Studio server is running",
     serverHint: "The server saves readings about every 3 seconds, even with no tabs open. Generation costs require API Monitor logging. Choose GPU if CPU power is unavailable.",
     serverSchedule: "Daily schedule",

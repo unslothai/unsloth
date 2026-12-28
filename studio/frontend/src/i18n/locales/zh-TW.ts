@@ -6,6 +6,15 @@ import type { en } from "./en.ts";
 
 export const zhTW = {
   electricity: {
+    personal: "個人估算依你的費率計算整台主機的耗電量。擁有者的明細會將耗電量分攤給各使用者。",
+    host: "伺服器費用",
+    hostHint: "依擁有者的費率統計本期全部費用，由活躍使用者平均分攤。閒置時間與未知活動分開計算。",
+    idle: "閒置",
+    unknown: "未分配",
+    retired: "已刪除的使用者",
+    archives: "費用封存",
+    archiveNotice: "儲存後，先前的總額會以原幣別封存。請依新幣別更新價格。",
+    archiveKeep: "只刪除本期資料，保留封存。",
     serverTrack: "在 Studio 伺服器執行時記錄耗電量",
     serverHint: "伺服器約每 3 秒儲存一次讀數，即使關閉所有分頁也會繼續。計算生成費用需要啟用 API Monitor 記錄。無法取得 CPU 功耗時請選擇 GPU。",
     serverSchedule: "每日排程",
