@@ -5304,6 +5304,19 @@ def _pick_dflash_sidecar(
     return files[0] if files else None
 
 
+def _dflash_beside_wanted(
+    model_path: str, total_mib: Optional[float], cuda_sm: Callable[[], Optional[int]]
+) -> bool:
+    switch = _moe_switch(_DFLASH_BESIDE_ENV)
+    if switch in ("on", "off"):
+        return switch == "on"
+    name = os.path.basename(model_path or "").lower()
+    return not (sys.platform == "win32" or _is_wsl()) and any(
+        name.startswith(model) and low <= (total_mib or 0) <= high and cuda_sm() == sm
+        for model, sm, (low, high) in _DFLASH_BESIDE_TIMED
+    )
+
+
 def _small_dflash_beside(path: str) -> Optional[str]:
     from utils.models.drafters import dflash_is_small, is_dflash_architecture
 
@@ -10543,6 +10556,12 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 # A Qwen4 whole on one NVIDIA card keeps its context: the 4-bit DFlash2 file uses the 3% Auto keeps free.
 _DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
+# Only where it was timed: (model, CUDA compute capability, MiB of the card), on Linux. "on" adds the rest.
+_DFLASH_BESIDE_TIMED = (
+    ("qwen4-35b-a3b-ud-iq2_m", 120, (15 * 1024, 17 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 86, (23 * 1024, 25 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 89, (23 * 1024, 25 * 1024)),
+)
 # Elsewhere the 4-bit file is priced like the 8-bit one, so no plan changes.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
 _DFLASH_BESIDE_MIN_FREE_MIB = 256
@@ -56798,7 +56817,11 @@ class LlamaCppBackend:
                         and _vram_frac == _CTX_FIT_VRAM_FRACTION
                         and self._is_qwen4_model(model_path)
                         and self._dflash_draft_gpu_backend(binary) == "cuda"
-                        and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
+                        and _dflash_beside_wanted(
+                            model_path,
+                            total_by_idx.get(gpus[0][0]),
+                            lambda: self._single_cuda_gpu_sm(gpus[0][0]),
+                        )
                         and not _oom_headroom_mib
                     ):
                         _beside_batch = n_batch
