@@ -24,7 +24,7 @@ interface SavedPrompts {
   entries: readonly PromptEntry[];
   loaded: boolean;
   load: () => Promise<void>;
-  save: (text: string, kind: PromptKind, itemId?: string) => Promise<boolean>;
+  save: (text: string, kind: PromptKind, source?: string | LibraryItem) => Promise<boolean>;
   remove: (entry: PromptEntry) => Promise<void>;
 }
 
@@ -51,7 +51,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
     set({ entries: [entry, ...get().entries] });
     try {
       await write(() => savePromptEntry(entry));
-      return true;
+      return asked === session;
     } catch (error) {
       if (asked !== session) return false;
       set({ entries: get().entries.filter(({ id }) => id !== entry.id) });
@@ -77,15 +77,21 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
       } catch {
       }
     },
-    save: async (listed, kind, itemId) => {
-      const item = useLibraryStore
-        .getState()
-        .items.find(({ id }) => id === itemId);
+    save: async (listed, kind, source) => {
+      const asked = session;
+      const item = typeof source === "string"
+        ? useLibraryStore.getState().items.find(({ id }) => id === source)
+        : source;
       let text = listed;
       try {
         if (item?.media?.promptCut) text = await fullPrompt(item);
       } catch (error) {
-        failed("Could not save the prompt", error);
+        if (asked === session) failed("Could not save the prompt", error);
+        return false;
+      }
+      if (asked !== session) return false;
+      if (typeof source === "object" && savedAs(get().entries, text)) {
+        toast("Already in your saved prompts");
         return false;
       }
       const now = Date.now();
@@ -96,7 +102,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         createdAt: now,
         updatedAt: now,
         kind,
-        itemId: itemId ?? null,
+        itemId: typeof source === "string" ? source : source?.id ?? null,
       });
     },
     remove: async (entry) => {
@@ -110,8 +116,9 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         failed("Could not remove the prompt", error);
         return;
       }
+      if (asked !== session) return;
       toast("Saved prompt removed", {
-        action: { label: "Undo", onClick: () => void put(entry) },
+        action: { label: "Undo", onClick: () => { if (asked === session) void put(entry); } },
       });
     },
   };
@@ -146,19 +153,10 @@ export async function savePromptOf(item: LibraryItem) {
   const text = item.media?.prompt?.trim();
   const kind = promptKindOf(item);
   if (!text || !kind) return;
+  const asked = session;
   const store = useSavedPrompts.getState();
   if (!store.loaded) await store.load();
-  let whole = text;
-  try {
-    if (item.media?.promptCut) whole = await fullPrompt(item);
-  } catch (error) {
-    failed("Could not save the prompt", error);
-    return;
-  }
-  if (savedAs(useSavedPrompts.getState().entries, whole)) {
-    toast("Already in your saved prompts");
-    return;
-  }
-  if (await store.save(whole, kind, item.id))
+  if (asked !== session) return;
+  if (await store.save(text, kind, item) && asked === session)
     toast("Prompt saved", { description: "Find it in Ideas, under Saved." });
 }

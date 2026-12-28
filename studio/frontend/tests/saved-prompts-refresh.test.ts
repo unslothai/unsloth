@@ -10,7 +10,7 @@ import type * as Saved from "../src/features/create/saved-prompts.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-installLocalStorageFake();
+const { fireWindowEvent } = installLocalStorageFake();
 const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 test("a list read around a save never drops the prompt being saved", async () => {
@@ -56,4 +56,38 @@ test("a list read around a save never drops the prompt being saved", async () =>
   await Promise.all([saving, before, during]);
   assert.deepEqual(names(), ["a fox"]);
   assert.equal(useSavedPrompts.getState().loaded, true);
+});
+
+test("loading a full prompt reads it once and discards a save after sign-out", async () => {
+  const item = { id: "image:a", media: { prompt: "a fox", promptCut: true } } as Parameters<typeof Saved.savePromptOf>[0];
+  let reads = 0;
+  const writes: string[] = [];
+  const { useSavedPrompts, savePromptOf } = loadWithStubs<typeof Saved>(
+    new URL("../src/features/create/saved-prompts.ts", import.meta.url),
+    {
+      zustand,
+      "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "signed-out" },
+      "@/features/chat/api/prompts-api": {
+        listPromptEntries: async () => [],
+        savePromptEntry: async (entry: PromptEntry) => writes.push(entry.text),
+      },
+      "@/features/library/api": { fullPrompt: async () => { reads++; return "a fox in snow"; } },
+      "@/features/library/audio-items": {},
+      "@/features/library/store": { useLibraryStore: { getState: () => ({ items: [item] }) } },
+      "@/lib/toast": { toast: () => {} },
+      "./saved-prompt-list": { nameFor: String, savedAs: () => undefined },
+      "./wall-items": { wallMedia: () => "image" },
+    },
+  );
+  const { save, load } = useSavedPrompts.getState();
+  await load();
+  const pending = [save("a fox", "image", item.id), savePromptOf(item)];
+  fireWindowEvent("signed-out", {});
+  await Promise.all(pending);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(useSavedPrompts.getState().entries, []);
+  reads = 0;
+  await savePromptOf(item);
+  assert.equal(reads, 1);
+  assert.deepEqual(writes, ["a fox in snow"]);
 });
