@@ -18,7 +18,9 @@ import time
 WAITS = (1.0, 3.0, 8.0, 15.0)
 SECONDS_PER_PROCESS = 30.0
 SECONDS_OF_THE_SAME_ANSWER = 60.0
-WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
+WAIT_FOR = frozenset(
+    "numpy pandas pyarrow pydantic_core regex safetensors tokenizers torch triton".split()
+)
 # Triton builds these here; a refused cached one is rebuilt by Triton at once, so only a fresh build waits.
 COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
 

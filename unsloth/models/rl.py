@@ -256,11 +256,27 @@ def _generate_accepts_use_model_defaults():
         return False
 
 
+def _ban_rows_without_token(model, generation_config):
+    config = getattr(model, "config", None)
+    config = getattr(config, "get_text_config", lambda: config)()
+    padded = getattr(config, "unsloth_vocab_pad_ids", None)
+    if not padded:
+        return generation_config
+    generation_config = copy.copy(generation_config)
+    banned = generation_config.suppress_tokens or ()
+    generation_config.suppress_tokens = list(dict.fromkeys([*banned, *padded]))
+    return generation_config
+
+
 def _caller_sampling_only(model, kwargs):
     # transformers 4.50-4.x refills TRL's default-valued fields from the model, skewing rollout logprobs.
     generation_config = kwargs.get("generation_config", None)
     if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
+    if getattr(generation_config, "suppress_tokens", None) is not None:
+        generation_config = _ban_rows_without_token(model, generation_config)
+        if generation_config is not kwargs["generation_config"]:
+            kwargs = {**kwargs, "generation_config": generation_config}
     model_config = getattr(model, "generation_config", None)
     if not _generate_accepts_use_model_defaults():
         # The value at which each field does nothing.
@@ -425,10 +441,25 @@ def PatchRL(FastLanguageModel):
             generate_with_clone._unsloth_caller_sampling_only = True
             generating_model.generate = generate_with_clone
 
+            # Continuous batching reads only the config it is given, never the model's own.
+            original_generate_batch = getattr(generating_model, "generate_batch", None)
+
+            def generate_batch_with_bans(*args, **kwargs):
+                if kwargs.get("generation_config", None) is not None:
+                    kwargs["generation_config"] = _ban_rows_without_token(
+                        generating_model, kwargs["generation_config"]
+                    )
+                return original_generate_batch(*args, **kwargs)
+
+            if original_generate_batch is not None:
+                generating_model.generate_batch = generate_batch_with_bans
+
             try:
                 yield unwrapped_model
             finally:
                 generating_model.generate = original_generate
+                if original_generate_batch is not None:
+                    generating_model.generate_batch = original_generate_batch
                 # Free the decode graphs and their KV cache for the backward pass, unless they fit beside it.
                 _decode_graphs.release_for_training(model)
                 FastLanguageModel.for_training(
@@ -5613,6 +5644,33 @@ def _mask_hash_in_strings(source):
     return source
 
 
+def _stop_rollouts_on_every_eos(source):
+    if "self.eos_token_ids =" in source:
+        return source
+    owner = r"(self\._tokenizer|tokenizer|self)\.eos_token_id"
+    generated, given = re.subn(
+        rf'"eos_token_id": {owner},',
+        r'"eos_token_id": _unsloth_rollout_stop_ids(self, \1, model),',
+        source,
+    )
+    trimmed, cut = re.subn(
+        rf"is_eos = completion_ids == {owner}",
+        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(_unsloth_rollout_stop_ids(self, \1)))",
+        generated,
+    )
+    if (given, cut) != (1, 1):
+        return source
+    trimmed = re.sub(
+        rf"eos_and_pad = \[{owner},",
+        r"eos_and_pad = [*_unsloth_rollout_stop_ids(self, \1),",
+        trimmed,
+    )
+    return (
+        "from unsloth.models.rl_replacements import rollout_stop_ids as _unsloth_rollout_stop_ids\n"
+        + trimmed
+    )
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5916,6 +5974,8 @@ def patch_functions(
     RLTrainer_source = RLTrainer_source.replace(
         f"class {RLTrainer_name}", f"class _Unsloth{RLTrainer_name}", 1
     )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
     return RLTrainer_source
 
 
@@ -6055,6 +6115,9 @@ def patch_trl_rl_trainers(when_asked = False):
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from .._kto_row_order import shuffle_rows_of_trl_kto
+
+    shuffle_rows_of_trl_kto()  # used when Unsloth's trainer cannot be built, and through trl.experimental
     from ._lazy_trainers import build_all, lazy_trainers_enabled
 
     lazy = when_asked and lazy_trainers_enabled()

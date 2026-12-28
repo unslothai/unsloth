@@ -112,7 +112,7 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
         ):
             base = canonical_base(source)
             return MediaModelPick(base, base, None, "pipeline")
-    return _single_file_row(base) if owner == VIDEO else None
+    return _single_file_row(name.strip()) if owner == VIDEO else None
 
 
 def _single_file_row(name: str) -> Optional[MediaModelPick]:

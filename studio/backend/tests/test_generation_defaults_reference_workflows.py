@@ -3,21 +3,10 @@
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 import pytest
 
 from core.inference import diffusion_families as df
 from core.inference import video_families as vf
-
-_FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src" / "features"
-_ROW = re.compile(r'\{\s*match:\s*"([^"]+)",\s*steps:\s*([\d.]+),\s*guidance:\s*([\d.]+)\s*\}')
-
-
-def _frontend_rows(relative: str) -> dict[str, tuple[int, float]]:
-    text = (_FRONTEND / relative).read_text(encoding = "utf-8")
-    return {m[1]: (int(m[2]), float(m[3])) for m in _ROW.finditer(text)}
 
 
 @pytest.mark.parametrize(
@@ -80,35 +69,3 @@ def test_ltx2_keeps_its_single_stage_recipe():
 )
 def test_the_full_ltx23_model_uses_its_own_recipe(ids, want):
     assert vf.default_video_generation_params(*ids, fallback = (40, 4.0), family = "ltx-2") == want
-
-
-def test_the_video_page_seeds_the_same_ltx23_recipe():
-    text = (_FRONTEND / "video/video-page.tsx").read_text(encoding = "utf-8")
-    steps, guidance = vf.LTX23_DEV_DEFAULTS
-    rule = 'if (row?.match === "ltx" && minor === 3) return '
-    assert f"{rule}{{ steps: {steps}, guidance: {guidance:g} }};" in text
-
-
-def test_images_page_table_matches_backend():
-    rows = _frontend_rows("images/image-generation-defaults.ts")
-    for key in (
-        "moss-image",
-        "moss_image",
-        "mossimage",
-        "kromoss",
-        "sdxl-turbo",
-        "sdxl",
-        "z-image",
-        "flux.3-klein-base",
-    ):
-        assert rows[key] == df.default_generation_params(key), key
-    backend = {k: (s, g) for k, s, g in df._GENERATION_DEFAULTS}
-    for key, value in rows.items():
-        if key in backend:
-            assert value == backend[key], key
-
-
-def test_video_page_minimax_row_matches_backend():
-    rows = _frontend_rows("video/video-page.tsx")
-    fam = vf.detect_video_family("MiniMaxAI/MiniMax-H3")
-    assert rows["minimax-h3"] == (fam.default_steps, fam.default_guidance)

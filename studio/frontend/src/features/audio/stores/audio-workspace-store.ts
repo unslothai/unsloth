@@ -13,7 +13,6 @@ interface AudioWorkspaceState {
   workflow: AudioWorkflowId;
   workflowChosen: boolean;
   requestedWorkflow: AudioWorkflowId | null;
-  navExpanded: boolean;
   lastModelByWorkflow: Partial<Record<AudioWorkflowId, string>>;
   /** Never persisted. */
   failure: { message: string; failure: AudioFailure } | null;
@@ -22,7 +21,6 @@ interface AudioWorkspaceState {
   adoptWorkflow: (workflow: AudioWorkflowId) => void;
   requestWorkflow: (workflow: AudioWorkflowId) => void;
   clearRequestedWorkflow: () => void;
-  setNavExpanded: (expanded: boolean) => void;
   rememberModel: (workflow: AudioWorkflowId, id: string) => void;
   forgetModel: (id: string) => void;
 }
@@ -33,7 +31,6 @@ export const useAudioWorkspaceStore = create<AudioWorkspaceState>()(
       workflow: "speak",
       workflowChosen: false,
       requestedWorkflow: null,
-      navExpanded: false,
       lastModelByWorkflow: {},
       failure: null,
       setFailure: (failure) => set({ failure }),
@@ -43,7 +40,6 @@ export const useAudioWorkspaceStore = create<AudioWorkspaceState>()(
         set((state) => (state.workflowChosen ? state : { workflow })),
       requestWorkflow: (requestedWorkflow) => set({ requestedWorkflow }),
       clearRequestedWorkflow: () => set({ requestedWorkflow: null }),
-      setNavExpanded: (navExpanded) => set({ navExpanded }),
       rememberModel: (workflow, id) =>
         set((state) =>
           state.lastModelByWorkflow[workflow] === id

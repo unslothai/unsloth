@@ -21,9 +21,25 @@ done
 
 [ -n "$PORT" ] || { echo "boot-studio-api-only.sh: --port is required" >&2; exit 2; }
 
-# Wipe auth
 studio_home="${UNSLOTH_STUDIO_HOME:-$HOME/.unsloth/studio}"
-rm -rf "$studio_home/auth"
+
+# On Windows a killed server can hold auth.db: "Device or resource busy".
+wipe_auth() {
+  local tries=0
+  until rm -rf "$studio_home/auth" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "${STUDIO_AUTH_WIPE_TRIES:-30}" ]; then
+      if rm -rf "$studio_home/auth"; then
+        return 0
+      fi
+      echo "::error::$studio_home/auth is still held open after $((tries + 1)) tries; a server on this home did not exit" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+wipe_auth || exit 1
 mkdir -p "$(dirname "$LOG")"
 
 # shellcheck disable=SC2086  # $API_ONLY is one flag or empty, and must not become ''

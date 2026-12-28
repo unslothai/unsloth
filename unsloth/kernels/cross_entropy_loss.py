@@ -12,9 +12,10 @@ from .utils import (
     triton_tanh,
     triton_cast,
     torch_gpu_device,
-    is_cdna,
+    _hip_warp_settings_at,
     max_num_warps,
 )
+from ..device_type import is_hip
 from .rope_embedding import _eviction_hints_ok
 from ..rocm_build import is_rocm_torch
 from transformers.models.llama.modeling_llama import logger
@@ -142,7 +143,7 @@ def _chunked_forward_config_at(device_type, index, vocab_size):
         config = _CHUNKED_FORWARD_CONFIGS.get(capability)
         if config is not None and (config[2] is None or vocab_size <= config[2]):
             return config[0], config[1]
-    return MAX_FUSED_SIZE, max_num_warps()
+    return MAX_FUSED_SIZE, max_num_warps(index)
 
 
 def _chunked_forward_config(device, vocab_size):
@@ -357,9 +358,12 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
         num_warps: int
         if n_chunks == 1:
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
-            if is_cdna():
-                num_warps = num_warps // 2
-            num_warps = min(num_warps, max_num_warps())
+            if is_hip():
+                cdna, limit = _hip_warp_settings_at(device.index)
+                if cdna:
+                    num_warps = num_warps // 2
+                if num_warps > limit:
+                    num_warps = limit
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
 
             with torch_gpu_device(device):

@@ -185,6 +185,9 @@ from .diffusion_conditioning import (
     fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
+    qwen_edit_first_photo_size,
+    qwen_edit_photo,
+    qwen_edit_reads_at_output,
 )
 from .diffusion_ideogram4 import (
     IDEOGRAM4_COMPONENT_FOLDERS,
@@ -1487,6 +1490,12 @@ def _record_load_lora_specs(pipe: Any, loras: Any) -> None:
         setattr(pipe, _LOAD_LORA_SPECS_ATTR, tuple(specs))
     except Exception:  # noqa: BLE001 - a pipe that refuses attributes just reports none
         pass
+
+
+def _default_lora_specs(pipe: Any) -> list:
+    """What a request without ``loras`` gets: the load's own set, also after another request put its LoRAs in place."""
+    load = getattr(pipe, _LOAD_LORA_SPECS_ATTR, ()) or ()
+    return [{"id": i, "weight": w} for (i, w) in load] or _baked_lora_specs(pipe)
 
 
 def _race_adapters_active(pipe: Any) -> bool:
@@ -20548,6 +20557,11 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
             if cancel.is_set() or isinstance(exc, LoraSelectionError):
                 raise
+            every = {path: [weight] for (_n, path, weight) in desired}
+            if any(w for (_n, _p, w) in updated) and len(every) == len(desired):
+                # one that stays may sit in the only slot wide enough for the new one: deal all of them out again
+                empty = tuple((n, "", 0.0) for (n, _p, _w) in updated)
+                return self._swap_loras(state, pipe, specs, desired, empty, every, cancel)
             logger.info("diffusion.lora_slot: the new LoRA needs a reload: %s", exc)
             return False
         check()
@@ -21345,7 +21359,7 @@ class DiffusionBackend:
                         raise DiffusionModelReplacedError(expected_load, loaded_id)
                     if expected_load_loras is not None and tuple(
                         expected_load_loras
-                    ) != load_lora_signature(_load_lora_specs(state.pipe)):
+                    ) != load_lora_signature(_default_lora_specs(state.pipe)):
                         raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                     require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                     # Publish active step-0 state before slow setup, so a reload's mount probe does not read idle.
@@ -21813,11 +21827,18 @@ class DiffusionBackend:
                         kwargs["image"] = diffusion_hires.upscale_latents(
                             pipe, _hires_pass.latent_from, init_pil.size
                         )
+                qwen_photo_size = None
                 if not source_sized:
                     kwargs["width"] = width
                     kwargs["height"] = height
                     if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
                         kwargs.update(_kontext_size_kwargs(init_pil, width, height))
+                    if init_pil is not None and qwen_edit_reads_at_output(
+                        fam, init_pil.size, width, height
+                    ):
+                        qwen_photo_size = (int(width), int(height))
+                        photo = qwen_edit_photo(init_pil, *qwen_photo_size)
+                        kwargs["image"] = [photo, *ref_extra] if ref_extra else photo
                 elif init_pil is not None:
                     iw, ih = init_pil.size
                     if "width" in call_params:
@@ -22807,6 +22828,7 @@ class DiffusionBackend:
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
                         edit_row_seeds(pipe, chunk_kwargs),
+                        qwen_edit_first_photo_size(pipe, qwen_photo_size),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
@@ -24766,7 +24788,7 @@ class DiffusionBackend:
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
-            "load_lora_specs": _load_lora_specs(state.pipe),
+            "load_lora_specs": _default_lora_specs(state.pipe),
             "multi_gpu": self._multi_gpu_status(state.pipe),
             "precision_options": precision_options(
                 state.family.name,
