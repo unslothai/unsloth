@@ -323,6 +323,60 @@ def _shell_forms(text: str) -> Iterator[str]:
                 yield " ".join(words[start:])
 
 
+_EXPANDED = "\x00"
+_NAME_CHAR = re.compile(r"[A-Za-z0-9_]")
+
+
+def _mask_expansions(text: str) -> str:
+    # $(...), `...`, ${...} and $NAME become one marker: words the shell only writes at run time.
+    out, i = [], 0
+    while i < len(text):
+        char, nxt = text[i], text[i + 1 : i + 2]
+        if char == "$" and nxt in ("(", "{"):
+            close, depth, j = ")" if nxt == "(" else "}", 1, i + 2
+            while j < len(text) and depth:
+                depth += (text[j] == nxt) - (text[j] == close)
+                j += 1
+            out.append(_EXPANDED)
+            i = j
+        elif char == "$" and nxt and (_NAME_CHAR.match(nxt) or nxt in "@*#?!-"):
+            j = i + 2
+            if _NAME_CHAR.match(nxt) and not nxt.isdigit():
+                while j < len(text) and _NAME_CHAR.match(text[j]):
+                    j += 1
+            out.append(_EXPANDED)
+            i = j
+        elif char == "`":
+            end = text.find("`", i + 1)
+            out.append(_EXPANDED)
+            i = len(text) if end < 0 else end + 1
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def _words_before_expansion(text: str) -> Iterator[str]:
+    """The words of each command up to the first one the shell builds at run time."""
+    masked = _mask_expansions(text)
+    if _EXPANDED not in masked:
+        return
+    for form in _shell_forms(masked):
+        if _EXPANDED in form:
+            yield form[: form.index(_EXPANDED)]
+
+
+def _could_start_match(rule: _Rule, lead: str) -> bool:
+    # `git "$(printf push)"` runs git push: a match the rest of the line could complete counts.
+    if not lead.strip():
+        return True  # the command's name itself is decided at run time
+    try:
+        found = rule.pattern.search(lead, partial = True, timeout = MATCH_TIMEOUT_S, concurrent = True)
+    except TimeoutError:
+        return True
+    return found is not None and found.start() < len(lead)
+
+
 def _arguments_match(
     rule: _Rule,
     arguments: Any,
@@ -338,6 +392,8 @@ def _arguments_match(
         if _pattern_matches(rule, text):
             return True
         if shell and any(_pattern_matches(rule, form) for form in _shell_forms(text)):
+            return True
+        if shell and any(_could_start_match(rule, lead) for lead in _words_before_expansion(text)):
             return True
     return False
 

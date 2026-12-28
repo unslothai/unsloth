@@ -216,6 +216,23 @@ class TestEvaluate:
         rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": command}) is None
 
+    @pytest.mark.parametrize(
+        "command",
+        ['git "$(printf push)" origin', "git `echo push`", "git $X", "$CMD push", "g$(echo it) push"],
+    )
+    def test_a_word_built_at_run_time_counts_when_it_could_finish_a_match(
+        self, rules, owner, command
+    ):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "command", ["ls $HOME", "echo $(date)", "cd $(pwd) && ls", "git status $Y"]
+    )
+    def test_a_word_built_at_run_time_elsewhere_is_left_alone(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}) is None
+
     def test_shell_forms_stay_limited_to_the_terminal(self, rules, owner):
         rules([{"tool": "*", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("python", {"code": "x = 1; rm -rf"}) is None
