@@ -10,8 +10,10 @@ import * as imageDefaults from "../src/features/images/image-generation-defaults
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
+import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
 import * as recipes from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 import ts from "./helpers/typescript.mjs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the page's own closure, untyped here
@@ -110,8 +112,11 @@ function images() {
     detailerNotApplied: () => [],
     sdControlsNotRestored: () => [],
     fastCfgNotApplied: () => [],
-    clipPrecisionSelection: () => null,
-    clipTextEncoderPrecisionSelection: () => null,
+    clipPrecisionSelection,
+    clipTextEncoderPrecisionSelection,
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
+    restoredFrom: { current: null },
     ...imageDefaults,
     defaultSizeFor: () => null,
     cancelSeq: { current: 0 },
@@ -126,10 +131,11 @@ function images() {
     loraPresetRecipe,
     pickRecipe,
   };
+  Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/images/images-page.tsx",
-    /^(restoredRecipe|pickDefaults|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)" },
+    /^(restoredRecipe|pickDefaults|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
+    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -137,6 +143,7 @@ function images() {
     form,
     values,
     preset: page.applyImagePresetParams,
+    loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
     pick(id: string, filename: string | null = null) {
       form.quantRevert.current ??= { prev: null, ...values() };
@@ -147,6 +154,9 @@ function images() {
       form.getDiffusionStatus = async () => ({ loaded: true, ...status });
       await page.pollLoadProgress();
       form.status = { loaded: true, ...status };
+      form.residentPrecision();
+      form.residentKey = JSON.stringify(status);
+      page.otherModel();
       page.familyLanded();
       assert.equal(form.quantRevert.current, null);
     },
@@ -268,6 +278,83 @@ test("Images: the rollback of an earlier pick never lands on the restored recipe
   assert.deepEqual(values(), { steps: mine.steps, guidance: mine.guidance });
 });
 
+const A_GGUF = {
+  ...image, model: "org/a-GGUF", model_kind: "gguf", gguf_filename: "a-Q4_K_M.gguf",
+  transformer_quant: null, text_encoder_quant: null, sampler: "euler",
+};
+const Q4 = { filename: "a-Q4_K_M.gguf" };
+const sent = (options: Scope) => [options.transformer_quant, options.text_encoder_quant];
+
+/** Restores a GGUF picture over a saved Fast CFG that is on; `saved` lists what the page stored. */
+function restoredOverOther(status: Scope | null) {
+  const page = images();
+  const { form } = page;
+  const saved: string[] = [];
+  Object.assign(form, {
+    status,
+    sizeLimits: { maxSide: 2048 },
+    sizeLimitsFrom: () => ({ maxSide: 2048 }),
+    splitComponentFileList: () => [],
+    vaeFile: "",
+    selectedGpu: "auto",
+    gpuChoices: [],
+    fastCfgOn: true,
+    snapback: true,
+    recipeWorkflowTab: () => "edit",
+    samplerOptions: status ? [{ id: "euler" }] : [],
+    setFastCfgOn: () => saved.push("fast CFG"),
+    setSnapback: () => saved.push("snapback"),
+    setDetailerOptions: () => saved.push("detailer"),
+    changeSamplerChoice: () => saved.push("sampler"),
+    showFastCfg: (on: boolean | null) => (form.fastCfgOn = on ?? true),
+    showSnapback: (on: boolean | null) => (form.snapback = on ?? true),
+    restoredDetailer: () => ({ enabled: true, options: {} }),
+    readDetailerOptions: () => ({}),
+  });
+  page.restore(A_GGUF);
+  return { ...page, saved };
+}
+
+test("Images: a restored picture's precision is sent for its own model and no other", async () => {
+  const { form, loadOptions, loaded, pick, failed } = restoredOverOther(null);
+  assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["none", "none"]);
+  assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
+  for (const [repo, file] of [[FLUX], ["org/a-GGUF", { filename: "a-Q8_0.gguf" }]] as const)
+    assert.deepEqual(sent(loadOptions(repo, true, false, file)), [undefined, undefined], repo);
+  // The other model's load is cancelled: the restored settings are still there for the right one.
+  pick(FLUX);
+  failed();
+  assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
+  assert.equal(form.fastCfgOn, false);
+  // It finishes: its selects and switches are its own.
+  pick(FLUX);
+  form.lastLoad.current = { repoId: FLUX };
+  await loaded({ repo_id: FLUX });
+  assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
+  assert.deepEqual([form.fastCfgOn, form.snapback, form.restoredSampler], [true, true, null]);
+  form.transformerQuant = "none";
+  assert.equal(loadOptions(SDXL).transformer_quant, "none", "a choice made after that is the user's");
+});
+
+test("Images: the restored picture's own model keeps the restored settings once it is loaded", async () => {
+  const { form, loaded, pick } = restoredOverOther(null);
+  pick("org/a-GGUF", Q4.filename);
+  form.lastLoad.current = { repoId: "org/a-GGUF", ...Q4 };
+  await loaded({ repo_id: "org/a-GGUF", model_kind: "gguf", gguf_filename: Q4.filename });
+  assert.deepEqual([form.transformerQuant, form.fastCfgOn, form.snapback], ["none", false, false]);
+  assert.equal(form.restoredSampler.sampler, "euler");
+});
+
+test("Images: a restore changes no saved setting while another model is loaded", () => {
+  const { saved, form } = restoredOverOther({ loaded: true, repo_id: FLUX });
+  assert.deepEqual(saved, []);
+  assert.equal(form.restoredSampler.sampler, "euler");
+  assert.deepEqual(form.residentPrecision(), { transformerQuant: "auto", textEncoderQuant: "auto" }, "no reload is offered");
+  // The picture's own model keeps the sampler as its choice, as before.
+  const own = restoredOverOther({ loaded: true, repo_id: "org/a-GGUF", model_kind: "gguf", gguf_filename: Q4.filename });
+  assert.deepEqual(own.saved, ["sampler"]);
+});
+
 const WAN = {
   steps: 50,
   guidance: 5,
@@ -310,12 +397,17 @@ function video() {
     videoPresets: { storedRecipe: false },
     claimVideoRecipe: claims.claim,
     videoFormClaimId: claims.claimId,
+    selectedGpu: "auto",
+    gpuChoices: [],
+    oversizedLoadOnce: { current: false },
     ASPECT_RATIOS: {},
     CONDITIONING_INPUTS: {},
     fitVideoSize: (width: number, height: number) => [width, height],
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
-    clipPrecisionSelection: () => null,
-    clipTextEncoderPrecisionSelection: () => null,
+    clipPrecisionSelection,
+    clipTextEncoderPrecisionSelection,
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
     restoredClipDuration: () => null,
     explicitFamily: () => undefined,
     defaultsKeyFor: (id: string) => id,
@@ -326,9 +418,10 @@ function video() {
     keptNumFrames,
     shouldApplyModelDefaults,
   };
+  Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/video/video-page.tsx",
-    /^(restoredClip|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings)$/,
+    /^(restoredClip|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
     { familyLanded: "prevFamilyRef.current = loadedFamily", modelLanded: "prevLoadedModelRef.current = loadedModelKey" },
     form,
   );
@@ -362,6 +455,11 @@ function video() {
     land,
     values,
     restore: page.restoreSettings,
+    loadOptions: page.currentLoadAdvanced,
+    loaded(status: Scope) {
+      form.status = { loaded: true, ...status };
+      form.residentPrecision();
+    },
     pick(id: string, loadId = id) {
       form.quantRevert.current ??= { prev: null, steps: form.steps, guidance: form.guidance };
       page.applyVideoModelDefaults(id, "auto", loadId);
@@ -415,4 +513,13 @@ test("Video: any other model, and a second pick, still get their own defaults", 
   pick("Wan-AI/wan", clip.model);
   land(clip.model, WAN);
   assert.deepEqual(values(), { steps: 50, guidance: 5, frames: 81, fps: 16 });
+});
+
+test("Video: a restored clip's precision is sent for its own model and no other", () => {
+  const { form, restore, loadOptions, loaded } = video();
+  restore({ ...clip, transformer_quant: "int8", text_encoder_quant: "fp8" });
+  assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
+  assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
+  loaded({ repo_id: "Lightricks/ltx" });
+  assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
 });

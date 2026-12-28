@@ -171,6 +171,7 @@ import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { extended, kept, neighbour, NO_SELECTION, type StripSelection, toggled } from "@/lib/strip-selection";
 import { offerUndoDelete } from "@/lib/undoable-delete";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -1799,6 +1800,15 @@ function VideoGenerator({
   const cancelOnAdmit = useRef(false);
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<VideoStatus | null>(null);
+  const { showPrecisionOf, precisionFor, residentPrecision } = useRestoredPrecision(
+    { transformerQuant, textEncoderQuant },
+    (choice) => {
+      setTransformerQuant(choice.transformerQuant);
+      setTextEncoderQuant(choice.textEncoderQuant);
+    },
+    status,
+    ggufQuantLabel,
+  );
   const { familyOverride, setFamilyOverride, familySelect, opaqueKind, selectorModelId } = useFamilyOverride(status, status?.supported_families);
   const [selectorOpen, setSelectorOpen] = useState(false);
   const videoCatalog = useVideoCatalog();
@@ -3141,10 +3151,10 @@ function VideoGenerator({
       if (video.guidance != null) setGuidance(video.guidance);
       if (video.flow_shift != null) setFlowShift(video.flow_shift);
       if (video.audio_flow_shift != null) setAudioFlowShift(video.audio_flow_shift);
-      const precision = clipPrecisionSelection(video.transformer_quant, video.model_kind);
-      if (precision) setTransformerQuant(precision);
-      const encoderPrecision = clipTextEncoderPrecisionSelection(video.text_encoder_quant, video.model_kind);
-      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+      showPrecisionOf(video, {
+        transformerQuant: clipPrecisionSelection(video.transformer_quant, video.model_kind),
+        textEncoderQuant: clipTextEncoderPrecisionSelection(video.text_encoder_quant, video.model_kind),
+      });
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
@@ -3195,7 +3205,7 @@ function VideoGenerator({
         toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3796,8 +3806,6 @@ function VideoGenerator({
     attentionBackend,
     int8Attention,
     transformerCache,
-    transformerQuant,
-    textEncoderQuant,
     familyOverride,
     selectedGpu,
     gpuChoices,
@@ -3808,15 +3816,14 @@ function VideoGenerator({
     attentionBackend,
     int8Attention,
     transformerCache,
-    transformerQuant,
-    textEncoderQuant,
     familyOverride,
     selectedGpu,
     gpuChoices,
   };
   const currentLoadAdvanced = useCallback(
-    (kind: "gguf" | "single_file" | "pipeline", familyOverrideRequired = true): VideoLoadAdvanced => {
+    (repoId: string, opts: VideoLoadOptions, familyOverrideRequired = true): VideoLoadAdvanced => {
       const controls = loadControlsRef.current;
+      const { transformerQuant, textEncoderQuant } = precisionFor(repoId, opts.filename, opts.displayRepoId);
       return {
         memory_mode: controls.memoryMode === "auto" ? undefined : controls.memoryMode,
         speed_mode: controls.speedMode === "auto" ? undefined : controls.speedMode,
@@ -3827,10 +3834,8 @@ function VideoGenerator({
         transformer_cache:
           controls.transformerCache === "auto" ? undefined : controls.transformerCache,
         transformer_quant:
-          kind === "pipeline" && controls.transformerQuant !== "auto"
-            ? controls.transformerQuant
-            : undefined,
-        text_encoder_quant: controls.textEncoderQuant === "auto" ? undefined : controls.textEncoderQuant,
+          opts.kind === "pipeline" && transformerQuant !== "auto" ? transformerQuant : undefined,
+        text_encoder_quant: textEncoderQuant === "auto" ? undefined : textEncoderQuant,
         family_override: familyOverrideRequired ? explicitFamily(controls.familyOverride) : undefined,
         // Drop a vanished card so a stale pick loads automatically, not 400ing.
         gpu_ids:
@@ -3842,12 +3847,12 @@ function VideoGenerator({
         allow_oversized_load: oversizedLoadOnce.current ? true : undefined,
       };
     },
-    [],
+    [precisionFor],
   );
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
       if (!meta.ggufFilename) return null;
-      const advanced = currentLoadAdvanced("gguf", false);
+      const advanced = currentLoadAdvanced(repoId, { kind: "gguf", filename: meta.ggufFilename }, false);
       const plan = await getVideoDownloadPlan({
         model_path: repoId,
         gguf_filename: meta.ggufFilename,
@@ -3899,7 +3904,7 @@ function VideoGenerator({
       loadToast.open(IDLE_PROGRESS, pickToast.take(pickToastId));
       const prevLastLoad = lastLoad.current;
       const prevCanReapply = canReapply;
-      const advanced = pinned ?? currentLoadAdvanced(opts.kind);
+      const advanced = pinned ?? currentLoadAdvanced(repoId, opts);
       lastLoad.current = { repoId, ...opts };
       setCanReapply(true);
       lastLoadRevert.current = { prev: prevLastLoad, canReapply: prevCanReapply };
@@ -4066,7 +4071,7 @@ function VideoGenerator({
       pendingConsent.current?.abort();
       const owns = () => token === undefined || pickGuard.holds(token);
       if (!owns()) return true;
-      let advanced = currentLoadAdvanced(opts.kind, familyOverrideRequired);
+      let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
       if (source !== "hub") return handleLoadRef.current(repoId, opts, advanced);
       const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().video));
       let pickToastId = showPickToast();
@@ -4409,6 +4414,7 @@ function VideoGenerator({
     }
   }, [loadOrStage, loraSelection, status]);
 
+  // Another model's restored precision is not a change waiting for this one.
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",
@@ -4419,8 +4425,8 @@ function VideoGenerator({
       attentionBackend,
       int8Attention,
       transformerCache,
-      transformerQuant: status?.model_kind === "pipeline" ? transformerQuant : "",
-      textEncoderQuant,
+      transformerQuant: status?.model_kind === "pipeline" ? residentPrecision.transformerQuant : "",
+      textEncoderQuant: residentPrecision.textEncoderQuant,
       familyOverride,
       selectedGpu,
     },
@@ -4535,7 +4541,8 @@ function VideoGenerator({
         quantRevert.current = revert;
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
-        void handleLoad(dir, { kind: "gguf", filename }, currentLoadAdvanced("gguf", false)).then((started) => {
+        const opts = { kind: "gguf", filename } as const;
+        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
           if (!started) {
             revertPick(revert);
             quantRevert.current = null;
@@ -4553,7 +4560,8 @@ function VideoGenerator({
         quantRevert.current = revert;
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
-        void handleLoad(dir, { kind: "single_file", filename }, currentLoadAdvanced("single_file", false)).then((started) => {
+        const opts = { kind: "single_file", filename } as const;
+        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
           if (!started) {
             revertPick(revert);
             quantRevert.current = null;

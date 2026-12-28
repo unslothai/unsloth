@@ -104,3 +104,58 @@ export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip
   const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipe.gguf_filename} is not loaded. ` : "";
   return `${file}Load it from the model picker to reproduce this ${what}; the restored precision applies to that load.`;
 }
+
+export interface PrecisionChoice<T, E> {
+  transformerQuant: T;
+  textEncoderQuant: E;
+}
+
+/** What a restore put into the precision selects and what they held before it. */
+export interface RestoredPrecision<T, E> {
+  recipe: RecipeBuild;
+  set: PrecisionChoice<T, E>;
+  before: PrecisionChoice<T, E>;
+}
+
+/** A select changed after the restore is the user's own choice and stays. */
+export function precisionBeforeRestore<T, E>(
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+): PrecisionChoice<T, E> {
+  if (!restored) return now;
+  const { set, before } = restored;
+  return {
+    transformerQuant: now.transformerQuant === set.transformerQuant ? before.transformerQuant : now.transformerQuant,
+    textEncoderQuant: now.textEncoderQuant === set.textEncoderQuant ? before.textEncoderQuant : now.textEncoderQuant,
+  };
+}
+
+/** A recipe without a precision (null) gives the choice from before an earlier restore. */
+export function restorePrecision<T, E>(
+  recipe: RecipeBuild,
+  made: PrecisionChoice<T | null, E | null>,
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+): RestoredPrecision<T, E> {
+  const before = precisionBeforeRestore(now, restored);
+  return {
+    recipe,
+    set: {
+      transformerQuant: made.transformerQuant ?? before.transformerQuant,
+      textEncoderQuant: made.textEncoderQuant ?? before.textEncoderQuant,
+    },
+    before,
+  };
+}
+
+/** A restored precision is for the recipe's model; any other model loads with the choice from before. */
+export function precisionForLoad<T, E>(
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E> | null,
+  id: string,
+  filename?: string | null,
+  loadId?: string | null,
+): PrecisionChoice<T, E> {
+  if (!restored || pickRunsRecipe(restored.recipe, id, filename, loadId)) return now;
+  return precisionBeforeRestore(now, restored);
+}

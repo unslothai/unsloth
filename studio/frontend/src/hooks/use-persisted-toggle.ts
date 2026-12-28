@@ -5,14 +5,17 @@ import { useCallback, useState } from "react";
 
 export function usePersistedToggle(
   key: string,
-): [boolean, (next: boolean) => void] {
-  const [on, setOnState] = useState(() => {
+): [boolean, (next: boolean) => void, (next: boolean | null) => void] {
+  const read = useCallback(() => {
     try {
       return localStorage.getItem(key) === "true";
     } catch {
       return false;
     }
-  });
+  }, [key]);
+  const [on, setOnState] = useState(read);
+  // Shows a value without saving it; null shows the saved one again.
+  const showOn = useCallback((next: boolean | null) => setOnState(next ?? read()), [read]);
   const setOn = useCallback(
     (next: boolean) => {
       setOnState(next);
@@ -28,5 +31,5 @@ export function usePersistedToggle(
     },
     [key],
   );
-  return [on, setOn];
+  return [on, setOn, showOn];
 }
