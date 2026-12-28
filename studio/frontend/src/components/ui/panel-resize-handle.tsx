@@ -35,6 +35,7 @@ export type PanelResizeHandleProps = {
   clamp: (px: number) => number
   setWidth: (px: number) => void
   resetWidth: () => void
+  doubleClickResets?: boolean
   onToggle: () => void
   target: () => HTMLElement | null
   cssVar: string
@@ -67,6 +68,7 @@ export function PanelResizeHandle({
   clamp,
   setWidth,
   resetWidth,
+  doubleClickResets = false,
   onToggle,
   target,
   cssVar,
@@ -268,6 +270,7 @@ export function PanelResizeHandle({
             if (Date.now() - handledAtRef.current < CLICK_COMPAT_WINDOW_MS) return
             onToggle()
           }}
+          onDoubleClick={doubleClickResets ? resetWidth : undefined}
           onPointerEnter={() => {
             setHovered(true)
             onHoverChange?.(true)

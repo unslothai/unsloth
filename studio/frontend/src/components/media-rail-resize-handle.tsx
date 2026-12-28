@@ -72,6 +72,7 @@ export function MediaRailResizeHandle({
       // A capped pull past the edge keeps the stored preference.
       setWidth={(px) => rail.setWidth(Math.min(px, max))}
       resetWidth={rail.resetWidth}
+      doubleClickResets={true}
       onToggle={() => {}}
       target={root}
       cssVar="--media-rail-width"
