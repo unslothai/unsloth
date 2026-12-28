@@ -1695,6 +1695,7 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+@functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
     fallback: tuple[int, float] = (40, 4.0),
@@ -1715,6 +1716,7 @@ def default_video_generation_params(
     return recipe if steps is None else (steps, 1.0)
 
 
+@functools.lru_cache(maxsize = 1)
 def unlisted_video_families() -> tuple[VideoFamily, ...]:
     return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
 

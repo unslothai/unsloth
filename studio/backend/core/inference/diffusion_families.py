@@ -2235,6 +2235,7 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+@lru_cache(maxsize = 512)
 def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
@@ -2265,9 +2266,12 @@ def _names_model(segment: str) -> bool:
     )
 
 
+_RECIPE_KEYS = frozenset(row[0] for row in _GENERATION_DEFAULTS)
+
+
+@lru_cache(maxsize = 512)
 def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
-    keys = {row[0] for row in _GENERATION_DEFAULTS}
-    names = tuple(name for name in identifiers if name and name.lower() not in keys)
+    names = tuple(name for name in identifiers if name and name.lower() not in _RECIPE_KEYS)
     return fast_name_steps("image", names, _names_model)
 
 

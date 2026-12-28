@@ -69,8 +69,9 @@ def _name_segments(identifier: Optional[str]) -> list[str]:
 
 @lru_cache(maxsize = 1024)
 def _segment_steps(segment: str, kind: str) -> Optional[int]:
+    lower = segment.lower()
     for suffix in _WEIGHT_FILE_SUFFIXES:
-        if segment.lower().endswith(suffix):
+        if lower.endswith(suffix):
             segment = segment[: -len(suffix)]
             break
     name = _CAMEL_CASE.sub("-", segment).lower()
