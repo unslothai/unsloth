@@ -27,12 +27,15 @@ export function VoiceList({
   picked,
   disabled,
   onPick,
+  onVoicesPage,
 }: {
   speaker: VoiceSpeaker;
   ready: readonly VoiceCard[];
   picked: string | null;
   disabled: boolean;
   onPick: (voice: VoiceCard | null) => void;
+  /** Outside Audio: called after the Voices page flag is set, to go there. */
+  onVoicesPage?: () => void;
 }) {
   const voices = useAudioVoicesStore((state) => state.voices);
   const refresh = useAudioVoicesStore((state) => state.refresh);
@@ -93,11 +96,17 @@ export function VoiceList({
         )}
       </PopupList>
       <div className="flex shrink-0 flex-wrap gap-1.5 [@media(max-height:40rem)]:hidden">
-        <button type="button" onClick={() => showVoices()} className={cn(SOFT, "text-ui-13 [&_svg]:size-4")}>
+        <button type="button" onClick={() => {
+            showVoices();
+            onVoicesPage?.();
+          }} className={cn(SOFT, "text-ui-13 [&_svg]:size-4")}>
           All voices
         </button>
         {speaker.clones && (
-          <button type="button" onClick={addOwnVoice} className={cn(SOFT, "text-ui-13 [&_svg]:size-4")}>
+          <button type="button" onClick={() => {
+            addOwnVoice();
+            onVoicesPage?.();
+          }} className={cn(SOFT, "text-ui-13 [&_svg]:size-4")}>
             <HugeiconsIcon
               icon={PlusSignIcon}
               strokeWidth={1.75}

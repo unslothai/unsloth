@@ -25,6 +25,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import { type FC, useMemo, useState } from "react";
 
 interface VoiceModelSelectorProps {
@@ -55,6 +56,7 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const navigate = useNavigate();
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const savedVoiceId = useChatRuntimeStore((s) => s.selectedVoiceId);
   const setSavedVoiceId = useChatRuntimeStore((s) => s.setSelectedVoiceId);
@@ -147,6 +149,10 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
                 picked={savedVoiceId || null}
                 disabled={disabled}
                 onPick={(voice) => setSavedVoiceId(voice?.saved?.id ?? "")}
+                onVoicesPage={() => {
+                  setVoiceOpen(false);
+                  void navigate({ to: "/audio", search: { workflow: "speak" } });
+                }}
               />
             </ClosePopup>
           </PopoverContent>
