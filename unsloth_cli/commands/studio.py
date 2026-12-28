@@ -3353,13 +3353,14 @@ def _legacy_pid_runs_studio(pid: int) -> "bool | None":
     for arg in argv:
         if Path(arg).name.lower() != "run.py":
             continue
-        # Only the backend's own run.py: any project can have a run.py.
+        # Only this install's backend: any project can have a studio/backend/run.py.
         try:
-            script = Path(proc.cwd()) / arg
+            script = (Path(proc.cwd()) / arg).resolve()
+            ours = (_PACKAGE_ROOT / "studio" / "backend" / "run.py").resolve()
+            if script == ours or script.is_relative_to(STUDIO_HOME.resolve()):
+                return True
         except Exception:
             return None
-        if [part.lower() for part in script.parts[-3:-1]] == ["studio", "backend"]:
-            return True
     try:
         return Path(exe).resolve().is_relative_to(STUDIO_HOME.resolve())
     except (OSError, ValueError):

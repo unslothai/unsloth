@@ -646,21 +646,29 @@ def _fake_psutil(
     return SimpleNamespace(Process = _FakeProcess)
 
 
+def _point_at(monkeypatch, tmp_path):
+    studio_mod = _studio()
+    monkeypatch.setattr(studio_mod, "_PACKAGE_ROOT", tmp_path / "unsloth")
+    monkeypatch.setattr(studio_mod, "STUDIO_HOME", tmp_path / "home")
+
+
 @pytest.mark.parametrize(
-    "argv",
+    "argv, cwd",
     [
-        ["python", "run.py", "--port", "8901"],
-        [
-            "python",
-            "C:/Users/u/.unsloth/studio/unsloth_studio/Lib/site-packages/studio/backend/run.py",
-        ],
-        ["C:/venv/Scripts/python.exe", "C:/venv/Scripts/unsloth.exe", "studio", "-p", "8888"],
-        ["/venv/bin/python3", "/venv/bin/unsloth", "studio"],
-        ["python", "-m", "unsloth_cli", "studio", "--api-only"],
+        (["python", "run.py", "--port", "8901"], "{t}/unsloth/studio/backend"),
+        (["python", "{t}/home/unsloth_studio/Lib/site-packages/studio/backend/run.py"], "{t}"),
+        (
+            ["C:/venv/Scripts/python.exe", "C:/venv/Scripts/unsloth.exe", "studio", "-p", "8888"],
+            "{t}",
+        ),
+        (["/venv/bin/python3", "/venv/bin/unsloth", "studio"], "{t}"),
+        (["python", "-m", "unsloth_cli", "studio", "--api-only"], "{t}"),
     ],
 )
-def test_a_bare_legacy_record_running_studio_is_recognised(monkeypatch, argv):
-    monkeypatch.setitem(sys.modules, "psutil", _fake_psutil(argv))
+def test_a_bare_legacy_record_running_studio_is_recognised(monkeypatch, tmp_path, argv, cwd):
+    _point_at(monkeypatch, tmp_path)
+    argv = [a.format(t = tmp_path) for a in argv]
+    monkeypatch.setitem(sys.modules, "psutil", _fake_psutil(argv, cwd = cwd.format(t = tmp_path)))
 
     assert _REAL_LEGACY_RUNS_STUDIO(8550) is True
 
@@ -668,12 +676,17 @@ def test_a_bare_legacy_record_running_studio_is_recognised(monkeypatch, argv):
 @pytest.mark.parametrize(
     "argv, cwd",
     [
-        (["python", "C:/work/project/run.py"], "C:/work"),
-        (["python", "run.py", "--port", "8901"], "/home/u/project"),
+        (["python", "{t}/work/project/run.py"], "{t}/work"),
+        (["python", "run.py", "--port", "8901"], "{t}/project"),
+        # Another checkout's backend is not this install's.
+        (["python", "run.py", "--port", "8901"], "{t}/other/studio/backend"),
+        (["python", "{t}/other/studio/backend/run.py"], "{t}"),
     ],
 )
-def test_another_projects_run_py_is_not_recognised(monkeypatch, argv, cwd):
-    monkeypatch.setitem(sys.modules, "psutil", _fake_psutil(argv, cwd = cwd))
+def test_another_projects_run_py_is_not_recognised(monkeypatch, tmp_path, argv, cwd):
+    _point_at(monkeypatch, tmp_path)
+    argv = [a.format(t = tmp_path) for a in argv]
+    monkeypatch.setitem(sys.modules, "psutil", _fake_psutil(argv, cwd = cwd.format(t = tmp_path)))
 
     assert _REAL_LEGACY_RUNS_STUDIO(8550) is False
 
