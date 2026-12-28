@@ -46,6 +46,7 @@ def test_a_cpu_machine_mixes_good_and_bad_answers(tmp_path):
     env = dict(
         os.environ,
         UNSLOTH_FORCE_CPU = "1",
+        UNSLOTH_FORCE_GPU_PATH = "1",  # not MLX on a Mac
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "2",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
