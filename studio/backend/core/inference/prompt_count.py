@@ -81,17 +81,19 @@ class PromptCounter:
                 self._marks = _cut_marks(self.tokenizer)
             except Exception:
                 pass
-        if self._marks is None:
+        marks = self._marks
+        if marks is None:
             return whole(prompt)
-        lead, *cut = self._marks.split(prompt)
+        lead, *cut = marks.split(prompt)
         if not cut:
             return whole(prompt)
         count = self._part(lead + cut[0] + cut[1], whole, first = True)
         count += sum(self._part(m + t, self._read) for m, t in zip(cut[2::2], cut[3::2]))
-        if not self._checked:
-            self._checked = True
-            real = whole(prompt)
-            if real != count:
-                self._marks = None
-            return real
-        return count
+        # Another thread may have failed the comparison meanwhile.
+        if self._checked and self._marks is not None:
+            return count
+        real = whole(prompt)
+        if real != count:
+            self._marks = None
+        self._checked = True
+        return real

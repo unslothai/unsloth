@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import random
+import threading
 
 import pytest
 
@@ -110,6 +111,29 @@ def test_a_tokenizer_that_cuts_otherwise_is_counted_whole():
     whole = lambda text: len(tokenizer(text, add_special_tokens = False)["input_ids"])
     prompt = "<|im_start|>user\nthe boats<|im_end|>\n" * 200
     assert [counter.count(prompt, whole) for _ in range(2)] == [whole(prompt)] * 2
+
+
+def test_no_thread_gets_a_count_before_the_comparison_is_done():
+    tokenizer = _TOKENIZERS["plain"]()
+    counter = PromptCounter(tokenizer)
+    counter._read = lambda text: 1
+    prompt = "<|im_start|>user\nthe boats<|im_end|>\n" * 200
+    comparing, go_on = threading.Event(), threading.Event()
+
+    def whole(text):
+        if text == prompt and threading.current_thread() is not threading.main_thread():
+            comparing.set()
+            go_on.wait(10)
+        return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+
+    first = threading.Thread(target = counter.count, args = (prompt, whole))
+    first.start()
+    try:
+        assert comparing.wait(10)
+        assert counter.count(prompt, whole) == whole(prompt)
+    finally:
+        go_on.set()
+        first.join()
 
 
 def test_a_short_prompt_does_not_look_at_the_special_tokens():
