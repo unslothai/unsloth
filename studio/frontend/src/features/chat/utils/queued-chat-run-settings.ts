@@ -5,6 +5,7 @@ import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
 import { useCreateImageStore } from "../stores/create-image-store.ts";
+import { THREAD_SCOPED_PARAM_KEYS } from "./thread-scoped-settings.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -69,6 +70,8 @@ export type QueuedChatRunSettings = Pick<
 > & {
   params: ChatRuntimeState["params"];
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // Not set by the chat itself when it was queued during a load.
+  inheritedParamKeys?: ("maxTokens" | (typeof THREAD_SCOPED_PARAM_KEYS)[number])[];
   // The chat's Thinking, for speakers lacking the chat model's limits.
   chatThinking?: boolean;
   // A model pick made after this time outranks the turn's model.
@@ -90,6 +93,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatOwnedParams?: Partial<ChatRuntimeState["params"]>;
     chatThinking?: boolean;
     modelIntent?: number;
   },
@@ -111,6 +115,13 @@ export function snapshotQueuedChatRunSettings(
     snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
+    const { chatOwnedParams: own, chatOwnedSamplingKeys = [] } = options;
+    if (own) {
+      snapshot.inheritedParamKeys = [
+        ...THREAD_SCOPED_PARAM_KEYS.filter((key) => own[key] === undefined),
+        ...(chatOwnedSamplingKeys.includes("maxTokens") ? [] : ["maxTokens" as const]),
+      ];
+    }
     snapshot.params.checkpoint = "";
     snapshot.activeGgufVariant = null;
   }

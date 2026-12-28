@@ -1305,16 +1305,30 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 }
 
 const explicitlyEditedThreadFields = new Set<string>();
+/** What these took over from the screen is still the previous model's. */
+const chatsBegunDuringLoad = new Set<string>();
+/** The chat just sent from New chat; `typed` is what a stopped load took off the screen before the chat had it. */
+let sentFromDraft: { threadId: string; typed: ThreadScopedSettings } | null = null;
+
+/** The chat's own from the start. The sliders follow the model, as in every new chat. */
+function typedForNewChat(state: ChatRuntimeStore): ThreadScopedSettings {
+  const keys = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"] as const;
+  return Object.fromEntries(keys.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
+}
 
 /** A new chat stores the installation's level, which is not its own. */
 export function chatOwnsReasoningEffort(): boolean {
   return !inheritsReasoningEffort && threadScopedOverride("reasoningEffort") !== undefined;
 }
 
+function isFromPreviousModel(key: string): boolean {
+  return chatsBegunDuringLoad.has(threadScopedSettingsThreadId ?? "") && isThreadScopedParamKey(key);
+}
+
 // A model's recommendation is no edit: storing it pins it over the next model's.
 function isUnownedSampling(key: string): boolean {
   return (
-    isRecommendedSamplingKey(key) &&
+    (isRecommendedSamplingKey(key) || isFromPreviousModel(key)) &&
     !explicitlyEditedThreadFields.has(key) &&
     (activeThreadScopedSettings as Record<string, unknown> | null)?.[key] === undefined
   );
@@ -1326,7 +1340,7 @@ export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
 }
 
 function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
-  for (const key of RECOMMENDED_SAMPLING_KEYS) {
+  for (const key of THREAD_SCOPED_PARAM_KEYS) {
     if (isUnownedSampling(key)) delete (settings as Record<string, unknown>)[key];
   }
   return settings;
@@ -2959,6 +2973,10 @@ function codeDeclinedOnEnteringFullAccess(state: ChatRuntimeStore): boolean {
     : false;
 }
 
+function modelMemory(state: ChatRuntimeStore, checkpoint: string): PersistedInferenceParams {
+  return (state.rememberParamsPerModel && state.paramsByModel[checkpoint]) || {};
+}
+
 export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   const owned: ThreadScopedSettings = {
     reasoningEnabled: state.reasoningEnabled,
@@ -2973,7 +2991,9 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   Object.assign(owned, pausePillsForResearch(state, owned as Partial<ChatRuntimeStore>));
   // Unowned sampling stays unset so a new model's load supplies it.
   const params: Record<string, unknown> = { ...state.params };
+  const incoming = state.loadingModelPick && modelMemory(state, modelForEdits(state));
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
+    if (incoming && !isRecommendedSamplingKey(key) && incoming[key] === undefined) continue;
     if (firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === undefined) {
       params[key] = undefined;
     }
@@ -2996,11 +3016,32 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
     ? paramsUnderChatValues
     : live.params) as unknown as Record<string, unknown>;
   const params: Record<string, unknown> = { ...run.params };
+  const memory = modelMemory(live, live.params.checkpoint);
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
-    if (params[key] === undefined) params[key] = loaded[key];
+    // The loaded values can be another chat's prompt.
+    const own = isRecommendedSamplingKey(key) ? undefined : memory[key];
+    if (params[key] === undefined) params[key] = firstSetThreadScopedValue(own, loaded[key]);
   }
   next.params = params;
   return next as T;
+}
+
+/** A message queued during a load takes what its chat never set from the model that answers it. */
+export function withModelMemory(
+  params: InferenceParams,
+  keys: readonly PersistedInferenceParamKey[],
+  checkpoint: string,
+): InferenceParams {
+  const state = useChatRuntimeStore.getState();
+  const own = getReplayedParams(
+    state.rememberParamsPerModel,
+    rowsForQuant(state, state.paramsByModel, checkpoint),
+    params,
+    checkpoint,
+    true,
+    loadedContextFor(checkpoint) ?? undefined,
+  );
+  return { ...params, ...Object.fromEntries(keys.map((key) => [key, own[key]])) };
 }
 
 /** Read the level live: Full access survives a chat switch; codeToolsEnabled doesn't. */
@@ -4427,6 +4468,9 @@ function undoLoadEdits(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
           ...keptKeysMap(policy.presetEditedKeys, true),
         },
       });
+      if (sentFromDraft && sentFromDraft.threadId === pendingPairingThreadId) {
+        sentFromDraft.typed = typedForNewChat(state);
+      }
       noteThreadScopedDefaults(before);
       undone = { ...policy, params: restoreThreadScopedParams({ ...state.params, ...before }) };
     }
@@ -6045,6 +6089,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   endModelLoading: (lease) => {
     if (chatModelLifecycleGate.release(lease)) {
       set({ modelLoading: false });
+      const threadId = threadScopedSettingsThreadId;
+      if (threadId !== null && chatsBegunDuringLoad.delete(threadId)) scheduleThreadScopedSettingsWrite(threadId);
     }
   },
   setLoadingModelPick: (pick) =>
@@ -6667,8 +6713,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (carryAutoCompact) {
         unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
       }
-      if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
-        flushThreadScopedSettingsWrite();
+      if (activeThreadId !== state.activeThreadId) {
+        sentFromDraft = options?.fromDraft && activeThreadId ? { threadId: activeThreadId, typed: {} } : null;
+        if (threadSettingsWriteThreadId !== null) flushThreadScopedSettingsWrite();
       }
       if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
       const own = activeThreadId
@@ -6821,6 +6868,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ? (settings as ThreadScopedSettings)
         : null;
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
+      let typed: ThreadScopedSettings = {};
+      if (threadId !== null && stored === null) {
+        if (state.modelLoading) chatsBegunDuringLoad.add(threadId);
+        typed = { ...typedForNewChat(state), ...(sentFromDraft?.threadId === threadId ? sentFromDraft.typed : {}) };
+        for (const key of Object.keys(typed)) explicitlyEditedThreadFields.add(key);
+      }
+      const begunDuringLoad = threadId !== null && !state.modelLoading && chatsBegunDuringLoad.delete(threadId);
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
       inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&
@@ -6882,8 +6936,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           }
           continue;
         }
-        const value =
-          key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
+        const value = typed[key] !== undefined
+          ? typed[key]
+          : key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
             ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
@@ -6952,7 +7007,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
         }
       }
-      if (threadId !== null && (stored === null || heldFields.size > 0)) {
+      if (threadId !== null && (stored === null || heldFields.size > 0 || begunDuringLoad)) {
         scheduleThreadScopedSettingsWrite(
           threadId,
           stored === null

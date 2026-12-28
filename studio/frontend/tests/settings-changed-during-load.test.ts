@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
@@ -12,9 +12,13 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
 const { settingsHttp, deepMerge } = await import("./helpers/store-stubs/settings-http.ts");
+const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
 const {
-  awaitStartedThreadScopedSettingsWrites, beginThreadScopedPairing, modelOnPage, threadCapturesSampling, useChatRuntimeStore,
+  awaitStartedThreadScopedSettingsWrites, beginThreadScopedPairing, chatOwnedSamplingKeys, commitHeldThreadScopedEditsToTheirThread, modelOnPage, threadCapturesSampling,
+  useChatRuntimeStore, withChatOwnedSettings, withLoadedModelOverrides, withModelMemory,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+const { snapshotQueuedChatRunSettings } = await import("../src/features/chat/utils/queued-chat-run-settings.ts");
+const { withRunThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
 const { BUILTIN_PRESETS, applyPresetForProvider, editedSamplingKey, getPresetSource, mergeBackendRecommendedInference } =
   await import("../src/features/chat/presets/preset-policy.ts");
 const { DEFAULT_INFERENCE_PARAMS } = await import("../src/features/chat/types/runtime.ts");
@@ -113,6 +117,7 @@ test.beforeEach(async () => {
   pickPreset(BUILTIN_PRESETS[0]);
   useChatRuntimeStore.setState({ paramsByModel: {} });
   await elapse(600);
+  threadRows.reset();
   settingsHttp.puts.length = 0;
   settingsHttp.settings = {};
 });
@@ -424,4 +429,230 @@ test("a chat opened before the model arrives does not hand the text to the one b
   open("saved", { systemPrompt: "Of the chat." });
   arrive(B);
   assert.deepEqual([A, B].map((id) => live().paramsByModel[id].systemPrompt), ["Review.", "Be a teacher."]);
+});
+
+/** What a chat stores when it is created; the sliders follow the model. */
+const STORED = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"];
+const only = (values: Params, keys: string[]) => Object.fromEntries(keys.map((key) => [key, values[key]]));
+const row = (id: string) => only((threadRows.rows.get(id) ?? {}) as Params, STORED);
+
+async function during(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives") {
+  const lease = live().beginModelLoading("loading")!;
+  pick(id);
+  await act();
+  if (end === "arrives") loaded(id);
+  stop(id);
+  live().endModelLoading(lease);
+  await elapse(600);
+}
+
+function begin(id: string) {
+  live().setActiveThreadId(id, { fromDraft: true });
+  beginThreadScopedPairing(id);
+  live().applyThreadScopedSettings(id, null);
+}
+
+function openNewChat() {
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+}
+
+const reopen = (id: string) => open(id, threadRows.rows.get(id) ?? {});
+
+test("a chat begun while a model loads runs with that model's own settings", async () => {
+  useBoth();
+  await during(B, () => begin("chat"));
+  assert.deepEqual(shown(ALL), OF_B);
+  assert.deepEqual(row("chat"), only(OF_B, STORED));
+  loaded(A);
+  assert.deepEqual(shown(STORED), only(OF_B, STORED), "and keeps them over a later switch, as every chat");
+});
+
+test("a chat begun while a slow model loads does too", async () => {
+  useBoth();
+  await during(B, async () => {
+    begin("chat");
+    await elapse(600);
+    change({ temperature: 0.55 });
+    await elapse(600);
+  });
+  assert.deepEqual(shown(ALL), { ...OF_B, temperature: 0.55 });
+  assert.deepEqual(row("chat"), only(OF_B, STORED));
+});
+
+test("a chat begun with nothing loaded before does too", async () => {
+  useBoth();
+  live().clearCheckpoint();
+  await during(B, () => begin("chat"));
+  assert.deepEqual(shown(ALL), OF_B);
+});
+
+test("a chat begun while a model loads for the first time keeps what was on the screen (#8757)", async () => {
+  loaded(A);
+  change(OF_A);
+  await during(B, () => begin("chat"));
+  assert.deepEqual(shown(STORED), only(OF_A, STORED));
+  assert.deepEqual(row("chat"), only(OF_A, STORED));
+});
+
+for (const end of ["arrives", "fails"] as const) {
+  test(`what was typed before sending stays in the chat when the load ${end}`, async () => {
+    useBoth();
+    await during(B, async () => {
+      change({ systemPrompt: "Be a teacher." });
+      begin("chat");
+      await elapse(600);
+    }, end);
+    const other = end === "arrives" ? OF_B : OF_A;
+    const own = { ...only(other, STORED), systemPrompt: "Be a teacher." };
+    assert.deepEqual(shown(STORED), own);
+    assert.deepEqual(row("chat"), own);
+    openNewChat();
+    assert.equal(live().params.systemPrompt, end === "arrives" ? "Be a teacher." : "Translate.");
+    assert.equal(live().paramsByModel[A].systemPrompt, "Translate.");
+  });
+}
+
+for (const [created, readTwice] of [[true, false], [true, true], [false, false]]) {
+  test(`a load stopped while a ${created ? "new chat is being created leaves it" : "saved chat is being opened keeps"} its prompt${readTwice ? ", also when its settings are read again" : ""}`, async () => {
+    useBoth();
+    await during(B, async () => {
+      change({ systemPrompt: "Be a teacher.", temperature: 0.55 });
+      live().setActiveThreadId("chat", { fromDraft: created });
+      beginThreadScopedPairing("chat");
+      stop(B);
+      if (readTwice) {
+        await commitHeldThreadScopedEditsToTheirThread();
+        beginThreadScopedPairing("chat");
+      }
+      live().applyThreadScopedSettings("chat", created ? (threadRows.rows.get("chat") ?? null) : { systemPrompt: "Of the chat." });
+      await elapse(600);
+    }, "fails");
+    assert.equal(live().params.systemPrompt, created ? "Be a teacher." : "Of the chat.");
+    assert.equal(live().params.temperature, 0.3);
+    if (created) assert.equal(row("chat").systemPrompt, "Be a teacher.");
+    openNewChat();
+    assert.deepEqual(shown(ALL), OF_A);
+    assert.equal(live().paramsByModel[A].systemPrompt, "Translate.");
+  });
+}
+
+test("a chat begun during a load that fails keeps the loaded model's settings", async () => {
+  useBoth();
+  await during(B, () => begin("chat"), "fails");
+  assert.deepEqual(shown(ALL), OF_A);
+  assert.deepEqual(row("chat"), only(OF_A, STORED));
+});
+
+test("a chat left and opened again during the load runs with the new model's settings", async () => {
+  useBoth();
+  await during(B, async () => {
+    begin("chat");
+    openNewChat();
+    await elapse(600);
+    reopen("chat");
+    change({ temperature: 0.55 });
+    await elapse(600);
+  });
+  assert.deepEqual(shown(ALL), { ...OF_B, temperature: 0.55 });
+  assert.deepEqual(row("chat"), only(OF_B, STORED));
+});
+
+for (const known of [true, false]) {
+  test(`a question waiting in a chat that was left is sent with ${known ? "the new model's" : "its own"} settings`, async () => {
+    if (known) {
+      loaded(B);
+      change(OF_B);
+    }
+    loaded(A);
+    change(OF_A);
+    let atSend = live();
+    await during(B, async () => {
+      begin("chat");
+      atSend = withChatOwnedSettings(live());
+      await elapse(600);
+      open("other", { ...TYPED, systemPrompt: "Of the other chat." });
+    });
+    const sent = withLoadedModelOverrides(withRunThreadScopedSettings(live(), atSend), live()).params as unknown as Params;
+    assert.deepEqual(only(sent, STORED), only(known ? OF_B : OF_A, STORED));
+    assert.equal(live().params.systemPrompt, "Of the other chat.");
+    const local = live();
+    live().setCheckpoint("external::openai::gpt-4o-mini");
+    const later = withLoadedModelOverrides(withRunThreadScopedSettings(local, atSend), local).params as unknown as Params;
+    assert.deepEqual(only(later, STORED), only(known ? OF_B : OF_A, STORED), "also after a connected model was selected there");
+    loaded(B);
+    openNewChat();
+    reopen("chat");
+    await elapse(600);
+    assert.deepEqual(shown(STORED), only(known ? OF_B : OF_A, STORED));
+    assert.deepEqual(row("chat"), only(known ? OF_B : OF_A, STORED));
+  });
+}
+
+/** thread.tsx's snapshot, and what the adapter makes of it when the load is over. */
+function queue() {
+  const queued = snapshotQueuedChatRunSettings(live(), {
+    deferModelResolution: true,
+    chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+    chatOwnedParams: withChatOwnedSettings(live()).params,
+  });
+  return (id: string) => withModelMemory(queued.params, queued.inheritedParamKeys!, id) as unknown as Params;
+}
+
+test("questions queued during the load are sent with the new model's settings", async () => {
+  useBoth();
+  const sent: Array<(id: string) => Params> = [];
+  await during(B, async () => {
+    begin("chat");
+    sent.push(queue());
+    await elapse(600);
+    sent.push(queue());
+  });
+  for (const params of sent) assert.deepEqual(only(params(B), ALL), OF_B);
+});
+
+test("a queued question keeps what its chat set itself", async () => {
+  useBoth();
+  let sent!: (id: string) => Params;
+  await during(B, () => {
+    begin("chat");
+    change({ systemPrompt: "Typed in the chat.", topK: 33 });
+    sent = queue();
+  });
+  assert.deepEqual(only(sent(B), ALL), { ...OF_B, systemPrompt: "Typed in the chat.", topK: 33 });
+  await during(A, () => {
+    open("saved", { ...OF_B, systemPrompt: "Of the chat." });
+    sent = queue();
+  });
+  assert.deepEqual(only(sent(A), STORED), { ...only(OF_B, STORED), systemPrompt: "Of the chat." });
+});
+
+test("a queued question keeps the screen's settings when the model has none, the load failed or models aren't remembered", async () => {
+  loaded(A);
+  change(OF_A);
+  let sent!: (id: string) => Params;
+  const ask = () => {
+    openNewChat();
+    begin("chat");
+    sent = queue();
+  };
+  await during(B, ask);
+  assert.deepEqual(only(sent(B), ALL), OF_A);
+  loaded(A);
+  await during(C, ask, "fails");
+  assert.deepEqual(only(sent(A), ALL), OF_A);
+  live().setRememberParamsPerModel(false);
+  await during(C, ask);
+  assert.deepEqual(only(sent(C), ALL), OF_A);
+});
+
+test("the composer and the adapter hand a queued question's settings over", () => {
+  assert.match(
+    readSrc("components/assistant-ui/thread.tsx"),
+    /snapshotQueuedChatRunSettings\([\s\S]{0,400}chatOwnedParams: withChatOwnedSettings\(chatStateAtQueueStart\)\.params/,
+  );
+  assert.match(
+    readSrc("features/chat/api/chat-adapter.ts"),
+    /queuedRunSettings\.params = withModelMemory\(\s*queuedRunSettings\.params,\s*queuedRunSettings\.inheritedParamKeys,\s*queuedEmptyModelRuntime\.checkpoint,/,
+  );
 });
