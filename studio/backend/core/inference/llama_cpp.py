@@ -17189,6 +17189,7 @@ class _PromptFreeFloor(NamedTuple):
     hip_archs: frozenset = frozenset()
     draft_min_link_gbps: Optional[float] = None
     switch: Optional[str] = None
+    min_link_gbps: Optional[float] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -17566,6 +17567,7 @@ _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
+_QWEN4_IQ3_12GB_FREE_MIB = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1])
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
@@ -18561,16 +18563,23 @@ _PROMPT_FREE_FLOORS = (
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[1],
-        (11 * 1024, _KV_LEND_FREE_MIB[1]),
-        384,
-        384,
-        launch = (131072, 1536, "f16", "draft-mtp"),
-        pinned = True,
-        beside = "LLAMA_MOE_PROMPT_CHAIN",
-        cuda_sms = frozenset({89}),
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[1],
+            free,
+            384,
+            384,
+            launch = (131072, 1536, "f16", "draft-mtp"),
+            pinned = True,
+            beside = "LLAMA_MOE_PROMPT_CHAIN",
+            cuda_sms = frozenset({sm}),
+            min_link_gbps = link,
+        )
+        for sm, free, link in (
+            (89, (11 * 1024, _KV_LEND_FREE_MIB[1]), None),
+            (120, _QWEN4_IQ3_12GB_FREE_MIB, _PCIE_4_X8_GBPS),
+        )
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -19016,7 +19025,12 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1" and _qwen4_step_kernels(cmd, env)
+    # Timed here with UD-Q4_K_XL only.
+    return (
+        not _is_qwen4_iq3_xxs(cmd)
+        and env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
+        and _qwen4_step_kernels(cmd, env)
+    )
 
 
 _QWEN4_STEP_CARDS = (
@@ -19242,6 +19256,7 @@ _PIN_OPT_INS = (
             if row.graph_reserve_mib
             else (),
             cuda_sms = row.cuda_sms,
+            min_link_gbps = row.min_link_gbps,
             markers = (row.beside.encode(),) if row.beside else (),
             hip_archs = row.hip_archs,
             backends = frozenset({"rocm" if row.hip_archs else "cuda"}),
@@ -19764,7 +19779,7 @@ _PIN_OPT_INS = (
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = _qwen4_iq3_xxs_prompts,
         host = _x86_64_linux,
-        free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
+        free_mib = _QWEN4_IQ3_12GB_FREE_MIB,
         cuda_sms = frozenset({89}),
     ),
     # RTX 5060 Ti. Held to 10,600 / 11,705 MiB free, Q4: 8K prompts 1.38x / 1.25x. 15,900 MiB free, IQ3: 1.30x.
@@ -19783,6 +19798,7 @@ _PIN_OPT_INS = (
         )
         for when, free_mib, sms, rows in (
             (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
+            (_qwen4_iq3_xxs_prompts, _QWEN4_IQ3_12GB_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
         )
