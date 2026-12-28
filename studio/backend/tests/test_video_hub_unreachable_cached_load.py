@@ -436,8 +436,17 @@ def test_the_encoder_worker_flags_a_cache_miss_across_the_process_boundary(monke
         monkeypatch.setattr(worker, "_load", _fail)
         resp: queue.Queue = queue.Queue()
         worker.run_text_encoder_worker(cmd_queue = queue.Queue(), resp_queue = resp, config = {})
-        client = Ltx25TextEncoderClient.__new__(Ltx25TextEncoderClient)
-        client._resp, client._proc, client._ready = resp, None, False
+        client = Ltx25TextEncoderClient(
+            repo = "org/cached-base",
+            hf_token = None,
+            cache_dir = None,
+            local_files_only = True,
+            device = "cpu",
+            dtype = "bfloat16",
+            resident = False,
+            venv_dir = "",
+        )
+        client._resp = resp
         with pytest.raises(TextEncoderWorkerError) as info:
             client.wait_ready()
         return info.value.cache_miss

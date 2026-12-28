@@ -317,10 +317,20 @@ def guard_copied_adapter_init():
         result = original(self, adapter_name, peft_config, *args, **kwargs)
         if adapter_name == "ref":
             self._unsloth_copied_ref = is_reference
+            self._unsloth_trainer_ref = False
+        return result
+
+    load = PeftModel.load_adapter
+
+    @functools.wraps(load)
+    def load_adapter(self, model_id, adapter_name, *args, **kwargs):
+        result = load(self, model_id, adapter_name, *args, **kwargs)
+        if adapter_name == "ref":
+            self._unsloth_trainer_ref = False
         return result
 
     add_adapter._unsloth_copied_init = True
-    PeftModel.add_adapter = add_adapter
+    PeftModel.add_adapter, PeftModel.load_adapter = add_adapter, load_adapter
 
 
 @contextlib.contextmanager

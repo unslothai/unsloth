@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -414,10 +415,19 @@ _SkillName = Annotated[str, Field(max_length = 64)]
 SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
 
 
+def _instructions_file(value: Optional[str]) -> Optional[str]:
+    from core.project_instructions import normalize_instructions_file
+    return normalize_instructions_file(value)
+
+
+InstructionsFile = Annotated[Optional[str], AfterValidator(_instructions_file)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
+    instructionsFile: InstructionsFile = None
     # None inherits account defaults; an empty list disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
     skillChoices: SkillChoices = Field(default_factory = dict)
@@ -519,6 +529,13 @@ class ProjectFileDiff(BaseModel):
 
 class ChatAgentsMd(BaseModel):
     text: str = ""
+    projectInstructions: Optional[str] = None
+
+
+class ChatProjectInstructions(BaseModel):
+    text: str
+    source: Literal["text", "file"]
+    fileError: Optional[str]
 
 
 class ChatProjectDeleted(ChatProject):
@@ -530,6 +547,8 @@ class ChatProjectDeleted(ChatProject):
 class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
+    instructionsFile: InstructionsFile = None
+    instructionsFileFor: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     # Merged into the saved ones; null restores the skill's switch in Settings.
     skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
@@ -1680,11 +1699,20 @@ def _require_ui_for_project_skills() -> None:
         )
 
 
+def _require_instructions_owner() -> None:
+    if not is_owner_context() or via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Choose the file in the owner's Studio session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    if payload.instructionsFile:
+        _require_instructions_owner()
     if payload.skillChoices and get_chat_project(payload.id) is None:
         _require_ui_for_project_skills()
     try:
@@ -1765,8 +1793,26 @@ def get_agents_md(
     project_id: Optional[str] = Query(None), current_subject: str = Depends(get_current_subject)
 ):
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
+
     project = get_chat_project(project_id) if project_id else None
-    return ChatAgentsMd(text = agents_md_text(project))
+    return ChatAgentsMd(
+        text = agents_md_text(project),
+        projectInstructions = project_instructions_text(project) if project else None,
+    )
+
+
+@router.get("/projects/{project_id}/instructions", response_model = ChatProjectInstructions)
+def get_project_instructions(project_id: str, current_subject: str = Depends(get_current_subject)):
+    from core.project_instructions import resolve_instructions
+
+    project = get_chat_project(project_id)
+    if project is None:
+        raise HTTPException(status_code = 404, detail = "Project not found")
+    text, from_file, error = resolve_instructions(project)
+    return ChatProjectInstructions(
+        text = text, source = "file" if from_file else "text", fileError = error
+    )
 
 
 @router.patch("/projects/{project_id}", response_model = ChatProject)
@@ -1793,6 +1839,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if "instructionsFile" in patch:
+        _require_instructions_owner()
     if {"skillChoices", "folderSkills"} & patch.keys():
         _require_ui_for_project_skills()
     try:
@@ -1800,7 +1848,10 @@ def patch_project(
     except ProjectWorkspaceUnavailableError as exc:
         raise _project_workspace_unavailable_error(exc) from exc
     if project is not None:
-        project = update_chat_project(project_id, patch)
+        try:
+            project = update_chat_project(project_id, patch)
+        except ProjectWorkingFolderConflictError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
     if project is None:
         raise HTTPException(
             status_code = 404,

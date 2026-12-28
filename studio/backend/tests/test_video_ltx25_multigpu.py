@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pickle
+import queue
 import types
 
 import pytest
@@ -105,3 +106,103 @@ def test_a_load_error_read_by_a_placement_preview_reaches_the_load(monkeypatch):
         with pytest.raises(L.TextEncoderWorkerError) as err:
             client.wait_ready()
         assert "not in the cache" in str(err.value) and err.value.cache_miss
+
+
+@pytest.mark.parametrize(
+    "platform, resident, weights_mib, readable, handed",
+    [
+        ("win32", True, 32_000, True, {"windows_free_mib": 124_000, "server_takes_mib": 74_240}),
+        ("win32", True, None, True, {}),
+        ("win32", True, 32_000, False, {}),
+        ("win32", False, 32_000, True, {}),
+        ("linux", True, 32_000, True, {}),
+    ],
+)
+def test_the_worker_learns_what_the_server_takes_beside_it(
+    monkeypatch, platform, resident, weights_mib, readable, handed
+):
+    from core.inference import windows_free_pages
+
+    def status():
+        if not readable:
+            raise OSError("GlobalMemoryStatusEx failed")
+        return 100_000, 124_000
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", status)
+    monkeypatch.setattr(L, "ensure_text_encoder_sidecar", lambda: "/nonexistent/.venv_t5_510")
+    monkeypatch.setattr(L.Ltx25TextEncoderClient, "start", lambda self: None)
+    monkeypatch.setattr(L.sys, "platform", platform)
+    client = L.start_text_encoder(
+        repo = "Lightricks/LTX-2.5-Diffusers",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cuda:0",
+        dtype = "bfloat16",
+        resident = resident,
+        server_weights_mib = weights_mib,
+    )
+    assert {k: v for k, v in client.config.items() if k in _HANDED} == handed
+
+
+_HANDED = ("windows_free_mib", "server_takes_mib")
+
+
+@pytest.mark.parametrize(
+    "free_mib, own, encoder_mib, waits",
+    [
+        (77_000, 90 << 30, 12_493, True),
+        (90_000, 90 << 30, 12_493, False),
+        (90_000, 90 << 30, 22_792, True),
+        (77_000, 60 << 30, 12_493, None),
+        (77_000, None, 12_493, None),
+    ],
+)
+def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
+    monkeypatch, free_mib, own, encoder_mib, waits
+):
+    from core.inference import windows_free_pages
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (20_000, free_mib))
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: own)
+    monkeypatch.setattr(L, "ensure_text_encoder_sidecar", lambda: "/nonexistent/.venv_t5_510")
+    monkeypatch.setattr(L.Ltx25TextEncoderClient, "start", lambda self: None)
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    client = L.start_text_encoder(
+        repo = "Lightricks/LTX-2.5-Diffusers",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cuda:0",
+        dtype = "bfloat16",
+        resident = True,
+        te_quant = "int8",
+        server_weights_mib = 50_000,
+        encoder_weights_mib = encoder_mib,
+    )
+    assert client.config.get("wait_for_server") == waits
+    assert client.config.get("read_only_views") == (None if waits is None else True)
+    assert client.config["server_takes_mib"] == 10_240 + 50_000 * (2 if waits is None else 1)
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = types.SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._resp.put({"type": "ready"})
+    client.wait_ready()
+    assert ([client._cmd.get_nowait()] if waits else []) == ([{"type": "load"}] if waits else [])
+    assert client._cmd.empty()
+
+
+def test_the_servers_share_is_the_plan_without_the_encoder():
+    for encoder in (12_493, 22_792):
+        plan = types.SimpleNamespace(
+            estimates = {"model_dense_mib": 40_000 + encoder, "text_encoder_dense_mib": encoder}
+        )
+        assert L.server_weights_mib(plan) == 40_000
+        assert L.encoder_weights_mib(plan) == encoder
+    for estimates in (
+        {},
+        {"model_dense_mib": None, "text_encoder_dense_mib": 12_493},
+        {"model_dense_mib": 46_000, "text_encoder_dense_mib": None},
+        {"model_dense_mib": 9_000, "text_encoder_dense_mib": 12_493},
+        None,
+    ):
+        assert L.server_weights_mib(types.SimpleNamespace(estimates = estimates)) is None

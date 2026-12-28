@@ -368,7 +368,9 @@ def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
     budgets: list[int] = []
 
     def execute(*_a, **kwargs):
-        budgets.append(kwargs["result_budget_tokens"])
+        room = kwargs["result_budget_tokens"]
+        # A tool asks for more only when its result would be cut.
+        budgets.append(room.grown() if isinstance(room, tools_module.LaterRoom) else room)
         return "fact " * (min(budgets[-1], page) * 4 // 5)
 
     monkeypatch.setattr("core.inference.tools.execute_tool", execute)
@@ -398,6 +400,53 @@ def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
     sent = payloads[-1]["messages"]
     assert _count(sent) <= ctx * 3 // 4
     assert sent[-1]["content"].count("fact") == page * 4 // 5
+
+
+def test_a_short_result_does_not_try_out_the_next_fit(monkeypatch):
+    ctx = 65_536
+    backend = _make_backend(
+        monkeypatch,
+        [[_call(_PYTHON_TOOL, {"code": "1"}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
+        [],
+    )
+    backend._effective_context_length = ctx
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    tried, rooms = [], []
+    fit = llama_cpp._fit_without_reset
+    monkeypatch.setattr(
+        llama_cpp, "_fit_without_reset", lambda *a, **k: tried.append(1) or fit(*a, **k)
+    )
+
+    def execute(*_a, **kwargs):
+        before = len(tried)
+        room = kwargs["result_budget_tokens"]
+        rooms.append((int(room), before, room.grown(), len(tried)))
+        return "short"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    history = [{"role": "user", "content": "Report the fee"}]
+    for index in range(6):
+        call = {"name": _PYTHON_TOOL, "arguments": json.dumps({"code": f"p({index})"})}
+        history += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": f"o{index}", "type": "function", "function": call}],
+            },
+            {"role": "tool", "tool_call_id": f"o{index}", "content": "line\n" * (ctx * 11 // 150)},
+        ]
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = history,
+            tools = [_tool(_PYTHON_TOOL)],
+            max_tool_iterations = 3,
+            context_overflow = "truncate_oldest",
+        )
+    )
+
+    ((room, before, grown, after),) = rooms
+    assert tools_module.ROOM_FOR_MOST <= room < grown
+    assert before == 0 < after
 
 
 def test_compaction_off_keeps_arguments_past_three_quarters_of_the_window(monkeypatch):

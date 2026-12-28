@@ -105,6 +105,9 @@ def _number(value: float) -> str:
     value = _shown(value)
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
+    # Digits the double has, then zeros: how the preview shows whole numbers below 1e21.
+    if value % 1 == 0 and abs(value) < 1e21:
+        return _round(value, 0)
     return repr(value)
 
 

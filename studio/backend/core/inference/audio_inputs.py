@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 import uuid
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterable, Optional
@@ -22,6 +24,7 @@ from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
 from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack, sound_track as default_audio_stream
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
@@ -40,6 +43,7 @@ _MAX_CHANNELS = 2
 MAX_RATE = 48000
 _NAME_MAX = 255
 _STALE_TMP_SECONDS = 60 * 60
+_IN_USE_SECONDS = 60 * 60
 
 
 def transcribe_max_seconds() -> int:
@@ -133,7 +137,19 @@ def _touched(meta: dict[str, Any]) -> float:
 
 
 def _expired(meta: dict[str, Any], now: Optional[float] = None) -> bool:
+    if meta.get("kept") is True:
+        return False
     return _touched(meta) + TTL_SECONDS <= (now if now is not None else _now())
+
+
+def hold(input_id: str, kept: bool) -> None:
+    """The byte cap still applies."""
+    if not _valid_id(input_id):
+        return
+    path = _sidecar(inputs_dir(), input_id)
+    meta = _read_sidecar(path)
+    if meta is not None and (meta.get("kept") is True) is not kept:
+        _write_json(path, {**meta, "kept": kept, "touched_at": _now()})
 
 
 def _record(input_id: str, meta: dict[str, Any]) -> dict[str, Any]:
@@ -176,12 +192,6 @@ def _av_open(av, source):
         if "metadata_errors" not in str(exc):
             raise
         return av.open(source, mode = "r", format = None, container_options = options)
-
-
-def default_audio_stream(container):
-    # PyAV < 13 has no streams.best, so it reads the first track.
-    best = getattr(container.streams, "best", None)
-    return best("audio") if best is not None else container.streams.audio[0]
 
 
 def _decoded_frames(av, container):
@@ -269,6 +279,8 @@ def transcode(
                         write(resampler.resample(None))
             except AudioInputError:
                 raise
+            except UnreadableTrack as exc:
+                raise AudioInputError(400, str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - a corrupt stream mid-file keeps what decoded
                 if not frames:
                     raise AudioInputError(400, "This file is not audio Unsloth can read.") from exc
@@ -313,21 +325,39 @@ def speech_formats() -> list[str]:
     return formats
 
 
+_KEPT_BIT_RATES = {"mp3": 96_000, "aac": 96_000, "opus": 64_000}
+
+
 def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
     """Returns (bytes, media type); pcm is headerless 24 kHz s16le mono."""
     import io
 
+    out = io.BytesIO()
+    media_type = encode_file(io.BytesIO(wav_bytes), out, fmt)
+    return out.getvalue(), media_type
+
+
+def encode_file(
+    source: Any,
+    out: Any,
+    fmt: str,
+    *,
+    to_keep: bool = False,
+    check: Callable[[], None] = lambda: None,
+) -> str:
+    """``check`` runs before each frame and may raise to stop."""
     import av
 
     container_format, codec, media_type, fixed_rate = _SPEECH_ENCODINGS[fmt]
-    out = io.BytesIO()
-    with _av_open(av, io.BytesIO(wav_bytes)) as src:
+    with _av_open(av, source) as src:
         audio = src.streams.audio[0]
         rate = fixed_rate or audio.rate
         # A WAV with no channel mask reads as "1 channels", which no encoder takes.
         layout = "stereo" if audio.channels == 2 and fmt != "pcm" else "mono"
         with freed_encoders(av.open(out, "w", format = container_format)) as dst:
             stream = dst.add_stream(codec, rate = rate, layout = layout)
+            if to_keep and fmt in _KEPT_BIT_RATES:
+                stream.bit_rate = _KEPT_BIT_RATES[fmt] * (2 if layout == "stereo" else 1)
             stream.codec_context.open(strict = True)  # sets frame_size, which mp3, aac and opus need
             resampler = AudioResampler(
                 av,
@@ -343,11 +373,12 @@ def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
                         dst.mux(packet)
 
             for frame in src.decode(audio):
+                check()
                 frame.pts = None
                 mux(resampler.resample(frame))
             mux(resampler.resample(None))
             mux([None])
-    return out.getvalue(), media_type
+    return media_type
 
 
 async def save_stream(
@@ -615,28 +646,34 @@ def sweep(
         directory = inputs_dir()
         now = _now()
         removed = 0
-        live: list[tuple[float, str, int]] = []
+        live: list[tuple[bool, float, str, int]] = []
         derived = _derived_index(directory)
         for sidecar in directory.glob("*.json"):
             input_id = sidecar.stem
             meta = _read_sidecar(sidecar)
             if meta is None:
                 continue
-            if input_id != keep and _touched(meta) + ttl <= now:
+            kept = meta.get("kept") is True
+            if input_id != keep and not kept and _touched(meta) + ttl <= now:
                 removed += _remove(directory, input_id)
                 continue
-            size = _size(directory / f"{input_id}.wav") + sum(
-                _size(p) for p in _derived_from(derived, directory, input_id)
-            )
-            live.append((_touched(meta), input_id, size))
+            copies = _derived_from(derived, directory, input_id)
+            if kept:
+                for copy in copies:
+                    if _mtime(copy) + ttl <= now:
+                        with contextlib.suppress(OSError):
+                            copy.unlink(missing_ok = True)
+            size = _size(directory / f"{input_id}.wav") + sum(map(_size, copies))
+            live.append((kept, _touched(meta), input_id, size))
         live.sort(reverse = True)
-        running = 0
-        for index, (_touched_at, input_id, size) in enumerate(live):
-            # Only kept inputs count toward the cap, so one eviction does not doom every older one.
-            if running + size > byte_cap and index > 0 and input_id != keep:
+        running = {True: 0, False: 0}
+        for kept, touched, input_id, size in live:
+            alone = kept or now - touched < _IN_USE_SECONDS
+            used = running[kept] if alone else sum(running.values())
+            if running[kept] and used + size > byte_cap and input_id != keep:
                 removed += _remove(directory, input_id)
                 continue
-            running += size
+            running[kept] += size
         for path in directory.iterdir():
             name = path.name
             age = now - _mtime(path)
@@ -730,8 +767,7 @@ def prepared_path(
     layout = "stereo" if stereo else "mono"
     dst = inputs_dir() / f"{prefix}{source.id}.{int(rate)}.{layout}{cap}.wav"
     if dst.is_file() and _mtime(dst) >= _mtime(source.path):
-        if source.kind != "input":
-            os.utime(dst)
+        os.utime(dst)
         return dst
     transcode(
         source.path,

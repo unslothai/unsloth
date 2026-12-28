@@ -73,6 +73,9 @@ export interface ChatGenerationRunUpdate {
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
+  if ((payload as OpenAIChatChunk | null)?.token_limit === true) {
+    return { token_limit: true };
+  }
   if (payload !== null && typeof payload === "object" && "type" in payload) {
     const frameType = (payload as { type?: unknown }).type;
     if (frameType === "skill_load") {
@@ -269,6 +272,49 @@ function pageIsHidden(): boolean {
   );
 }
 
+async function readChatGenerationSupport(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const query = new URLSearchParams({ threadId });
+  const response = await authFetch(
+    `/api/inference/chat-runs/active?${query.toString()}`,
+    { signal },
+    { retryNetworkErrors: isTauri },
+  );
+  if (response.status === 404 || response.status === 405) return false;
+  await json<{ runs: ChatGenerationRun[] }>(response);
+  return true;
+}
+
+const EARLY_ANSWER_TTL_MS = 5_000;
+
+export function askChatGenerationSupport(
+  threadId: string,
+): (signal: AbortSignal) => Promise<boolean> {
+  const early = new AbortController();
+  const asked = readChatGenerationSupport(threadId, early.signal).then(
+    (supported) => ({ supported, at: Date.now() }),
+    () => undefined,
+  );
+  return async (signal) => {
+    const stop = () => early.abort();
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const answer = await asked;
+      // Stopped meanwhile: re-asking with the aborted signal throws, so no run starts.
+      return answer &&
+        !signal.aborted &&
+        Date.now() - answer.at < EARLY_ANSWER_TTL_MS
+        ? answer.supported
+        : await supportsChatGenerationRuns(threadId, signal);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  };
+}
+
 export async function supportsChatGenerationRuns(
   threadId: string,
   signal?: AbortSignal,
@@ -277,20 +323,12 @@ export async function supportsChatGenerationRuns(
     delay?: (failures: number) => number;
   } = {},
 ): Promise<boolean> {
-  const query = new URLSearchParams({ threadId });
   const isHidden = options.isHidden ?? pageIsHidden;
   let failures = 0;
   let visibleFailures = 0;
   while (true) {
     try {
-      const response = await authFetch(
-        `/api/inference/chat-runs/active?${query.toString()}`,
-        { signal },
-        { retryNetworkErrors: isTauri },
-      );
-      if (response.status === 404 || response.status === 405) return false;
-      await json<{ runs: ChatGenerationRun[] }>(response);
-      return true;
+      return await readChatGenerationSupport(threadId, signal);
     } catch (error) {
       if (signal?.aborted || isPermanent(error)) throw error;
       failures += 1;

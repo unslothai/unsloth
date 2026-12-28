@@ -88,16 +88,19 @@ def _kernel_decode_measured(device):
 
 def _head_ops(packed):
     """Before torch 2.14, so on every ROCm torch, gguf_ops() unpacks blocks with PyTorch operations. The kernel gives the
-    same bits, 2.5 to 24 times faster. UNSLOTH_GGUF_HEAD_KERNEL=0 brings the PyTorch operations back."""
+    same bits, 2.5 to 24 times faster on Radeon. UNSLOTH_GGUF_HEAD_KERNEL=0 brings the PyTorch operations back."""
     ops = _gp.gguf_ops()
     if (
-        _gp._ON_ROCM
-        and ops.name == "reference"
+        ops.name == "reference"
         and not torch.compiler.is_compiling()
         and os.environ.get("UNSLOTH_GGUF_HEAD_KERNEL", "1").strip().lower()
         not in ("0", "false", "no", "off")
         and os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower() in ("auto", "")
-        and _kernel_decode_measured(packed.device)
+        and (
+            _kernel_decode_measured(packed.device)
+            if _gp._ON_ROCM
+            else _gp._nvidia_kernels_launch(packed.device)
+        )
     ):
         return _kernel_decode()
     return ops

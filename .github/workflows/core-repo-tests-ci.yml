@@ -181,6 +181,7 @@ jobs:
               tests/python/test_gkd_fused_linear_jsd.py
               tests/python/test_gkd_generated_token_count.py
               tests/python/test_gkd_liger_objective.py
+              tests/python/test_gold_token_count.py
               tests/python/test_gpt_oss_final_return_token.py
               tests/python/test_gptoss_harmony_developer_block.py
               tests/python/test_gpu_init_ldconfig_guard.py

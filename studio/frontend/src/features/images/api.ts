@@ -222,8 +222,18 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
+  saved_prompt?: string;
+  source_image?: string;
+  temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -265,6 +275,7 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  draft?: DraftSpec;
   snapback?: boolean;
   source_image_id?: string;
   provider_id?: string;
@@ -329,6 +340,7 @@ export interface ImageSourceRef {
 export interface GalleryImage {
   id: string;
   url: string;
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -385,6 +397,7 @@ export interface GalleryImage {
   inpaint_padding?: number | null;
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -412,7 +425,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -462,8 +474,8 @@ export interface ChatImageModel {
   loaded: boolean;
 }
 
-export async function listChatImageModels(): Promise<ChatImageModel[]> {
-  const response = await authFetch("/api/inference/images/chat-models");
+export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
+  const response = await authFetch(`/api/inference/images/chat-models${edits ? "?edits=true" : ""}`);
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
@@ -747,9 +759,15 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
+}
+
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {
@@ -760,8 +778,8 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE" });
+export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

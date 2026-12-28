@@ -89,8 +89,8 @@ export function HiresControls({
   const upscaler = effectiveUpscaler(choice, capability);
   const minDenoise = hiresMinDenoiseFor(choice, capability);
   return (
-    <div className="flex flex-col gap-2 pt-2">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-8 items-center justify-between">
         <Label
           label="Hires fix"
           hint="Render, enlarge, then redraw the enlarged image at a denoise, in one run (AUTOMATIC1111 Hires. fix, ComfyUI 2-pass). Adds detail a single pass at the large size would not."
@@ -171,7 +171,7 @@ export function HiresControls({
               <SelectTrigger className="h-8 w-44 text-xs" aria-label="Hires upscaler">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {capability.upscalers.map((u) => (
                   <SelectItem key={u.id} value={u.id}>
                     {u.label}
@@ -215,7 +215,7 @@ export function UpscaleModelField({
   if (!models || models.length === 0) return null;
   const current = value && models.some((m) => m.id === value) ? value : "lanczos";
   return (
-    <div className="flex items-center justify-between gap-2 pt-2">
+    <div className="flex items-center justify-between gap-2">
       <Label
         label="Upscaler"
         hint="Lanczos resizes the pixels. A model upscaler (R-ESRGAN) enlarges first and keeps edges sharper; it downloads on first use."
@@ -224,7 +224,7 @@ export function UpscaleModelField({
         <SelectTrigger className="h-8 w-44 text-xs" aria-label="Upscaler">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="create-menu">
           <SelectItem value="lanczos">Lanczos</SelectItem>
           {models.map((m) => (
             <SelectItem key={m.id} value={m.id}>

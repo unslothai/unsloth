@@ -19,6 +19,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.usage_cap import TokenLimitReached, meters_worker_reply
 from core.inference import pc_restart_guard
 from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -4080,6 +4081,9 @@ class InferenceOrchestrator:
                     if isinstance(chunk, str):
                         last = chunk
                     yield chunk
+            except TokenLimitReached:
+                turn_stats["stats"] = {"finish_reason": "length"}
+                raise
             finally:
                 if close_stream:
                     close = getattr(stream, "close", None)
@@ -4463,6 +4467,7 @@ class InferenceOrchestrator:
             count_text = _count_text if _counts else None,
         )
 
+    @meters_worker_reply
     def generate_with_adapter_control(
         self,
         use_adapter: Optional[Union[bool, str]] = None,
@@ -4494,6 +4499,7 @@ class InferenceOrchestrator:
             if callable(close):
                 close()
 
+    @meters_worker_reply
     @holds_inference
     def _generate_inner(
         self,
@@ -5066,6 +5072,7 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
         )
 
+    @functools.partial(meters_worker_reply, in_pieces = True)
     @holds_inference
     def generate_audio_input_response(
         self,
