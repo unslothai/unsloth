@@ -832,14 +832,15 @@ def test_numeric_match_reads_latex_digit_group_commas():
 def test_numeric_match_reads_spaced_digit_groups(mode):
     spec = {"type": "numeric_match", "extract": mode}
     boxed = r"\boxed{12\,345}"
-    completions = [boxed, boxed, r"-1\,234\,567", "12\u202f345.67", "12\u00a0345"]
-    answers = ["12345", "345", "-1234567", "12345.67", "12345"]
-    assert _score(spec, completions, answers) == [1, 0, 1, 1, 1]
+    completions = [boxed, boxed, r"-1\,234\,567", "12\u202f345.67", "12\u00a0345", "12\u2009345"]
+    answers = ["12345", "345", "-1234567", "12345.67", "12345", "12345"]
+    assert _score(spec, completions, answers) == [1, 0, 1, 1, 1, 1]
 
 
 def test_numeric_match_keeps_separate_numbers_apart():
-    completions = ["12 345", r"1\,23\,456", "6 + 6 = 12\n345 + x"]
-    assert _score({"type": "numeric_match"}, completions, ["345", "456", "345"]) == [1, 1, 1]
+    completions = ["12 345", r"1\,23\,456", "1\u200923\u2009456", "6 + 6 = 12\n345 + x"]
+    answers = ["345", "456", "456", "345"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1]
 
 
 def test_numeric_match_requires_three_digits_after_a_latex_group_comma():

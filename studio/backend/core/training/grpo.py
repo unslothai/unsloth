@@ -162,10 +162,11 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
-_GROUP_SPACE = r"(?:\\,|[\u202f\u00a0])"
+_UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
+_GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
 _SPACED_INTEGER = _re.compile(
-    r"(?<![\d.])(?<!\d\\,)(?<!\d[\u202f\u00a0])"
+    rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
     rf"\d{{1,3}}(?:{_GROUP_SPACE}\d{{3}})+(?!\d|{_GROUP_SPACE}\d)"
 )
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
