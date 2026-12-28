@@ -6,6 +6,8 @@ import math
 import os
 import shutil
 import struct
+from functools import partial
+from types import SimpleNamespace
 
 import torch
 
@@ -764,6 +766,9 @@ def _rope_mismatch(config, layout):
             and not _f32_equal(compress_theta, compress_base)
         ):
             return "compress_rope_theta differs from the source GGUF's"
+        dims, source_dims = getattr(text, "qk_rope_head_dim", None), f"{arch}.rope.dimension_count"
+        if source_dims in values and dims != values[source_dims]:
+            return "the rotary dimensions differ from the source GGUF's"
         if int(text.rope_yarn_original_max_position_embeddings or 0) > 0:
             raw_params = {
                 "rope_type": "yarn",
@@ -773,6 +778,8 @@ def _rope_mismatch(config, layout):
                 "beta_slow": text.rope_yarn_beta_slow,
             }
     if isinstance(raw_params.get("sliding_attention"), dict):
+        if raw_params["sliding_attention"].get("rope_type", "default") != "default":
+            return "the source GGUF does not scale the sliding layers' RoPE and the model does"
         swa_theta = raw_params["sliding_attention"].get("rope_theta")
         swa_base = values.get(f"{arch}.rope.freq_base_swa")
         if swa_theta is not None and swa_base is not None and not _f32_equal(swa_theta, swa_base):
@@ -804,9 +811,7 @@ def _rope_mismatch(config, layout):
         if scaling != "none":
             return "the source GGUF scales RoPE and the model does not"
         info = next((t for t in layout["tensors"] if t["name"] == "rope_freqs.weight"), None)
-        if info is None:
-            return None
-        stored = None if info["type"] != 0 else _read_f32_tensor(layout, info)
+        stored = None if info is None or info["type"] != 0 else _read_f32_tensor(layout, info)
         dim = (
             _cfg_attr(text, "global_head_dim")
             or values.get(f"{arch}.attention.key_length")
@@ -817,6 +822,7 @@ def _rope_mismatch(config, layout):
         want = int(int(dim) * factor / 2)
         if (
             stored is not None
+            and float(params.get("factor") or 1.0) == 1.0
             and stored.numel() == int(dim) // 2
             and int((stored == 1).sum()) == want
             and bool((stored[:want] == 1).all() and (stored[want:] > 1e20).all())
@@ -836,13 +842,15 @@ def _rope_mismatch(config, layout):
         if rope_type == "yarn" and original is not None and source_original != original:
             return "the yarn RoPE window differs from the source GGUF's"
         if rope_type == "yarn":
-            for key, gguf_key in (
-                ("attention_factor", "attn_factor"),
-                ("beta_fast", "yarn_beta_fast"),
-                ("beta_slow", "yarn_beta_slow"),
+            # A file without the betas means llama.cpp's own, as in the GGUF loader.
+            for key, gguf_key, absent in (
+                ("attention_factor", "attn_factor", None),
+                ("beta_fast", "yarn_beta_fast", 32.0),
+                ("beta_slow", "yarn_beta_slow", 1.0),
+                ("truncate", "yarn_truncate", None),
             ):
                 live = params.get(key)
-                source = values.get(f"{arch}.rope.scaling.{gguf_key}")
+                source = values.get(f"{arch}.rope.scaling.{gguf_key}", absent)
                 if live is not None and (source is None or not _f32_equal(live, source)):
                     return f"the yarn {key} differs from the source GGUF's"
         return None
@@ -1078,10 +1086,13 @@ def plan_stream_merge(
         if getattr(layer, "fan_in_fan_out", False):
             return None, f"{name} is fan_in_fan_out"
         adapters = [a for a in layer.active_adapters if a in layer.lora_A]
-        if any(layer.use_dora.get(a) for a in adapters) or any(
-            getattr(layer, "lora_bias", {}).get(a) for a in adapters
+        if any(
+            layer.use_dora.get(a)
+            or a in getattr(layer, "lora_variant", ())
+            or getattr(layer, "lora_bias", {}).get(a)
+            for a in adapters
         ):
-            return None, f"{name} uses DoRA / LoRA bias"
+            return None, f"{name} uses DoRA, another LoRA variant or LoRA bias"
         if not adapters:
             continue
         if is_expert_wrapper:
@@ -1439,6 +1450,14 @@ def _row_order(packed, source, rows, config, name):
 _SAMPLE_ROWS = 256
 
 
+def _may_round_away(info):
+    from .lora_rounding import GGUF_16BIT_TYPES, GGUF_CODE_TYPES, keep_lora_enabled
+
+    ggml_type = info["type"]
+    on_grid = ggml_type in GGUF_CODE_TYPES or ggml_type in GGUF_16BIT_TYPES
+    return on_grid and _out_type(info) == ggml_type and keep_lora_enabled()
+
+
 def _rounds_by_chance(
     packed,
     info,
@@ -1450,11 +1469,7 @@ def _rounds_by_chance(
     from . import lora_rounding
 
     ggml_type = info["type"]
-    if (
-        _out_type(info) != ggml_type
-        or ggml_type not in lora_rounding.GGUF_CODE_TYPES
-        or not lora_rounding.keep_lora_enabled()
-    ):
+    if not _may_round_away(info):
         return False
     device, rows = packed.device, packed.shape[0]
     index = torch.arange(0, rows, max(1, rows // _SAMPLE_ROWS), device = device)
@@ -1467,31 +1482,24 @@ def _rounds_by_chance(
         return not lora_rounding.nearest_keeps_gguf(packed[index], ggml_type, delta)
 
 
-def _merged_rows(
-    packed,
-    info,
-    layer,
-    adapters,
-    rows,
-    tile_rows,
-    cols,
-    by_chance,
-    columns = None,
-):
-    """The file's blocks for some `rows` of base + LoRA. `packed` are the base's own blocks of them."""
+def _merged_rows(packed, info, add_delta, first_row, cols, by_chance):
+    """The file's blocks for some rows of base + LoRA. `packed` are the base's own blocks of them."""
     from .gguf_packed import _effective_weight
     from .gguf_requant import quantize_rows
-    from .lora_rounding import merge_gguf_rows
+    from .lora_rounding import GGUF_16BIT_TYPES, chance_16bit, merge_gguf_rows
 
     shape, ggml_type = (packed.shape[0], cols), info["type"]
-    if by_chance:
+    dtype = GGUF_16BIT_TYPES.get(ggml_type)
+    if by_chance and dtype is None:
         delta = torch.zeros(shape, dtype = torch.float32, device = packed.device)
-        _add_lora_delta(delta, layer, adapters, packed.device, rows, tile_rows, columns)
+        add_delta(delta)
         _check_encodable(delta, info)
-        return merge_gguf_rows(packed, ggml_type, delta, info["name"], rows.start)
+        return merge_gguf_rows(packed, ggml_type, delta, info["name"], first_row)
     weight = _effective_weight(packed, ggml_type, shape, torch.float32, None)
-    _add_lora_delta(weight, layer, adapters, packed.device, rows, tile_rows, columns)
+    add_delta(weight)
     _check_encodable(weight, info)
+    if by_chance:
+        return chance_16bit(weight, dtype, info["name"], first_row).view(torch.uint8)
     return quantize_rows(weight, _out_type(info))
 
 
@@ -1551,9 +1559,15 @@ def _write_rotary_tensor(
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
             n = part.stop - part.start
-            blocks = _merged_rows(
-                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance
+            add = partial(
+                _add_lora_delta,
+                layer = layer,
+                adapters = adapters,
+                device = device,
+                rows = part,
+                tile_rows = min(step, rows),
             )
+            blocks = _merged_rows(packed[part], info, add, start, cols, by_chance)
             if tuple(blocks.shape) != (n, out_row_bytes):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             blocks = blocks.cpu()
@@ -1586,11 +1600,7 @@ def _expert_rounds_by_chance(codes, row_lo, rows_per_exp, row_bytes, info, facto
     from . import lora_rounding
 
     ggml_type = info["type"]
-    if (
-        _out_type(info) != ggml_type
-        or ggml_type not in lora_rounding.GGUF_CODE_TYPES
-        or not lora_rounding.keep_lora_enabled()
-    ):
+    if not _may_round_away(info):
         return False
     total_rows = int(codes.shape[0]) * rows_per_exp
     index = torch.arange(0, total_rows, max(1, total_rows // _SAMPLE_ROWS), device = device)
@@ -1612,45 +1622,19 @@ def _expert_rounds_by_chance(codes, row_lo, rows_per_exp, row_bytes, info, facto
 
 
 def _add_expert_lora_delta(weight, factors, device, start, rows_per_exp, tile_rows):
-    n, cols = weight.shape
-    budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
-    total = weight if len(factors) <= 1 else torch.empty_like(weight)
-    e0, r0 = divmod(start, rows_per_exp)
-    e1, r1 = divmod(start + n - 1, rows_per_exp)
-    for index, (A_all, B_all, scaling) in enumerate(factors):
-        rank = int(A_all.shape[1])
-        dtype = _delta_dtype(device)
-        full = tile_rows or n
-        full_col = min(cols, max(256, full * cols // (16 * max(1, rank))))
-        full_row = max(1, min(full, (full * cols // 8) // full_col))
-        if rank * full_col + full_row * (rank + full_col) > budget:
-            dtype = torch.float32
-        cursor = 0
-        for exp in range(e0, e1 + 1):
-            lo = r0 if exp == e0 else 0
-            hi = (r1 + 1) if exp == e1 else rows_per_exp
-            m = hi - lo
-            B = B_all[exp, lo:hi].to(device = device)
-            A = A_all[exp].to(device = device)
-            col_block = min(cols, max(256, m * cols // (16 * max(1, rank))))
-            row_block = max(1, min(m, max(1, m * cols // 8) // col_block))
-            for col in range(0, cols, col_block):
-                col_part = slice(col, min(col + col_block, cols))
-                A_part = A[:, col_part].to(dtype)
-                for r_start in range(0, m, row_block):
-                    r_stop = min(r_start + row_block, m)
-                    term = (B[r_start:r_stop].to(dtype) @ A_part).mul_(scaling)
-                    dst_rows = slice(cursor + r_start, cursor + r_stop)
-                    if total is weight or index:
-                        total[dst_rows, col_part] += term.to(torch.float32)
-                    else:
-                        total[dst_rows, col_part] = term
-                    del term
-                del A_part
-            del A, B
-            cursor += m
-    if total is not weight:
-        weight += total
+    """`_add_lora_delta` for rows `start` .. of an expert stack: one call per expert they touch."""
+    done, n = 0, weight.shape[0]
+    while done < n:
+        expert, row = divmod(start + done, rows_per_exp)
+        count = min(rows_per_exp - row, n - done)
+        one = SimpleNamespace(
+            lora_A = [SimpleNamespace(weight = A[expert]) for A, _, _ in factors],
+            lora_B = [SimpleNamespace(weight = B[expert]) for _, B, _ in factors],
+            scaling = [scale for _, _, scale in factors],
+        )
+        part, rows = weight[done : done + count], slice(row, row + count)
+        _add_lora_delta(part, one, range(len(factors)), device, rows, tile_rows)
+        done += count
 
 
 def _write_merged_expert_tensor(
@@ -1662,10 +1646,6 @@ def _write_merged_expert_tensor(
     resident = None,
     owner = None,
 ):
-    from .gguf_packed import _effective_weight
-    from .gguf_requant import quantize_rows
-    from .lora_rounding import merge_gguf_rows
-
     if resident is not None:
         resident.hold(owner)
     experts_module = layer.get_base_layer()
@@ -1702,9 +1682,7 @@ def _write_merged_expert_tensor(
     if factors is None:
         raise StreamMergeFallback(f"{info['name']}: {factor_reason}")
     device = codes.device
-    ggml_type = info["type"]
-    out_type = _out_type(info)
-    out_nbytes = _tensor_nbytes(info, out_type)
+    out_nbytes = _tensor_nbytes(info, _out_type(info))
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, total_rows) * row_bytes)
     src.seek(info["offset"])
@@ -1736,17 +1714,15 @@ def _write_merged_expert_tensor(
                 raise StreamMergeFallback(
                     f"{info['name']}: the loaded blocks are not the source tensor's rows"
                 )
-            tile_rows = min(step, total_rows)
-            if by_chance:
-                delta = torch.zeros((n, cols), dtype = torch.float32, device = device)
-                _add_expert_lora_delta(delta, factors, device, start, rows_per_exp, tile_rows)
-                _check_encodable(delta, info)
-                blocks = merge_gguf_rows(packed_chunk, ggml_type, delta, info["name"], start)
-            else:
-                weight = _effective_weight(packed_chunk, ggml_type, (n, cols), torch.float32, None)
-                _add_expert_lora_delta(weight, factors, device, start, rows_per_exp, tile_rows)
-                _check_encodable(weight, info)
-                blocks = quantize_rows(weight, out_type)
+            add = partial(
+                _add_expert_lora_delta,
+                factors = factors,
+                device = device,
+                start = start,
+                rows_per_exp = rows_per_exp,
+                tile_rows = min(step, total_rows),
+            )
+            blocks = _merged_rows(packed_chunk, info, add, start, cols, by_chance)
             if tuple(blocks.shape) != (n, out_nbytes // total_rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())
@@ -1780,15 +1756,9 @@ def _write_merged_dense_linear_tensor(
         base_layer.in_features,
     ):
         raise StreamMergeFallback(f"{info['name']}: the source tensor's shape differs from {owner}")
-    ggml_type = info["type"]
-    out_type = _out_type(info)
-    out_nbytes = _tensor_nbytes(info, out_type)
+    out_nbytes = _tensor_nbytes(info, _out_type(info))
     by_chance = False
-    if (
-        out_type == ggml_type
-        and ggml_type in lora_rounding.GGUF_CODE_TYPES
-        and lora_rounding.keep_lora_enabled()
-    ):
+    if _may_round_away(info):
         stride = max(1, rows // _SAMPLE_ROWS)
         sample_indices = list(range(0, rows, stride))
         sample_buf = bytearray(len(sample_indices) * row_bytes)
@@ -1807,7 +1777,7 @@ def _write_merged_dense_linear_tensor(
         )
         with _float32_math(device):
             delta = _lora_delta(layer, adapters, device, index)
-            by_chance = not lora_rounding.nearest_keeps_gguf(sample_packed, ggml_type, delta)
+            by_chance = not lora_rounding.nearest_keeps_gguf(sample_packed, info["type"], delta)
         del sample_packed, sample_buf
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
@@ -1824,9 +1794,15 @@ def _write_merged_dense_linear_tensor(
                 .reshape(n, row_bytes)
                 .to(device, copy = True)
             )
-            blocks = _merged_rows(
-                source, info, layer, adapters, part, min(step, rows), cols, by_chance
+            add = partial(
+                _add_lora_delta,
+                layer = layer,
+                adapters = adapters,
+                device = device,
+                rows = part,
+                tile_rows = min(step, rows),
             )
+            blocks = _merged_rows(source, info, add, start, cols, by_chance)
             if tuple(blocks.shape) != (n, out_nbytes // rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())
@@ -1900,9 +1876,16 @@ def _write_merged_tensor(
                 raise StreamMergeFallback(
                     f"{info['name']}: the loaded blocks are not the source tensor's rows"
                 )
-            blocks = _merged_rows(
-                packed[part], info, layer, adapters, part, min(step, rows), cols, by_chance, columns
+            add = partial(
+                _add_lora_delta,
+                layer = layer,
+                adapters = adapters,
+                device = device,
+                rows = part,
+                tile_rows = min(step, rows),
+                columns = columns,
             )
+            blocks = _merged_rows(packed[part], info, add, start, cols, by_chance)
             if tuple(blocks.shape) != (n, out_nbytes // rows):
                 raise StreamMergeFallback(f"{info['name']} requantized to a different size")
             dst.write(blocks.cpu().numpy())

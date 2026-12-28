@@ -1690,6 +1690,117 @@ def test_expert_lora_factor_orientations_and_layouts(monkeypatch):
                 torch.testing.assert_close(got_B, want_B[:, 16:48, :])
 
 
+def _refused_after(text, layout, edits):
+    """Every edit of one parameter must be refused; the unedited one is accepted before and after."""
+    assert sm._rope_mismatch(text, layout) is None
+    for owner, key, value in edits:
+        saved = dict(owner)
+        owner[key] = value
+        assert sm._rope_mismatch(text, layout) is not None, (key, value)
+        owner.clear()
+        owner.update(saved)
+    assert sm._rope_mismatch(text, layout) is None
+
+
+def test_each_changed_proportional_rope_parameter_is_refused(tmp_path):
+    full = {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1e6}
+    sliding = {"rope_type": "default", "rope_theta": 1e4}
+    text = type("C", (), {"max_position_embeddings": 256, "global_head_dim": 64})
+    text.rope_parameters = {"full_attention": full, "sliding_attention": sliding}
+    (tmp_path / "freqs").write_bytes(np.array([1.0] * 8 + [1e30] * 24, np.float32).tobytes())
+    table = {"name": "rope_freqs.weight", "type": 0, "ne": [32], "offset": 0}
+    layout = {
+        "path": tmp_path / "freqs",
+        "data_start": 0,
+        "tensors": [table],
+        "values": {
+            "general.architecture": "gemma4",
+            "gemma4.context_length": 256,
+            "gemma4.rope.freq_base": 1e6,
+            "gemma4.rope.freq_base_swa": 1e4,
+        },
+    }
+    edits = [(full, "factor", 2.0), (full, "partial_rotary_factor", 0.5), (full, "rope_theta", 1e5)]
+    edits += [(full, "rope_type", kind) for kind in ("default", "linear", "yarn", "dynamic")]
+    edits += [(sliding, "rope_theta", 1e5), (sliding, "rope_type", "linear")]
+    edits += [(layout, "tensors", []), (layout["values"], "gemma4.rope.scaling.type", "linear")]
+    _refused_after(text, layout, edits)
+
+
+def test_each_changed_yarn_rope_parameter_is_refused():
+    fields = {
+        "max_position_embeddings": 1024,
+        "rope_theta": 1e4,
+        "compress_rope_theta": 1.6e5,
+        "qk_rope_head_dim": 16,
+        "rope_yarn_factor": 4.0,
+        "rope_yarn_original_max_position_embeddings": 64,
+        "rope_yarn_beta_fast": 32.0,
+        "rope_yarn_beta_slow": 1.0,
+    }
+
+    class _Text:
+        def __getattr__(self, name):
+            if name in fields:
+                return fields[name]
+            raise AttributeError(name)
+
+    a = "deepseek41"
+    values = {
+        "general.architecture": a,
+        f"{a}.context_length": 1024,
+        f"{a}.rope.freq_base": 1e4,
+        f"{a}.attention.compress_rope_freq_base": 1.6e5,
+        f"{a}.rope.dimension_count": 16,
+        f"{a}.rope.scaling.factor": 4.0,
+        f"{a}.rope.scaling.original_context_length": 64,
+        f"{a}.rope.scaling.yarn_beta_fast": 32.0,
+        f"{a}.rope.scaling.yarn_beta_slow": 1.0,
+    }
+    layout = {"values": values, "tensors": []}
+    edits = [(fields, key, value * 2) for key, value in fields.items()]
+    edits.append((fields, "rope_yarn_original_max_position_embeddings", 0))
+    _refused_after(_Text(), layout, edits)
+    # Without the betas llama.cpp and the loader both use 32 and 1.
+    del values[f"{a}.rope.scaling.yarn_beta_fast"], values[f"{a}.rope.scaling.yarn_beta_slow"]
+    _refused_after(_Text(), layout, edits)
+
+
+@pytest.mark.parametrize("ggml_type, dtype", [(1, torch.float16), (30, torch.bfloat16)])
+def test_a_light_lora_on_a_16bit_layer_is_not_rounded_away(monkeypatch, ggml_type, dtype):
+    import io
+
+    peft = pytest.importorskip("peft")
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(1024, 256, bias = False))
+    base = (torch.randn(256, 1024) * 0.02).to(dtype)
+    config = peft.LoraConfig(r = 4, target_modules = ["0"], init_lora_weights = False)
+    layer = peft.get_peft_model(model, config).base_model.model[0]
+    size = 1e-5 if dtype == torch.bfloat16 else 1e-6
+    with torch.no_grad():
+        layer.lora_B["default"].weight *= size / layer.get_delta_weight("default").std()
+    delta = layer.get_delta_weight("default").detach()
+    info = {"name": "output.weight", "type": ggml_type, "ne": [1024, 256], "offset": 0}
+    source = base.view(torch.uint8).numpy().tobytes()
+
+    def merged():
+        out = io.BytesIO()
+        with torch.no_grad():
+            sm._write_merged_dense_linear_tensor(out, io.BytesIO(source), info, layer, ["default"])
+        return out.getvalue()
+
+    share = {}
+    for mode in ("nearest", "auto"):
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+        whole = merged()
+        got = torch.frombuffer(bytearray(whole), dtype = dtype).view(256, 1024).float()
+        share[mode] = float(((got - base.float()) * delta).sum() / delta.square().sum())
+    assert share["nearest"] < 0.5
+    assert 0.9 < share["auto"] < 1.1
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 7 * 1024)
+    assert merged() == whole
+
+
 def _wrap_packed_moe_peft(
     base,
     tok,
