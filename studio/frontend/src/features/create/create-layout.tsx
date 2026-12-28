@@ -389,6 +389,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       noun={kinds.noun}
       filter={kinds.filter}
       filters={kinds.filters}
+      flat={tab}
       onFilter={kinds.onFilter as (value: string) => void}
       toggles={
         !tab && kind === "images"
