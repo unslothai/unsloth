@@ -16,6 +16,12 @@ FREE_LINUX_ONLY = (
     "GGML_CUDA_QSA_STEP_SELECT",
     "GGML_CUDA_MIXER_STREAM_PAD",
 )
+LONG_PROMPTS = (
+    "LLAMA_ROWS_AHEAD",
+    "LLAMA_MOE_PROMPT_KEEP",
+    "LLAMA_KQ_MASK_FAST",
+    "LLAMA_QSA_PROMPT_RANGE",
+)
 CARDS = {"4090": "8.9", "3090": "8.6"}
 BY_HAND = {
     "target900": {"extra_args": ["--fit-target", "900"]},
@@ -106,9 +112,11 @@ def test_what_the_user_set_stays(plans):
 
 
 def test_wsl2_keeps_the_settings_of_a_free_card(plans):
-    wsl, full = _env(plans["4090_wsl_free"]), _env(plans["4090_22600"])
+    wsl, full = _env(plans["4090_wsl_free"]), dict(_env(plans["4090_22600"]))
+    ahead = {k: full.pop(k, None) for k in LONG_PROMPTS}  # not timed in WSL2 either
+    assert ahead["LLAMA_ROWS_AHEAD"] == "1"
     assert full == {**wsl, **dict.fromkeys(FREE_LINUX_ONLY, "1")}
-    assert not any(k in wsl for k in FREE_LINUX_ONLY)
+    assert not any(k in wsl for k in (*FREE_LINUX_ONLY, *LONG_PROMPTS))
 
 
 @pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
