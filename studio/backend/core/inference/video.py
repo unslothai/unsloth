@@ -9510,10 +9510,13 @@ class VideoBackend:
                     f"load asked for {h3_task}. Pick the matching checkpoint."
                 )
         else:
-            from .diffusion_families import family_selectable
+            from .diffusion_families import _diffusers_package_has_file, family_selectable
 
             # Importing diffusers takes seconds, so only a refusal does it here; load_pipeline checks the class.
-            if not family_selectable(fam):
+            h3_model = "models/transformers/transformer_minimax_h3.py"
+            if not family_selectable(fam) or (
+                fam.modular_workflow and _diffusers_package_has_file(h3_model) is False
+            ):
                 _assert_diffusers_has(fam)
         # A lone .safetensors file is trusted per file, from any repo.
         if kind != "gguf" and not single_file_load_allowed(
