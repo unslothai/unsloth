@@ -41,6 +41,7 @@ export function restoredPrecisionOver(form: Selects) {
   return {
     showPrecisionOf: (...args: unknown[]) => (render(), render().showPrecisionOf(...args)),
     precisionFor: (...args: unknown[]) => (render(), render().precisionFor(...args)),
+    reseedPrecision: (...args: unknown[]) => (render(), render().reseedPrecision(...args)),
     residentPrecision: () => (render(), render().residentPrecision),
   };
 }

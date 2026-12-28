@@ -672,13 +672,15 @@ import {
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 function withEngagedFamily(
-  { repoId, kind, filename, textEncoderFiles, vaeFile }: RememberedImageModel,
-  status: Pick<DiffusionStatus, "resolved">,
+  { repoId, kind, filename, displayRepoId, textEncoderFiles, vaeFile }: RememberedImageModel,
+  status: Pick<DiffusionStatus, "resolved" | "display_repo_id">,
 ): RememberedImageModel {
   const family = explicitFamily(resolvedFamilyOverrideSelection(status.resolved?.family_override));
+  const name = displayRepoId ?? status.display_repo_id;
   return {
     repoId,
     kind,
+    ...(name ? { displayRepoId: name } : {}),
     ...(filename ? { filename } : {}),
     ...(family ? { familyOverride: family } : {}),
     ...(textEncoderFiles?.length ? { textEncoderFiles } : {}),
@@ -2405,7 +2407,7 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
-  const { showPrecisionOf, precisionFor, residentPrecision } = useRestoredPrecision(
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
       setTransformerQuant(choice.transformerQuant);
@@ -2967,12 +2969,14 @@ export function ImagesPage({
   const residentKey = status?.loaded ? `${status.repo_id}|${status.gguf_filename}|${status.model_kind}` : "";
   useEffect(() => {
     const from = restoredFrom.current;
-    if (!residentKey || !from || recipeModelToReload(from, status, ggufQuantLabel) === null) return;
+    if (!residentKey || !from) return;
+    if (from.model_kind !== "connection" && recipeModelToReload(from, status, ggufQuantLabel) === null) return;
     restoredFrom.current = null;
     setRestoredSampler(null);
     showFastCfg(null);
     setFastCfgEnd(null);
     showSnapback(null);
+    setDetailerOptionsState(readDetailerOptions());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- residentKey stands for the status
   }, [residentKey]);
   const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
@@ -4611,8 +4615,7 @@ export function ImagesPage({
     handledFailedLoadReseed.current = failedLoadReseed;
     const action = reseedAction(status, record != null, afterFailedLoad);
     if (action === "auto") {
-      setTransformerQuant("auto");
-      setTextEncoderQuant("auto");
+      reseedPrecision({ transformerQuant: "auto", textEncoderQuant: "auto" }, afterFailedLoad);
       setMemoryMode("auto");
       setAttentionBackend("auto");
       setInt8Attention("auto");
@@ -4628,14 +4631,13 @@ export function ImagesPage({
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (quant) setTransformerQuant(quant);
     const encoder = resolvedSelectValue(record.text_encoder_quant, (v) =>
       // "off" maps to Dense, NOT Default, or a pinned Dense would silently take the family scheme.
       (["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const).find(
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (encoder) setTextEncoderQuant(encoder);
+    reseedPrecision({ transformerQuant: quant, textEncoderQuant: encoder }, afterFailedLoad);
     const memory = resolvedSelectValue(record.memory_mode, (v) =>
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
     );
@@ -7162,7 +7164,7 @@ export function ImagesPage({
     const recalled = recalledComponentFiles(rememberedModel);
     const started = await handleLoad(
       rememberedModel.repoId,
-      { kind: rememberedModel.kind, filename: rememberedModel.filename },
+      { kind: rememberedModel.kind, filename: rememberedModel.filename, displayRepoId: rememberedModel.displayRepoId },
       {
         ...currentLoadAdvanced(rememberedModel.repoId, false, true, rememberedModel),
         family_override: rememberedModel.familyOverride,

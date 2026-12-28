@@ -148,6 +148,24 @@ export function restorePrecision<T, E>(
   };
 }
 
+/** After a failed load: the restored values stay, and what is in memory (null: unknown) becomes the choice below them. */
+export function reseedRestored<T, E>(
+  record: PrecisionChoice<T | null, E | null>,
+  now: PrecisionChoice<T, E>,
+  restored: RestoredPrecision<T, E>,
+): { now: PrecisionChoice<T, E>; restored: RestoredPrecision<T, E> } {
+  const { set, before } = restored;
+  const transformerQuant = record.transformerQuant ?? before.transformerQuant;
+  const textEncoderQuant = record.textEncoderQuant ?? before.textEncoderQuant;
+  return {
+    now: {
+      transformerQuant: now.transformerQuant === set.transformerQuant ? now.transformerQuant : (record.transformerQuant ?? now.transformerQuant),
+      textEncoderQuant: now.textEncoderQuant === set.textEncoderQuant ? now.textEncoderQuant : (record.textEncoderQuant ?? now.textEncoderQuant),
+    },
+    restored: { ...restored, before: { transformerQuant, textEncoderQuant } },
+  };
+}
+
 /** A restored precision is for the recipe's model; any other model loads with the choice from before. */
 export function precisionForLoad<T, E>(
   now: PrecisionChoice<T, E>,

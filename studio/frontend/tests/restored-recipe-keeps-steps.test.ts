@@ -10,6 +10,8 @@ import * as imageDefaults from "../src/features/images/image-generation-defaults
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
+import { reseedAction } from "../src/lib/failed-load-reseed.ts";
+import { resolvedSelectValue } from "../src/lib/resolved-precision.ts";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
 import * as recipes from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -135,7 +137,7 @@ function images() {
   const page = openPage(
     "features/images/images-page.tsx",
     /^(restoredRecipe|pickDefaults|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]" },
+    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -145,6 +147,7 @@ function images() {
     preset: page.applyImagePresetParams,
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
+    reseed: page.reseed,
     pick(id: string, filename: string | null = null) {
       form.quantRevert.current ??= { prev: null, ...values() };
       page.applyImageModelDefaults(id, "auto", false, filename);
@@ -355,6 +358,48 @@ test("Images: a restore changes no saved setting while another model is loaded",
   assert.deepEqual(own.saved, ["sampler"]);
 });
 
+/** The page's effect after a load that failed; `resolved` is the record of the model still in memory. */
+function reseedAfterFailure(form: Scope, reseed: () => void) {
+  Object.assign(form, {
+    reseedAction,
+    resolvedSelectValue,
+    resolvedFamilyOverrideSelection: () => null,
+    resolvedRequestSelectValue: () => null,
+    int8AttentionSelection: () => null,
+    loraFuseSelection: () => null,
+    failedLoadReseed: (form.failedLoadReseed ?? 0) + 1,
+    handledFailedLoadReseed: { current: 0 },
+  });
+  reseed();
+}
+const requested = (value: string) => ({ value, source: "requested", requested: value });
+
+test("Images: a failed load of another model keeps the restored precision", () => {
+  for (const resident of [null, { loaded: true, repo_id: SDXL, resolved: { transformer_quant: requested("int8"), text_encoder_quant: requested("fp8") } }]) {
+    const { form, loadOptions, reseed } = restoredOverOther(resident);
+    form.status ??= { loaded: false };
+    reseedAfterFailure(form, reseed);
+    assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["none", "none"]);
+    assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
+    assert.deepEqual(sent(loadOptions(FLUX)), resident ? ["int8", "fp8"] : [undefined, undefined]);
+  }
+  // Without a restore the selects follow the model in memory, as before.
+  const { form, reseed } = images();
+  Object.assign(form, { transformerQuant: "fp8", status: { loaded: false } });
+  reseedAfterFailure(form, reseed);
+  assert.equal(form.transformerQuant, "auto");
+});
+
+test("Images: another model shows the saved detailer options again, also after a connection's picture", async () => {
+  const { form, pick, loaded, restore } = restoredOverOther(null);
+  restore({ ...A_GGUF, model_kind: "connection" });
+  Object.assign(form, { readDetailerOptions: () => ({ saved: true }), detailerOptionsState: {} });
+  pick(FLUX);
+  form.lastLoad.current = { repoId: FLUX };
+  await loaded({ repo_id: FLUX });
+  assert.deepEqual([form.detailerOptionsState, form.fastCfgOn, form.snapback], [{ saved: true }, true, true]);
+});
+
 const WAN = {
   steps: 50,
   guidance: 5,
@@ -422,7 +467,7 @@ function video() {
   const page = openPage(
     "features/video/video-page.tsx",
     /^(restoredClip|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
-    { familyLanded: "prevFamilyRef.current = loadedFamily", modelLanded: "prevLoadedModelRef.current = loadedModelKey" },
+    { familyLanded: "prevFamilyRef.current = loadedFamily", modelLanded: "prevLoadedModelRef.current = loadedModelKey", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const land = (family: string | null, defaults: typeof WAN | null) => {
@@ -455,6 +500,7 @@ function video() {
     land,
     values,
     restore: page.restoreSettings,
+    reseed: page.reseed,
     loadOptions: page.currentLoadAdvanced,
     loaded(status: Scope) {
       form.status = { loaded: true, ...status };
@@ -522,4 +568,13 @@ test("Video: a restored clip's precision is sent for its own model and no other"
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
   loaded({ repo_id: "Lightricks/ltx" });
   assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
+});
+
+test("Video: a failed load of another model keeps the restored precision", () => {
+  const { form, restore, loadOptions, reseed } = video();
+  form.status = { loaded: false };
+  restore({ ...clip, transformer_quant: "int8", text_encoder_quant: "fp8" });
+  reseedAfterFailure(form, reseed);
+  assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
+  assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
 });

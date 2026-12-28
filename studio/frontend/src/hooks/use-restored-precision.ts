@@ -9,6 +9,7 @@ import {
   precisionBeforeRestore,
   precisionForLoad,
   recipeModelToReload,
+  reseedRestored,
   restorePrecision,
 } from "@/lib/recipe-precision";
 
@@ -44,11 +45,28 @@ export function useRestoredPrecision<T, E>(
   useEffect(() => {
     const { now, show, restored } = latest.current;
     if (!resident || !restored || !runsOther(restored)) return;
+    const own = precisionBeforeRestore(now, restored);
+    latest.current = { now: own, show, restored: null };
     setRestored(null);
-    show(precisionBeforeRestore(now, restored));
+    show(own);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resident stands for the status
   }, [resident]);
+  /** Shows what the model in memory was loaded with; a failed load of another model keeps the restored values. */
+  const reseedPrecision = (record: PrecisionChoice<T | null, E | null>, afterFailedLoad: boolean) => {
+    const { now, show, restored } = latest.current;
+    if (afterFailedLoad && restored && runsOther(restored)) {
+      const next = reseedRestored(record, now, restored);
+      latest.current = { show, ...next };
+      setRestored(next.restored);
+      show(next.now);
+      return;
+    }
+    show({
+      transformerQuant: record.transformerQuant ?? now.transformerQuant,
+      textEncoderQuant: record.textEncoderQuant ?? now.textEncoderQuant,
+    });
+  };
   /** What the selects say about the model in memory. */
   const residentPrecision = restored && runsOther(restored) ? precisionBeforeRestore(now, restored) : now;
-  return { showPrecisionOf, precisionFor, residentPrecision };
+  return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision };
 }

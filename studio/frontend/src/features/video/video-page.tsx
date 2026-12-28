@@ -1800,7 +1800,7 @@ function VideoGenerator({
   const cancelOnAdmit = useRef(false);
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<VideoStatus | null>(null);
-  const { showPrecisionOf, precisionFor, residentPrecision } = useRestoredPrecision(
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
       setTransformerQuant(choice.transformerQuant);
@@ -2513,8 +2513,7 @@ function VideoGenerator({
     handledFailedLoadReseed.current = failedLoadReseed;
     const action = reseedAction(status, record != null, afterFailedLoad);
     if (action === "auto") {
-      setTransformerQuant("auto");
-      setTextEncoderQuant("auto");
+      reseedPrecision({ transformerQuant: "auto", textEncoderQuant: "auto" }, afterFailedLoad);
       setMemoryMode("auto");
       setAttentionBackend("auto");
       setInt8Attention("auto");
@@ -2528,14 +2527,13 @@ function VideoGenerator({
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (quant) setTransformerQuant(quant);
     const encoder = resolvedSelectValue(record.text_encoder_quant, (v) =>
       // "off" maps to Dense, not Default, or a pinned Dense takes the family scheme.
       (["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const).find(
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (encoder) setTextEncoderQuant(encoder);
+    reseedPrecision({ transformerQuant: quant, textEncoderQuant: encoder }, afterFailedLoad);
     const memory = resolvedSelectValue(record.memory_mode, (v) =>
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
     );
