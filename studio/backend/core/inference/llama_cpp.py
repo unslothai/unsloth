@@ -44768,7 +44768,10 @@ class LlamaCppBackend:
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
     def _qwen4_on_windows_radeon(
-        self, model_path: Optional[str], binary: Optional[str], gpu_indices = None
+        self,
+        model_path: Optional[str],
+        binary: Optional[str],
+        gpu_indices = None,
     ) -> bool:
         return (
             _x86_64_windows()
