@@ -17582,6 +17582,14 @@ _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
+# Above the least free MiB timed (a desktop on the card), up to a card with nothing on it.
+_PROMPTS_FREE_MIB_8 = (7296, 8192)
+_PROMPTS_8GB_SETS = (
+    ("LLAMA_MOE_EXPERTS_AT", "1"),
+    ("LLAMA_MOE_PROMPT_CHAIN_LAYER", "1"),
+    ("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX", "0.10"),
+    ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "296"),
+)
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 _QWEN4_IQ3_12GB_FREE_MIB = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1])
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
@@ -18152,6 +18160,29 @@ def _qwen4_iq3_xxs_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and (not _lends_kv(env) or _kv_lend_keep_pinned_launch(cmd, env))
         and _prompts_from_ram_with_room(cmd, env)
     )
+
+
+def _qwen4_iq3_8gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed together only, so the off switch of one part turns all of them off.
+    if any(
+        _moe_switch(name) == "off"
+        for name in (
+            "UNSLOTH_MOE_EXPERTS_AT",
+            "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+            "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+            _PROMPT_FREE_FLOOR_SWITCH,
+        )
+    ):
+        return False
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _PROMPTS_FREE_MIB_8,
+        296,
+        launch = (32768, 1024, "q8_0", "draft-mtp"),
+        pinned = True,
+    )
+    return _prompt_free_floor_launch(cmd, env, row = row)
 
 
 def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19898,6 +19929,20 @@ _PIN_OPT_INS = (
         sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
         markers = (_KV_LEND_KEEP_MARKER,),
         cuda_sms = _QWEN4_12GB_LEND_SMS,
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_iq3_8gb_prompts,
+        host = _x86_64_linux,
+        free_mib = _PROMPTS_FREE_MIB_8,
+        sets = _PROMPTS_8GB_SETS,
+        markers = tuple(name.encode() for name, _value in _PROMPTS_8GB_SETS),
+        cuda_sms = frozenset({86, 89}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
