@@ -98,7 +98,8 @@ export const CompactionDivider: FC<
               value={`${before.toLocaleString()} → ${after.toLocaleString()} tokens`}
             />
             <p className="text-muted-foreground leading-snug">
-              Before and after the summary. New messages and tool calls add to it, so the token count at the top shows the size right now.
+              {summarized ? "Before and after the summary." : "Before and after older messages were dropped."}{" "}
+              New messages and tool calls add to it, so the token count at the top shows the size right now.
             </p>
           </>
         )}

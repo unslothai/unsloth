@@ -245,5 +245,6 @@ test("the summary divider names the moment its prompt count was taken, not the c
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
   assert.match(divider, /label="Chat size"/);
   assert.match(divider, /→ \$\{after\.toLocaleString\(\)\} tokens`/);
-  assert.match(divider, /Before and after the summary\. New messages and tool calls add to it, so the token count at the top shows the size right now\./);
+  assert.match(divider, /summarized \? "Before and after the summary\." : "Before and after older messages were dropped\."/);
+  assert.match(divider, /New messages and tool calls add to it, so the token count at the top shows the size right now\./);
 });
