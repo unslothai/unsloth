@@ -5339,6 +5339,41 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
 
 
+_BASE_REFERENCE_MARKER = "unsloth_base_reference"
+
+
+def _mark_base_reference(trainer, folder):
+    """Records in a checkpoint that its reference is the base model."""
+    # transformers >= 5.23 calls _save on every rank.
+    if not getattr(trainer.args, "should_save", True):
+        return
+    path = os.path.join(folder, _BASE_REFERENCE_MARKER)
+    if getattr(trainer, "_unsloth_base_reference", False):
+        with open(path, "w", encoding = "utf-8") as f:
+            f.write("1\n")
+    elif os.path.isfile(path):
+        os.remove(path)
+
+
+def _refuse_other_reference(trainer, checkpoint):
+    """Tensor, pipeline and expert parallel resumes load the policy only: another reference must not pass silently."""
+    was_base = getattr(trainer, "_unsloth_base_reference", None)
+    if was_base is None or getattr(trainer, "ref_model", None) is not None:
+        return
+    marked = os.path.isfile(os.path.join(checkpoint, _BASE_REFERENCE_MARKER))
+    saved = os.path.isfile(os.path.join(checkpoint, "ref", "adapter_config.json"))
+    if was_base and saved and not marked:
+        raise ValueError(
+            f"Unsloth: {checkpoint} was trained against the adapter in its ref/ folder, which tensor, pipeline and "
+            "expert parallel training cannot restore. Resume on one GPU, with DDP or with UNSLOTH_FSDP2=1."
+        )
+    if marked and not was_base:
+        raise ValueError(
+            f"Unsloth: {checkpoint} was trained against the base model, but this model starts from a trained "
+            "adapter. Load the base model with a new LoRA, then resume."
+        )
+
+
 def _patch_base_reference_resume(cls):
     """Resuming a fresh-LoRA checkpoint loaded as the model must keep the base as reference, not its trained copy."""
     save = method_to_wrap(cls, "_save")
@@ -5346,8 +5381,6 @@ def _patch_base_reference_resume(cls):
     if save is None or load is None or getattr(load, "_unsloth_base_resume", False):
         return
     from .fsdp2_native import is_native_fsdp2
-
-    marker = "unsloth_base_reference"
 
     @functools.wraps(save)
     def _save(
@@ -5359,20 +5392,17 @@ def _patch_base_reference_resume(cls):
         result = save(self, output_dir, *args, **kwargs)
         folder = str(output_dir or self.args.output_dir)
         if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
-            path = os.path.join(folder, marker)
-            if getattr(self, "_unsloth_base_reference", False):
-                with open(path, "w", encoding = "utf-8") as f:
-                    f.write("1\n")
-                # The unused copy this save wrote must not pass for the reference in another tool.
-                if (
-                    is_native_fsdp2(self.model)
-                    and "ref" in self.model.peft_config
-                    and os.path.dirname(os.path.realpath(folder))
-                    == os.path.realpath(self.args.output_dir)
-                ):
-                    shutil.rmtree(os.path.join(folder, "ref"), ignore_errors = True)
-            elif os.path.isfile(path):
-                os.remove(path)
+            _mark_base_reference(self, folder)
+            # A sharded model cannot drop the unused copy, and other tools would take it for the reference.
+            if (
+                getattr(self, "_unsloth_base_reference", False)
+                and getattr(self.args, "should_save", True)
+                and is_native_fsdp2(self.model)
+                and "ref" in self.model.peft_config
+                and os.path.dirname(os.path.realpath(folder))
+                == os.path.realpath(self.args.output_dir)
+            ):
+                shutil.rmtree(os.path.join(folder, "ref"), ignore_errors = True)
         return result
 
     @functools.wraps(load)
@@ -5396,7 +5426,7 @@ def _patch_base_reference_resume(cls):
         folder = os.path.join(resume_from_checkpoint, "ref")
         saved = os.path.isfile(os.path.join(folder, "adapter_config.json"))
         # With the marker, "ref/" is left from an older run in the same output_dir.
-        base = os.path.isfile(os.path.join(resume_from_checkpoint, marker)) or (
+        base = os.path.isfile(os.path.join(resume_from_checkpoint, _BASE_REFERENCE_MARKER)) or (
             was_base and not saved
         )
         had_ref = "ref" in configs

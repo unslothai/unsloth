@@ -132,7 +132,7 @@ def run(
         train_dataset = Dataset.from_list(data),
     )
     trainer.train(resume_from_checkpoint = resume)
-    assert is_native_fsdp2(trainer.model)
+    assert is_native_fsdp2(trainer.model) == (os.environ.get("UNSLOTH_FSDP2") == "1")
     keys = ("loss", "rewards/margins")
     return [
         x[k]

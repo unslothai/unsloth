@@ -281,3 +281,45 @@ def test_a_sharded_save_removes_only_the_copy_it_wrote(case, tmp_path):
     trainer._save(str(folder))
     assert (folder / MARKER).is_file()
     assert (folder / "ref").is_dir() == (case != "own copy")
+
+
+def test_only_the_saving_rank_writes_the_marker(tmp_path):
+    _, trainer = _stand_in()
+    trainer._unsloth_base_reference = True
+    trainer.args.should_save = False
+    trainer._save(str(tmp_path / "checkpoint-2"))  # Not created yet on this rank.
+    trainer.args.should_save = True
+    (tmp_path / "checkpoint-2").mkdir()
+    trainer._save(str(tmp_path / "checkpoint-2"))
+    assert (tmp_path / "checkpoint-2" / MARKER).is_file()
+
+
+@pytest.mark.parametrize(
+    "base, marked, saved, refused",
+    [
+        (True, True, False, False),
+        (True, True, True, False),
+        (True, False, False, False),
+        (True, False, True, True),
+        (False, False, True, False),
+        (False, True, False, True),
+        (None, True, True, False),
+    ],
+)
+def test_a_layout_that_loads_only_the_policy_refuses_another_reference(
+    base, marked, saved, refused, tmp_path
+):
+    from unsloth.models import rl
+
+    _, trainer = _stand_in()
+    trainer._unsloth_base_reference = base
+    if marked:
+        (tmp_path / MARKER).write_text("1\n", encoding = "utf-8")
+    if saved:
+        (tmp_path / "ref").mkdir()
+        (tmp_path / "ref" / "adapter_config.json").write_text("{}", encoding = "utf-8")
+    if refused:
+        with pytest.raises(ValueError, match = "was trained against"):
+            rl._refuse_other_reference(trainer, str(tmp_path))
+    else:
+        rl._refuse_other_reference(trainer, str(tmp_path))

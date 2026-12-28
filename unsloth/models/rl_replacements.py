@@ -13280,12 +13280,17 @@ def _unsloth_fused_pass_logps(
     _, head, (multiply, divide, softcap) = chunked
     width = labels.shape[1]
     n = min(hidden_states.shape[1], width)
+    weight, bias = head.weight, head.bias
+    if hasattr(weight, "full_tensor") and not hasattr(hidden_states, "full_tensor"):
+        # Native FSDP2 may shard the head again between the forward and this call.
+        weight = weight.full_tensor()
+        bias = None if bias is None else bias.full_tensor()
     with torch.set_grad_enabled(grad and torch.is_grad_enabled()):
         out = _unsloth_fused_linear_logprobs(
             hidden_states[:, :n],
-            head.weight,
+            weight,
             labels[:, :n],
-            bias = head.bias,
+            bias = bias,
             mask = mask[:, :n].bool(),
             logit_scale_multiply = multiply,
             logit_scale_divide = divide,

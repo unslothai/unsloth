@@ -46,8 +46,14 @@ _CPU_FSDP2 = pytest.mark.skipif(
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @_CPU_FSDP2
 @pytest.mark.parametrize("scores", ["live", "precomputed"])
-@pytest.mark.parametrize("trainer", ["dpo", "kto"])
-def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trainer, scores):
+@pytest.mark.parametrize(
+    "trainer, sharded",
+    [("dpo", True), ("kto", True), ("dpo", False)],
+    ids = ["dpo", "kto", "dpo-ddp"],
+)
+def test_a_resumed_run_keeps_the_reference_it_was_trained_against(
+    tmp_path, trainer, sharded, scores
+):
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"the generated RL trainers need {name}")
     env = dict(
@@ -75,7 +81,8 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(tmp_path, trai
         "MASTER_PORT",
     ):
         env.pop(key, None)
-    env["UNSLOTH_FSDP2"] = "1"
+    if sharded:
+        env["UNSLOTH_FSDP2"] = "1"
     proc = subprocess.run(
         [
             sys.executable,
