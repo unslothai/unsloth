@@ -550,9 +550,10 @@ def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
+    before = {ENV: "0", "UNSLOTH_OWN_VALUES_AS_AUTO": "0"}
     on, off = H.plan_variants(
         tmp_path,
-        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        [([cell], {}, release), ([cell], before, release)],
         {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
     )
     assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]
