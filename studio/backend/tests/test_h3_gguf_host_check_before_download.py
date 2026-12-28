@@ -52,6 +52,9 @@ def host(monkeypatch):
     monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
     monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: a)
     monkeypatch.setattr(sd_cpp_backend, "selected_card_identity", lambda ordinal: None)
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_major", lambda: "13")
+    llama = sd_cpp_backend._installer_module()._llama_installer()
+    monkeypatch.setattr(llama, "_glibc_below_arm64_cuda", lambda: None)
     monkeypatch.setattr(h3, "h3_process_held_host_bytes", lambda: GIB)
     monkeypatch.setattr(psutil.Process, "children", lambda self, recursive = False: [])
 

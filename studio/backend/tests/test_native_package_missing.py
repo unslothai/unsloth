@@ -89,7 +89,8 @@ def host(monkeypatch):
         ("Darwin", "x86_64", "auto", True),
     ],
 )
-def test_the_hosts_with_a_package(system, machine, accelerator, expected):
+def test_the_hosts_with_a_package(monkeypatch, system, machine, accelerator, expected):
+    _arm_pc(monkeypatch)
     kwargs = dict(system = system, machine = machine, accelerator = accelerator)
     assert _installer().host_has_package(**kwargs) is expected
 

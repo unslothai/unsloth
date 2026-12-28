@@ -114,6 +114,7 @@ def test_a_mask_naming_a_card_still_uses_it(monkeypatch):
 )
 def test_hosts_without_a_cuda_bundle_keep_cpu(monkeypatch, system, machine):
     _platform(monkeypatch, system, machine)
+    monkeypatch.setattr(r, "_vulkan_loader_loads", lambda: False)
     assert r.image_install_accelerator("cpu") == "auto"
 
 
