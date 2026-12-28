@@ -17380,23 +17380,26 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
             branch_messages = scope.get("branch_messages"),
         )
 
-    found = _recall(top_k)
-    if not found:
-        return "No earlier turns of this conversation matched that query."
+    from core.rag.retrieval import query_vector_memo
 
-    if budget is not None:
-        counter = scope.get("token_counter")
-        attempt = max(1, int(top_k or 1))
-        while True:
-            if _conversation_search_cost(found[0], counter) <= int(budget):
-                return _rendered_conversation_search(found)
-            if attempt <= 1:
-                return "There is no room left in this context to search earlier conversation."
-            attempt -= 1
-            found = _recall(attempt)
-            if not found:
-                return "No earlier turns of this conversation matched that query."
-    return _rendered_conversation_search(found)
+    with query_vector_memo(), conversation_archive.recall_session():
+        found = _recall(top_k)
+        if not found:
+            return "No earlier turns of this conversation matched that query."
+
+        if budget is not None:
+            counter = scope.get("token_counter")
+            attempt = max(1, int(top_k or 1))
+            while True:
+                if _conversation_search_cost(found[0], counter) <= int(budget):
+                    return _rendered_conversation_search(found)
+                if attempt <= 1:
+                    return "There is no room left in this context to search earlier conversation."
+                attempt -= 1
+                found = _recall(attempt)
+                if not found:
+                    return "No earlier turns of this conversation matched that query."
+        return _rendered_conversation_search(found)
 
 
 # Role, call id and template wrapping around a tool message.
