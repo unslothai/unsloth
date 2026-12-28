@@ -114,6 +114,22 @@ export interface RestoredPrecision<T, E> {
   recipe: RecipeBuild;
   set: PrecisionChoice<T, E>;
   before: PrecisionChoice<T, E>;
+  /** Selects changed since the restore, even if set back to the restored value. */
+  chosen?: PrecisionChoice<boolean, boolean>;
+}
+
+function changedSinceRestore<T, E>(now: PrecisionChoice<T, E>, { set, chosen }: RestoredPrecision<T, E>): PrecisionChoice<boolean, boolean> {
+  return {
+    transformerQuant: chosen?.transformerQuant || now.transformerQuant !== set.transformerQuant,
+    textEncoderQuant: chosen?.textEncoderQuant || now.textEncoderQuant !== set.textEncoderQuant,
+  };
+}
+
+export function withChosen<T, E>(now: PrecisionChoice<T, E>, restored: RestoredPrecision<T, E>): RestoredPrecision<T, E> {
+  const chosen = changedSinceRestore(now, restored);
+  const known = restored.chosen;
+  const same = chosen.transformerQuant === !!known?.transformerQuant && chosen.textEncoderQuant === !!known?.textEncoderQuant;
+  return same ? restored : { ...restored, chosen };
 }
 
 export function precisionBeforeRestore<T, E>(
@@ -121,10 +137,10 @@ export function precisionBeforeRestore<T, E>(
   restored: RestoredPrecision<T, E> | null,
 ): PrecisionChoice<T, E> {
   if (!restored) return now;
-  const { set, before } = restored;
+  const chosen = changedSinceRestore(now, restored);
   return {
-    transformerQuant: now.transformerQuant === set.transformerQuant ? before.transformerQuant : now.transformerQuant,
-    textEncoderQuant: now.textEncoderQuant === set.textEncoderQuant ? before.textEncoderQuant : now.textEncoderQuant,
+    transformerQuant: chosen.transformerQuant ? now.transformerQuant : restored.before.transformerQuant,
+    textEncoderQuant: chosen.textEncoderQuant ? now.textEncoderQuant : restored.before.textEncoderQuant,
   };
 }
 
@@ -150,13 +166,14 @@ export function reseedRestored<T, E>(
   now: PrecisionChoice<T, E>,
   restored: RestoredPrecision<T, E>,
 ): { now: PrecisionChoice<T, E>; restored: RestoredPrecision<T, E> } {
-  const { set, before } = restored;
+  const { before } = restored;
+  const chosen = changedSinceRestore(now, restored);
   const transformerQuant = record.transformerQuant ?? before.transformerQuant;
   const textEncoderQuant = record.textEncoderQuant ?? before.textEncoderQuant;
   return {
     now: {
-      transformerQuant: now.transformerQuant === set.transformerQuant ? now.transformerQuant : (record.transformerQuant ?? now.transformerQuant),
-      textEncoderQuant: now.textEncoderQuant === set.textEncoderQuant ? now.textEncoderQuant : (record.textEncoderQuant ?? now.textEncoderQuant),
+      transformerQuant: chosen.transformerQuant ? (record.transformerQuant ?? now.transformerQuant) : now.transformerQuant,
+      textEncoderQuant: chosen.textEncoderQuant ? (record.textEncoderQuant ?? now.textEncoderQuant) : now.textEncoderQuant,
     },
     restored: { ...restored, before: { transformerQuant, textEncoderQuant } },
   };

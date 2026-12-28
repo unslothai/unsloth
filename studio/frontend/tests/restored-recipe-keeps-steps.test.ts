@@ -369,6 +369,15 @@ function reseedAfterFailure(form: Scope, reseed: () => void) {
 }
 const requested = (value: string) => ({ value, source: "requested", requested: value });
 
+test("Images: a precision set back by hand to the restored value is the user's own", () => {
+  const { form, loadOptions } = restoredOverOther(null);
+  form.transformerQuant = "int8";
+  form.residentPrecision();
+  form.transformerQuant = "none";
+  assert.deepEqual(sent(loadOptions(FLUX)), ["none", undefined]);
+  assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
+});
+
 test("Images: a failed load of another model keeps the restored precision", () => {
   for (const resident of [null, { loaded: true, repo_id: SDXL, resolved: { transformer_quant: requested("int8"), text_encoder_quant: requested("fp8") } }]) {
     const { form, loadOptions, reseed } = restoredOverOther(resident);

@@ -11,6 +11,7 @@ import {
   recipeModelToReload,
   reseedRestored,
   restorePrecision,
+  withChosen,
 } from "@/lib/recipe-precision";
 
 type Recipe = Parameters<typeof recipeModelToReload>[0];
@@ -23,7 +24,9 @@ export function useRestoredPrecision<T, E>(
   status: Status,
   variantOf: (filename: string) => string,
 ) {
-  const [restored, setRestored] = useState<RestoredPrecision<T, E> | null>(null);
+  const [stored, setRestored] = useState<RestoredPrecision<T, E> | null>(null);
+  const restored = stored && withChosen(now, stored);
+  if (restored !== stored) setRestored(restored);
   const latest = useRef({ now, show, restored });
   useEffect(() => {
     latest.current = { now, show, restored };
