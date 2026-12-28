@@ -585,6 +585,16 @@ def test_edit_and_inpaint_send_their_images(studios):
     assert inpaint.json()["images"][0]["workflow"] == "inpaint"
 
 
+def test_a_photo_sent_there_leaves_its_place_here(studios):
+    from test_photo_details_stay_here import _file
+
+    photo = base64.b64encode(_file(comment = b"SECRET")).decode()
+    _generate(studios, workflow = "edit", init_image = photo, reference_images = [photo])
+    call = studios.engine.calls[0]
+    for sent in (call["init_image"], *call["reference_images"]):
+        assert b"SECRET" not in base64.b64decode(sent)
+
+
 def test_progress_and_the_live_preview_come_back(studios):
     studios.engine.gate.clear()
     drawn = {"step": 3, "total_steps": 12, "phase": "denoise", "preview": PREVIEW}

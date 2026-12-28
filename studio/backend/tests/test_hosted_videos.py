@@ -333,9 +333,10 @@ def test_a_huge_or_rotated_frame_is_made_to_fit():
     buf = io.BytesIO()
     turned = Image.Exif()
     turned[274] = 6
-    Image.new("RGB", (64, 32)).save(buf, format = "JPEG", exif = turned)
+    Image.new("RGB", (64, 32)).save(buf, format = "JPEG", exif = turned, comment = b"home")
     upright = order(spec_of("xai"), first_frame = base64.b64encode(buf.getvalue()).decode())
     assert Image.open(io.BytesIO(upright.first_frame)).size == (32, 64)
+    assert b"home" not in upright.first_frame
 
 
 @pytest.mark.parametrize("provider_type", list(MODELS))

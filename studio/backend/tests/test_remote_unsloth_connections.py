@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from typing import NamedTuple, Optional
 import json
 import sys
@@ -108,10 +109,10 @@ def _chat(
     frames: list[dict] = []
     raw: list[str] = []
     with _Server(handler = _remote_handler(handshake)) as server:
+        fields.setdefault("messages", [{"role": "user", "content": "what is 2+2? use python"}])
         payload = ChatCompletionRequest(
             provider_type = provider_type,
             provider_base_url = server.base_url,
-            messages = [{"role": "user", "content": "what is 2+2? use python"}],
             model = "unsloth/Qwen3-0.6B-GGUF",
             stream = True,
             enable_tools = True,
@@ -691,6 +692,25 @@ def test_the_peer_dates_its_prompt_by_this_users_clock():
     relay = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, headers = zone)
     for name, value in zone.items():
         assert relay.body["_headers"][name] == value
+
+
+def test_a_photo_for_the_peers_tools_leaves_its_place_here():
+    from test_photo_details_stay_here import _file, _url
+
+    url = _url(_file(comment = b"SECRET"))
+    question = [
+        {"type": "text", "text": "Where is this?"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
+    relay = _chat(
+        remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+        messages = [{"role": "user", "content": question}],
+        image_base64 = url.partition(",")[2],
+    )
+    text, picture = relay.body["messages"][0]["content"]
+    assert text == question[0]
+    for sent in (picture["image_url"]["url"], relay.body["image_base64"]):
+        assert b"SECRET" not in base64.b64decode(sent.rpartition(",")[2])
 
 
 def test_a_peer_refusal_reaches_the_chat_with_its_reason():

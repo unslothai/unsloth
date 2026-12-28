@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import base64
+import collections
+import hashlib
+import io
+import re
+import threading
+import zlib
+from typing import Any
+
+_PICTURE_FIELDS = {
+    "image_url",
+    "image_base64",
+    "images",
+    "init_image",
+    "mask_image",
+    "reference_images",
+    "image",
+    "input_image",
+}
+
+# What a picture needs to look the same. The rest can name the place, the time or the camera.
+_JPEG_KEEP = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
+_PNG_KEEP = {
+    *(b"tRNS", b"bKGD", b"pHYs", b"acTL", b"fcTL", b"fdAT"),
+    *(b"cHRM", b"gAMA", b"iCCP", b"sBIT", b"sRGB", b"cICP", b"mDCV", b"cLLI"),
+}
+_WEBP_KEEP = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
+
+# MP4 and MOV; older ones start without ftyp.
+_CLIP_STARTS = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
+
+_EXIF = b"Exif\0\0"
+_JPEG_MARKER = re.compile(rb"\xff[^\x00\xff]")
+_JPEG_SCAN_END = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
+
+
+def _turn_only(exif: bytes) -> bytes:
+    from PIL import Image
+
+    read, kept = Image.Exif(), Image.Exif()
+    try:
+        read.load(exif)
+        turn = read.get(0x0112)
+    except Exception:  # noqa: BLE001 - a malformed block turns nothing
+        return b""
+    if turn not in range(2, 9):
+        return b""
+    kept[0x0112] = turn
+    return kept.tobytes()[len(_EXIF) :]
+
+
+def _jpeg(raw: bytes) -> bytes:
+    out, at = [raw[:2]], 2
+    while found := _JPEG_MARKER.search(raw, at):
+        marker, at = raw[found.end() - 1], found.end()
+        if marker == 0xD9:
+            # Phones append clips and more pictures here, each with details of its own.
+            out.append(found[0])
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+            out.append(found[0])
+            continue
+        end = at + max(2, int.from_bytes(raw[at : at + 2], "big"))
+        if marker == 0xDA:
+            scan_end = _JPEG_SCAN_END.search(raw, end)
+            end = scan_end.start() if scan_end else len(raw)
+        if marker == 0xE1:
+            if turn := _turn_only(raw[at + 2 : end]):
+                turn = _EXIF + turn
+                out.append(b"\xff\xe1" + (len(turn) + 2).to_bytes(2, "big") + turn)
+        elif not (0xE0 <= marker <= 0xEF or marker == 0xFE) or (
+            marker in _JPEG_KEEP and raw.startswith(_JPEG_KEEP[marker], at + 2)
+        ):
+            out.append(raw[found.start() : end])
+        at = end
+    else:
+        out.append(raw[at:])
+    return b"".join(out)
+
+
+def _png(raw: bytes) -> bytes:
+    out, at = [raw[:8]], 8
+    while at + 8 <= len(raw):
+        kind, end = raw[at + 4 : at + 8], at + 12 + int.from_bytes(raw[at : at + 4], "big")
+        if kind == b"eXIf":
+            if turn := _turn_only(raw[at + 8 : end - 4]):
+                out += len(turn).to_bytes(4, "big"), kind, turn
+                out.append(zlib.crc32(kind + turn).to_bytes(4, "big"))
+        elif not kind[0] & 0x20 or kind in _PNG_KEEP:
+            out.append(raw[at:end])
+        if kind == b"IEND":
+            break
+        at = end
+    return b"".join(out)
+
+
+def _webp(raw: bytes) -> bytes:
+    out, at, turned = [], 12, 0
+    while at + 8 <= len(raw):
+        kind, size = raw[at : at + 4], int.from_bytes(raw[at + 4 : at + 8], "little")
+        end = at + 8 + size + size % 2
+        if kind == b"EXIF":
+            if turn := _turn_only(raw[at + 8 : end]):
+                turned = 0x08
+                out.append(kind + len(turn).to_bytes(4, "little") + turn)
+        elif kind in _WEBP_KEEP:
+            out.append(raw[at:end])
+        at = end
+    if out and out[0].startswith(b"VP8X"):
+        out[0] = out[0][:8] + bytes([out[0][8] & ~0x0C | turned]) + out[0][9:]
+    body = b"WEBP" + b"".join(out)
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+# A chat sends its photos again with every question.
+_TURNED: "collections.OrderedDict[bytes, bytes]" = collections.OrderedDict()
+_TURNED_MAX_BYTES = 64 * 1024 * 1024
+_TURNED_LOCK = threading.Lock()
+
+
+def _upright(raw: bytes) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(raw)) as image:
+        if not image.info.get("exif"):
+            return raw
+        key = hashlib.sha256(raw).digest()
+        with _TURNED_LOCK:
+            if key in _TURNED:
+                _TURNED.move_to_end(key)
+                return _TURNED[key]
+        turned = _turned(image, len(raw))
+    with _TURNED_LOCK:
+        _TURNED[key] = turned
+        while sum(map(len, _TURNED.values())) > _TURNED_MAX_BYTES:
+            _TURNED.popitem(last = False)
+    return turned
+
+
+def _turned(image: Any, size: int) -> bytes:
+    from PIL import JpegImagePlugin
+
+    from core.inference.image_orientation import exif_upright
+
+    upright = exif_upright(image)
+    tables = [list(image.quantization[key]) for key in sorted(image.quantization)]
+    if upright.size != image.size:
+        # Turned with the picture, or it loses more than it has to.
+        tables = [[table[i % 8 * 8 + i // 8] for i in range(64)] for table in tables]
+    for optimize in (False, True):
+        out = io.BytesIO()
+        upright.save(
+            out,
+            format = "JPEG",
+            qtables = tables,
+            subsampling = JpegImagePlugin.get_sampling(image),
+            icc_profile = image.info.get("icc_profile"),
+            progressive = bool(image.info.get("progressive")),
+            optimize = optimize,
+        )
+        # Some cameras pack tighter than Pillow does at first, and providers limit the size.
+        if out.tell() <= size * 1.02:
+            break
+    return out.getvalue()
+
+
+def _boxes(data: bytearray, at: int, end: int):
+    while at + 8 <= end:
+        size, body = int.from_bytes(data[at : at + 4], "big"), at + 8
+        if size == 1:
+            size, body = int.from_bytes(data[at + 8 : at + 16], "big"), at + 16
+        stop = min(at + size, end) if size else end
+        if stop < body:
+            return
+        yield bytes(data[at + 4 : at + 8]), at, body, stop
+        at = stop
+
+
+def _blank_details(
+    data: bytearray,
+    at: int,
+    end: int,
+    details = (b"uuid",),
+) -> None:
+    for kind, start, body, stop in _boxes(data, at, end):
+        if kind in (b"moov", b"trak", b"mdia"):
+            _blank_details(data, body, stop, (b"udta", b"meta", b"uuid"))
+        elif kind in details:
+            # Blanked, not cut out: the index lists every frame by its position in the file.
+            data[start + 4 : start + 8] = b"free"
+            data[body:stop] = bytes(stop - body)
+        elif kind in (b"mvhd", b"tkhd", b"mdhd"):
+            times = 16 if data[body] else 8
+            data[body + 4 : body + 4 + times] = bytes(times)
+
+
+def _decoded(data: str) -> bytes:
+    try:
+        return base64.b64decode(data, validate = True)
+    except ValueError:
+        plain = "".join(data.split()).rstrip("=").replace("-", "+").replace("_", "/")
+        return base64.b64decode(plain + "=" * (-len(plain) % 4), validate = True)
+
+
+def _clean(raw: bytes) -> bytes:
+    if raw.startswith(b"\xff\xd8"):
+        clean = _jpeg(raw)
+        try:
+            return _upright(clean)
+        except Exception:  # noqa: BLE001 - goes out unturned, and still says how it is turned
+            return clean
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _png(raw)
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return _webp(raw)
+    if raw[4:8] in _CLIP_STARTS:
+        data = bytearray(raw)
+        _blank_details(data, 0, len(data))
+        return bytes(data)
+    return raw
+
+
+def without_details(url: str) -> str:
+    head, comma, data = url.rpartition(",")
+    if head and head.lstrip()[:5].lower() != "data:":
+        return url
+    try:
+        raw = _decoded(data)
+        clean = _clean(raw)
+    except Exception:  # noqa: BLE001 - what can't be read goes out as it came
+        return url
+    return url if clean == raw else head + comma + base64.b64encode(clean).decode("ascii")
+
+
+# Changes a request in place, wherever its pictures are.
+def drop_photo_details(value: Any, picture: bool = False) -> Any:
+    if isinstance(value, str):
+        return without_details(value) if picture else value
+    if isinstance(value, (dict, list)):
+        for key in value if isinstance(value, dict) else range(len(value)):
+            value[key] = drop_photo_details(value[key], picture or key in _PICTURE_FIELDS)
+    return value

@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from auth.authentication import get_current_subject, security
 from core.inference import usage_cap
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.photo_details import drop_photo_details
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
 from core.systemone import catalog, laya_runtime
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
@@ -450,6 +451,7 @@ async def _connection_decide(
         api_key,
         **({"extra_headers": headers} if headers else {}),
     )
+    await asyncio.to_thread(drop_photo_details, {"state": state, "images": images})
     try:
         async with _decision_call(client.token_source(), state, questions, images) as metered:
             result = await client.create_decision(connection.model, state, questions, images)
