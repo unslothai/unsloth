@@ -7286,10 +7286,11 @@ function Fast-Install {
         if ($UseUv) {
             $VenvPy = (Get-Command python).Source
             $result = & uv pip install --python $VenvPy @Args_ 2>&1
-            if ($LASTEXITCODE -eq 0) { return }
+            if ($LASTEXITCODE -eq 0) { Use-SignedCopies; return }
         }
         $pipArgs = Remove-UvOnlyResolverFlags -Arguments $Args_
         & python -m pip install @pipArgs 2>&1
+        if ($LASTEXITCODE -eq 0) { Use-SignedCopies }
     }
     finally {
         if ($pinned) {
@@ -7298,6 +7299,21 @@ function Fast-Install {
         }
         foreach ($n in $saved.Keys) { if ($null -ne $saved[$n]) { Set-Item "Env:$n" $saved[$n] } }
     }
+}
+
+# Smart App Control can refuse any unsigned library, so our signed copies go in before one loads. Else it does nothing.
+function Use-SignedCopies {
+    param([string[]]$Folders)
+    $exit = $LASTEXITCODE
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
+        if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file)) {
+            if (-not $Folders) { $Folders = @(& python -I -c "import sysconfig; print(sysconfig.get_path('platlib'))") }
+            & python -I $file @Folders *> $null
+        }
+    } catch {}
+    $global:LASTEXITCODE = $exit
 }
 
 function Fast-Uninstall {
@@ -9163,6 +9179,7 @@ if ($_NeedT5_510) {
     step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
+Use-SignedCopies -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 
 # PHASE 3.4: Prefer prebuilt llama.cpp; path was resolved and preflighted before phase 1.
