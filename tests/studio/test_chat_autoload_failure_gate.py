@@ -145,12 +145,13 @@ def _loaded_model_state_source() -> str:
         ("apply-inference-status-to-store.ts", "loadedModelState"),
         ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
         ("apply-inference-status-to-store.ts", "engineParamsFrom"),
-        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
     ):
         source = (CHAT_LIB / module).read_text(encoding = "utf-8")
         match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
         assert match, f"{name} is no longer a top-level function in {module}"
         parts.append(match.group(0))
+    launch_fields = (CHAT_LIB / "engine-launch-fields.ts").read_text(encoding = "utf-8")
+    parts += [line for line in launch_fields.splitlines() if not line.startswith("import ")]
     return "\n".join(parts)
 
 

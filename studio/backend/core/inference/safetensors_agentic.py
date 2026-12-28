@@ -45,6 +45,9 @@ from core.inference.tool_call_parser import (
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
     strip_tool_markup,
+    MAX_UNREAD_CALLS,
+    UNREAD_CALL_MESSAGE,
+    unread_call,
 )
 
 from core.tool_healing import (
@@ -830,6 +833,32 @@ def run_safetensors_tool_loop(
             for record in tool_controller.history
         )
 
+    unread_calls = 0
+
+    def _asks_again(text: str) -> bool:
+        """A call nobody could read is asked for again: its values are neither guessed nor run."""
+        nonlocal unread_calls, _extra_iters
+        if not (
+            auto_heal_tool_calls
+            and active_tools
+            and unread_calls < MAX_UNREAD_CALLS
+            and not tool_denied
+            and (words := unread_call(text))
+        ):
+            return False
+        unread_calls += 1
+        _extra_iters += 1
+        cut_replies.extra_steps += 1
+        if not split_reasoning_content or reasoning_prefilled:
+            text = words
+        _append_raw_turn(
+            conversation,
+            _assistant_turn_msg(_joined(text.strip()), split = split_reasoning_content),
+            continue_final_message = continue_final_message,
+        )
+        conversation.append(LoopNotice(role = "user", content = UNREAD_CALL_MESSAGE))
+        return True
+
     def _no_answer() -> str:
         return no_answer_message(
             limit_reached = _limit_reached, stopped = tool_controller.force_final_answer
@@ -1533,6 +1562,11 @@ def run_safetensors_tool_loop(
                     yield {"type": "status", "text": NUDGE_TOOL_CALLS_STATUS}
                     continue
 
+                if _asks_again(content_accum):
+                    yield {"type": "status", "text": ""}
+                    yield {"type": "status", "text": NUDGE_TOOL_CALLS_STATUS}
+                    continue
+
                 # Restore raw text when a literal tool marker in prose never parsed as a call.
                 if content_accum and any(sig in content_accum for sig in tool_xml_signals):
                     yield {"type": "content", "text": content_accum}
@@ -1562,7 +1596,8 @@ def run_safetensors_tool_loop(
                 enabled_tool_names = _enabled_names_gate,
             )
             if not tool_calls:
-                if content_accum:
+                ask_again = _asks_again(content_accum)
+                if content_accum and not ask_again:
                     _drain_text = _strip_tool_markup_final(
                         content_accum,
                         auto_heal_tool_calls = auto_heal_tool_calls,
@@ -1584,6 +1619,9 @@ def run_safetensors_tool_loop(
                         "provenance": _tool_event_provenance(provisional = True),
                     }
                 yield {"type": "status", "text": ""}
+                if ask_again:
+                    yield {"type": "status", "text": NUDGE_TOOL_CALLS_STATUS}
+                    continue
                 return
             content_text = _strip_tool_markup_final(
                 "" if own_calls else content_accum,
@@ -2371,7 +2409,7 @@ def run_safetensors_tool_loop(
             continue
         if _turn_executed_real_tool:
             _executed_tool_iters += 1
-            post_tool_reprompts = 0
+            post_tool_reprompts = unread_calls = 0
             if browser_turns:
                 # A new step may stall in the same words as the last one.
                 last_reprompt_text = ""

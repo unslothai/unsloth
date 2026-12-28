@@ -19155,7 +19155,7 @@ async def _validate_reasoning_budget_preflight(
     request: LoadRequest | ValidateModelRequest,
 ) -> None:
     """Only explicit config counts; an inherited LLAMA_ARG_THINK_BUDGET* env must not reject a load."""
-    if not config.is_gguf:
+    if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return
     effective_budget = resolve_reasoning_budget(extra_args, request.reasoning_budget)
     effective_message = resolve_reasoning_budget_message(
@@ -22750,6 +22750,10 @@ def _server_engine_takes_gguf(request, config) -> bool:
     return bool(config.is_gguf and _engine_takes_gguf(request.engine))
 
 
+def _takes_no_llama_args(request, config, placement) -> bool:
+    return placement.diffusion_kind is True or _server_engine_takes_gguf(request, config)
+
+
 def _gguf_config_for_server_engine(config, options):
     from dataclasses import replace
     if config.gguf_file and not options.get("gguf_file"):
@@ -23540,9 +23544,9 @@ async def _load_model_impl(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, extra_llama_args, request
         )
-        if placement.diffusion_kind is True and extra_llama_args:
+        if extra_llama_args and _takes_no_llama_args(request, config, placement):
             logger.info(
-                "Dropping %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Dropping %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(extra_llama_args),
                 model_log_label,
             )
@@ -24820,10 +24824,10 @@ async def validate_model(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, effective_extra_args, request
         )
-        if placement.diffusion_kind is True and effective_extra_args:
-            # Drop diffusion args only after placement, or a ctx-size estimate approves an impossible load.
+        if effective_extra_args and _takes_no_llama_args(request, config, placement):
+            # Drop them only after placement, or a ctx-size estimate approves an impossible load.
             logger.info(
-                "Ignoring %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Ignoring %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(effective_extra_args),
                 model_log_label,
             )
@@ -45117,10 +45121,13 @@ def _media_owner(task: str) -> str:
 def _resident_media_status(task: str) -> Optional[dict]:
     if account_access.resident_hidden(_media_owner(task)):
         return None
+    from core.inference import media_load_ids
     from core.inference.media_keepwarm import engine_if_imported
 
     try:
         engine = engine_if_imported(_media_owner(task))
+        if media_load_ids.holds_anothers_model(_media_owner(task), engine):
+            return None
         status = engine.status() if engine is not None else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("%s status unavailable for /v1/models: %s", task, exc)
@@ -58650,6 +58657,9 @@ async def load_diffusion_model(
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -59219,6 +59229,8 @@ async def load_diffusion_model_gated(
             _cancel_upsampler_warm_start()
             # Only after the engine accepted, so a refused pick never relabels the resident model.
             note_engine_pick(request.engine, engine, prior_state)
+            if media_load_ids.replaces_anothers_model("diffusion", engine):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         def _begin_load():
@@ -62161,13 +62173,21 @@ async def diffusion_status(
 
     # Don't import a never-used backend; off the loop since this can wait on the import.
     engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
+    hidden = media_load_ids.holds_anothers_model("diffusion", engine)
     # Load id from the same state snapshot, so an unload names exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
-    if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("diffusion", engine)
+        or account_access.resident_hidden("diffusion", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(
+            media_load_ids.own_load_id("diffusion", engine)
+        )
     # Step-skip counters show only to the generating account, from one owner-then-stats read
     if (
         status_dict.get("transformer_cache_stats") is not None

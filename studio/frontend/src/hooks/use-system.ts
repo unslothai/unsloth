@@ -43,10 +43,26 @@ export interface GpuDevice {
   is_displayed_gpu?: boolean | null;
 }
 
+export interface GpuDropout {
+  name: string;
+  pci_id: string;
+  /** Unix seconds. */
+  lost_at: number;
+  returned_at: number | null;
+}
+
 export interface SystemGpuInfo {
   available: boolean;
   backend?: string;
   vram_used_gb_aggregate?: number | null;
+  mismatch?: object | null;
+  physical_devices?: {
+    vendor?: string;
+    index?: number;
+    name?: string | null;
+    memory_total_gb?: number | null;
+  }[];
+  dropouts?: GpuDropout[];
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
   parent_visible_gpu_ids?: number[];
@@ -156,7 +172,7 @@ let vulkanRetryDeferred = false;
 // Hung requests must not hold systemFetchPromise.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
-const DEFAULT_SYSTEM: SystemInfoResponse = {
+export const DEFAULT_SYSTEM: SystemInfoResponse = {
   status: "pending",
   platform: "Unknown",
   python_version: "Unknown",
@@ -369,7 +385,6 @@ export async function probeMediaCapabilities(
 interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
-  gpuFollowsPoll?: boolean;
   probeLoraPrecision?: boolean;
   revision?: number;
 }
@@ -377,7 +392,6 @@ interface UseSystemInfoOptions {
 export function useSystemInfo({
   pollMs,
   enabled = true,
-  gpuFollowsPoll = false,
   probeLoraPrecision = false,
   revision = 0,
 }: UseSystemInfoOptions = {}): SystemInfoResponse {
@@ -402,7 +416,6 @@ export function useSystemInfo({
       void fetchSystemInfo({
         force,
         fresh,
-        gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined,
         probeLoraPrecision,
       })
         .then((info) => {
@@ -447,7 +460,7 @@ export function useSystemInfo({
       if (timeoutId !== null) window.clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [enabled, pollMs, gpuFollowsPoll, probeLoraPrecision, revision]);
+  }, [enabled, pollMs, probeLoraPrecision, revision]);
 
   const stale = enabled && isReadingStale(systemInfo.status, failedPolls, Boolean(pollMs));
   return useMemo(

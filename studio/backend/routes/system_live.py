@@ -74,17 +74,40 @@ def _read_cores(psutil: Any) -> Optional[list[tuple[float, float]]]:
         return None
 
 
+def _linux_hardware_names(root: str, names: Any) -> list[str]:
+    if not sys.platform.startswith("linux"):
+        return list(names)
+    # The kernel writes "/" in a disk name as "!".
+    real = [n for n in names if os.path.exists(os.path.join(root, n.replace("/", "!"), "device"))]
+    return real or list(names)
+
+
 def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
     try:
-        counters = psutil.disk_io_counters()
+        if not sys.platform.startswith("linux"):
+            counters = psutil.disk_io_counters()
+            return None if counters is None else (counters.read_bytes, counters.write_bytes)
+        # psutil's total double-counts writes through LUKS, LVM and RAID layers.
+        disks = {
+            name: disk
+            for name, disk in (psutil.disk_io_counters(perdisk = True) or {}).items()
+            if os.path.exists(f"/sys/block/{name.replace('/', '!')}")
+        }
+        kept = [disks[name] for name in _linux_hardware_names("/sys/block", disks)]
     except Exception as e:
         logger.debug("Disk I/O counters unavailable: %s", e)
         return None
-    return None if counters is None else (counters.read_bytes, counters.write_bytes)
+    if not kept:
+        return None
+    return sum(disk.read_bytes for disk in kept), sum(disk.write_bytes for disk in kept)
 
 
 # lo (Linux), lo0 (macOS), "Loopback Pseudo-Interface 1" (Windows); not "Local Area Connection".
 _LOOPBACK = re.compile(r"^lo\d*$|loopback", re.IGNORECASE)
+_VIRTUAL_NIC = {
+    "darwin": re.compile(r"^(?:utun|ipsec|ppp|bridge|vmnet|feth|vmenet)\d+$"),
+    "win32": re.compile(r"^vEthernet \("),
+}
 
 
 def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
@@ -96,10 +119,14 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
         return None
     if not per_nic:
         return None
+    names = [name for name in per_nic if not _LOOPBACK.search(name)]
+    # The physical card already counts VPN and bridge traffic.
+    virtual = _VIRTUAL_NIC.get(sys.platform)
+    if virtual:
+        names = [name for name in names if not virtual.match(name)] or names
     received = sent = 0
-    for name, counters in per_nic.items():
-        if _LOOPBACK.search(name):
-            continue
+    for name in _linux_hardware_names("/sys/class/net", names):
+        counters = per_nic[name]
         received += counters.bytes_recv
         sent += counters.bytes_sent
     return received, sent
@@ -180,6 +207,22 @@ def _core_percents(
     return percents
 
 
+def _lscpu_name() -> str:
+    """ARM's /proc/cpuinfo has part numbers only."""
+    result = subprocess.run(
+        ["lscpu"],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = 2,
+        env = {**os.environ, "LC_ALL": "C"},
+    )
+    rows = [line.partition(":") for line in result.stdout.splitlines()]
+    names = [value.strip() for key, _, value in rows if key.strip() == "Model name"]
+    return " + ".join(dict.fromkeys(name for name in names if name not in ("", "-")))
+
+
 @functools.cache
 def cpu_name() -> Optional[str]:
     try:
@@ -206,6 +249,7 @@ def cpu_name() -> Optional[str]:
                     if line.lower().startswith("model name"):
                         name = line.split(":", 1)[1].strip()
                         break
+            name = name or _lscpu_name()
     except Exception as e:
         logger.debug("CPU name unavailable: %s", e)
         return None

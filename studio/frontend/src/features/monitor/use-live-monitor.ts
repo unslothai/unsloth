@@ -10,12 +10,9 @@ import {
 } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
-import {
-  type GpuDevice,
-  type SystemGpuInfo,
-  type SystemInfoResponse,
-  fetchSystemInfo,
-} from "@/hooks/use-system";
+import type { GpuDevice } from "@/hooks/use-system";
+import { monitorGpus } from "@/components/monitor-cards";
+import { type SystemInfoResponse, fetchSystemInfo } from "@/hooks/use-system";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 import {
@@ -23,6 +20,7 @@ import {
   type LiveCounters,
   type MonitorSample,
   appendSample,
+  isPollingGap,
   throughputAt,
 } from "./live-history";
 import { retainWindowMs, useMonitorWindowStore } from "./window-store";
@@ -35,6 +33,7 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
+  systemFailures: number;
 }
 
 // Module scope keeps history across page visits.
@@ -44,6 +43,7 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
+  systemFailures: 0,
 }));
 
 // The store outlives the page. A late poll must not put a previous account's
@@ -61,36 +61,24 @@ if (typeof window !== "undefined") {
   });
 }
 
-export function displayedGpu(
-  system: SystemInfoResponse | null,
-): SystemGpuInfo | null {
-  if (!system) {
-    return null;
-  }
-  return system.gpu?.available
-    ? system.gpu
-    : (system.inference_gpu ?? system.gpu ?? null);
-}
-
-export function gpuKey(device: GpuDevice, position: number): string {
-  const ordinal = String(device.visible_ordinal ?? device.index ?? position);
+export function historyKey(ordinal: string, device: GpuDevice): string {
   // A backend can assign the same visible slot to a different physical card.
   if (!device.name && device.index_kind == null && device.memory_total_gb == null &&
       (device.index == null || device.index === Number(ordinal))) return ordinal;
   return JSON.stringify([ordinal, device.index_kind, device.index, device.name, device.memory_total_gb]);
 }
 
+let lastIntervalMs = 0;
+let epoch = 0;
+let continuous = false;
+
 function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function gpuSamples(system: SystemInfoResponse | null): GpuSample[] {
-  const gpu = displayedGpu(system);
-  if (!gpu?.available) {
-    return [];
-  }
-  return gpu.devices.map((device, position) => ({
-    key: gpuKey(device, position),
+  return monitorGpus(system).map(({ key, device }) => ({
+    key: historyKey(key, device),
     load: finite(device.gpu_utilization_pct),
     vramUsedGb: finite(device.vram_used_gb),
     temperatureC: finite(device.temperature_c),
@@ -141,6 +129,10 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     latency = performance.now() - sent;
     return info;
   };
+  const before = useLiveMonitorStore.getState().samples.at(-1);
+  const gap = before !== undefined &&
+    (!continuous || isPollingGap(Date.now() - before.t, intervalMs, lastIntervalMs));
+  lastIntervalMs = intervalMs;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
       measured = Date.now();
@@ -156,7 +148,9 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
   const api = settled(apiResult);
   useLiveMonitorStore.setState((state) => {
     const previous = continuous ? state.samples.at(-1) : undefined;
-    const rates = throughputAt(api, state.api);
+    const systemFailures = system ? 0 : state.systemFailures + 1;
+    // Replies that finished during a gap did not all run at once.
+    const rates = throughputAt(api, gap ? null : state.api);
     const memory = system?.memory;
     // Keep the sensor clock anchored across replies. Network jitter must not
     // change the duration between two hardware readings.
@@ -179,6 +173,7 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
       t: measured,
       cpuTime: clock.time,
       cpuOffset: clock.offset,
+      ...(gap ? { gap } : {}),
       cpu: system ? finite(system.cpu?.usage_percent) : null,
       breakBefore: reset || jump,
       cpuPowerW: fresh ? finite(system?.cpu?.power_draw_w) : null,
@@ -208,8 +203,70 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
       counters,
       api: api ?? state.api,
       failures: system || counters || api ? 0 : state.failures + 1,
+      systemFailures,
     };
   });
+}
+
+const pollers = new Map<symbol, number>();
+let timer: number | null = null;
+let inFlight = false;
+
+function fastestIntervalMs(): number {
+  return Math.min(...pollers.values());
+}
+
+function schedule(delayMs: number): void {
+  if (timer !== null) {
+    window.clearTimeout(timer);
+  }
+  timer = window.setTimeout(tick, delayMs);
+}
+
+function tick(): void {
+  if (timer !== null) {
+    window.clearTimeout(timer);
+    timer = null;
+  }
+  if (inFlight || pollers.size === 0 || document.hidden) {
+    return;
+  }
+  inFlight = true;
+  const started = performance.now();
+  const generation = epoch;
+  const account = accountGeneration;
+  const active = () => generation === epoch && account === accountGeneration &&
+    !document.hidden && pollers.size > 0;
+  void poll(fastestIntervalMs(), active, continuous).finally(() => {
+    inFlight = false;
+    continuous = active();
+    if (pollers.size > 0 && !document.hidden) {
+      schedule(Math.max(100, fastestIntervalMs() - (performance.now() - started)));
+    }
+  });
+}
+
+function onVisibility(): void {
+  if (document.hidden) {
+    epoch++;
+    continuous = false;
+  } else {
+    tick();
+  }
+}
+
+function reschedule(): void {
+  if (inFlight || pollers.size === 0) {
+    return;
+  }
+  const last = useLiveMonitorStore.getState().samples.at(-1);
+  const age = last ? Date.now() - last.t : Number.POSITIVE_INFINITY;
+  const wait = fastestIntervalMs() - age;
+  if (continuous && wait > 0 && age >= 0) {
+    schedule(wait);
+  } else {
+    tick();
+  }
 }
 
 export function useLiveMonitorPolling(
@@ -220,55 +277,24 @@ export function useLiveMonitorPolling(
     if (paused) {
       return;
     }
-    let cancelled = false;
-    let timer: number | null = null;
-    let continuous = false;
-    let generation = 0;
-    let inFlight = false;
-
-    const tick = () => {
-      timer = null;
-      if (cancelled || document.hidden) {
-        return;
-      }
-      inFlight = true;
-      const started = performance.now();
-      const token = generation;
-      const account = accountGeneration;
-      const active = () => !cancelled && !document.hidden &&
-        token === generation && account === accountGeneration;
-      void poll(intervalMs, active, continuous).finally(() => {
-        continuous = active();
-        inFlight = false;
-        if (!(cancelled || document.hidden)) {
-          timer = window.setTimeout(tick, Math.max(100, intervalMs - (performance.now() - started)));
-        }
-      });
-    };
-
-    const onVisibility = () => {
-      if (document.hidden) {
-        generation++;
-        continuous = false;
-        return;
-      }
-      if (inFlight || cancelled) {
-        return;
-      }
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
-      tick();
-    };
-
-    tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    const id = Symbol("live-monitor");
+    if (pollers.size === 0) {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    pollers.set(id, intervalMs);
+    reschedule();
     return () => {
-      cancelled = true;
+      pollers.delete(id);
+      if (pollers.size > 0) {
+        return;
+      }
+      epoch++;
+      continuous = false;
+      document.removeEventListener("visibilitychange", onVisibility);
       if (timer !== null) {
         window.clearTimeout(timer);
+        timer = null;
       }
-      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [intervalMs, paused]);
 }

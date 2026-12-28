@@ -34,7 +34,7 @@ export function MeterRow({
   readout,
   percent,
   level = "ok",
-  compact = false,
+  quiet = false,
   children,
   footer,
   testId,
@@ -45,35 +45,41 @@ export function MeterRow({
   readout: string;
   percent?: number | null;
   level?: UsageLevel;
-  compact?: boolean;
+  quiet?: boolean;
   children?: ReactNode;
   footer?: ReactNode;
   testId?: string;
 }) {
   const row = (
-    <div className={compact ? "space-y-1" : "space-y-1.5"} data-testid={testId}>
+    <div className="space-y-1.5" data-testid={testId}>
       <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
-        <span className="min-w-0 truncate font-medium text-foreground" title={title}>
+        <span
+          className={cn(
+            "min-w-0 truncate",
+            quiet ? "text-muted-foreground" : "font-medium text-foreground",
+          )}
+          title={title}
+        >
           {label}
         </span>
         <span
           className={cn(
             "shrink-0 tabular-nums",
-            LEVEL_TEXT[typeof percent === "number" ? level : "ok"],
+            quiet && level === "ok"
+              ? "text-foreground"
+              : LEVEL_TEXT[typeof percent === "number" ? level : "ok"],
           )}
         >
           {readout}
         </span>
       </div>
       {percent !== undefined && (
-        <div className="relative">
-          <Progress
-            value={Math.max(0, Math.min(100, percent ?? 0))}
-            aria-label={label}
-            className={compact ? "h-1" : "h-1.5"}
-            indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
-          />
-        </div>
+        <Progress
+          value={Math.max(0, Math.min(100, percent ?? 0))}
+          aria-label={label}
+          className="h-1.5"
+          indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
+        />
       )}
       {children}
       {footer && (

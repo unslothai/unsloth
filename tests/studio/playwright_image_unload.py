@@ -91,7 +91,7 @@ def main():
         assert len(unloads) == 2
         status = idle
         _json(unloads[1], status)
-        expect(picker).to_contain_text("Select image model")
+        expect(picker).to_contain_text("Select model")
         expect(shortcut).to_have_count(0)
         expect(unloading).to_have_count(0)
         browser.close()

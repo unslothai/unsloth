@@ -121,6 +121,14 @@ def check(code, what):
         raise RuntimeError(f"CUDA error {code} in {what}")
 
 
+def launch_failed(code, launch, arguments):
+    """A new thread has no CUDA context before its first CUDA runtime call: make one, launch again. Else raise."""
+    if code == 201:  # CUDA_ERROR_INVALID_CONTEXT
+        torch.cuda.current_stream().query()
+        code = launch(*arguments)
+    check(code, "cuLaunchKernel")
+
+
 @functools.lru_cache(maxsize = None)
 def arch(index):
     """Compute capability as one number: 75 for a T4."""

@@ -202,3 +202,10 @@ test("docking never remounts the monitor or loses its drag geometry", () => {
   assert.match(layoutSource, /placeAxis\(intentRef\.current\.left, maxLeft\)/);
   assert.match(source, /const unpinnedSidebarWidth = sidebarHoldsRail \? paintedSidebarWidth : 0/);
 });
+
+test("the popup steps aside on the Monitor page, unless it was turned on there", () => {
+  const page = { ...desktop, isChatRoute: false, settingsPanelOpen: false };
+  assert.equal(getFloatingMonitorLayout({ ...page, redundant: true }).suppressed, true);
+  assert.equal(getFloatingMonitorLayout({ ...page, redundant: true, isOpen: false }).suppressed, false);
+  assert.equal(getFloatingMonitorLayout(page).visible, true);
+});

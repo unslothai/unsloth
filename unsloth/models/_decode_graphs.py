@@ -2084,9 +2084,17 @@ def _begin(graph, pool):
     # RNG state tensors made in inference mode break later captures under no_grad (torch 2.10).
     with torch.inference_mode(False):
         graph.capture_begin(pool = pool, capture_error_mode = "thread_local")
+    _tell_kernels(True)
+
+
+def _tell_kernels(recording):
+    kernels = sys.modules.get("unsloth.kernels.utils")
+    if kernels is not None:
+        kernels.recording(recording)
 
 
 def _end(graph):
+    _tell_kernels(False)
     with torch.inference_mode(False):
         graph.capture_end()
 

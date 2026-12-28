@@ -55,6 +55,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
         if (${JSON.stringify([...stubs])}.includes(id)) {
           return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))} };
         }
+        if (id === "@/components/monitor-cards") return next("../../components/monitor-cards.ts", context);
         if (id === "./live-history" || id === "./sensor-energy") return next(id + ".ts", context);
       }
       return next(id, context);
@@ -71,6 +72,12 @@ test("polling drops late results and never bridges failures or hidden time", asy
   useLiveMonitorPolling(1000, false);
   await flush();
   assert.equal(state().samples.at(-1)?.cpuTempC, 41);
+  // Opening both the floating monitor and dashboard must share one timer.
+  const closeFirst = cleanup!;
+  useLiveMonitorPolling(1000, false);
+  await flush();
+  assert.equal(state().samples.length, 1);
+  closeFirst();
   now += 5000;
   fail = true;
   tick!();
@@ -106,9 +113,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
   assert.equal(state().samples.length, 5);
   assert.ok(requested);
   assert.ok(Math.abs(windowEnergy(state().samples, 0).energyTotals["0"]-0.2)<1e-10);
-  const {gpuKey} = await import("../src/features/monitor/use-live-monitor.ts");
+  const {historyKey} = await import("../src/features/monitor/use-live-monitor.ts");
   await t.test("different physical GPUs do not share an ordinal history",()=>{
-    assert.notEqual(gpuKey({visible_ordinal:0,index:0,name:"A"},0),gpuKey({visible_ordinal:0,index:1,name:"B"},0));
+    assert.notEqual(historyKey("0",{visible_ordinal:0,index:0,name:"A"}),historyKey("0",{visible_ordinal:0,index:1,name:"B"}));
   });
   await t.test("preparing system data does not inflate API clock latency",async()=>{
     setupDelay = 1200;

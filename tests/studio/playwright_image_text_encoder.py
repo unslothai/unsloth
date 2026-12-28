@@ -11,7 +11,14 @@ from playwright.sync_api import expect, sync_playwright
 
 from _playwright_robust import follow_os_reduced_motion
 
-from playwright_image_model_footprint import BASE_URL, REPO_ID, _api_payload, _json, klein_row
+from playwright_image_model_footprint import (
+    BASE_URL,
+    REPO_ID,
+    _api_payload,
+    _json,
+    klein_row,
+    open_advanced,
+)
 from playwright_image_download_cancel_retry import _confirm_download
 
 # A refusal (value "off", "fell_back") is a shape the echoing stub cannot produce.
@@ -193,16 +200,20 @@ def main():
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "Advanced", exact = True).click()
+        open_advanced(page)
         encoder = page.get_by_role("combobox", name = "Text encoder precision", exact = True)
         expect(encoder).to_have_text("Default")
+
+        reapply = page.get_by_test_id("create-panel").get_by_role(
+            "button", name = "Reapply", exact = True
+        )
 
         def choose(label):
             encoder.click()
             page.get_by_role("option", name = label, exact = True).click()
 
         choose("FP8 (storage)")
-        page.get_by_role("button", name = "Select image model").click()
+        page.get_by_role("button", name = "Select model", exact = True).click()
         klein_row(page).click()
         gguf = page.get_by_text("GGUF", exact = True)
         if gguf.count() == 1:
@@ -215,7 +226,7 @@ def main():
         assert not loads
         choose("INT8")
         state["complete"] = True
-        expect(page.get_by_role("button", name = "Reapply", exact = True)).to_be_enabled(timeout = 20_000)
+        expect(reapply).to_be_enabled(timeout = 20_000)
         if DECLINE:
             # An engaged "off" maps to "none" (images-page.tsx), not "auto".
             expect(encoder).to_have_text("Dense (bf16)")
@@ -241,14 +252,14 @@ def main():
             with page.expect_request(
                 lambda request: urlparse(request.url).path == "/api/inference/images/load"
             ):
-                page.get_by_role("button", name = "Reapply", exact = True).click()
-            expect(page.get_by_role("button", name = "Reapply", exact = True)).to_be_enabled()
+                reapply.click()
+            expect(reapply).to_be_enabled()
             expect(encoder).to_have_text(displayed)
             assert loads[-1].get("text_encoder_quant") == requested, loads[-1]
             if requested is None:
                 assert "text_encoder_quant" not in loads[-1]
         state.update(cached = False, complete = False, started = False)
-        page.get_by_role("button", name = "Reapply", exact = True).scroll_into_view_if_needed()
+        reapply.scroll_into_view_if_needed()
         page.locator(".unsloth-model-selector-trigger:visible").click()
         klein_row(page).click()
         gguf = page.get_by_text("GGUF", exact = True)
@@ -288,7 +299,7 @@ def main():
         assert "text_encoder_quant" not in loads[-1], loads[-1]
         # The reseed follows a change of build, not every completed load.
         expect(encoder).to_have_text("FP8 (storage)")
-        expect(page.get_by_role("button", name = "Reapply", exact = True)).to_be_enabled()
+        expect(reapply).to_be_enabled()
         assert not errors, errors
         _record(page, state, loads, plans, errors)
         print(

@@ -1270,6 +1270,9 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+    from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
+
+    _gpu_dropout_watch = _start_gpu_dropout_watch()
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
@@ -1283,6 +1286,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         _cloud_resume.cancel()
+        _gpu_dropout_watch.set()
         _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
         # Retire the warm epoch and stall watchdog before the first shutdown await.
@@ -2964,7 +2968,9 @@ def _get_cached_system_gpu_info(
         mark_displayed_vulkan_devices,
         get_visible_gpu_utilization,
         get_vulkan_inference_gpu_info,
+        gpu_dropout,
         gpu_query,
+        gpu_sensors,
     )
 
     global _system_gpu_cache, _system_gpu_probe_s
@@ -2994,7 +3000,8 @@ def _get_cached_system_gpu_info(
             with (
                 contextlib.nullcontext() if refresh_memory else gpu_query.display_reads(max_stale = 0)
             ):
-                utilization_info = get_visible_gpu_utilization() or {"devices": []}
+                with gpu_sensors.card_sensors():
+                    utilization_info = get_visible_gpu_utilization() or {"devices": []}
         except Exception as e:
             logger.debug(f"Failed to get GPU utilization info: {e}")
             utilization_info = {"devices": []}
@@ -3102,6 +3109,13 @@ def _get_cached_system_gpu_info(
                     mixed_info = get_mixed_vulkan_inference_gpu_info(inference_gpu_info)
                 if mixed_info is not None:
                     inference_gpu_info = mixed_info
+
+        with gpu_query.display_reads(max_stale = 0):
+            gpu_sensors.fill_vulkan_devices(inference_gpu_info)
+
+        drops = gpu_dropout.dropouts()
+        if drops:
+            gpu_info["dropouts"] = drops
 
         combined_info = (gpu_info, inference_gpu_info)
         _system_gpu_cache = (time.monotonic(), combined_info)
@@ -3379,7 +3393,9 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
         pass
     try:
         from core.inference.media_fit_rows import measured_fit_tiers
-        found.update(measured_fit_tiers(nvidia = nvidia))
+        largest = max((d.get("memory_total_gb") or 0 for d in devices), default = 0)
+        for repo, rows in measured_fit_tiers(nvidia = nvidia, card_gib = largest).items():
+            found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass
     try:

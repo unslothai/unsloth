@@ -112,6 +112,7 @@ export function LiveDot({
 export function MetricCard({
   icon,
   title,
+  titleHint,
   badge,
   value,
   unit,
@@ -123,6 +124,7 @@ export function MetricCard({
 }: {
   icon: IconSvgElement;
   title: string;
+  titleHint?: string;
   badge?: ReactNode;
   value?: string;
   unit?: string;
@@ -145,7 +147,10 @@ export function MetricCard({
     >
       <div className="flex items-center gap-2.5 px-4 pt-4 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
         <IconChip icon={icon} tint={COLORS.primary} />
-        <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
+        <h2
+          className="min-w-0 truncate text-ui-13 font-medium text-foreground"
+          title={titleHint}
+        >
           {title}
         </h2>
         {badge && (
@@ -250,10 +255,10 @@ export function CardChart({
       ariaLabel={label}
       className="min-h-14 w-full flex-1 @max-5xl/monitor:min-h-8"
       times={samples.map((sample) => sample.t)}
-      breaks={samples.map((sample) => !!sample.breakBefore)}
+      breaks={samples.map((sample) => !!sample.breakBefore || !!sample.gap)}
       series={series.map((line) => line.sensor ? {
         ...line,
-        breaks: samples.map((s) => !!s.breakBefore || !!s.seriesBreaks?.includes(line.sensor!)),
+        breaks: samples.map((s) => !!s.breakBefore || !!s.gap || !!s.seriesBreaks?.includes(line.sensor!)),
       } : line)}
       windowMs={windowMs}
       max={max}
