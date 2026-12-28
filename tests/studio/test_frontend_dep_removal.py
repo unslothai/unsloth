@@ -285,6 +285,7 @@ def run_case(case: Case, head_pkg: dict) -> tuple[bool, str]:
             ],
             capture_output = True,
             text = True,
+            cwd = str(REPO),
         )
     finally:
         os.unlink(synth_path)
