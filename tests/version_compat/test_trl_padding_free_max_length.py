@@ -759,7 +759,6 @@ def test_a_pretokenized_stream_is_truncated_without_num_proc(tmp_path, trl_has_g
 def test_a_stream_without_column_names_is_truncated(
     tmp_path, trl_has_guard, padding_free, answer_at_the_end
 ):
-    """`.map(tokenize)` on a stream and IterableDataset.from_generator both name no columns."""
     from datasets import IterableDataset
 
     if not trl_has_guard:
@@ -786,13 +785,11 @@ def test_a_stream_without_column_names_is_truncated(
     assert len(read) < 60, "the stream was read ahead"
     for split in (trainer.train_dataset, trainer.eval_dataset):
         kept = [len(row["input_ids"]) for row in split.take(4)]
-        # A long row whose answer was cut off has nothing left to train on.
         assert kept == ([cap // 2] * 4 if answer_at_the_end else [cap // 2, cap] * 2)
     assert "loss" in trainer.train().metrics or trainer.state.global_step == 1
 
 
 def test_a_shuffled_stream_fills_its_buffer_no_more_often_than_needed(tmp_path, trl_has_guard):
-    """Every read of the first row fills the shuffle buffer again."""
     from datasets import IterableDataset
 
     if not trl_has_guard:
@@ -1039,7 +1036,6 @@ def test_masks_beside_labels_count_only_where_trl_applies_them(
     monkeypatch.setattr(dataset_utils, "trl_collator_applies_masks", lambda: applies)
     n = _MODEL_MAX_SEQ_LENGTH + 8
     ids = list(range(3, n + 3))
-    # The cut takes the whole mask of the first row, but none of its labels.
     late = {"input_ids": ids, "labels": ids, "assistant_masks": [0] * (n - 4) + [1] * 4}
     rows = Dataset.from_list([late, {**late, "assistant_masks": [1] * n}] * 2)
     trainer = _build(tmp_path, dataset = lambda tok: rows.to_iterable_dataset() if stream else rows)
@@ -1767,7 +1763,7 @@ def test_evaluate_intersects_labels_with_the_masks(monkeypatch, applies):
     stub.evaluate(eval_dataset = late)
 
     got = seen["ds"]
-    if not applies:  # TRL from 1.7 on: the collator reads the labels alone
+    if not applies:
         assert len(got) == 2
         return
     assert len(got) == 1, "the row whose label and mask never agree should be gone"

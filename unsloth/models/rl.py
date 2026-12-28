@@ -1717,7 +1717,7 @@ _TRUNCATION_ATTESTATION_ATTR = "_unsloth_truncated_to"
 
 
 def _columns_that_count(columns):
-    """TRL from 1.7 on reads no mask beside labels, so there a mask must not decide which rows are dropped."""
+    """TRL 1.7+ reads no mask beside labels, so a mask must not decide which rows are dropped."""
     if "labels" not in columns or len(columns) == 1:
         return columns
     try:
@@ -3685,8 +3685,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
-                    # A lazy map or a generator names no columns, but its first row does. Read it once: a shuffled stream
-                    # fills its whole buffer for that row.
                     "    _unsloth_first_names = [(train_dataset, _unsloth_columns)] if locals().get('_unsloth_columns') else []\n"
                     "    def _unsloth_names(_ds):\n"
                     "        _cols = getattr(_ds, 'column_names', None)\n"
@@ -3849,12 +3847,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                else:\n"
                     "                    _out[_k] = [_unsloth_cut_value(_v, _r) for _v, _r in zip(_col, _ids)]\n"
                     "            return _out\n"
-                    # A batched map would read 1,000 rows of a stream before it gives the first one.
                     "        def _unsloth_truncate_row(_row):\n"
                     "            _ids = _row['input_ids']\n"
                     "            if len(_ids) <= _unsloth_cap: return {}\n"
                     "            return {_k: _unsloth_cut_value(_v, _ids) for _k, _v in _row.items() if not isinstance(_v, (str, bytes, dict))}\n"
-                    # Rows of one stream may differ in their columns; one that is not there masks nothing.
                     "        def _unsloth_has_target(_row, _names):\n"
                     "            _cols = [(_x != -100 for _x in _row[_n]) if _n == 'labels' else _row[_n] for _n in _names if _row.get(_n) is not None]\n"
                     "            return not _cols or any(map(all, zip(*_cols)))\n"
@@ -3915,7 +3911,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            except TypeError:\n"
                     "                pass\n"
                     "            if not _unsloth_is_stream(_new): return _new, _unsloth_within_cap(_new)\n"
-                    # Tells the Zoo that these rows are cut, as a stream without column names cannot show it.
+                    # Attest the cut: a stream without column names cannot be checked for length.
                     "            _new._unsloth_truncated_to = _unsloth_cap\n"
                     "            return _new, True\n"
                     "        _unsloth_emptied = []\n"
