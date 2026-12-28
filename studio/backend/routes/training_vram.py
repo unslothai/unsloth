@@ -424,6 +424,7 @@ def _evicting_chat():
     """Refuses the start while a sweep is measuring the chat model, and keeps a sweep from starting
     while it unloads."""
     from routes.benchmarks import admit_chat_eviction
+
     try:
         release = admit_chat_eviction()
     except RuntimeError as exc:
