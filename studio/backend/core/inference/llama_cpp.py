@@ -31111,7 +31111,8 @@ class LlamaCppBackend:
             return False
         try:
             from utils.hardware import nvidia
-            return len({row[0] for row in nvidia.query_rows("name", timeout = 10) or ()}) == 1
+            names = dict(nvidia.query_rows("index,name", timeout = 10) or ())
+            return names[str(ids[0])] == names[str(ids[1])]
         except Exception as e:  # noqa: BLE001 -- unknown cards count as different
             logger.debug("GPU name query failed: %s", e)
             return False

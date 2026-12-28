@@ -1189,6 +1189,7 @@ def test_qwen4_keeps_its_memory_plans_when_split_over_two_cards(tmp_path, monkey
         (["NVIDIA RTX A4000"] * 2, (86,), False),
         (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4080"], (89, 89), False),
         (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce GTX 1660"], (89, 75), False),
+        (["NVIDIA RTX A4000"] * 2 + ["NVIDIA GeForce GT 1030"], (86, 86, 61), True),
         ([], (89, 89), False),
     ],
 )
@@ -1199,7 +1200,9 @@ def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, 
     b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
     b._architecture = "qwen4exp"
     monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _binary: "cuda", raising = False)
-    monkeypatch.setattr(nvidia, "query_rows", lambda *a, **k: [[name] for name in names])
+    monkeypatch.setattr(
+        nvidia, "query_rows", lambda *a, **k: [[str(i), name] for i, name in enumerate(names)]
+    )
     monkeypatch.setattr(
         lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: dict(enumerate(sms)))
     )
@@ -1213,6 +1216,7 @@ def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, 
 
     assert value() == ("1" if on else None)
     assert value(None) is None
+    assert value((0, 2)) is None
     monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
     assert value() == "1"
 
