@@ -5338,6 +5338,77 @@ def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
     return free + cuda_reusable_cache_bytes(state.device) >= more + beside
 
 
+def _default_clip_mib(fam: Any) -> int:
+    width, height = fam.resolution_presets[0]
+    return estimate_video_runtime_mib(width = width, height = height, num_frames = fam.default_num_frames)
+
+
+def _gguf_lora_weights(state: Any) -> tuple:
+    placed = types.SimpleNamespace(
+        offload_policy = state.offload_policy,
+        device_memory = types.SimpleNamespace(backend = str(state.device).split(":")[0]),
+    )
+    return (
+        video_lora.side_branch_bytes(state.pipe.transformer),
+        *(
+            _video_offload_vram_floor_mib(state.pipe, placed, applied = True, phase = phase)
+            for phase in ("peak", "decode")
+        ),
+    )
+
+
+def _reprice_clips(state: Any, before: tuple) -> None:
+    """A load priced the old LoRA: a stale floor refuses clips that fit, or lets a clip run out of memory."""
+    after = _gguf_lora_weights(state)
+    for name, old, new in zip(("vram_floor_mib", "vram_decode_floor_mib"), before[1:], after[1:]):
+        held = getattr(state, name, None)
+        if None not in (held, old, new):
+            object.__setattr__(state, name, held + new - old)
+    room = getattr(state, "clip_room_mib", None)
+    if room is not None:
+        # Each side rounded by itself: there and back again gives the same room.
+        object.__setattr__(state, "clip_room_mib", room + (before[0] >> 20) - (after[0] >> 20))
+
+
+def _gguf_lora_fits(state: Any, more: int) -> bool:
+    room = getattr(state, "clip_room_mib", None)
+    # A load raises a smaller room to the default clip's, so the real one is unknown from there down.
+    if (
+        room is not None
+        and more
+        and min(room, room - (more >> 20)) <= _default_clip_mib(state.family)
+    ):
+        return False
+    if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
+        from . import diffusion_memory as memory
+
+        dit, more = state.pipe.transformer, more >> 20
+        locked = [
+            any(t.is_pinned() for t in group.cpu_param_dict.values())
+            for group in memory._offload_groups(dit)
+            if getattr(group, "cpu_param_dict", None)
+        ]
+        if not locked:
+            return True
+        if 2 * sum(locked) > len(locked):
+            return more <= 0 or more <= (memory._pin_budget_mib() or 0)
+        # Twice: the smaller LoRA itself, and the RAM that the larger one gives back.
+        need = memory._module_pin_mib(dit) + 2 * more
+        return more >= 0 or not memory._streamed_pin_plan(need, 0, device = state.device)[0]
+    if state.device == "mps":  # on a Mac the check of free RAM has counted the same memory
+        return True
+    free = _h3_free_device_bytes(state.device)
+    if free is None:
+        return more <= 0
+    from .diffusion_memory import _module_weight_mib, cuda_reusable_cache_bytes
+
+    beside = _default_clip_mib(state.family)
+    if state.offload_policy != OFFLOAD_NONE:
+        beside += _module_weight_mib(state.pipe.transformer)  # comes back for the next clip
+    # A smaller LoRA is no gain here: on a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use.
+    return free + cuda_reusable_cache_bytes(state.device) >= max(more, 0) + (beside << 20)
+
+
 # "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
 H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
@@ -17715,6 +17786,16 @@ class VideoBackend:
             paths = [e[1] for e in baked]
             if video_lora.h3_curve_replaced_target([*paths, *(m[1] for m in held)]) is not None:
                 return False
+            packed = video_lora_swap.packed(state)
+            from .diffusion_lora import recommended_scheduler
+
+            if packed and recommended_scheduler(i for i, _w in specs):
+                raise video_lora_swap.NoFit("one of them sets the sampler")
+            two_passes = getattr(state.pipe, "_unsloth_ltx25_upsampler", None) is not None
+            if getattr(state.pipe, "_unsloth_ltx25_dev", False) and two_passes != _ltx25_refines(
+                state.family, state.kind, baked
+            ):
+                raise video_lora_swap.NoFit("the clip takes another number of passes with it")
             source = video_lora.side_branch_source(request, specs, paths)
         except Exception as exc:  # noqa: BLE001
             logger.info("video.lora_swap: loading the model instead: %s", exc)
@@ -17734,12 +17815,17 @@ class VideoBackend:
                         family = state.family.name,
                         component = component,
                         residency = state.h3_residency,
-                        fits = lambda more: _h3_lora_fits(state, component, more),
+                        fits = lambda more: (
+                            _gguf_lora_fits(state, more)
+                            if packed
+                            else _h3_lora_fits(state, component, more)
+                        ),
                     )
             except Exception as exc:  # noqa: BLE001
                 self._raise_if_video_load_superseded(token)
                 logger.info("video.lora_swap: loading the model instead: %s", exc)
                 return False
+            weights = _gguf_lora_weights(state) if packed else None
             # Off until every tensor is written: after an error in the middle no clip can run half a LoRA.
             video_lora.skip_side_branch_(denoiser, off = True)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
@@ -17752,6 +17838,8 @@ class VideoBackend:
             finally:
                 from .diffusion_cuda_graph import reset_all
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
+            if weights is not None:
+                _reprice_clips(state, weights)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
             self._commit_changed_loras(state, token)
