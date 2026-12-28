@@ -3897,6 +3897,7 @@ from models.inference import (
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
+    GalleryCopyRequest,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
@@ -3910,7 +3911,6 @@ from models.inference import (
     ImageGenerationData,
     ImageGenerationResponse,
     AudioSpeechRequest,
-    AudioGalleryFlagsPatch,
     AudioGalleryItem,
     AudioGalleryListResponse,
     AudioGenerateRequest,
@@ -27009,6 +27009,10 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     model_slots.in_slot, other, _slot_entries_and_checkpoints
                 )
                 response.loaded += [e["id"] for e in entries if e["id"] not in response.loaded]
+                if model is None:
+                    other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
+                    if response.gpu_memory_squeezed is None or other_squeezed:
+                        response.gpu_memory_squeezed = other_squeezed
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27085,6 +27089,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
         return (mib, False) if mib > 0 else (None, None)
     except Exception:  # noqa: BLE001 - optional decoration on a status read
         return None, None
+
+
+def _slot_memory_squeezed() -> Optional[bool]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -27274,6 +27282,7 @@ async def _slot_status(current_subject: str):
                 ),
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
+                gpu_memory_squeezed = _slot_memory_squeezed(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -38713,6 +38722,9 @@ async def produce_openai_chat_completions(
     made_in_this_reply.set([])
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
+    if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
+        from core.inference.temporary_media import name_draft
+        await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
     _ui_events = _ui_stream_events_enabled(request)
     usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
@@ -50035,7 +50047,15 @@ async def _responses_stream(
             ),
             connection = upstream is not None,
             healer = (
-                StreamToolCallHealer(_allowed_tools, body.get("tools")) if _allowed_tools else None
+                StreamToolCallHealer(
+                    _allowed_tools,
+                    body.get("tools"),
+                    native = None
+                    if upstream is not None
+                    else getattr(llama_backend, "passthrough_tool_format", None),
+                )
+                if _allowed_tools
+                else None
             ),
         )
         _sse = translator.sse
@@ -55533,6 +55553,7 @@ async def _anthropic_passthrough_stream(
                 _allowed_tools,
                 _healing_tools,
                 disable_parallel_tool_use = disable_parallel_tool_use,
+                native = getattr(llama_backend, "passthrough_tool_format", None),
             )
         _started = False
 
@@ -55769,6 +55790,7 @@ def _anthropic_message_from_openai_completion(
     disable_parallel_tool_use: bool,
     response_format,
     parse_think: bool,
+    native = None,
 ):
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
@@ -55779,7 +55801,11 @@ def _anthropic_message_from_openai_completion(
     healing_active = bool(allowed_tools)
     healed_events = (
         heal_openai_message_events(
-            message, allowed_tools, openai_tools, allow_incomplete = finish_reason != "length"
+            message,
+            allowed_tools,
+            openai_tools,
+            allow_incomplete = finish_reason != "length",
+            native = native,
         )
         if healing_active
         else None
@@ -55966,12 +55992,14 @@ async def _anthropic_passthrough_non_streaming(
             response_format = body.get("response_format"),
         )
 
-        # Keep the prompt prefix intact on the nudge retry so the KV cache is reused.
+        native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
         if (
             _allowed_tools
             and not (answer_stops and stopping_word_from_chunk(data))
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
+            and nudge_should_retry(
+                data, _allowed_tools, _healing_tools, messages = body["messages"], native = native
+            )
         ):
             first_data = data
             retry_body = {
@@ -55986,7 +56014,9 @@ async def _anthropic_passthrough_non_streaming(
                 )
                 if retry_resp.status_code == 200:
                     retry_data = retry_resp.json()
-                    if response_has_promotable_calls(retry_data, _allowed_tools, openai_tools):
+                    if response_has_promotable_calls(
+                        retry_data, _allowed_tools, openai_tools, native = native
+                    ):
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                     else:
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, first_data)
@@ -56002,6 +56032,7 @@ async def _anthropic_passthrough_non_streaming(
             disable_parallel_tool_use = disable_parallel_tool_use,
             response_format = response_format,
             parse_think = parse_think,
+            native = native,
         )
 
 
@@ -57098,6 +57129,7 @@ async def _openai_passthrough_stream_admitted(
                 OpenAIChunkHealer(
                     _allowed_tools,
                     body.get("tools"),
+                    native = getattr(llama_backend, "passthrough_tool_format", None),
                     parallel_tool_calls = payload.parallel_tool_calls,
                     chunk_id = last_chunk_id,
                     model = last_chunk_model,
@@ -57740,11 +57772,14 @@ async def _openai_passthrough_non_streaming_upstream(
     # Opt-in single-retry nudge keeps the prompt prefix for KV reuse; retry is used only if it yields a usable call.
     usage_aggregated = False
     reasoning_sources = [data]
+    native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
     if (
         _allowed_tools
         and not (answer_stops and stopping_word_from_chunk(data))
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
+        and nudge_should_retry(
+            data, _allowed_tools, body.get("tools"), messages = body["messages"], native = native
+        )
     ):
         first_data = data
         retry_body = {
@@ -57762,7 +57797,9 @@ async def _openai_passthrough_non_streaming_upstream(
                 )
             if retry_resp.status_code == 200:
                 retry_data = retry_resp.json()
-                if response_has_promotable_calls(retry_data, _allowed_tools, body.get("tools")):
+                if response_has_promotable_calls(
+                    retry_data, _allowed_tools, body.get("tools"), native = native
+                ):
                     resp = retry_resp
                     data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                 else:
@@ -57799,6 +57836,7 @@ async def _openai_passthrough_non_streaming_upstream(
             _allowed_tools,
             body.get("tools"),
             allow_incomplete = choice.get("finish_reason") != "length",
+            native = native,
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"
@@ -58238,12 +58276,18 @@ async def _outgrows_torch_kwarg(
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     from core.inference.mlx_diffusion_routing import mlx_capabilities
+
     name = getattr(fam, "name", None)
     if _has_active_loras(request.loras) and not mlx_capabilities(name).loras:
         raise HTTPException(
             status_code = 400,
             detail = f"LoRA adapters are not supported on the MLX engine for {name} yet.",
         )
+    if _has_active_loras(request.loras):
+        from core.inference.diffusion_lora import native_lora_refusal
+        reason = native_lora_refusal(request.loras, name, request.hf_token, engine = "MLX")
+        if reason:
+            raise HTTPException(status_code = 400, detail = reason)
 
 
 _LORA_CHECK_SECONDS = 20.0
@@ -58274,12 +58318,10 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         raise HTTPException(status_code = 400, detail = reason)
 
 
-async def _refuse_sd_cpp_loras_in_time(request: DiffusionLoadRequest, fam: Any) -> None:
+async def _refuse_loras_in_time(refuse: Any, request: DiffusionLoadRequest, fam: Any) -> None:
     """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
     try:
-        await asyncio.wait_for(
-            asyncio.to_thread(_refuse_sd_cpp_loras, request, fam), _LORA_CHECK_SECONDS
-        )
+        await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
     except asyncio.TimeoutError:
         logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
@@ -58420,13 +58462,13 @@ async def diffusion_download_plan(
         refuse_diffusers_without_torch(fam, kind, predicted)
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
-            await _refuse_sd_cpp_loras_in_time(request, fam)
+            await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
 
             planner = get_sd_cpp_backend()
         elif predicted == ENGINE_MLX:
             _refuse_native_component_files(request)
-            _refuse_mlx_loras(request, fam)
+            await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             from core.inference.mlx_diffusion_backend import get_mlx_diffusion_backend
 
             planner = get_mlx_diffusion_backend()
@@ -58937,9 +58979,9 @@ async def load_diffusion_model_gated(
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
-                _refuse_mlx_loras(request, fam)
+                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             else:
-                await _refuse_sd_cpp_loras_in_time(request, fam)
+                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -59030,9 +59072,9 @@ async def load_diffusion_model_gated(
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
-                    _refuse_mlx_loras(request, fam)
+                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
                 else:
-                    await _refuse_sd_cpp_loras_in_time(request, fam)
+                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -59546,9 +59588,9 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 # Keyed by account id: account_scope() moves when the first managed account appears.
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
-_remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
 # X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
 _external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_remote_image_runs: dict[asyncio.Task, remote_unsloth_images.RemoteImageRun] = {}
 # Pictures a provider was already asked for, and charges for whether or not anyone waits.
 _ordered_external_images: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 # The loop holds only weak refs to tasks.
@@ -59934,7 +59976,8 @@ async def _external_image_generation(
                     (
                         image,
                         {
-                            "prompt": body.prompt,
+                            "prompt": body.saved_prompt or body.prompt,
+                            **({"enhanced_prompt": body.prompt} if body.saved_prompt else {}),
                             "width": image.width,
                             "height": image.height,
                             "steps": body.steps,
@@ -59949,6 +59992,7 @@ async def _external_image_generation(
                             "provider_id": provider_id,
                             **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
+                            **_unfinished_mark(body),
                             **(
                                 {
                                     "workflow": "edit",
@@ -60020,12 +60064,14 @@ async def _remote_unsloth_image_generation(
         kept_sources = _record_image_sources(body)
         recipe = remote_unsloth_images.kept_recipe(picture.recipe)
         image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, picture.image)
+        drawn = str(picture.recipe.get("prompt") or body.prompt)
         meta = {
             "steps": body.steps,
             "guidance": body.guidance,
             "seed": 0,
+            **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
             **recipe,
-            "prompt": str(picture.recipe.get("prompt") or body.prompt),
+            "prompt": body.saved_prompt or drawn,
             "width": image.width,
             "height": image.height,
             "model": model,
@@ -60034,6 +60080,7 @@ async def _remote_unsloth_image_generation(
             "provider_name": name,
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
+            **_unfinished_mark(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -60139,9 +60186,11 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    return await _padded_for_page(
-        http_request, _generate_direct_image(request, http_request), label = "Image generation"
-    )
+    from core.inference import temporary_media
+    with temporary_media.made_in(request.temporary_chat):
+        return await _padded_for_page(
+            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+        )
 
 
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
@@ -60290,9 +60339,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
 
         def _save_grid() -> dict:
             grid = diffusion_xy.compose_grid(pictures, plan)
-            meta = first.model_dump(
-                exclude = {"id", "url", "pinned", "archived", "order_at", "schema_version"}
-            )
+            meta = first.model_dump(exclude = {"id", "url", "archived", "order_at", "schema_version"})
             meta.update(
                 width = grid.width,
                 height = grid.height,
@@ -60360,6 +60407,10 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
+    return {"unfinished": request.unfinished} if request.unfinished else {}
+
+
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
@@ -60373,7 +60424,7 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
         return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
-        init_image = request.init_image,
+        init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
         marks = request.localized_edit.image if request.localized_edit is not None else None,
@@ -60511,9 +60562,10 @@ async def _generate_diffusion_image_run(
                 (
                     image,
                     {
-                        "prompt": typed_prompt,
+                        "prompt": request.saved_prompt or typed_prompt,
                         # The caption actually encoded; replaying it with enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt)
+                        or (typed_prompt if request.saved_prompt else None),
                         "prompt_enhancement": enhancement.status_for(typed_prompt),
                         "negative_prompt": result.get("negative_prompt"),
                         # Persist the actual output size: conditioned workflows derive it from the upload.
@@ -60566,6 +60618,7 @@ async def _generate_diffusion_image_run(
                         "strength": request.strength,
                         "upscale": request.upscale,
                         "upscale_model": result.get("upscale_model"),
+                        **({"draft": request.draft.model_dump()} if request.draft else {}),
                         **hires_record_fields(result.get("hires")),
                         "controlnet_guidance": (
                             f"{request.controlnet.guidance_start:g}:{request.controlnet.guidance_end:g}"
@@ -60576,6 +60629,7 @@ async def _generate_diffusion_image_run(
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
+                        **_unfinished_mark(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -60917,11 +60971,15 @@ async def list_gallery_images(
     offset: int = 0,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
+    unfinished: Optional[str] = None,
 ):
     from pydantic import ValidationError
 
     from core.inference import image_gallery
 
+    if unfinished:
+        found = await asyncio.to_thread(image_gallery.unfinished, unfinished)
+        return GalleryListResponse(images = [GalleryImage(**r) for r in found], has_more = False)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:
@@ -60950,6 +61008,53 @@ async def list_gallery_images(
     has_more = len(records) > limit
     images = [GalleryImage(**r) for r in records[:limit]]
     return GalleryListResponse(images = images, has_more = has_more)
+
+
+@studio_router.post("/images/gallery", response_model = GalleryImage)
+async def save_gallery_copy(
+    request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
+    from core.inference import image_gallery, image_sources, temporary_media
+    from core.inference.diffusion import decode_b64_image
+
+    @image_sources.saving()
+    def _save() -> dict:
+        image = decode_b64_image(request.image, mode = "RGBA")
+        if image.getchannel("A").getextrema() == (255, 255):
+            image = image.convert("RGB")
+        source_id = request.source_image_id
+        if source_id and image_gallery.owned_image_path(source_id) is None:
+            source_id = None
+        sources = image_sources.record(
+            image_gallery.gallery_dir(),
+            init_image = request.source_image or ("" if source_id else None),
+            init_id = source_id,
+        )
+        return image_gallery.save(
+            image,
+            {
+                "prompt": request.prompt.strip(),
+                "width": image.width,
+                "height": image.height,
+                "steps": 0,
+                "guidance": 0.0,
+                "seed": 0,
+                "engine": None,
+                "workflow": request.workflow,
+                "created_at": time.time(),
+                **({"sources": sources} if sources else {}),
+            },
+        )
+
+    try:
+        with temporary_media.made_in(request.temporary_chat):
+            return GalleryImage(**await asyncio.to_thread(_save))
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    except OSError as exc:
+        logger.error("image_gallery.copy_failed: %s", exc)
+        raise HTTPException(status_code = 500, detail = "Failed to save the image.") from exc
 
 
 @studio_router.get("/images/gallery/{image_id}/file")
@@ -61066,7 +61171,7 @@ async def move_gallery_image(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one image to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one image to just after ``after_id``."""
     from core.inference import image_gallery
 
     try:
@@ -61113,13 +61218,11 @@ async def update_gallery_image_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one image. Omitted fields are left alone."""
+    """Archive or restore one image. Omitted fields are left alone."""
     from core.inference import image_gallery
 
     try:
-        record = await asyncio.to_thread(
-            image_gallery.set_flags, image_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(image_gallery.set_flags, image_id, archived = patch.archived)
     except OSError as exc:
         # The client applied this optimistically, so a silent miss would undo on reload.
         logger.warning("image_gallery.set_flags_failed: %s", exc)
@@ -61151,7 +61254,7 @@ async def clear_gallery_images(current_subject: str = Depends(get_current_subjec
         logger.warning("image_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived images.",
         )
     return {"removed": removed}
@@ -61163,7 +61266,6 @@ async def list_gallery_audio(
     offset: int = 0,
     before_mtime: Optional[float] = None,
     before_id: Optional[str] = None,
-    before_pin: Optional[float] = None,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
@@ -61177,10 +61279,7 @@ async def list_gallery_audio(
         raise HTTPException(status_code = 400, detail = "Incomplete audio gallery cursor.")
     before = None
     if before_mtime is not None and before_id is not None:
-        # A cursor without before_pin (older clients, or an unpinned clip) takes the clip's own rank.
-        if before_pin is None:
-            before_pin = await asyncio.to_thread(audio_gallery.pin_rank, before_id)
-        before = (before_pin, before_mtime, before_id)
+        before = (before_mtime, before_id)
 
     # Validate inside the pager so offset, limit and has_more count only valid rows.
     def _valid_gallery_audio(record: dict) -> bool:
@@ -61205,9 +61304,8 @@ async def list_gallery_audio(
     return AudioGalleryListResponse(
         audio = audio,
         has_more = has_more,
-        next_before_mtime = next_cursor[1] if next_cursor else None,
-        next_before_id = next_cursor[2] if next_cursor else None,
-        next_before_pin = next_cursor[0] if next_cursor and next_cursor[0] > float("-inf") else None,
+        next_before_mtime = next_cursor[0] if next_cursor else None,
+        next_before_id = next_cursor[1] if next_cursor else None,
     )
 
 
@@ -61311,15 +61409,13 @@ async def get_gallery_audio_source_file(
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
 async def update_gallery_audio_flags(
     audio_id: str,
-    patch: AudioGalleryFlagsPatch,
+    patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
     try:
-        record = await asyncio.to_thread(
-            audio_gallery.set_flags, audio_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(audio_gallery.set_flags, audio_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("audio_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this clip.")
@@ -61334,7 +61430,7 @@ async def move_gallery_audio(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one clip to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one clip to just after ``after_id``."""
     from core.inference import audio_gallery
 
     try:
@@ -61883,12 +61979,13 @@ def _may_name_image_generator(via_api_key: bool) -> bool:
 async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    edits: bool = False,
 ):
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
     def read() -> list[ChatImageModelRow]:
-        from core.inference.chat_image_models import chat_image_models
+        from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
         from core.inference.media_model_index import resident_is_pick
         from hub.utils.gguf import extract_quant_token
 
@@ -61905,7 +62002,7 @@ async def chat_image_model_list(
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
             )
-            for model in chat_image_models()
+            for model in chat_image_models(EDITS if edits else DRAWS)
         ]
 
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))
@@ -62480,7 +62577,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import finished_images, media_keepwarm
+    from core.inference import finished_images, media_keepwarm, temporary_media
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -62508,6 +62605,7 @@ async def _run_queued_image_job(job) -> list[str]:
                 generation_ticket(job.ticket),
                 pin_checkpoint(job.load[1]),
                 finished_images.ids_kept_in(job.image_ids),
+                temporary_media.made_in(job.request.temporary_chat),
             ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
@@ -62653,7 +62751,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,

@@ -165,13 +165,16 @@ del fix_transformers_torchao_checkpoint_message
 from .import_fixes import (
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
+    patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
+patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
+del patch_peft_slow_adapter_filter
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -1658,6 +1661,11 @@ for _kind in ("GRPO", "RLOO"):
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
 
+
+from ._kto_row_order import shuffle_rows_of_trl_kto
+
+shuffle_rows_of_trl_kto()
+del shuffle_rows_of_trl_kto
 
 # The GPU route checks in the __init__ it generates (models/rl.py).
 from .import_fixes import name_empty_train_dataset

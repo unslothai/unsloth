@@ -522,7 +522,8 @@ _REASONING_OPTION = typer.Option(
     rich_help_panel = _PANEL_SERVER,
     help = (
         "Reasoning mode for this agent session. Defaults to auto so the model's chat "
-        "template decides; use 'on' or 'off' to override it."
+        "template decides; use 'on' or 'off' to override it. Pi uses its own thinking level "
+        "unless you pass this."
     ),
 )
 _REASONING_EFFORT_OPTION = typer.Option(
@@ -532,7 +533,7 @@ _REASONING_EFFORT_OPTION = typer.Option(
     help = (
         "Reasoning effort for this agent session, e.g. 'medium'. The "
         "levels are the model's own, so pass one its chat template accepts. Default: "
-        "unset, which keeps the template's level."
+        "unset, which keeps the template's level (Pi uses its own thinking level)."
     ),
 )
 # Sampling rides in the agent's config; what an agent cannot send pins the auto-started server.
@@ -4141,6 +4142,7 @@ _CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
 # Older Codex sends no reasoning for a model without reasoning summaries; older Pi has no samplingParams.
 _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
+_PI_MAX_LEVEL_MIN_VERSION = (0, 80, 6)
 
 
 @_remember_version
@@ -8127,6 +8129,50 @@ def _pi_compaction(agent_dir: Path, model: dict) -> None:
             manifest.unlink(missing_ok = True)
 
 
+def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
+    if options.reasoning == "off":
+        return "off"
+    effort = options.reasoning_effort
+    if effort == "none" and options.reasoning != "on":
+        return "off"
+    if effort not in (None, "none"):
+        return effort if effort in _STUDIO_REASONING_EFFORTS else None
+    return "high" if options.reasoning == "on" else None
+
+
+def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
+    supported = status.get("supports_reasoning")
+    if supported is False or status.get("reasoning_always_on"):
+        return {}, None
+    level = _pi_thinking_level(options)
+    # auto and custom efforts live on the server, where any level Pi sends would override them.
+    if level is None and (options.reasoning or options.reasoning_effort or not supported):
+        return {}, None
+    offered = status.get("reasoning_effort_levels") or ()
+    effort_only = status.get("reasoning_style") == "reasoning_effort"
+    if effort_only and not offered:
+        offered = ("low", "medium", "high")
+    # The server lists no "off" or "no_think" level (Hy3), but turns none into it.
+    can_stop = (
+        not effort_only
+        or "none" in offered
+        or re.search(r"""(['"])(?:off|no_think)\1""", status.get("chat_template") or "")
+    )
+    levels = {"off": "none" if can_stop else None}
+    if offered:
+        # Pi raises a hidden level to the next one shown; the server would lower medium to low.
+        hidden = {"minimal", "low", "medium", "high"} - {*offered, level}
+        levels.update(dict.fromkeys(sorted(hidden)))
+    levels.update((name, name) for name in ("xhigh", "max") if name in (*offered, level))
+    if "max" in levels and not _agent_version_at_least("pi", _PI_MAX_LEVEL_MIN_VERSION):
+        # Older Pi rejects --thinking max, so its xhigh sends max instead.
+        del levels["max"]
+        if level == "max" or "xhigh" not in levels:
+            levels["xhigh"] = "max"
+        level = "xhigh" if level == "max" else level
+    return {"reasoning": True, "thinkingLevelMap": levels}, level
+
+
 def write_pi_config(
     base: str,
     key: str,
@@ -8136,6 +8182,7 @@ def write_pi_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    reasoning: Optional[dict] = None,
 ) -> None:
     config = _read_json_object(path)
     if config is None:
@@ -8146,7 +8193,7 @@ def write_pi_config(
         )
         return
     before = json.dumps(config, sort_keys = True)
-    provider_model = {"id": model["id"]}
+    provider_model = {"id": model["id"], **(reasoning or {})}
     if vision:
         provider_model["input"] = ["text", "image"]
     window = _model_window(model)
@@ -8524,6 +8571,8 @@ def write_pi_subagent_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    reasoning: Optional[dict] = None,
+    thinking_level: Optional[str] = None,
 ) -> None:
     window = _model_window(model)
     window = int(window) if window else 32768
@@ -8546,6 +8595,8 @@ def write_pi_subagent_config(
             "approve": approve,
             **({"samplingParams": request_body} if request_body else {}),
             **({"vision": True} if vision else {}),
+            **(reasoning or {}),
+            **({"thinkingLevel": thinking_level} if thinking_level else {}),
         },
     )
 
@@ -9752,6 +9803,16 @@ def _vscode_models_text(
     return json.dumps(updated, indent = 2, ensure_ascii = False) + "\n"
 
 
+def _resident_status(base: str, key: str, entry: dict) -> dict:
+    # An older server ignores the query and answers for the primary model.
+    try:
+        query = urlencode({"model": entry["id"]})
+        status = _http_json("GET", f"{base}/api/inference/status?{query}", key)
+    except Exception:
+        return {}
+    return status if _status_is_for(entry["id"], status, is_loopback_url(base)) else {}
+
+
 def _vscode_capabilities(
     base: str,
     key: str,
@@ -9759,14 +9820,8 @@ def _vscode_capabilities(
     *,
     allow_diffusion_tools: bool = False,
 ) -> tuple:
-    # Scoped to the slot serving this model; an older server ignores the query and answers for the primary.
-    try:
-        query = urlencode({"model": entry["id"]})
-        status = _http_json("GET", f"{base}/api/inference/status?{query}", key)
-    except Exception:
-        status = {}
-    resident = _status_is_for(entry["id"], status, is_loopback_url(base))
-    if not resident:
+    status = _resident_status(base, key, entry)
+    if not status:
         # Only a status about this model can vouch for it; an older server reports nothing.
         return True, False, False
     return (
@@ -10906,7 +10961,9 @@ def pi(
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
-        server_options = server_options._replace(carried = frozenset())
+        server_options = server_options._replace(
+            carried = _REASONING_FIELDS if _pi_thinking_level(server_options) else frozenset()
+        )
     base, key, entry = _connect(
         api_key,
         model,
@@ -10914,6 +10971,19 @@ def pi(
         serve = serve,
         launch = launch,
         server_options = server_options,
+    )
+    status = _resident_status(base, key, entry)
+    reasoning_fields, thinking_level = _pi_reasoning(status, server_options)
+    request_body = server_options.request_body()
+    if thinking_level:
+        # samplingParams would override a level picked later with /thinking.
+        request_body.pop("enable_thinking", None)
+        request_body.pop("reasoning_effort", None)
+    model_options = dict(
+        max_tokens = max_tokens,
+        request_body = request_body,
+        vision = status.get("is_vision") is True,
+        reasoning = reasoning_fields,
     )
     if as_subagent:
         subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
@@ -10926,9 +10996,8 @@ def pi(
                 subagent_model,
                 config_path,
                 approve = yolo,
-                max_tokens = max_tokens,
-                request_body = server_options.request_body(),
-                vision = _accepts_images(base, key, entry),
+                thinking_level = thinking_level,
+                **model_options,
             )
             command = [
                 "pi",
@@ -10960,19 +11029,12 @@ def pi(
         entry["id"],
         *_yolo_command_flags("pi", yolo),
         *(["--tools", tools] if tools else []),
+        *(["--thinking", thinking_level] if thinking_level else []),
         *ctx.args,
     ]
     with _session_config("pi", launch, persist = persist) as home:
         pi_agent_dir = home / ".pi" / "agent"
-        write_pi_config(
-            base,
-            key,
-            entry,
-            pi_agent_dir / "models.json",
-            max_tokens = max_tokens,
-            request_body = server_options.request_body(),
-            vision = _accepts_images(base, key, entry),
-        )
+        write_pi_config(base, key, entry, pi_agent_dir / "models.json", **model_options)
         write_pi_user_resources(pi_agent_dir)
         write_pi_user_providers(pi_agent_dir, share_providers)
         env = {"PI_CODING_AGENT_DIR": str(pi_agent_dir)}

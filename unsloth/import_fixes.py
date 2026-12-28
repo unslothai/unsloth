@@ -7320,7 +7320,7 @@ def patch_trainer_resume_converted_weights():
             is_peft
             and original is load_from_checkpoint
             and isinstance(checkpoint_dir, (str, os.PathLike))
-            and "ref" in peft.peft_config
+            and len(peft.peft_config) > 1
             and peft.active_adapters == ["default"]
             and any(
                 os.path.isfile(os.path.join(checkpoint_dir, name))
@@ -7352,7 +7352,7 @@ def patch_trainer_resume_converted_weights():
                 peft.load_adapter = load_adapter
                 try:
                     result = call()
-                    if root_policy and "ref" in loaded and "default" not in loaded:
+                    if root_policy and loaded and "default" not in loaded:
                         load_adapter(checkpoint_dir, "default", is_trainable = True)
                     return result
                 finally:
@@ -10940,6 +10940,23 @@ class _AudioResampler:
                         records.clear()
 
 
+_UNREADABLE_SOUND = "Unsloth cannot read the sound of this file. Save it with AAC, MP3 or WAV sound and add it again."
+
+
+# Keep these two identical to studio/backend/utils/media_tracks.py.
+def _audio_readable(stream):
+    return getattr(stream, "codec_context", stream) is not None
+
+
+def _audio_sound_track(container):
+    best = getattr(container.streams, "best", None)
+    stream = best("audio") if best is not None else container.streams.audio[0]
+    for track in (stream, *container.streams.audio) if stream is not None else ():
+        if _audio_readable(track):
+            return track
+    raise ValueError(_UNREADABLE_SOUND)
+
+
 def _audio_decode_with_av(source, stream_index = None):
     """Mono float32 at the native rate. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     import av
@@ -10954,9 +10971,7 @@ def _audio_decode_with_av(source, stream_index = None):
         # stream_index is the container's absolute stream index, as torchcodec reads it; None is the best audio stream.
         try:
             if stream_index is None:
-                # torchcodec also uses av_find_best_stream; PyAV < 13 has no wrapper, so take the first audio track there.
-                best = getattr(container.streams, "best", None)
-                stream = best("audio") if best is not None else container.streams.audio[0]
+                stream = _audio_sound_track(container)
             else:
                 stream = container.streams[stream_index]
         except IndexError:
@@ -10965,6 +10980,8 @@ def _audio_decode_with_av(source, stream_index = None):
             ) from None
         if stream.type != "audio":
             raise ValueError(f"stream {stream_index} is not an audio stream")
+        if not _audio_readable(stream):
+            raise ValueError(_UNREADABLE_SOUND)
         for frame in container.decode(stream):
             if resampler is None:
                 rate = int(frame.sample_rate or 0)
@@ -11000,6 +11017,9 @@ def _audio_read_mono(source, stream_index = None):
         try:
             return _audio_decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == _UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + _UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error
@@ -12357,6 +12377,44 @@ def patch_peft_token_rows_head_bias():
 
     forward_adapters._unsloth_head_bias = True
     TrainableTokensLayer.forward_adapters = forward_adapters
+
+
+def patch_peft_slow_adapter_filter():
+    """PEFT 0.22 compares every key with every LoRA module in each save: gpt-oss has one module per expert."""
+    try:
+        from peft.utils import save_and_load
+        from peft.tuners.tuners_utils import _get_tuner_state_dict_key_prefixes
+
+        original = save_and_load._filter_state_dict_for_adapter_name
+        arguments = ["state_dict", "unwanted_adapter_names", "model"]
+        if (
+            hasattr(original, "__wrapped__")
+            or list(inspect.signature(original).parameters) != arguments
+            or "for prefix in prefixes:" not in inspect.getsource(original)
+        ):
+            return
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        return
+
+    @functools.wraps(original)
+    def _filter_state_dict_for_adapter_name(state_dict, unwanted_adapter_names, model):
+        unwanted = set(unwanted_adapter_names)
+        if not unwanted:
+            return dict(state_dict)
+        prefixes = _get_tuner_state_dict_key_prefixes(model)
+        endings = tuple(f".{name}" for name in unwanted)
+
+        def is_unwanted(key):
+            if key.endswith(endings):
+                return True
+            parts = key.split(".")
+            return any(
+                part in unwanted and ".".join(parts[:i]) in prefixes for i, part in enumerate(parts)
+            )
+
+        return {key: value for key, value in state_dict.items() if not is_unwanted(key)}
+
+    save_and_load._filter_state_dict_for_adapter_name = _filter_state_dict_for_adapter_name
 
 
 def patch_peft_shared_active_adapter():

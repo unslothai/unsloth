@@ -274,6 +274,7 @@ def first_frame_webp(
             or "Thumbnail generation needs the 'av' and 'Pillow' packages."
         ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+    from utils.media_tracks import picture_track
 
     if isinstance(source, Path):
         target, protocols = str(source), "file"
@@ -284,7 +285,7 @@ def first_frame_webp(
         with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
-            stream = src.streams.video[0]
+            stream = src.streams.video[picture_track(src)]
             if max_pixels is not None:
                 if stream.width * stream.height > max_pixels:
                     raise RuntimeError(f"{stream.width}x{stream.height} is too large to thumbnail.")
@@ -830,10 +831,7 @@ def list_videos(
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -858,17 +856,11 @@ def list_videos(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    video_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
-    """One lock over check and write, so a concurrent clear cannot delete the pair in between."""
+def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
         return None
@@ -892,13 +884,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:

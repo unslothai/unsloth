@@ -212,6 +212,26 @@ test("a hit is the same URL, and stays valid while anyone holds it", async () =>
   second.release();
 });
 
+test("a picture scrolled past before it loaded is not loaded, and coming back asks again", async () => {
+  clearCachedObjectUrls();
+  const signals: AbortSignal[] = [];
+  const never = (signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<Blob>(() => undefined);
+  };
+  const one = acquireObjectUrl("passed", never);
+  const other = acquireObjectUrl("passed", never);
+  one.release();
+  assert.equal(signals[0].aborted, false, "somebody still waits");
+  other.release();
+  assert.equal(signals[0].aborted, true);
+  assert.equal(cachedObjectUrlCount(), 0);
+  const back = acquireObjectUrl("passed", blob);
+  assert.match(await back.url, /^blob:/);
+  back.release();
+  assert.equal(cachedObjectUrlCount(), 1, "a loaded one stays for the next visit");
+});
+
 // A Wednesday afternoon, local time. ICU may put a narrow no-break space before AM.
 const now = new Date(2026, 8, 23, 15, 0).getTime();
 const at = (month: number, day: number, year = 2026) => new Date(year, month, day, 10, 30).getTime();

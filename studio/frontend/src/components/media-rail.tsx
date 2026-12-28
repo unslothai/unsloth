@@ -63,7 +63,7 @@ function RailThumb({ item, current, onPick }: { item: MediaRailItem; current: bo
       data-rail-current={current ? "" : undefined}
       onClick={onPick}
       className={cn(
-        "relative size-14 shrink-0 scroll-m-20 cursor-pointer overflow-hidden rounded-md bg-muted shadow-[0_1px_4px_rgba(0,0,0,0.12)] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+        "relative size-14 shrink-0 scroll-m-20 sm:scroll-my-32 cursor-pointer overflow-hidden rounded-md bg-muted shadow-[0_1px_4px_rgba(0,0,0,0.12)] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
         current ? "ring-2 ring-foreground" : "scale-90 hover:scale-100",
       )}
     >
@@ -90,7 +90,7 @@ export function MediaRail({
   const [range, setRange] = useState(() => windowAround(Math.max(0, at), items.length));
   const shown = windowHolding(range, at, items.length);
   if (shown !== range) setRange(shown);
-  const measure = useEdgeFades(scroller, `${shown.from}-${shown.to}`);
+  const measure = useEdgeFades(scroller, `${shown.from}-${shown.to}`, 3);
 
   const before = useRef<{ from: number; size: number } | null>(null);
   useLayoutEffect(() => {
@@ -154,16 +154,16 @@ export function MediaRail({
     <>
       <div
         aria-hidden="true"
-        className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-40 max-sm:inset-x-0 max-sm:top-auto max-sm:h-28 max-sm:w-auto"
+        className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-32 max-sm:inset-x-0 max-sm:top-auto max-sm:h-32 max-sm:w-auto"
       />
       <div
         ref={scroller}
         role="group"
         aria-label={label}
         onScroll={onScroll}
-        className="edge-fade-scroll absolute top-15 bottom-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none] max-sm:inset-x-0 max-sm:top-auto max-sm:overflow-x-auto max-sm:overflow-y-hidden"
+        className="edge-fade-scroll absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-contain sm:[--fade-start:2.5rem] [overflow-anchor:none] max-sm:inset-x-0 max-sm:top-auto max-sm:overflow-x-auto max-sm:overflow-y-hidden"
       >
-        <div className="flex w-fit flex-col gap-1 px-3 py-2 max-sm:mx-auto max-sm:flex-row max-sm:px-3 max-sm:py-4">
+        <div className="flex w-fit flex-col gap-1 px-3 pt-17 pb-6 max-sm:mx-auto max-sm:flex-row max-sm:px-3 max-sm:py-4">
           {items.slice(shown.from, shown.to).map((item) => (
             <RailThumb key={item.id} item={item} current={item.id === current} onPick={() => onPick(item.id)} />
           ))}

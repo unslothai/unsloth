@@ -4130,6 +4130,44 @@ def _torchao_apply(
 _torchao_apply.__name__ = "_apply"
 
 
+class _Float8TensorLinearAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        from ..kernels.fp8 import fp8_linear_onto
+        from ..kernels.utils import _fp8_add_operands
+
+        ctx.weight = weight
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, X, codes, scale, product = torch.bfloat16)
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = dY @ ctx.weight.dequantize().to(dY.dtype) if ctx.needs_input_grad[1] else None
+        return dY, dX, None
+
+
+def _float8_tensor_lora_add(self, x):
+    from ..kernels.fp8 import fp8_linear_onto
+    from ..kernels.utils import _fp8_add_operands
+
+    weight = self.weight
+    if (
+        weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or _fp8_add_operands(weight, None) is None
+    ):
+        return None
+
+    def add(delta):
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _Float8TensorLinearAdd.apply(delta, x, weight)
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, x, codes, scale, product = torch.bfloat16)
+
+    return add
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4152,6 +4190,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         ):
             forward = types.MethodType(_float8_tensor_linear_forward, module)
             setattr(module, forward_slot(module), forward)
+            if isinstance(getattr(weight, "data", weight), Float8Tensor):
+                module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -4283,6 +4323,21 @@ def _load_fp8_weight_map(
     single_file = f"model.{variant}.safetensors" if variant else "model.safetensors"
     is_local = os.path.isdir(model_name)
 
+    memo = _load_memo()
+    memo_key = (
+        "fp8_weight_map",
+        model_name,
+        revision,
+        subfolder,
+        cache_dir,
+        variant,
+        bool(local_files_only),
+        is_local,
+        token,
+    )
+    if memo is not None and memo_key in memo:
+        return dict(memo[memo_key])
+
     if is_local and os.path.exists(_local_path(index_file)):
         index_path = _local_path(index_file)
     elif not is_local:
@@ -4294,8 +4349,14 @@ def _load_fp8_weight_map(
         index_path = None
     if index_path is not None:
         import json
+
         with open(index_path, "r", encoding = "utf-8") as f:
-            return json.load(f).get("weight_map", None)
+            weight_map = json.load(f).get("weight_map", None)
+        # Only the index: a single file's keys would answer an `index_only` caller.
+        if memo is not None and isinstance(weight_map, dict):
+            memo[memo_key] = weight_map
+            return dict(weight_map)
+        return weight_map
 
     try:
         if is_local and os.path.exists(_local_path(single_file)):
@@ -6170,6 +6231,7 @@ def _dequantize_leftover_fp8_params(
         if not scale_by_weight_key:
             return (0, 0)
         module_by_name = dict(model.named_modules())
+        name_by_module = {id(mod): name for name, mod in module_by_name.items()}
         # Names only: holding the fp8 Parameter would defeat the OOM fallback.
         params_by_module = {}
         for name in leftover:
@@ -6186,11 +6248,7 @@ def _dequantize_leftover_fp8_params(
             module = _match_fp8_module(module_by_name, ckpt_module)
             if module is None:
                 continue
-            live_name = None
-            for candidate, mod in module_by_name.items():
-                if mod is module:
-                    live_name = candidate
-                    break
+            live_name = name_by_module.get(id(module))
             if live_name is None or live_name not in params_by_module:
                 continue
             target_of_ckpt[weight_key] = (module, live_name, ckpt_attr)

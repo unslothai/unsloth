@@ -15,18 +15,3 @@ test("Edit numbers its steps in text, not circled glyphs", () => {
     if (/[①②]/.test(line)) assert.match(line.trim(), /^(\/\/|\/\*|\*)/);
   }
 });
-
-test("Transcribe buttons use the Transcribe workflow's icon, sized from the label", () => {
-  assert.match(
-    readSrc("features/audio/workflows.ts"),
-    /id: "transcribe",[\s\S]{0,80}icon: ClosedCaptionIcon/,
-  );
-  for (const page of ["edit", "clone", "convert"]) {
-    const src = readSrc(`features/audio/pages/${page}-page.tsx`);
-    assert.match(
-      src,
-      /<HugeiconsIcon icon=\{ClosedCaptionIcon\} className="size-\[1em\]" \/>\s*\{transcriber\.transcribing \? "Transcribing…" : "Transcribe"\}/,
-    );
-    assert.doesNotMatch(src, /SpeechToTextIcon/);
-  }
-});

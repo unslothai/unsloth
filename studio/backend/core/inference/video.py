@@ -31,6 +31,7 @@ family's official base repos, or a local path the user explicitly picked.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import collections
 import functools
@@ -232,6 +233,8 @@ from .diffusion_memory import (
     snapshot_device_memory,
     start_background_pins,
     stop_background_pins,
+    trim_host_heap_after_pins,
+    trim_host_heap_after_video_load,
 )
 from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
@@ -431,6 +434,8 @@ from .video_minimax_h3 import (
     fit_h3_reference_image,
     h3_conditioning_mode,
     h3_denoiser_component,
+    h3_keyframe_canvas,
+    h3_start_shape_enabled,
     h3_transformer_resident_gb,
     h3_transformer_task,
 )
@@ -3070,6 +3075,20 @@ def _ltx25_dev_load(
     if kind == "pipeline":
         return ltx25_is_dev(display_repo_id, repo_id)
     return ltx25_is_dev(gguf_filename, repo_id)
+
+
+def _ltx25_refines(fam: Any, kind: Optional[str], loras: Any) -> bool:
+    if getattr(fam, "name", None) != "ltx-2.5" or kind != "gguf" or not loras:
+        return False
+    from .video_ltx25 import dev_refine_lora
+    return dev_refine_lora(loras)
+
+
+def _suggested_video_lora(state: Any) -> Optional[str]:
+    if getattr(getattr(state, "family", None), "name", None) != "ltx-2.5":
+        return None
+    from .video_ltx25 import suggested_lora
+    return suggested_lora(state)
 
 
 def _stop_ltx25_encoder(client: Any) -> None:
@@ -8444,6 +8463,9 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         key["loras"] = "|".join(sorted(loras)) + (
             "" if video_lora.baked_lora_names(pipe) else "|off"
         )
+        from .video_ltx25 import dev_two_pass
+        if dev_two_pass(pipe):
+            key["passes"] = "2"
     return key
 
 
@@ -10063,7 +10085,7 @@ class VideoBackend:
                 kwargs.get("gguf_filename"),
                 kwargs["repo_id"],
                 kwargs.get("display_repo_id"),
-            )
+            ) and not _ltx25_refines(fam, kind, video_lora.active_specs(kwargs.get("loras")))
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
@@ -13130,8 +13152,9 @@ class VideoBackend:
             return video_sd_cpp.download_plan(fam, repo_id, gguf_filename, hf_token = hf_token)
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
-        # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
-        ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+        ltx25_dev = _ltx25_dev_load(
+            fam, kind, gguf_filename, repo_id, display_repo_id
+        ) and not _ltx25_refines(fam, kind, video_lora.active_specs(loras))
         if allow_device_probe and self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -14622,7 +14645,8 @@ class VideoBackend:
             repo_id if kind == "pipeline" else base,
             allow_hub = not local_files_only,
             token = hf_token,
-            dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id),
+            dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            and not _ltx25_refines(fam, kind, baked_loras),
         )
         mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
         # The bf16 size entry overstates a hosted fp8 text encoder, so scale its budget.
@@ -15254,14 +15278,16 @@ class VideoBackend:
             )
 
         ltx25_client = None
-        ltx25_dev = False
+        ltx25_dev = ltx25_refine = False
         ltx25_encoder_on_card = False
 
         def _start_ltx25_encoder() -> None:
             nonlocal ltx25_client, ltx25_encoder_on_card
             from .video_ltx25 import (
                 encoder_resident_for_plan,
+                encoder_weights_mib,
                 ltx25_te_quant_scheme,
+                server_weights_mib,
                 start_text_encoder,
             )
 
@@ -15297,6 +15323,8 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                server_weights_mib = server_weights_mib(plan),
+                encoder_weights_mib = encoder_weights_mib(plan),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.
@@ -15310,6 +15338,7 @@ class VideoBackend:
 
         if fam.name == "ltx-2.5":
             ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            ltx25_refine = ltx25_dev and _ltx25_refines(fam, kind, baked_loras)
             _start_ltx25_encoder()
 
         from .ltx2_import_compat import ensure_ltx2_pipelines_importable, is_ltx2_pipeline_class
@@ -15464,6 +15493,13 @@ class VideoBackend:
                     "video.denoiser_prequant: no pre-quantized denoiser was seeded; re-planning "
                     "memory at the dense bf16 DiT size"
                 )
+                if ltx25_client is not None and not ltx25_encoder_moves:
+                    from .video_ltx25 import encoder_counts_on_the_server
+
+                    # It was told the INT8 weights, and the full-size ones come now.
+                    if encoder_counts_on_the_server(ltx25_client, str(device)):
+                        _stop_ltx25_encoder(ltx25_client)
+                        ltx25_encoder_moves = True
                 denoiser_seed_scheme = None
                 denoiser_seed_gb = None
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(settled_te_scale, log = False)
@@ -15620,7 +15656,7 @@ class VideoBackend:
                 fetch_repo = _base_fetch_repo,
                 revision = _base_fetch_revision,
                 local_files_only = local_files_only,
-                ltx25_dev = ltx25_dev,
+                ltx25_dev = ltx25_dev and not ltx25_refine,
             )
         if ltx25_client is not None:
             from .video_ltx25 import LTX25_NONE_COMPONENTS
@@ -15999,6 +16035,7 @@ class VideoBackend:
                 hf_token = hf_token,
                 cache_dir = hub_cache_dir(),
                 local_files_only = local_files_only,
+                refine = ltx25_refine,
             )
 
         if _load_token is not None and _load_token != self._load_token:
@@ -17355,6 +17392,8 @@ class VideoBackend:
         )
         if fam.is_moe:
             defer_late_expert_pins(pipe, (getattr(pipe, "transformer_2", None),), logger)
+        # before the pins: they size themselves by the free RAM
+        trim_host_heap_after_video_load(logger)
         start_background_pins(pipe)
         if baked_loras:
             # Built from merged weights: never written back as a cache of the base model.
@@ -17564,6 +17603,7 @@ class VideoBackend:
                 logger.warning("video.lora_strength: loading the model instead: %s", exc)
                 return False
             video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
             len(files),
@@ -17571,6 +17611,17 @@ class VideoBackend:
             time.monotonic() - start,
         )
         return True
+
+    def _commit_changed_loras(self, state: Any, token: Optional[int]) -> None:
+        """A change in place is a load of its own: load ids and waiting clips tell models apart by the state object."""
+        changed = copy.copy(state)
+        with self._lock:
+            if self._state is state:
+                self._state = changed
+                if self._float_seeds is not None and self._float_seeds[0] is state:
+                    self._float_seeds = (changed, self._float_seeds[1])
+            if self._load_token == token:
+                self._loading = None
 
     @contextlib.contextmanager
     def _between_clips(self, state: Any, token: Optional[int]) -> Any:
@@ -17659,6 +17710,7 @@ class VideoBackend:
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),
@@ -19202,10 +19254,13 @@ class VideoBackend:
                 if block_pinner is not None:
                     while not block_pinner.join(0.25):
                         stop_check()
+                # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
+                freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
                     getattr(pipe, "text_encoder", None),
                     logger = logger,
                     denoiser = getattr(pipe, denoiser_component, None),
+                    freed_heap_mib = freed_mib,
                 )
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
@@ -19386,6 +19441,7 @@ class VideoBackend:
             transformer_quant_engaged or "off",
             text_encoder_quant_engaged or "off",
         )
+        trim_host_heap_after_video_load(logger)
         return self.status()
 
     @staticmethod
@@ -20771,6 +20827,7 @@ class VideoBackend:
                 waited = finish_background_pins(
                     getattr(state, "pipe", None), cancel, include_late = False
                 )
+                trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
@@ -20940,10 +20997,14 @@ class VideoBackend:
                         decide as ltx25_fused_decide,
                         extra_rows_mib as ltx25_fused_extra_mib,
                     )
+                    from .video_ltx25 import dev_two_pass
+
+                    # Only the half-size pass is guided when the distilled LoRA refines.
+                    guided_scale = 2 if dev_two_pass(state.pipe) else 1
                     ltx25_fused = ltx25_fused_decide(
                         state,
-                        width = width,
-                        height = height,
+                        width = width // guided_scale,
+                        height = height // guided_scale,
                         frames = frames,
                         steps = steps,
                         # CFG off has its own verdict key: older verdicts there timed the sound's negative row too.
@@ -21804,10 +21865,10 @@ class VideoBackend:
                 ltx25_render_call = None
                 if fam.name == "ltx-2.5":
                     from .video_ltx2 import ensure_recompile_limit as ltx25_recompile_limit
-                    from .video_ltx25 import render as ltx25_render, stage_steps
+                    from .video_ltx25 import dev_two_pass, render as ltx25_render, stage_steps
 
                     ltx25_dev = bool(getattr(pipe, "_unsloth_ltx25_dev", False))
-                    steps = sum(stage_steps(steps, dev = ltx25_dev))
+                    steps = sum(stage_steps(steps, dev = ltx25_dev, refine = dev_two_pass(pipe)))
                     ltx25_recompile_limit()
 
                     ltx25_image = (
@@ -22589,6 +22650,14 @@ class VideoBackend:
 
         if (width is None or height is None) and first is not None and i2v_pipeline:
             width, height = first_frame_canvas(fam, *first.size)
+        elif (
+            width is None
+            and height is None
+            and fam.keyframes_keep_canvas
+            and (first is not None or last is not None)
+            and h3_start_shape_enabled()
+        ):
+            width, height = h3_keyframe_canvas(first if first is not None else last)
         else:
             default_w, default_h = (
                 fam.resolution_presets[0] if fam.resolution_presets else (768, 512)
@@ -23642,6 +23711,7 @@ class VideoBackend:
                 "model_kind": None,
                 "engine": None,
                 "gguf_variant": None,
+                "gguf_filename": None,
                 "offload_policy": None,
                 "vae_tiling": False,
                 "memory_mode": None,
@@ -23710,6 +23780,7 @@ class VideoBackend:
                 if state.kind == "gguf" and state.gguf_filename
                 else None
             ),
+            "gguf_filename": state.gguf_filename,
             "offload_policy": state.offload_policy,
             "vae_tiling": state.vae_tiling,
             "memory_mode": state.memory_mode,
@@ -23754,6 +23825,7 @@ class VideoBackend:
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "lora_change_in_place": video_lora_swap.offered(state),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
+            "suggested_lora": _suggested_video_lora(state),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),
@@ -23795,6 +23867,8 @@ class VideoBackend:
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
                 "keyframe_keeps_canvas": bool(getattr(fam, "keyframes_keep_canvas", False)),
+                "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
+                or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
                 "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
