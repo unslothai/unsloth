@@ -15979,6 +15979,8 @@ _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 # Native Windows, timed from 10,600 to 11,700 MiB free.
 _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
+# Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
+_QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
@@ -17465,6 +17467,10 @@ def _qwen4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
         and fit_is_effectively_on(cmd, env)
         and _single_device_fit_margin(cmd, env) == _qwen4_windows_lend_fit_target_mib(cmd)
     )
+
+
+def _qwen4_q4_windows_lending_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not _is_qwen4_iq3_xxs(cmd) and _qwen4_windows_lending_prompts(cmd, env)
 
 
 def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -20203,6 +20209,19 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
     ),
     _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        sets = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "384"),),
+        markers = (b"LLAMA_MOE_EXPERTS_AT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+    ),
+    _PinOptIn(
         "LLAMA_MOE_EXPERTS_AT",
         "UNSLOTH_MOE_EXPERTS_AT",
         _LLAMA_LIB_GLOBS,
@@ -20215,6 +20234,18 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
         _LLAMA_LIB_GLOBS,
@@ -20224,6 +20255,18 @@ _PIN_OPT_INS = (
         host = _x86_64_windows,
         free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
         cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_q4_windows_lending_prompts,
+        host = _x86_64_windows,
+        free_mib = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        cuda_sms = frozenset({86, 89}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
@@ -26425,12 +26468,13 @@ class LlamaCppBackend:
         gpu_id: int,
         free_mib: int,
         band: tuple[int, int] = _QWEN4_LONG_CTX_WINDOWS_FREE_MIB,
+        sms: frozenset[int] = _QWEN4_LONG_CTX_WINDOWS_SMS,
     ) -> bool:
         low, high = band
         return (
             _x86_64_windows()
             and low < free_mib <= high
-            and self._single_cuda_gpu_sm(gpu_id) == 120
+            and self._single_cuda_gpu_sm(gpu_id) in sms
             and (self._planned_gpus_host_link([(gpu_id, free_mib)]) or 0.0) >= _PCIE_4_X8_GBPS
         )
 
@@ -64057,6 +64101,7 @@ class LlamaCppBackend:
                             and self._qwen4_windows_lend_card(
                                 *_detected_gpus[0][:2],
                                 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB,
+                                frozenset({120}),
                             )
                         )
                         _prompt_group_now = (

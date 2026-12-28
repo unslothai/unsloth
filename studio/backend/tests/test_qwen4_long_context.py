@@ -394,9 +394,10 @@ W12 = {
     "width": 16,
 }
 W12_40 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")}
+W12_30 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6")}
 
 
-def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
+def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
     iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|" for q in ("iq3xxs", "q4kxl"))
     grow = {
         "w50": W12,
@@ -404,11 +405,14 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
         "desktop": {**W12, "free_mib": 11520},
         "busy": {**W12, "free_mib": 11000},
         "least": {**W12, "free_mib": 10600},
+        "w40": W12_40,
+        "w40_busy": {**W12_40, "free_mib": 11000},
+        "w30": W12_30,
+        "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
         "full": {**W12, "free_mib": 10599},
-        "w40": W12_40,
-        "w40_busy": {**W12_40, "free_mib": 11000},
+        "w40_full": {**W12_40, "free_mib": 10599},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -468,11 +472,14 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
             "LLAMA_KV_LEND_SHRINK_FIRST": "1",
             "LLAMA_KV_LEND_STEP": "8192",
             "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
-            "LLAMA_MOE_EXPERTS_AT": "1",
-            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-            "LLAMA_MOE_PROMPT_CHAIN": "1",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
         }
+        if cell.startswith(q4) or not name.startswith(("w40", "w30")):
+            want |= {
+                "LLAMA_MOE_EXPERTS_AT": "1",
+                "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+                "LLAMA_MOE_PROMPT_CHAIN": "1",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+            }
         assert new == want, cell
         retry = row["retry_argv"]
         assert _flag(retry, "-c") == "32768", cell
