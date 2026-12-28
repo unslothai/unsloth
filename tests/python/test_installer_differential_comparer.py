@@ -1350,11 +1350,9 @@ def test_a_default_branch_run_gets_a_distinct_base() -> None:
 @pytest.mark.parametrize(
     "ref, moved_on, want",
     [
-        # The schedule and a run started by hand on main.
         ("refs/heads/main", False, "previous"),
         ("refs/heads/main", True, "previous"),
         ("refs/heads/feature", False, "previous"),
-        # A branch without commits of its own: nothing to compare.
         ("refs/heads/feature", True, None),
     ],
 )
