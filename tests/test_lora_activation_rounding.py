@@ -220,6 +220,19 @@ def test_answers_read_the_rounded_input(args, rows):
         assert fast_linear_forward(block.q_proj, x, out = out) is out and close(out.float(), want)
 
 
+@pytest.mark.parametrize("name", FUSED)
+def test_answers_pass_gradients_and_tangents_straight_through(name):
+    block, plain, x = lora_block(FUSED[name]), lora_block("plain"), data()
+    _, want = run(lambda b, v: b.q_proj(v), plain, x)
+    _, got = run(lambda b, v: fast_linear_forward(b.q_proj, v), block, x)
+    assert close(got["x"], want["x"])
+    tangent = torch.ones_like(x)
+    with torch.no_grad(), torch.autograd.forward_ad.dual_level():
+        dual = torch.autograd.forward_ad.make_dual(x.detach(), tangent)
+        out = torch.autograd.forward_ad.unpack_dual(fast_linear_forward(block.q_proj, dual)).tangent
+        assert close(out.float(), plain.q_proj(tangent).float())
+
+
 @pytest.mark.parametrize("args", ["plain", None])
 def test_other_models_get_the_same_kernel_arguments(args, monkeypatch):
     seen = []

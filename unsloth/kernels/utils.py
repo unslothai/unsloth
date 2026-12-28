@@ -26,7 +26,7 @@ from ..bnb_availability import native_kernels_ready
 from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
-from .input_rounding import apply_rounding, shared_input_rounding
+from .input_rounding import apply_rounding_straight_through, shared_input_rounding
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
 from .fp8 import _fp8_add_pays, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
@@ -2829,7 +2829,7 @@ def fast_linear_forward(
         flat = X.reshape(-1, in_dim)
         XA = None if lora_A is None else torch_matmul(flat, lora_A.to(X.dtype).t())
         result = matmul_lora(
-            apply_rounding(rounding, flat),
+            apply_rounding_straight_through(rounding, flat),
             W,
             W_quant,
             lora_A,

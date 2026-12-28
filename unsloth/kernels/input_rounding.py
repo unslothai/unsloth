@@ -7,6 +7,7 @@ import torch
 
 __all__ = [
     "apply_rounding",
+    "apply_rounding_straight_through",
     "input_rounding",
     "keep_rounding_forward",
     "mlp_input_rounding",
@@ -185,6 +186,14 @@ class _StraightThrough(torch.autograd.Function):
     def backward(ctx, grad):
         return grad, None
 
+    @staticmethod
+    def jvp(ctx, tangent, _):
+        return tangent
+
+
+def apply_rounding_straight_through(how, x):
+    return _StraightThrough.apply(x, how)
+
 
 def round_input(base, x):
     rounding = input_rounding(base)
@@ -195,7 +204,7 @@ def round_input(base, x):
         return forward.forward_quantize(
             base, x, "input", base.quantization_scheme.input_activations
         )
-    return _StraightThrough.apply(x, rounding)
+    return apply_rounding_straight_through(rounding, x)
 
 
 def rounds_output(module):
