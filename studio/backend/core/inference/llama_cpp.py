@@ -16719,7 +16719,7 @@ def _card24_fit_target_argv(
         return None
     # Below 22 GiB only a card that was timed there: an RTX 4090 (it has the step kernels) or an RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
-    free = _QWEN4_24GB_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
+    free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
     want = _CARD24_DFLASH_FIT_TARGET_MIB
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
     have_free = free_mib[0] if len(free_mib or ()) == 1 else 0
@@ -17637,7 +17637,7 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-_QWEN4_24GB_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
+_QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
@@ -19215,7 +19215,7 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
 
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
-    (frozenset({89}), _QWEN4_24GB_FREE_MIB, _qwen4_step_kernels_24gb),
+    (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_step_kernels_24gb),
     (
         frozenset({89}),
         (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
@@ -19807,9 +19807,9 @@ _PIN_OPT_INS = (
         )
         for sm, free, when in (
             (89, _KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
-            (89, _QWEN4_24GB_FREE_MIB, _qwen4_prompts_24gb_desktop),
+            (89, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
             (86, _KV_LEND_FREE_MIB_24, _qwen4_prompts_24gb_sm86),
-            (86, _QWEN4_24GB_FREE_MIB, _qwen4_prompts_24gb_desktop_sm86),
+            (86, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop_sm86),
         )
     ),
     _PinOptIn(
@@ -20938,8 +20938,8 @@ _PIN_OPT_INS = (
         )
         for sms, free, when in (
             (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
-            (frozenset({89}), _QWEN4_24GB_FREE_MIB, _qwen4_copy_drafts_desktop),
-            (frozenset({86}), _QWEN4_24GB_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
+            (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
+            (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
     ),
 )
@@ -45734,6 +45734,19 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
+        self._card24_sm86 = (
+            _arch in _QWEN4_ARCHS
+            and margin is None
+            and _x86_64_linux()
+            and not _is_wsl()
+            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and _pin_backend() == "cuda"
+            and _pin_cuda_sm() == 86
+        )
+        if not self._card24_sm86:
+            # Without the reserve the longer drafts do not fit beside a desktop.
+            alone = (_qwen4_prompts_24gb_desktop_sm86, _qwen4_copy_drafts_desktop_sm86)
+            rows = tuple(r for r in rows if r.when not in alone)
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -45787,15 +45800,6 @@ class LlamaCppBackend:
             cuda_sm = _pin_cuda_sm,
             link_gbps = _pin_link_gbps,
             table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
-        )
-        self._card24_sm86 = (
-            _arch in _QWEN4_ARCHS
-            and margin is None
-            and _x86_64_linux()
-            and not _is_wsl()
-            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
-            and _pin_backend() == "cuda"
-            and _pin_cuda_sm() == 86
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None

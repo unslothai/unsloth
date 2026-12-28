@@ -26,6 +26,7 @@ def plans(tmp_path_factory):
     profiles = {f"{n}_{free}": card(n, free) for n in CARDS for free in FREE}
     profiles.update({f"3090_{free}": card("3090", free) for free in (22900, 23200, 23551)})
     profiles["3090_typed"] = card("3090", 23200, extra_args = ["--fit-target", "1100"])
+    profiles["3090_low_typed"] = card("3090", 22200, extra_args = ["--fit-target", "1100"])
     profiles["3090_64k"] = card("3090", 21000)
     profiles["4090_64k"] = card("4090", 21000)
     profiles["4090_wsl"] = card("4090", 22200, wsl = True)
@@ -60,7 +61,9 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
     assert all(k in _env(row) for k in STEP)
 
 
-@pytest.mark.parametrize("cell", ["4090_20992", "3090_64k", "iq3", "win", "4090_wsl", "3090_wsl"])
+@pytest.mark.parametrize(
+    "cell", ["4090_20992", "3090_64k", "3090_low_typed", "iq3", "win", "4090_wsl", "3090_wsl"]
+)
 def test_other_launches_do_not_move(plans, cell):
     env = _env(plans[cell])
     assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
@@ -123,3 +126,15 @@ def test_a_free_3090_and_a_typed_target_do_not_move(plans):
     assert H.flag(full[2], "--fit-target") == "1344" and "LLAMA_KV_LEND" in _env(full)
     assert H.flag(typed[2], "--fit-target") == "1100"
     assert "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB" not in _env(typed)
+
+
+def test_a_3090_without_the_reserve_keeps_its_old_launch(tmp_path):
+    H.needs_fork()
+    cid = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|off"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "free_mib": 22200, "width": 16}
+    env = {"LAUNCH_PLAN_RELEASE": "1"}
+    off = {"UNSLOTH_MEASURED_RESERVE": "0"}
+    (rows,) = H.plan_variants(tmp_path, [([cid], off, env)], {"off": card})
+    row = rows[cid]
+    assert H.flag(row[2], "--fit-target") == "1024"
+    assert not {"LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"} & set(_env(row))
