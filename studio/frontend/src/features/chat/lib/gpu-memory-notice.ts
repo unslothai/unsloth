@@ -59,6 +59,7 @@ export function watchGpuMemory(
     turn += 1;
     if (timer !== null) clearTimeout(timer);
     timer = null;
+    // Before 30 s of work the backend still says false if the memory was free between two replies.
     if (now && toldFor !== null) void check(turn);
     else if (now) schedule(FIRST_CHECK_MS);
     else if (watched) void check(turn);
