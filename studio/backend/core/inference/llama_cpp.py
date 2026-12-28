@@ -13723,6 +13723,7 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
 # llama.cpp gives up CUDA graphs, and writes slower, when its own process sees under about 180 MiB free (nvidia-smi shows ~500 more).
 _QWEN4_WIN_GRAPH_ROOM_MIB = 256
+_QWEN4_WIN_F16_GRAPH_ROOM_MIB = 200
 _QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB = 28672
 _QWEN4_WIN_GRAPH_ROOM_ENV = "UNSLOTH_WINDOWS_GRAPH_ROOM"
 # Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
@@ -13829,6 +13830,12 @@ _VULKAN_NVIDIA_SPARE_MIB = 1024
 _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
+
+# "2" uses GPU-only memory: CPU-visible memory, the default, is moved out while the screen is off.
+_VULKAN_APU_GPU_MEMORY_ENV = "GGML_VK_UMA_DEVICE_LOCAL"
+_VULKAN_APU_GPU_MEMORY_SWITCH_ENV = "UNSLOTH_VULKAN_APU_GPU_MEMORY"
+# Measured at 96 GiB of fixed graphics memory; smaller sizes are untested.
+_VULKAN_APU_GPU_MEMORY_MIN_MIB = 16 * 1024
 
 
 # Without a kept shader file, llama.cpp translates the Vulkan shaders again in each start and first answer.
@@ -18202,6 +18209,15 @@ def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
+def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        (_extra_args_n_parallel(cmd, env) or 1) > 1
+        and _planned_without_fit(cmd, env)
+        and not _moe_cache_on(cmd, env)
+        and not _argv_puts_moe_experts_on_cpu(cmd, env)
+    )
+
+
 def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         # With 8-bit K/V little is unused: 8K prompts were 0.98x of the smaller launch with lending, 1.13x without.
@@ -19461,13 +19477,29 @@ _QWEN4_24GB_DESKTOP_LAUNCH = (
 )
 
 
-def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # Timed here with UD-Q4_K_XL only.
+def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
-        not _is_qwen4_iq3_xxs(cmd)
-        and env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
-        and _qwen4_step_kernels(cmd, env)
+        _extra_args_requests_mtp(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
     )
+
+
+def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if _is_qwen4_iq3_xxs(cmd):
+        # Not timed beside the prompt chain, nor under WSL2.
+        timed = (
+            not _is_wsl()
+            and _lends_kv(env)
+            and env.get(_KV_LEND_KEEP_ENV) == "2"
+            and "LLAMA_MOE_PROMPT_CHAIN" not in env
+            and _qwen4_iq3_12gb_mtp_launch(cmd, env)
+        )
+    else:
+        timed = env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
+    return timed and _qwen4_step_kernels(cmd, env)
 
 
 _QWEN4_STEP_CARDS = (
@@ -19501,11 +19533,11 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows: only UD-Q4_K_XL with 8-bit K/V (16-bit: 0.64x).
+    # 16-bit K/V passes here; the launch plan drops the step kernels unless _qwen4_f16_graph_room is set (0.64x without it).
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        or _effective_main_cache_types(cmd, env) not in (("q8_0", "q8_0"), ("f16", "f16"))
     ):
         return False
     return (
@@ -19535,7 +19567,7 @@ def _qwen4_projections_beside_selection(
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return selection(cmd, env) and (
         not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
-        or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
+        or (sys.platform != "win32" and ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
     )
 
 
@@ -20131,7 +20163,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = _ONE_PASS_SETS,
         cuda_sms = frozenset({120}),
-        max_link_gbps = -1.0,  # off by itself: other replies than without it. Timed up to _SLOW_LINK_MAX_GBPS
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
     *(
@@ -21355,6 +21387,17 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = _QWEN4_4090_FREE_MIB,
         cuda_sms = frozenset({89}),
+    ),
+    # The mask over the whole chat memory took up to 1.8 GB a step; 64 covers four chats with 7 drafts.
+    _PinOptIn(
+        "LLAMA_QSA_ALLFIT_MAX_TOKENS",
+        "UNSLOTH_QSA_ALLFIT_LIMIT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _several_chats_whole_on_the_card,
+        value = "64",
+        single_gpu = False,
+        gpu_only = True,
     ),
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
@@ -26560,6 +26603,27 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
             return False
+
+    def _qwen4_windows_f16_step_kernels(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        gpu: tuple[int, int],
+        cache_type_kv: Optional[str],
+    ) -> bool:
+        low, high = _QWEN4_STEP_RTX50_FREE_MIB
+        model = os.path.basename(model_path or "").lower()
+        return (
+            _x86_64_windows()
+            and (cache_type_kv or "f16").lower() == "f16"
+            and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+            and low < gpu[1] <= high
+            and _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off"
+            and self._single_cuda_gpu_sm(gpu[0]) == 120
+            and _lib_reads_env(
+                _llama_lib_dir(binary), _GGML_CUDA_LIB_GLOBS, "GGML_CUDA_QSA_STEP_SELECT"
+            )
+        )
 
     def _qwen4_windows_lend_card(
         self,
@@ -44966,6 +45030,29 @@ class LlamaCppBackend:
             for r in rows
         )
 
+    def _windows_apu_gpu_memory(
+        self, env: Mapping[str, str], binary: Optional[str], model_path: Optional[str]
+    ) -> bool:
+        if (
+            sys.platform != "win32"
+            or not (binary and model_path)
+            or _VULKAN_APU_GPU_MEMORY_ENV in env
+            or _moe_switch(_VULKAN_APU_GPU_MEMORY_SWITCH_ENV) == "off"
+        ):
+            return False
+        try:
+            if not _lib_reads_env(
+                _llama_lib_dir(binary), ("ggml-vulkan.dll",), _VULKAN_APU_GPU_MEMORY_ENV
+            ) or not self._vulkan_targets_are_amd_igpus(binary):
+                return False
+            fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
+            return fixed_mib >= _VULKAN_APU_GPU_MEMORY_MIN_MIB and fixed_mib > (
+                self._gguf_read_bytes(model_path) / 1024**2
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Vulkan APU memory: could not read this PC: %s", e)
+            return False
+
     def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
         """Key for one --ctx-checkpoints 0 respawn: Windows Vulkan AMD dGPU with checkpoints on crashed before any reply."""
         code = getattr(proc, "returncode", None)
@@ -46280,8 +46367,13 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
             )
-        if getattr(self, "_n_layers", None) and self._partially_offloads_layers(
-            cmd, _env, fit_implies_partial = False
+        if (
+            sys.platform == "win32"
+            and not getattr(self, "_qwen4_f16_graph_room", False)
+            and _effective_main_cache_types(cmd, _env) == ("f16", "f16")
+        ) or (
+            getattr(self, "_n_layers", None)
+            and self._partially_offloads_layers(cmd, _env, fit_implies_partial = False)
         ):
             whole = {*_QWEN4_STEP_RTX50_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
             rows = tuple(
@@ -48448,6 +48540,7 @@ class LlamaCppBackend:
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                self._qwen4_f16_graph_room = False
                 _gemma_pair = False
                 _gemma_resident_draft_ub = None
                 _gemma_ctx_before = 0
@@ -56501,9 +56594,14 @@ class LlamaCppBackend:
                             _QWEN4_WIN_GRAPH_ROOM_MIB
                             if _sysmem_fallback  # Windows CUDA only
                             and _res_arch == "qwen4exp"
-                            and _qwen4_vk_quant(gguf_path or model_path) == "q4"
-                            and (cache_type_kv or "").lower() == "q8_0"
                             and len(_res_on) == 1
+                            and _qwen4_vk_quant(gguf_path or model_path) == "q4"
+                            and (
+                                (cache_type_kv or "").lower() == "q8_0"
+                                or self._qwen4_windows_f16_step_kernels(
+                                    binary, gguf_path or model_path, _res_on[0], cache_type_kv
+                                )
+                            )
                             and not _res_ext_default
                             and not explicit_ctx
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
@@ -56518,6 +56616,11 @@ class LlamaCppBackend:
                             and not _env_switch_off(_QWEN4_WIN_GRAPH_ROOM_ENV)
                             else 0
                         )
+                        _res_f16_room = bool(_res_graph_room_mib) and (
+                            (cache_type_kv or "").lower() != "q8_0"
+                        )
+                        if _res_f16_room:
+                            _res_graph_room_mib = 0
                         _res_before_mib = _res_footprint_mib(0, effective_ctx)
                         if _res_graph_room_mib and (
                             _res_before_mib - _res_footprint_mib(0, int(effective_ctx * 0.95))
@@ -56975,6 +57078,30 @@ class LlamaCppBackend:
                             _res_grows = int(_effective_ubatch or 0) > int(
                                 _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                             )
+                        if _res_f16_room and _res_grows and _res_fits:
+                            _res_full_mib = _res_footprint_mib(0, effective_ctx)
+                            _res_ctx = next(
+                                (
+                                    ctx
+                                    for ctx in range(
+                                        effective_ctx - 256, int(effective_ctx * 0.95), -256
+                                    )
+                                    if _res_full_mib - _res_footprint_mib(0, ctx)
+                                    >= _QWEN4_WIN_F16_GRAPH_ROOM_MIB
+                                ),
+                                None,
+                            )
+                            if _res_ctx is not None:
+                                self._qwen4_f16_graph_room = True
+                                logger.info(
+                                    "Qwen4 on Windows: Auto context %d -> %d leaves room for faster writing "
+                                    "(%s=0 keeps %d).",
+                                    effective_ctx,
+                                    _res_ctx,
+                                    _QWEN4_WIN_GRAPH_ROOM_ENV,
+                                    effective_ctx,
+                                )
+                                effective_ctx = _res_ctx
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
@@ -63653,6 +63780,15 @@ class LlamaCppBackend:
                         "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
                         _vk_kernel_dir,
                         _VULKAN_KERNEL_CACHE_SWITCH_ENV,
+                    )
+
+                if is_vulkan_backend and self._windows_apu_gpu_memory(env, binary, model_path):
+                    env[_VULKAN_APU_GPU_MEMORY_ENV] = "2"
+                    logger.info(
+                        "Vulkan on an AMD integrated GPU: launching with %s=2, so Windows keeps an "
+                        "idle model in graphics memory while the screen is off (%s=off to skip).",
+                        _VULKAN_APU_GPU_MEMORY_ENV,
+                        _VULKAN_APU_GPU_MEMORY_SWITCH_ENV,
                     )
 
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
@@ -80249,6 +80385,7 @@ _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))
 )
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
+_binary_scan.register(("ggml-vulkan.dll",), _env_marker(_VULKAN_APU_GPU_MEMORY_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(

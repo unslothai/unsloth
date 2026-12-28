@@ -3058,6 +3058,7 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
     monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
     monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: (lambda _text: 1))
 
@@ -3343,6 +3344,7 @@ def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
     from core.rag import conversation_archive, embeddings
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
     monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
     monkeypatch.setattr(embeddings, "token_counter", lambda *_a, **_k: (lambda _text: 1))
     monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[0.0]])
