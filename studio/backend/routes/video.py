@@ -951,7 +951,6 @@ async def connected_video_models(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Video models the saved connections can run, each with the settings it takes."""
     from core.inference import hosted_videos
 
     if via_api_key:
@@ -982,7 +981,7 @@ async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
-        # Read again under the guard, with its key, so an edit cannot pair a new address with the old key.
+        # Re-read under the guard: an edit must not pair a new address with the old key.
         config = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if config is None or not config["is_enabled"]:
             raise HTTPException(status_code = 400, detail = "This provider is turned off.")
@@ -1031,7 +1030,6 @@ def _cloud_connect(account: AccountContext, generator: str):
 
 
 def _follow_cloud_videos(account: AccountContext, again: bool = False) -> None:
-    """Also before an account's first order, which can come before the start got to its clips."""
     from core.inference import hosted_video_jobs
     from utils.paths import storage_roots
 
@@ -1202,10 +1200,7 @@ async def generate_video(
     follows it until it starts.
 
     With media auto-switch on, ``model`` names the video model to generate on and is loaded
-    when it is not the resident one.
-
-    ``generator`` names a saved connection's model instead: its provider makes the clip beside any
-    local render, and the same routes follow and stop it by its ``video_id``."""
+    when it is not the resident one."""
     from core.inference import hosted_video_jobs
 
     if request.generator:
@@ -1499,9 +1494,7 @@ async def video_generate_progress(
     preview: bool = Query(False),
 ):
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
-    a successor's progress replaced it (the queue starts the next clip at once). Without it, a clip a
-    connection is making answers while nothing renders here. ``preview``: a visible page keeps the
-    denoise loop producing live previews."""
+    a successor's progress replaced it. Without it, a connection's clip answers while nothing renders here."""
     from core.inference import hosted_video_jobs
 
     account_id = current_account_id()
@@ -1552,7 +1545,6 @@ async def _local_generate_progress(video_id: Optional[str], preview: bool):
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
 async def video_queue_jobs(current_subject: str = Depends(get_current_subject)):
-    """The caller's waiting videos, each with its place and ETA, and the connection clips running for the caller."""
     return await asyncio.to_thread(_own_video_queue)
 
 
@@ -2023,12 +2015,12 @@ async def export_gallery_video(
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
+    """Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if none or unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
         form = await request.form(max_files = 1, max_fields = 4)
-    except Exception:  # noqa: BLE001 -- starlette's own error names its parser
+    except Exception:  # noqa: BLE001
         raise HTTPException(
             status_code = 400, detail = "Send one video file as multipart/form-data."
         ) from None

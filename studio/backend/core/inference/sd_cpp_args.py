@@ -155,7 +155,7 @@ class SdCppClipParams:
     end_img: Optional[str] = None
     strength: Optional[float] = None
     sigmas: tuple[float, ...] = ()
-    # LTX x2 latent upsampler file: ``width`` / ``height`` are then the first pass, half the clip's size.
+    # LTX x2 upscaler: ``width`` / ``height`` are then the half-size first pass.
     hires_upscaler: Optional[str] = None
     hires_sigmas: tuple[float, ...] = ()
     sample_method: Optional[str] = "euler"
@@ -1779,7 +1779,7 @@ def build_clip_request(
     if (params.negative_prompt or "").strip():
         req["negative_prompt"] = strip_lora_tags(params.negative_prompt)
     if files.high_noise_diffusion_model:
-        # -1 splits ``sample_steps`` at the boundary, as sd-cli does; the server's own default adds a full second pass.
+        # -1 splits ``sample_steps`` at the boundary as sd-cli does; the server default adds a full second pass.
         high: dict = {"sample_steps": -1, "guidance": {"txt_cfg": float(_high_noise_cfg(params))}}
         if params.sample_method:
             high["sample_method"] = str(params.sample_method)

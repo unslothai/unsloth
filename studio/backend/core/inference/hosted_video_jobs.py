@@ -72,7 +72,7 @@ class HostedVideoJob:
     ended: bool = False
     held: bool = False
     told: bool = False
-    # Stopped too late (the provider cannot stop it): still followed and saved.
+    # Stopped too late (the provider cannot stop it): still runs and is saved.
     late: bool = False
     lock: Optional[BinaryIO] = field(default = None, repr = False)
     turn: asyncio.Event = field(default_factory = asyncio.Event, repr = False)
@@ -393,7 +393,7 @@ def fetch_again(account_id: str, video_id: str) -> bool:
 
 
 def stop_account(account_id: str, keep: bool = False) -> bool:
-    """From a worker thread. True while a finished clip is being saved: ask again. ``keep``: orders the provider can't stop stay on record."""
+    """From a worker thread. True while a finished clip is saving: ask again. ``keep``: unstoppable orders stay on record."""
     task = next((job.task for job in _open(account_id) if job.task is not None), None)
     if task is None:
         return False
@@ -540,7 +540,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
                 "Studio could not save what it needs to follow this clip, so it was not ordered. "
                 "Check the free disk space."
             )
-        # Not interrupted by a stop: only its answer says which job to stop.
+        # Until the answer there is no handle to cancel by: only the answer names the job.
         job.handle, report = await hosted_videos.submit(job.client, job.spec, job.order)
         _keep_record(job)
         job.phase = "queued"
@@ -568,7 +568,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
         gap, last = min(now - last, _LONGEST_GAP_S), now
         waited += gap
         try:
-            # Also after a stop came too late: a clip that is done by now is paid for, so it is kept.
+            # Still polled after a late stop: a clip done by now is paid for, so it is kept.
             report = await _poll(job)
             unreached = 0.0
             if not report.done:

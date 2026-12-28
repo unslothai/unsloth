@@ -38,7 +38,7 @@ _LTX23_TE = NativeFile(
 )
 _LTX25_REPO = "unsloth/LTX-2.5-GGUF"
 _LTX25_COMPANIONS = (
-    # Carries its own text projection, so no connectors file. Not Google's stock Gemma 4.
+    # Not stock Gemma 4: it carries its own text projection.
     NativeFile("llm", _LTX25_REPO, "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"),
     # The conv decoder: sd.cpp does not implement the release's default diffusion decoder.
     NativeFile("vae", _LTX25_REPO, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),
@@ -136,7 +136,6 @@ def host_device() -> str:
 
 
 def h3_target(target: Any) -> Any:
-    """Without PyTorch, MiniMax-H3 renders on a CUDA or Metal device the host has; otherwise the target is unchanged."""
     device = host_device() if torch_absent() else "cpu"
     return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
 
@@ -317,7 +316,7 @@ def download_plan(
                 entry["checkpoint"] = True
                 if item.filename == gguf_filename:
                     entry["gguf_filename"] = item.filename
-    except Exception as exc:  # noqa: BLE001 -- the load downloads inline when the plan cannot
+    except Exception as exc:  # noqa: BLE001 -- the load then downloads inline
         logger.warning("video.native_download_plan_failed: %s", exc)
         return {
             "entries": [],
@@ -337,7 +336,6 @@ def download_plan(
 
 
 def _chip_memory_mib() -> int:
-    """A lone AMD graphics chip's or card's own memory on Windows, which the computer's total leaves out; 0 elsewhere."""
     try:
         from .llama_cpp import LlamaCppBackend
         own = LlamaCppBackend._igpu_dedicated_memory_bytes(rocm_fallback = False)
@@ -704,7 +702,7 @@ class ClipProgress:
         return True
 
     def _feed_decode(self, line: str, started: float) -> None:
-        """Only a decode in tiles or pieces says how far it is; one in a single piece prints nothing until its end."""
+        """Only tiled or multi-piece decodes report progress; a single piece prints nothing until it ends."""
         if (done := _DECODE_DONE.search(line)) is not None:
             self.decode_s = float(done.group(1))
         self._tiled = self._tiled or _TILED_DECODE.search(line) is not None
@@ -746,9 +744,8 @@ class NativeClipError(RuntimeError):
     """Says to the user what stopped the clip; the engine's own words are its cause."""
 
 
-# Linux resets a Radeon that works on one layer for too long. LTX: a Radeon 8060S decodes up to 1280x704x33 in one piece
-# and loses 1280x704x41; the limit is one latent frame lower. Pieces of 4 latent frames that overlap by one give the same
-# picture (LPIPS 0.001).
+# Linux resets a Radeon busy on one layer too long. An 8060S decodes 1280x704x33 in one piece but loses 1280x704x41;
+# the limit is one latent frame lower. Pieces of 4 latent frames overlapping by one give the same picture (LPIPS 0.001).
 _LTX_ONE_PIECE = 1280 * 704 * 32
 # Wan 2.2 5B: 480x288x25 works, 832x480x25 does not. Windows does not reset the card, and one piece keeps more detail.
 _WAN_5B_ONE_PIECE = 480 * 288 * 28
@@ -963,7 +960,7 @@ def _run_server(
                     request, lost = request_of(_with_smaller_decode(params, runtime)), True
                     restart()
                     continue
-                # Windows ends a killed engine slowly: it still counts as running, but takes no clip any more.
+                # On Windows a killed engine still counts as running but takes no clip.
                 if "connection lost during vid_gen submit" in error and not resent:
                     if slot.restart_for_retry("the engine did not take the clip"):
                         logger.warning(
