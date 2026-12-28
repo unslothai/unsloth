@@ -19261,25 +19261,34 @@ _PROMPT_FREE_FLOORS = (
             _QWEN4_ARCHS,
             quant,
             free,
-            416,
+            floor,
             416,
             launch = (ctx, ubatch, kv, None),
             fit_target = 864,
             hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
         )
-        for quant, free, ctx, ubatch, kv in (
-            (_QWEN4_LONG_CTX_QUANTS[1], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, 32768, 1024, "f16"),
+        for quant, free, ctx, ubatch, kv, floor in (
+            (_QWEN4_LONG_CTX_QUANTS[1], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16", 416),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16", 416),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, 32768, 1024, "f16", 416),
             # llama.cpp's own micro-batch. 39 -> 315 MiB, prompts 1.0 to 1.14x, writing 0.95x.
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, (78000, 98500), None, "q8_0"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, (100000, 122000), 1024, "q8_0"),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, (78000, 98500), None, "q8_0", 416),
+            # After a 32K prompt 376 to 402 MiB are left, and 416 halved the speed of every later prompt.
+            (
+                _QWEN4_LONG_CTX_QUANTS[0],
+                _KV_LEND_FREE_MIB_10,
+                (100000, 122000),
+                1024,
+                "q8_0",
+                320,
+            ),
             (
                 _QWEN4_LONG_CTX_QUANTS[0],
                 (11 * 1024, _KV_LEND_FREE_MIB[1]),
                 (130000, 145000),
                 1024,
                 "q8_0",
+                320,
             ),
         )
     ),
