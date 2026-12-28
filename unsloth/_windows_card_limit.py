@@ -58,16 +58,20 @@ def before_load():
 
 
 def warn_if_too_large(trainer):
-    """Called before each training step: one message, from the second step on, when training needs more than the card."""
+    """Called before each micro-batch: one message, from the second step on, when training needs more than the card."""
     if not _OTHERS:
         return
     peaks = trainer.__dict__.setdefault(_PEAKS, [])
     card = torch.cuda.current_device()
     if len(peaks) > 7 or card not in _OTHERS:
         return
+    # Once per optimizer step: the optimizer's own memory comes with the first one.
+    step = getattr(getattr(trainer, "state", None), "global_step", None)
+    if step is not None and peaks and peaks[-1][2] == step:
+        return
     allocated = torch.cuda.max_memory_allocated(card)
     reserved = torch.cuda.max_memory_reserved(card)
-    peaks.append((allocated, reserved))
+    peaks.append((allocated, reserved, step))
     # A peak that no step raised is the one of loading the model, or of an earlier training.
     if len(peaks) < 3 or allocated <= peaks[0][0]:
         return

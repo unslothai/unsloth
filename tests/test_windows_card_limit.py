@@ -158,6 +158,7 @@ def _messages(
     *,
     windows = True,
     now = None,
+    micro = 0,
 ):
     """now: free and reserved GiB while training; by default the card is full and the cache as large as its peak."""
     state = dict(free = 20.26, reserved = 10, peaks = (0, 0), card = 0)
@@ -177,7 +178,11 @@ def _messages(
     _utils._unsloth_load_begins()
     with caplog.at_level("WARNING", logger = "unsloth"):
         trainer = types.SimpleNamespace()
-        for state["peaks"] in [*run, *run[-1:] * (8 - len(run)), (99, 99), (99, 99)]:
+        for call, state["peaks"] in enumerate(
+            [*run, *run[-1:] * (8 - len(run)), (99, 99), (99, 99)]
+        ):
+            if micro:
+                trainer.state = types.SimpleNamespace(global_step = call // micro)
             state["free"], state["reserved"] = now or (0, state["peaks"][1])
             wcl.warn_if_too_large(trainer)
     return [r.getMessage() for r in caplog.records if "of GPU memory" in r.getMessage()]
@@ -208,6 +213,12 @@ def test_one_message_when_training_needs_more_than_the_card(monkeypatch, caplog,
 )
 def test_only_a_training_that_does_not_fit_is_named(monkeypatch, caplog, case, run, now, count):
     assert len(_messages(monkeypatch, caplog, run, now = now)) == count
+
+
+def test_micro_batches_do_not_use_up_the_eight_steps(monkeypatch, caplog):
+    # The optimizer's memory comes after the first eight micro-batches.
+    run = [(28, 28.3)] + [(29, 29.5)] * 7 + [(30.4, 30.8)] * 9
+    assert len(_messages(monkeypatch, caplog, run, micro = 8)) == 1
 
 
 def test_a_load_past_the_card_leaves_no_negative_reading(monkeypatch):
