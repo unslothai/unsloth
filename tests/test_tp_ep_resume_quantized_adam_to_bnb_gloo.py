@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume real SFTTrainer runs on 2 Gloo CPU ranks (TP / EP) across quantized AdamW backends."""
 
 from __future__ import annotations
 
@@ -33,7 +32,7 @@ from transformers import PreTrainedTokenizerFast, TrainerCallback
 
 assert not torch.cuda.is_available()
 from unsloth.models import fsdp2_native
-from unsloth.models.fsdp2_bnb_optim import _quantize_into
+from unsloth.models.fsdp2_bnb_optim import _quantize_into, _v_floor_module
 from unsloth.models.portable_resume import _is_bnb_adam
 from unsloth.optimizers import adamw_4bit as aw
 
@@ -173,13 +172,14 @@ def trial(dst, src = None, src_layout = None):
                         wrong.append(name)
                     continue
                 if _is_bnb_adam(inner):
-                    # bitsandbytes' own 8-bit blockwise encoding of the saved moment (float32 state copied)
+                    # the loader's 8-bit blockwise encoding of the saved moment (float32 state copied)
                     for i, y in zip("12", saved):
                         target = local(st["state" + i])
                         if target.dtype == torch.uint8:
                             want = torch.empty_like(target)
                             scale = torch.empty_like(local(st["absmax" + i]))
-                            _quantize_into(y.contiguous(), local(st["qmap" + i]), want, scale)
+                            floor = i == "2" and _v_floor_module(p) is not None
+                            _quantize_into(y.contiguous(), local(st["qmap" + i]), want, scale, v_floor = floor)
                             ok = torch.equal(target, want) and torch.equal(local(st["absmax" + i]), scale)
                             codes += 1
                         else:
@@ -304,10 +304,8 @@ def _check(
             assert "error" not in r and r["steps"] == 4, (rank, tag, r)
             assert r["receiver"] == _RECEIVER[tag.split("to")[-1]], (rank, tag, r)
             assert r["exact"] == r["moments"] == moments and not r["wrong"], (rank, tag, r)
-            # the replicated embedding / lm_head (and large shards) really hold 8-bit codes
             assert tag not in codes or r["codes"] >= 4, (rank, tag, r)
         for tag, writer in controls.items():
-            # same optimizer: the resumed run ends bit for bit on the uninterrupted run's weights
             assert res[tag]["end"] == res[writer]["end"], (rank, tag, res[tag], res[writer])
 
 

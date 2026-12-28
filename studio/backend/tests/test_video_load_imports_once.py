@@ -76,3 +76,19 @@ def test_the_checks_before_a_video_load_leave_the_diffusers_import_to_the_load(t
         "MiniMax-H3 needs the Diffusers revision bundled with this Unsloth version. "
         "Reinstall Unsloth dependencies and retry."
     )
+
+
+def test_a_native_load_without_pytorch_asks_nothing_of_diffusers(monkeypatch):
+    from core.inference import video as v
+
+    loads = []
+    monkeypatch.setattr(v.video_sd_cpp, "torch_absent", lambda: True)
+    monkeypatch.setattr(v.video_sd_cpp, "run_load", lambda *a, **k: loads.append(k["fam"].name))
+    monkeypatch.setattr(v, "_assert_diffusers_has", lambda fam: pytest.fail("asked diffusers"))
+    monkeypatch.setattr(v, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    v.VideoBackend().load_pipeline(
+        "unsloth/LTX-2.5-GGUF",
+        gguf_filename = "ltx-2.5-22b-distilled-Q4_K_M.gguf",
+        local_files_only = True,
+    )
+    assert loads == ["ltx-2.5"]

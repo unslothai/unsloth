@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -465,7 +466,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
         {running ? (
           <Button
             variant="outline"
-            className="h-11 text-ui-14"
+            className={MEDIA_STOP_BUTTON}
             disabled={cancelling}
             onClick={() => {
               setCancelling(true);
@@ -477,13 +478,13 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
                 .catch(() => setCancelling(false));
             }}
           >
-            <Spinner className="mr-2 size-4" />
+            <Spinner className="size-4" />
             {cancelling ? "Stopping..." : "Cancel"}
           </Button>
         ) : (
           <Button
             variant="primary"
-            className="h-11 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+            className={MEDIA_GO_BUTTON}
             disabled={!source || !prompt.trim() || submitting || previewing || unavailable}
             onClick={() => void submit()}
           >
