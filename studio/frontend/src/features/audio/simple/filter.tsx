@@ -32,6 +32,13 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
 import { members } from "./clip-list";
+import {
+  type Example,
+  deleteExamples,
+  downloadExamples,
+  exampleKey,
+  exampleKeys,
+} from "./examples";
 import { usePlainArt } from "./look";
 import type { PageTool } from "./tools";
 
@@ -152,7 +159,10 @@ export function SimpleFilterMenu({
   );
 }
 
-export function SelectedClips({ shown }: { shown: readonly LibraryItem[] }) {
+export function SelectedClips({
+  shown,
+  examples,
+}: { shown: readonly LibraryItem[]; examples: readonly Example[] }) {
   const picked = useCreateView((state) => state.picked);
   const setPicked = useCreateView((state) => state.setPicked);
   const items = useLibraryStore((state) => state.items);
@@ -164,7 +174,8 @@ export function SelectedClips({ shown }: { shown: readonly LibraryItem[] }) {
         .flatMap((item) => [...members(item, items)]),
     [shown, picked.ids, items],
   );
-  const count = shown.filter(({ id }) => picked.ids.has(id)).length;
+  const lent = examples.filter((one) => picked.ids.has(exampleKey(one)));
+  const count = shown.filter(({ id }) => picked.ids.has(id)).length + lent.length;
   const allFavorite = ticked.length > 0 && ticked.every(({ id }) => favorites.has(id));
   const { on } = picked;
   useEffect(() => {
@@ -181,30 +192,45 @@ export function SelectedClips({ shown }: { shown: readonly LibraryItem[] }) {
     <StripSelectionBar
       place="w-full"
       count={count}
-      allSelected={shown.length > 0 && count === shown.length}
+      allSelected={count > 0 && count === shown.length + examples.length}
       allFavorite={allFavorite}
       busy={false}
       selecting={false}
       onSelectAll={() =>
-        setPicked({ on: true, ids: new Set(shown.map(({ id }) => id)), anchor: null })
+        setPicked({
+          on: true,
+          ids: new Set([...shown.map(({ id }) => id), ...exampleKeys(examples)]),
+          anchor: null,
+        })
       }
       onSelectNone={() => setPicked({ ...NO_SELECTION, on: true })}
-      onFavorite={() =>
-        void setFavorites(
-          ticked.map(({ id }) => id),
-          !allFavorite,
-        )
+      onFavorite={
+        ticked.length > 0
+          ? () =>
+              void setFavorites(
+                ticked.map(({ id }) => id),
+                !allFavorite,
+              )
+          : null
       }
-      onDownload={() => void downloadLibraryItems(ticked)}
-      onArchive={() => {
-        void archiveFromWall(
-          ticked,
-          useSettingsDialogStore.getState().openArchivedMedia,
-        );
-        done();
+      onDownload={() => {
+        if (ticked.length > 0) void downloadLibraryItems(ticked);
+        void downloadExamples(lent);
       }}
+      onArchive={
+        ticked.length > 0
+          ? () => {
+              void archiveFromWall(
+                ticked,
+                useSettingsDialogStore.getState().openArchivedMedia,
+              );
+              done();
+            }
+          : null
+      }
       onDelete={() => {
-        void deleteFromWall(ticked);
+        if (ticked.length > 0) void deleteFromWall(ticked);
+        deleteExamples(lent);
         done();
       }}
       onClose={done}

@@ -17,7 +17,7 @@ import type { RecordPage, RecordStep } from "../records/record-page";
 import { recordTitle } from "../records/use-record";
 import { ClipDetails } from "./clip-details";
 import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
-import { Examples } from "./examples";
+import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
 import { LINK, PAGE_TITLE, SOFT } from "./look";
@@ -156,7 +156,11 @@ export function SimplePage({
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
   const found = useMemo(() => clipsFound(mine, query), [mine, query]);
-  const anyClips = mine.length > 0;
+  const lent = useExamples(
+    tool,
+    listed && status === "ready" && made.length === 0 && waiting.length === 0,
+  );
+  const anyClips = mine.length > 0 || lent.examples.length > 0;
   useEffect(() => useSimpleFilter.setState({ anyClips }), [anyClips]);
   const open =
     viewing && !picking
@@ -260,7 +264,7 @@ export function SimplePage({
                       </button>
                     </div>
                   ) : status === "ready" ? (
-                    <Examples tool={tool} onUse={onUse} />
+                    <Examples {...lent} onUse={onUse} />
                   ) : status === "error" ? (
                     <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[20px] bg-wash-4 p-4">
                       <p className="flex-1 text-ui-14 text-muted-foreground">
@@ -288,7 +292,7 @@ export function SimplePage({
         )}
       >
         <div className="@container/list flex flex-col items-center gap-3 px-4 pb-4">
-          {listed && <SelectedClips shown={found} />}
+          {listed && <SelectedClips shown={found} examples={lent.examples} />}
           <Player onOpen={(item) => onView(item.id)} />
         </div>
       </div>

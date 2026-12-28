@@ -260,7 +260,7 @@ export function StripSelectionBar({
   selecting: boolean;
   onSelectAll: () => void;
   onSelectNone: () => void;
-  onFavorite: () => void;
+  onFavorite: (() => void) | null;
   onDownload: () => void;
   onArchive: (() => void) | null;
   onDelete: () => void;
@@ -288,8 +288,8 @@ export function StripSelectionBar({
       <BarButton
         icon={StarPointedIcon}
         label={allFavorite && count > 0 ? "Unfavorite" : "Favorite"}
-        disabled={off}
-        onClick={onFavorite}
+        disabled={off || !onFavorite}
+        onClick={() => onFavorite?.()}
       />
       <BarButton icon={Download01Icon} label="Download" disabled={off} onClick={onDownload} />
       <BarButton icon={ArchiveIcon} label="Archive" disabled={off || !onArchive} onClick={() => onArchive?.()} />

@@ -161,7 +161,7 @@ export function stopLibraryAudioUnlessShown(shown: ReadonlySet<string>): void {
 
 export function stopLibraryAudioOf(ids: readonly string[]): void {
   const { track } = state;
-  if (ids.some((id) => id === track?.item?.id || track?.layers?.some((part) => part.id === id)))
+  if (ids.some((id) => id === track?.id || id === track?.item?.id || track?.layers?.some((part) => part.id === id)))
     stopLibraryAudio();
 }
 

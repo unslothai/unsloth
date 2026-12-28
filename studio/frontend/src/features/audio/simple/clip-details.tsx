@@ -32,6 +32,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import { WallTileMenu } from "@/features/create";
+import { deleteFromWall } from "@/features/create/wall-actions";
 import { leaving } from "@/features/create/wall-items";
 import type { LibraryItem } from "@/features/library/api";
 import {
@@ -48,6 +49,7 @@ import {
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { prefersReducedMotion } from "@/features/settings";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
@@ -370,6 +372,15 @@ export function ClipDetails({
           onSeek={jump}
           onStart={() => !loaded && void playTrack(track)}
           page={page}
+          onDelete={
+            alone
+              ? undefined
+              : (part) => {
+                  const next = members.find(({ id }) => id !== part.id);
+                  if (part.id === item.id && next) onOpenItem(next.id);
+                  void deleteFromWall([part]);
+                }
+          }
         />
       ) : (
         <div className="flex items-center gap-4">
@@ -481,6 +492,7 @@ function Lanes({
   onSeek,
   onStart,
   page,
+  onDelete,
 }: {
   members: readonly LibraryItem[];
   loaded: boolean;
@@ -490,6 +502,7 @@ function Lanes({
   onSeek: (seconds: number) => void;
   onStart: () => void;
   page: RecordPage;
+  onDelete?: (part: LibraryItem) => void;
 }) {
   const playback = usePlayback();
   const quiet = loaded ? playback.quiet : new Set<string>();
@@ -534,6 +547,7 @@ function Lanes({
               setQuiet(new Set(isAlone(part.id) ? [] : others(part.id)));
             }}
             steps={page.partSteps?.(part, null) ?? []}
+            onDelete={onDelete && (() => onDelete(part))}
           />
         ))}
       </ul>
@@ -557,6 +571,7 @@ function Part({
   alone,
   onAlone,
   steps,
+  onDelete,
 }: {
   part: LibraryItem;
   off: boolean;
@@ -570,6 +585,7 @@ function Part({
   alone: boolean;
   onAlone: () => void;
   steps: readonly RecordStep[];
+  onDelete?: () => void;
 }) {
   const sound = useItemSound(part);
   const name = stemLabel(part.audio?.role ?? "");
@@ -622,6 +638,19 @@ function Part({
               {label}
             </button>
           ))}
+          {onDelete && (
+            <button
+              type="button"
+              onClick={() => {
+                setMore(false);
+                onDelete();
+              }}
+              className={cn(LANE_ITEM, "text-destructive")}
+            >
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
+              Delete
+            </button>
+          )}
         </PopoverContent>
       </Popover>
     </PartLane>

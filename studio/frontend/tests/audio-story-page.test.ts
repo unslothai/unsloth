@@ -88,7 +88,6 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "react/jsx-runtime": jsxRuntime,
     "@hugeicons/core-free-icons": looks,
     "@hugeicons/react": { HugeiconsIcon: "Icon" },
-    "radix-ui": { Dialog: { Root: "Dialog", Portal: "Portal", Content: "Content", Title: "Title", Close: "Close" } },
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
     "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }) },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
@@ -133,6 +132,7 @@ const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam",
 
 async function page(text: string) {
   Object.assign(globalThis, {
+    document: { activeElement: null },
     ResizeObserver: class {
       observe() {}
       disconnect() {}
@@ -151,7 +151,7 @@ async function page(text: string) {
     onMade: () => undefined,
   }));
   await view.settle();
-  view.find("Content")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null });
+  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined });
   await view.settle();
   const buttons = (label: string) => view.find("button").filter(({ props }) => [props.children].flat().join("") === label);
   const press = async (label: string) => {

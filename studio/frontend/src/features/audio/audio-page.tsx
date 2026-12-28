@@ -2439,13 +2439,17 @@ export function AudioPage({
   const openTool = (id: string) => {
     useCreateView.getState().setFavorites(false);
     if (id === VOICES) {
-      if (transitionWorkflow("speak")) setVoicesOpen(true);
+      if (transitionWorkflow("speak")) {
+        setStoryOpen(null);
+        setVoicesOpen(true);
+      }
       setViewing(null);
       return;
     }
     const next = isJob(id) ? JOB_WORKFLOW[id] : (id as AudioWorkflowId);
     if (!transitionWorkflow(next, isJob(id) ? id : null)) return;
     setVoicesOpen(false);
+    setStoryOpen(null);
     if (next === "music")
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
     setViewing(null);
@@ -3193,11 +3197,8 @@ export function AudioPage({
                 />
               )}
           </CreateHeader>
-          {active && storyOpen && (
-            <div className="relative -mt-(--create-top) flex min-h-0 flex-1 flex-col">{story}</div>
-          )}
           <SettingsSlot.Provider value={settingsSlot}>
-            <div className={cn("relative flex min-h-0 w-full min-w-0 flex-1", storyOpen !== null && "hidden")}>
+            <div className="relative flex min-h-0 w-full min-w-0 flex-1">
             <div
               className={cn(
                 "relative flex min-h-0 min-w-0 flex-1 flex-col",
@@ -3205,8 +3206,11 @@ export function AudioPage({
               )}
             >
               <ToolRail {...tools} menuKey="audioToolMenu" docked={false} dataTour="audio-mode" />
+              {active && storyOpen && (
+                <div className="mt-(--create-top) flex min-h-0 flex-1 flex-col pl-[var(--rail-end,0px)]">{story}</div>
+              )}
               {wallOpen && (
-                <div className="flex min-h-0 flex-1 flex-col [--create-dock-height:4rem]">
+                <div className={cn("flex min-h-0 flex-1 flex-col [--create-dock-height:4rem]", storyOpen && "hidden")}>
                   <MediaWall
                     active={active}
                     kind="audio"
@@ -3218,7 +3222,7 @@ export function AudioPage({
                   <WallViewer active={active} kind="audio" />
                 </div>
               )}
-              <div className={wallOpen ? "hidden" : "contents"}>
+              <div className={wallOpen || storyOpen ? "hidden" : "contents"}>
               <SimplePage
                 tool={pageTool}
                 favorite={favoritesOpen}
@@ -3284,7 +3288,7 @@ export function AudioPage({
                 {stageShown ? transcribeAnnouncement : announcement}
               </output>
             </div>
-            {settingsPanel}
+            <div className={storyOpen ? "hidden" : "contents"}>{settingsPanel}</div>
             </div>
           </SettingsSlot.Provider>
         </div>

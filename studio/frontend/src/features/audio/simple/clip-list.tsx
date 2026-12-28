@@ -6,7 +6,6 @@ import {
   Cancel01Icon,
   CleanIcon,
   Download01Icon,
-  Tick02Icon,
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -43,14 +42,15 @@ import { useElapsed } from "../records/clock";
 import { type SimpleTool, isDesigned, toolOf } from "./jobs";
 import {
   ANY_WAY,
+  ArtPlay,
   type ArtSize,
   Cover,
   IconTile,
   LIST_HEAD,
   MENU_BUTTON,
-  PlayMark,
   ROW,
   RowEnd,
+  RowTick,
   SOFT,
   SmallButton,
   Voice,
@@ -345,34 +345,15 @@ function ClipRow({
             })}
         className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
-      {ticked !== null && (
-        <span
-          aria-hidden={true}
-          className={cn(
-            "pointer-events-none grid size-5 shrink-0 place-items-center rounded-full border-[1.5px] [&_svg]:size-3.5",
-            ticked ? "border-foreground bg-foreground text-background" : "border-muted-foreground/50",
-          )}
-        >
-          {ticked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} />}
-        </span>
-      )}
-      <button
-        type="button"
+      {ticked !== null && <RowTick ticked={ticked} />}
+      <ArtPlay
+        playing={playing}
+        title={title}
+        shows={!says}
         onClick={() => void toggleTrack(track)}
-        aria-label={`${playing ? "Pause" : "Play"} ${title}`}
-        title={playing ? "Pause" : "Play"}
-        className="group/play relative grid cursor-pointer place-items-center rounded-[15px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         <ClipArt item={item} size={44} />
-        <PlayMark
-          playing={playing}
-          className={cn(
-            "group-hover/row:opacity-100 group-focus-visible/play:opacity-100",
-            !says && "pointer-coarse:opacity-100",
-            playing ? "opacity-100" : "opacity-0",
-          )}
-        />
-      </button>
+      </ArtPlay>
       <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
         <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>{title}</span>
         <span className="truncate text-ui-13 text-muted-foreground">
