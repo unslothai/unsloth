@@ -415,7 +415,6 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
         "busy_slots": {**W12, "free_mib": 10800, "n_parallel": 2},
         "target": {**W12, "extra_args": ("--fit-target", "1536")},
     }
-    # Set by hand below the first range: the longer context is refused, so the KV type and the drafts must not change.
     by_hand = {
         "ctx": {"ctx": 32768},
         "ctx_arg": {"extra_args": ("-c", "32768")},
@@ -455,7 +454,6 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
             assert _flag(argv, "--cache-type-k") is None and drafts == ("2", None), cell
             assert _flag(argv, "--fit-target") == "1104", cell
         else:
-            # Below about 11,430 MiB the shorter context has no drafter; the longer one brings the Linux drafts.
             few = grow[name]["free_mib"] < 11430
             assert _flag(was, "--spec-type") == ("none" if few else "draft-mtp"), cell
             assert _flag(argv, "--cache-type-k") == "q8_0", cell

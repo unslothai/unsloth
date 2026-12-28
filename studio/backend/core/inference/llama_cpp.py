@@ -15963,7 +15963,6 @@ _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 # Native Windows, timed from 10,600 to 11,700 MiB free.
 _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
-# UD-IQ3_XXS at 32,768 tokens on a PC without the RAM for more, timed at 11,700 MiB free.
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
 _QWEN4_LEAN_RAM_CTX = 65536
@@ -48361,7 +48360,7 @@ class LlamaCppBackend:
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                     )
 
-                # Below the first range, a shorter context or batch set by hand keeps the launch Auto had there.
+                # At or below 11,520 MiB free, a shorter typed context or a ubatch cap under 1,536 keeps Auto's launch.
                 _windows_typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
 
                 def _windows_card_lends() -> bool:
@@ -48374,7 +48373,6 @@ class LlamaCppBackend:
                         )
                     )
 
-                # Native Windows was timed with the drafts, the KV type and the longer context together only.
                 def _windows_long_ctx_planned(quant: str) -> bool:
                     return bool(
                         sys.platform == "win32"
@@ -62408,7 +62406,6 @@ class LlamaCppBackend:
                         _long_ctx is None
                         and not explicit_ctx
                         and not _user_named_batch
-                        # Windows plans 1,024 or none with less free memory; 1,536 was timed there too.
                         and n_ubatch
                         in (
                             (None, 1024, _MOE_SPILL_N_UBATCH)
