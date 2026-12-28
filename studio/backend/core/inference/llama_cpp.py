@@ -10561,6 +10561,7 @@ _DFLASH_BESIDE_TIMED = (
     ("qwen4-35b-a3b-ud-iq2_m", 120, (15 * 1024, 17 * 1024)),
     ("qwen4-35b-a3b-ud-q4_k_m", 86, (23 * 1024, 25 * 1024)),
     ("qwen4-35b-a3b-ud-q4_k_m", 89, (23 * 1024, 25 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_s", 89, (23 * 1024, 25 * 1024)),
 )
 # Elsewhere the 4-bit file is priced like the 8-bit one, so no plan changes.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
@@ -16777,6 +16778,7 @@ def _card24_one_key(
 
 # On a free RTX 4090 it left 125 MiB at a full context. An RTX 3090 and the other files are not measured.
 _QWEN4_Q4_K_M = "qwen4-35b-a3b-ud-q4_k_m"
+_QWEN4_Q4_K_S = "qwen4-35b-a3b-ud-q4_k_s"
 
 
 def _card24_reserve_mib(
@@ -18215,6 +18217,23 @@ def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str])
         and _planned_without_fit(cmd, env)
         and not _moe_cache_on(cmd, env)
         and not _argv_puts_moe_experts_on_cpu(cmd, env)
+    )
+
+
+def _qwen4_whole_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The whole model and its drafter on the card: the CUDA graphs of four long chats leave under 256 MiB."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        _x86_64_linux()
+        and not _is_wsl()
+        and _planned_without_fit(cmd, env)
+        and not _moe_cache_on(cmd, env)
+        and _extra_args_requests_dflash(cmd, env)
+        and (
+            model.startswith(_QWEN4_Q4_K_S)
+            or model.startswith(_QWEN4_Q4_K_M)
+            and (_extra_args_n_parallel(cmd, env) or 1) > 1
+        )
     )
 
 
@@ -19786,6 +19805,18 @@ _PIN_OPT_INS = (
         when = _dense_fit_at_floor,
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
+    ),
+    # Without it 242 MiB stayed free with four long chats, with it 300, at the same speed. RTX 30 was not timed.
+    _PinOptIn(
+        _CUDA_GRAPH_RESERVE_ENV,
+        "UNSLOTH_DFLASH_BESIDE_GRAPH_RESERVE",
+        _GGML_CUDA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_whole_with_drafter,
+        value = "320",
+        gpu_only = True,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
     ),
     *(
         _PinOptIn(
