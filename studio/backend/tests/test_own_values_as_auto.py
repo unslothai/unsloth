@@ -1301,3 +1301,44 @@ def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):
 def test_other_kv_types_and_cards_do_not_move(typed_kv, name):
     on, off = typed_kv[name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+
+
+def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
+    asked, seen, free = [], [], [1000]
+
+    @L._cards_once_for_trials
+    def read(binary = None, *, for_llama_server = False):
+        asked.append(for_llama_server)
+        L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = for_llama_server
+        return [(0, free[0], 16000)]
+
+    def plan(self, _intent, **_kwargs):
+        if L._AS_AUTO_PLAN.silent:
+            assert self._last_kill_monotonic == 0.0
+            seen.append(read("server", for_llama_server = True)[0][1])
+            assert L.LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            read("server", for_llama_server = True).clear()
+            raise L._AsAutoFacts(None)
+        read("server", for_llama_server = True)
+        L._AS_AUTO_PLAN.cards.clear()  # as the load does behind its wait
+        free[0] = 9000
+        seen.append(read("server", for_llama_server = True)[0][1])
+        read("server")
+        L._AS_AUTO_PLAN.compare(SimpleNamespace(now = True, settle = lambda *_a: None))
+        return "started"
+
+    monkeypatch.setattr(L.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", None)
+    monkeypatch.setattr(L, "_own_values_as_auto", lambda _intent: True)
+    backend = SimpleNamespace(
+        _last_kill_monotonic = 12.0,
+        _cpu_fallback_runtime = None,
+        _cpu_fallback_reason = None,
+        _cancel_event = threading.Event(),
+        _serial_load_lock = threading.RLock(),
+    )
+    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None)
+    assert L._plan_again_as_auto(plan)(backend, intent) == "started"
+    assert seen == [9000, 9000] and asked == [True, True, False]
+    assert backend._last_kill_monotonic == 12.0 and L._AS_AUTO_PLAN.cards is None
+    read("server", for_llama_server = True)
+    assert len(asked) == 4
