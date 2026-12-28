@@ -13742,13 +13742,15 @@ _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE = 0.92
-# 2 and 4 chats on a 32 GB RTX 50 card: 1024 took 4 to 142 MiB more than 512, and 461 MiB or more stayed free.
+# 2 and 4 chats on a 32 GB RTX 50 card: 1024 took 4 to 144 MiB more than 512, and 461 MiB or more stayed free.
 # WSL and other launches have no run.
 _QWEN4_SEVERAL_CHATS_UBATCH = 1024
 _QWEN4_SEVERAL_CHATS_MEASURED = frozenset(
     {
         (2, "draft-mtp", "f16"),
         (4, "draft-mtp", "f16"),
+        (2, "draft-mtp", "q8_0"),
+        (4, "draft-mtp", "q8_0"),
         (2, "draft-dflash", "f16"),
         (4, "draft-dflash", "f16"),
         (2, "draft-dflash", "q8_0"),
