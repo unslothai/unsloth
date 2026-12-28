@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { register } from "node:module";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { initial, book, empty } from "../src/features/monitor/electricity.ts";
+
+test("the server owns accounting, migration and revisions", async (t) => {
+  const effects: Array<() => (() => void) | undefined> = [];
+  const timers = new Map<number, () => void>();
+  const items = new Map<string,string>();
+  let delay = 0;
+  let seq = 0, epoch = 0, samples = 0, reads = 0, writes = 0;
+  let owner = true, desktopPort: number | null = 12345;
+  const calls: {path:string; method:string; body?:any}[] = [];
+  const doc = Object.assign(new EventTarget(), {hidden:false});
+  const win = Object.assign(new EventTarget(), {
+    setTimeout(fn: () => void,ms:number) {delay=ms;timers.set(++seq,fn); return seq;},
+    clearTimeout(id:number){timers.delete(id)},
+  });
+  const plan = {...initial, enabled:true, rates:["4.61"]};
+  function snapshot(revision=1) {
+    const stats = {...empty(),tokens:135,seconds:10,cost:0.125};
+    return {
+      initialized:true, canImport:true, session:"session-123", revision, history:book(), plan,
+      totals:{Session:stats, Today:stats, Month:stats,"All time":stats, Generation:stats},
+      sample:{cpu:null,gpu:35,t:9000}, busy:false,error:false, rate:4.61,
+      timezone:"Europe/Moscow",today:"2026-02-01"
+    };
+  }
+  const fresh = () => Response.json({...snapshot(0),initialized:false,plan:initial});
+  let respond: (path:string,init:RequestInit)=>Response|Promise<Response> = fresh;
+  const fixtures = {
+    useEffect(fn: () => (() => void) | undefined) {effects.push(fn);},
+    authFetch:async(path:string, init:RequestInit={})=>{
+      calls.push({path,method:init.method??"GET",body:init.body?JSON.parse(String(init.body)):undefined});
+      return respond(path,init);
+    },
+    fetchSystemInfo:async()=>{samples++;return null;},
+    getEnergyMonitor:async()=>{samples++;return null;},
+    getApiPort:()=>desktopPort,
+    isAccountOwner:()=>owner,
+    getAuthSessionEpoch:()=>epoch,
+  };
+  Object.assign(globalThis,{
+    document:doc,window:win,fixtures,
+    localStorage: {
+      getItem:(k:string)=>{reads++;return items.get(k)??null;},
+      setItem:(k:string,v:string)=>{writes++;items.set(k,v);},
+      removeItem:(k:string)=>{writes++;items.delete(k);},
+    }
+  });
+  const stubs = `
+    export const {useEffect,authFetch,fetchSystemInfo,getEnergyMonitor,getApiPort,isAccountOwner,getAuthSessionEpoch}=globalThis.fixtures;
+    export const isTauri=true,AUTH_SESSION_CLEARED_EVENT="cleared",AUTH_SESSION_STORED_EVENT="stored",AUTH_SESSION_MARK_KEY="account";`;
+  const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";
+    export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
+  const loader = `
+    export function resolve(id,c,next){
+      if(c.parentURL?.endsWith("/energy-collector.ts")){
+        if(id==="./electricity")return next(id+".ts",c);
+        if(id==="zustand")return {shortCircuit:true,url:"data:text/javascript,${encodeURIComponent(store)}"};
+        if(id==="react"||id.startsWith("@/"))
+          return {shortCircuit:true,url:"data:text/javascript,${encodeURIComponent(stubs)}"};
+      }
+      return next(id,c);
+    }`;
+  register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
+  const {EnergyCollector,usePower,changePlan,removeDays} = await import("../src/features/monitor/energy-collector.ts");
+  const state=usePower.getState;
+  const wait=async()=>{for(let i=0;i<3;i++)await new Promise<void>(r=>setImmediate(r));};
+  const advance=async()=>{
+    assert.equal(timers.size,1);
+    const [id,tick]=timers.entries().next().value!;
+    timers.delete(id); tick(); await wait();
+  };
+  const changeUser=async()=>{
+    ++epoch;
+    win.dispatchEvent(new Event("cleared"));
+    win.dispatchEvent(new Event("stored"));
+    await wait();
+  };
+  const key="studio.electricity.v2";
+  const disk={plan,revision:7,history:book()};
+  const last=Date.parse("2026-02-01T10:00:00Z");
+  const live={...book(),last,cursor:"private",pending:true,running:["secretId"],days:{
+    "2026-02-01":{sum:{...empty(),seconds:7},run:empty(),session:"abc"}
+  }};
+  items.set(key,JSON.stringify(disk));
+  items.set(key+".current",JSON.stringify({revision:7,history:live}));
+  const local=new Map(items);
+  respond=()=>new Response("",{status:503});
+  EnergyCollector();
+  const clean=effects.map(fn=>fn());
+  t.after(()=>clean.forEach(fn=>fn?.()));
+  await wait();
+
+  await t.test("503 cannot activate browser billing or expose local data", async()=>{
+    assert.match(calls[0].path,/^\/api\/energy\?/);
+    assert.equal(reads,0);
+    assert.equal(samples,0);
+    assert.equal(state().plan.enabled,false);
+    assert.ok(state().error);
+    await assert.rejects(changePlan(plan,0));
+    assert.equal(writes,0);
+  });
+  await t.test("import the persisted active day with the archive once for the local Desktop owner",async()=>{
+    calls.length=0;
+    respond=path=>path==="/api/energy/import"?Response.json(snapshot()):fresh();
+    await advance();
+    assert.equal(calls.length,2);
+    const imp=calls[1];
+    assert.equal(imp.path,"/api/energy/import");
+    assert.equal(imp.method,"POST");
+    assert.equal(imp.body.history.days["2026-02-01"].sum.seconds,7);
+    assert.equal(imp.body.plan.rates[0],"4.61");
+    assert.equal(imp.body.history.generation.incomplete,true);
+    assert.doesNotMatch(JSON.stringify(imp.body),/private|secretId/);
+    assert.deepEqual(items,local);
+    assert.equal(state().source,"server");
+    assert.equal(state().totals?.Month.tokens,135);
+    assert.equal(state().sample?.gpu,35);
+    assert.equal(state().rate,4.61);
+    respond=()=>Response.json(snapshot());
+    await advance();
+    assert.equal(calls.filter(x=>x.method==="POST").length,1);
+    assert.equal(samples,0);
+  });
+  await t.test("stale polls and browser storage events cannot overwrite a confirmed save",async()=>{
+    let release!:(r:Response)=>void;
+    respond=path=>path==="/api/energy/settings"
+      ? Response.json({...snapshot(2),plan:{...plan,rates:["10"]}})
+      : new Promise<Response>(r=>{release=r;});
+    await advance();
+    await changePlan({...plan,rates:["10"]},1);
+    const edit=calls.at(-1)!;
+    assert.equal(edit.method,"PUT");
+    assert.equal(edit.body.expected,1);
+    assert.equal(edit.body.timezone,"Europe/Moscow");
+    release(Response.json(snapshot(1)));
+    win.dispatchEvent(Object.assign(new Event("storage"),{key}));
+    await wait();
+    assert.equal(state().revision,2);
+    assert.equal(state().plan.rates[0],"10");
+    assert.deepEqual(items,local);
+  });
+  await t.test("a stale deletion refreshes from the server and never erases browser history",async()=>{
+    respond=path=>path==="/api/energy/delete"?new Response("",{status:409}):Response.json(snapshot(3));
+    await assert.rejects(removeDays("2026-01-01","2026-01-10",2),/revision/);
+    const call=calls.find(x=>x.path==="/api/energy/delete")!;
+    assert.equal(call.method,"POST");
+    assert.deepEqual(call.body,{from:"2026-01-01",to:"2026-01-10",expected:2});
+    assert.equal(state().revision,3);
+    assert.deepEqual(items,local);
+    respond=()=>Response.json(snapshot(4));
+    await removeDays("2026-01-01","2026-01-10",3);
+    assert.equal(state().revision,4);
+    respond=()=>Response.json({detail:"currency"},{status:400});
+    await assert.rejects(changePlan({...plan,currency:"USD"},4),/currency/);
+    assert.equal(state().revision,4);
+  });
+  await t.test("a server outage and later 404 never restart browser billing",async()=>{
+    respond=()=>new Response("",{status:404});
+    await advance();
+    assert.ok(state().error);
+    assert.equal(state().sample,null);
+    assert.equal(state().source,"server");
+    assert.equal(samples,0);
+    assert.equal(writes,0);
+  });
+  await t.test("a hidden document stops refreshing and resumes without another writer",async()=>{
+    doc.hidden=true;doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(timers.size,0);
+    respond=()=>Response.json(snapshot(4));
+    doc.hidden=false;doc.dispatchEvent(new Event("visibilitychange"));
+    await wait();
+    assert.equal(state().revision,4);
+    assert.equal(timers.size,1);
+  });
+  await t.test("a different account or remote server cannot import local history",async()=>{
+    const initialReads=reads;
+    calls.length=0;
+    owner=false;respond=fresh;
+    await changeUser();
+    assert.equal(state().revision,0);
+    assert.equal(state().plan.enabled,false);
+    desktopPort=null;owner=true;
+    await changeUser();
+    assert.equal(reads,initialReads);
+    assert.ok(calls.every(x=>x.method==="GET"));
+    assert.equal(writes,0);
+  });
+  await t.test("legacy v1 import survives a race with another window",async()=>{
+    desktopPort=8888;items.clear();items.set("studio.electricity.v1",JSON.stringify(disk));
+    let imported=false;
+    respond=path=>{
+      if(path==="/api/energy/import"){imported=true;return new Response("",{status:409});}
+      return imported?Response.json(snapshot(6)):fresh();
+    };
+    await changeUser();
+    assert.ok(imported);
+    assert.equal(state().revision,6);
+    assert.equal(writes,0);
+  });
+  await t.test("a late response from a previous user is discarded",async()=>{
+    let release!:(r:Response)=>void;
+    respond=()=>new Promise<Response>(r=>{release=r;});
+    await advance();
+    respond=()=>Response.json(snapshot(1));
+    await changeUser();
+    release(Response.json(snapshot(99)));
+    await wait();
+    assert.equal(state().revision,1);
+    assert.equal(timers.size,1);
+  });
+  await t.test("an account without import rights cannot read a local backup",async()=>{
+    const initialReads=reads;
+    respond=()=>Response.json({...snapshot(0),initialized:false,canImport:false});
+    await changeUser();
+    assert.equal(reads,initialReads);
+    assert.equal(state().source,"server");
+  });
+  await t.test("invalid local data and failed imports cannot overwrite a backup",async()=>{
+    items.clear();
+    items.set(key,"{");
+    respond=fresh;
+    await changeUser();
+    assert.equal(state().error,"import");
+    assert.equal(state().source,"checking");
+    assert.equal(items.get(key),"{");
+    items.set(key,JSON.stringify(disk));
+    respond=path=>path==="/api/energy/import"?new Response("",{status:422}):fresh();
+    await advance();
+    assert.equal(state().error,"import");
+    assert.equal(items.get(key),JSON.stringify(disk));
+    assert.equal(writes,0);
+    respond=()=>Response.json(snapshot(1));
+    await advance();
+    assert.equal(state().error,"");
+  });
+  await t.test("a successful enable promptly resumes updates and validation preserves edits",async()=>{
+    respond=()=>Response.json({...snapshot(2),plan:initial});
+    await advance();
+    assert.ok(delay>=10000);
+    respond=()=>Response.json(snapshot(3));
+    await changePlan(plan,2);
+    assert.equal(delay,3000);
+    respond=()=>new Response("",{status:422});
+    await assert.rejects(changePlan({...plan,rates:["-1"]},3),/invalid/);
+    assert.equal(state().revision,3);
+  });
+  await t.test("malformed snapshots and failed writes retain committed server data",async()=>{
+    respond=()=>Response.json({plan,revision:99});
+    await advance();
+    assert.ok(state().error);
+    assert.equal(state().revision,3);
+    assert.equal(state().totals?.Month.tokens,135);
+    respond=()=>new Response("",{status:503});
+    await assert.rejects(removeDays("0000-01-01","9999-12-31",3),/server/);
+    assert.equal(state().revision,3);
+    assert.equal(writes,0);
+  });
+  await t.test("switching accounts discards a late save and unlocks the editor",async()=>{
+    let release!:(r:Response)=>void;
+    respond=()=>new Promise<Response>(r=>{release=r;});
+    const save=changePlan(plan,3);
+    await wait();
+    respond=()=>Response.json(snapshot(1));
+    await changeUser();
+    release(Response.json(snapshot(4)));
+    await assert.rejects(save,/revision/);
+    assert.equal(state().revision,1);
+    respond=()=>Response.json(snapshot(2));
+    await changePlan(plan,1);
+    assert.equal(state().revision,2);
+    assert.equal(samples,0);
+  });
+  await t.test("unchanged revisions keep the tariff form stable while totals refresh",async()=>{
+    const active=state().plan;
+    const updated=snapshot(2);
+    updated.totals.Today.tokens=900;
+    respond=()=>Response.json(updated);
+    await advance();
+    assert.equal(state().totals?.Today.tokens,900);
+    assert.equal(state().plan,active);
+  });
+  await t.test("a malformed period cannot crash the report or keep a stale live price",async()=>{
+    const raw=snapshot(2);
+    respond=()=>Response.json({...raw,totals:{...raw.totals,Today:{}}});
+    await advance();
+    assert.ok(state().error);
+    assert.equal(state().sample,null);
+    assert.equal(state().rate,null);
+    assert.equal(state().totals?.Today.tokens,900);
+    respond=()=>Response.json(snapshot(2));
+    await advance();
+  });
+  await t.test("lost credentials clear private totals before any subsequent retry",async()=>{
+    for(const status of [401,403]) {
+      respond=()=>new Response("",{status});
+      if(status===401) await advance();
+      else await assert.rejects(removeDays("0000-01-01","9999-12-31",2));
+      assert.equal(state().source,"checking");
+      assert.equal(state().session,"");
+      assert.equal(state().totals,undefined);
+      assert.equal(state().plan.enabled,false);
+      assert.deepEqual(state().history,book());
+      respond=()=>Response.json(snapshot(2));
+      await advance();
+      assert.equal(state().session,"session-123");
+    }
+  });
+  await t.test("clearing site storage from another tab invalidates an in-flight read",async()=>{
+    let reply!:(r:Response)=>void;
+    respond=()=>new Promise<Response>(r=>{reply=r;});
+    await advance();
+    win.dispatchEvent(Object.assign(new Event("storage"),{key:null}));
+    reply(Response.json(snapshot(3)));
+    await wait();
+    assert.equal(state().session,"");
+    assert.equal(state().totals,undefined);
+    assert.equal(timers.size,0);
+  });
+});

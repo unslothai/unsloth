@@ -10,6 +10,8 @@ export interface ChartSeries {
   color: string;
   values: readonly (number | null)[];
   fill?: boolean;
+  sensor?: string;
+  breaks?: readonly boolean[];
 }
 
 const VIEW_W = 1000;
@@ -33,6 +35,7 @@ function seriesPaths(
   windowMs: number,
   max: number,
   maxGapMs: number,
+  breaks?: readonly boolean[],
 ): { line: string; area: string } {
   let line = "";
   let area = "";
@@ -61,7 +64,7 @@ function seriesPaths(
       flush();
       return;
     }
-    if (index > 0 && t - times[index - 1] > maxGapMs) {
+    if (breaks?.[index] || (index > 0 && t - times[index - 1] > maxGapMs)) {
       flush();
     }
     run.push([xAt(t, end, windowMs), yAt(value, max)]);
@@ -72,6 +75,7 @@ function seriesPaths(
 
 export function TimeSeriesChart({
   times,
+  breaks,
   series,
   windowMs: maxWindowMs,
   max,
@@ -82,6 +86,7 @@ export function TimeSeriesChart({
   ariaLabel,
 }: {
   times: readonly number[];
+  breaks?: readonly boolean[];
   series: readonly ChartSeries[];
   windowMs: number;
   max: number;
@@ -99,7 +104,7 @@ export function TimeSeriesChart({
       ? Math.min(maxWindowMs, Math.max(MIN_SPAN_MS, end - times[0]))
       : maxWindowMs;
   const interactive = formatValue !== undefined && times.length > 0;
-  const maxGapMs = chartGapMs(times);
+  const maxGapMs = breaks ? Number.POSITIVE_INFINITY : chartGapMs(times);
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -175,6 +180,7 @@ export function TimeSeriesChart({
             windowMs,
             max,
             maxGapMs,
+            entry.breaks ?? breaks,
           );
           return (
             <g key={entry.label}>

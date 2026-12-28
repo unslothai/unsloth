@@ -57,6 +57,7 @@ export interface SystemGpuInfo {
 export { aggregateGpuMemoryTotalGb } from "./gpu-vram";
 
 export interface SystemInfoResponse {
+  gpu_power_history?: [number, number][];
   memory_refreshed?: boolean;
   /** Client-set: check before showing host verdicts. */
   status: SystemInfoStatus;
@@ -102,6 +103,11 @@ export interface SystemInfoResponse {
     logical_count: number;
     physical_count: number;
     usage_percent: number;
+    temperature_c?: number | null;
+    power_draw_w?: number | null;
+    sample_age_ms?: number | null;
+    sampled_at_ms?: number | null;
+    power_history?: [number, number][];
     frequency_mhz: number | null;
   };
   memory: {
@@ -139,6 +145,8 @@ let cachedSystem: SystemInfoResponse | null = null;
 let systemFetchPromise: Promise<SystemInfoResponse | null> | null = null;
 let systemFetchGpuMaxAgeMs: number | undefined;
 let systemFetchProbesMedia = false;
+let systemFetchPowerHistory = false;
+let systemFetchCpuHistory = false;
 let systemFetchProbesLoraPrecision = false;
 const systemSubscribers = new Set<(data: SystemInfoResponse) => void>();
 let vulkanRetrySubscribers = 0;
@@ -235,10 +243,14 @@ export function systemUrl(
   refreshMemory: boolean,
   gpuMaxAgeMs?: number,
   probeMedia = false,
+  powerHistory = false,
+  cpuHistory = false,
   probeLoraPrecision = false,
 ): string {
   const params = new URLSearchParams();
   if (refreshMemory) params.set("refresh_memory", "true");
+  if (powerHistory) params.set("gpu_power_history", "true");
+  else if (cpuHistory) params.set("cpu_power_history", "true");
   if (probeMedia) params.set("probe_media", "true");
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
@@ -254,6 +266,8 @@ export async function fetchSystemInfo({
   refreshMemory = false,
   gpuMaxAgeMs,
   probeMedia = false,
+  powerHistory = false,
+  cpuHistory = false,
   probeLoraPrecision = false,
   fresh = false,
 }: {
@@ -262,6 +276,8 @@ export async function fetchSystemInfo({
   /** Backend clamps to 1-10 s. */
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
+  powerHistory?: boolean;
+  cpuHistory?: boolean;
   probeLoraPrecision?: boolean;
   /** Never joins an in-flight read: it may predate the caller's change. */
   fresh?: boolean;
@@ -275,6 +291,8 @@ export async function fetchSystemInfo({
       !refreshMemory &&
       !fresh &&
       !looser &&
+      (!powerHistory || systemFetchPowerHistory) &&
+      (!cpuHistory || systemFetchCpuHistory) &&
       (!probeMedia || systemFetchProbesMedia) &&
       (!probeLoraPrecision || systemFetchProbesLoraPrecision)
     ) {
@@ -286,24 +304,28 @@ export async function fetchSystemInfo({
       refreshMemory,
       gpuMaxAgeMs,
       probeMedia,
+      powerHistory,
+      cpuHistory,
       probeLoraPrecision,
     });
   }
   const wantsLoraPrecision =
     probeLoraPrecision && cachedSystem?.lora_precision_support === null;
-  if (!force && !fresh && !refreshMemory && !probeMedia && !wantsLoraPrecision && cachedSystem) {
+  if (!force && !fresh && !refreshMemory && !probeMedia && !wantsLoraPrecision && !powerHistory && !cpuHistory && cachedSystem) {
     refreshDeviceTypeAfterSystemInfo({ detectHardware: true });
     return cachedSystem;
   }
 
   systemFetchGpuMaxAgeMs = gpuMaxAgeMs;
   systemFetchProbesMedia = probeMedia;
+  systemFetchPowerHistory = powerHistory;
+  systemFetchCpuHistory = cpuHistory || powerHistory;
   systemFetchProbesLoraPrecision = probeLoraPrecision;
   systemFetchPromise = (async () => {
     const timeout = disposableTimeoutSignal(SYSTEM_FETCH_TIMEOUT_MS);
     try {
       const res = await authFetch(
-        systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, probeLoraPrecision),
+        systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, powerHistory, cpuHistory, probeLoraPrecision),
         { signal: timeout.signal },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -319,6 +341,7 @@ export async function fetchSystemInfo({
       timeout.dispose();
       systemFetchPromise = null;
       systemFetchProbesMedia = false;
+      systemFetchPowerHistory = false;
       systemFetchProbesLoraPrecision = false;
       scheduleVulkanRetry();
     }
@@ -391,9 +414,11 @@ export function useSystemInfo({
           }
           setSystemInfo((previous) => {
             const status = settledFailureStatus(previous.status);
-            return status === previous.status
-              ? previous
-              : { ...DEFAULT_SYSTEM, status };
+            if (status !== previous.status) return { ...DEFAULT_SYSTEM, status };
+            if (previous.cpu?.temperature_c == null && previous.cpu?.power_draw_w == null)
+              return previous;
+            return { ...previous, cpu: { ...previous.cpu, temperature_c: null,
+              power_draw_w: null, sample_age_ms: null, sampled_at_ms: null } };
           });
         })
         .finally(() => {

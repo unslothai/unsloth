@@ -777,15 +777,25 @@ export function SettingsDialog() {
     if (!open) {
       return;
     }
+    let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
       if (!listShown) {
         backRef.current?.focus({ preventScroll: true });
       } else if (document.activeElement !== tabButtonRefs.current[activeTab]) {
         focusTabButton(activeTab);
       }
+      if (listShown && stacked && activeTab === "resources") {
+        const center = () => {
+          if (!cancelled) tabButtonRefs.current.resources?.scrollIntoView({
+            block: "nearest", inline: "center", behavior: "instant",
+          });
+        };
+        center();
+        if (document.fonts?.status === "loading") void document.fonts.ready.then(center);
+      }
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, activeTab, listShown, focusTabButton]);
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
+  }, [open, activeTab, focusTabButton, stacked, listShown]);
 
   const renderNavTab = (tab: TabDef) => {
     const active = activeTab === tab.id;
@@ -906,6 +916,7 @@ export function SettingsDialog() {
           </DialogDescription>
           <div
             data-stacked={stacked || undefined}
+            data-energy-settings={(isOwner && activeTab === "resources") || undefined}
             className="group/settings relative flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
             <aside

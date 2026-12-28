@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { authFetch } from "@/features/auth";
+import { freshPackage, sensorClock, sensorOffset, syncClock, translateGpuTrace } from "./sensor-energy";
+import {
+  authFetch,
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_MARK_KEY,
+  AUTH_SESSION_STORED_EVENT,
+} from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import {
@@ -16,7 +22,6 @@ import {
   type GpuSample,
   type LiveCounters,
   type MonitorSample,
-  accumulateEnergy,
   appendSample,
   throughputAt,
 } from "./live-history";
@@ -30,7 +35,6 @@ interface LiveMonitorState {
   counters: LiveCounters | null;
   api: ApiMonitorResponse | null;
   failures: number;
-  energyWh: Record<string, number>;
 }
 
 // Module scope keeps history across page visits.
@@ -40,8 +44,22 @@ export const useLiveMonitorStore = create<LiveMonitorState>(() => ({
   counters: null,
   api: null,
   failures: 0,
-  energyWh: {},
 }));
+
+// The store outlives the page. A late poll must not put a previous account's
+// request history back after logout, including a change made in another tab.
+let accountGeneration = 0;
+function resetAccount() {
+  accountGeneration++;
+  useLiveMonitorStore.setState(useLiveMonitorStore.getInitialState(), true);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, resetAccount);
+  window.addEventListener(AUTH_SESSION_STORED_EVENT, resetAccount);
+  window.addEventListener("storage", (event) => {
+    if (event.key === AUTH_SESSION_MARK_KEY || event.key === null) resetAccount();
+  });
+}
 
 export function displayedGpu(
   system: SystemInfoResponse | null,
@@ -55,7 +73,11 @@ export function displayedGpu(
 }
 
 export function gpuKey(device: GpuDevice, position: number): string {
-  return String(device.visible_ordinal ?? device.index ?? position);
+  const ordinal = String(device.visible_ordinal ?? device.index ?? position);
+  // A backend can assign the same visible slot to a different physical card.
+  if (!device.name && device.index_kind == null && device.memory_total_gb == null &&
+      (device.index == null || device.index === Number(ordinal))) return ordinal;
+  return JSON.stringify([ordinal, device.index_kind, device.index, device.name, device.memory_total_gb]);
 }
 
 function finite(value: number | null | undefined): number | null {
@@ -106,25 +128,62 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
   return result.status === "fulfilled" ? result.value : null;
 }
 
-async function poll(intervalMs: number): Promise<void> {
+async function poll(intervalMs: number, active: () => boolean, continuous: boolean): Promise<void> {
+  let measured = Date.now();
+  const started = performance.now();
+  let mono = started, apiReceived = measured, latency = 0;
+  // Only time the request carrying the server clock. System setup and
+  // counter collection may perform synchronous work before the API call.
+  const readApi = async () => {
+    const sent = performance.now();
+    const info = await withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS);
+    apiReceived = Date.now();
+    latency = performance.now() - sent;
+    return info;
+  };
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
-    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
+    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
+      measured = Date.now();
+      mono = performance.now();
+      return info;
+    }),
     fetchCounters(),
-    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
+    readApi(),
   ]);
+  if (!active()) return;
   const system = settled(systemResult);
   const counters = settled(countersResult);
   const api = settled(apiResult);
   useLiveMonitorStore.setState((state) => {
-    if (!(system || counters || api)) {
-      return { failures: state.failures + 1 };
-    }
+    const previous = continuous ? state.samples.at(-1) : undefined;
     const rates = throughputAt(api, state.api);
     const memory = system?.memory;
+    // Keep the sensor clock anchored across replies. Network jitter must not
+    // change the duration between two hardware readings.
+    const age = system?.cpu?.sample_age_ms ?? 0;
+    const fresh = freshPackage(age);
+    const stamp = fresh ? system?.cpu?.sampled_at_ms : undefined;
+    const wallJump = previous?.mono != null &&
+      (measured <= previous.t || Math.abs(measured - previous.t - (mono - previous.mono)) > 1000);
+    const reset = !previous || measured - previous.t > 15000 || !system || wallJump;
+    const prior = reset ? undefined : previous?.sync;
+    const observation = api?.server_time ? syncClock(prior, apiReceived, latency, api.server_time * 1000) : undefined;
+    const jump = observation?.jump ?? false;
+    const sync = observation ?? prior;
+    const gpuOffset = sync?.offset;
+    const offset = sensorOffset(sync) ?? (reset || jump ? undefined : previous?.cpuOffset);
+    const clock = sensorClock(measured, stamp, fresh ? age : 0, offset);
     const sample: MonitorSample = {
-      t: Date.now(),
+      gpuOffset, mono, sync,
+      cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,
+      t: measured,
+      cpuTime: clock.time,
+      cpuOffset: clock.offset,
       cpu: system ? finite(system.cpu?.usage_percent) : null,
-      cpuTempC: finite(counters?.cpu.temperature_c),
+      breakBefore: reset || jump,
+      cpuPowerW: fresh ? finite(system?.cpu?.power_draw_w) : null,
+      cpuTempC: !fresh ? null : finite(system?.cpu?.temperature_c === undefined
+        ? counters?.cpu.temperature_c : system.cpu.temperature_c),
       ramUsedGb:
         memory && memory.total_gb > 0
           ? Math.max(0, memory.total_gb - memory.available_gb)
@@ -141,13 +200,14 @@ async function poll(intervalMs: number): Promise<void> {
       samples: appendSample(
         state.samples,
         sample,
-        retainWindowMs(useMonitorWindowStore.getState().customMinutes),
+        retainWindowMs(useMonitorWindowStore.getState().customMinutes) + 15000,
+        !jump && !reset && sample.gpus.length === 1
+          ? translateGpuTrace(system?.gpu_power_history, gpuOffset) : undefined,
       ),
-      energyWh: accumulateEnergy(state.energyWh, state.samples.at(-1), sample),
-      system: system ?? state.system,
-      counters: counters ?? state.counters,
+      system,
+      counters,
       api: api ?? state.api,
-      failures: 0,
+      failures: system || counters || api ? 0 : state.failures + 1,
     };
   });
 }
@@ -162,6 +222,8 @@ export function useLiveMonitorPolling(
     }
     let cancelled = false;
     let timer: number | null = null;
+    let continuous = false;
+    let generation = 0;
     let inFlight = false;
 
     const tick = () => {
@@ -170,16 +232,27 @@ export function useLiveMonitorPolling(
         return;
       }
       inFlight = true;
-      void poll(intervalMs).finally(() => {
+      const started = performance.now();
+      const token = generation;
+      const account = accountGeneration;
+      const active = () => !cancelled && !document.hidden &&
+        token === generation && account === accountGeneration;
+      void poll(intervalMs, active, continuous).finally(() => {
+        continuous = active();
         inFlight = false;
         if (!(cancelled || document.hidden)) {
-          timer = window.setTimeout(tick, intervalMs);
+          timer = window.setTimeout(tick, Math.max(100, intervalMs - (performance.now() - started)));
         }
       });
     };
 
     const onVisibility = () => {
-      if (document.hidden || inFlight || cancelled) {
+      if (document.hidden) {
+        generation++;
+        continuous = false;
+        return;
+      }
+      if (inFlight || cancelled) {
         return;
       }
       if (timer !== null) {

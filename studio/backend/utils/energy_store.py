@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Account-scoped energy checkpoints and validated browser archive imports."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from contextlib import closing, contextmanager
+from datetime import date, timedelta, timezone, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from storage import sqlite_gate
+
+_MAX_SAFE = 2**53 - 1
+_LAST_MS = 253402300799999  # Last millisecond in calendar year 9999.
+_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+_RATE = re.compile(r"(?:[0-9]{1,8}(?:[.,][0-9]{1,8})?)?")
+_SESSION = re.compile(r"[A-Za-z0-9_.:+-]{0,96}")
+_NUMBER = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+_METER = re.compile(rf"(?:\*|\?|(?:cpu|gpu|both)/{_NUMBER}/{_NUMBER})")
+_FIELDS = ("cpu", "gpu", "kwh", "seconds", "missing", "unpriced", "cost", "genCost", "genSeconds")
+
+
+class Conflict(Exception):
+    """The caller's settings or archive revision is stale."""
+
+
+def _check(condition: bool) -> None:
+    if not condition:
+        raise ValueError("Invalid electricity settings or history")
+
+
+def _scope(scope: tuple[str, str]) -> None:
+    _check(
+        isinstance(scope, tuple)
+        and len(scope) == 2
+        and all(isinstance(s, str) and s for s in scope)
+    )
+
+
+def _dict(value) -> dict:
+    _check(isinstance(value, dict))
+    return value
+
+
+def _boolean(value) -> bool:
+    _check(isinstance(value, bool))
+    return value
+
+
+def _text(
+    value,
+    pattern: re.Pattern,
+    limit: int = 96,
+) -> str:
+    _check(isinstance(value, str) and len(value) <= limit and pattern.fullmatch(value) is not None)
+    return value
+
+
+def _uint(value, limit = _MAX_SAFE) -> int:
+    _check(type(value) is int and 0 <= value <= limit)
+    return value
+
+
+def _number(value, limit = 1e30):
+    # Bound even very large JSON integers before attempting float conversion.
+    _check(type(value) in (float, int) and 0 <= value <= limit and math.isfinite(value))
+    return value
+
+
+def _day(value) -> str:
+    _check(
+        isinstance(value, str)
+        and len(value) == 10
+        and date.fromisoformat(value).isoformat() == value
+    )
+    return value
+
+
+def get_timezone(name: str) -> tzinfo | None:
+    """'local' follows the server's date-specific offset. Other zones are explicit."""
+    _check(isinstance(name, str) and 1 <= len(name) <= 128)
+    if name == "local":
+        return None
+    if name == "UTC":
+        return timezone.utc
+    if re.fullmatch(r"[+-][0-9]{2}:[0-5][0-9]", name):
+        minutes = int(name[1:3]) * 60 + int(name[4:])
+        _check(minutes <= 14 * 60)
+        return timezone(timedelta(minutes = minutes if name[0] == "+" else -minutes))
+    _check(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", name) is not None)
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, OSError) as exc:
+        raise ValueError("Unknown electricity timezone") from exc
+
+
+def validate_timezone(name: str) -> str:
+    get_timezone(name)
+    return name
+
+
+def validate_plan(plan: dict) -> dict:
+    p = _dict(plan)
+    rates, slots = p.get("rates"), p.get("slots")
+    _check(isinstance(rates, list) and 1 <= len(rates) <= 1440)
+    _check(isinstance(slots, list) and len(rates) <= len(slots) <= 1440)
+    _check(p.get("mode") in ("cpu", "gpu", "both"))
+    efficiency = _number(p.get("efficiency"), 100)
+    _check(efficiency >= 1)
+    schedule = []
+    used = set()
+    for item in slots:
+        slot = _dict(item)
+        start = _text(slot.get("start"), _TIME, 5)
+        zone = _uint(slot.get("zone"), len(rates) - 1)
+        # Each range ends exactly where the next begins, the last at 24:00.
+        _check(start > schedule[-1]["start"] if schedule else start == "00:00")
+        used.add(zone)
+        schedule.append({"start": start, "zone": zone})
+    _check(len(used) == len(rates))
+    return {
+        "enabled": _boolean(p.get("enabled")),
+        "mode": p["mode"],
+        "currency": _text(p.get("currency"), re.compile("[A-Z]{3}"), 3),
+        "efficiency": efficiency,
+        "extra": _number(p.get("extra"), 100000),
+        "rates": [_text(rate, _RATE, 17) for rate in rates],
+        "slots": schedule,
+    }
+
+
+def _summary(raw) -> dict:
+    row = _dict(raw)
+    result = {key: _number(row.get(key)) for key in _FIELDS}
+    result["tokens"] = _uint(row.get("tokens"))
+    result["incomplete"] = _boolean(row.get("incomplete"))
+    if "partialTokens" in row:
+        result["partialTokens"] = _boolean(row["partialTokens"])
+    if "meter" in row:
+        result["meter"] = _text(row["meter"], _METER)
+    for key in ("pricedTokens", "carriedTokens"):
+        if key in row:
+            result[key] = _uint(row[key])
+    priced, carried = result.get("pricedTokens", 0), result.get("carriedTokens", 0)
+    _check(carried <= priced <= result["tokens"] + carried)
+    if "crossing" in row:
+        crossing = _dict(row["crossing"])
+        seconds = _number(crossing.get("seconds"), result["genSeconds"])
+        tokens = _uint(crossing.get("tokens"), priced)
+        _check(seconds > 0)
+        result["crossing"] = {
+            "first": _day(crossing.get("first")),
+            "seconds": seconds,
+            "cost": _number(crossing.get("cost"), result["genCost"]),
+            "tokens": tokens,
+            "carried": _uint(crossing.get("carried"), min(tokens, carried)),
+        }
+    return result
+
+
+def _history(source) -> dict:
+    # Whitelist aggregates. Browser cursors, active IDs and sensor buffers never go to SQLite.
+    h = _dict(source)
+    result = {key: _uint(h.get(key), _LAST_MS) for key in ("last", "start", "end")}
+    _check(result["start"] <= result["end"])
+    result["generation"] = _summary(h.get("generation"))
+    if _boolean(h.get("pending", False)):
+        result["generation"]["incomplete"] = True
+    if "session" in h:
+        result["session"] = _text(h["session"], _SESSION)
+    for key in ("paused", "legacy"):
+        if key in h:
+            result[key] = _boolean(h[key])
+    days = _dict(h.get("days"))
+    _check(len(days) <= 36600)
+    result["days"] = {
+        _day(key): {
+            "session": _text(_dict(row).get("session"), _SESSION),
+            "sum": _summary(row.get("sum")),
+            "run": _summary(row.get("run")),
+        }
+        for key, row in days.items()
+    }
+    return result
+
+
+def validate_import(disk: dict) -> dict:
+    """Accept the combined browser v1/v2 checkpoint with its current-day delta applied."""
+    d = _dict(disk)
+    return {
+        "plan": validate_plan(d.get("plan")),
+        "timezone": validate_timezone(d.get("timezone", "local")),
+        "revision": _uint(d.get("revision", 0)),
+        "history": _history(d.get("history")),
+    }
+
+
+def _pack(value: dict) -> str:
+    return json.dumps(value, allow_nan = False, separators = (",", ":"))
+
+
+class EnergyStore:
+    """A settings revision, current state and per-day aggregates for each account and subject."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
+        # New files should be private even with a permissive process umask.
+        if not self.path.exists():
+            self.path.touch(mode = 0o600, exist_ok = True)
+        if os.name != "nt" and self.path.stat().st_mode & 0o077:
+            self.path.chmod(0o600)
+        with closing(sqlite_gate.connect(self.path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS energy_meters (
+                    account TEXT NOT NULL, subject TEXT NOT NULL,
+                    revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                    timezone TEXT NOT NULL, plan TEXT NOT NULL, history TEXT NOT NULL,
+                    PRIMARY KEY (account, subject)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS energy_days (
+                    account TEXT NOT NULL, subject TEXT NOT NULL, day TEXT NOT NULL,
+                    totals TEXT NOT NULL,
+                    PRIMARY KEY (account, subject, day)
+                ) WITHOUT ROWID;
+                """
+            )
+
+    @contextmanager
+    def _transaction(self, *, write = False):
+        # A snapshot read must see the same revision for settings and all dates.
+        # A long wait here would block the shared sampler and its shutdown retry.
+        with closing(sqlite_gate.connect(self.path, timeout = 0.5)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+
+    def active(self) -> list[tuple[str, str]]:
+        with self._transaction() as db:
+            return db.execute(
+                "SELECT account, subject FROM energy_meters WHERE enabled = 1"
+            ).fetchall()
+
+    def load(self, scope: tuple[str, str]) -> dict | None:
+        _scope(scope)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT revision, timezone, plan, history FROM energy_meters "
+                "WHERE account = ? AND subject = ?",
+                scope,
+            ).fetchone()
+            if row is None:
+                return None
+            days = db.execute(
+                "SELECT day, totals FROM energy_days WHERE account = ? AND subject = ?",
+                scope,
+            ).fetchall()
+        history = json.loads(row[3])
+        history["days"] = {key: json.loads(value) for key, value in days}
+        return {
+            "revision": row[0],
+            "timezone": row[1],
+            "plan": json.loads(row[2]),
+            "history": history,
+        }
+
+    def save(
+        self,
+        scope: tuple[str, str],
+        disk: dict,
+        expected: int,
+        *,
+        replace_days: bool = False,
+        delete_range: tuple[str, str] | None = None,
+    ) -> None:
+        """Commit a delta, with an optional bounded deletion, or replace the archive on import."""
+        _scope(scope)
+        _uint(expected)
+        if delete_range is not None:
+            _check(not replace_days and isinstance(delete_range, tuple) and len(delete_range) == 2)
+            first, last = delete_range
+            if first != "0000-01-01":
+                _day(first)
+            _check(first <= _day(last))
+        d = validate_import(disk)
+        revision = d["revision"]
+        _check(revision > 0)
+        rows = d["history"].pop("days")
+        if delete_range is not None:
+            _check(not any(first <= key <= last for key in rows))
+        records = [(*scope, key, _pack(row)) for key, row in rows.items()]
+        plan, history = _pack(d["plan"]), _pack(d["history"])
+        with self._transaction(write = True) as db:
+            current = db.execute(
+                "SELECT revision, timezone, plan FROM energy_meters WHERE account = ? AND subject = ?",
+                scope,
+            ).fetchone()
+            if (current[0] if current else 0) != expected or revision < expected:
+                raise Conflict("Electricity revision changed")
+            # No stale sampler may apply edits or erase an archive as part of a routine tick.
+            if (
+                current
+                and revision == expected
+                and (
+                    replace_days
+                    or delete_range is not None
+                    or current[1] != d["timezone"]
+                    or current[2] != plan
+                )
+            ):
+                raise Conflict("Electricity revision did not advance")
+            db.execute(
+                "INSERT INTO energy_meters VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(account, subject) DO UPDATE SET "
+                "revision = excluded.revision, enabled = excluded.enabled, "
+                "timezone = excluded.timezone, plan = excluded.plan, history = excluded.history",
+                (*scope, revision, d["plan"]["enabled"], d["timezone"], plan, history),
+            )
+            if replace_days:
+                db.execute("DELETE FROM energy_days WHERE account = ? AND subject = ?", scope)
+            elif delete_range is not None:
+                db.execute(
+                    "DELETE FROM energy_days WHERE account = ? AND subject = ? AND day BETWEEN ? AND ?",
+                    (*scope, *delete_range),
+                )
+            db.executemany(
+                "INSERT INTO energy_days VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(account, subject, day) DO UPDATE SET totals = excluded.totals "
+                "WHERE totals <> excluded.totals",
+                records,
+            )
