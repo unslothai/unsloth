@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TRL hides special tokens from the rewards; Gemma 4 and GPT-OSS mark their reasoning with exactly those."""
+"""TRL hides special tokens from the rewards; some models mark their reasoning with exactly those."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ REWARDS = [
 ]
 GEMMA4 = ("<|channel>", "<channel|>", "<turn|>")
 GPT_OSS = ("<|channel|>", "<|message|>", "<|start|>", "<|end|>", "<|return|>")
+MUSE = ("<|message|>", "<|start|>", "<|eom|>", "<|eot|>")
 MISTRAL = ("[THINK]", "[/THINK]", "</s>")
 QWEN = ("<|im_end|>",)
 PLAIN = "{{ messages[0]['content'] }} assistant:"
@@ -82,6 +83,12 @@ def _score(
             "<|channel|>analysis<|message|>Maybe 42",
             "<|channel|>final<|message|>42<|return|>",
         ),
+        (
+            MUSE,
+            " to=self<|message|>6 times 7 is 42.<|eom|><|start|>assistant to=user<|message|>42<|eot|>",
+            " to=self<|message|>Maybe 42",
+            " to=user<|message|>42<|eot|>",
+        ),
         (MISTRAL, "[THINK]6 times 7 is 42.[/THINK]42</s>", "[THINK]Maybe 42", "42</s>"),
         (
             QWEN,
@@ -90,7 +97,7 @@ def _score(
             "<think>\n\n</think>\n\n42<|im_end|>",
         ),
     ],
-    ids = ["gemma4", "gpt-oss", "mistral", "qwen"],
+    ids = ["gemma4", "gpt-oss", "muse", "mistral", "qwen"],
 )
 def test_only_a_finished_answer_is_graded(special, right, cut, no_reasoning):
     numeric, exact, layout = _score(_tokenizer(special), [right, cut, no_reasoning])
@@ -106,6 +113,32 @@ def test_only_a_finished_answer_is_graded(special, right, cut, no_reasoning):
 def test_a_number_in_the_reasoning_does_not_replace_the_answer():
     draft = "<|channel>thought\nTry \\boxed{99}.<channel|>42<turn|>"
     assert _score(_tokenizer(GEMMA4), [draft])[:2] == [[1.0], [1.0]]
+
+
+def test_gpt_oss_is_graded_on_its_last_finished_final_message():
+    final = "<|channel|>final<|message|>"
+    then = "<|end|><|start|>assistant"
+    right = [
+        f"{final}42{then} to=functions.f2<|channel|>commentary json<|message|>7",
+        f"{final}42{then}",
+        f"{final}41{then}{final}42<|return|>",
+        f"<|channel|>commentary<|message|>Step 7{then}{final}42<|return|>",
+    ]
+    no_answer = [
+        "<|channel|>commentary to=functions.f json<|message|>42",
+        f"<|channel|>analysis<|message|>42{then}<|channel|>final",
+        f"{final}42{then}{final}41<|return|>",
+    ]
+    assert _score(_tokenizer(GPT_OSS), right + no_answer)[:2] == [[1.0] * 4 + [0.0] * 3] * 2
+
+
+@pytest.mark.parametrize("special", [QWEN, ("<think>", "</think>", *QWEN)])
+def test_reasoning_opened_by_the_prompt_and_closed_at_once_is_finished(special):
+    tokenizer = _tokenizer(special, PLAIN + "<think>")
+    replies = ["</think>42<|im_end|>", "<think></think>42<|im_end|>"]
+    assert _score(tokenizer, replies)[:2] == [[1.0, 1.0], [1.0, 1.0]]
+    parsed = [[{"role": "assistant", "reasoning_content": "", "content": "42"}]] * 2
+    assert _score(tokenizer, replies, parsed = parsed)[:2] == [[1.0, 1.0], [1.0, 1.0]]
 
 
 def test_a_template_that_opens_the_reasoning_needs_it_closed():

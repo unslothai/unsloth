@@ -62,7 +62,7 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
-# Gemma 4, Mistral and Inkling; GPT-OSS names its channels.
+# Gemma 4, Mistral and Inkling.
 _THINK_TAGS = {
     "<|channel>thought\n": "<think>",
     "<|channel>": "<think>",
@@ -72,31 +72,42 @@ _THINK_TAGS = {
     "<|content_thinking|>": "<think>",
     "<|content_text|>": "</think>",
 }
-_REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", "<|channel|>", "<|message|>"}
-_OSS_CHANNEL = _re.compile(r"(?:assistant)?<\|channel\|>(\w*)[^<]*(?:<\|message\|>|$)")
+_HEADER_TOKENS = ("<|start|>", "<|channel|>", "<|message|>")
+_REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", *_HEADER_TOKENS}
+# GPT-OSS answers in the channel "final", Muse Glimmer with "to=user".
+_HEADER = _re.compile(
+    r"(?:^|<\|start\|>|(?=<\|channel\|>))([^<]*(?:<\|channel\|>[^<]*)?)(<\|message\|>|$)"
+)
+_ANSWER_HEADER = _re.compile(r"[^<]*<\|channel\|>\s*final\b[^<]*|\w*\s*(?:to=user\s*)?")
 
 
-def _with_think_tags(text: str) -> str:
+def _with_think_tags(text: str, opened: bool = False) -> str:
     """Write every model's reasoning as <think>...</think>, and leave empty reasoning out."""
-    if "<|channel|>" in text:
-        _, *parts = _OSS_CHANNEL.split(text)
-        channels = list(zip(parts[::2], parts[1::2]))
-        thoughts = "\n".join(body for name, body in channels if name != "final")
-        final = [body for name, body in channels if name == "final"]
+    if any(token in text for token in _HEADER_TOKENS):
+        parts = ["", "<|message|>", *_HEADER.split(text)]
+        messages = [
+            (_ANSWER_HEADER.fullmatch(header) is not None, body)
+            for header, sent, body in zip(parts[::3], parts[1::3], parts[2::3])
+            if sent and body.strip()
+        ]
+        thoughts = "\n".join(body for answers, body in messages if not answers)
+        final = [body for answers, body in messages if answers]
         text = f"<think>{thoughts}" + (f"</think>{final[-1]}" if final else "")
     for mark, tag in _THINK_TAGS.items():
         text = text.replace(mark, tag)
+    if opened:  # an empty reasoning still shows that the one from the prompt has ended
+        return text
     if text.startswith("</think>"):
         text = text[len("</think>") :]
     return _re.sub(r"<think>\s*</think>\s*", "", text)
 
 
-def _reasoning_reader(tokenizer: Any) -> Optional[Callable]:
+def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable]:
     """TRL decodes without special tokens, which glues the reasoning of some models to their answer."""
     tok = getattr(tokenizer, "tokenizer", tokenizer)
     added = getattr(tok, "added_tokens_decoder", None) or {}
     special = {i: str(token) for i, token in added.items() if getattr(token, "special", False)}
-    if _REASONING_TOKENS.isdisjoint(special.values()):
+    if not opened and _REASONING_TOKENS.isdisjoint(special.values()):
         return None
     hidden = {i for i, token in special.items() if token not in _REASONING_TOKENS}
     hidden |= {i for i in getattr(tok, "all_special_ids", ()) if i not in special}
@@ -107,7 +118,7 @@ def _reasoning_reader(tokenizer: Any) -> Optional[Callable]:
         if last[0] is not completion_ids:  # every reward gets the same list: decode it once
             kept = [[i for i in ids if i not in hidden] for ids in completion_ids]
             texts = tok.batch_decode(kept, skip_special_tokens = False)
-            last[:] = completion_ids, [_with_think_tags(text) for text in texts]
+            last[:] = completion_ids, [_with_think_tags(text, opened) for text in texts]
         return last[1]
 
     return read
@@ -124,7 +135,7 @@ def _prompt_opens_reasoning(tokenizer: Any) -> bool:
         return False
 
 
-def _on_readable_replies(func: Callable, read: Optional[Callable], opened: bool) -> Callable:
+def _on_readable_replies(func: Callable, read: Callable, opened: bool) -> Callable:
     def reward(
         prompts = None,
         completions = None,
@@ -132,7 +143,7 @@ def _on_readable_replies(func: Callable, read: Optional[Callable], opened: bool)
         **kwargs,
     ) -> list[float]:
         replies = list(completions or [])
-        if read is not None and completion_ids is not None and len(completion_ids) == len(replies):
+        if completion_ids is not None and len(completion_ids) == len(replies):
             replies = [
                 reply if isinstance(reply, (list, tuple)) and len(reply) > 1 else text
                 for reply, text in zip(replies, read(completion_ids))
@@ -822,12 +833,12 @@ def build_reward_functions(
 ) -> tuple[list[Callable], list[float]]:
     rewards = validate_rewards(rewards)
     funcs, weights = [], []
-    read = _reasoning_reader(tokenizer)
     opened = tokenizer is not None and _prompt_opens_reasoning(tokenizer)
+    read = _reasoning_reader(tokenizer, opened)
     for spec, name in zip(rewards, reward_names(rewards)):
         func = _BUILDERS[spec["type"]](spec)
         in_answer = spec["type"] in ANSWER_REWARDS and (spec.get("extract") or "auto") == "auto"
-        if read is not None or (opened and in_answer):
+        if read is not None:
             func = _on_readable_replies(func, read, opened and in_answer)
         func.__name__ = name
         func.__qualname__ = name
