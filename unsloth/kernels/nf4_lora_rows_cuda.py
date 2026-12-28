@@ -363,7 +363,7 @@ class _Arguments:
         ]
 
     def __call__(self, stream):
-        code = self.launch(
+        arguments = (
             self.function,
             self.blocks,
             self.rows,
@@ -376,7 +376,9 @@ class _Arguments:
             self.pointers,
             None,
         )
-        C.check(code, "cuLaunchKernel")
+        code = self.launch(*arguments)
+        if code:
+            C.launch_failed(code, self.launch, arguments)
 
 
 class _Launch:

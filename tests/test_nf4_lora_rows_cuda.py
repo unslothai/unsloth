@@ -587,6 +587,24 @@ def test_two_threads_do_not_mix_their_launches(card, before):
         assert all(low[1][0] == main[1][0] for low, main in zip(card[::2], card[1::2]))
 
 
+def test_a_thread_without_a_cuda_context_makes_one_and_launches_again(monkeypatch):
+    from unsloth.kernels import cuda_runtime as C
+
+    made, calls = [], []
+    stream = SimpleNamespace(query = lambda: made.append(1))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a: stream)
+
+    def launch(*arguments):
+        calls.append(arguments)
+        return 0 if made else 201
+
+    C.launch_failed(launch(1, 2), launch, (1, 2))
+    assert calls == [(1, 2), (1, 2)] and made == [1]
+    with pytest.raises(RuntimeError, match = "CUDA error 700"):
+        C.launch_failed(700, launch, (1, 2))
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])
 def test_a_trainable_bias_or_lora_leaves_the_peft_layer_to_autograd(card, monkeypatch, trainable):
     monkeypatch.setattr(
