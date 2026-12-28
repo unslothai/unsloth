@@ -3243,6 +3243,8 @@ export const en = {
         searchPlaceholder: "Search any model on HF",
         reindexWarning:
           "Only affects newly indexed documents. Re-embed existing ones after changing the model.",
+        largeCollections:
+          "Very large collections download a search library once (up to 13 MB).",
         reembed: {
           label: "Re-embed documents",
           staleOne:
@@ -10084,7 +10086,7 @@ export const en = {
   },
   recipePackages: {
     title: "Setting up Data Recipes",
-    body: "Data Recipes needs a few more packages. This happens only once and takes about half a minute; then your recipe goes on.",
+    body: "One-time setup, about 100 MB. Your recipe then continues.",
     preparing: "Preparing...",
     waiting: "Waiting for another installation to finish...",
     downloading: "Downloading {packages}...",
