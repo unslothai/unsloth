@@ -8152,8 +8152,13 @@ def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
     effort_only = status.get("reasoning_style") == "reasoning_effort"
     if effort_only and not offered:
         offered = ("low", "medium", "high")
-    # An effort-only model has no off switch unless it lists none.
-    levels = {"off": None if effort_only and "none" not in offered else "none"}
+    # The server lists no "off" or "no_think" level (Hy3), but turns none into it.
+    can_stop = (
+        not effort_only
+        or "none" in offered
+        or re.search(r"""(['"])(?:off|no_think)\1""", status.get("chat_template") or "")
+    )
+    levels = {"off": "none" if can_stop else None}
     if offered:
         # Pi raises a hidden level to the next one shown; the server would lower medium to low.
         hidden = {"minimal", "low", "medium", "high"} - {*offered, level}

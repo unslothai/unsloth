@@ -9506,6 +9506,21 @@ def test_pi_without_a_max_level_sends_max_as_xhigh(
         assert "--thinking" not in result.output
 
 
+@pytest.mark.parametrize("spelling, off", [("no_think", "none"), ("off", "none"), ("low", None)])
+def test_pi_keeps_off_for_a_template_that_spells_it_differently(
+    spelling, off, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(
+        monkeypatch,
+        reasoning_style = "reasoning_effort",
+        reasoning_effort_levels = ["low", "high"],
+        chat_template = f"{{% if reasoning_effort not in ['high', 'low', '{spelling}'] %}}",
+    )
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch", "--reasoning", "off"])
+    assert result.exit_code == 0, result.output
+    assert _pi_generated_model(tmp_path, False)["thinkingLevelMap"]["off"] == off
+
+
 def test_pi_users_own_thinking_argument_comes_last(fake_studio, monkeypatch):
     _serve_reasoning_model(monkeypatch)
     result = CliRunner().invoke(
