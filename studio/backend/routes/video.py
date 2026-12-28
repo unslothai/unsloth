@@ -982,7 +982,7 @@ async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
-        # Read again under the guard, with its key, so an edit cannot pair a new address with the old key.
+        # Re-read under the guard: an edit must not pair a new address with the old key.
         config = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if config is None or not config["is_enabled"]:
             raise HTTPException(status_code = 400, detail = "This provider is turned off.")
@@ -1031,7 +1031,6 @@ def _cloud_connect(account: AccountContext, generator: str):
 
 
 def _follow_cloud_videos(account: AccountContext, again: bool = False) -> None:
-    """Also before an account's first order, which can come before the start got to its clips."""
     from core.inference import hosted_video_jobs
     from utils.paths import storage_roots
 

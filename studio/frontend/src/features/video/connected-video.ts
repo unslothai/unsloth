@@ -40,7 +40,6 @@ export function findConnectedVideo(
   return models.find((m) => m.provider_id === parsed.providerId && m.id === parsed.modelId) ?? null;
 }
 
-/** A clip that names its connection gets only that one; a clip that names only its model is matched by label. */
 export function connectedVideoForRestore(
   models: readonly ConnectedVideoModel[],
   video: { generator?: string | null; model?: string | null; model_kind?: string | null },

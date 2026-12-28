@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 GGUF: a Radeon PC or a Mac with room starts from Q4_K, every other PC from UD-Q3_K_XL."""
 
 from types import SimpleNamespace
 

@@ -458,7 +458,7 @@ def checked_order(
     first_frame: Optional[str] = None,
     last_frame: Optional[str] = None,
 ) -> Order:
-    """``ValueError`` for anything ``spec`` does not take: a paid request is never changed silently."""
+    """Raises ``ValueError`` rather than changing a paid request."""
     from core.inference.hosted_images import checked_choices
 
     if spec.prompt_max and len(prompt) > spec.prompt_max:
@@ -611,7 +611,7 @@ def _gemini_order(spec: HostedVideoModel, order: Order) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": spec.id,
         "input": order.prompt,
-        # The default holds one request open until the clip is done.
+        # Without background, one request stays open until the clip is done.
         "background": True,
         "store": True,
         "response_format": {
@@ -987,7 +987,7 @@ async def poll(client: Any, spec: HostedVideoModel, handle: Any) -> Report:
             path = api.poll.format(quote(str(handle), safe = ""))
             payload = await _ask(client, "GET", path, _headers(api, spec))
     except HostedVideoError as exc:
-        # The clip is paid for by now, so a failed read never ends it by itself; only its own report does.
+        # A failed read never ends a paid clip by itself; only its own report does.
         failure = Unreachable(str(exc))
         failure.status = exc.status
         raise failure from None
