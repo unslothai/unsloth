@@ -244,6 +244,7 @@ from utils.network_firewall import (
 )
 from state.tool_hooks import (
     MAX_RULES as MAX_TOOL_HOOK_RULES,
+    DamagedRules as DamagedToolHooks,
     get_tool_hooks,
     set_tool_hooks,
 )
@@ -4758,6 +4759,8 @@ class ToolHooksPayload(BaseModel):
 
 class ToolHooksResponse(BaseModel):
     rules: list[ToolHookRule]
+    # The stored rules could not be read as rules; saving replaces them.
+    damaged: bool = False
 
 
 class ChatMemoryPayload(BaseModel):
@@ -5308,6 +5311,9 @@ def get_tool_hooks_setting(
 ) -> ToolHooksResponse:
     try:
         rules = get_tool_hooks()
+    except DamagedToolHooks:
+        logger.warning("settings.tool_hooks_damaged subject=%s", current_subject)
+        return ToolHooksResponse(rules = [], damaged = True)
     except Exception as exc:
         raise log_and_http_error(
             exc,

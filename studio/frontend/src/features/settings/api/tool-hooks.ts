@@ -43,12 +43,19 @@ export function sameToolHookRules(a: ToolHookRule[], b: ToolHookRule[]): boolean
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-export async function loadToolHooks(fallbackMessage: string): Promise<ToolHookRule[]> {
+export type LoadedToolHooks = {
+  rules: ToolHookRule[];
+  /** The stored rules could not be read, so every tool call is refused until a save replaces them. */
+  damaged: boolean;
+};
+
+export async function loadToolHooks(fallbackMessage: string): Promise<LoadedToolHooks> {
   const res = await authFetch(ROUTE);
   // An older backend: hide the section instead of showing an unactionable error.
   if (res.status === 404) throw new SettingsRouteAbsentError(ROUTE);
   if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
-  return ((await res.json()) as { rules: ToolHookRule[] }).rules;
+  const body = (await res.json()) as { rules: ToolHookRule[]; damaged?: boolean };
+  return { rules: body.rules, damaged: body.damaged === true };
 }
 
 export async function updateToolHooks(

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import * as routeAbsent from "../src/features/settings/api/settings-route-absent.ts";
@@ -62,4 +63,22 @@ test("a new rule asks before Terminal calls everywhere", () => {
   assert.equal(api.isBlankToolHookRule(rule), false);
   assert.equal(api.sameToolHookRules([rule], [{ ...rule }]), true);
   assert.equal(api.sameToolHookRules([rule], [{ ...rule, enabled: false }]), false);
+});
+
+test("damaged stored rules load as damaged, and readable ones as not", async () => {
+  for (const [body, damaged] of [
+    [{ rules: [], damaged: true }, true],
+    [{ rules: [{ id: "r1" }] }, false],
+  ] as const) {
+    const { api } = client(() => new Response(JSON.stringify(body), { status: 200 }));
+    assert.deepEqual(await api.loadToolHooks("fallback"), { rules: body.rules, damaged });
+  }
+});
+
+test("the section treats a damaged store as a change, so saving can replace it", () => {
+  const source = readFileSync(
+    new URL("../src/features/settings/components/tool-rules-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /const dirty = saved !== null && \(damaged \|\| !sameToolHookRules\(saved, draft\)\);/);
 });

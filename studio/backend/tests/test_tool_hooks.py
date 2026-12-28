@@ -166,6 +166,72 @@ class TestEvaluate:
         assert verdict.action == "deny"
         assert time.monotonic() - started < 5
 
+    @pytest.mark.parametrize(
+        "command",
+        ['git "push" origin', "git 'push' origin", "git pu\\sh origin", "git  push", "git\tpush"],
+    )
+    def test_quotes_escapes_and_spacing_do_not_slip_past_a_block(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd / && rm -rf x",
+            "ls; rm -rf x",
+            "true || rm -rf x",
+            "echo y | rm -rf x",
+            "(rm -rf x)",
+            "echo $(rm -rf x)",
+            "X=1 Y='a b' rm -rf x",
+            "sudo rm -rf x",
+            "env X=1 rm -rf x",
+        ],
+    )
+    def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    def test_shell_forms_stay_limited_to_the_terminal(self, rules, owner):
+        rules([{"tool": "*", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("python", {"code": "x = 1; rm -rf"}) is None
+
+    @pytest.mark.parametrize("stored", [None, {"rules": []}, "[{"])
+    def test_a_corrupt_store_refuses_instead_of_dropping_every_rule(
+        self, monkeypatch, owner, stored
+    ):
+        import storage.studio_db as studio_db
+
+        # A row that does not parse reads as its fallback, a row that parses to the wrong shape as itself.
+        monkeypatch.setattr(
+            studio_db,
+            "get_app_setting",
+            lambda _key, fallback = None: fallback if stored in (None, "[{") else stored,
+        )
+        monkeypatch.setattr(
+            studio_db,
+            "get_app_settings",
+            lambda keys: {key: None if stored in (None, "[{") else stored for key in keys},
+        )
+        hooks.invalidate()
+        try:
+            assert "could not read the tool rules" in hooks.denial(
+                "terminal", {"command": "ls"}, confirm_tool_calls = True
+            )
+        finally:
+            hooks.invalidate()
+
+    def test_no_stored_rules_is_no_rules(self, monkeypatch, owner):
+        import storage.studio_db as studio_db
+
+        monkeypatch.setattr(studio_db, "get_app_setting", lambda _key, fallback = None: fallback)
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys: {})
+        hooks.invalidate()
+        try:
+            assert hooks.evaluate("terminal", {"command": "ls"}) is None
+        finally:
+            hooks.invalidate()
+
 
 class TestConfirmation:
     def test_ask_holds_under_full_access(self, rules, owner):
@@ -460,6 +526,21 @@ class TestRoute:
             put = client.put("/tool-hooks", json = {"rules": [{"tool": "*", "pattern": "("}]})
         assert put.status_code == 400
         assert "Rule 1: pattern" in put.json()["detail"]
+        assert state["rules"] == []
+
+    def test_damaged_rules_read_as_damaged_and_a_save_replaces_them(self, build, monkeypatch):
+        import routes.settings as settings
+
+        make, state = build
+
+        def damaged():
+            raise hooks.DamagedRules("The saved tool rules are damaged.")
+
+        monkeypatch.setattr(settings, "get_tool_hooks", damaged)
+        with make(OWNER) as client:
+            got = client.get("/tool-hooks")
+            assert got.status_code == 200 and got.json() == {"rules": [], "damaged": True}
+            assert client.put("/tool-hooks", json = {"rules": []}).status_code == 200
         assert state["rules"] == []
 
     @pytest.mark.parametrize(

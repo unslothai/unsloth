@@ -62,6 +62,7 @@ class _Rule:
 
 _lock = threading.Lock()
 _cache: Optional[tuple[_Rule, ...]] = None
+_damaged = False
 # Whether this request can show an approval card; None when no route said, so confirm_tool_calls decides.
 _card_channel: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
     "tool_hooks_card_channel", default = None
@@ -145,14 +146,22 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
     return rules
 
 
+class DamagedRules(ValueError):
+    """The stored rules are there but not a list of rules: refused, never read as no rules."""
+
+
 def get_tool_hooks() -> list[dict[str, Any]]:
     """Raises when the store cannot be read, so the settings page never shows an empty list for it."""
-    from storage.studio_db import get_app_setting
+    from storage.studio_db import get_app_settings
     from utils.account_context import OWNER, run_as
 
-    value = run_as(OWNER, get_app_setting, TOOL_HOOKS_SETTING_KEY, None)
-    if not isinstance(value, list):
+    stored = run_as(OWNER, get_app_settings, [TOOL_HOOKS_SETTING_KEY])
+    if TOOL_HOOKS_SETTING_KEY not in stored:
         return []
+    value = stored[TOOL_HOOKS_SETTING_KEY]
+    if not isinstance(value, list):
+        # Unparseable JSON reads as None; a newer Studio's shape would read as a dict.
+        raise DamagedRules("The saved tool rules are damaged.")
     try:
         return normalize_rules(value)
     except ValueError:
@@ -170,10 +179,11 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     from utils.account_context import OWNER, run_as
 
     rules = normalize_rules(value)
-    global _cache
+    global _cache, _damaged
     with _lock:
         run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
         _cache = _compile(rules)
+        _damaged = False
     return rules
 
 
@@ -205,13 +215,18 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
 
 def _active_rules() -> Optional[tuple[_Rule, ...]]:
     """None when the store cannot be read, which callers refuse on: a block rule may be in it."""
-    global _cache
+    global _cache, _damaged
     # Read under the lock, so a save cannot land between the read and the cache write.
     with _lock:
         if _cache is None:
             try:
                 _cache = _compile(get_tool_hooks())
+                _damaged = False
+            except DamagedRules:
+                _damaged = True
+                logger.warning("tool_hooks.damaged")
             except Exception:  # noqa: BLE001 - retried on the next call
+                _damaged = False
                 logger.warning("tool_hooks.read_failed", exc_info = True)
         return _cache
 
@@ -248,12 +263,47 @@ def _pattern_matches(rule: _Rule, text: str) -> bool:
         return True
 
 
-def _arguments_match(rule: _Rule, arguments: Any) -> bool:
+SHELL_TOOLS = frozenset({"terminal"})
+_COMMAND_BREAK = re.compile(r"&&|\|\||\$\(|[;&|\n()`{}]")
+_LEADING_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+")
+_LEADING_WRAPPER = re.compile(r"(?:sudo|env|command|exec|nohup|time|builtin|nice)\s+")
+
+
+def _plain_shell(text: str) -> str:
+    # What the shell runs once it has dropped quotes, escapes and extra spacing.
+    text = re.sub(r"\\\n", " ", text)
+    text = re.sub(r"\\(.)", r"\1", text, flags = re.S)
+    text = text.replace("'", "").replace('"', "")
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def _shell_forms(text: str) -> Iterator[str]:
+    """Each command in a line as the shell would run it, so ``^git push`` and quoting both hold."""
+    yield _plain_shell(text)
+    for part in _COMMAND_BREAK.split(text):
+        part = part.strip()
+        while True:
+            lead = _LEADING_ASSIGNMENT.match(part) or _LEADING_WRAPPER.match(part)
+            if lead is None:
+                break
+            part = part[lead.end():]
+        if part:
+            yield _plain_shell(part)
+
+
+def _arguments_match(rule: _Rule, arguments: Any, shell: bool = False) -> bool:
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
         arguments = arguments[rule.field]
-    return rule.pattern is None or any(_pattern_matches(rule, text) for text in _strings(arguments))
+    if rule.pattern is None:
+        return True
+    for text in _strings(arguments):
+        if _pattern_matches(rule, text):
+            return True
+        if shell and any(_pattern_matches(rule, form) for form in _shell_forms(text)):
+            return True
+    return False
 
 
 def _in_scope(rule: _Rule, session_id: Optional[str]) -> bool:
@@ -271,13 +321,14 @@ def evaluate(
     if rules is None:
         return HookVerdict("deny", "", UNREADABLE_RULE_NAME)
     asked = None
+    shell = str(name or "").lower() in SHELL_TOOLS
     for rule in rules:
         if rule.action == "ask" and (asked or name in SELF_ASKING_TOOLS):
             continue
         if (
             _in_scope(rule, session_id)
             and _tool_matches(rule, name)
-            and _arguments_match(rule, arguments)
+            and _arguments_match(rule, arguments, shell)
         ):
             verdict = HookVerdict(rule.action, rule.id, rule.name)
             if rule.action == "deny":
@@ -303,6 +354,11 @@ def denial(
 
 def denied_message(verdict: HookVerdict) -> str:
     if verdict.rule_name == UNREADABLE_RULE_NAME and not verdict.rule_id:
+        if _damaged:
+            return (
+                "Studio could not read the tool rules, so nothing ran. They are damaged: "
+                "save the tool rules in Settings again to replace them."
+            )
         return "Studio could not read the tool rules, so nothing ran. Try again."
     return DENIED_MESSAGE.format(name = verdict.rule_name)
 

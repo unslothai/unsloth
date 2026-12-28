@@ -100,6 +100,7 @@ export function ToolRulesSection() {
   const [error, setError] = useState<string | null>(null);
   const [absent, setAbsent] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [damaged, setDamaged] = useState(false);
   const [openRow, setOpenRow] = useState<number | null>(null);
   const mounted = useRef(true);
 
@@ -113,11 +114,12 @@ export function ToolRulesSection() {
   useEffect(() => {
     let live = true;
     loadToolHooks(t("settings.sandbox.toolRules.loadError"))
-      .then((rules) => {
+      .then(({ rules, damaged: unreadable }) => {
         if (!live) return;
         setSaved(rules);
         setDraft(rules);
-        setError(null);
+        setDamaged(unreadable);
+        setError(unreadable ? t("settings.sandbox.toolRules.loadError") : null);
       })
       .catch((loadError) => {
         if (!live) return;
@@ -135,7 +137,8 @@ export function ToolRulesSection() {
   if (absent || (saved === null && error === null)) return null;
   // Not loaded means not known: saving then would replace the stored rules with the empty draft.
   const locked = saved === null || saving;
-  const dirty = saved !== null && !sameToolHookRules(saved, draft);
+  // Damaged stored rules refuse every tool call, so saving even an empty list is a change.
+  const dirty = saved !== null && (damaged || !sameToolHookRules(saved, draft));
 
   const update = (index: number, patch: Partial<ToolHookRule>) => {
     setDraft((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -150,6 +153,7 @@ export function ToolRulesSection() {
         if (!mounted.current) return;
         setSaved(rules);
         setDraft(rules);
+        setDamaged(false);
         setOpenRow(null);
         setError(null);
       })
