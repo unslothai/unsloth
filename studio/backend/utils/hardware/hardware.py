@@ -4315,7 +4315,7 @@ _NPU_LUID_TTL_S = 60.0
 _npu_load_lock = threading.Lock()
 _npu_hardware: Optional[Dict[str, Any]] = None
 _npu_luid: Optional[int] = None
-_npu_luid_at = 0.0
+_npu_luid_at = float("-inf")
 # (completed_at, spawn seconds, load)
 _npu_load_cache: Optional[tuple[float, float, Optional[float]]] = None
 
@@ -4379,7 +4379,7 @@ def npu_load_percent() -> Optional[float]:
                 load = _npu_engine_load(_npu_luid) if _npu_luid is not None else None
             except Exception:
                 load = _npu_luid = None
-                _npu_luid_at = 0.0
+                _npu_luid_at = float("-inf")
             # An idle NPU lists no counters either, so a stale LUID is only rechecked now and then.
             if load is None and now - _npu_luid_at >= _NPU_LUID_TTL_S:
                 _npu_luid = None

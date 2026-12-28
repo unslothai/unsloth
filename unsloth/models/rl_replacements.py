@@ -8105,6 +8105,11 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
+    if isinstance(getattr(head, "token_adapter", None), torch.nn.Module):
+        # Its `.weight` writes the trained rows into a copy of the table, which fails on an FSDP2 shard.
+        for _unit in (model, head):  # accelerate shards the head outside the root's unit
+            if callable(getattr(_unit, "unshard", None)):
+                _unit.unshard()
     weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
@@ -13885,6 +13890,30 @@ RL_PRE_ITEMS["kto_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_logprobs = None\n"
 )
+
+
+class _unsloth_no_grad_pass(torch.no_grad):
+    """The weights autocast cast in this pass have no gradient: older torch reuses them in the pass that trains."""
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self.prev:
+            torch.clear_autocast_cache()
+
+
+def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
+        return function
+    return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
 
 
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.

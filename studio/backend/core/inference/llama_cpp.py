@@ -15861,6 +15861,8 @@ _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
 # (min MiB, max MiB, Auto context, start cells); smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
+# Shortest hand-set context timed with Auto's prompt settings.
+_QWEN4_LONG_CTX_BY_HAND = 65536
 _QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
 # A 48 MiB reserve was too small: UD-IQ3_XXS ran low on free VRAM on a 12 GB card.
 _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
@@ -16018,6 +16020,11 @@ def _qwen4_lean_ram_launch(
     )
 
 
+def _qwen4_long_ctx_as_auto(cmd: Sequence[str]) -> bool:
+    ctx = _int_or_zero(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})))
+    return _QWEN4_LONG_CTX_BY_HAND <= ctx <= _QWEN4_LONG_CTX_PICKED
+
+
 def _qwen4_keep_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16092,8 +16099,11 @@ def _qwen4_prompt_room_env(
         _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
-        != str(_QWEN4_LEAN_RAM_CTX if lean_ram else _QWEN4_LONG_CTX_PICKED)
+        or not (
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LEAN_RAM_CTX)
+            if lean_ram
+            else _qwen4_long_ctx_as_auto(cmd)
+        )
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
@@ -17525,6 +17535,7 @@ _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
@@ -18088,6 +18099,15 @@ def _qwen4_q4_k_xl_prompts(
     )
 
 
+def _qwen4_iq3_xxs_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _is_qwen4_iq3_xxs(cmd)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and (not _lends_kv(env) or _kv_lend_keep_pinned_launch(cmd, env))
+        and _prompts_from_ram_with_room(cmd, env)
+    )
+
+
 def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     try:
         pool, graphs = (int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
@@ -18117,7 +18137,7 @@ def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str
 def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
-        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LONG_CTX_PICKED)
+        and _qwen4_long_ctx_as_auto(cmd)
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
         and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
@@ -18541,7 +18561,7 @@ _PROMPT_FREE_FLOORS = (
         _KV_LEND_FREE_MIB_16,
         296,
         384,
-        launch = (65536, 1024, "f16", "draft-dflash"),
+        launch = ((32768, 65536), 1024, "f16", "draft-dflash"),
         pinned = True,
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
@@ -18591,6 +18611,19 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 608,
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
+    ),
+    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            _FREE_MIB_T4,
+            288,
+            launch = (65536, 1024, kv, "draft-mtp"),
+            pinned = True,
+            cuda_sms = frozenset({75}),
+        )
+        for kv in ("f16", "q8_0")
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -19691,6 +19724,17 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = functools.partial(_qwen4_q4_k_xl_prompts, ubatch = "1536"),
+        host = _x86_64_linux,
+        free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_iq3_xxs_prompts,
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
         cuda_sms = frozenset({89}),

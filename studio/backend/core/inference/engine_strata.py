@@ -618,8 +618,12 @@ class Strata(ServerEngine):
                 *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
-                "--gpu",
-                ",".join(str(gpu) for gpu in launch.gpu_ids),
+                # Before Strata installs its probe, --gpu uses Windows order, not HIP order.
+                *(
+                    ["--set", f"HIP_VISIBLE_DEVICES={launch.gpu_ids[0]}"]
+                    if launch.by_hip_index
+                    else ["--gpu", ",".join(str(gpu) for gpu in launch.gpu_ids)]
+                ),
                 "--access",
                 "local",
                 "--tune",

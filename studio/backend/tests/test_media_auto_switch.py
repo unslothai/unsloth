@@ -2758,6 +2758,45 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     assert excinfo.value.status_code == 404
 
 
+@pytest.mark.parametrize(
+    "owner,task,upstream,mirror",
+    [
+        (arb.DIFFUSION, mas.IMAGE_TASK, "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"),
+        (
+            arb.VIDEO,
+            mas.VIDEO_TASK,
+            "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            "unsloth/Wan2.2-TI2V-5B-FP8",
+        ),
+    ],
+)
+def test_mirror_switch_loads_the_canonical_repo_once(
+    catalog, tmp_path, enabled, loads, owner, task, upstream, mirror
+):
+    repo, _ = _hf_cache_repo(tmp_path, mirror, files = ["model_index.json"])
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    _switch(upstream.upper(), owner = owner)
+    _switch(upstream, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(upstream, upstream, None, "pipeline"))]
+
+
+def test_mirror_opt_out_keeps_explicit_picks(catalog, tmp_path, monkeypatch):
+    upstream, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(_info(mirror, tmp_path, task = mas.IMAGE_TASK))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas._resolve_pick(arb.DIFFUSION, mirror, mas.IMAGE_TASK).model_id == mirror
+    assert mas._resolve_pick(arb.DIFFUSION, upstream, mas.IMAGE_TASK) is None
+
+
+def test_a_display_name_is_not_proof_of_a_downloaded_mirror(catalog, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(
+        _info("org/other", tmp_path, task = mas.IMAGE_TASK, display_name = "unsloth/Z-Image-GGUF")
+    )
+    assert mas._resolve_pick(arb.DIFFUSION, "Tongyi-MAI/Z-Image", mas.IMAGE_TASK) is None
+
+
 def _mirrored_names():
     from core.inference import diffusion_families as families
     for owner, task, pairs in (
