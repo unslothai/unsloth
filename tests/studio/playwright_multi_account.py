@@ -64,18 +64,14 @@ def redirected_to_login(page: Page) -> bool:
             return True
         except PlaywrightTimeoutError:
             return False
-        except PlaywrightError as error:  # one redirect can abort the one before it
+        except PlaywrightError as error:
             if not any(text in str(error) for text in ABORTED):
                 raise
     return False
 
 
 def open_login(page: Page) -> None:
-    """The post-logout redirect can abort this navigation; aborts and timeouts each get one retry.
-
-    After an abort the old page can still be the current one, and loaded, while the redirect is on its
-    way: a retry sent then only meets that redirect again.
-    """
+    """After an abort, wait for the post-logout redirect: a retry sent meanwhile would only run into it."""
     url = f"{BASE_URL}/login"
     aborts = timeouts = 0
     while True:

@@ -69,7 +69,6 @@ class ScriptedPage:
         pass
 
     def wait_for_url(self, matches, timeout):
-        """late: what the redirect does while it is waited for, a path or an exception."""
         if self.late:
             late = self.late.pop(0)
             if isinstance(late, Exception):

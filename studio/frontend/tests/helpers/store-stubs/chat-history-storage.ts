@@ -13,7 +13,6 @@ export interface RecordedThreadWrite {
 export const threadRows = {
   writes: [] as RecordedThreadWrite[],
   rows: new Map<string, Record<string, unknown>>(),
-  /** true: the next write, whichever row it is for. A row id: the next write to that row. */
   failNext: false as boolean | string,
   afterWrite: null as null | (() => Promise<void>),
   duringRead: null as null | (() => Promise<void>),
