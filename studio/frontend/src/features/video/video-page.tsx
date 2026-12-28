@@ -402,6 +402,7 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
+  bakedVideoLoraLabels,
   heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
@@ -6252,7 +6253,7 @@ function VideoGenerator({
               catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
               selection={loraSelection}
               onSelectionChange={setLoraSelection}
-              baked={status?.baked_loras ?? []}
+              baked={bakedVideoLoraLabels(status)}
               reloadNeeded={loraReloadNeeded}
               strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
               reloadDisabled={busy !== null || clipHere || !canReapply}

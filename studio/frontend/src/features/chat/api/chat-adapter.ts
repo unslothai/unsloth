@@ -126,6 +126,7 @@ import {
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  folderSession,
   isSandboxFileList,
   isSandboxToolResult,
   type SandboxFile,
@@ -334,6 +335,7 @@ import {
 import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   reasoningIsOn,
   researchReasoningRequested,
   externalMaxOutputTokensNeedsConnectionCap,
@@ -398,6 +400,8 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  chatOwnsReasoningEffort,
+  reasoningEffortSaved,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -416,6 +420,7 @@ import {
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
@@ -612,6 +617,11 @@ import {
 } from "./chat-generation-api";
 import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
 import {
+  forgetPageBoundReply,
+  stopRepliesWaitingOnThisPage,
+  trackPageBoundReply,
+} from "../utils/page-bound-replies";
+import {
   evictedSlotsFrom,
   resyncEvicted,
   toastEvicted,
@@ -633,7 +643,14 @@ function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = tr
   return [ASK_USER_TOOL_NAME];
 }
 
-function resumableLegacyStream(): { id: string; stop: () => void } {
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", (event) => {
+    // A persisted page can come back and answer.
+    if (!event.persisted) stopRepliesWaitingOnThisPage(useChatRuntimeStore.getState().toolConfirmations);
+  });
+}
+
+function resumableLegacyStream(runId: string): { id: string; stop: () => void } {
   const id = newResumableStreamId();
   let refreshed = false;
   const stop = async (attempt = 0): Promise<void> => {
@@ -655,6 +672,7 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
     }
     if (attempt < 20) setTimeout(() => void stop(attempt + 1), Math.min(1_000 * 2 ** attempt, 30_000));
   };
+  trackPageBoundReply(runId, () => void stop());
   return { id, stop: () => void stop() };
 }
 
@@ -3342,6 +3360,22 @@ function autoLoadReasoningEnabled(
   });
 }
 
+function autoLoadReasoningEffort(loadResp: LoadModelResponse, ...modelIds: string[]) {
+  const live = useChatRuntimeStore.getState().reasoningEffort;
+  const { reasoningStyle, reasoningEffortLevels, reasoningEffortDefault } =
+    reasoningCapsFromLoad(loadResp);
+  if (reasoningStyle === "enable_thinking" || chatOwnsReasoningEffort()) return live;
+  return (
+    localReasoningEffort(modelIds, reasoningEffortLevels, reasoningEffortDefault) ??
+    reasoningEffortOnLoad(
+      live,
+      reasoningEffortLevels,
+      reasoningEffortDefault,
+      !reasoningEffortSaved(),
+    )
+  );
+}
+
 function withLoadRecommendedSampling(
   current: InferenceParams,
   loadResp: LoadModelResponse,
@@ -4406,6 +4440,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
@@ -4433,6 +4468,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
@@ -4752,6 +4788,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, DEFAULT_CHAT_MODEL_REPO),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // n_parallel was omitted; a staged override would seem applied and be resent.
           nParallel: null,
@@ -6026,7 +6063,10 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
+          ? withSandboxAttachmentPaths(
+              survivingMessages,
+              sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
+            )
           : { messages: survivingMessages, sandboxAttachments: [] };
       let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
@@ -6806,6 +6846,7 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        quotedCall?: boolean;
         paidPicture?: PaidPicture;
         textCursor?: number;
         _delta_index?: number;
@@ -8151,7 +8192,7 @@ export function createOpenAIStreamAdapter(
                     kvCacheHint,
                     runtime.keepRunningWhenTabClosed === true &&
                       !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream() }
+                      ? { resumable: resumableLegacyStream(cancelId) }
                       : undefined,
                   );
             const canPublish = createStreamPublishGate();
@@ -8222,7 +8263,9 @@ export function createOpenAIStreamAdapter(
                     threadKey,
                     admissionStatus.reason === "context_capacity"
                       ? translate("settings.chat.admissionContextCapacity")
-                      : translate("settings.chat.admissionServingSlot"),
+                      : admissionStatus.reason === "context_full"
+                        ? translate("settings.chat.admissionContextFull")
+                        : translate("settings.chat.admissionServingSlot"),
                     serverCancel,
                   );
                 } else {
@@ -8712,6 +8755,7 @@ export function createOpenAIStreamAdapter(
                   const paidPicture = paidPictureFrom(toolEvent.paid_picture);
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
+                  const quotedCall = toolEvent.quoted_call === true;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8719,7 +8763,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture, ...(quotedCall ? { quotedCall } : {}) } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8767,6 +8811,7 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
+                        quotedCall,
                         paidPicture,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
@@ -10123,6 +10168,7 @@ export function createOpenAIStreamAdapter(
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
         // Always release both ids, or a claimed run with a dead stream is never recovered.
         releaseLiveGenerationRun(cancelId);
+        forgetPageBoundReply(cancelId);
         if (generationRunId) releaseLiveGenerationRun(generationRunId);
         if (
           generationRunId &&

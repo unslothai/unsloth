@@ -13283,6 +13283,17 @@ def _is_vllm_needs_transformers_v5_error(error) -> bool:
         message = str(current).lower()
         if "support for transformers v4" in message and "removed in vllm" in message:
             return True
+        # Newer lazy vLLM imports a transformers 5 name before its own version check.
+        if isinstance(current, ImportError) and (
+            "cannot import name 'PreTrainedConfig' from 'transformers'" in str(current)
+        ):
+            try:
+                if TrueVersion(importlib_version("transformers")).major == 4 and TrueVersion(
+                    importlib_version("vllm")
+                ) >= TrueVersion("0.24"):
+                    return True
+            except (PackageNotFoundError, ValueError):
+                pass
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
     return False
 

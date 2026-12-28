@@ -2070,7 +2070,7 @@ export function ImagesPage({
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
-  // A connected run; a run followed after a reload has no known sequence.
+  // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
@@ -2240,6 +2240,13 @@ export function ImagesPage({
     lorasRef.current = loras;
     sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  const typedLoraId = useRef("");
+  const applyLoraRecipe = (spec: { id: string }) => {
+    const recipe = loraPresetRecipe([spec], sortedLoras);
+    if (!recipe) return;
+    setSteps(recipe.steps);
+    setGuidance(recipe.guidance);
+  };
   const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -3531,7 +3538,6 @@ export function ImagesPage({
   );
   const handleArchive = useCallback((id: string) => archiveImages([id]), [archiveImages]);
 
-  // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
   const [paintRound, setPaintRound] = useState(0);
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
@@ -3690,6 +3696,9 @@ export function ImagesPage({
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
     if (via === "vary") return true;
+    if (via === "import" && image.model_kind === "connection" && !connection) {
+      toast.warning("The original connection is unavailable. Check where the image will run.");
+    }
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
@@ -3803,17 +3812,18 @@ export function ImagesPage({
         "import",
       );
       if (!restoredOk) return false;
-      if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
+      if (settings.seed === null && !isCloudRun(settings)) setSeed("");
       // The backend refuses an inapplicable variation seed, so it must not stay armed.
       if (!variationApplies(merged, sdCaps))
         setSdChoice((c) => ({ ...c, variationSeed: "", variationStrength: 0 }));
       const loaded = status?.display_repo_id ?? status?.repo_id ?? null;
       const quant = typeof recipe.gguf_filename === "string" ? recipe.gguf_filename : null;
-      if (settings.model && settings.model !== loaded) {
+      const localModel = settings.model_kind !== "connection" && settings.model;
+      if (localModel && localModel !== loaded) {
         toast(`Made with ${settings.model}${quant ? ` (${quant})` : ""}`, {
           description: "Load that model, then load settings from this image again to reproduce it.",
         });
-      } else if (settings.model && status?.loaded) {
+      } else if (localModel && status?.loaded) {
         const differs = (["gguf_filename", "transformer_quant", "text_encoder_quant", "transformer_cache", "attention_backend"] as const).filter(
           (key) =>
             Object.hasOwn(recipe, key) &&
@@ -4307,7 +4317,6 @@ export function ImagesPage({
         const followed = connectionRun.current?.sequence;
         const p = await getGenerateProgress(followed);
         if (isMounted.current) watchFinished(p.finished);
-        // Another run took its place in the answer: this page's own is over.
         const over = !p.active || (followed !== undefined && p.run !== followed);
         if (!over) connectionRun.current = p.target ? { sequence: p.run ?? undefined } : null;
         if (over) {
@@ -8274,8 +8283,14 @@ export function ImagesPage({
                         <Input
                           value={sel.id}
                           autoFocus={i === focusLoraRow}
-                          // One-shot, so a recipe restore mounting a row here stays unfocused.
-                          onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
+                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
+                          onFocus={() => {
+                            typedLoraId.current = sel.id;
+                            if (i === focusLoraRow) setFocusLoraRow(null);
+                          }}
+                          onBlur={() => {
+                            if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
+                          }}
                           list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                           placeholder="owner/name or owner/name:file.safetensors"
                           spellCheck={false}
@@ -8319,11 +8334,7 @@ export function ImagesPage({
                         onAdd={(spec, focusRow) => {
                           setFocusLoraRow(focusRow ? loras.length : null);
                           setLoras((prev) => [...prev, spec]);
-                          const preset = loraPresetRecipe([spec], sortedLoras);
-                          if (preset) {
-                            setSteps(preset.steps);
-                            setGuidance(preset.guidance);
-                          }
+                          applyLoraRecipe(spec);
                         }}
                       />
                     )}

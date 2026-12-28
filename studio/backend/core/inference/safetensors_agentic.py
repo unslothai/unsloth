@@ -21,6 +21,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import (
     _GEMMA_BARE_TC_PREFIX_RE,
     _balanced_brace_end,
+    bare_calls_alone,
     blocked_bare_json_chain_may_continue,
     blocked_gemma_chain_may_continue,
     held_bare_gemma_tail_len,
@@ -60,7 +61,13 @@ from core.inference.mcp_images import (
     picture_not_shown_text,
     trim_image_turns,
 )
-from core.inference.context_window import _last_index_with_call, _reply_floor, source_of
+from core.inference.context_window import (
+    LoopNotice,
+    _last_index_with_call,
+    _reply_floor,
+    source_of,
+    with_content,
+)
 from core.inference.cut_replies import CutReplies
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
@@ -79,6 +86,7 @@ from core.inference.tool_loop_controller import (
     status_for_tool,
     tool_call_limit_nudge,
     tool_event_provenance,
+    unrun_calls_card,
 )
 from core.inference.chat_template_helpers import (
     append_assistant_turn,
@@ -710,6 +718,7 @@ def run_safetensors_tool_loop(
     )
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -838,6 +847,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
+    told_unrun, unrun_card = False, None
     _calls_freely = not client_tool_names and tool_choice in (None, "auto")
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -875,6 +885,12 @@ def run_safetensors_tool_loop(
             if unrestricted_tools
             else set(_active_tool_names(active_tools))
             | (set(_active_tool_names(_loadable_mcp)) if active_tools else set())
+        )
+
+        lists_calls = (
+            (lambda text: bare_calls_alone(text, _enabled_names_gate))
+            if tool_protocol_active and auto_heal_tool_calls and _calls_freely
+            else None
         )
 
         if context_fitter is not None:
@@ -932,6 +948,8 @@ def run_safetensors_tool_loop(
 
         detect_state = _state_buffering
         content_buffer = ""
+        # Reading a list of calls again for every token is slow.
+        in_a_call = False
         buffer_in_display = False
         content_accum = ""
         cumulative_display = ""
@@ -1127,6 +1145,9 @@ def run_safetensors_tool_loop(
                 continue
 
             content_buffer += delta
+            if in_a_call and "}" not in delta and len(content_buffer) < _MAX_BARE_JSON_BUFFER:
+                continue
+            in_a_call = False
             stripped = content_buffer.lstrip()
             if not stripped:
                 continue
@@ -1177,7 +1198,9 @@ def run_safetensors_tool_loop(
                 if _balanced_brace_end(bare_probe, 0) is None:
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
                         continue
-                    elif _looks_like_enabled_bare_json(bare_probe, _enabled_tool_names):
+                    elif _looks_like_enabled_bare_json(
+                        bare_probe, _enabled_tool_names
+                    ) or bare_calls_alone(bare_probe, _enabled_tool_names):
                         # Oversized open enabled-tool call: drain rather than leak the raw prefix.
                         detect_state = _state_draining
                         continue
@@ -1189,8 +1212,12 @@ def run_safetensors_tool_loop(
                 ):
                     detect_state = _state_draining
                     continue
-                elif blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names):
+                elif (
+                    # Also where the first call is spelled too badly to parse.
+                    is_list := lists_calls and lists_calls(content_buffer) is not None
+                ) or blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names):
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
+                        in_a_call = is_list and stripped.rstrip(" \t\n\r;")[-1] != "}"
                         continue
                     # Overflow fails closed; a later peer could make streamed text executable.
                     detect_state = _state_draining
@@ -1305,6 +1332,8 @@ def run_safetensors_tool_loop(
             schemas = _tool_schemas_by_name(active_tools),
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
+            # What is on the page already gets no card too.
+            bare = lists_calls and (lambda text: None if last_emitted else lists_calls(text)),
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1318,6 +1347,49 @@ def run_safetensors_tool_loop(
                 conversation = cut_replies.noted(conversation, notes, spent)
             continue
         content_accum = cut_replies.closed or content_accum
+        if cut_replies.unrun:
+            name, arguments, result = unrun_calls_card(cut_replies.unrun)
+            logger.info(
+                "Safetensors: a cut reply of %d calls that do not run", len(cut_replies.unrun)
+            )
+            card = {
+                "tool_name": name,
+                "tool_call_id": f"call_{next_call_id}",
+                "provenance": _tool_event_provenance(approval_outcome = "not_run"),
+            }
+            next_call_id += 1
+            yield {"type": "status", "text": ""}
+            for event in (
+                {"type": "tool_start", "arguments": arguments},
+                {"type": "tool_end", "result": result},
+            ):
+                yield {**event, **card}
+            if told_unrun:
+                yield {"type": "content", "text": TRUNCATED_TOOL_TURN_MESSAGE}
+                return
+            told_unrun = True
+            call = {"name": name, "arguments": json.dumps(arguments, ensure_ascii = False)}
+            _append_raw_turn(
+                conversation,
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": card["tool_call_id"], "type": "function", "function": call}
+                    ],
+                },
+                continue_final_message = continue_final_message,
+            )
+            conversation.append(
+                {
+                    "role": "tool",
+                    "name": name,
+                    "tool_call_id": card["tool_call_id"],
+                    "content": result,
+                }
+            )
+            unrun_card = conversation[-1]
+            continue
 
         if detect_state == _state_buffering and _only_bare_calls(content_buffer):
             yield {"type": "content", "text": _no_answer()}
@@ -1431,10 +1503,7 @@ def run_safetensors_tool_loop(
                     )
                     tool_hint = " or ".join(_active_tool_names(active_tools)) or "an available tool"
                     conversation.append(
-                        {
-                            "role": "user",
-                            "content": reprompt_to_act_message(tool_hint),
-                        }
+                        LoopNotice(role = "user", content = reprompt_to_act_message(tool_hint))
                     )
                     # Blank first: it clears the badge and resets the route's per-turn text cursor.
                     yield {"type": "status", "text": ""}
@@ -1812,6 +1881,17 @@ def run_safetensors_tool_loop(
                     decision = tool_controller.reprepare_call(
                         decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
+            # The card lists the model's own calls.
+            chat = [m for m in _extend_live_branch(conversation) if m is not unrun_card]
+            quoted = tool_controller.quotes_a_call(decision, tc, chat)
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = tool_controller.refused_as_quote(decision)
 
             if not decision.should_execute:
                 if content_text and not assistant_appended:
@@ -1871,10 +1951,9 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            # So does ordering a picture that a provider charges for.
             paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
-            needs_confirm = needs_confirm or paid is not None
+            needs_confirm = needs_confirm or paid is not None or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1888,7 +1967,9 @@ def run_safetensors_tool_loop(
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
             bind_permission_upgrade(
-                decision_slot, live_permissions, eligible = image_share is None and paid is None
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
             )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
@@ -1898,6 +1979,8 @@ def run_safetensors_tool_loop(
             start_event["awaiting_confirmation"] = needs_confirm
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirm:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if paid is not None:
@@ -2271,13 +2354,13 @@ def run_safetensors_tool_loop(
         ) and not final_attempt_done:
             final_attempt_done = _limit_reached = True
             if over_cap or conversation[-1].get("role") == "user":
-                conversation[-1] = {
-                    **conversation[-1],
-                    "content": with_appended_text(
+                conversation[-1] = with_content(
+                    conversation[-1],
+                    with_appended_text(
                         conversation[-1]["content"], f"\n\n{BUDGET_EXHAUSTED_NUDGE}"
                     ),
-                }
+                )
             else:
-                conversation.append({"role": "user", "content": BUDGET_EXHAUSTED_NUDGE})
+                conversation.append(LoopNotice(role = "user", content = BUDGET_EXHAUSTED_NUDGE))
 
     yield {"type": "status", "text": ""}

@@ -905,10 +905,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             model TEXT,
             manual INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
+            provider_state TEXT,
             PRIMARY KEY (thread_id, covered_digest)
         )
         """
     )
+    summary_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(chat_thread_summaries)").fetchall()
+    }
+    if "provider_state" not in summary_cols:
+        conn.execute("ALTER TABLE chat_thread_summaries ADD COLUMN provider_state TEXT")
     # Sidebar IDs (incl. comparison pair IDs), so no foreign key to one thread row.
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_tombstones (id TEXT NOT NULL PRIMARY KEY)")
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_deletions (id TEXT NOT NULL PRIMARY KEY)")
@@ -6171,8 +6177,9 @@ def fork_chat_thread(
         )
         conn.execute(
             "INSERT INTO chat_thread_summaries "
-            "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at) "
-            "SELECT ?, covered_digest, covered_messages, summary, model, manual, created_at "
+            "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at, "
+            "provider_state) SELECT ?, covered_digest, covered_messages, summary, model, manual, "
+            "created_at, provider_state "
             "FROM chat_thread_summaries WHERE thread_id = ?",
             (new_thread_id, source_thread_id),
         )
@@ -6181,6 +6188,15 @@ def fork_chat_thread(
             "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
             ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
         )
+        # The same remembered facts keep the shared prefix of the fork in the prompt cache.
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'learned_memory_snapshots'"
+        ).fetchone():
+            conn.execute(
+                "INSERT OR REPLACE INTO learned_memory_snapshots (thread_id, snapshot) "
+                "SELECT ?, snapshot FROM learned_memory_snapshots WHERE thread_id = ?",
+                (new_thread_id, source_thread_id),
+            )
         for row in ancestry:
             _replace_chat_attachment_inventory(
                 conn,
@@ -6290,12 +6306,20 @@ def list_chat_thread_summaries(thread_id: str) -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT covered_digest, covered_messages, summary, model, manual, created_at "
-            "FROM chat_thread_summaries WHERE thread_id = ? "
+            "SELECT covered_digest, covered_messages, summary, model, manual, created_at, "
+            "provider_state FROM chat_thread_summaries WHERE thread_id = ? "
             "ORDER BY covered_messages DESC, created_at DESC",
             (thread_id,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [
+            {
+                **dict(row),
+                "provider_state": json.loads(row["provider_state"])
+                if row["provider_state"]
+                else None,
+            }
+            for row in rows
+        ]
     finally:
         conn.close()
 
@@ -6308,6 +6332,7 @@ def save_chat_thread_summary(
     summary: str,
     model: Optional[str] = None,
     manual: bool = False,
+    provider_state: Optional[dict] = None,
 ) -> bool:
     """False when the thread is not saved (a temporary chat): the caller keeps its in-memory copy."""
     conn = get_connection()
@@ -6315,8 +6340,8 @@ def save_chat_thread_summary(
         try:
             conn.execute(
                 "INSERT OR REPLACE INTO chat_thread_summaries "
-                "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at, "
+                "provider_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread_id,
                     covered_digest,
@@ -6325,6 +6350,7 @@ def save_chat_thread_summary(
                     model,
                     1 if manual else 0,
                     int(time.time() * 1000),
+                    json.dumps(provider_state) if provider_state else None,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -6337,6 +6363,21 @@ def save_chat_thread_summary(
         )
         conn.commit()
         return True
+    finally:
+        conn.close()
+
+
+def clear_chat_thread_provider_state(thread_id: str) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM chat_thread_summaries WHERE thread_id = ? AND summary = ''", (thread_id,)
+        )
+        conn.execute(
+            "UPDATE chat_thread_summaries SET provider_state = NULL WHERE thread_id = ?",
+            (thread_id,),
+        )
+        conn.commit()
     finally:
         conn.close()
 

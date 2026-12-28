@@ -602,6 +602,62 @@ def test_a_long_paste_that_names_two_facts_is_not_a_question_about_them(several)
     assert archive.holds_an_answer(THREAD, paste, several[1]) is False
 
 
+UNSPACED_CHATS = {
+    "zh": (
+        [
+            "温室的备用钥匙挂在蓝色浇水壶后面。",
+            "登录故障的工单号是4471。",
+            "花园聚会的预算是九百欧元。",
+        ],
+        [(f"第{n}条河有多长？", f"第{n}条河很长，水也很冷。") for n in range(30)],
+    ),
+    "ja": (
+        [
+            "温室の予備の鍵は青いじょうろの後ろに掛かっています。",
+            "ログイン障害のチケット番号は4471です。",
+            "庭のパーティーの予算は900ユーロです。",
+        ],
+        [("教えてください、ありがとう！", "お役に立ててよかったです。")]
+        + [(f"{n}番目の川の長さは？", f"{n}番目の川は長くて水が冷たい。") for n in range(30)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "language, asked, looked_up",
+    [
+        ("zh", "温室的备用钥匙挂在哪里？", True),
+        ("zh", "Login 登录故障的工单号？", True),
+        ("zh", "请逐行写出：登录故障的工单号、花园聚会的预算。", True),
+        ("zh", "谢谢！", False),
+        ("zh", "工单号？", False),
+        ("zh", "备用钥匙？", True),
+        ("zh", "法国的首都是哪里？", False),
+        ("zh", "帮我写一首关于海的短诗。", False),
+        ("ja", "温室の予備の鍵はどこに掛かっていますか？", True),
+        ("ja", "予算はいくら？", True),
+        ("ja", "予算は？", False),
+        ("ja", "次のことを一行ずつ：ログイン障害のチケット番号、庭のパーティーの予算。", True),
+        ("ja", "教えてくれてありがとう！", False),
+        ("ja", "フランスの首都はどこですか？", False),
+    ],
+)
+def test_questions_without_spaces_between_words_are_looked_up_too(
+    rag_home, rag_conn, stub_embeddings, language, asked, looked_up
+):
+    facts, rest = UNSPACED_CHATS[language]
+    turns = [m for fact in facts for m in _said(fact)] + [m for pair in rest for m in _said(*pair)]
+    _saved(THREAD, turns)
+    assert archive.holds_an_answer(THREAD, asked, turns) is looked_up
+
+
+def test_only_text_without_spaces_is_cut_into_pairs():
+    assert archive._words_or_pairs("用Python写 key 3点") == ["用", "python", "写", "key", "3", "点"]
+    assert archive._words_or_pairs("备用钥匙") == ["备用", "用钥", "钥匙"]
+    for text in ("Where is the key?", "Où est la clé ?", "열쇠는 어디에", "กุญแจอยู่ที่ไหน"):
+        assert archive._words_or_pairs(text) == archive.store.words(text)
+
+
 FIRST = {"role": "user", "content": "Name one yellow thing."}
 THANKS = {"role": "user", "content": "Thanks!"}
 
@@ -897,3 +953,47 @@ def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
     monkeypatch.setattr(archive.config, "CONVERSATION_ARCHIVE_TOP_K", 3)
 
     assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2
+
+
+def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    notes = [("- The user attached these files: “a.txt”, “b.txt”", ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    cost = _count(sent) - _count(without_notes(sent))
+    assert cost > 0
+    for room, lent, recalled in (
+        (two, 0, True),
+        (two - cost, cost, True),
+        (two - cost - 20, cost, False),
+        # A small reply limit lends less than the notes take.
+        (two - cost, cost // 4, False),
+    ):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room, lent = lent)
+        assert result["recalled"] == recalled
+        # The block stays as it was: a change there makes the server read the prompt again.
+        lines = lambda rows: rows[0]["content"].partition("\n- ")[2]
+        assert lines(result["conversation"]) == lines(sent)
+
+
+def test_notes_that_already_borrow_do_not_cost_the_look_up(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+    from core.inference.context_window import prompt_budget, reply_lends
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    names = ", ".join(f"“report_{i}.txt”" for i in range(two))
+    notes = [("- The user attached these files: " + names, ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    assert _count(sent) - _count(without_notes(sent)) > two
+    # The prompt is at its line or past it: the usual budget is zero.
+    for lent, recalled in ((two, True), (two - 20, False), (0, False), (-5, False)):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = 0, lent = lent)
+        assert result["recalled"] == recalled
+    target = prompt_budget(8000, 2000)
+    assert [reply_lends(8000, 2000, target + over) for over in (-50, 0, 60, 500)] == [
+        500,
+        500,
+        440,
+        0,
+    ]

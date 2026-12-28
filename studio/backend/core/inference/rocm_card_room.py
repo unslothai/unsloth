@@ -165,11 +165,11 @@ def over_limit_bytes(device: Any = None) -> int:
 
 
 def mem_get_info(device: Any = None) -> tuple[int, int]:
-    import torch
-
     from utils.hardware import rocm_windows_apu_own_memory
 
-    free, total = torch.cuda.mem_get_info(device)
+    from .diffusion_memory import cuda_mem_get_info
+
+    free, total = cuda_mem_get_info(device)
     free -= over_limit_bytes(device)
     own = rocm_windows_apu_own_memory(device)
     return (free, total) if own is None else (min(free, own[0]), own[1])
@@ -251,12 +251,14 @@ def _state_card(state: Any) -> Optional[int]:
 
 
 def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
+    from .diffusion_memory import _storage_nbytes
+
     pipe = getattr(state, "pipe", None)
     held = largest = 0
     for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
         module = getattr(pipe, name, None)
         if callable(getattr(module, "parameters", None)):
-            sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]
+            sizes = [(sum(_storage_nbytes(p)), p.device.type) for p in module.parameters()]
             held += sum(size for size, device in sizes if device == "cpu")
             largest = max(largest, sum(size for size, _device in sizes))
     return held >> 20, largest >> 20

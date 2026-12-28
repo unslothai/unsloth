@@ -14,8 +14,8 @@ router = APIRouter()
 @router.get("/capabilities")
 async def read_instance_capabilities(
     response: Response,
-    images: bool = False,
     current_subject: str = Depends(get_current_subject),
+    images: bool = False,
 ):
     """``images`` adds what another Unsloth needs to draw on this one's image model."""
     from main import STUDIO_VERSION

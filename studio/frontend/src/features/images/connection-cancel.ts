@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Kept out of startup api.ts. `ordered` images were already asked for and are still saved. With `sequence` only the run ordered under that id stops, else all of the account. */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
   sequence?: string,

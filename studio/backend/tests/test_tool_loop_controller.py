@@ -1772,7 +1772,6 @@ def test_answer_question_is_only_a_sign():
     controller = ToolLoopController(tools = [_tool(name) for name in names])
     assert controller.take_answer_sign([search]) == ([search], False)
     assert offered(controller) == names
-    # A user who wants both gets both.
     assert controller.take_answer_sign([search, sign]) == ([search], False)
     assert offered(controller) == ["generate_image", "edit_picture", "web_search"]
     controller = ToolLoopController(tools = [_tool(name) for name in names])
@@ -1780,7 +1779,6 @@ def test_answer_question_is_only_a_sign():
     assert offered(controller) == ["web_search"]
     alone = ToolLoopController(tools = [_tool(name) for name in names[:3]])
     assert alone.take_answer_sign([sign]) == ([], True) and not alone.has_active_tools()
-    # Not offered, or the caller's own tool of that name: a call like any other.
     for other in (
         ToolLoopController(tools = [_tool("web_search")]),
         ToolLoopController(tools = [_tool("answer_question")], client_tool_names = {"answer_question"}),

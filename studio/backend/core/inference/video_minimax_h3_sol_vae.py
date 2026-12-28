@@ -663,9 +663,11 @@ def load_sol_decoder(
     """Casts one tensor at a time straight onto the device so host RAM stays small."""
     from safetensors import safe_open
 
+    from .safetensors_pread import shared_memory_backend
+
     sd: dict = {}
     target = str(device)
-    with safe_open(path, framework = "pt", device = "cpu") as handle:
+    with safe_open(path, framework = "pt", device = "cpu", **shared_memory_backend()) as handle:
         for key in handle.keys():
             tensor = handle.get_tensor(key)
             sd[key] = (
@@ -687,7 +689,9 @@ def _free_device_gb(device: Any) -> Optional[float]:
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
-        free, total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(dev)
         try:
             from .diffusion_memory import user_budget_reserve_bytes
             free = max(0, int(free) - user_budget_reserve_bytes(dev, total))

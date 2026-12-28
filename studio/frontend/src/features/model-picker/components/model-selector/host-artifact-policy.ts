@@ -29,7 +29,6 @@ export function classifyHost({
   budgetKnown?: boolean;
   denseQuantSupported?: boolean;
   appleSilicon?: boolean;
-  /** Only a measured `false` counts; unset until the backend has answered. */
   torchInstalled?: boolean;
 }): HostClass {
   if (torchInstalled === false) return "torch-free";

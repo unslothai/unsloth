@@ -674,6 +674,17 @@ def model_files(out):
     ]
 
 
+def _names_in(folder):
+    """The merge is a pickle with `safe_serialization = False`, and on machines with 2 CPUs or fewer."""
+    files = [x for x in sorted(os.listdir(folder)) if re.fullmatch(r"pytorch_model.*\.bin", x)]
+    if not files or model_files(folder):
+        return _Files(folder).where
+    import torch
+
+    read = dict(map_location = "meta", weights_only = True, mmap = True)
+    return [key for x in files for key in torch.load(_inside(folder, x), **read)]
+
+
 def names_of_the_source(model, folder, out):
     """`oneshot` always writes gate_proj, up_proj and down_proj: gives experts in `out` the source's names (w1, w3, w2)."""
     from safetensors.torch import load_file, save_file
@@ -690,7 +701,7 @@ def names_of_the_source(model, folder, out):
         leaves.update(zip(ours, stored) if len(ours) == len(stored) else ())
     if all(ours == stored for ours, stored in leaves.items()):
         return
-    source = _loaded_names(model, _Files(folder).where)
+    source = _loaded_names(model, _names_in(folder))
     new = {}
     paths = model_files(out)
     for path in paths:
@@ -722,7 +733,7 @@ def complete_ignore(model, folder, out):
     ignore = config.get("quantization_config", {}).get("ignore")
     if not isinstance(ignore, list):
         return
-    keys = _Files(folder).where
+    keys = _names_in(folder)
     names = [f"{x}.weight" for x in ignore if not x.startswith("re:")]
     more = [name.removesuffix(".weight") for name in _loaded_names(model, names)]
     names = _Names(keys, _loaded_names(model, keys))

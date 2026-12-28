@@ -298,6 +298,7 @@ class TestTheEmittedCommand:
         cmd, _ = _launch(tmp_path, monkeypatch)
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
         cmd, _ = _launch(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
         assert _ctx_values(cmd) == ["0", "0"]

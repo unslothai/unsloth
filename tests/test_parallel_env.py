@@ -1769,14 +1769,28 @@ def test_pending_expert_lora_counts_in_the_capability_query():
     assert q.expert_lora
 
 
-def test_pp_dp_optimizer_hook_takes_self_optimizer_when_create_returns_none():
-    import inspect
+def test_replica_average_takes_self_optimizer_when_the_event_has_none(monkeypatch):
+    import types
 
-    from unsloth.models import pp_env
+    import torch
+    from unsloth.models import tp_native
 
-    # The wrapper must not hand None to the step hook; an override may only set self.optimizer.
-    src = inspect.getsource(pp_env)
-    assert "optimizer = trainer.optimizer" in src
+    # An override of create_optimizer may only set self.optimizer.
+    weight = torch.nn.Parameter(torch.ones(2))
+    callbacks, averaged = [], []
+    trainer = types.SimpleNamespace(
+        optimizer = torch.optim.SGD([weight], lr = 0.1), add_callback = callbacks.append
+    )
+    monkeypatch.setattr(tp_native, "_dp_average", lambda params, mesh: averaged.append(params))
+    sync = {"mesh": None, "synced": False}
+    tp_native._add_dp_sync(trainer, sync)
+    tp_native._add_dp_sync(trainer, sync)  # the pipeline setup runs after the tensor parallel one
+    [callback] = callbacks
+    callback.on_pre_optimizer_step(None, None, None, optimizer = None)
+    assert len(averaged) == 1 and averaged[0][0] is weight
+    sync["synced"] = True  # clipping averaged this step already
+    callback.on_pre_optimizer_step(None, None, None, optimizer = trainer.optimizer)
+    assert len(averaged) == 1 and not sync["synced"]
 
 
 def test_pp_replica_syncs_parameters_trained_before_a_freeze():

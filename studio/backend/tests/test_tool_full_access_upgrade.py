@@ -191,7 +191,6 @@ def _run_two_calls(
     mode = "ask",
     starts = None,
 ):
-    """``starts`` collects the tool_start events, which carry the approval card."""
     from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop
 
     session = "chat-a"
@@ -348,7 +347,6 @@ def test_paid_pictures_ask_once_per_reply_in_every_permission_mode(
 
     def answer(slot, approval_id, *args, **kwargs):
         asks.append(approval_id)
-        # The question is about money, so it never offers full access.
         assert "permission_upgrade" not in slot
         assert approvals.resolve_tool_decision(approval_id, decision, session_id = "chat-a")
         return approvals.wait_tool_decision(slot, approval_id, timeout = 0.1)

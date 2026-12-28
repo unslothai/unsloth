@@ -15,6 +15,7 @@ import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
 import { type SurfaceEntry, type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
@@ -54,8 +55,7 @@ export type ChatDock = "minimized" | "composer" | "expanded";
 
 export type RequestEdits = (prompt: string, file?: File) => void;
 
-/** false means the composer rejected the marks and explains why, so keep them. */
-export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[]) => Promise<boolean>;
+export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[], place?: SandboxHtmlTarget) => Promise<boolean>;
 
 export type AttachToChat = (file: File) => Promise<boolean>;
 
@@ -99,6 +99,8 @@ export type BrowserTab = {
   muted: boolean;
   pinnedId: string | null;
   chat: string;
+  /** The chat of a used page that waits for its card, with `chat` empty until then. */
+  keptFor?: string;
 };
 
 type ChatBrowser = { open: boolean; activeTabId: string | null; fullView: boolean; floating: boolean; floatedForAgent?: boolean };
@@ -381,7 +383,7 @@ type BrowserState = {
   goForward: (tabId: string) => void;
   reload: (tabId: string) => void;
   activateTab: (tabId: string) => void;
-  closeTab: (tabId: string, forget?: boolean) => void;
+  closeTab: (tabId: string, forget?: boolean, keep?: boolean) => void;
   closed: ClosedTab[];
   reopenTab: () => BrowserTab | null;
   forgetClosedTabs: () => void;
@@ -501,7 +503,7 @@ async function releaseUnsavedChat(chat: string): Promise<void> {
   if (!(await chatIsUnsaved(chat))) return;
   const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
   if (chat === shown) return;
-  for (const tab of tabs) if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
+  for (const tab of tabs) if ((tab.keptFor ?? tab.chat) === chat) updateTab(tab.id, { typedAt: undefined });
 }
 
 /** Files edited in a tab are not written back to the workspace. */
@@ -551,6 +553,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       };
     });
   };
+  const takeBack = (match: (tab: BrowserTab) => boolean) => {
+    const { tabs } = get();
+    const kept = tabs.find(match);
+    if (kept?.keptFor === undefined) return;
+    set({ tabs: [...tabs.filter((tab) => tab !== kept), { ...kept, chat: kept.keptFor, keptFor: undefined }] });
+  };
   const focusExisting = (openKey: string): boolean => {
     const existing = chatTabs(get()).find((tab) => tab.openKey === openKey);
     if (!existing) return false;
@@ -571,7 +579,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (chat === state.chat) return;
       const chats = { ...state.chats };
       const left = state.tabs.filter((tab) => tab.chat === state.chat);
-      if (left.some((tab) => tab.typedAt !== undefined)) void releaseUnsavedChat(state.chat);
+      if (state.tabs.some((tab) => tab.typedAt !== undefined && (tab.keptFor ?? tab.chat) === state.chat)) void releaseUnsavedChat(state.chat);
       // A blank tab is remade on return, which a closed panel doesn't do, so keep it then.
       const blank = state.open && left.length === 1 && isBlankTab(left[0]) && !isWebStart(left[0].history[0]) ? left[0] : null;
       const tabs = blank ? state.tabs.filter((tab) => tab !== blank) : state.tabs;
@@ -610,7 +618,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     adoptChat: (from, to) => {
       if (from === to) return;
       set((state) => {
-        const tabs = state.tabs.map((tab) => (tab.chat === from ? { ...tab, chat: to } : tab));
+        const tabs = state.tabs.map((tab) => (tab.chat === from ? { ...tab, chat: to } : tab.keptFor === from ? { ...tab, keptFor: to } : tab));
         const chats = { ...state.chats };
         const saved = chats[from];
         delete chats[from];
@@ -622,6 +630,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       claimRestored(to);
     },
     revealIn: (chat, tabId) => {
+      takeBack((tab) => tab.id === tabId && tab.keptFor === chat);
       if (chat === get().chat) {
         if (get().activeTabId !== tabId) get().activateTab(tabId);
         if (!get().open) get().openPanel();
@@ -647,7 +656,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       return tab.id;
     },
     forgetChat: (chat) => {
-      for (const tab of get().tabs) if (tab.chat === chat) get().closeTab(tab.id, true);
+      for (const tab of get().tabs) if ((tab.keptFor ?? tab.chat) === chat) get().closeTab(tab.id, true);
       set((state) => {
         const closed = state.closed.some((item) => item.tab.chat === chat) ? state.closed.filter((item) => item.tab.chat !== chat) : state.closed;
         if (!(chat in state.chats)) return closed === state.closed ? state : { closed };
@@ -764,7 +773,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     },
     closeChatPages: () => {
       for (const tab of chatTabs(get())) {
-        if (tab.history.some((entry) => entry.kind === "file" && entry.chatPage)) get().closeTab(tab.id, true);
+        const used = tab.typedAt !== undefined && tab.openKey !== null && tab.history.length === 1;
+        if (tab.history.some((entry) => entry.kind === "file" && entry.chatPage)) get().closeTab(tab.id, true, used);
       }
     },
     openUrl: (url, options) => {
@@ -801,6 +811,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         ...(diff ? { diff } : {}),
         ...(pasteTitle ? { pasteTitle } : {}),
       };
+      if (entry.chatPage) takeBack((tab) => tab.openKey === openKey && tab.keptFor === get().chat);
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
         focusExisting(openKey);
@@ -993,11 +1004,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const live = new Set(get().tabs.map((tab) => tab.id));
       forgetMarks((marked) => !live.has(marked.tabId));
     },
-    closeTab: (tabId, forget = false) => {
+    closeTab: (tabId, forget = false, keep = false) => {
       const { tabs, activeTabId, chat } = get();
       const closing = tabs.find((tab) => tab.id === tabId);
       if (!closing) return;
-      const remaining = tabs.filter((tab) => tab.id !== tabId);
+      const remaining = keep ? patchTab(tabs, tabId, (tab) => ({ ...tab, chat: "", keptFor: tab.chat })) : tabs.filter((tab) => tab.id !== tabId);
       const siblings = tabs.filter((tab) => tab.chat === closing.chat);
       const index = siblings.indexOf(closing);
       const left = siblings.filter((tab) => tab !== closing);
@@ -1005,7 +1016,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (!forget && reopenable(closing)) {
         set((state) => ({ closed: [...state.closed, { tab: closing, at: index }].slice(-MAX_CLOSED_TABS) }));
       }
-      closedSessions.add(tabId);
+      if (!keep) closedSessions.add(tabId);
       dropClosedSessions(get().closed);
       releaseFiles([...remaining, ...get().closed.map((item) => item.tab)]);
       pageDownloads.delete(tabId);
@@ -1026,13 +1037,15 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       }
       set({ tabs: remaining, activeTabId: next(activeTabId), annotateTabId, renamingTabId, fileViews });
     },
-    updateTab: (tabId, patch) =>
-      set((state) => {
-        const tab = state.tabs.find((candidate) => candidate.id === tabId);
-        const keys = Object.keys(patch) as (keyof typeof patch)[];
-        if (!tab || keys.every((key) => tab[key] === patch[key])) return state;
-        return { tabs: patchTab(state.tabs, tabId, (current) => ({ ...current, ...patch })) };
-      }),
+    updateTab: (tabId, patch) => {
+      const { tabs } = get();
+      const tab = tabs.find((candidate) => candidate.id === tabId);
+      if (!tab) return;
+      if (tab.keptFor !== undefined && "typedAt" in patch && patch.typedAt === undefined) return get().closeTab(tabId, true);
+      const keys = Object.keys(patch) as (keyof typeof patch)[];
+      if (keys.every((key) => tab[key] === patch[key])) return;
+      set({ tabs: patchTab(tabs, tabId, (current) => ({ ...current, ...patch })) });
+    },
     focusAddress: () => set((state) => ({ focusAddressSequence: state.focusAddressSequence + 1 })),
     bookmarkPage: () =>
       set((state) => {
