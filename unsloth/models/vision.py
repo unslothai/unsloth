@@ -329,6 +329,7 @@ from .loader_utils import (
     _restore_dropped_fp8_scales,
     _dequantize_multihead_attention_out_proj,
     _prepare_compressed_tensors_model,
+    unpack_compressed_tensors_while_loading,
     quantize_moe_experts_if_requested,
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
@@ -6360,6 +6361,8 @@ class FastBaseModel:
                             ),
                             keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
+                            if _block_swap_state is not None and _offload_layers:
+                                unpack_compressed_tensors_while_loading(_block_swap_state)
                             if _block_swap_state is not None and custom_datatype is not None:
                                 # A layer that goes to disk while loading is cast first: later it has no values.
                                 _block_swap_state.before_spill = functools.partial(
@@ -7205,6 +7208,7 @@ class FastBaseModel:
             _placement = gguf_offload_placement_message(_block_swap_state)
             if _placement is not None:
                 print(_placement)
+        check_layers_on_disk(_block_swap_state)
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model,
