@@ -703,6 +703,18 @@ def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path,
     )
 
 
+def test_weights_that_start_at_the_same_byte_keep_their_own_shapes(mapped):
+    _path, tensors, _written = mapped
+    whole = tensors[0].reshape(-1)
+    part = whole[: whole.numel() // 2]
+    want = [whole.clone(), part.clone()]
+    holder = _Holder([whole, part])
+    holder.register_buffer("sparse", torch.eye(2).to_sparse())
+    with mf.read_only_file_views([holder]) as swapped:
+        assert swapped == 1 and _same([holder.a, holder.b], want)
+    assert holder.b.shape == part.shape and _same([holder.a, holder.b], want)
+
+
 def test_a_weight_changed_since_it_was_read_keeps_its_private_view(mapped):
     _path, tensors, written = mapped
     tensors[0][:8] = 1.0

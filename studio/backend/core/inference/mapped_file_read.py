@@ -180,6 +180,7 @@ def _host_slots(modules: Iterable[Any]) -> Iterable[tuple[dict, str, Any]]:
                     if (
                         type(tensor) in (torch.Tensor, torch.nn.Parameter)
                         and tensor.device.type == "cpu"
+                        and tensor.layout == torch.strided
                     ):
                         yield table, name, tensor
 
@@ -255,7 +256,7 @@ def _to_writable(modules: list, places: dict[int, tuple[str, int]]) -> None:
     import torch
 
     files: dict[str, Any] = {}
-    made: dict[int, Any] = {}
+    made: dict[tuple, Any] = {}
     with torch.no_grad():
         for table, name, tensor in _host_slots(modules):
             address = int(tensor.data_ptr())
@@ -264,9 +265,10 @@ def _to_writable(modules: list, places: dict[int, tuple[str, int]]) -> None:
             path, offset = places[address]
             if path not in files:
                 files[path] = _file_bytes(path, writable = True)
-            if address not in made:
-                made[address] = _like(files[path], offset, tensor)
-            _put(table, name, tensor, made[address])
+            key = (address, tensor.dtype, tuple(tensor.shape))
+            if key not in made:
+                made[key] = _like(files[path], offset, tensor)
+            _put(table, name, tensor, made[key])
 
 
 def _read_only_view(tensor: Any, maps: list, files: dict) -> Optional[tuple[Any, str, int]]:
