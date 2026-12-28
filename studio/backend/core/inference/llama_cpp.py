@@ -15979,7 +15979,7 @@ _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 # Native Windows, timed from 10,600 to 11,700 MiB free.
 _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
-# Run on an RTX 50 only; RTX 40 and RTX 30 get the launch they have under Linux.
+# Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
 _QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 # 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
