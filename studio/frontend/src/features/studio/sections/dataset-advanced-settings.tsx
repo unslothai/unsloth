@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { PICKER_FOCUS_VISIBLE_CLASS } from "@/components/resource-picker/picker-focus";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -16,16 +17,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import type { DatasetFormat } from "@/types/training";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import {
@@ -97,34 +92,11 @@ export function DatasetAdvancedSettings({
               <div className="flex flex-col gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   {t("studio.dataset.targetFormat")}
-                  <Tooltip disableHoverableContent={false}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        aria-label={t("studio.dataset.targetFormatTooltip")}
-                        className={cn(
-                          "rounded-sm text-foreground/70 hover:text-foreground",
-                          PICKER_FOCUS_VISIBLE_CLASS,
-                        )}
-                      >
-                        <HugeiconsIcon
-                          icon={InformationCircleIcon}
-                          className="size-3"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("studio.dataset.targetFormatTooltip")}{" "}
-                      <a
-                        href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/datasets-guide"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary underline"
-                      >
-                        {t("studio.params.readMore")}
-                      </a>
-                    </TooltipContent>
-                  </Tooltip>
+                  <FieldHint
+                    text={t("studio.dataset.targetFormatTooltip")}
+                    label={t("studio.dataset.targetFormat")}
+                    docsHref="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/datasets-guide"
+                  />
                 </span>
                 <Select
                   value={datasetFormat}
@@ -152,26 +124,10 @@ export function DatasetAdvancedSettings({
             <div className="flex flex-col gap-1.5">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.dataset.trainSplitStart")}
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      aria-label={t("studio.dataset.trainSplitStartTooltip")}
-                      className={cn(
-                        "rounded-sm text-foreground/70 hover:text-foreground",
-                        PICKER_FOCUS_VISIBLE_CLASS,
-                      )}
-                    >
-                      <HugeiconsIcon
-                        icon={InformationCircleIcon}
-                        className="size-3"
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("studio.dataset.trainSplitStartTooltip")}
-                  </TooltipContent>
-                </Tooltip>
+                <FieldHint
+                  text={t("studio.dataset.trainSplitStartTooltip")}
+                  label={t("studio.dataset.trainSplitStart")}
+                />
               </span>
               <Input
                 type="number"
@@ -188,26 +144,10 @@ export function DatasetAdvancedSettings({
             <div className="flex flex-col gap-1.5">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.dataset.trainSplitEnd")}
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      aria-label={t("studio.dataset.trainSplitEndTooltip")}
-                      className={cn(
-                        "rounded-sm text-foreground/70 hover:text-foreground",
-                        PICKER_FOCUS_VISIBLE_CLASS,
-                      )}
-                    >
-                      <HugeiconsIcon
-                        icon={InformationCircleIcon}
-                        className="size-3"
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("studio.dataset.trainSplitEndTooltip")}
-                  </TooltipContent>
-                </Tooltip>
+                <FieldHint
+                  text={t("studio.dataset.trainSplitEndTooltip")}
+                  label={t("studio.dataset.trainSplitEnd")}
+                />
               </span>
               <Input
                 type="number"
@@ -240,24 +180,10 @@ export function DatasetAdvancedSettings({
               >
                 {t("studio.dataset.streaming.label")}
               </label>
-              <Tooltip>
-                <TooltipTrigger asChild={true}>
-                  <button
-                    type="button"
-                    aria-label={t("studio.dataset.streamingInfoAriaLabel")}
-                    className={cn(
-                      "rounded-sm text-foreground/70 hover:text-foreground",
-                      PICKER_FOCUS_VISIBLE_CLASS,
-                    )}
-                  >
-                    <HugeiconsIcon
-                      icon={InformationCircleIcon}
-                      className="size-3"
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {isStreamingSupported ? (
+              <FieldHint
+                label={t("studio.dataset.streamingInfoAriaLabel")}
+                text={
+                  isStreamingSupported ? (
                     <span>{t("studio.dataset.streaming.description")}</span>
                   ) : (
                     <div className="max-w-xs">
@@ -272,9 +198,9 @@ export function DatasetAdvancedSettings({
                         ))}
                       </ul>
                     </div>
-                  )}
-                </TooltipContent>
-              </Tooltip>
+                  )
+                }
+              />
             </div>
           )}
         </div>

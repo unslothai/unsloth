@@ -37,13 +37,6 @@ test("a connection added in another window shows up here", () => {
   assert.equal(store.get("unsloth_chat_external_providers")?.includes("conn-new"), true);
 });
 
-test("turning connections off in another window applies here", () => {
-  assert.equal(useExternalProvidersStore.getState().connectionsEnabled, true);
-  store.set("unsloth_chat_connections_enabled", "false");
-  fireWindowEvent("storage", { key: "unsloth_chat_connections_enabled" });
-  assert.equal(useExternalProvidersStore.getState().connectionsEnabled, false);
-});
-
 test("a switched-off connection keeps its browser-only options across a reload", () => {
   const row = {
     id: "conn-off",

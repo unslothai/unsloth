@@ -1470,6 +1470,21 @@ def test_research_budget_defaults_support_long_runs():
     )
 
 
+def test_a_run_takes_an_assistants_whole_prompt():
+    from core.characters.cards import MAX_FIELD_CHARS
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    prompt = "x" * (MAX_FIELD_CHARS + 1_000)
+    payload = CreateResearchRun(
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        inferenceRequest = {"model": "local-model"},
+        instructions = prompt,
+    )
+
+    assert _sanitize_config(payload, {"modelId": "local-model"})["instructions"] == prompt
+
+
 def test_research_budget_limits_allow_unlimited_model_requests():
     from fastapi import HTTPException
     from routes.research_runs import CreateResearchRun, _sanitize_config
@@ -1777,16 +1792,12 @@ def test_thread_allows_only_one_research_run_but_original_can_retry(research_hom
     assert research_db.retry("run-1") == "planning"
 
 
+@pytest.mark.parametrize("model", ["Marco-DeepResearch-8B", "local-model"])
 @pytest.mark.parametrize(
-    "model,recovers,attempts,expected_status",
-    [
-        ("Marco-DeepResearch-8B", True, 2, "awaiting_approval"),
-        ("Marco-DeepResearch-8B", False, 2, "failed"),
-        ("local-model", True, 1, "failed"),
-    ],
+    "recovers,expected_status", [(True, "awaiting_approval"), (False, "failed")]
 )
-def test_planner_retries_marco_placeholder_steps(
-    research_home, monkeypatch, model, recovers, attempts, expected_status
+def test_planner_retries_placeholder_steps(
+    research_home, monkeypatch, model, recovers, expected_status
 ):
     supervisor, _ = _shared_setup_1()
     planning = research_db.claim_next(supervisor.worker_id)
@@ -1803,11 +1814,10 @@ def test_planner_retries_marco_placeholder_steps(
     asyncio.run(supervisor._process(planning))
     planned = research_db.get_run("run-1")
 
-    assert len(prompts) == attempts
+    assert len(prompts) == 2
     assert planned["status"] == expected_status
-    if attempts == 2:
-        assert prompts[1].startswith(prompts[0])
-        assert "Do not use punctuation placeholders." in prompts[1]
+    assert prompts[1].startswith(prompts[0])
+    assert "Do not use punctuation placeholders." in prompts[1]
     if expected_status == "awaiting_approval":
         assert planned["plan"] == _plan()
 
@@ -2119,11 +2129,7 @@ _SCRAPE_BUDGETS = {
 
 
 def _patch_web_rank(monkeypatch, *, retrieve = None):
-    """Stub the ephemeral web-RAG so loop-integration tests need no sqlite/vec store: by
-    default each scraped page renders as one ``<chunk>`` block, mirroring the real
-    ``retrieve_web_chunks`` output (whose retrieval/ranking is covered in test_web_rank.py)."""
     from core.rag import web_rank
-
     def default_retrieve(
         pages,
         query,
@@ -3105,6 +3111,60 @@ def test_terminal_sse_event_contains_report_and_complete_snapshot(research_home)
     assert payload["run"]["status"] == "completed"
     assert payload["run"]["report"] == report
     assert payload["run"]["sources"][0]["url"] == "https://example.com/final"
+
+
+def _replay(after = 0) -> list[tuple[str, dict]]:
+    from routes.research_runs import research_events
+
+    class FakeRequest:
+        async def is_disconnected(self):
+            return False
+
+    async def consume():
+        response = await research_events(
+            "run-1", FakeRequest(), after = after, last_event_id = None, current_subject = "alice"
+        )
+        return "".join([chunk async for chunk in response.body_iterator])
+
+    events = []
+    for block in asyncio.run(consume()).split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "data" in lines:
+            events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+@pytest.mark.parametrize("batch", [1000, 7])
+def test_a_replay_sends_the_run_once_per_batch(research_home, monkeypatch, batch):
+    """Every event carried the whole run, so opening a finished research downloaded it dozens of times."""
+    from routes.research_runs import _DELTA_ONLY_EVENTS
+
+    _shared_setup_2()
+    for n in range(12):
+        research_db.append_event("run-1", "reasoning.updated", {"delta": "x", "offset": n})
+        research_db.upsert_source("run-1", 0, f"https://example.com/{n}", f"Source {n}", "Evidence")
+    research_db.finish("run-1", "worker-1", "completed", event_payload = {"report": "Done"})
+    run = json.loads(json.dumps(research_db.get_run("run-1")))
+    real = research_db.list_events
+    monkeypatch.setattr(
+        research_db, "list_events", lambda run_id, after = 0: real(run_id, after, batch)
+    )
+
+    events = _replay()
+
+    assert len(events) == run["lastEventSeq"]
+    # What followResearchRun makes of it: an event without a run keeps the last one.
+    current = None
+    for kind, data in events:
+        current = data.get("run", current)
+        if kind not in _DELTA_ONLY_EVENTS:
+            assert current == run, kind
+    assert events[-1][0] == "run.completed" and events[-1][1]["run"] == run
+    batches = -(-len(events) // batch)
+    assert sum("run" in data for _, data in events) <= batches + 1
+    # A reader that comes back halfway gets it at once too.
+    later = next(data for kind, data in _replay(9) if kind not in _DELTA_ONLY_EVENTS)
+    assert later["run"] == run
 
 
 @pytest.mark.parametrize(
@@ -4304,6 +4364,26 @@ def test_route_still_refuses_a_second_run_while_one_is_going(research_home):
     assert caught.value.status_code == 409
 
 
+def test_a_plan_stopped_before_it_ran_stays_marked_as_stopped_without_its_run(research_home):
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    research_db.set_plan("run-1", _plan())
+    cancel_research_run(
+        "run-1",
+        SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+        current_subject = "alice",
+    )
+    ids = iter(["copy-1", "copy-2"])
+    studio_db.fork_chat_thread("thread-1", "assistant-1", "fork-1", 30, lambda: next(ids))
+    assert _rebind(_new_user_message()) is not None
+
+    for thread_id, message_id in (("fork-1", "copy-2"), ("thread-1", "assistant-1")):
+        reply = studio_db.get_chat_message(thread_id, message_id)
+        assert reply["content"] == []
+        assert reply["metadata"] == {"incomplete": {"reason": "cancelled"}}
+
+
 def test_repointing_unbinds_the_reply_it_leaves_behind(research_home):
     _create()
     _cancel_run()
@@ -4690,8 +4770,7 @@ def tools_off(request):
 
 
 def test_no_run_is_set_going_while_tools_are_off(research_home, tools_off):
-    """The worker runs web_search and search_knowledge_base outside the request, so the caller's
-    tool policy is applied by the routes that hand it a run."""
+    """The worker runs tools outside the request, so routes must apply the caller's tool policy."""
     from fastapi import HTTPException
     from routes import research_runs as research_route
 

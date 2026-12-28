@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Prefix-shared preference forward (DPO / ORPO / CPO / SimPO).
-
-The preference trainers score ``[chosen_0 .. chosen_{B-1}, rejected_0 .. rejected_{B-1}]`` rows, and
-row ``i`` and row ``i + B`` start with the same prompt. Inside those trainers' forward methods the
-decoder backbone is hooked: each pair's common prefix runs once, both completions attend to it via
-the PrefixGrouper FlexAttention mask, and hidden states are gathered back to ``[2B, L, H]``.
-Everything after the backbone is unchanged.
-
-Env ``UNSLOTH_DPO_PREFIX_SHARE``: ``auto`` (default: on for CUDA sm80+ when the forward applies
-``prefix_seg_info``), ``1`` (also below sm80), ``0`` (off). A batch is shared only when
-``unshared / shared`` tokens is at least ``_TOKR`` (default 1.3) and it saves at least ``_MIN_SAVED``
-prompt tokens: when unset, the larger of 2048 and the cost gate (the saved GEMM time per decoder layer
-reaches ``_LAYER_US``, default 500 us, on this model and GPU; 0 turns the cost gate off); when set, exactly
-that many. ``_VERIFY`` (default 1) compares the first shared forward of each backbone with the unshared
-one and turns the feature off for that backbone if they disagree. ``ENGAGED_COUNT`` counts shared
-forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
-
-Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
-for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
-"""
+"""DPO / ORPO / CPO / SimPO: run each pair's common prompt through the backbone once if it saves enough tokens."""
 
 from __future__ import annotations
 
@@ -93,17 +74,13 @@ def _min_saved() -> int:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "2048", int)
 
 
-# A shared forward pays a roughly fixed host cost per layer (flex attention, and the layer runs outside
-# the compiled block), so it wins only once the GEMM time it saves per layer is larger. Qwen3-0.6B LoRA
-# C = 256, 2160 tokens saved: A100 +21% step time (+18% with UNSLOTH_BLOCK_COMPILE=0), L4 -25%.
-# _LAYER_US is that break-even: saved tokens x 2 x layer params / measured matmul FLOP/s.
+# A shared forward pays a fixed host cost per layer; this is the GEMM time (us) it must save to win.
 def _layer_us_threshold() -> float:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US", "500")
 
 
 _MATMUL_FLOPS = {}
-# One 4096 x 4096 operand squared into a preallocated product: 64 MiB live (the operand pair plus a
-# fresh product held 96 MiB). The size the cost gate was tuned at.
+# The cost gate's threshold was tuned at this size.
 _PROBE_N = 4096
 
 
@@ -113,8 +90,7 @@ def _is_oom(exc) -> bool:
 
 
 def _matmul_flops(device) -> Optional[float]:
-    """Dense 16-bit GEMM FLOP/s of ``device``, measured once per device; None when it cannot be read.
-    Out of memory is no answer: nothing is cached and the next call probes again."""
+    """Out of memory returns None uncached, so the next call probes again."""
     key = str(device)
     if key in _MATMUL_FLOPS:
         return _MATMUL_FLOPS[key]
@@ -149,9 +125,16 @@ def _matmul_flops(device) -> Optional[float]:
     return flops
 
 
+def _text_config(causal_lm):
+    from ..utils.prefix_grouper_hf import _text_config_of
+    return _text_config_of(getattr(causal_lm, "config", None))
+
+
 def _layer_params(causal_lm) -> Optional[int]:
     """Weights one decoder layer multiplies each token by (attention + gated MLP), from the config."""
-    config = getattr(causal_lm, "config", None)
+    config = _text_config(causal_lm)
+    if config is None:
+        config = getattr(causal_lm, "config", None)
     try:
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
@@ -165,8 +148,7 @@ def _layer_params(causal_lm) -> Optional[int]:
 
 
 def _cost_min_saved(causal_lm, device) -> int:
-    """Fewest saved prompt tokens that win on this model and GPU (``_LAYER_US`` of GEMM time per layer);
-    0 when the model or GPU cannot be sized, leaving only the token gates. Cached per model."""
+    """0 when the model or GPU cannot be sized, leaving only the token gates."""
     threshold_us = _layer_us_threshold()
     cache = getattr(causal_lm, "_unsloth_dpo_prefix_share_cost_min", None)
     if cache is not None and cache[:2] == (str(device), threshold_us):
@@ -186,8 +168,7 @@ def _cost_min_saved(causal_lm, device) -> int:
 
 
 def _effective_min_saved(causal_lm, device) -> int:
-    """UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED when set (0 shares every eligible batch), else the larger of
-    its default and the cost gate."""
+    """An explicit UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED turns the cost gate off."""
     if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None:
         return _min_saved()
     return max(_min_saved(), _cost_min_saved(causal_lm, device))
@@ -231,9 +212,7 @@ def build_pair_layout(
     cost_min_saved = None,
     count_padding = False,
 ):
-    """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
-    row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
-    giving a further saved-token floor) runs last: it may probe the GPU."""
+    """Expects right-padded [2B, L], row i paired with row i + B; cost_min_saved runs last: it may probe the GPU."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
@@ -402,8 +381,7 @@ _LENGTH_DEPENDENT_ROPE = ("longrope", "su", "dynamic")
 
 
 def _length_dependent_rope(config):
-    """LongRoPE / dynamic NTK pick their frequencies from the sequence length, and the shared stream is
-    longer than either row, so the shared forward could cross the switch the unshared one does not."""
+    """LongRoPE / dynamic NTK pick frequencies from sequence length; the shared stream is longer than either row."""
     for name in ("rope_scaling", "rope_parameters"):
         params = getattr(config, name, None)
         if not isinstance(params, dict):
@@ -417,6 +395,8 @@ def _length_dependent_rope(config):
 
 
 def _model_eligible(causal_lm, device):
+    if causal_lm.__dict__.get("_unsloth_pp_stage") is not None:
+        return False  # the shared rows' attention mask is not handed to the other pipeline stages
     cached = getattr(causal_lm, "_unsloth_dpo_prefix_share_eligible", None)
     if cached is None:
         cached = False
@@ -424,19 +404,15 @@ def _model_eligible(causal_lm, device):
             from ..utils.prefix_grouper import prefix_seg_info_applied
             from ..utils.prefix_grouper_kernel import TORCH_SUPPORTS_PREFIX_GROUPER
 
-            config = getattr(causal_lm, "config", None)
-            text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+            config = _text_config(causal_lm)
             cached = bool(
                 TORCH_SUPPORTS_PREFIX_GROUPER
                 and config is not None
-                and text_config is config  # text-only decoders
-                and getattr(config, "vision_config", None) is None
-                and not getattr(config, "is_encoder_decoder", False)
                 and not getattr(config, "attn_logit_softcapping", None)
                 and not getattr(config, "attention_dropout", 0)
                 and not any(getattr(config, a, None) is not None for a in _SSM_MOE_ATTRS)
                 and not _length_dependent_rope(config)
-                and _backbone_of(causal_lm) is not None
+                and _rows_backbone_of(causal_lm) is not None
                 and not any(type(p).__name__ == "DTensor" for p in causal_lm.parameters())
                 and prefix_seg_info_applied(causal_lm)
             )
@@ -470,6 +446,19 @@ def _segment_cap(causal_lm):
     return window if isinstance(window, int) and window > 0 else None
 
 
+def _shared_segment_cap(causal_lm):
+    """The longest prompt plus answer that the shared forward reads like the plain one."""
+    config = _text_config(causal_lm)
+    window = getattr(config, "sliding_window", None)
+    caps = [window] if isinstance(window, int) and window > 0 else []
+    budget, ratio = (
+        getattr(config, f"indexer_{name}", None) for name in ("budget", "compress_ratio")
+    )
+    if budget and ratio:  # Qwen4 drops tokens past it
+        caps.append(budget // ratio * ratio + ratio - 1)
+    return min(caps, default = None)
+
+
 def _distributed_world():
     try:
         import torch.distributed as dist
@@ -481,9 +470,7 @@ def _distributed_world():
 
 
 def _forwards_are_collective(causal_lm):
-    """ZeRO-3 / FSDP2: every forward all-gathers. A rank whose flex compile check fails reruns its
-    forward unshared, so its collectives no longer line up with the other ranks' (hang or wrong
-    gathers). Read live: the DeepSpeed config can go live after the first call."""
+    """Under ZeRO-3 / FSDP2 a rank that reruns its forward unshared desyncs its all-gathers from other ranks."""
     if _distributed_world() <= 1:
         return False
     try:
@@ -525,6 +512,7 @@ _ALLOWED_KWARGS = frozenset(
         "return_dict",
         "output_attentions",
         "output_hidden_states",
+        "vision_feature_layer",  # Ministral 3 fills it in, also without an image
     )
     + _PASSTHROUGH_NONE
 )
@@ -664,7 +652,7 @@ def _pre_hook(module, args, kwargs):
             input_ids,
             attention_mask,
             min_saved = _min_saved(),
-            max_segment_cap = _segment_cap(state.causal_lm),
+            max_segment_cap = _shared_segment_cap(state.causal_lm),
             cost_min_saved = (
                 None
                 if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None
@@ -753,19 +741,62 @@ def _rows_alone_pre(
     return (), _varlen_pack.row_kwargs(kwargs, layout, len(layout.ids) - 1)
 
 
+def _before_sm80(device):
+    """Below sm80 (T4, RTX 20): an RTX 3090 (bf16) failed the check of the first batches."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8
+
+
+def _gemma4_text_varlen(trainer, model, backbone, device):
+    if (
+        type(backbone).__name__ != "Gemma4Model"
+        or getattr(trainer, "_is_vision_dataset", None) is not False
+        or type(trainer).__name__ not in ("UnslothDPOTrainer", "DPOTrainer")
+        or not _before_sm80(device)
+        or not _varlen_pack.varlen_packing_on()
+        or getattr(backbone, _varlen_pack._UNSAFE, False)
+        or _distributed_world() > 1
+        or getattr(model, "_unsloth_pp_stage", None) is not None
+    ):
+        return False
+    config = model.config.get_text_config()
+    if (
+        not getattr(config, "num_kv_shared_layers", 0)
+        or getattr(config, "_attn_implementation", None) != "sdpa"
+        or getattr(config, "use_bidirectional_attention", None)
+        or getattr(config, "attention_dropout", 0)
+        or _length_dependent_rope(config)
+    ):
+        return False
+    from ..utils.hf_packed_attention import enable_hf_packed_attention
+
+    return enable_hf_packed_attention()
+
+
+def _masks_follow_positions(module, kwargs):
+    """Gemma 4 builds both masks from restarting positions only without a cache."""
+    return type(module).__name__ != "Gemma4Model" or (
+        kwargs.get("use_cache") is False and kwargs.get("causal_mask") is None
+    )
+
+
 def _varlen_pre(module, state, kwargs):
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
     layout = None
     if key in state.packed_layouts:
         layout = state.packed_layouts[key][0]
-    elif state.varlen and state.bucket is not None:
+    elif state.varlen and state.bucket is not None and _masks_follow_positions(module, kwargs):
         try:
+            limit = None
+            if type(module).__name__ == "Gemma4Model":
+                rows, width = input_ids.shape
+                limit = min(3 * rows * width // 4, 2048, math.isqrt(2 * rows * width**2))
             layout = _varlen_pack.build_varlen_layout(
                 input_ids,
                 attention_mask,
                 max_row_length = _segment_cap(state.causal_lm),
                 bucket = state.bucket,
+                max_flat_length = limit,
             )
         except Exception as exc:
             _log(f"varlen layout failed ({exc!r}); padded forward")
@@ -826,6 +857,56 @@ def _token_rel_err(shared, unshared, keep):
     return float(rel.mean()), float(rel.max())
 
 
+def _other_texts_move(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """If editing the first text moves another, it is a leak, not rounding."""
+    at = layout.gather.view(layout.rows, layout.L)
+    keep = keep.to(at.device)
+    first = at[0][keep[0]]
+    first = first[
+        ~torch.isin(first, at[1:][keep[1:]])
+    ]  # a shared prompt belongs to the other texts too
+    ids = layout.flat_ids.clone()
+    old = ids[0, first]
+    ids[0, first] = torch.where(old > 0, old - 1, old + 1)
+    setattr(module, _STATE, None)
+    try:
+        with torch.no_grad(), scope(), _dropout_off(state.causal_lm):
+            before, after = (
+                _gather(_hidden_of(module(**{**kwargs, "input_ids": row})), layout)
+                for row in (layout.flat_ids, ids)
+            )
+    finally:
+        setattr(module, _STATE, state)
+    keep = keep.to(before.device)
+    same = [torch.equal(before[i][keep[i]], after[i][keep[i]]) for i in range(layout.rows)]
+    return same[0] or not all(same[1:])  # a first text that did not move either proves nothing
+
+
+def _rows_agree(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    seen,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """A far-off token in a row agreeing on average is rounding, unless the texts see each other."""
+    if not seen["mean_rel"] <= _VERIFY_MEAN_TOL:
+        return False
+    if seen["max_rel"] <= _VERIFY_MAX_TOL:
+        return True
+    seen["other_texts_move"] = _other_texts_move(module, state, layout, kwargs, keep, scope)
+    return not seen["other_texts_move"]
+
+
 def _post_hook(module, args, kwargs, output):
     global ENGAGED_COUNT, LAST_VERIFY
     state = getattr(module, _STATE, None)
@@ -862,7 +943,7 @@ def _post_hook(module, args, kwargs, output):
         mean_err, max_err = _token_rel_err(full.detach(), reference, keep)
         LAST_VERIFY = {"mean_rel": mean_err, "max_rel": max_err, "tok_r": layout.tok_r}
         _log(f"verify mean_rel={mean_err:.3e} max_rel={max_err:.3e} tok_r={layout.tok_r:.3f}")
-        if not (mean_err <= _VERIFY_MEAN_TOL and max_err <= _VERIFY_MAX_TOL):
+        if not _rows_agree(module, state, layout, kwargs, keep, LAST_VERIFY):
             setattr(module, _UNSAFE, True)
             print(
                 "Unsloth: DPO prefix share is off for this model: the shared-prefix forward "
@@ -933,7 +1014,9 @@ def _varlen_post(module, state, output, layout, original_kwargs):
             "pad_fraction": layout.pad_fraction,
         }
         _log(f"varlen verify mean_rel={mean_err:.3e} max_rel={max_err:.3e}")
-        if not (mean_err <= _VERIFY_MEAN_TOL and max_err <= _VERIFY_MAX_TOL):
+        packed_kwargs = _varlen_pack.packed_kwargs(original_kwargs, layout)
+        seen = _varlen_pack.LAST_VERIFY
+        if not _rows_agree(module, state, layout, packed_kwargs, keep, seen, _uncompiled):
             setattr(module, _varlen_pack._UNSAFE, True)
             print(
                 "Unsloth: padding-free packing is off for this model: the packed forward disagrees "
@@ -1010,6 +1093,7 @@ def preference_prefix_share(
             rows_alone = _varlen_pack.rows_alone_eligible(
                 causal_lm, device
             ) and not _forwards_are_collective(causal_lm)
+            varlen = varlen or _gemma4_text_varlen(trainer, causal_lm, backbone, device)
             if not shared and not varlen and not rows_alone:
                 continue
             if _distributed_world() > 1 and _verify_on():

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The lazy native-template reload must run only the custom code reviewed at load time.
-
-It runs on a chat request long after the load, with the load's trust_remote_code. Without a
-pin, transformers resolves the branch's current tip and imports whatever code is there now.
-"""
+"""The lazy template reload must run only the custom code reviewed at load time."""
 
 import sys
 import types

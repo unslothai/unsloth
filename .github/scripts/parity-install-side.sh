@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Install one side of a UI-parity comparison via the tree's own `install.sh --local --no-torch`.
-# Usage: parity-install-side.sh <tree> <studio-home> <log-path>
-# Not the install-unsloth-local action: it only handles the root checkout and the default home.
+# install-unsloth-local only handles the root checkout and default home.
 
 set -uo pipefail
 

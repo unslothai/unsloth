@@ -2,17 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Install the Unsloth Studio sloth stickers for the JupyterLab login screen.
+"""Copy Jupyter login stickers to 01.png .. 20.png.
 
-Copies the curated subset of `studio/frontend/public/Sloth emojis/` into
-jupyter_server's static dir as `sloth/01.png .. sloth/20.png`, so login.html can
-reference stable, space-free, auth-free `static_url(...)` paths.
+    install_sloth_stickers.py --src "studio/frontend/public/Sloth emojis" --dest "<static>/sloth"
 
-Usage:
-    install_sloth_stickers.py --src "<Sloth emojis dir>" --dest "<static>/sloth"
-
-Fail-soft: a missing source file is skipped (login.html's onerror falls back to the
-Unsloth logo) and the script still exits 0 if at least one sticker was installed.
+Exit 1: none copied.
 """
 
 import argparse
@@ -20,7 +14,6 @@ import os
 import shutil
 import sys
 
-# in display order -> NN.png; mirrors Studio's SLOTH_AVATARS, synced by hand
 CURATED = [
     "large sloth yay.png",
     "large sloth heart.png",

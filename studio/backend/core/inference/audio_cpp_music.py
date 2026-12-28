@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp music request bodies for /audio/generate and /audio/run. A strict schema_version spec
-refuses undeclared options, so duration_seconds and lyrics go only as declared options; MiniMax
-keeps its old body, since its session reads both duration keys."""
+"""Strict specs refuse undeclared music options; MiniMax keeps its old body, as it reads both duration keys."""
 
 from __future__ import annotations
 
@@ -105,6 +103,8 @@ def music_rules(model: AudioCppModel, max_batch: int = 1) -> Optional[dict[str, 
             "default": default,
             "approximate": mode.approximate,
         }
+        if music.self_ending_s:
+            entry["duration"]["self_ending_s"] = music.self_ending_s
         entry["variations"] = (
             {
                 "max": MUSIC_MAX_VARIATIONS,

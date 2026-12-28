@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""2 gloo ranks, fused Llama 4 expert LoRA sharded by expert index: a per-rank Trainer checkpoint resumes bitwise
-under the same UNSLOTH_MOE_LORA_B_LAYOUT and is refused on every rank under the other one."""
-
 import multiprocessing
 import os
 

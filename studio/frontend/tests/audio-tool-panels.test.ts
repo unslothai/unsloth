@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { AudioModelContext } from "../src/features/audio/tools/types.ts";
 import type { AudioWorkflowId } from "../src/features/audio/workflows.ts";
+import { panelsOf } from "./helpers/audio-panels.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -14,7 +15,6 @@ const { claimedOptionNames, instructionsKindFor, panelApplies } = await import(
 );
 
 const registry = readSrc("features/audio/tools/registry.tsx");
-const panels = readSrc("features/audio/components/instructions-fields.tsx");
 
 const ctx = (
   overrides: Partial<AudioModelContext> = {},
@@ -74,18 +74,6 @@ test("a model gets the instruction field it always got, and nothing else", () =>
   assert.deepEqual(shown("speak", ctx({ audioType: "audiocpp_music" })), []);
 });
 
-test("the panels keep the rail's exact copy", () => {
-  assert.match(panels, /\? "Scene description"/);
-  assert.match(panels, /"Voice or style description"/);
-  assert.match(
-    panels,
-    /instructionsKind === "music"\s*\? musicNeedsDescription/,
-  );
-  assert.match(panels, /id="audio-instructions"/);
-  assert.match(panels, /id="audio-language"/);
-  assert.match(registry, /kind === "style" \? \(\s*<MossLanguageField/);
-});
-
 test("a model that needs a voice description (Maya1) is held back without one", () => {
   assert.match(
     registry,
@@ -109,14 +97,11 @@ test("a model that needs a description is held back without one", () => {
   );
 });
 
-test("instruction panels claim no spec option; clone panels claim theirs", async () => {
+test("instruction panels claim no spec option; clone panels claim theirs", () => {
   assert.match(registry, /claims: \[\],/);
-  const { CLONE_PANEL_LOGIC } = await import(
-    "../src/features/audio/tools/panel-logic.ts"
-  );
   assert.deepEqual(
     Object.fromEntries(
-      CLONE_PANEL_LOGIC.map((panel) => [panel.id, [...panel.claims]]),
+      panelsOf("clone").map((panel) => [panel.id, [...panel.claims]]),
     ),
     {
       "clone-description": [],

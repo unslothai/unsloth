@@ -725,7 +725,12 @@ class TestDateStaysInTheSystemTurn:
 
     @pytest.mark.parametrize(
         "extra_args",
-        [["--chat-template-file", "/srv/chat.jinja"], ["--chat-template=chatml"], ["--no-jinja"]],
+        [
+            ["--chat-template-file", "/srv/chat.jinja"],
+            ["--chat-template=chatml"],
+            ["--chat_template", "chatml"],
+            ["--no-jinja"],
+        ],
     )
     def test_a_gguf_template_chosen_by_extra_args_gets_no_system_turn(
         self, monkeypatch, extra_args
@@ -966,9 +971,9 @@ class TestDateLineWithRealTemplates:
             raise _Stop
 
         monkeypatch.setattr(llama_cpp.httpx, "Timeout", _client)
-        real = llama_cpp.date_as_own_turns
+        real = current_date_settings.date_as_own_turns
         monkeypatch.setattr(
-            llama_cpp,
+            current_date_settings,
             "date_as_own_turns",
             lambda messages, template: sent.setdefault("messages", real(messages, template)),
         )

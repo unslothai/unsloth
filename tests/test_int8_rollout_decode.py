@@ -69,7 +69,7 @@ def test_int8_decode_linear_matches_dequantized_weight(rows, shape, lora, split,
         B = torch.randn(N, 32, device = "cuda", dtype = dtype) * 0.02
     y = int8_decode.int8_decode_linear(X, wq, ws, A, B, 2.0, config = split).float()
     ref = _reference(X, wq, ws, A, B, 2.0)
-    # bf16 output rounding plus TF32 products: well under the int8 weight rounding itself (~1e-2).
+    # bf16 output and TF32 product rounding stay well under the int8 weight rounding (~1e-2).
     assert ((y - ref).norm() / ref.norm()).item() < 4e-3
     full = (X.float() @ W.float().t()) + (
         2.0 * (X.float() @ A.float().t()) @ B.float().t() if lora else 0
@@ -115,7 +115,6 @@ def test_decode_linear_for_state_writes_out_and_rejects():
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
     X = torch.randn(8, 1, 2560, device = "cuda", dtype = _dtype())
     out = torch.empty(8, 1, 1024, device = "cuda", dtype = _dtype())
-    # Disabled adapters: no LoRA weights and no scale (None).
     got = int8_decode.decode_linear_for_state(state, X, None, None, None, out)
     assert got is out
     ref = _reference(X.view(8, 2560), state.wq, state.ws)
@@ -215,7 +214,7 @@ def test_device_supported_needs_sm80(monkeypatch):
 
     monkeypatch.setattr(int8_decode, "triton", object())
     monkeypatch.setattr(torch.version, "hip", None)
-    # A ROCm wheel's +rocm version tag would still read as ROCm; decide by the patched hip alone.
+    # A ROCm wheel's +rocm version tag would still read as ROCm; decide by patched hip alone.
     monkeypatch.setattr(
         int8_decode, "is_rocm_torch", lambda torch_mod = None: bool(torch.version.hip)
     )

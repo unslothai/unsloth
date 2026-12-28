@@ -1,4 +1,4 @@
-"""The frontend CI Bun download must outlast a minutes-long burst of 504s from GitHub releases."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -26,11 +26,10 @@ def _curl_args():
 
 
 def _backoff_seconds(args):
-    """Total wait curl spends between attempts on a server that keeps failing."""
     retries = int(args[args.index("--retry") + 1]) if "--retry" in args else 0
     if "--retry-delay" in args:
         return retries * int(args[args.index("--retry-delay") + 1])
-    # curl doubles from one second, capped at ten minutes per wait.
+    # curl doubles from 1s, capped at 10 minutes per wait.
     return sum(min(2**i, 600) for i in range(retries))
 
 

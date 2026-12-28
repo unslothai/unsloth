@@ -15,7 +15,7 @@ def get_personalization() -> dict:
 
 
 def drop_unknown_palette(stored: dict, palettes: frozenset[str]) -> dict:
-    """A palette from a newer build would fail validation and break the whole personalization response."""
+    """A newer build's palette would fail validation and break the whole response."""
     appearance = stored.get("appearance")
     if not isinstance(appearance, dict) or appearance.get("palette", "standard") in palettes:
         return stored

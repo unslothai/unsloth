@@ -50,12 +50,11 @@ test("Q4_0 and Q4_1 pack directly only where the model reads that layout; Q4_K_M
   assert.equal(q4nxPacking("Q4_1", "qwen35moe"), "mismatch");
   assert.equal(q4nxFitQuant("QWEN35"), "q4_k_m");
   assert.equal(q4nxFitQuant(null), null);
-  // q4nx_converter_pins.json sends only qwen35 and qwen35moe to the converter that unpacks Q4_K.
+  // q4nx_converter_pins.json sends only qwen35 and qwen35moe to the Q4_K converter.
   assert.equal(q4nxPacking("Q4_K_M", "qwen35"), "direct");
   assert.equal(q4nxPacking("Q4_K_M", "QWEN35MOE"), "direct");
   assert.equal(q4nxPacking("Q4_K_M", "llama"), "requantized");
   assert.equal(q4nxPacking("Q4_K_M", "gemma3"), "requantized");
-  // A local file's architecture is read during conversion.
   assert.equal(q4nxPacking("Qwen3.5-4B-Q4_K_M", null), "by-architecture");
   assert.equal(packsDirectly("Q4_K_M"), false);
   for (const quant of ["Q8_0", "BF16", "Q4_K_S", "UD-Q4_K_XL", "IQ4_XS"]) {
@@ -88,7 +87,6 @@ test("the file list keeps every quant but puts the directly packed ones first", 
     sorted.map((v) => v.quant),
     ["Q4_0", "Q4_1", "Q4_K_M", "BF16", "Q8_0"],
   );
-  // On an architecture the q4nx converter handles, Q4_K_M ranks with the re-quantized files.
   assert.deepEqual(
     sortQ4nxVariants(
       [
@@ -100,7 +98,6 @@ test("the file list keeps every quant but puts the directly packed ones first", 
     ).map((v) => v.quant),
     ["Q4_1", "Q4_K_M", "Q8_0"],
   );
-  // A Q4_0 or Q4_1 the model can't read sorts after the files that convert.
   assert.deepEqual(
     sortQ4nxVariants(
       [
@@ -158,12 +155,10 @@ test("qwen2vl is Qwen2.5-VL only; a Qwen2-VL name is refused", () => {
     assert.equal(fit.status, "unsupported", name);
     assert.match(fit.note, /Qwen2-VL/);
   }
-  // A generic repo id with a Qwen2-VL file: the card passes "<repo> <filename>".
   assert.equal(
     q4nxArchFit("qwen2vl", "acme/vision-GGUF Qwen2-VL-2B-Instruct-Q4_0.gguf", FLM).status,
     "unsupported",
   );
-  // Local files have no architecture before conversion, so the name alone decides.
   for (const name of [
     "/models/Qwen2-VL-2B-Instruct-Q4_0.gguf",
     "unsloth/Qwen2-VL-7B-Instruct-GGUF /hf/models--unsloth--Qwen2-VL-7B-Instruct-GGUF/snapshots/abc/x.gguf",
@@ -182,7 +177,6 @@ test("an architecture neither side supports is refused; an unknown one or an unr
     assert.equal(fit.status, "unknown");
     assert.match(fit.note, /may not be supported/);
   }
-  // NPU not enabled yet: FastFlowLM's list is unread, the conversion checks the size.
   for (const compat of [null, { ...FLM, fastflowlm_known: false }]) {
     const fit = q4nxArchFit("qwen3", "unsloth/Qwen3-14B-GGUF", compat);
     assert.equal(fit.status, "unknown");
@@ -207,7 +201,6 @@ test("a local .gguf row is the file; a folder row needs the picked variant", () 
 });
 
 test("an HF cache repo folder lists path-qualified variants that still resolve and rank", () => {
-  // Backend answer for a models--org--repo row: filename and quant carry snapshots/<sha>/.
   const snap = "snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b";
   const variants = [
     { filename: `${snap}/Qwen3-0.6B-UD-Q4_K_XL.gguf`, quant: `${snap}/Qwen3-0.6B-UD-Q4_K_XL` },
@@ -223,7 +216,6 @@ test("an HF cache repo folder lists path-qualified variants that still resolve a
     localGgufPath("L:\\hub\\models--unsloth--Qwen3-0.6B-GGUF", first),
     `L:\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\${snap}/Qwen3-0.6B-Q4_1.gguf`,
   );
-  // A snapshot row (non-active cache) and a custom folder list plain filenames.
   assert.equal(
     localGgufPath(`/cache/models--o--r/${snap}`, { filename: "m-Q4_0.gguf" }),
     `/cache/models--o--r/${snap}/m-Q4_0.gguf`,
@@ -279,7 +271,6 @@ test("without Expand quantizations the list is by model: one model's files open 
   assert.equal(q4nxIsExpanded(state, "a/x-GGUF"), false);
   state = q4nxToggleExpanded(state, "a/x-GGUF");
   assert.equal(q4nxIsExpanded(state, "a/x-GGUF"), true);
-  // Opening another model closes the first, like the chat picker.
   state = q4nxToggleExpanded(state, "b/y-GGUF");
   assert.equal(q4nxIsExpanded(state, "a/x-GGUF"), false);
   assert.equal(q4nxIsExpanded(state, "b/y-GGUF"), true);
@@ -306,10 +297,8 @@ test("a file that packs directly needs its own size; any other needs a sibling's
   assert.deepEqual(q4nxWeights(q4, [q8, q4], null, "qwen35"), { bytes: 5 * GIB, estimated: false });
   // Q8_0 is rounded again to 4-bit, so its own size overstates the result.
   assert.deepEqual(q4nxWeights(q8, [q8, q4], null, "qwen35"), { bytes: 5 * GIB, estimated: true });
-  // The q4nx converter rounds Q4_K_M again, so on llama it is no exact size either.
   assert.equal(q4nxWeights(q4, [q8, q4], null, "llama"), null);
   assert.deepEqual(q4nxWeights(q8, [q8], 10e9), { bytes: 6e9, estimated: true });
-  // A repo not listed yet has only the Hub's parameter count.
   assert.deepEqual(q4nxWeights(null, [], 10e9), { bytes: 6e9, estimated: true });
   assert.equal(q4nxWeights(q8, [q8]), null);
   assert.equal(q4nxWeights(null), null);
@@ -320,7 +309,6 @@ test("a local model with no file that packs directly is sized from the parameter
   assert.equal(q4nxParamsFromName("unsloth/Qwen3-0.6B-GGUF"), 0.6e9);
   assert.equal(q4nxParamsFromName("Qwen3.6-35B-A3B-GGUF"), 35e9);
   assert.equal(q4nxParamsFromName("orpheus-3b-0.1-ft-GGUF"), 3e9);
-  // A quant tag or a version is not a parameter count.
   assert.equal(q4nxParamsFromName("encoder-Q2_K-GGUF"), null);
   assert.equal(q4nxParamsFromName("Z-Image-Turbo-GGUF"), null);
   assert.equal(q4nxParamsFromName("whisper-large-v3-turbo"), null);

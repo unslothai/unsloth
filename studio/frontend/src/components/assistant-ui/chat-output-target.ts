@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 function visible(element: HTMLElement): boolean {
-  // During the closing animation the contents still have a box, but are being clipped away.
+  // A closing collapsible still has a box.
   return (
     element.getClientRects().length > 0 &&
     !element.closest(
@@ -17,7 +17,6 @@ export type ChatOutputLocation = {
   edited?: boolean;
 };
 
-/** Resolve an output only inside its own rendered assistant message. */
 export function findChatOutputTarget(
   message: HTMLElement,
   { partIndex, toolCallId, edited }: ChatOutputLocation,
@@ -28,14 +27,13 @@ export function findChatOutputTarget(
         `[data-chat-tool-call="${CSS.escape(toolCallId)}"]`,
       )
     : null;
-  // An edit receipt owns its jump even when the reply also links to the updated file.
+  // Edit receipts keep their own jump over a file link.
   if (sandboxPath && !edited) {
     const selector = `[data-chat-sandbox-path="${CSS.escape(sandboxPath)}"]`;
     const toolFile =
       tool &&
       Array.from(tool.querySelectorAll<HTMLElement>(selector)).find(visible);
     if (toolFile) return toolFile;
-    // A reply can also show the same file as a Markdown image or download link.
     const file = Array.from(
       message.querySelectorAll<HTMLElement>(selector),
     ).find(
@@ -54,7 +52,6 @@ export function findChatOutputTarget(
   );
   if (imagePart && visible(imagePart)) return imagePart;
 
-  // A collapsed group may have unmounted the tool. Scroll to its own trigger.
   const groups = message.querySelectorAll<HTMLElement>(
     "[data-chat-part-start]",
   );

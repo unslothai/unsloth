@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain DDP: Hub uploads run on rank 0 only; local saves run on every rank."""
-
 import multiprocessing
 import os
 
@@ -108,7 +106,7 @@ def test_plain_ddp_uploads_from_rank0_only():
 
 
 def test_fsdp1_models_keep_the_all_rank_save(monkeypatch):
-    # FSDP1's state dict hooks all-gather on every rank: skipping the save on rank 1 would hang rank 0.
+    # FSDP1 state dict hooks all-gather on every rank, so skipping rank 1's save would hang rank 0.
     import torch
     import torch.distributed as dist
     import torch.distributed.fsdp as fsdp
