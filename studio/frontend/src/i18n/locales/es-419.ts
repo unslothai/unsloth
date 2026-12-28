@@ -1241,6 +1241,11 @@ export const es419 = {
     showPrompt: "Mostrar prompt",
     hidePrompt: "Ocultar prompt",
   },
+  gpuMemoryNotice: {
+    title: "El modelo está más lento",
+    description:
+      "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar la velocidad completa.",
+  },
   chatMenu: {
     more: "Opciones del chat",
     copy: "Copiar",

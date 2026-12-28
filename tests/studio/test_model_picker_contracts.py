@@ -279,7 +279,7 @@ def test_autoload_records_backend_loaded_model_identity():
     src = _read("features/chat/api/chat-adapter.ts")
     autoload = src.split("async function loadAutoLoadCandidate", 1)[1]
     autoload = autoload.split("\n  try {", 1)[0]
-    assert "const loadedModelId = loadResp.model || modelPath" in autoload
+    assert "const loadedModelId = loadResp.model || requestPath" in autoload
     assert "setCheckpoint(loadedModelId," in autoload
     assert "syncModelCapabilities(loadedModelId," in autoload
 
@@ -680,7 +680,7 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert "useChatRuntimeStore.setState({ activeLoadId: null });" in runtime
 
     adapter = _read("features/chat/api/chat-adapter.ts")
-    assert "activeLoadId: modelPath === candidate.id ? null : modelPath," in adapter
+    assert "activeLoadId: requestPath === candidate.id ? null : requestPath," in adapter
     assert (
         '(typeof selection === "string" ? null : selection.loadId) || modelId' in runtime
     ), "loadPath must fall back to the id, so an unpinned pick is unchanged"
@@ -2089,9 +2089,9 @@ def test_parallel_slots_are_never_recorded_for_a_diffusion_load():
 
     adapter = " ".join(_read("features/chat/api/chat-adapter.ts").split())
     assert (
-        "const committedSlots = (loadResp.is_diffusion ?? false) ? null "
-        ": (config.nParallel ?? null);" in adapter
+        'const noServerTuning = engine !== "auto" || (loadResp.is_diffusion ?? false);' in adapter
     )
+    assert "const committedSlots = noServerTuning ? null : (config.nParallel ?? null);" in adapter
     assert "nParallel: committedSlots," in adapter
     assert "loadedNParallel: committedSlots," in adapter
 

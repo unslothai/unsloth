@@ -15,7 +15,7 @@ const SIGNED_OUT = "unsloth:auth-session-cleared";
 type Toast = { message: string; action?: { onClick: () => void } };
 
 function page(stored: Record<string, string> = {}) {
-  const server = { stored, broken: false };
+  const server = { stored, broken: false, empty: false };
   const toasts: Toast[] = [];
   const toast = Object.assign(
     (message: string, options: object = {}) =>
@@ -25,6 +25,7 @@ function page(stored: Record<string, string> = {}) {
   const authFetch = async (_url: string, init?: RequestInit) => {
     await Promise.resolve();
     if (server.broken) return new Response("", { status: 500 });
+    if (server.empty) return Response.json({});
     if (init?.body)
       for (const [id, mark] of Object.entries(
         JSON.parse(String(init.body)).examples as Record<string, string | null>,
@@ -95,6 +96,18 @@ test("a change the server refuses is taken back, and nothing else is", async () 
   assert.equal(await markExamples({ fox: null }), false);
   assert.deepEqual(now(), { fox: "starred", cat: "starred" });
   assert.match(toasts[0].message, /Could not save/);
+});
+
+test("an answer without examples keeps the marks, and the page can draw", async () => {
+  const { loadExampleMarks, markExamples, server, now } = page({});
+  server.empty = true;
+  await loadExampleMarks();
+  assert.deepEqual(now(), {});
+  assert.equal(await markExamples({ fox: "starred" }), false);
+  assert.deepEqual(now(), {});
+  server.empty = false;
+  assert.equal(await markExamples({ fox: "starred" }), true);
+  assert.deepEqual(now(), { fox: "starred" });
 });
 
 test("signing out leaves no stars for the next account", async () => {
