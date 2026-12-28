@@ -41,7 +41,6 @@ const POPULAR_PROVIDER_TYPES = [
 
 const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
-// Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
   "cohere",
   "perplexity",
@@ -106,7 +105,6 @@ export function buildConnectionGallery(
   const decision = registry.filter((entry) =>
     isDecisionConnection({ providerType: entry.provider_type }),
   );
-  // Cloud platforms sit with the other hosted providers, ahead of the decision-only ones.
   const hosted = [
     ...chat.map(fromRegistry),
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
@@ -122,7 +120,6 @@ export function buildConnectionGallery(
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [
     { id: "popular", label: "Popular", items: popular.filter(matches) },
-    { id: "local", label: "Local", items: local.filter(matches) },
     {
       id: "more",
       label: "More providers",
@@ -133,6 +130,7 @@ export function buildConnectionGallery(
       label: "Even more",
       items: hosted.filter((item) => folded(item) && matches(item)),
     },
+    { id: "local", label: "Local", items: local.filter(matches) },
   ];
   return groups.filter((group) => group.items.length > 0);
 }
@@ -196,7 +194,6 @@ export function ConnectionGallery({
       ) : (
         <div className="-mx-3 flex flex-col gap-4 pt-3">
           {groups.map((group) => {
-            // A search shows its matches wherever they live.
             const collapsed =
               group.id === "even-more" && !showEvenMore && !query.trim();
             return (
@@ -218,7 +215,6 @@ export function ConnectionGallery({
                     />
                   </button>
                 ) : group.id === "popular" ? null : (
-                  // The leading group needs no heading.
                   <span className="px-3 pb-1 text-ui-11 font-medium text-muted-foreground/80">
                     {group.label}
                   </span>

@@ -506,3 +506,103 @@ def test_an_accent_for_a_whisper_or_diarizing_connection_model_is_422(stub, conn
             speaker_accent = "Japanese-accented English",
         )
     assert response.status_code == 422 and not connection
+
+
+def test_names_and_unusual_words_reach_the_model_with_the_accent(stub, monkeypatch):
+    calls = []
+    monkeypatch.setattr(stub, "transcribe", lambda *a, **k: calls.append(k) or {"text": "x"})
+    with _client(ALICE) as client:
+        response, _ = _post(
+            client,
+            model = "qwen3-asr-0.6b",
+            engine = "mtmd",
+            source = {"input_id": _input(ALICE)},
+            speaker_accent = "Indian English",
+            vocabulary = "Priya, propolis",
+        )
+    assert response.status_code == 200, response.text
+    assert calls[0]["prompt"] == "Speaker accent: Indian English. Vocabulary: Priya, propolis."
+
+
+def test_translate_writes_english_on_multilingual_whisper(stub, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        stub, "transcribe", lambda *a, **k: calls.append(k) or {"text": "hello", "model": "small"}
+    )
+    monkeypatch.setattr(inference, "_resolve_serving_stt_engine", lambda engine: engine)
+    with _client(ALICE) as client:
+        response, events = _post(
+            client,
+            model = "small",
+            engine = "gguf",
+            source = {"input_id": _input(ALICE)},
+            language = "de",
+            translate = True,
+        )
+    assert response.status_code == 200, response.text
+    assert calls[0]["task"] == "translate"
+    assert events[-1]["language"] == "en" and events[-1]["record"]["text"] == "hello"
+
+
+@pytest.mark.parametrize(
+    "extra,detail",
+    [
+        ({"translate": True}, "cannot translate"),
+        ({"vocabulary": "Priya"}, "cannot listen for names"),
+    ],
+)
+def test_what_a_model_cannot_do_is_422_not_ignored(stub, extra, detail):
+    with _client(ALICE) as client:
+        response, _ = _post(client, source = {"input_id": _input(ALICE)}, **extra)
+    assert response.status_code == 422 and detail in response.json()["detail"]
+    assert not stub.paths and not stub.bytes and not stub.loads
+
+
+def test_a_connection_gets_the_names_and_never_translates(stub, connection):
+    body = {"provider_id": "conn-1", "source": {"input_id": _input(ALICE)}}
+    with _client(ALICE) as client:
+        _post(client, **body, model = "whisper-1", vocabulary = "Priya")
+        refused = [
+            _post(client, **body, model = "gpt-4o-transcribe-diarize", vocabulary = "Priya")[0],
+            _post(client, **body, model = "whisper-1", translate = True)[0],
+        ]
+    (call,) = connection
+    assert call["data"]["prompt"] == "Vocabulary: Priya."
+    assert [response.status_code for response in refused] == [422, 422]
+
+
+def test_a_fixed_word_is_saved_and_a_bad_fix_is_422(stub):
+    with _client(ALICE) as client:
+        _, events = _post(client, source = {"input_id": _input(ALICE)}, speakers = True)
+        url = f"/api/inference/audio/transcripts/{events[-1]['record']['id']}"
+        fixed = [{**SEGMENTS[0], "text": "Hello, Bea."}, SEGMENTS[1]]
+        row = client.patch(url, json = {"text": "Hello, Bea. General Kenobi.", "segments": fixed})
+        assert row.status_code == 200, row.text
+        assert row.json()["text"] == "Hello, Bea. General Kenobi." and "segments" not in row.json()
+        saved = client.get(url).json()
+        assert saved["segments"] == fixed and saved["speakers"] == events[-1]["speakers"]
+        bad = [{"segments": [{"start": 0, "end": end, "text": "x"}]} for end in (-1, 10**400)]
+        for body in ({"text": " "}, *bad, {"text": ""}):
+            assert client.patch(url, json = body).status_code == 422
+        assert client.get(url).json() == saved
+        assert client.patch(url[:-32] + "e" * 32, json = {"text": "x"}).status_code == 404
+
+
+def test_a_recording_outlives_its_day_while_a_transcript_plays_it(stub, monkeypatch):
+    first = _input(ALICE)
+    with _client(ALICE) as client:
+        ids = [_post(client, source = {"input_id": first})[1][-1]["record"]["id"] for _ in range(2)]
+        now = audio_inputs._now()
+        monkeypatch.setattr(audio_inputs, "_now", lambda: now + 3 * audio_inputs.TTL_SECONDS)
+        run_as(ALICE, audio_inputs.sweep)
+        assert run_as(ALICE, lambda: audio_inputs.input_path(first)) is not None
+        for transcript_id in ids:
+            assert run_as(ALICE, lambda: audio_inputs.input_path(first)) is not None
+            assert (
+                client.delete(f"/api/inference/audio/transcripts/{transcript_id}").status_code
+                == 200
+            )
+        assert run_as(ALICE, lambda: audio_inputs.input_path(first)) is not None
+        monkeypatch.setattr(audio_inputs, "_now", lambda: now + 5 * audio_inputs.TTL_SECONDS)
+        run_as(ALICE, audio_inputs.sweep)
+        assert run_as(ALICE, lambda: audio_inputs.input_path(first)) is None

@@ -465,7 +465,7 @@ test("recoverCurrentThread reconciles ordinary saved messages", () => {
   assert.ok(reconcileGuarded, "reconciliation must skip legacy fallback reads");
   assert.match(
     readFileSync(source, "utf8"),
-    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\)/,
+    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\(\) => ownsVisibleThread\(\) && aui\.thread\(\)\.getState\(\)\.isLoading,/,
     "a thread switch must reconcile the view",
   );
 });
@@ -605,9 +605,16 @@ test("switching threads reconciles only the view that owns the new active thread
     for (const listener of listeners) listener(state, prev);
   };
   const recovered: string[] = [];
+  let loading = false;
   const stops = ["thread-1", "thread-2"].map((own) =>
-    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own)),
+    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own), () => loading),
   );
+  set("thread-2");
+  loading = true;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(recovered, [], "the initial history load owns the read");
+  loading = false;
+  set(null);
   set("thread-2");
   set(null);
   set("thread-1");

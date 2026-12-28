@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AudioModelContext } from "../src/features/audio/tools/types.ts";
+import { panelsOf } from "./helpers/audio-panels.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -16,7 +17,6 @@ const {
   toolValueKey,
 } = await import("../src/features/audio/tools/select.ts");
 const {
-  CLONE_PANEL_LOGIC,
   COSYVOICE_INSTRUCTION_MISSING,
   EMOTION_AUDIO_MISSING,
   SAVED_VOICE_DELETED,
@@ -32,13 +32,11 @@ const {
   speakVoiceLogic,
   speakVoiceStored,
   supertonicLanguageLogic,
-  vibeVoiceDialogueLogic,
   voiceOptionName,
 } = await import("../src/features/audio/tools/panel-logic.ts");
 const {
   cloneBlocker,
   emotionVectorString,
-  formatVibeVoiceScript,
   referenceTextField,
 } = await import("../src/features/audio/clone-policy.ts");
 
@@ -61,7 +59,7 @@ const shown = (
   workflow: "speak" | "clone" = "clone",
   extra = {},
 ) =>
-  CLONE_PANEL_LOGIC.filter((panel) =>
+  panelsOf("clone").filter((panel) =>
     panelApplies(panel, workflow, ctx({ audioFamily: family, ...extra })),
   ).map((panel) => panel.id);
 
@@ -146,10 +144,10 @@ test("Clone's description panel reuses the shared description field", () => {
   assert.match(field, /disabled=\{disabled\}/);
   assert.ok(
     field.includes(
-      "Optional. How the cloned voice should deliver the text, such as its mood, pace or tone.",
+      "How the cloned voice should deliver the text, such as its mood, pace or tone.",
     ),
   );
-  assert.ok(field.includes("Calm and warm, speaking a little slowly…"));
+  assert.ok(field.includes("Calm and warm, speaking a little slowly"));
   assert.doesNotMatch(field, /(?<!Unsloth )\bStudio\b/);
 });
 
@@ -189,14 +187,6 @@ test("the Voice panel shows on Speak for models that clone or declare a voice", 
       ctx({ audioWorkflows: ["speak", "clone"] }),
     ),
     false,
-  );
-  assert.equal(
-    panelApplies(
-      vibeVoiceDialogueLogic,
-      "speak",
-      ctx({ audioFamily: "vibevoice" }),
-    ),
-    true,
   );
 });
 
@@ -542,19 +532,6 @@ test("a saved voice without a transcript holds Speak only when the model needs o
   assert.equal(check("required", "v2"), null);
 });
 
-test("formatVibeVoiceScript prefixes plain text only", () => {
-  assert.equal(
-    formatVibeVoiceScript("Hello there."),
-    "Speaker 1: Hello there.",
-  );
-  assert.equal(
-    formatVibeVoiceScript("Speaker 2: Hi\nSpeaker 1: Yo"),
-    "Speaker 2: Hi\nSpeaker 1: Yo",
-  );
-  assert.equal(formatVibeVoiceScript("  speaker 3 : hey"), "speaker 3 : hey");
-  assert.equal(formatVibeVoiceScript("   "), "");
-});
-
 test("the status context reads the clone fields defensively", () => {
   const page = {
     musicGeneration: false,
@@ -609,7 +586,7 @@ test("Clone's blockers come in rail order", () => {
   assert.equal(cloneBlocker(base)?.kind, "reference");
   assert.equal(
     cloneBlocker({ ...base, referenceExpired: true })?.reason,
-    "This reference expired.",
+    "That recording is no longer kept here.",
   );
   const reference = {
     kind: "input" as const,
@@ -641,13 +618,13 @@ test("Clone's blockers come in rail order", () => {
 test("panel labels are plain words, never option names", () => {
   const panels = readSrc("features/audio/tools/clone-panels.tsx");
   for (const label of [
-    "Timbre only",
-    "Emotion",
-    "Strength",
-    "Expressiveness",
-    "Same language",
-    "Cross-lingual",
-    "Instruct",
+    "Copy without its words",
+    "Mood",
+    "How strong",
+    "Drama",
+    "The same language",
+    "Another language",
+    "The way you say",
   ]) {
     assert.ok(panels.includes(label), label);
   }
@@ -658,12 +635,10 @@ test("panel labels are plain words, never option names", () => {
 });
 
 test("deleting the selected saved voice clears Speak's pick", () => {
-  const picker = readSrc("features/audio/components/voice-picker.tsx");
-  assert.match(picker, /if \(voice\.id === selectedId\) onDeselect\?\.\(\);/);
-  const speak = readSrc("features/audio/tools/speak-panels.tsx");
+  const page = readSrc("features/audio/audio-page.tsx");
   assert.match(
-    speak,
-    /onDeselect=\{\(\) => onChange\(\{ \.\.\.value, voiceId: null \}\)\}/,
+    page,
+    /if \(pickIsGone\)\s*handleToolValueChange\("speak-voice", \{ source: "builtin", voiceId: null, builtin: null \}\);/,
   );
 });
 

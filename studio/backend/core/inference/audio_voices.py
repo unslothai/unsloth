@@ -29,6 +29,9 @@ MAX_VOICES = 200
 NAME_MAX = 80
 TRANSCRIPT_MAX = 4000
 LANGUAGE_MAX = 64
+DESCRIPTION_MAX = 160
+TAG_MAX = 32
+MAX_TAGS = 8
 _REQUIRED = ("name", "duration_s", "sample_rate", "created_at")
 
 
@@ -60,6 +63,8 @@ def _record(voice_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         "name": meta["name"],
         "transcript": meta.get("transcript"),
         "language": meta.get("language"),
+        "description": meta.get("description"),
+        "tags": _clean_tags(meta.get("tags")),
         "duration_s": meta["duration_s"],
         "sample_rate": meta["sample_rate"],
         "created_at": meta["created_at"],
@@ -72,6 +77,15 @@ def _clean_text(value: Optional[str], limit: int) -> Optional[str]:
         return None
     text = str(value).strip()
     return text[:limit] if text else None
+
+
+def _clean_tags(value: Any) -> list[str]:
+    kept: dict[str, str] = {}
+    for tag in value if isinstance(value, list) else []:
+        text = " ".join(str(tag).split())[:TAG_MAX]
+        if text:
+            kept.setdefault(text.casefold(), text)
+    return list(kept.values())[:MAX_TAGS]
 
 
 def _clean_name(value: Optional[str]) -> str:
@@ -121,6 +135,8 @@ def create(src_path: Path, meta: dict[str, Any]) -> dict[str, Any]:
             "name": name,
             "transcript": _clean_text(meta.get("transcript"), TRANSCRIPT_MAX),
             "language": _clean_text(meta.get("language"), LANGUAGE_MAX),
+            "description": _clean_text(meta.get("description"), DESCRIPTION_MAX),
+            "tags": _clean_tags(meta.get("tags")),
             "duration_s": info["duration_s"],
             "sample_rate": info["sample_rate"],
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -176,6 +192,10 @@ def update(voice_id: str, patch: dict[str, Any]) -> Optional[dict[str, Any]]:
         meta["transcript"] = _clean_text(patch["transcript"], TRANSCRIPT_MAX)
     if "language" in patch:
         meta["language"] = _clean_text(patch["language"], LANGUAGE_MAX)
+    if "description" in patch:
+        meta["description"] = _clean_text(patch["description"], DESCRIPTION_MAX)
+    if "tags" in patch:
+        meta["tags"] = _clean_tags(patch["tags"])
     _write_json(_sidecar(voice_id), meta)
     return _record(voice_id, meta)
 

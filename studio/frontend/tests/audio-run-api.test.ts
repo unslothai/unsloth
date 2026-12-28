@@ -49,6 +49,11 @@ test("a clone run sends ids only, with the contract's keys", () => {
   assert.doesNotMatch(JSON.stringify(body), PATHLIKE);
 });
 
+test("a part is marked on speech only", () => {
+  const part = (workflow: "speak" | "clone" | "music") => buildAudioRunBody({ workflow, text: "Hi", part: true }).part;
+  assert.deepEqual([part("speak"), part("clone"), part("music")], [true, true, undefined]);
+});
+
 test("a cleared transcript is sent blank, an omitted one is left out", () => {
   const cleared = buildAudioRunBody({
     workflow: "clone",

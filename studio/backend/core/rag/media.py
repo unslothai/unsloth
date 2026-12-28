@@ -127,13 +127,14 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
 
     from core.inference.video_color import sdr_image, tagged_rgb_kwargs
     from core.inference.video_frames import square_pixels
+    from utils.media_tracks import picture_track
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
     with _open_video(av, path) as container:
         if not container.streams.video:
             raise ValueError("The file has no video track.")
-        stream = container.streams.video[0]
+        stream = container.streams.video[picture_track(container)]
         if (stream.width or 0) * (stream.height or 0) > _MAX_PIXELS:
             raise ValueError("Video frames exceed the 40 megapixel limit.")
         if stream.duration is not None and stream.time_base is not None:

@@ -278,17 +278,8 @@ test("restorable settings are type-checked and fall back to the form's values", 
 
 test("the Images page wires downloads, the stamp setting and import", () => {
   const page = readSrc("features/images/images-page.tsx");
-  for (const format of ["png", "jpeg", "webp"]) {
-    assert.ok(
-      page.includes(`downloadImage(selected, "${format}", selectedSrc)`),
-      format,
-    );
-  }
+  for (const format of ["png", "jpeg", "webp"]) assert.ok(page.includes(`saveAs(item, "${format}")`), format);
   assert.match(page, /useLibrarySettingsStore\.getState\(\)\.imageInfoStamp/);
-  assert.match(
-    page,
-    /\(image: GalleryImage\) => downloadImage\(image, "png", srcById\[image\.id\]\)/,
-  );
   assert.match(
     page,
     /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
@@ -693,6 +684,7 @@ test("a newer recipe loads what this build knows and names what it does not", ()
   // Every key today's recipe writes is known, so a current image reports nothing.
   assert.deepEqual(unknownRecipeKeys(JSON.parse(RECIPE)), []);
   assert.deepEqual(unknownRecipeKeys({ prompt: "p", generation_seconds: 1.25, generation_count: 2 }), []);
+  assert.deepEqual(unknownRecipeKeys({ prompt: "p", coalesced_batch_size: 3, coalesced_index: 1 }), []);
   assert.equal(
     new Set([...APPLIED_RECIPE_KEYS, ...INFO_RECIPE_KEYS, ...PENDING_RECIPE_KEYS]).size,
     APPLIED_RECIPE_KEYS.length + INFO_RECIPE_KEYS.length + PENDING_RECIPE_KEYS.length,
