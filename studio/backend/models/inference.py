@@ -2741,6 +2741,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
     )
+    gpu_memory_squeezed: Optional[bool] = Field(
+        None,
+        description = "True while another program holds graphics memory the loaded model needs, so Windows keeps "
+        "a part of the model in system RAM; null where this is not watched.",
+    )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
     multi_model_mode: Optional[Literal["off", "fit", "always"]] = Field(

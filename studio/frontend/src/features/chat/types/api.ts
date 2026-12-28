@@ -374,6 +374,7 @@ export interface InferenceStatusResponse {
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
   memory_warning?: string | null;
+  gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
