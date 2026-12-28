@@ -25,6 +25,7 @@ from .loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
     is_distributed,
+    repos_loaded_instead,
     requested_device_map,
     unmarked_device_map,
 )
@@ -2780,7 +2781,7 @@ class FastSentenceTransformer(FastModel):
         return model
 
     @staticmethod
-    @loads_without_network
+    @loads_without_network(also = repos_loaded_instead)
     def from_pretrained(
         model_name,
         max_seq_length = None,

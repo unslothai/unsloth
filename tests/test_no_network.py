@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -39,7 +40,13 @@ FAILS = socket.gaierror(-3, "Temporary failure in name resolution")
         ([[V4]], {V4[4]: errno.ECONNREFUSED}, False),  # somebody answered
         ([[V4]], {V4[4]: errno.ENETUNREACH}, True),  # the name was still cached
         ([[V6, V4]], {V6[4]: errno.ENETUNREACH, V4[4]: errno.EINPROGRESS}, False),  # IPv4 only
-        ([[V6, V4]], {V6[4]: OSError(97, "no IPv6"), V4[4]: errno.EHOSTUNREACH}, True),
+        (
+            [[V6, V4]],
+            {V6[4]: OSError(errno.EAFNOSUPPORT, "no IPv6"), V4[4]: errno.EHOSTUNREACH},
+            True,
+        ),
+        ([[V4]], {V4[4]: errno.EADDRNOTAVAIL}, False),  # busy: no port is free
+        ([[V4]], {V4[4]: OSError(errno.EMFILE, "Too many open files")}, False),
     ],
 )
 def test_only_no_network_is_none(monkeypatch, answers, connects, expected):
@@ -81,19 +88,21 @@ def test_only_no_network_is_none(monkeypatch, answers, connects, expected):
     assert sum(waited) <= 2
 
 
-def test_a_lookup_that_waited_for_its_servers_is_not_repeated(monkeypatch):
+@pytest.mark.parametrize("seconds, lookups", [(10, 1), (1.5, 2)])
+def test_a_lookup_that_waits_for_its_servers_means_a_slow_network(monkeypatch, seconds, lookups):
     clock, asked = [0.0], []
 
     def getaddrinfo(*_, **__):
-        clock[0] += 10
+        clock[0] += seconds
         asked.append(1)
         raise FAILS
 
     monkeypatch.setattr("urllib.request.getproxies", dict)
     monkeypatch.setattr(N.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(N.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(N.socket, "getaddrinfo", getaddrinfo)
-    assert N.no_network() is True
-    assert len(asked) == 1
+    assert N.no_network() is False
+    assert len(asked) == lookups
 
 
 @pytest.mark.parametrize("proxy", ["http://proxy:3128", "proxy:3128"])
@@ -118,6 +127,9 @@ def test_behind_a_proxy_only_the_proxy_is_looked_up(monkeypatch, proxy, found):
 def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
     from huggingface_hub import constants
 
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+
     asked = []
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(N, "no_network", lambda: asked.append(1) or True)
@@ -127,7 +139,12 @@ def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
     assert N.no_network_but_on_disk(("org/there",), where)
     assert N.no_network_but_on_disk((), {"model_name": "org/there", **where})
     assert N.no_network_but_on_disk((str(tmp_path),), {})
-    assert len(asked) == 3
+    assert N.no_network_but_on_disk(("org/there-unsloth-bnb-4bit",), where)
+    assert N.no_network_but_on_disk(("org/there",), {"cache_folder": str(tmp_path)})
+    assert N.no_network_but_on_disk(("org/x",), where, lambda name: [None, "org/there"])
+    assert len(asked) == 6
+    assert not N.no_network_but_on_disk(("org/there",), {**where, "local_files_only": True})
+    assert not N.no_network_but_on_disk(("org/there",), {**where, "proxies": {"https": "p:1"}})
     assert not N.no_network_but_on_disk(("org/not-there",), where)
     assert not N.no_network_but_on_disk((), {})
     monkeypatch.setenv("UNSLOTH_NO_NETWORK_CHECK", "0")
@@ -135,7 +152,72 @@ def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
     monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK")
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert not N.no_network_but_on_disk(("org/there",), where)
-    assert len(asked) == 3
+    assert len(asked) == 6
+
+
+@pytest.fixture
+def nowhere(monkeypatch, tmp_path):
+    """No network, and org/there on disk."""
+    from huggingface_hub import constants
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(N, "no_network", lambda: True)
+    (tmp_path / "models--org--there" / "snapshots" / "1").mkdir(parents = True)
+    return str(tmp_path)
+
+
+def offline():
+    from huggingface_hub import constants
+    return constants.HF_HUB_OFFLINE, os.environ.get("HF_HUB_OFFLINE")
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_two_threads_leave_the_network_on(monkeypatch, nowhere, first):
+    checked, done = threading.Barrier(2, timeout = 30), [threading.Event(), threading.Event()]
+    inside, seen = threading.Barrier(2, timeout = 30), []
+    monkeypatch.setattr(N, "no_network", lambda: checked.wait() is not None)
+
+    @N.loads_without_network
+    def load(name, cache_dir, me):
+        inside.wait()
+        if me != first:
+            assert done[first].wait(30)
+        seen.append(offline())
+
+    def run(me):
+        load("org/there", cache_dir = nowhere, me = me)
+        done[me].set()
+
+    threads = [threading.Thread(target = run, args = (me,)) for me in (0, 1)]
+    [thread.start() for thread in threads]
+    [thread.join(60) for thread in threads]
+    assert seen == [(True, "1")] * 2  # the second one stays offline after the first is done
+    assert offline() == (False, None)
+    assert not N._FOUND and not N._ONLINE and N._force_offline_depth == 0
+
+
+def test_a_load_that_lacks_a_file_asks_the_hub_after_all(nowhere):
+    calls = []
+
+    def inner(name, cache_dir, error):
+        calls.append(offline())
+        if calls[-1][0]:
+            raise error
+        return "from the Hub"
+
+    nested = N.loads_without_network(N.loads_without_network(inner))
+    missing = FileNotFoundError("not in the cached files")
+    for error in (missing, AttributeError("'NoneType' object has no attribute 'endswith'")):
+        calls.clear()
+        assert nested("org/there", cache_dir = nowhere, error = error) == "from the Hub"
+        assert calls == [(True, "1"), (False, None)]
+    calls.clear()
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        nested("org/there", cache_dir = nowhere, error = RuntimeError("out of memory"))
+    assert calls == [(True, "1")] and offline() == (False, None)
+    assert not N._FOUND and not N._ONLINE
 
 
 LOAD = """
@@ -227,9 +309,23 @@ print("OUT " + json.dumps([looked, [line for line in reached if line][:1]]))
     assert reached == ["CONNECT huggingface.co:443 HTTP/1.1"]
 
 
-def test_a_model_that_is_not_on_disk_keeps_the_error_of_the_hub(tmp_path):
+@pytest.mark.parametrize("there", ["nothing", "no weights", "an adapter"])
+def test_a_model_that_is_not_on_disk_keeps_the_error_of_the_hub(tmp_path, there):
     code = LOAD.replace("t = time.time();", "time.sleep = lambda s: None; t = time.time();")
-    code = code.replace('from_pretrained("org/tiny"', 'from_pretrained("org/elsewhere"')
+    if there == "nothing":
+        code = code.replace('from_pretrained("org/tiny"', 'from_pretrained("org/elsewhere"')
+    elif there == "no weights":
+        code = code.replace(
+            "t = time.time();", "os.remove(snapshot + '/model.safetensors'); t = time.time();"
+        )
+    else:
+        code = code.replace('from_pretrained("org/tiny"', "from_pretrained(adapter")
+        code = code.replace(
+            "t = time.time();",
+            "adapter = cache + '/adapter'; from peft import LoraConfig; "
+            "LoraConfig(target_modules = ['q_proj'], base_model_name_or_path = 'org/elsewhere').save_pretrained(adapter); "
+            "t = time.time();",
+        )
     i = code.index("t = time.time();")
     code = (
         code[:i]
@@ -238,40 +334,58 @@ def test_a_model_that_is_not_on_disk_keeps_the_error_of_the_hub(tmp_path):
         + """
     print("OUT " + json.dumps(["loaded"]))
 except Exception as error:
-    print("OUT " + json.dumps([repr(error), constants.HF_HUB_OFFLINE]))
+    print("OUT " + json.dumps([repr(error), constants.HF_HUB_OFFLINE, len(looked)]))
 """
     )
-    (error, offline), said = load(tmp_path, code)
-    assert "No network" not in said and offline is False
-    assert "connect to 'https://huggingface.co'" in error and "HF_HUB_OFFLINE" not in error, error
+    (error, offline, lookups), said = load(tmp_path, code)
+    assert offline is False and lookups > 3  # it asked the Hub, as without the check
+    assert ("No network" in said) is (there != "nothing")
+    expected = (
+        "org/tiny does not appear"
+        if there == "no weights"
+        else "connect to 'https://huggingface.co'"
+    )
+    assert expected in error and "HF_HUB_OFFLINE" not in error, error
 
 
 def test_the_gpu_loaders_go_offline_for_one_load(monkeypatch, tmp_path):
     if sys.platform == "darwin":
         pytest.skip("on a Mac models load through MLX, and these loaders do not import")
+    from unsloth import _no_network
     from unsloth.models import loader_utils as L
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
-    monkeypatch.setattr(L, "no_network_but_on_disk", lambda args, kwargs: args == ("on disk",))
+    monkeypatch.setattr(_no_network, "no_network", lambda: True)
+    monkeypatch.setattr(_no_network, "_on_disk", lambda name, cache_dir: name == "on disk")
     calls = []
 
     class Loaded:
         pass
 
-    @L._offline_aware_load
     def load(name, local_files_only = False):
         calls.append((name, local_files_only, os.environ.get("HF_HUB_OFFLINE")))
         return Loaded()
 
+    load = _no_network.loads_without_network(L._offline_aware_load(load))
     first, second = load("on disk"), load("elsewhere")
     assert calls == [("on disk", True, "1"), ("elsewhere", False, None)]
     assert not L._tokenizer_wants_local_only(first) and not L._tokenizer_wants_local_only(second)
-
-    # FastSentenceTransformer and FastDiffusionModel are offline already when they call it.
-    from unsloth import _no_network
-
-    monkeypatch.setattr(_no_network, "no_network_but_on_disk", lambda args, kwargs: True)
-    third = _no_network.loads_without_network(load)("on disk")
+    # FastSentenceTransformer is offline already when it calls FastModel.
+    third = _no_network.loads_without_network(lambda name: load(name))("on disk")
     assert calls[-1] == ("on disk", True, "1") and not L._tokenizer_wants_local_only(third)
-    assert not _no_network.found_no_network() and "HF_HUB_OFFLINE" not in os.environ
+    assert L._tokenizer_wants_local_only(load("on disk", local_files_only = True))
+    assert offline() == (False, None)
+
+
+def test_the_repo_a_mapper_picks_counts_as_on_disk():
+    if sys.platform == "darwin":
+        pytest.skip("on a Mac models load through MLX, and these loaders do not import")
+    from unsloth.models.loader_utils import repos_loaded_instead
+
+    repos = [str(name).lower() for name in repos_loaded_instead("unsloth/Qwen3-0.6B")]
+    assert "unsloth/qwen3-0.6b-unsloth-bnb-4bit" in repos
+    assert "unsloth/qwen3-0.6b" in [
+        str(name).lower() for name in repos_loaded_instead("unsloth/Qwen3-0.6B-unsloth-bnb-4bit")
+    ]
+    assert list(repos_loaded_instead(None)) == [None] * 3
