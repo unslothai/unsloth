@@ -754,7 +754,7 @@ from core.inference.tool_call_parser import (
     thinking_exhausted_message as _thinking_exhausted_message,
     unfinished_thought_progress as _unfinished_thought_progress,
 )
-from core.inference.passthrough_healing import nudge_enabled as _nudge_enabled
+from core.inference.passthrough_healing import minimax_m3_format, nudge_enabled as _nudge_enabled
 from core.inference.repetition_guard import ReplyLoopGuard, is_repetition_dominated
 from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT as MCP_DETACHED_IMAGE_TURN_TEXT,
@@ -10814,6 +10814,17 @@ def _model_name_tails(name: str) -> List[str]:
     if tail.lower().endswith(".gguf"):
         return [tail, cache_repo.group(1)]
     return [cache_repo.group(1)]
+
+
+_MINIMAX_M3 = re.compile(r"minimax[-_ ]?m3(?:[._ -]|$)", re.IGNORECASE)
+
+
+def _is_minimax_m3(architecture, identifier, header_names):
+    if architecture:
+        return _MINIMAX_M3.match(architecture) is not None
+    return any(_MINIMAX_M3.match(name) for name in header_names) or any(
+        _MINIMAX_M3.match(name) for name in _model_name_tails(identifier or "")
+    )
 
 
 def _is_qwen4_family(
@@ -21808,6 +21819,7 @@ class LlamaCppBackend:
         self._requested_cache_ram: Optional[int] = None
         self._idle_slot_clearing_active: bool = False
         self._chat_template: Optional[str] = None
+        self.passthrough_tool_format = None
         self._markup_tokens: list = []
         self._markup_profile = None
         self._chat_template_override: Optional[str] = None
@@ -57980,10 +57992,20 @@ class LlamaCppBackend:
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                 self._adds_earlier_thoughts = False
-                _user_template = _user_chat_template(extra_args, {} if _effective_template else env)
-                self._passthrough_chat_template = (
-                    _effective_template if _user_template is None else _user_template
+                _m3 = _is_minimax_m3(
+                    self._architecture, model_identifier, getattr(self, "_gguf_general_names", ())
                 )
+                self.passthrough_tool_format = None
+                if _m3 or self._supports_preserve_thinking:
+                    _user_template = _user_chat_template(
+                        extra_args, {} if _effective_template else env
+                    )
+                    if _m3:
+                        self.passthrough_tool_format = minimax_m3_format(
+                            (_effective_template or self._chat_template)
+                            if _user_template is None
+                            else _user_template
+                        )
                 # llama.cpp applies this kwarg after --[no-]reasoning-preserve and would undo it (#15115).
                 if self._supports_preserve_thinking:
                     if _user_template is None:
@@ -65159,7 +65181,7 @@ class LlamaCppBackend:
             self._markup_tokens = []
             self._markup_profile = None
             self._chat_template_override = None
-            self._passthrough_chat_template = None
+            self.passthrough_tool_format = None
             self._empty_chat_render_refused = False
             self._supports_reasoning = False
             self._reasoning_always_on = False

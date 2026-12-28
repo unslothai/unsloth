@@ -59,7 +59,11 @@ _HEAL_SIGNALS = (
 
 
 def _has_heal_signal(text: str) -> bool:
-    return any(s in text for s in _HEAL_SIGNALS)
+    if "<" in text or "[" in text:
+        for signal in _HEAL_SIGNALS:
+            if signal in text:
+                return True
+    return False
 
 
 _HEALING_DISABLED = os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING", "0") == "1"
@@ -76,7 +80,10 @@ def nudge_enabled(request_flag: Optional[bool], *, response_format: Any = None) 
     return _NUDGE_DEFAULT if request_flag is None else bool(request_flag)
 
 
-_MAX_SIGNAL_LEN = max(len(s) for s in _HEAL_SIGNALS)
+_MAX_PREFIX = max(map(len, _HEAL_SIGNALS)) - 1
+_SIGNAL_PREFIXES = frozenset(
+    s[:i] for s in _HEAL_SIGNALS for i in range(1, min(len(s), _MAX_PREFIX) + 1)
+)
 # A suspected tool block longer than this is flushed as text, bounding memory.
 _MAX_HOLD_CHARS = 64 * 1024
 # Each closer a native block fails to parse at costs a reparse of the whole block.
@@ -329,21 +336,25 @@ def _parse_minimax_block(
 
 
 _M3_NS = "]<]minimax[>["
-_M3_TAG = re.compile(re.escape(_M3_NS) + r'<([^\s<>/"]+)>')
+_M3_TAG = re.compile(r"\s*" + re.escape(_M3_NS) + r'<([^\s<>/"]+)>')
 _M3_INVOKE = re.compile(re.escape(_M3_NS) + r'<invoke name="([^"<>]+)">')
+_M3_END = _M3_NS + "</"
 
 
 def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tuple]:
     if depth > 32:
         return None
-    spec, kind, _ = _read_schema({} if schema is None or schema is True else schema)
-    if spec is None:
-        return None
+    if schema is None or schema is True:
+        spec, kind = {}, None
+    else:
+        spec, kind, _ = _read_schema(schema)
+        if spec is None:
+            return None
     props = spec.get("properties")
-    closer = f"{_M3_NS}</{name}>"
+    closer = f"{_M3_END}{name}>"
     start = pos
     fields = []
-    while tag := _M3_TAG.match(text, _WS_RE.match(text, pos).end()):
+    while tag := _M3_TAG.match(text, pos):
         if depth and kind not in ("array", "object"):
             return None
         key = tag.group(1)
@@ -366,18 +377,17 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
         value, pos = child
         fields.append((key, value))
     if depth and not fields:
-        end = text.find(closer, start)
-        if (
-            end < 0
-            or text.find(_M3_NS + "</", start, end) >= 0
-            or _M3_INVOKE.search(text, start, end)
-        ):
+        end = text.find(_M3_END, start)
+        if end < 0 or not text.startswith(closer, end) or _M3_INVOKE.search(text, start, end):
             return None
         if end == start and kind in ("array", "object"):
             return ([] if kind == "array" else {}), end + len(closer)
         raw = text[start:end]
         # M3 renders empty containers like "" and numbers and booleans like their strings.
-        if kind is None and (raw in ("", "true", "false") or _GEMMA_JSON_NUMBER_RE.fullmatch(raw)):
+        if kind is None and (
+            raw in ("", "true", "false")
+            or (raw[0] in "-0123456789" and _GEMMA_JSON_NUMBER_RE.fullmatch(raw))
+        ):
             return None
         return raw, end + len(closer)
     end = _WS_RE.match(text, pos).end()
@@ -394,6 +404,11 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
 def _parse_minimax_m3_block(block: str, tool_schemas: Optional[dict]) -> list:
     out = []
     pos = len(_M3_FORMAT.open)
+    end = len(block) - len(_M3_FORMAT.close)
+    if _ATTR_FUNC_OPEN_RE.search(block, pos, end) or any(
+        block.find(marker, pos, end) >= 0 for marker in _FOREIGN_SIGNALS
+    ):
+        return []
     while invoke := _M3_INVOKE.match(block, _WS_RE.match(block, pos).end()):
         name = invoke.group(1)
         result = _m3_value(block, invoke.end(), "invoke", 0, (tool_schemas or {}).get(name))
@@ -407,23 +422,18 @@ def _parse_minimax_m3_block(block: str, tool_schemas: Optional[dict]) -> list:
                 "function": {"name": name, "arguments": args},
             }
         )
-    return out if block[_WS_RE.match(block, pos).end() :] == _M3_FORMAT.close else []
+    return out if _WS_RE.match(block, pos).end() == end else []
 
 
 _M3_FORMAT = NativeToolFormat(
     _M3_NS + "<tool_call>",
     _M3_NS + "</tool_call>",
-    re.compile(re.escape(_M3_NS) + r"<invoke\s"),
+    _M3_INVOKE,
     _parse_minimax_m3_block,
 )
 
 
-def llama_server_native_format(llama_backend: Any) -> Optional[NativeToolFormat]:
-    template = getattr(llama_backend, "_passthrough_chat_template", None)
-    if template is None:
-        template = getattr(llama_backend, "chat_template_override", None) or getattr(
-            llama_backend, "chat_template", None
-        )
+def minimax_m3_format(template: Optional[str]) -> Optional[NativeToolFormat]:
     return _M3_FORMAT if isinstance(template, str) and _M3_NS in template else None
 
 
@@ -520,19 +530,13 @@ def native_tool_format(*templates: Any) -> Optional[NativeToolFormat]:
 
 
 def _native_block_calls(
-    fmt: NativeToolFormat,
-    block: str,
-    allow_incomplete: bool,
-    tool_schemas = None,
+    fmt: NativeToolFormat, block: str, allow_incomplete: bool
 ) -> Optional[list]:
     """The block's calls when each of its call markers parsed to exactly one call."""
     if fmt.shape is not None and not fmt.shape.match(block):
         return None
     try:
-        if fmt is _M3_FORMAT:
-            calls = fmt.parse(block, tool_schemas)
-        else:
-            calls = fmt.parse(block, id_offset = 0, allow_incomplete = allow_incomplete)
+        calls = fmt.parse(block, id_offset = 0, allow_incomplete = allow_incomplete)
         leaves = [leaf for call in calls for leaf in _string_leaves(_loaded_arguments(call))]
     except RecursionError:
         return None
@@ -541,17 +545,13 @@ def _native_block_calls(
     def bare(count: Callable[[str], int]) -> int:
         return count(block) - sum(map(count, leaves))
 
-    # M3's wrapper embeds the generic <tool_call> foreign signal, so strip it before scanning.
-    unwrapped = block[len(fmt.open) : -len(fmt.close)] if fmt is _M3_FORMAT else block
     if (
         not calls
         or bare(lambda s: len(fmt.call.findall(s))) != len(calls)
         or bare(lambda s: s.count(fmt.close)) != block.endswith(fmt.close)
         # Other formats' markup is refused even in arguments: decoded text does not locate it.
         or _ATTR_FUNC_OPEN_RE.search(block)
-        or any(
-            m in unwrapped for m in _FOREIGN_SIGNALS if m != fmt.open and not fmt.call.fullmatch(m)
-        )
+        or any(m in block for m in _FOREIGN_SIGNALS if m != fmt.open and not fmt.call.fullmatch(m))
     ):
         return None
     return calls
@@ -574,16 +574,8 @@ def native_tool_format_for_parser(parser: Any) -> Optional[NativeToolFormat]:
 
 
 def _native_block(
-    text: str,
-    begin: int,
-    fmt: NativeToolFormat,
-    allow_incomplete: bool,
-    tool_schemas = None,
+    text: str, begin: int, fmt: NativeToolFormat, allow_incomplete: bool
 ) -> Optional[tuple]:
-    if fmt is _M3_FORMAT:
-        end = len(text.rstrip())
-        calls = _native_block_calls(fmt, text[begin:end], False, tool_schemas)
-        return (begin, end, calls) if calls else None
     close = text.find(fmt.close, begin + len(fmt.open))
     if close < 0:
         calls = _native_block_calls(fmt, text[begin:], True) if allow_incomplete else None
@@ -612,7 +604,7 @@ def _heal_native_text(
     """All or nothing: other-format markup outside the blocks could quote a block that would run."""
     blocks: list = []
     # Markup quoted in a leading JSON answer is data, as on the generic path.
-    lead = len(text) - len(text.lstrip())
+    offset = lead = len(text) - len(text.lstrip())
     try:
         lead = (
             json.JSONDecoder().raw_decode(text, lead)[1] if text.startswith(("{", "["), lead) else 0
@@ -620,9 +612,10 @@ def _heal_native_text(
     except (ValueError, RecursionError):
         lead = 0
     if fmt is _M3_FORMAT:
-        if not text.rstrip().endswith(fmt.close):
+        block_end = len(text.rstrip())
+        if not text.endswith(fmt.close, 0, block_end):
             return None
-        if text.lstrip().startswith("<mm:think>"):
+        if text.startswith("<mm:think>", offset):
             end = text.find("</mm:think>")
             if end < 0:
                 return None
@@ -633,9 +626,18 @@ def _heal_native_text(
         if think is not None:
             pos = _THINK_TAG_RE.match(text, think.start()).end()
             continue
-        if fmt is _M3_FORMAT and _in_code(_code_spans(text, lead), begin):
-            return None
-        block = _native_block(text, begin, fmt, allow_incomplete, tool_schemas)
+        if fmt is _M3_FORMAT:
+            if _in_code(_code_spans(text, lead), begin):
+                return None
+            try:
+                calls = fmt.parse(text[begin:block_end], tool_schemas)
+            except RecursionError:
+                return None
+            if not calls:
+                return None
+            blocks.append((begin, block_end, calls))
+            break
+        block = _native_block(text, begin, fmt, allow_incomplete)
         if block is None:
             return None
         blocks.append(block)
@@ -971,16 +973,10 @@ class _StrictParseGate:
         return False
 
 
-def _partial_signal_suffix(
-    buffer: str,
-    signals: tuple = _HEAL_SIGNALS,
-    longest: int = _MAX_SIGNAL_LEN,
-) -> int:
-    for length in range(min(len(buffer), longest - 1), 0, -1):
-        tail = buffer[-length:]
-        if any(signal.startswith(tail) for signal in signals):
-            return length
-    return 0
+def _partial_signal_suffix(buffer: str) -> int:
+    # Only the first character of a generic marker can be '<' or '['.
+    start = max(buffer.rfind("<", -_MAX_PREFIX), buffer.rfind("[", -_MAX_PREFIX))
+    return len(buffer) - start if start >= 0 and buffer[start:] in _SIGNAL_PREFIXES else 0
 
 
 class StreamToolCallHealer:
@@ -1081,13 +1077,14 @@ class StreamToolCallHealer:
         self._buffer += text
         events: list = []
         if not self._holding:
-            start = self._buffer.find(self._native.open)
-            cut = (
-                start
-                if start >= 0
-                else len(self._buffer)
-                - _partial_signal_suffix(self._buffer, (self._native.open,), len(self._native.open))
-            )
+            opener = self._native.open
+            start = cut = self._buffer.find(opener)
+            if start < 0:
+                cut = self._buffer.find(opener[0], 1 - len(opener))
+                while cut >= 0 and not opener.startswith(self._buffer[cut:]):
+                    cut = self._buffer.find(opener[0], cut + 1)
+                if cut < 0:
+                    cut = len(self._buffer)
             if cut:
                 events.append(("text", self._buffer[:cut]))
                 self._relayed += self._buffer[:cut]
@@ -1108,6 +1105,11 @@ class StreamToolCallHealer:
         while True:
             if not self._holding:
                 self._strict_gate.release()
+                if "<" not in self._buffer and "[" not in self._buffer:
+                    if self._buffer:
+                        events.append(("text", self._buffer))
+                        self._buffer = ""
+                    return events
                 start = _earliest_signal(self._buffer)
                 if start >= 0:
                     if start:

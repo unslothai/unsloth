@@ -4168,7 +4168,6 @@ from core.inference.passthrough_healing import (
     heal_gate,
     heal_openai_message,
     heal_openai_message_events,
-    llama_server_native_format,
     native_tool_format,
     nudge_enabled,
     nudge_messages,
@@ -49542,7 +49541,7 @@ async def _responses_stream(
                     body.get("tools"),
                     native = None
                     if upstream is not None
-                    else llama_server_native_format(llama_backend),
+                    else getattr(llama_backend, "passthrough_tool_format", None),
                 )
                 if _allowed_tools
                 else None
@@ -55039,7 +55038,7 @@ async def _anthropic_passthrough_stream(
                 _allowed_tools,
                 _healing_tools,
                 disable_parallel_tool_use = disable_parallel_tool_use,
-                native = llama_server_native_format(llama_backend),
+                native = getattr(llama_backend, "passthrough_tool_format", None),
             )
         _started = False
 
@@ -55478,7 +55477,7 @@ async def _anthropic_passthrough_non_streaming(
             response_format = body.get("response_format"),
         )
 
-        native = llama_server_native_format(llama_backend) if _allowed_tools else None
+        native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
         if (
             _allowed_tools
             and not (answer_stops and stopping_word_from_chunk(data))
@@ -56549,7 +56548,7 @@ async def _openai_passthrough_stream_admitted(
                 OpenAIChunkHealer(
                     _allowed_tools,
                     body.get("tools"),
-                    native = llama_server_native_format(llama_backend),
+                    native = getattr(llama_backend, "passthrough_tool_format", None),
                     parallel_tool_calls = payload.parallel_tool_calls,
                     chunk_id = last_chunk_id,
                     model = last_chunk_model,
@@ -57199,7 +57198,7 @@ async def _openai_passthrough_non_streaming_upstream(
     # Opt-in single-retry nudge keeps the prompt prefix for KV reuse; retry is used only if it yields a usable call.
     usage_aggregated = False
     reasoning_sources = [data]
-    native = llama_server_native_format(llama_backend) if _allowed_tools else None
+    native = getattr(llama_backend, "passthrough_tool_format", None) if _allowed_tools else None
     if (
         _allowed_tools
         and not (answer_stops and stopping_word_from_chunk(data))

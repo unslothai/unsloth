@@ -20,6 +20,7 @@ from core.inference.passthrough_healing import (  # noqa: E402
     StreamToolCallHealer,
     heal_gate,
     heal_openai_message,
+    minimax_m3_format,
     nudge_enabled,
     nudge_messages,
     native_tool_format,
@@ -283,6 +284,14 @@ class TestHealOpenaiMessage:
 
 
 class TestStreamHealer:
+    def test_partial_markers_after_unrelated_brackets(self):
+        from core.inference.passthrough_healing import _HEAL_SIGNALS
+        for marker in _HEAL_SIGNALS:
+            for i in range(1, len(marker)):
+                healer = StreamToolCallHealer({"Bash"})
+                assert healer.feed("foo<bar[" + marker[:i]) == [("text", "foo<bar[")]
+                assert healer.finalize() == [("text", marker[:i])]
+
     def test_plain_text_passes_through(self):
         healer = StreamToolCallHealer({"Bash"})
         events = healer.feed("hello ") + healer.feed("world") + healer.finalize()
@@ -2102,13 +2111,24 @@ def _m3_block(*invokes):
 
 
 class TestMinimaxM3:
+    def test_m3_template_alone_cannot_opt_in_a_different_model(self, monkeypatch):
+        backend = _llama_backend()
+        backend.chat_template = _M3_NS
+        backend.passthrough_tool_format = None
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        _, data = asyncio.run(
+            _drive_non_streaming(monkeypatch, payload, [_upstream_message(_MINIMAX_M3)])
+        )
+        message = data["choices"][0]["message"]
+        assert message["content"] == _MINIMAX_M3 and not message.get("tool_calls")
+
     def _heal(
         self,
         text,
         tools = (BASH_COMMAND_TOOL,),
     ):
-        from core.inference.passthrough_healing import llama_server_native_format
-        native = llama_server_native_format(SimpleNamespace(chat_template = _M3_NS))
+        native = minimax_m3_format(_M3_NS)
         return _heal_native(native, text, {t["function"]["name"] for t in tools}, list(tools))
 
     def test_nested_arguments_in_any_order_are_typed_by_the_schema(self):
@@ -2227,7 +2247,7 @@ class TestMinimaxM3:
     @pytest.mark.parametrize("retry", [False, True])
     def test_openai_route_uses_the_same_format_for_nudge_and_response(self, monkeypatch, retry):
         backend = _llama_backend()
-        backend.chat_template = _M3_NS
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
         monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
         replies = [_upstream_message("<tool_call>???")] if retry else []
         replies.append(_upstream_message(_MINIMAX_M3))
@@ -2238,10 +2258,9 @@ class TestMinimaxM3:
         assert choice["finish_reason"] == "tool_calls"
         assert _named(choice["message"]["tool_calls"]) == [_LS]
 
-    def test_stream_uses_active_template(self, monkeypatch):
+    def test_stream_uses_launch_decision_without_rescanning(self, monkeypatch):
         backend = _llama_backend()
-        backend.chat_template = "<minimax:tool_call>"
-        backend.chat_template_override = _M3_NS
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
         monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
         lines = [
             "data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) for c in _MINIMAX_M3
