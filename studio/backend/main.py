@@ -251,7 +251,6 @@ def _process_memory_bytes(process: Any) -> int:
     # macOS RSS drops compressed and swapped pages, so an idle llama-server's Metal buffers read as other apps.
     if sys.platform == "darwin" and isinstance(pid, int):
         from utils.process_tree import darwin_footprint_bytes
-
         try:
             used = max(used, darwin_footprint_bytes(pid))
         except Exception:  # noqa: BLE001 - RSS alone still counts
