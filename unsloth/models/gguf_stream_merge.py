@@ -574,6 +574,9 @@ def _tokenizer_mismatch(
             if adds[key]:
                 return f"the tokenizer adds {key.upper()} and the source GGUF does not say so"
         elif bool(source) != adds[key]:
+            # llama.cpp's converter writes add_bos_token for every Gemma 4; its tokenizer leaves BOS to the template.
+            if key == "bos" and source and values.get("tokenizer.ggml.model") == "gemma4":
+                continue
             return f"the tokenizer's automatic {key.upper()} differs from the source GGUF's"
     merges = values.get(_MERGES_KEY)
     if merges is not None and _bpe_merges(tokenizer) != merges:
@@ -581,11 +584,11 @@ def _tokenizer_mismatch(
     span = None if layout is None else layout.get("arrays", {}).get(_MERGES_KEY)
     if merges is None and span is not None:
         lines = _bpe_merge_lines(tokenizer)
-        if (
-            lines is None
-            or len(lines) != span[0]
-            or not _header_bytes_match(layout, _MERGES_KEY, lines)
-        ):
+        if lines is None or not _header_merges_match(layout, lines):
+            # Gemma 4 merges newlines, which the line format above cannot hold.
+            merges = _bpe_merges(tokenizer)
+            lines = None if merges is None else [merge.encode("utf-8") for merge in merges]
+        if lines is None or not _header_merges_match(layout, lines):
             return "the tokenizer's BPE merges differ from the source GGUF's"
     return None
 
@@ -664,6 +667,12 @@ def _header_bytes_match(layout, key, encoded):
     keep = np.ones(total, dtype = bool)
     keep[prefixes.ravel()] = False
     return region[keep].tobytes() == b"".join(encoded)
+
+
+def _header_merges_match(layout, lines):
+    return len(lines) == layout["arrays"][_MERGES_KEY][0] and _header_bytes_match(
+        layout, _MERGES_KEY, lines
+    )
 
 
 def _bpe_merge_lines(tokenizer):
