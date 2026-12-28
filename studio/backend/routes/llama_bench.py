@@ -270,16 +270,21 @@ def _give_gpu_back(job: _Job, chat, had_model: bool) -> None:
     from routes.benchmarks import handing_back
     from utils.llama_cpp_update import _reload_after_update
 
-    gpu_arbiter.end_benchmark()
-    with handing_back(job.id):
-        if chat is None:
+    if chat is None:
+        gpu_arbiter.end_benchmark()
+        with handing_back(job.id):
             if had_model:
                 job.notice = (
                     "Load your model in chat again. Unsloth Studio can't reopen it by itself."
                 )
-            return
+        return
+    gpu_arbiter.restore_chat_after_benchmark()
+    with handing_back(job.id):
         job.stage = "Loading chat's model back"
-        error = _reload_after_update(chat)
+        try:
+            error = _reload_after_update(chat)
+        finally:
+            gpu_arbiter.end_benchmark()
         # Another model loaded first is the user's newer choice.
         if error and loaded_identity() is None:
             job.notice = f"Chat's model didn't load back: {error}"[:500]

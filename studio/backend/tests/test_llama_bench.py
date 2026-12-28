@@ -89,6 +89,7 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(gpu_arbiter, "_benchmark_running", False)
+    monkeypatch.setattr(gpu_arbiter, "_benchmark_restoring", False)
 
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
@@ -259,7 +260,12 @@ def test_the_server_puts_chats_model_back_before_the_run_reads_done(bench, monke
         # The reload itself passes both fences.
         assert benchmarks_routes._admit_load(None)
         benchmarks_routes._load_done(None)
-        gpu_arbiter.refuse_during_benchmark()
+        gpu_arbiter.refuse_during_benchmark(gpu_arbiter.CHAT)
+        assert gpu_arbiter.LLAMA_BENCH not in gpu_arbiter.residents()
+        # Training, export and image loads would take the memory it is loading into.
+        for owner in (None, gpu_arbiter.DIFFUSION):
+            with pytest.raises(gpu_arbiter.BenchmarkRunningError):
+                gpu_arbiter.refuse_during_benchmark(owner)
 
     monkeypatch.setattr(llama_cpp_update, "_reload_after_update", reload)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
@@ -268,6 +274,7 @@ def test_the_server_puts_chats_model_back_before_the_run_reads_done(bench, monke
     assert seen == [("unsloth/Qwen3-4B-GGUF", "running", "model_loading")]
     assert job["status"] == "done" and job["notice"] is None
     assert benchmarks_routes._lease is None and not benchmarks_routes._loads_pending("other")
+    gpu_arbiter.refuse_during_benchmark()
 
 
 @pytest.mark.parametrize("ending", ["stop", "error"])

@@ -629,6 +629,8 @@ class BenchmarkRunningError(GpuOwnerBusyError):
 
 LLAMA_BENCH = "llama-bench"
 _benchmark_running = False
+# The run is over and chat's model is loading back: only chat may take the GPU.
+_benchmark_restoring = False
 
 
 def begin_benchmark() -> None:
@@ -649,15 +651,21 @@ def begin_benchmark() -> None:
         _benchmark_running = True
 
 
-def end_benchmark() -> None:
-    global _benchmark_running
+def restore_chat_after_benchmark() -> None:
+    global _benchmark_running, _benchmark_restoring
     with _lock:
-        _benchmark_running = False
+        _benchmark_running, _benchmark_restoring = False, True
 
 
-def refuse_during_benchmark() -> None:
-    """For GPU work that is not a model load, so never acquires: training and export."""
-    if _benchmark_running:
+def end_benchmark() -> None:
+    global _benchmark_running, _benchmark_restoring
+    with _lock:
+        _benchmark_running = _benchmark_restoring = False
+
+
+def refuse_during_benchmark(owner: Optional[str] = None) -> None:
+    """Without an owner, for GPU work that is not a model load, so never acquires: training and export."""
+    if _benchmark_running or (_benchmark_restoring and owner != CHAT):
         raise BenchmarkRunningError()
 
 
@@ -734,7 +742,7 @@ def acquire_for(
             admit()
         if expected_current is not None and (_owner, _owner_epoch) != expected_current:
             raise OwnerChangedError("The resident GPU model changed; retry the load.")
-        refuse_during_benchmark()
+        refuse_during_benchmark(owner)
         _refuse_beside_a_running_restyle()
         coreside = policy != "off" and owner in _KEPT_UNDER_ALWAYS
         if (register is not None or replacing) and not coreside:
