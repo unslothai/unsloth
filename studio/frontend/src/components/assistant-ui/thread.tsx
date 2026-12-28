@@ -4563,13 +4563,11 @@ const Composer: FC<{
     const displaced = reply && reply.threadId === threadListItemId && reply.option === composerText;
     const text = displaced ? reply.draft : composerText;
     if (form && reply && !displaced) askUserDrafts.delete(form);
+    pendingDraftRef.current = { key: draftKey, text };
     if (shareDraft) publishDraft(text, draftSource);
-    if (!shareDraft) {
-      pendingDraftRef.current = { key: draftKey, text };
-      stageComposerDraft(draftKey, text);
-    }
+    else stageComposerDraft(draftKey, text);
     const t = setTimeout(() => {
-      writeComposerDraft(draftKey, text);
+      flushComposerDraft(draftKey, text);
       pendingDraftRef.current = null;
     }, 300);
     draftSaveTimerRef.current = t;

@@ -125,7 +125,7 @@ export function stageComposerDraft(key: string, text: string): void {
 
 // Staged saves must not recreate adopted or deleted slots.
 export function flushComposerDraft(key: string, text: string): void {
-  if (key !== DRAFT_KEY && perChatDrafts.get(key) !== text) return;
+  if ((key === DRAFT_KEY ? latest : perChatDrafts.get(key)) !== text) return;
   writeComposerDraft(key, text);
 }
 

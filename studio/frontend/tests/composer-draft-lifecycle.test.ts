@@ -309,6 +309,20 @@ test("a cached composer cannot restore a paste removed in split view", async (t)
   assert.deepEqual(next.props.attachments, [fresh]);
 });
 
+test("closing a split flushes only the current shared draft before its timer fires", async () => {
+  for (const newer of [null, "written elsewhere", ""]) {
+    const h = await harness({ share: true, split: true, remoteId: "B", threadId: "B" });
+    const key = h.drafts.composerDraftKey("B", true);
+    await h.type("last edit");
+    if (newer !== null) {
+      h.drafts.publishDraft(newer, Symbol());
+      h.drafts.writeComposerDraft(key, newer);
+    }
+    h.close();
+    assert.equal(h.drafts.readComposerDraft(key) ?? "", newer ?? "last edit");
+  }
+});
+
 test("refocusing a shared draft drops sent pastes and restores new ones once", async () => {
   const h = await harness({ share: true });
   await h.paste("first paste");
