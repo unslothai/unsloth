@@ -99,6 +99,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from utils.encryption_support import EncryptionUnavailable
 from utils.log_redaction import redact_url_logins
 from utils.origin_policy import origin_of
 from utils.paths.storage_roots import cache_root
@@ -1871,7 +1872,12 @@ async def chat_served_window(provider_id: str, model: str, thread_id: str, reque
             row = await asyncio.to_thread(providers_db.get_provider, provider_id)
             if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
                 return None
-            api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
+            try:
+                api_key = await asyncio.to_thread(
+                    credential_secrets.get_provider_api_key, row["id"], strict = True
+                )
+            except EncryptionUnavailable:
+                return None
         headers = row.get("extra_headers")
     try:
         client = await asyncio.to_thread(

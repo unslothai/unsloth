@@ -13,6 +13,19 @@ from typing import List, Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:  # loaded by its path, without the package
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "STATS",
     "vllm_engine_loaded",
@@ -908,7 +921,7 @@ _WINDOW_GGUF_ENABLED = (
     and not os.environ.get("UNSLOTH_GGUF_GEMV_ROWS")
     and _MODE == "auto"
     and not _GGUF_EXPLICIT
-    and not torch.version.hip
+    and not is_rocm_torch()
 )
 
 

@@ -2226,8 +2226,23 @@ def video_capability() -> dict:
             "video_unsupported_message": None,
             "video_cpu_experimental": True,
             "video_cpu_opt_in_applicable": True,
+            "video_native_only": False,
         }
-    return {**cap, "video_cpu_experimental": False, "video_cpu_opt_in_applicable": applicable}
+    return {
+        "video_native_only": False,
+        **cap,
+        "video_cpu_experimental": False,
+        "video_cpu_opt_in_applicable": applicable,
+    }
+
+
+def _native_video_available() -> bool:
+    try:
+        from core.inference.video_sd_cpp import host_renders_video
+        return bool(host_renders_video())
+    except Exception as exc:  # noqa: BLE001 -- the gate must answer even when the engine probe cannot
+        logger.debug("video_capability: native engine probe failed (%s)", exc)
+        return False
 
 
 def _video_capability_verdict() -> dict:
@@ -2310,6 +2325,13 @@ def _video_capability_verdict() -> dict:
             "CPU only. The owner can allow experimental CPU video in Settings > General > "
             "Developer mode.)"
         )
+    if reason == "pytorch_not_installed" and _native_video_available():
+        return {
+            "video_supported": True,
+            "video_unsupported_reason": None,
+            "video_unsupported_message": None,
+            "video_native_only": True,
+        }
     return {
         "video_supported": False,
         "video_unsupported_reason": reason,
@@ -7905,6 +7927,8 @@ def torch_kernels_refusal(ordinal: int) -> str:
         f"{getattr(props, 'name', '') or f'GPU {ordinal}'} ({arch}) cannot run the PyTorch build this "
         f"Unsloth Studio installed, which has kernels for {built_for} only."
     )
+    if os.name == "nt" and os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
+        message += " HSA_OVERRIDE_GFX_VERSION has no effect on Windows."
     if _torch_kernel_pack_arches(torch) is None:
         return f"{message} Pick another GPU, or reinstall Unsloth Studio for that card."
     return (

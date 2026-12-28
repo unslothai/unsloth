@@ -4,6 +4,7 @@
 import runpy
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -535,6 +536,8 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
     rag_home, stub_embeddings, monkeypatch
 ):
     monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 3, raising = False)
+    # Its own: a worker an earlier test left running still holds a slot in the shared one.
+    monkeypatch.setattr(ingestion, "_upload_slots", weakref.WeakValueDictionary())
     release, full, lock = threading.Event(), threading.Event(), threading.Lock()
     running = {"now": 0, "peak": 0}
     real = parsers.parse
