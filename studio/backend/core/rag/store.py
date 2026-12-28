@@ -904,7 +904,6 @@ def _donor_vectors_by_rowid(conn: sqlite3.Connection, source: dict, chunk_ids) -
 
 
 def embedding_models(conn: sqlite3.Connection, scope: str) -> list[str | None]:
-    """What the documents of a scope were embedded with; None: unknown."""
     return [
         row[0]
         for row in conn.execute(

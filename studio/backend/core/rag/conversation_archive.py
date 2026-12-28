@@ -954,8 +954,7 @@ def archive_turns(
     rest_later: bool = False,
     load: bool = False,
 ) -> int:
-    """rest_later: many missing vectors are left to the gap worker of `note_branch`, and all
-    while the embedder is not loaded, unless ``load``.
+    """rest_later: many vectors, or all while the embedder is unloaded (unless ``load``), go to the gap worker.
     Returns how many evicted turns were newly written; idempotent by content hash."""
     if not thread_id or not evicted or not enabled():
         return 0
@@ -1111,7 +1110,6 @@ def _archive_groups(
     try:
         if cancel_check is not None and cancel_check():
             return 0
-        # A question does not wait for the embedder to load.
         cold = rest_later and not load and not _loaded(model)
         count = None if cold else embeddings.token_counter(model)
         if vectors_only:
@@ -1570,7 +1568,7 @@ def _download_pending(model: str) -> bool:
     try:
         from utils.embedding_model_settings import get_stored_download_pending
         return bool(get_stored_download_pending(model))
-    except Exception:  # old/unavailable settings store
+    except Exception:
         return False
 
 
@@ -1584,7 +1582,7 @@ def known_degraded() -> bool:
 
 
 def reachable() -> bool:
-    """Loads no embedder; a loaded one encodes a non-empty string, as empty input upsets llama."""
+    """Probes an embedder only if loaded, failed before or pending download: empty input upsets llama."""
     global _UNREACHABLE
     _UNREACHABLE = not _can_encode_and_store()
     return not _UNREACHABLE
@@ -1603,7 +1601,6 @@ def _can_encode_and_store() -> bool:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
         finally:
             conn.rollback()
-        # Not loaded yet and no sign of a fault: turns are kept by words until the gap worker loads it.
         if _loaded(model) or _UNREACHABLE or _download_pending(model):
             embeddings.embedding_identity(model)
             embeddings.token_counter(model)("")
@@ -2970,8 +2967,6 @@ def _has_vectors(conn, scope: str, model: str) -> bool:
 
 
 def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
-    """For a search by meaning in a request that kept its removed turns by words alone: loads the
-    embedder and gives them the vectors it can make while a question waits."""
     from utils.account_context import current_account
 
     with _gap:
@@ -2979,7 +2974,6 @@ def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
     evicted = job and job[5]
     if not evicted or _resting():
         return False
-    # So many go to the gap worker, unless most have vectors already.
     many = sum(message.get("role") == "user" for message in evicted[0]) > _QUESTION_MAX_TURNS
     if many and not _has_vectors(conn, scope, model):
         return False
@@ -3000,8 +2994,7 @@ def _candidates(
     lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
     dense: list = []
     more: list = []
-    # A question waits for the embedder to load only when its words do not find its turn, too few
-    # turns share a word with it, and there are vectors to search.
+    # Waits for the embedder only if words miss the turn, few turns share a word, and vectors exist.
     few = len(lexical) < fetch
     if (_loaded(model) and (few or not by_words)) or (
         few and not by_words and _has_vectors(conn, scope, model)

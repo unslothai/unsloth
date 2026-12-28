@@ -603,7 +603,6 @@ def test_the_early_import_ends_at_the_next_step(monkeypatch, stop_at):
 
 @pytest.fixture
 def cold(conn, monkeypatch):
-    """The embedder is not loaded: the first use loads it. Tells which thread did."""
     loads: list[str] = []
 
     def loading(name):
