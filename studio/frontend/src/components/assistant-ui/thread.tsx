@@ -9080,7 +9080,6 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const detached = useInDetachedChat();
   const sharesFocus = !compare && !detached;
   const splitOpen = useChatSplitStore((s) => sharesFocus && s.split !== null);
-  const chatActive = useChatActive();
   const pairing = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const replySettings = useContext(ReplySettingsContext);
   const autoContinuing =

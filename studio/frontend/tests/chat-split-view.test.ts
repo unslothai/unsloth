@@ -77,6 +77,25 @@ test("a parked send keeps the split open until cancelled or dispatched", () => {
   assert.equal(changeSplit(store, null), true);
 });
 
+test("container auto-selection waits for a confirmed unbound chat", async () => {
+  const code = readSrc("features/chat/components/openai-code-exec-section.tsx");
+  const start = code.indexOf("const load = async");
+  const load = new Function("getStoredChatThreadReadResult", "updateStoredChatThread", "setBinding",
+    `const activeThreadId = "B", candidate = "newest"; let revision = 0;
+     ${code.slice(start, code.indexOf("void load();", start))} return load;`);
+  const writes: string[] = [];
+  const read = (cacheable: boolean, id?: string) => load(
+    async () => ({ cacheable, thread: { openaiCodeExecContainerId: id } }),
+    (thread: string) => writes.push(thread),
+    () => {},
+  )();
+  await read(true, "previous");
+  await read(false);
+  assert.deepEqual(writes, []);
+  await read(true);
+  assert.deepEqual(writes, ["B"]);
+});
+
 test("a project move updates only the main chat still shown when the move finishes", async () => {
   const sidebar = readSrc("components/app-sidebar.tsx");
   const code = sidebar.slice(sidebar.indexOf("async function moveChatToProject("), sidebar.indexOf("function clearChatNotifications("));
@@ -486,7 +505,7 @@ test("only the owning pane watches the project panel's pending attachment", () =
 test("an open split cannot claim a Compare or detached continuation", () => {
   const source = readSrc("components/assistant-ui/thread.tsx").split("const ContinueMessageBarForLastMessage:")[1];
   const start = source.indexOf("const runThreadId =");
-  const guard = source.slice(start, source.indexOf("const chatActive =", start));
+  const guard = source.slice(start, source.indexOf("const pairing =", start));
   const check = source.slice(source.indexOf("const lostFocus =", start), source.indexOf("if (!stillThere", start));
   const evaluate = new Function(
     "useInComparePane", "useInDetachedChat", "useAuiState", "useChatSplitStore", "state",

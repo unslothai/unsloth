@@ -5695,7 +5695,7 @@ export function AppSidebar() {
 
   function canSplit(item: SidebarItem) {
     return splitAvailable && !splitBusy && item.type === "single" &&
-      item.id !== activeThreadId && item.id !== splitThreadIdInStore;
+      item.id !== activeThreadId && item.id !== storeThreadId && item.id !== splitThreadIdInStore;
   }
 
   function openChatItemInSplit(item: SidebarItem) {
