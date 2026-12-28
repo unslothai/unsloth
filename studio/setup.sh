@@ -1951,10 +1951,9 @@ _assert_studio_owned_or_absent() {
 
 
 _packaged_frontend_available() {
-    # A checkout has pyproject.toml and frontend/src. A dependency (uroman) also leaves a pyproject.toml
-    # in site-packages, and without frontend/src a build can only fail: trust the wheel's dist in mode 0.
+    # A pyproject.toml marks a source checkout; otherwise the wheel's dist is trusted in mode 0.
     [ "${STUDIO_LOCAL_INSTALL:-}" = "0" ] &&
-        { [ ! -f "$REPO_ROOT/pyproject.toml" ] || [ ! -d "$SCRIPT_DIR/frontend/src" ]; } &&
+        [ ! -f "$REPO_ROOT/pyproject.toml" ] &&
         [ -f "$SCRIPT_DIR/frontend/dist/index.html" ]
 }
 
@@ -2016,6 +2015,8 @@ if [ -d "$SCRIPT_DIR/frontend/dist" ]; then
 fi
 [ ! -e "$_FRONTEND_BUILD_MARK" ] || _NEED_FRONTEND_BUILD=true
 fi  # end packaged/Tauri guard
+# A wheel brings the finished pages and no source: a build there can only fail.
+[ -d "$SCRIPT_DIR/frontend/src" ] || [ ! -f "$SCRIPT_DIR/frontend/dist/index.html" ] || _NEED_FRONTEND_BUILD=false
 
 # OXC validator needs node/npm whenever its dir exists, even if dist is current.
 _OXC_DIR="$SCRIPT_DIR/backend/core/data_recipe/oxc-validator"
