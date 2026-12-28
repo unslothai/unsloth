@@ -37,6 +37,7 @@ _LOOSE = re.compile(
     r"|[\s\"'`\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u00ad\u200b-\u200f\u2060\ufeff\uff02\uff07]"
     r"|<\|\"\|>|</?escape>)+"
 )
+# Must remove the same as _LOOSE from ASCII text.
 _LOOSE_MARKS = re.compile(r"\\+[nrtbf]?|<\|\"\|>|</?escape>")
 _LOOSE_SIGNS = dict.fromkeys(i for i in range(128) if chr(i).isspace() or chr(i) in "\"'`")
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
@@ -309,6 +310,7 @@ def is_quoted_call(
         if "\\u00" in text or "&#" in text:
             text = _plain(text)
         words = [name for name in written if name in text] if rare in text else []
+        # Notices list calls the loop did not run, for the model to repeat.
         if not words or is_loop_notice(message):
             continue
         text = " ".join(text.split())
