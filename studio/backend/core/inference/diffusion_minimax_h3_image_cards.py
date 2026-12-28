@@ -221,7 +221,6 @@ class EncoderFill:
         self.pipe._unsloth_h3_streamers.append(self._first)
 
     def _mapped_slots(self) -> list:
-        """Keep aliases to the original file, never a second set of private weights."""
         import torch
 
         from . import diffusion_minimax_h3_image as h3i
@@ -235,7 +234,7 @@ class EncoderFill:
         try:
             tail = torch.nn.ModuleList(self.layers[self.resident :])
             mapped, total = h3i.file_mapped_bytes(tail)
-            # Dtype-converted norms can be private. Leave the old path for dense checkpoints.
+            # Dtype-converted norms can be private; more than 32 MiB of them means a dense checkpoint.
             if not mapped or total - mapped > (32 << 20):
                 return []
             slots = []
@@ -245,7 +244,7 @@ class EncoderFill:
                         torch.Tensor,
                         torch.nn.Parameter,
                     ):
-                        return []  # tied or wrapped
+                        return []
                     table = owner._parameters if kind == "p" else owner._buffers
                     slots.append((table, name, host))
             return slots
@@ -253,7 +252,6 @@ class EncoderFill:
             return []
 
     def release_host_copies(self) -> bool:
-        """Reopen the mapped tail for the next prompt while keeping the device prefix in place."""
         thread = self._thread
         if thread is None or thread.is_alive() or self.error is not None or not self._file_slots:
             return False
@@ -266,7 +264,7 @@ class EncoderFill:
             old.remove()
             old._host.clear()
             streamers.remove(old)
-            # Pinning can replace buffers, so look up their current slots after removing hooks.
+            # Pinning can replace buffers: resolve each slot here, not when it was recorded.
             for table, name, host in self._file_slots:
                 table[name].data = host
             self._file_slots.clear()
