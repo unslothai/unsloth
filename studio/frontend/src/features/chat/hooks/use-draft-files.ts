@@ -16,7 +16,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   latestScope.current = scope;
   const latestKey = useRef(key);
   const restored = useRef<string | null>(null);
-  const restoring = useRef<{ scope: string; adding: boolean } | null>(null);
+  const restoring = useRef<{ scope: string; adding: boolean; stale: boolean } | null>(null);
   const reading = useRef(false);
   const refreshShared = useRef(false);
   const adding = useRef<{ scope: string; files: File[] }>({ scope, files: [] });
@@ -98,17 +98,18 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     }
     if (paused) {
       if (!restoring.current?.adding) restoring.current = null;
+      else if (shared) restoring.current.stale = true;
       return;
     }
     if (restoring.current?.scope === scope) return;
-    const run = { scope, adding: false };
+    const run = { scope, adding: false, stale: false };
     restoring.current = run;
     restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
-    const cached = composer.getState().attachments.filter(({ file }) =>
+    const cached = () => composer.getState().attachments.filter(({ file }) =>
       file && draftOwners.get(file) === key,
     );
-    reading.current = cached.length > 0 || !draftFilesRead(key) || hasDraftFiles(key);
+    reading.current = cached().length > 0 || !draftFilesRead(key) || hasDraftFiles(key);
     waitFor(adding.current.files);
     const timer = window.setTimeout(() => {
       if (!current()) return;
@@ -116,11 +117,11 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       waitFor(adding.current.files);
     }, MAX_WAIT_MS);
     refused.current = [];
-    void draftFiles(key)
+    const restore = () => draftFiles(key)
       .then(async (files) => {
         window.clearTimeout(timer);
         if (!current()) return;
-        for (const { id, file } of cached) {
+        for (const { id, file } of cached()) {
           if (file && !files.some((other) => sameFile(other, file))) {
             await composer.attachment({ id }).remove().catch(() => undefined);
             if (!current()) return;
@@ -129,15 +130,22 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         const here = shown();
         reading.current = false;
         run.adding = true;
+        for (const file of files) draftOwners.set(file, key);
         return add(files.filter((file) => !here.some((other) => sameFile(other, file))));
       })
       .finally(() => {
         window.clearTimeout(timer);
         if (!current()) return;
+        if (run.stale && !refreshShared.current) {
+          run.stale = false;
+          void restore();
+          return;
+        }
         restoring.current = null;
         restored.current = scope;
-        save(key);
+        if (!refreshShared.current) save(key);
       });
+    void restore();
   }, [key, scope, paused, shared, attachmentIds, aui, shown, save, add, waitFor]);
   return useCallback(
     (files) => {

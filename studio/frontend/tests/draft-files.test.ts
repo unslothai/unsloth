@@ -137,6 +137,40 @@ test("focus restores the latest shared files instead of saving an idle composer"
   assert.deepEqual(attachments, [{ file: shared }]);
 });
 
+test("an attachment still restoring at handoff cannot replace newer shared files", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  for (const refocus of [false, true]) {
+    const key = "slow-shared-" + refocus;
+    const slow = file("slow.zip"), fresh = file("fresh.txt");
+    const attachments: { id: string; file: File }[] = [];
+    let release!: () => void;
+    const blocked = new Promise<void>((done) => { release = done; });
+    const hook = draftHook({
+      getState: () => ({ isEditing: true, attachments }),
+      addAttachment: async (f: File) => {
+        if (f === slow) await blocked;
+        attachments.push({ id: f.name, file: f });
+      },
+      attachment: ({ id }: { id: string }) => ({
+        remove: async () => { attachments.splice(attachments.findIndex((a) => a.id === id), 1); },
+      }),
+    });
+    const render = (paused: boolean) => hook(key, "A", "", () => {}, () => {}, false, paused, true);
+    await keepDraftFiles(key, [slow]);
+    render(false);
+    await new Promise(setImmediate);
+    render(true);
+    await keepDraftFiles(key, [fresh]);
+    if (refocus) render(false);
+    release();
+    await new Promise(setImmediate);
+    assert.deepEqual((await draftFiles(key)).map((f) => f.name), [fresh.name]);
+    render(false);
+    await new Promise(setImmediate);
+    assert.deepEqual(attachments.map((a) => a.id), [fresh.name]);
+  }
+});
+
 test("files the composer refuses when two messages are put back stay in the draft", async () => {
   (globalThis as { window?: unknown }).window = globalThis;
   const [photo, dog, lease] = [file("cat.jpg"), file("dog.jpg"), file("lease.pdf")];

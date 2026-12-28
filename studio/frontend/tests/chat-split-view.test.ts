@@ -574,6 +574,29 @@ test("split project picks and research panels stay with the visible thread", () 
   assert.match(page, /s\.sessions\[s\.openRunId\]\?\.run\.threadId === splitThreadId[\s\S]*?<ResearchActivitySheet\s+runId=\{splitResearchRun\}/);
 });
 
+test("annotations wait for their original pane before reporting a send", async () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const code = page.slice(page.indexOf("function sendDocumentAnnotations("), page.indexOf("function useStoredChatSummary("));
+  for (const change of ["adding", "scheduled", "none"]) {
+    let sent = 0;
+    const pane = { querySelectorAll: () => [{ offsetParent: {}, isConnected: true, closest: () => null, requestSubmit: () => sent++ }] };
+    let focused: object = pane;
+    const composer = {
+      getState: () => ({ text: "", attachments: [] }),
+      addAttachment: async () => { if (change === "adding") focused = {}; },
+    };
+    const submit = new Function("browserComposerScope", "withProjectPlace", "createAnnotationsFile", "requestAnimationFrame",
+      stripTypeScriptTypes(code) + ";return sendDocumentAnnotations;")(
+      () => focused, () => ({}), () => ({}), (next: () => void) => {
+        if (change === "scheduled") focused = {};
+        next();
+      },
+    );
+    assert.equal(await submit({ composer: () => composer }, {}), change === "none");
+    assert.equal(sent, Number(change === "none"));
+  }
+});
+
 test("a tool answer cannot submit the other thread's visible form", () => {
   const source = readSrc("components/assistant-ui/tool-ui-ask-user.tsx");
   const fn = source.slice(source.indexOf("function visibleComposerForm"), source.indexOf("const AskUserToolUIImpl"));

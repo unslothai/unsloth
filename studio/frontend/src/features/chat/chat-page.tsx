@@ -726,7 +726,8 @@ function sendDocumentAnnotations(
       Promise.resolve(),
     )
     .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
-    .then(() => {
+    .then(async () => {
+      if (scope !== browserComposerScope()) return false;
       const form = [
         ...scope.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
       ].find(
@@ -740,14 +741,12 @@ function sendDocumentAnnotations(
           ?.focus();
         return true;
       }
-      // Two frames, so the composer has rendered the attachment it now sends.
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          const now = drafted();
-          if (now.text || now.attachments > 1 + extras) return;
-          form.requestSubmit();
-        }),
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       );
+      if (!form.isConnected || scope !== browserComposerScope()) return false;
+      const now = drafted();
+      if (!now.text && now.attachments <= 1 + extras) form.requestSubmit();
       return true;
     })
     .catch(() => false);
