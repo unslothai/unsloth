@@ -17565,7 +17565,7 @@ _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
-# From the least that was timed, a desktop on the card, up to a card with nothing on it.
+# Above the least free MiB timed (a desktop on the card), up to a card with nothing on it.
 _PROMPTS_FREE_MIB_8 = (7296, 8192)
 _PROMPTS_8GB_SETS = (
     ("LLAMA_MOE_EXPERTS_AT", "1"),
@@ -19859,9 +19859,7 @@ _PIN_OPT_INS = (
         cuda_sms = _QWEN4_12GB_LEND_SMS,
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
-    # 8 GB cards cache 17% to 21% of the experts, and under 25% prompts copy whole layers. Turns after 8K and 27K prompts
-    # 1.17x and 1.26x behind 8 lanes (RTX 4060 Ti held to 7,300 MiB), 1.05x and 1.06x behind 16 (RTX 3070). UD-Q4_K_XL
-    # has no room for this: its prompts took up to 1.3 times as long.
+    # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",

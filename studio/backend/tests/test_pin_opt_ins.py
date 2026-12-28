@@ -3716,7 +3716,7 @@ def test_qwen4_iq3_on_an_8_gb_card_gets_the_prompt_switches_together(tmp_path, l
     ):
         assert get([*args, flag, value]) == {}, flag
     q4 = [*_from_ram("1024", Q4_GGUF), *KV_Q8, "-c", "32768", "--spec-type", "none"]
-    assert get(q4) == {}  # as Studio plans it
+    assert get(q4) == {}
     for switch in (
         "UNSLOTH_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_EXPERTS_AT",
