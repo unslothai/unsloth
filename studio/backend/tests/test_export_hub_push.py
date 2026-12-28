@@ -703,7 +703,7 @@ def test_merged_push_leaves_out_the_adapter_the_save_moved_aside(tmp_path, monke
     )
 
     assert success is True, message
-    assert backend.current_model.merges == ["merged_16bit"]  # the folder itself was pushed
+    assert backend.current_model.merges == ["merged_16bit"]
     assert "model.safetensors" in seen["uploaded"]
     assert not [name for name in seen["uploaded"] if "adapter" in name]
     assert (moved / "adapter_config.json").is_file()

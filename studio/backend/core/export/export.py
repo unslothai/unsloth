@@ -640,19 +640,18 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 """
 
 
-# Local bookkeeping that can hold private local paths, and the adapter a merged save moved aside; never upload them.
+# Bookkeeping that can hold private local paths, and the adapter a merged save moved aside.
 _HUB_UPLOAD_IGNORE = [
     "export_metadata.json",
     "unsloth_gguf_lora.json",
     "._*",
     "lora_adapter_before_merge*",
 ]
-# REAP's report: uploaded with a pruned export, and deleted from a reused repo by any other merged
-# or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
-# same commit is kept).
+# Uploaded with a pruned export, deleted from a reused repo by any other merged or base upload.
 _REAP_REPORT = "reap_report.json"
-# Root weights an earlier export left: a stale model.safetensors shadows a new shard index. ModelOpt's
-# hf_quant_config.json would mark the new weights FP8 / NVFP4.
+# Root files of an earlier export that change how the new weights load: model.safetensors shadows a
+# shard index, mlx-lm loads every model*.safetensors, hf_quant_config.json marks them FP8 / NVFP4.
+# upload_folder keeps the ones it uploads in the same commit.
 _FULL_WEIGHT_DELETE_PATTERNS = [
     _REAP_REPORT,
     "model.safetensors",
