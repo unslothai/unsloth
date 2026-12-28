@@ -7,7 +7,7 @@ import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
-import { MediaViewer, ScaleMenu } from "@/components/media-viewer";
+import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
@@ -402,7 +402,7 @@ function PreviewBody({
       );
     case "audio":
       return (
-        <div className="m-auto flex w-full max-w-2xl flex-col gap-6 px-6">
+        <div className="flex w-full flex-col gap-6 px-6 pb-7 pt-3">
           <Waveform
             peaks={peaks}
             durationS={item.audio?.durationS ?? null}
@@ -499,12 +499,18 @@ export function LibraryPreview({
   onDownload,
   onToggleFavorite,
   onEdit,
+  editor,
   onDelete,
   onSaved,
   run = [],
   pictures = NO_PICTURES,
   onOpenItem,
+  onRename,
   onDownloadRun,
+  tools,
+  extra,
+  moreItems,
+  atHome = false,
 }: {
   item: LibraryItem | null;
   onOpenChange: (open: boolean) => void;
@@ -512,12 +518,18 @@ export function LibraryPreview({
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
   onEdit: (item: LibraryItem) => void;
+  editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
   run?: LibraryItem[];
   pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
+  onRename: (item: LibraryItem, name: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
+  tools?: ReactNode;
+  extra?: ReactNode;
+  moreItems?: ReactNode;
+  atHome?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -570,7 +582,7 @@ export function LibraryPreview({
   const pageScale = item !== null && zoom?.itemId === item.id ? zoom.scale : 1;
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
-  const origin = item ? originOf(item) : null;
+  const origin = item && !atHome ? originOf(item) : null;
   // The preview has its own player: a card left playing would talk over it.
   const open = item !== null;
   useEffect(() => {
@@ -695,14 +707,22 @@ export function LibraryPreview({
       open={item !== null}
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
+      onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
+      mark={
+        item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
+      }
       media={media}
       variant={wanted}
       itemKey={item?.id}
       gallery={gallery}
       flush={true}
+      editor={item && body === "image" ? editor(item) : undefined}
       focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
+      tools={tools}
+      moreItems={moreItems}
+      compact={body === "audio"}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
         if ((event.metaKey || event.ctrlKey) && saveKey) {
@@ -712,6 +732,7 @@ export function LibraryPreview({
       }}
       extra={
         <>
+          {extra}
           {item && ZOOMABLE.has(body) && (
             <ScaleMenu
               value={pageScale}

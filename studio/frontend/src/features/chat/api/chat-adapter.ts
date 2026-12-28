@@ -119,6 +119,7 @@ import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
   IMAGE_SENTINEL_TOOLS,
   PICTURE_CHAT_TOOLS,
@@ -572,6 +573,7 @@ import {
   LoadModelError,
   loadModel,
   newResumableStreamId,
+  endingAtTokenLimit,
   streamChatCompletions,
   StreamInterruptedError,
   validateModel,
@@ -5168,6 +5170,7 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =
@@ -5215,6 +5218,8 @@ export function createOpenAIStreamAdapter(
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
+      const startsChat = rawMessages.filter((message) => message.role === "user").length === 1;
+      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft(draftEpoch) : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -6794,6 +6799,7 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       let repeating = false;
+      let tokenLimit = false;
       let reasoningCheckpoint: boolean | undefined;
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
@@ -8037,6 +8043,7 @@ export function createOpenAIStreamAdapter(
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               requestPayload = { ...requestPayload, ...temporaryChatField };
+              requestPayload = { ...requestPayload, ...temporaryDraftField };
               // No tool nudge in character, even with --enable-tools: replies often say "I'll".
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
@@ -8208,15 +8215,17 @@ export function createOpenAIStreamAdapter(
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
-                : streamChatCompletions(
-                    requestPayload,
-                    runSignal,
-                    servedContextLength,
-                    kvCacheHint,
-                    runtime.keepRunningWhenTabClosed === true &&
-                      !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream(cancelId) }
-                      : undefined,
+                : endingAtTokenLimit(
+                    streamChatCompletions(
+                      requestPayload,
+                      runSignal,
+                      servedContextLength,
+                      kvCacheHint,
+                      runtime.keepRunningWhenTabClosed === true &&
+                        !turnRequiresLegacyStream(requestPayload)
+                        ? { resumable: resumableLegacyStream(cancelId) }
+                        : undefined,
+                    ),
                   );
             const canPublish = createStreamPublishGate();
             deferLiveArgsParse = () => canPublish.hold();
@@ -8319,6 +8328,12 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.repeating) {
                 repeating = true;
+                continue;
+              }
+
+              if (chunk.token_limit) {
+                tokenLimit = true;
+                notifyPromptQueueRunFailed(resolvedThreadId);
                 continue;
               }
 
@@ -9965,6 +9980,7 @@ export function createOpenAIStreamAdapter(
           ...documentCitationParts,
         ];
         const finalIncompleteReason =
+          (tokenLimit ? "token_limit" : null) ??
           (repeating ? "repeating" : null) ??
           resolveIncompleteReason(incompleteReason, contextWindowExceeded) ??
           (quoteCut ? "quote_cut" : null) ??

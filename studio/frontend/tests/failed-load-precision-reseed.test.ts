@@ -42,9 +42,9 @@ for (const [page, path] of [
     assert.match(src, /\}, \[resolvedKey, failedLoadReseed\]\);/);
     const effect = src.slice(src.indexOf("const action = reseedAction(status, record != null, afterFailedLoad);"));
     const autoBranch = effect.slice(0, effect.indexOf("return;"));
-    for (const setter of ["setTransformerQuant", "setMemoryMode", "setAttentionBackend", "setInt8Attention"]) {
+    for (const setter of ["setMemoryMode", "setAttentionBackend", "setInt8Attention"]) {
       assert.match(autoBranch, new RegExp(`${setter}\\("auto"\\)`));
     }
-    if (page === "images") assert.match(autoBranch, /setTextEncoderQuant\("auto"\)/);
+    assert.match(autoBranch, /reseedPrecision\(\{ transformerQuant: "auto", textEncoderQuant: "auto" \}, afterFailedLoad\)/);
   });
 }

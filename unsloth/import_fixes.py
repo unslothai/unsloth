@@ -10940,6 +10940,23 @@ class _AudioResampler:
                         records.clear()
 
 
+_UNREADABLE_SOUND = "Unsloth cannot read the sound of this file. Save it with AAC, MP3 or WAV sound and add it again."
+
+
+# Keep these two identical to studio/backend/utils/media_tracks.py.
+def _audio_readable(stream):
+    return getattr(stream, "codec_context", stream) is not None
+
+
+def _audio_sound_track(container):
+    best = getattr(container.streams, "best", None)
+    stream = best("audio") if best is not None else container.streams.audio[0]
+    for track in (stream, *container.streams.audio) if stream is not None else ():
+        if _audio_readable(track):
+            return track
+    raise ValueError(_UNREADABLE_SOUND)
+
+
 def _audio_decode_with_av(source, stream_index = None):
     """Mono float32 at the native rate. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     import av
@@ -10954,9 +10971,7 @@ def _audio_decode_with_av(source, stream_index = None):
         # stream_index is the container's absolute stream index, as torchcodec reads it; None is the best audio stream.
         try:
             if stream_index is None:
-                # torchcodec also uses av_find_best_stream; PyAV < 13 has no wrapper, so take the first audio track there.
-                best = getattr(container.streams, "best", None)
-                stream = best("audio") if best is not None else container.streams.audio[0]
+                stream = _audio_sound_track(container)
             else:
                 stream = container.streams[stream_index]
         except IndexError:
@@ -10965,6 +10980,8 @@ def _audio_decode_with_av(source, stream_index = None):
             ) from None
         if stream.type != "audio":
             raise ValueError(f"stream {stream_index} is not an audio stream")
+        if not _audio_readable(stream):
+            raise ValueError(_UNREADABLE_SOUND)
         for frame in container.decode(stream):
             if resampler is None:
                 rate = int(frame.sample_rate or 0)
@@ -11000,6 +11017,9 @@ def _audio_read_mono(source, stream_index = None):
         try:
             return _audio_decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == _UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + _UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error

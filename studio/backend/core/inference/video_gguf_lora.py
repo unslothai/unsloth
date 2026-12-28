@@ -85,6 +85,7 @@ def attach_(module: Any, deltas: dict) -> None:
     from peft import LoraConfig, inject_adapter_in_model
 
     from . import video_lora
+    from .rocm_shared_mapping import shared_mapping_wanted
 
     if not deltas:
         return
@@ -96,12 +97,18 @@ def attach_(module: Any, deltas: dict) -> None:
     config._register_custom_module({torch.nn.Linear: layer_class()})
     inject_adapter_in_model(config, module, adapter_name = adapter, low_cpu_mem_usage = True)
     layers = dict(module.named_modules())
+    # On ROCm the LoRA file's pages are read-only views, and a new strength writes the factors.
+    as_read = not shared_mapping_wanted()
     for name in list(deltas):
         layer, terms = layers[name], deltas.pop(name)
         base = layer.get_base_layer()
         dtype = getattr(base, "compute_dtype", None) or base.weight.dtype
-        a = torch.cat([t[0].to(dtype) for t in terms], dim = 0)
-        b = torch.cat([(t[1].float() * float(t[2])).to(dtype) for t in terms], dim = 1)
+        a, b, scale = terms[0]
+        if as_read and len(terms) == 1 and float(scale) == 1.0:
+            a, b = a.to(dtype), b.to(dtype)
+        else:
+            a = torch.cat([t[0].to(dtype) for t in terms], dim = 0)
+            b = torch.cat([(t[1].float() * float(t[2])).to(dtype) for t in terms], dim = 1)
         for held, value in ((layer.lora_A[adapter], a), (layer.lora_B[adapter], b)):
             value = value.to(base.weight.device).contiguous()
             held.weight = torch.nn.Parameter(value, requires_grad = False)

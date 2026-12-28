@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { InfoHint } from "@/components/ui/info-hint";
+import { PanelGroup } from "@/features/create";
 import { Input } from "@/components/ui/input";
 import { ParamSlider } from "@/features/chat";
 import type { DiffusionLoraInfo, LoraSpecInput } from "@/features/images/api";
@@ -23,6 +23,7 @@ export function VideoLoraField({
   baked,
   reloadNeeded,
   strengthOnly = false,
+  suggested,
   mayStay = false,
   reloadDisabled,
   onReload,
@@ -33,6 +34,7 @@ export function VideoLoraField({
   baked: readonly string[];
   reloadNeeded: boolean;
   strengthOnly?: boolean;
+  suggested?: string | null;
   mayStay?: boolean;
   reloadDisabled: boolean;
   onReload: () => void;
@@ -47,16 +49,8 @@ export function VideoLoraField({
     onSelectionChange(selection.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="video-loras">
-      <div className="flex items-center gap-1">
-        <span className="text-xs font-medium text-muted-foreground">LoRAs</span>
-        <InfoHint>
-          Adapters trained for this model. Most models merge them into their weights when they load,
-          so a change loads the model again; MiniMax-H3 can often keep the model. 1.0 is the full
-          effect, 0 leaves it out.
-        </InfoHint>
-      </div>
-      <div className="space-y-2">
+    <PanelGroup title="LoRAs" hint="Adapters trained for this model. Most models merge them into their weights when they load, so a change loads the model again; MiniMax-H3 can often keep the model. 1.0 is the full effect, 0 leaves it out.">
+      <div className="space-y-2" data-testid="video-loras">
         {sorted.length > 0 && (
           <datalist id="video-lora-suggestions">
             {sorted.map((a) => (
@@ -109,6 +103,27 @@ export function VideoLoraField({
             />
           </div>
         ))}
+        {suggested && selection.length === 0 && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+            data-testid="video-suggested-lora"
+          >
+            <span>
+              With Lightricks' distilled LoRA, this full model draws a clip 2 to 4 times as fast (16
+              instead of 65 minutes at 1280x704 on a Ryzen AI Max). It is an 8.9 GB download, takes up
+              to as much memory, and you accept its terms on Hugging Face first.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="shrink-0 text-xs"
+              onClick={() => onSelectionChange([{ id: suggested, weight: 1 }])}
+            >
+              Add it
+            </Button>
+          </div>
+        )}
         {selection.length < MAX_VIDEO_LORAS && (
           <div className="flex gap-2">
             <LoraAddMenu
@@ -149,6 +164,6 @@ export function VideoLoraField({
           </div>
         )}
       </div>
-    </div>
+    </PanelGroup>
   );
 }

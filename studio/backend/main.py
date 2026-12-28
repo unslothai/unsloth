@@ -594,6 +594,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.network_settings import router as network_settings_router
+from routes.usage_cap import router as usage_cap_router
 from routes.settings import router as settings_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
@@ -1275,7 +1276,6 @@ async def lifespan(app: FastAPI):
     _cloud_resume = asyncio.create_task(resume_cloud_videos())
     yield
     _cloud_resume.cancel()
-    await _cloud_clips.before_exit(10.0)
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
@@ -1292,6 +1292,7 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
@@ -2340,6 +2341,7 @@ app.add_middleware(
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
+        "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,
         *_browser_routes.EXPOSED_HEADERS,
     ],
@@ -2408,6 +2410,7 @@ app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = [
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(usage_cap_router, prefix = "/api/settings/token-limit", tags = ["settings"])
 app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])

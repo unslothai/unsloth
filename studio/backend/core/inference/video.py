@@ -3072,6 +3072,20 @@ def _ltx25_dev_load(
     return ltx25_is_dev(gguf_filename, repo_id)
 
 
+def _ltx25_refines(fam: Any, kind: Optional[str], loras: Any) -> bool:
+    if getattr(fam, "name", None) != "ltx-2.5" or kind != "gguf" or not loras:
+        return False
+    from .video_ltx25 import dev_refine_lora
+    return dev_refine_lora(loras)
+
+
+def _suggested_video_lora(state: Any) -> Optional[str]:
+    if getattr(getattr(state, "family", None), "name", None) != "ltx-2.5":
+        return None
+    from .video_ltx25 import suggested_lora
+    return suggested_lora(state)
+
+
 def _stop_ltx25_encoder(client: Any) -> None:
     if client is None:
         return
@@ -8444,6 +8458,9 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         key["loras"] = "|".join(sorted(loras)) + (
             "" if video_lora.baked_lora_names(pipe) else "|off"
         )
+        from .video_ltx25 import dev_two_pass
+        if dev_two_pass(pipe):
+            key["passes"] = "2"
     return key
 
 
@@ -10063,7 +10080,7 @@ class VideoBackend:
                 kwargs.get("gguf_filename"),
                 kwargs["repo_id"],
                 kwargs.get("display_repo_id"),
-            )
+            ) and not _ltx25_refines(fam, kind, video_lora.active_specs(kwargs.get("loras")))
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
@@ -13130,8 +13147,9 @@ class VideoBackend:
             return video_sd_cpp.download_plan(fam, repo_id, gguf_filename, hf_token = hf_token)
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
-        # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
-        ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+        ltx25_dev = _ltx25_dev_load(
+            fam, kind, gguf_filename, repo_id, display_repo_id
+        ) and not _ltx25_refines(fam, kind, video_lora.active_specs(loras))
         if allow_device_probe and self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -14622,7 +14640,8 @@ class VideoBackend:
             repo_id if kind == "pipeline" else base,
             allow_hub = not local_files_only,
             token = hf_token,
-            dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id),
+            dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            and not _ltx25_refines(fam, kind, baked_loras),
         )
         mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
         # The bf16 size entry overstates a hosted fp8 text encoder, so scale its budget.
@@ -15254,7 +15273,7 @@ class VideoBackend:
             )
 
         ltx25_client = None
-        ltx25_dev = False
+        ltx25_dev = ltx25_refine = False
         ltx25_encoder_on_card = False
 
         def _start_ltx25_encoder() -> None:
@@ -15262,6 +15281,7 @@ class VideoBackend:
             from .video_ltx25 import (
                 encoder_resident_for_plan,
                 ltx25_te_quant_scheme,
+                server_weights_mib,
                 start_text_encoder,
             )
 
@@ -15297,6 +15317,9 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                server_weights_mib = server_weights_mib(
+                    plan, ltx25_te_quant_scheme(text_encoder_quant)
+                ),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.
@@ -15310,6 +15333,7 @@ class VideoBackend:
 
         if fam.name == "ltx-2.5":
             ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            ltx25_refine = ltx25_dev and _ltx25_refines(fam, kind, baked_loras)
             _start_ltx25_encoder()
 
         from .ltx2_import_compat import ensure_ltx2_pipelines_importable, is_ltx2_pipeline_class
@@ -15620,7 +15644,7 @@ class VideoBackend:
                 fetch_repo = _base_fetch_repo,
                 revision = _base_fetch_revision,
                 local_files_only = local_files_only,
-                ltx25_dev = ltx25_dev,
+                ltx25_dev = ltx25_dev and not ltx25_refine,
             )
         if ltx25_client is not None:
             from .video_ltx25 import LTX25_NONE_COMPONENTS
@@ -15999,6 +16023,7 @@ class VideoBackend:
                 hf_token = hf_token,
                 cache_dir = hub_cache_dir(),
                 local_files_only = local_files_only,
+                refine = ltx25_refine,
             )
 
         if _load_token is not None and _load_token != self._load_token:
@@ -20940,10 +20965,14 @@ class VideoBackend:
                         decide as ltx25_fused_decide,
                         extra_rows_mib as ltx25_fused_extra_mib,
                     )
+                    from .video_ltx25 import dev_two_pass
+
+                    # Only the half-size pass is guided when the distilled LoRA refines.
+                    guided_scale = 2 if dev_two_pass(state.pipe) else 1
                     ltx25_fused = ltx25_fused_decide(
                         state,
-                        width = width,
-                        height = height,
+                        width = width // guided_scale,
+                        height = height // guided_scale,
                         frames = frames,
                         steps = steps,
                         # CFG off has its own verdict key: older verdicts there timed the sound's negative row too.
@@ -21804,10 +21833,10 @@ class VideoBackend:
                 ltx25_render_call = None
                 if fam.name == "ltx-2.5":
                     from .video_ltx2 import ensure_recompile_limit as ltx25_recompile_limit
-                    from .video_ltx25 import render as ltx25_render, stage_steps
+                    from .video_ltx25 import dev_two_pass, render as ltx25_render, stage_steps
 
                     ltx25_dev = bool(getattr(pipe, "_unsloth_ltx25_dev", False))
-                    steps = sum(stage_steps(steps, dev = ltx25_dev))
+                    steps = sum(stage_steps(steps, dev = ltx25_dev, refine = dev_two_pass(pipe)))
                     ltx25_recompile_limit()
 
                     ltx25_image = (
@@ -23642,6 +23671,7 @@ class VideoBackend:
                 "model_kind": None,
                 "engine": None,
                 "gguf_variant": None,
+                "gguf_filename": None,
                 "offload_policy": None,
                 "vae_tiling": False,
                 "memory_mode": None,
@@ -23710,6 +23740,7 @@ class VideoBackend:
                 if state.kind == "gguf" and state.gguf_filename
                 else None
             ),
+            "gguf_filename": state.gguf_filename,
             "offload_policy": state.offload_policy,
             "vae_tiling": state.vae_tiling,
             "memory_mode": state.memory_mode,
@@ -23751,6 +23782,7 @@ class VideoBackend:
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "lora_change_in_place": video_lora_swap.offered(state),
+            "suggested_lora": _suggested_video_lora(state),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),
