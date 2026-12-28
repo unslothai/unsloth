@@ -4,7 +4,14 @@
 import type { Element, ElementContent, Root, Text } from "hast";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { mathFromMarkdown } from "mdast-util-math";
+import { gfm } from "micromark-extension-gfm";
+import { math } from "micromark-extension-math";
 import type { Plugin } from "unified";
+import { normalizeEscapedInlineMath } from "../../lib/escaped-inline-math.ts";
+import { preprocessLaTeX } from "../../lib/latex.ts";
+import { type TextEdit, spansBeforeEdits } from "../../lib/text-edits.ts";
 
 export const CITATION_REF_TAG = "citation-ref";
 
@@ -271,6 +278,93 @@ function untouchable(markdown: string) {
   };
   visit(fromMarkdown(markdown));
   return { codeLines, spans };
+}
+
+const MARKS = `(?:${MARKER.source})(?:[ \\t,;،、，]*(?:${MARKER.source}))*`;
+const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
+
+/** "Rule [1] covers", or a line or cell that starts with "[1]", is not about a source. */
+function belongsToText(
+  before: string,
+  after: string,
+  writtenInFile: boolean,
+): boolean {
+  if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
+    return true;
+  if (/[*_]$/.test(before) && /^[*_]/.test(after)) return true;
+  return (
+    (writtenInFile || /[A-Za-z_]$/.test(before)) &&
+    /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&
+    !/[.!?…:;][*_"'”’)]*\s*$/.test(before)
+  );
+}
+
+export function withoutSourceMarks(
+  markdown: string,
+  passages: readonly NumberedPassage[],
+): string {
+  const known = new Set(passages.map(({ number }) => number));
+  if (!hasCitationMarker(markdown, known)) return markdown;
+  const inFiles = new Set(
+    passages.flatMap(({ text }) =>
+      [...text.matchAll(MARKER)].flatMap(citedNumbers),
+    ),
+  );
+  const escapes: TextEdit[] = [];
+  const passes = [escapes];
+  const shown = preprocessLaTeX(
+    normalizeEscapedInlineMath(markdown, undefined, escapes),
+    false,
+    passes,
+  );
+  const found: [number, number][] = [];
+  const visit = (node: Nodes) => {
+    if (UNBROKEN.has(node.type)) return;
+    if ("children" in node) node.children.forEach(visit);
+    if (node.type !== "text" || !node.position) return;
+    const start = node.position.start.offset ?? 0;
+    const text = shown.slice(start, node.position.end.offset);
+    for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT))
+      found.push([start + index, start + index + marks.length]);
+  };
+  visit(
+    fromMarkdown(shown, {
+      extensions: [gfm(), math({ singleDollarTextMath: true })],
+      mdastExtensions: [
+        // The transforms split text at an email address and lose its position.
+        gfmFromMarkdown().map((syntax) => ({ ...syntax, transforms: [] })),
+        mathFromMarkdown(),
+      ],
+    }),
+  );
+  const spans = passes.reduceRight<[number, number][]>(
+    (later, edits) => spansBeforeEdits(later, edits),
+    found,
+  );
+  let kept = "";
+  let at = 0;
+  for (const [index, [from, to]] of spans.entries()) {
+    const marks = markdown.slice(from, to);
+    // A mark inside a rewritten formula maps back to the whole formula.
+    if (marks !== shown.slice(...found[index])) continue;
+    const numbers = marks.match(/\d+/g)?.map(Number) ?? [];
+    const line = markdown.lastIndexOf("\n", from - 1) + 1;
+    const before = markdown.slice(line, from);
+    const after = markdown.slice(to, to + 8);
+    if (
+      numbers.every((number) => known.has(number)) &&
+      !belongsToText(
+        before,
+        after,
+        numbers.some((number) => inFiles.has(number)),
+      )
+    ) {
+      const gap = /^[\p{L}\p{N}]/u.test(after);
+      kept += markdown.slice(at, gap ? from : line + before.trimEnd().length);
+      at = to;
+    }
+  }
+  return kept + markdown.slice(at);
 }
 
 export function addMissingCitations(

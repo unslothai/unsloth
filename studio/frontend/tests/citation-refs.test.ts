@@ -12,6 +12,7 @@ import {
   rememberCitedReply,
   supportingSentence,
   withoutCitationMarkers,
+  withoutSourceMarks,
 } from "../src/components/assistant-ui/citation-refs.ts";
 import {
   citationsByNumber,
@@ -155,4 +156,45 @@ test("a number that two searches of an old reply share names no passage", () => 
     [2, 3],
   );
   assert.deepEqual(numbers(search([1, "a"]), search([2, "d"])), [1, 2]);
+});
+
+const LEASE = [1, 2, 3].map((number) => ({ number, text: "The rent is due on the 5th." }));
+
+test("a copied reply loses its source marks", () => {
+  for (const [written, copied] of [
+    ["The rent is $950 [1], the deposit $1,200 [2].", "The rent is $950, the deposit $1,200."],
+    ["Either £1,200 [1] or £1,500 [2].", "Either £1,200 or £1,500."],
+    ["**£950 [1]** and *due* [2]\n\n- the 5th【3】", "**£950** and *due*\n\n- the 5th"],
+    ["Write to a@b.example [1, 2]. Bye [1], [2].", "Write to a@b.example. Bye."],
+    ["Bills ([1]) are yours (see [2]).", "Bills are yours (see)."],
+    ["\\(x^2\\) is \\[y\\] [1]. It costs $5 [2].", "\\(x^2\\) is \\[y\\]. It costs $5."],
+    ["Due [1]  \nand £25 [2]\r\nlate.", "Due  \nand £25\r\nlate."],
+    ["| Rent |\n| --- |\n| £950 [1] |", "| Rent |\n| --- |\n| £950 |"],
+    ["Bins 【1】free, 家賃【2】です", "Bins free, 家賃です"],
+  ])
+    assert.equal(withoutSourceMarks(written, LEASE), copied);
+});
+
+test("a copied reply keeps numbers that are no source marks", () => {
+  for (const kept of [
+    "Run `sys.argv[1]`.",
+    "```python\nx = a[1]\n```",
+    "Set argv[1] to 5.",
+    "$A[1] = 3$ and $\\sqrt[3]{8}$",
+    "$$\nM[1] + M[2]\n$$",
+    "\\(v[1]\\)",
+    "[1](https://a.example) and [the page [2]](https://b.example)",
+    "https://a.example/?q=[1]",
+    "See [1].\n\n[1]: https://a.example",
+    "Under clause [7].",
+    "| No. | Rule |\n| --- | --- |\n| [1] | Noise |",
+    "| Files |\n| --- |\n| [1] lease.pdf<br>[2] rota.pdf |",
+    "[2] lease.pdf\n1. [3] rota.pdf",
+    "Paid[^1].\n\n[^1]: By bank.",
+  ])
+    assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th [2].`, LEASE), `${kept}\n\nDue on the 5th.`);
+  const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }];
+  assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
+  assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
+  assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
 });
