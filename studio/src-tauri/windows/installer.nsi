@@ -515,7 +515,10 @@ FunctionEnd
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
-!insertmacro MUI_RESERVEFILE_LANGDLL
+; Packs the unsigned LangDLL.dll, which only the language question in .onInit calls.
+!if "${DISPLAYLANGUAGESELECTOR}" == "true"
+  !insertmacro MUI_RESERVEFILE_LANGDLL
+!endif
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
