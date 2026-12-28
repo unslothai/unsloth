@@ -668,6 +668,91 @@ def _nested_layer(N, K):
     return w, state
 
 
+def _addresses(x, w, state, bias, y):
+    scales = (state.absmax, state.state2.code, state.state2.absmax, state.offset, state.code)
+    return [None if t is None else t.data_ptr() for t in (x, w, *scales, bias, None, None, None)][
+        :8
+    ] + [y.data_ptr()]
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_every_layer_of_a_chain_takes_the_short_way(stand_in, biased):
+    layers = [(*_nested_layer(128, 128), _on_card(128) if biased else None) for _ in range(12)]
+    for token in range(4):
+        for rows in (8, 40):
+            x = _on_card(rows, 1, 128)
+            for w, state, bias in layers:
+                y = U.shim_one_launch_again(x, w, state, bias)
+                assert (y is None) == (token == 0)
+                if y is None:
+                    y = U._shim_one_launch(x.view(rows, 128), w, state, bias)
+                slots = stand_in[-1][1]
+                assert slots[:9] == _addresses(x, w, state, bias, y)
+                assert (
+                    slots[13] == rows and slots[14:16] == [128, 128] and y.shape == (rows, 1, 128)
+                )
+                x = y
+    assert U.SHIM_ROWS_STATS == {"mma": 0, "gemv": 0, "one": 96} and len(stand_in) == 96
+
+
+def test_the_short_way_stops_when_anything_it_kept_has_changed(stand_in, monkeypatch):
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+
+    def kept():
+        w, state = _nested_layer(128, 128)
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+        assert U.shim_one_launch_again(x, w, state, bias) is not None
+        return w, state
+
+    again = U.shim_one_launch_again
+    for holder, name in (
+        (None, "absmax"),
+        (None, "code"),
+        (None, "offset"),
+        ("state2", "absmax"),
+        ("state2", "code"),
+    ):  # as after a move to the CPU and back
+        w, state = kept()
+        holder = getattr(state, holder) if holder else state
+        setattr(holder, name, getattr(holder, name).clone())
+        assert again(x, w, state, bias) is None, name
+    w, state = kept()
+    moved = _on_card(128 * 64, dtype = torch.uint8)  # a merged or an offloaded weight
+    assert again(x, moved, state, bias) is None and again(x, w, state, None) is None
+    assert again(x, w, state, _on_card(128)) is None
+    assert again(x, w, state, bias.view(torch.int16)) is None  # another dtype at the same address
+    assert again(_on_card(4, 1, 128), w, state, bias) is None
+    assert again(_on_card(16, 1, 64), w, state, bias) is None
+    assert again(x.view(torch.bfloat16), w, state, bias) is None
+    assert (
+        again(x, w, SimpleNamespace(**{**vars(state), U._AGAIN: L._Kept()}), bias) is None
+    )  # a copy
+    with torch.enable_grad():
+        assert again(x, w, state, bias) is None
+    with monkeypatch.context() as autocast:
+        autocast.setattr(torch, "is_autocast_enabled", lambda device_type: True)
+        autocast.setattr(torch, "get_autocast_dtype", lambda device_type: torch.bfloat16)
+        assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert again(x, w, state, bias) is None
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert again(x, w, state, bias) is not None
+    L._FAILED.append(RuntimeError("off"))
+    assert again(x, w, state, bias) is None
+
+
+def test_the_short_way_never_keeps_the_launch_of_another_thread(stand_in):
+    """One thread's prompt leaves the bias out while another's answer adds it: same weight, same rows."""
+    x, bias = _on_card(8, 1, 128), _on_card(128)
+    w, state = _nested_layer(128, 128)
+    with torch.enable_grad():  # nothing is kept
+        U._shim_one_launch(x.view(8, 128), w, state, bias)
+    U._shim_remember(x.view(8, 128), w, state, None)
+    assert U.shim_one_launch_again(x, w, state, None) is None
+    U._shim_remember(x.view(8, 128), w, state, bias)
+    assert U.shim_one_launch_again(x, w, state, bias) is not None
+
+
 def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeypatch):
     x = _on_card(8, 128)
     w, state = _nested_layer(128, 128)

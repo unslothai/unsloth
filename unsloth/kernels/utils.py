@@ -2467,7 +2467,8 @@ def _shim_remember(X, W, quant_state, bias):
     """The next token has as many rows: keep what shim_one_launch_again needs, in quant_state."""
     from .nf4_lora_rows_cuda import _FAILED, _address, _Kept, _tensors, base_plan
 
-    now = [W.data_ptr(), _address(bias), X.dtype, X.device, *_tensors(quant_state)]
+    tensors = _tensors(quant_state)
+    now = (W.data_ptr(), _address(bias), X.dtype, X.device, *tensors)
     kept = quant_state.__dict__.get(_AGAIN)
     if (
         not kept
@@ -2478,7 +2479,7 @@ def _shim_remember(X, W, quant_state, bias):
         N, K = (int(n) for n in quant_state.shape)
         kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED))
     if X.numel() not in kept:
-        plan = base_plan(X.shape[0], quant_state, X.device)
+        plan = base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
         if plan is not None:
             kept[X.numel()] = plan
 
@@ -2510,6 +2511,7 @@ def shim_one_launch_again(
         or X.is_neg()
         or W.data_ptr() != address
         or (None if bias is None else bias.data_ptr()) != bias_address
+        or (bias is not None and bias.dtype is not dtype)
         or quant_state.absmax is not absmax
         or quant_state.code is not code
         or (
