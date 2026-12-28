@@ -77,6 +77,8 @@ interface PendingToolCall {
   decide: (allow: boolean, always: boolean) => void;
 }
 
+const MAX_RULE_ASKED_CALLS = 256;
+
 const clampHeight = (h: number) =>
   Math.min(Math.max(h, MIN_HEIGHT), MAX_HEIGHT);
 
@@ -111,7 +113,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const latest = useRef({ props, theme });
   latest.current = { props, theme };
   const pendingRef = useRef<PendingToolCall[]>([]);
-  // Tools an Ask rule stopped here: their saved grant is kept for when the rule goes, not resent.
+  // Calls (tool + arguments) an Ask rule stopped here: the same call is not resent with a saved
+  // grant the rule rejects. Other arguments may fall outside the rule, so they still try it.
   const ruleAskedRef = useRef<Set<string>>(new Set());
   const portRef = useRef<MessagePort | null>(null);
   const initializedRef = useRef(false);
@@ -194,7 +197,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const { alwaysAllowToolsBySession } = useChatRuntimeStore.getState();
       const grant = alwaysAllowToolsBySession.get(scope)?.get(toolKey);
       const alwaysAllowed = grant !== undefined;
-      let byRule = ruleAskedRef.current.has(toolKey);
+      const callKey = `${toolKey}\u0000${JSON.stringify(args)}`;
+      let byRule = ruleAskedRef.current.has(callKey);
       if (!byRule) {
         try {
           return await send(alwaysAllowed, grant);
@@ -204,7 +208,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
             throw err;
           }
           byRule = reason === "approval_required_by_rule";
-          if (byRule) ruleAskedRef.current.add(toolKey);
+          if (byRule && ruleAskedRef.current.size < MAX_RULE_ASKED_CALLS) {
+            ruleAskedRef.current.add(callKey);
+          }
         }
       }
       if (pendingRef.current.length >= MAX_PENDING_TOOL_CALLS) {
