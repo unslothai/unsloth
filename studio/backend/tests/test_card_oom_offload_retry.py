@@ -325,6 +325,35 @@ def test_the_ltx25_encoder_leaves_the_card_with_the_denoiser(video_runtime, monk
     assert events[:2] == (["start", "stop"] if full else ["start"])
 
 
+@pytest.mark.parametrize("told", [True, False])
+def test_the_ltx25_encoder_learns_that_the_full_size_denoiser_comes(
+    video_runtime, monkeypatch, told
+):
+    _video(monkeypatch, [None], tier = 128)
+    monkeypatch.setattr(
+        "core.inference.video_denoiser_prequant.denoiser_prequant_pipe_kwargs", lambda *_a, **_k: {}
+    )
+    monkeypatch.setattr(
+        "core.inference.diffusion_fast_load._windows_rocm_igpu_ring", lambda _device: True
+    )
+    shares, stops = [], []
+
+    class Worker(_FakeLtx25Encoder):
+        def __init__(self, **kw):
+            shares.append(kw["server_weights_mib"])
+            self.config = {**kw, **({"server_takes_mib": shares[-1]} if told else {})}
+
+        def close(self):
+            stops.append(len(shares))
+
+    monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", lambda **kw: Worker(**kw))
+    VideoBackend().load_pipeline("Lightricks/LTX-2.5-Diffusers", transformer_quant = "int8")
+    if told:
+        assert stops[0] == 1 and len(shares) == 2 and shares[1] > shares[0] + 10_000
+    else:
+        assert len(shares) == 1
+
+
 def test_a_video_status_does_not_claim_the_retry_when_the_file_cannot_be_read(
     video_runtime, monkeypatch
 ):

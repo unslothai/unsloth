@@ -3235,6 +3235,8 @@ export const fr = {
         searchPlaceholder: "Rechercher n'importe quel modèle sur HF",
         reindexWarning:
           "N'affecte que les documents nouvellement indexés. Ré-encodez les documents existants après avoir changé de modèle.",
+        largeCollections:
+          "Les très grandes collections téléchargent une seule fois une bibliothèque de recherche (jusqu’à 13 Mo).",
         reembed: {
           label: "Ré-encoder les documents",
           staleOne:
@@ -10131,7 +10133,7 @@ export const fr = {
   },
   recipePackages: {
     title: "Préparation de Data Recipes",
-    body: "Data Recipes a besoin de quelques paquets supplémentaires. Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    body: "Installation unique, environ 100 Mo. Votre recette continue ensuite.",
     preparing: "Préparation...",
     waiting: "En attente de la fin d’une autre installation...",
     downloading: "Téléchargement de {packages}...",

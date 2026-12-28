@@ -3009,6 +3009,8 @@ export const it = {
         searchPlaceholder: "Cerca qualsiasi modello su HF",
         reindexWarning:
           "Vale solo per i documenti indicizzati da ora in poi. Ricalcola gli embedding di quelli esistenti dopo aver cambiato modello.",
+        largeCollections:
+          "Le raccolte molto grandi scaricano una sola volta una libreria di ricerca (fino a 13 MB).",
         reembed: {
           label: "Ricalcola gli embedding dei documenti",
           staleOne:
@@ -10106,7 +10108,7 @@ export const it = {
   },
   recipePackages: {
     title: "Preparazione di Data Recipes",
-    body: "Data Recipes ha bisogno di qualche altro pacchetto. Succede solo una volta e richiede circa mezzo minuto; poi la tua ricetta prosegue.",
+    body: "Configurazione una tantum, circa 100 MB. Poi la tua ricetta prosegue.",
     preparing: "Preparazione...",
     waiting: "In attesa che finisca un’altra installazione...",
     downloading: "Download di {packages}...",

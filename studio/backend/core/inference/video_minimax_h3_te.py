@@ -646,15 +646,18 @@ def _h3_gguf_state(encoder: Any, path: str, dtype: Any) -> tuple[dict, set, set]
     from utils.gguf_dims import read_padded_ggufs
 
     from .diffusion_weight_only_quant import gguf_tensor, gguf_weight_only_linear
+    from .gguf_threaded_read import read_arrays
 
     read_padded_ggufs()
     reader = gguf.GGUFReader(path)
+    arrays = read_arrays(path, reader) or [None] * len(reader.tensors)
     state: dict = {}
     quantized: set = set()
     swapped: set = set()
-    for t in reader.tensors:
+    for i, t in enumerate(reader.tensors):
         target = h3_te_remap_key(t.name)
-        tensor, qtype = gguf_tensor(t)
+        tensor, qtype = gguf_tensor(t, arrays[i])
+        arrays[i] = None
         if qtype is None:
             if tensor.is_floating_point() and dtype is not None:
                 tensor = tensor.to(dtype)
@@ -1216,6 +1219,8 @@ def stream_h3_text_encoder(
 H3_TE_RESIDENT_ENV = "UNSLOTH_H3_TE_RESIDENT"
 _H3_TE_RESIDENT_MIN_MIB = 1024
 _H3_TE_COPY_THREADS = 4
+# A clip takes up to 4.6 GiB after the load (RTX 5070, first start).
+_H3_CLIP_RAM_MIB = 5120
 # Windows commits the copy beside the mapping, even after freeing it, so it stays mapped there; "0" copies.
 H3_TE_WINDOWS_MAPPED_ENV = "UNSLOTH_H3_TE_WINDOWS_MAPPED"
 
@@ -1285,6 +1290,19 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
     return out
 
 
+_TE_CLIP_ROOM_ATTR = "_unsloth_te_clip_room_mib"
+
+
+def _h3_clip_room_mib(target: Any, freed_heap_mib: Optional[int]) -> int:
+    from .diffusion_small_host import _ENCODER_RESIDENT_RUNTIME_MIB as base
+
+    # Base plus the freed heap: a fixed larger room would shrink the copy, on some PCs to nothing.
+    if freed_heap_mib is not None:
+        room = min(_H3_CLIP_RAM_MIB, base + max(0, int(freed_heap_mib)))
+        setattr(target, _TE_CLIP_ROOM_ATTR, room)
+    return getattr(target, _TE_CLIP_ROOM_ATTR, base)
+
+
 def keep_h3_te_resident(
     text_encoder: Any,
     *,
@@ -1292,6 +1310,7 @@ def keep_h3_te_resident(
     groups: Optional[list] = None,
     host_ram: Any = None,
     denoiser: Any = None,
+    freed_heap_mib: Optional[int] = None,
 ) -> int:
     """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB.
 
@@ -1343,6 +1362,7 @@ def keep_h3_te_resident(
             host_available_mib = available,
             host_commit_mib = commit,
             min_share_mib = min(need, _H3_TE_RESIDENT_MIN_MIB),
+            runtime_mib = _h3_clip_room_mib(target, freed_heap_mib),
         )
         if share <= 0:
             if logger is not None:
