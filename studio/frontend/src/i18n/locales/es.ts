@@ -9542,6 +9542,7 @@ export const es = {
     },
     announcement: {
       title: "Conoce el nuevo panel lateral",
+      createTitle: "Imágenes, audio y vídeo, reinventados",
       learnMore: "Más información",
       description: "Navega por la web, abre archivos y sigue cada paso, justo al lado de tu chat.",
       editsTitle: "Revisa, haz commit y push",

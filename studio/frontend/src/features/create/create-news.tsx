@@ -19,6 +19,7 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 
+import { useSidePanelIntroDone } from "@/components/assistant-ui/side-panel-intro";
 import {
   EDGE,
   INSET,
@@ -391,33 +392,38 @@ const CARDS: Record<
   },
 };
 
-export function CreateNews({
-  kind,
-  active,
-}: { kind: NewsKind; active: boolean }) {
-  const onboarding = useOnboardingStore((s) => s.pages !== null);
-  const [open, setOpen] = useState(false);
+export function CreateNewsDialog({
+  first,
+  open,
+  onClose,
+  finish = "Got it",
+  onFinish = onClose,
+}: {
+  first: NewsKind;
+  open: boolean;
+  onClose: () => void;
+  finish?: string;
+  onFinish?: () => void;
+}) {
   const [at, setAt] = useState(0);
   useEffect(() => {
-    if (!active || onboarding || isAutomated(globalThis.navigator)) return;
-    if (readNewsSeen().includes(kind)) return;
-    setAt(0);
-    setOpen(true);
-    return () => setOpen(false);
-  }, [active, onboarding, kind]);
-  const order = newsOrder(kind);
-  const close = () => {
+    if (open) setAt(0);
+  }, [open]);
+  const order = newsOrder(first);
+  const seen = (then: () => void) => () => {
+    then();
     markNewsSeen(order[at]);
-    setOpen(false);
   };
   return (
     <IntroDialog
       open={open}
-      onOpenChange={(next) => !next && close()}
+      onOpenChange={(next) => !next && seen(onClose)()}
       pages={order.map((id, index) => ({
         ...CARDS[id],
         title:
-          index === 0 ? `Meet the new ${TABS[id]} page` : `${TABS[id]}, redesigned`,
+          index === 0
+            ? `Meet the new ${TABS[id]} page`
+            : `${TABS[id]}, reimagined`,
         id,
         features: CARDS[id].features.map(([icon, name, text]) => ({
           icon,
@@ -430,8 +436,27 @@ export function CreateNews({
         markNewsSeen(order[at]);
         setAt(next);
       }}
-      finish="Got it"
-      onFinish={close}
+      finish={finish}
+      onFinish={seen(onFinish)}
     />
+  );
+}
+
+export function CreateNews({
+  kind,
+  active,
+}: { kind: NewsKind; active: boolean }) {
+  const onboarding = useOnboardingStore((s) => s.pages !== null);
+  const ready = useSidePanelIntroDone();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!active || onboarding || !ready || isAutomated(globalThis.navigator))
+      return;
+    if (readNewsSeen().includes(kind)) return;
+    setOpen(true);
+    return () => setOpen(false);
+  }, [active, onboarding, ready, kind]);
+  return (
+    <CreateNewsDialog first={kind} open={open} onClose={() => setOpen(false)} />
   );
 }

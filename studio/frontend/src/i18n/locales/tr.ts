@@ -9855,6 +9855,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
+      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",

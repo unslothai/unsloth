@@ -54,8 +54,6 @@ export function useSttSidecar({
   const [sttFetch, setSttFetch] = useState<{
     repoId: string;
     since: number;
-    done: number;
-    total: number;
   } | null>(null);
   const sttFetching = useRef(false);
   const stopFetch = useRef<(() => void) | null>(null);
@@ -280,7 +278,6 @@ export function useSttSidecar({
             ggufVariant,
             downloadId: download.download_id,
           });
-          const since = Date.now();
           stopFetch.current = () =>
             void cancelSttDownload(
               sidecarKey,
@@ -288,7 +285,7 @@ export function useSttSidecar({
               ggufVariant,
               download.download_id,
             ).catch(() => toast.error("Could not stop the download."));
-          setSttFetch({ repoId, since, done: 0, total: 0 });
+          setSttFetch({ repoId, since: Date.now() });
           setBusy(null);
           // Re-check ownership around every await: an old pick could replace a newer one.
           for (;;) {
@@ -298,13 +295,6 @@ export function useSttSidecar({
             );
             const block = sttEngineStatusFor(stt, sidecarKey, engine);
             const download = block?.download;
-            if (download?.downloading)
-              setSttFetch({
-                repoId,
-                since,
-                done: download.bytes_done ?? 0,
-                total: download.bytes_total ?? 0,
-              });
             // Never load a partial checkpoint.
             if (download?.cancelled) return;
             if (download?.error) throw new Error(download.error);

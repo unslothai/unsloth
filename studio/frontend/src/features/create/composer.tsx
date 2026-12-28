@@ -44,18 +44,22 @@ export const COMPOSER_CARD =
 export const COMPOSER_INPUT =
   "peer block max-h-[min(16rem,34dvh)] min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 export const COMPOSER_ROW =
-  "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:flex-wrap";
-export const COMPOSER_RUN = "flex shrink-0 items-center gap-1.5";
+  "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:grid @max-[44rem]/composer:grid-cols-[minmax(0,max-content)_minmax(auto,1fr)_auto] @max-[25rem]/composer:gap-x-1";
+export const COMPOSER_RUN =
+  "flex shrink-0 items-center gap-1.5 @max-[44rem]/composer:col-start-3 @max-[25rem]/composer:gap-1";
+export const PHONE_HIDDEN = "@max-[30rem]/composer:hidden";
+export const NARROW_HIDDEN = "@max-[44rem]/composer:hidden";
+export const RUN_AWAY = cn(PHONE_HIDDEN, "@max-[44rem]/composer:col-start-2 @max-[44rem]/composer:justify-self-end");
 export const COMPOSER_CHIPS =
-  "create-chips flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]!";
+  "create-chips flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none]!";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-5 px-3 text-ui-13 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 aria-expanded:text-foreground dark:hover:bg-wash-10";
 export const COMPOSER_STOP =
-  "h-9 shrink-0 gap-1.5 rounded-full border-0 bg-wash-8 px-3 py-0 text-ui-13 font-medium text-foreground hover:bg-wash-10 dark:hover:bg-wash-10";
+  "h-9 shrink-0 gap-1.5 rounded-full border-0 bg-wash-8 px-3 py-0 text-ui-13 font-medium text-foreground @max-[25rem]/composer:px-2 hover:bg-wash-10 dark:hover:bg-wash-10";
 export const COMPOSER_ESTIMATE =
-  "shrink-0 whitespace-nowrap pl-1 pr-0.5 text-ui-12 tabular-nums text-muted-foreground @max-[30rem]/composer:hidden";
+  "shrink-0 whitespace-nowrap pl-1 pr-0.5 text-ui-12 tabular-nums text-muted-foreground @max-[44rem]/composer:hidden";
 export const COMPOSER_NOTE =
-  "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full";
+  "line-clamp-2 min-w-36 max-w-60 shrink-[99999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:col-span-full @max-[44rem]/composer:min-w-0 @max-[44rem]/composer:max-w-none";
 
 export function promptBox(
   from: HTMLElement | null,
@@ -122,15 +126,20 @@ export function RunArrow({
 export function ComposerModel({
   choosing,
   filled = choosing,
+  loading = false,
   className,
   children,
-}: { choosing: boolean; filled?: boolean; className?: string; children: ReactNode }) {
+}: { choosing: boolean; filled?: boolean; loading?: boolean; className?: string; children: ReactNode }) {
   return (
     <div
       className={cn(
-        "flex min-w-0 shrink-0 items-center gap-1.5",
+        "flex min-w-14 items-center gap-1.5 @max-[44rem]/composer:max-w-full @max-[44rem]/composer:justify-self-end",
         className,
-        choosing ? "order-last" : !filled && "-mr-1.5",
+        choosing
+          ? "order-1 shrink-0 @max-[44rem]/composer:col-start-3"
+          : "shrink-[999] @max-[44rem]/composer:col-start-2",
+        !filled && "-mr-1.5 @max-[30rem]/composer:mr-0",
+        loading && "@max-[44rem]/composer:mr-0 @max-[44rem]/composer:-col-end-1",
       )}
     >
       {children}
@@ -263,6 +272,7 @@ export function ComposerChip({
   className,
   attention = false,
   dataTour,
+  short,
 }: {
   icon: ReactNode;
   label: string;
@@ -273,6 +283,7 @@ export function ComposerChip({
   className?: string;
   attention?: boolean;
   dataTour?: string;
+  short?: "icon" | "icon-narrow" | "text-narrow";
 }) {
   const button = useRef<HTMLButtonElement>(null);
   return (
@@ -285,6 +296,7 @@ export function ComposerChip({
           aria-label={label}
           title={label}
           data-tour={dataTour}
+          data-short={short}
           className={cn(
             COMPOSER_CHIP,
             attention && "ring-1 ring-inset ring-control-accent/60",

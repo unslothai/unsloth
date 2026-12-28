@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useSyncExternalStore } from "react";
+
 import { browserAccountKey } from "@/lib/account-transition";
 
 export type NewsKind = "images" | "video" | "audio";
 
-const KINDS: readonly NewsKind[] = ["images", "video", "audio"];
+const KINDS: readonly NewsKind[] = ["images", "audio", "video"];
 const SEEN_PREFIX = "unsloth_create_news_seen:";
 /** Raise it with the cards to show them once more. */
-const EDITION = "@2";
+const EDITION = "@3";
 
 export const newsOrder = (first: NewsKind): NewsKind[] => [
   first,
@@ -36,6 +38,25 @@ export function markNewsSeen(...kinds: NewsKind[]): void {
   } catch {
     // storage unavailable
   }
+  for (const listener of listeners) listener();
 }
 
 export const skipNews = () => markNewsSeen(...KINDS);
+
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+export const useNewsLeft = (): boolean =>
+  useSyncExternalStore(
+    subscribe,
+    () => readNewsSeen().length < KINDS.length,
+    () => false,
+  );

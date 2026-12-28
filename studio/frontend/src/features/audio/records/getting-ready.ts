@@ -4,45 +4,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { pickLabel } from "../page-models";
-import { sizeText } from "./starter-models";
 
 export interface GettingReady {
   id: string | null;
   since: number;
   opening: boolean;
-  share: number | null;
+  downloading: boolean;
   line: string;
   onStop: (() => void) | null;
 }
 
-export interface ModelDownload {
-  repoId: string;
-  progress: {
-    downloadedBytes: number;
-    totalBytes: number;
-    etaSeconds: number;
-  } | null;
-}
-
 const GAP_MS = 700;
-
-export function timeLeft(seconds: number): string {
-  if (!(seconds > 0)) return "";
-  if (seconds < 50) return "less than a minute left";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `about ${minutes} minute${minutes === 1 ? "" : "s"} left`;
-  const hours = Math.round(minutes / 60);
-  return `about ${hours} hour${hours === 1 ? "" : "s"} left`;
-}
-
-export function downloadLine(progress: ModelDownload["progress"]): string {
-  if (!progress || progress.downloadedBytes <= 0) return "Starting the download";
-  const { downloadedBytes: done, totalBytes: total, etaSeconds } = progress;
-  const [amount, unit] = sizeText(total).split(" ");
-  const so = sizeText(done).split(" ");
-  const size = so[1] === unit ? `${so[0]} of ${amount} ${unit}` : `${so.join(" ")} of ${amount} ${unit}`;
-  return [size, timeLeft(etaSeconds)].filter(Boolean).join(", ");
-}
 
 export function useGettingReady({
   loading,
@@ -51,7 +23,7 @@ export function useGettingReady({
   onStopOpening = null,
 }: {
   loading: boolean;
-  download: ModelDownload | null;
+  download: string | null;
   onStop: () => void;
   onStopOpening?: (() => void) | null;
 }): [GettingReady | null, (id: string, work: Promise<unknown>) => void] {
@@ -81,22 +53,13 @@ export function useGettingReady({
     void work.then(done, done);
   }, []);
   if (!start || (!going && opened.current)) return [null, begin];
-  const progress = download?.progress ?? null;
   return [
     {
-      id: download?.repoId ?? start.id,
+      id: download ?? start.id,
       since: start.since,
       opening: loading,
-      share: loading
-        ? null
-        : progress && progress.totalBytes > 0
-          ? Math.min(1, progress.downloadedBytes / progress.totalBytes)
-          : 0,
-      line: loading
-        ? "Opening it. This takes a few seconds."
-        : download
-          ? downloadLine(progress)
-          : "Looking it up",
+      downloading: !loading && (download !== null || asking === 0),
+      line: loading ? "Opening it. This takes a few seconds." : "Looking it up",
       onStop: loading ? onStopOpening : download ? onStop : null,
     },
     begin,

@@ -883,14 +883,15 @@ function Progress({
       </div>
     );
   }
-  if (host.getting) return <Getting getting={host.getting} waits={false} />;
+  const coming = host.getting?.downloading === true;
+  if (host.getting && !coming) return <Getting getting={host.getting} waits={false} />;
   const nothing = job.parts.length === 0;
   const stopped = phase === "stopped";
   const done = phase === "done";
   const says = empty
     ? null
     : noModel
-      ? "The voices come with a model. What you wrote is kept."
+      ? `The voices ${coming ? "are downloading" : "come with a model"}. What you wrote is kept.`
       : stopped
         ? run.ready > 0
           ? `${run.ready} of ${run.total} lines are ready.`
@@ -928,7 +929,7 @@ function Progress({
         </span>
         <span className={cn("flex min-w-0", (done || stopped) && "@max-[34rem]/composer:hidden")}>{host.picker}</span>
         {!empty && noModel ? (
-          <button type="button" onClick={onGetVoices} className={cn(PILL, FILLED)}>
+          <button type="button" disabled={coming} onClick={onGetVoices} className={cn(PILL, FILLED)}>
             {host.get}
           </button>
         ) : (

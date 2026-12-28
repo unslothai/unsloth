@@ -9945,6 +9945,7 @@ export const en = {
     },
     announcement: {
       title: "Meet the new side panel",
+      createTitle: "Images, Audio and Video, reimagined",
       learnMore: "Learn more",
       description: "Browse the web, open files and follow each step, right beside your chat.",
       editsTitle: "Review, commit and push",

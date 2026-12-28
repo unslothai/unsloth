@@ -9560,6 +9560,7 @@ export const de = {
     },
     announcement: {
       title: "Die neue Seitenleiste",
+      createTitle: "Bilder, Audio und Video, neu gedacht",
       learnMore: "Mehr erfahren",
       description: "Im Web surfen, Dateien öffnen und jeden Schritt verfolgen, direkt neben dem Chat.",
       editsTitle: "Prüfen, committen und pushen",

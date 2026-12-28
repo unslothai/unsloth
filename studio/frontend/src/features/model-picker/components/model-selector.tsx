@@ -219,7 +219,7 @@ function ModelSelectorTrigger({
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
             <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span className="min-w-0 truncate">{triggerTitle}</span>
+              <span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
             {subtitle && (
               <span

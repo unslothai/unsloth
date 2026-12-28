@@ -166,6 +166,9 @@ import {
   COMPOSER_NOTE,
   COMPOSER_ROW,
   COMPOSER_RUN,
+  NARROW_HIDDEN,
+  RUN_AWAY,
+  PHONE_HIDDEN,
   COMPOSER_STOP,
   keepPlace,
   ComposerChip,
@@ -339,7 +342,7 @@ import {
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
-import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
+import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
@@ -4438,7 +4441,7 @@ export function ImagesPage({
   const pendingLoadEntries = useRef<StagedDownloadEntry[] | null>(null);
   const stagedPlan = useRef<"download" | { token: number } | null>(null);
 
-  const { stage, progress: stagedProgress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       if (stagedPlan.current === "download") {
@@ -4486,7 +4489,6 @@ export function ImagesPage({
       startQueuedDownload();
     },
   });
-  usePickToastProgress(pickToast, stagedProgress);
 
   function planKey(entries: StagedDownloadEntry[]) {
     return JSON.stringify(
@@ -4523,7 +4525,8 @@ export function ImagesPage({
     }
     if (entries) {
       stagedPlan.current = { token: pending.token };
-      pickToast.setPhase(pending.toastId, "downloading", stage(entries));
+      stage(entries);
+      pickToast.setPhase(pending.toastId, "downloading");
     } else if (!active) {
       stagedLoadDeferred.current = true;
       pickToast.setPhase(pending.toastId, "ready");
@@ -4760,9 +4763,10 @@ export function ImagesPage({
             const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
-              pickToast.setPhase(pickToastId, "downloading", stage(entries), downloadName);
+              stage(entries);
+              pickToast.setPhase(pickToastId, "downloading", downloadName);
             } else {
-              pickToast.setPhase(pickToastId, "queued", undefined, downloadName);
+              pickToast.setPhase(pickToastId, "queued", downloadName);
             }
           }
           return true;
@@ -6952,7 +6956,11 @@ export function ImagesPage({
         : 1;
   const choosing = noModel && !pickInFlight;
   const modelPicker = (
-    <ComposerModel choosing={choosing}>
+    <ComposerModel
+      choosing={choosing}
+      loading={busy === "loading"}
+      className={busy === "generating" ? NARROW_HIDDEN : undefined}
+    >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
@@ -6971,7 +6979,7 @@ export function ImagesPage({
         loaded={busy === "unloading" ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
         task={IMAGE_GEN_TASKS}
@@ -6998,7 +7006,7 @@ export function ImagesPage({
               className={COMPOSER_STOP}
               onClick={() => void handleCancelLoad()}
             >
-              Cancel load
+              <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
             </Button>
           </TooltipTrigger>
           <TooltipContent>Stop loading this model</TooltipContent>
@@ -7894,24 +7902,24 @@ export function ImagesPage({
                       needs={missingPicture && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
                     />
                     {workflow === "transform" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
-                        Strength {Math.round(strength * 100)}%
+                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" short="text-narrow" popover={strengthControls}>
+                        <span data-chip-unit={true}>Strength </span>{Math.round(strength * 100)}%
                       </ComposerChip>
                     ) : workflow === "extend" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" popover={extendControls}>
-                        Grow by {extendPct}%
+                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" short="text-narrow" popover={extendControls}>
+                        <span data-chip-unit={true}>Grow by </span>{extendPct}%
                       </ComposerChip>
                     ) : workflow === "upscale" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
+                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" short="text-narrow" popover={upscaleControls}>
                         {upscaleFactor}×
                         {upscaled && (
-                          <span className="ml-1.5 font-normal text-muted-foreground">
+                          <span data-chip-unit={true} className="ml-1.5 font-normal text-muted-foreground">
                             {upscaled.width} × {upscaled.height}
                           </span>
                         )}
                       </ComposerChip>
                     ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
-                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizeControls}>
+                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" short={aspect === "custom" ? "icon" : "icon-narrow"} popover={sizeControls}>
                         {aspect === "custom" ? `${width} × ${height}` : portrait ? aspect.split(":").reverse().join(":") : aspect}
                       </ComposerChip>
                     )}
@@ -7952,8 +7960,8 @@ export function ImagesPage({
                     </span>
                   )}
                   {modelPicker}
-                  <div className={COMPOSER_RUN}>
-                    <DictateButton active={active} />
+                  <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
+                    <DictateButton active={active} className={PHONE_HIDDEN} />
                     {busy === "generating" ? (
                       /* Replaces Generate while a run is in flight. Every workflow funnels through the same
                          handler, so one control stops all of them. */
@@ -7982,13 +7990,14 @@ export function ImagesPage({
                             <TooltipTrigger asChild={true}>
                               <Button
                                 type="button"
+                                aria-label="Reapply"
                                 className={COMPOSER_STOP}
                                 variant="secondary"
                                 disabled={busy !== null}
                                 onClick={handleReapply}
                               >
                                 <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
-                                Reapply
+                                <span className={PHONE_HIDDEN}>Reapply</span>
                                 {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                               </Button>
                             </TooltipTrigger>

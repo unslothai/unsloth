@@ -50,6 +50,8 @@ export interface Run {
 }
 
 export const MAIN_FIELD = "audio-prompt";
+/** Text that does not fit wraps out of sight. */
+const WHOLE_OR_HIDDEN = "flex h-5 flex-wrap overflow-hidden leading-5";
 
 export interface BoxFrame {
   picker: ReactNode;
@@ -126,17 +128,19 @@ export function Box({
             />
           )
         )}
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 @max-[19rem]/composer:-mx-1 @max-[19rem]/composer:gap-1">
           {left}
           <span
             className={cn(
-              "min-w-0 flex-1 truncate px-1.5 text-ui-13 tabular-nums text-muted-foreground",
-              left && "text-right",
-              !run.making && "@max-[34rem]/composer:px-0",
+              "min-w-0 flex-1 px-1.5 text-ui-13 tabular-nums text-muted-foreground",
+              run.making
+                ? "truncate"
+                : cn(WHOLE_OR_HIDDEN, "@max-[34rem]/composer:px-0"),
+              left && "justify-end text-right",
             )}
           >
-            <span role="status">{run.making?.status}</span>
-            {!run.making && <span className="@max-[34rem]/composer:hidden">{note}</span>}
+            <span role="status" className="h-5">{run.making?.status}</span>
+            {!run.making && <span className="whitespace-nowrap @max-[34rem]/composer:hidden">{note}</span>}
           </span>
           <span className={cn("flex min-w-0", run.making && "@max-[34rem]/composer:hidden")}>
             {picker}
@@ -253,9 +257,19 @@ function Ask({
   );
 }
 
+/** Downloads show in the Downloads box. */
 export function Getting({ getting, waits }: { getting: GettingReady; waits: boolean }) {
+  if (getting.opening || getting.since === 0) return <Opening getting={getting} waits={waits} />;
+  if (!waits && getting.downloading) return null;
+  return (
+    <p role="status" className="px-1.5 text-pretty text-ui-14 text-muted-foreground">
+      {waits ? "Yours starts by itself when the model is ready." : `${getting.line}…`}
+    </p>
+  );
+}
+
+function Opening({ getting, waits }: { getting: GettingReady; waits: boolean }) {
   const stop = useTakesFocus<HTMLButtonElement>();
-  const share = getting.opening ? null : getting.share;
   const name = modelLabel(getting.id);
   const then = waits ? "Then yours starts by itself." : null;
   return (
@@ -265,8 +279,7 @@ export function Getting({ getting, waits }: { getting: GettingReady; waits: bool
           <p className="truncate text-ui-15 font-medium">
             {name ? (
               <>
-                {getting.opening ? "Opening" : "Getting"}{" "}
-                <span translate="no">{name}</span>
+                Opening <span translate="no">{name}</span>
               </>
             ) : (
               getting.line
@@ -277,7 +290,7 @@ export function Getting({ getting, waits }: { getting: GettingReady; waits: bool
             className="truncate text-ui-13 tabular-nums text-muted-foreground"
           >
             {[
-              name && (getting.opening ? "This takes a few seconds." : `${getting.line}.`),
+              name && "This takes a few seconds.",
               then,
             ]
               .filter(Boolean)
@@ -298,16 +311,9 @@ export function Getting({ getting, waits }: { getting: GettingReady; waits: bool
       <div
         role="progressbar"
         aria-label="Getting the model ready"
-        aria-valuenow={share === null ? undefined : Math.round(share * 100)}
         className="h-1 overflow-hidden rounded-full bg-wash-8"
       >
-        <div
-          className={cn(
-            "h-full rounded-full bg-primary transition-[width] duration-500",
-            share === null && "simple-shimmer w-full!",
-          )}
-          style={{ width: `${Math.max(2, (share ?? 1) * 100)}%` }}
-        />
+        <div className="simple-shimmer h-full rounded-full bg-primary" />
       </div>
     </div>
   );

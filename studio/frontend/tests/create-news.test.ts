@@ -9,7 +9,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Seen = typeof import("../src/features/create/news-seen.ts");
 
-test("what's new starts with the page's own card, once per account, and never for someone new", () => {
+test("what's new starts with the page's own card, once per account", () => {
   const stored = new Map<string, string>();
   let account = "ann";
   const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -21,8 +21,9 @@ test("what's new starts with the page's own card, once per account, and never fo
   try {
     const { newsOrder, markNewsSeen, readNewsSeen, skipNews } = loadWithStubs<Seen>(
       new URL("../src/features/create/news-seen.ts", import.meta.url),
-      { "@/lib/account-transition": { browserAccountKey: () => account } },
+      { react: { useSyncExternalStore: () => false }, "@/lib/account-transition": { browserAccountKey: () => account } },
     );
+    assert.deepEqual(newsOrder("images"), ["images", "audio", "video"]);
     assert.deepEqual(newsOrder("video"), ["video", "images", "audio"]);
     markNewsSeen("audio");
     markNewsSeen("images");
@@ -36,11 +37,11 @@ test("what's new starts with the page's own card, once per account, and never fo
     for (const key of stored.keys())
       assert.ok(ACCOUNT_KEYED_PREFIXES.some((prefix) => key.startsWith(prefix)), key);
     skipNews();
-    assert.deepEqual(readNewsSeen(), ["images", "video", "audio"]);
+    assert.deepEqual(readNewsSeen(), ["images", "audio", "video"]);
     storage.getItem = () => {
       throw new Error("blocked");
     };
-    assert.deepEqual(readNewsSeen(), ["images", "video", "audio"]);
+    assert.deepEqual(readNewsSeen(), ["images", "audio", "video"]);
   } finally {
     if (before) Object.defineProperty(globalThis, "localStorage", before);
     else Reflect.deleteProperty(globalThis, "localStorage");

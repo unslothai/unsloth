@@ -135,7 +135,7 @@ interface Shared {
 
 export interface Listener {
   ready: boolean;
-  arriving: string | null;
+  arriving: boolean;
   onGet: () => void;
 }
 
@@ -180,7 +180,7 @@ function ListenForMe({
   const start = useListening({ transcriber, source, listener, empty });
   if (transcriber.transcribing) return null;
   if (!ready && arriving)
-    return <span role="status">{`Getting a model that listens. ${arriving}`}</span>;
+    return <span role="status">Getting a model that listens.</span>;
   if (!ready)
     return (
       <span>
@@ -435,8 +435,7 @@ export function EditBox({
                 role="status"
                 className="px-1.5 text-pretty text-ui-13 text-muted-foreground"
               >
-                {transcriber.error ||
-                  `Getting a model that listens. ${listener.arriving}`}
+                {transcriber.error || "Getting a model that listens."}
               </p>
             )}
           </div>
@@ -561,7 +560,7 @@ function ListenChip({
           ? "Listens to the recording and writes it down"
           : "Gets a model that listens first"
       }
-      disabled={!listener.ready && listener.arriving !== null}
+      disabled={!listener.ready && listener.arriving}
       onClick={() => {
         if (listener.ready) onStart();
         start();
@@ -812,7 +811,7 @@ export function LyricsChip({ lyrics }: { lyrics: Lyrics }) {
       aria-label="Lyrics"
       title={lyrics.shown ? "Leave the lyrics out" : "Write the lyrics"}
       onClick={lyrics.toggle}
-      className={BARE.narrow}
+      className={BARE.middle}
     >
       <HugeiconsIcon icon={TextAlignLeft01Icon} strokeWidth={1.75} />
       <span>Lyrics</span>
@@ -972,7 +971,7 @@ export function VoiceChip({
     <Chip
       label={`Voice, ${voice.name ?? "its own"}`}
       content={voice.list}
-      className={cn("shrink-4 pl-1.5", tight || !voice.name ? BARE.phone : BARE.small)}
+      className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink-0", tight || !voice.name ? BARE.phone : BARE.small)}
     >
       <Voice name={voice.name} size={26} />
       <span className="min-w-0 max-w-40 truncate @max-[25rem]/composer:max-w-18">

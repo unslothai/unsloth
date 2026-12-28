@@ -2,6 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+from datetime import datetime
+from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
@@ -246,7 +249,12 @@ def test_unknown_and_unsafe_ids_have_no_speakers_to_name():
         assert gallery.set_speaker_names(transcript_id, {"S01": "x"}) is None
 
 
-def test_other_orders_page_through_the_whole_list():
+def test_other_orders_page_through_the_whole_list(monkeypatch):
+    # Windows' clock gives quick saves the same time.
+    ticks = count(1)
+    clock = SimpleNamespace(now = lambda tz: datetime.fromtimestamp(next(ticks), tz))
+    monkeypatch.setattr(gallery, "datetime", clock)
+
     def add(title, seconds):
         return gallery.save({"text": "x", "model": "tiny", "duration": seconds}, title)["id"]
 

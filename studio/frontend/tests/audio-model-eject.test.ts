@@ -18,8 +18,10 @@ test("Audio exposes the shared picker eject action only while idle", () => {
   assert.match(source, /const handleEject = useCallback\(\(\) => \{\s*if \(busy !== null\) \{/);
   assert.match(
     source,
-    /loaded=\{\s*mode === "transcribe" \? sttReady : modelFits && gettingHere === null\s*\}/,
+    /const modelOpen =\s*mode === "transcribe" \? sttReady : modelFits && gettingHere === null;/,
   );
+  assert.match(source, /loaded=\{modelOpen\}/);
+  assert.match(source, /modelOpen && "\[&>span\[data-empty\]\]:hidden"/, "an open model has no arrow");
 });
 
 test("Speak eject unloads the live main model and cancels stale auto-load", () => {

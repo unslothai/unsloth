@@ -195,7 +195,7 @@ import { StoryStage, type StoryWay } from "./story/story-stage";
 import { storyModelIs } from "./story/story-run";
 import { looksLikeStory } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
-import { type GettingReady, downloadLine, modelLabel, useGettingReady } from "./records/getting-ready";
+import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
 import { Box, type BoxFrame, MAIN_FIELD } from "./simple/box";
 import type { Waiting } from "./simple/clip-list";
 import {
@@ -2181,6 +2181,8 @@ export function AudioPage({
               : usual && !starterSizeKnown(usual)
                 ? usual
                 : null));
+  const modelOpen =
+    mode === "transcribe" ? sttReady : modelFits && gettingHere === null;
   const modelSelector = (
     <ModelSelector
       triggerDataTour="audio-model"
@@ -2216,9 +2218,7 @@ export function AudioPage({
       loadedGgufVariantOverride={
         mode === "speak" ? speakLoaded.variant : undefined
       }
-      loaded={
-        mode === "transcribe" ? sttReady : modelFits && gettingHere === null
-      }
+      loaded={modelOpen}
       value={simpleModel ?? ""}
       onValueChange={pickSimple}
       onEject={
@@ -2236,7 +2236,8 @@ export function AudioPage({
       variant="ghost"
       className={cn(
         COMPOSER_MODEL,
-        "@min-[34rem]/composer:max-w-64! @max-[30rem]/composer:max-w-52! [&_.font-heading.text-ui-16]:font-sans! [&_.font-heading.text-ui-16]:text-ui-14! [&_svg]:size-4!",
+        "[&_.font-heading.text-ui-16]:font-sans! [&_.font-heading.text-ui-16]:text-ui-14! @max-[19rem]/composer:[&_.font-heading.text-ui-16]:text-ui-13! @max-[17rem]/composer:[&>span[data-empty]]:hidden [&_svg]:size-4!",
+        modelOpen && "[&>span[data-empty]]:hidden",
       )}
       rowNote={(id) => starters.find((one) => one.id.toLowerCase() === id.toLowerCase())?.title}
       leadIds={starters.map(({ id }) => id)}
@@ -2444,15 +2445,8 @@ export function AudioPage({
     id: sttFetch.repoId,
     since: sttFetch.since,
     opening: false,
-    share: sttFetch.total > 0 ? Math.min(1, sttFetch.done / sttFetch.total) : 0,
-    line: downloadLine({
-      downloadedBytes: sttFetch.done,
-      totalBytes: sttFetch.total,
-      etaSeconds:
-        ((sttFetch.total - sttFetch.done) * (Date.now() - sttFetch.since)) /
-        1000 /
-        Math.max(1, sttFetch.done),
-    }),
+    downloading: true,
+    line: "Looking it up",
     onStop: () => {
       setAsk("transcribe", null);
       stopSttFetch();
@@ -2516,7 +2510,7 @@ export function AudioPage({
             id: null,
             since: 0,
             opening: false,
-            share: null,
+            downloading: false,
             line: `${modelLabel(itsTurn)} opens ${busy === "generating" ? "after this clip" : busy === "transcribing" ? "once this is written down" : "next"}`,
             onStop: () => {
               setLater(null);
@@ -2530,7 +2524,7 @@ export function AudioPage({
             id: null,
             since: 0,
             opening: false,
-            share: null,
+            downloading: false,
             line: otherFirst
               ? "Waiting for the other download"
               : clipFirst
@@ -2861,6 +2855,7 @@ export function AudioPage({
             : changingSong
               ? { handle: music.sourceHandle, voices: false, empty: musicDraftEdit.source === null }
               : null;
+  const longName = simpleModel !== null && pickLabel(audioModelLabel(simpleModel)).length > 9;
   const sideSwitch = <SideSwitch tool={toolKey} onPick={turnTo} />;
   const genderPick = (className: string) =>
     job === "design" && (
@@ -2885,7 +2880,7 @@ export function AudioPage({
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) ? BARE.middle : BARE.narrow}
+          className={pairOf(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}
@@ -2938,7 +2933,7 @@ export function AudioPage({
               tight={speechHint !== null || saysHow || connection !== null} />}
             <StartChips
               hint={speechHint}
-              tight={marks.toggle !== null || saysHow}
+              tight={marks.toggle !== null || saysHow || longName}
               onStory={() => setStoryOpen("story")}
               onPodcast={() => setStoryOpen("podcast")}
               onSong={singThis}

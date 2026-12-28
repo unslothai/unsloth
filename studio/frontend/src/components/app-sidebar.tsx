@@ -3294,6 +3294,7 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.imagesDescription"),
       active: onPage("images") && !allFavorites,
       onClick: () => {
@@ -3339,6 +3340,7 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.videoDescription"),
       active: onPage("video") && !allFavorites,
       onClick: () => {
@@ -3353,6 +3355,7 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.audioDescription"),
       active: onPage("audio") && !allFavorites,
       onClick: () => {

@@ -9498,6 +9498,7 @@ export const ptBR = {
     },
     announcement: {
       title: "Conheça o novo painel lateral",
+      createTitle: "Imagens, áudio e vídeo, reinventados",
       learnMore: "Saiba mais",
       description: "Navegue na web, abra arquivos e acompanhe cada etapa, bem ao lado do chat.",
       editsTitle: "Revise, faça commit e push",

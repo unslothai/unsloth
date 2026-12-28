@@ -72,3 +72,11 @@ test("a video's time is at the foot of its tile, clear of the star and the butto
   assert.match(foot, /absolute bottom-2 left-3\.5/);
   assert.equal(source.match(/clockText\(seconds\)/g)?.length, 1);
 });
+
+test("on a phone the composer keeps one row of buttons", () => {
+  const composer = read("features/create/composer.tsx");
+  assert.match(composer, /COMPOSER_ROW =\s*"[^"]*@max-\[44rem\]\/composer:grid /);
+  assert.doesNotMatch(read("features/create/create.css"), /\.create-chips[^}]*flex-basis: 100%/);
+  for (const page of ["images/images-page.tsx", "video/video-page.tsx"])
+    assert.match(read(`features/${page}`), /<DictateButton [^>]*className=\{PHONE_HIDDEN\}/, page);
+});

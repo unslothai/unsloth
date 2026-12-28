@@ -9934,6 +9934,7 @@ export const nl = {
     },
     announcement: {
       title: "Maak kennis met het nieuwe zijpaneel",
+      createTitle: "Afbeeldingen, audio en video, opnieuw bedacht",
       learnMore: "Meer informatie",
       description: "Surf op het web, open bestanden en volg elke stap, direct naast je chat.",
       editsTitle: "Bekijk, commit en push",

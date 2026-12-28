@@ -9706,6 +9706,7 @@ export const sv = {
     },
     announcement: {
       title: "Möt den nya sidopanelen",
+      createTitle: "Bilder, ljud och video, helt nytänkta",
       learnMore: "Läs mer",
       description: "Surfa på webben, öppna filer och följ varje steg, precis bredvid chatten.",
       editsTitle: "Granska, committa och pusha",

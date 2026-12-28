@@ -164,7 +164,7 @@ export function SimpleVoices({
               aria-label="What the voices say"
               className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground/60"
             />
-            {picker}
+            <span className="flex max-w-1/2 min-w-0">{picker}</span>
           </div>
           {filters.length > 1 && (
             <div role="group" aria-label="Show" className="flex flex-wrap gap-1.5 max-sm:[&>button]:px-3">

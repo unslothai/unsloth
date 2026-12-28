@@ -221,8 +221,8 @@ test("a page's own suggestions lead the shared model list", () => {
 
 test("the bottom of the box is one row, and nothing is written for you", () => {
   const box = read("simple/box.tsx");
-  const row = box.slice(box.indexOf("{left}") - 80, box.indexOf('id="simple-why"'));
-  assert.match(row, /<div className="flex min-w-0 items-center gap-1\.5">/);
+  const row = box.slice(box.lastIndexOf("<div", box.indexOf("{left}")), box.indexOf('id="simple-why"'));
+  assert.match(row, /^<div className="flex min-w-0 items-center gap-1\.5[ "]/);
   assert.doesNotMatch(row, /flex-wrap|basis-full/);
   assert.match(row, /<RunArrow\s*label=\{run\.verb\}/);
   assert.doesNotMatch(read("simple/tool-boxes.tsx"), /suggestSounds|Starts\b/);

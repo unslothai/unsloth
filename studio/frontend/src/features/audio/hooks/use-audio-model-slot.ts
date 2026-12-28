@@ -730,7 +730,6 @@ export function useAudioModelSlot({
     stage: stageTtsDownload,
     cancel: cancelTtsDownload,
     remaining: ttsDownloads,
-    progress: ttsDownloadProgress,
   } = useStagedDownload({
     scopeId: "audio",
     onReady: () => {
@@ -1409,11 +1408,7 @@ export function useAudioModelSlot({
     [pickModelVariant],
   );
 
-  const downloading = ttsDownloads?.[0]?.repoId ?? null;
-  const ttsDownload = useMemo(
-    () => downloading ? { repoId: downloading, progress: ttsDownloadProgress } : null,
-    [downloading, ttsDownloadProgress],
-  );
+  const ttsDownload = ttsDownloads?.[0]?.repoId ?? null;
 
   return {
     replayQueuedTtsPick,
