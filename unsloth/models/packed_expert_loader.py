@@ -719,8 +719,7 @@ def _transformers_joins_experts(model, stack) -> bool:
 
 
 def _transformers_scales_experts() -> bool:
-    """Before 5.13 transformers joins the bare FP8 codes without their scales; 5.13 and 5.14 fail for models without
-    a base prefix."""
+    """Before 5.13 transformers joins bare FP8 codes without their scales; 5.13 and 5.14 fail without a base prefix."""
     import transformers
     from packaging.version import Version
 
