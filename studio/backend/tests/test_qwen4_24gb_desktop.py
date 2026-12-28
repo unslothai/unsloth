@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import _launch_plan_harness as H
 import pytest
 from core.inference import llama_cpp as lc
@@ -32,6 +34,9 @@ BY_HAND = {
     "ubatch1536": {"extra_args": ["--ubatch-size", "1536"]},
 }
 FREE = (20992, 21504, 22200, 22528, 22600)
+GRID = list(
+    itertools.product(CARDS, (False, True), ("32768", "65536", "98304"), (22200, 22600, 24080))
+)
 
 
 @pytest.fixture(scope = "module")
@@ -49,9 +54,12 @@ def plans(tmp_path_factory):
     profiles["3090_low_typed"] = card("3090", 22200, extra_args = ["--fit-target", "1100"])
     profiles["3090_64k"] = card("3090", 21000)
     profiles["3090_free_64k"] = card("3090", 24080, extra_args = ["-c", "65536"])
-    for ctx in ("65536", "98304"):
-        given = ["-c", ctx]
-        profiles[f"3090_wsl_{ctx}"] = card("3090", 24080, wsl = True, extra_args = given)
+    for n, wsl, ctx, free in GRID:
+        given = {"wsl": wsl, "extra_args": ["-c", ctx]}
+        profiles[f"grid_{n}_{wsl}_{ctx}_{free}"] = card(n, free, **given)
+    for target in ("1100", "1500"):
+        given = ["-c", "65536", "--fit-target", target]
+        profiles[f"3090_wsl_{target}"] = card("3090", 24080, wsl = True, extra_args = given)
     profiles["4090_64k"] = card("4090", 21000)
     profiles["4090_wsl"] = card("4090", 22200, wsl = True)
     profiles["3090_wsl"] = card("3090", 22200, wsl = True)
@@ -116,12 +124,21 @@ def test_a_free_3090_gets_the_reserve_with_65536_tokens(plans):
     assert "LLAMA_DFLASH2_P_CUM" in _env(row)
 
 
-def test_a_free_3090_in_wsl2_gets_the_longer_drafts_only_with_the_reserve(plans):
-    for ctx, target, drafts in (("65536", "1024", "3"), ("98304", "1344", "7")):
-        row = plans[f"3090_wsl_{ctx}"]
+@pytest.mark.parametrize("n, wsl, ctx, free", GRID)
+def test_no_launch_has_the_longer_drafts_without_the_reserve(plans, n, wsl, ctx, free):
+    row = plans[f"grid_{n}_{wsl}_{ctx}_{free}"]
+    more = free > 22528 or (n == "4090" and not wsl)
+    assert ("LLAMA_DFLASH2_P_CUM" in _env(row)) == more
+    assert H.flag(row[2], "--spec-draft-n-max") == ("7" if more else "3")
+    assert H.flag(row[2], "--fit-target") == ("1344" if more else "1024")
+    assert _env(row).get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB") == ("448" if more else None)
+
+
+def test_a_typed_target_in_wsl2_stays_and_limits_the_drafts(plans):
+    for target, drafts in (("1100", "3"), ("1500", "7")):
+        row = plans[f"3090_wsl_{target}"]
         assert H.flag(row[2], "--fit-target") == target
         assert H.flag(row[2], "--spec-draft-n-max") == drafts
-        assert ("LLAMA_DFLASH2_P_CUM" in _env(row)) == (drafts == "7")
 
 
 def test_what_the_user_set_stays(plans):
