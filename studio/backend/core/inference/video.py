@@ -23642,6 +23642,7 @@ class VideoBackend:
                 "model_kind": None,
                 "engine": None,
                 "gguf_variant": None,
+                "gguf_filename": None,
                 "offload_policy": None,
                 "vae_tiling": False,
                 "memory_mode": None,
@@ -23710,6 +23711,7 @@ class VideoBackend:
                 if state.kind == "gguf" and state.gguf_filename
                 else None
             ),
+            "gguf_filename": state.gguf_filename,
             "offload_policy": state.offload_policy,
             "vae_tiling": state.vae_tiling,
             "memory_mode": state.memory_mode,

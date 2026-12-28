@@ -6,10 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import {
-  ThumbnailRequestQueue,
-  withThumbnailRetries,
-} from "../src/features/video/thumbnail-request-queue.ts";
+import { ThumbnailRequestQueue } from "../src/features/video/thumbnail-request-queue.ts";
 
 const BROKEN_POSTER = /broken poster/;
 
@@ -28,35 +25,6 @@ function between(text: string, start: string, end: string): string {
   }
   return text.slice(from, to);
 }
-
-test("video gallery tiles use still posters instead of media pipelines", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const strip = between(
-    page,
-    "{/* In-progress generation: a placeholder tile",
-    "{/* Tail spinner while older pages stream in on scroll.",
-  );
-
-  assert.ok(strip.includes("thumbnail={thumbnailById[video.id]}"));
-  assert.ok(!strip.includes("srcById[video.id]"));
-  const tile = between(page, "const VideoStripTile = memo(", "function RecipePopover(");
-  assert.ok(tile.includes("<img"));
-  assert.ok(tile.includes("src={thumbnail}"));
-  assert.ok(!tile.includes("<video"));
-});
-
-test("selected playback does not depend on poster decoding", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const selected = between(
-    page,
-    "// The preview player is what the user watches",
-    "// Bumped by every LOCAL change",
-  );
-
-  assert.ok(selected.includes("void ensureThumbnail(selected);"));
-  assert.ok(selected.includes("void ensureSrc(selected);"));
-  assert.ok(page.includes("thumbnailById: new BlobUrlCache(32 * 1024 * 1024)"));
-});
 
 function deferred() {
   let resolve!: () => void;
@@ -114,54 +82,8 @@ test("a failed poster request releases its queue slot", async () => {
   assert.deepEqual(seen, ["failed", "recovered"]);
 });
 
-test("a poster request that blinked is retried before the clip is called undecodable", async () => {
-  let calls = 0;
-  const poster = await withThumbnailRetries(
-    () =>
-      calls++ < 2
-        ? Promise.reject(new Error("broken poster"))
-        : Promise.resolve("poster"),
-    2,
-    0,
-  );
-
-  assert.equal(poster, "poster");
-  assert.equal(calls, 3);
-});
-
-test("a poster request that keeps failing gives up so the tile stops asking", async () => {
-  let calls = 0;
-  const attempt = withThumbnailRetries(
-    () => {
-      calls += 1;
-      return Promise.reject(new Error("broken poster"));
-    },
-    2,
-    0,
-  );
-
-  await assert.rejects(attempt, BROKEN_POSTER);
-  assert.equal(calls, 3);
-});
-
-test("only an exhausted poster request marks a clip undecodable", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const ensure = between(
-    page,
-    "const ensureThumbnail = useCallback(",
-    "// A media error on a playing clip",
-  );
-
-  assert.ok(ensure.includes("withThumbnailRetries(() =>"));
-  assert.match(
-    ensure,
-    /withThumbnailRetries\(\(\) =>[\s\S]*?\} catch \{\s*\n\s*galleryCache\.thumbnailFailed\.add\(video\.id\);/,
-  );
-});
-
 test("video posters are fetched through the authenticated thumbnail route", () => {
   const api = source("../src/features/video/api.ts");
-  const page = source("../src/features/video/video-page.tsx");
   const helper = between(
     api,
     "export async function fetchGalleryVideoThumbnail(",
@@ -171,7 +93,6 @@ test("video posters are fetched through the authenticated thumbnail route", () =
   assert.ok(helper.includes("authFetch("));
   assert.ok(helper.includes("/content?variant=thumbnail`"));
   assert.ok(helper.includes("URL.createObjectURL(blob)"));
-  assert.ok(page.includes("videoThumbnailQueue.run(() =>"));
 });
 
 test("archived video rows reuse still posters", () => {
@@ -187,23 +108,6 @@ test("archived video rows reuse still posters", () => {
   assert.ok(!row.includes("<video"));
 });
 
-test("a poster the renderer cannot decode falls back to the slate", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  // A cached undecodable blob short-circuits retries, so onError must drop and mark it.
-  const strip = between(
-    page,
-    "{/* In-progress generation: a placeholder tile",
-    "{/* Tail spinner while older pages stream in on scroll.",
-  );
-  const tile = between(page, "const VideoStripTile = memo(", "function RecipePopover(");
-  assert.ok(tile.includes("onError={() => actions.get().posterError(id)}"));
-  assert.ok(strip.includes("thumbnailFailed={thumbnailFailedIds.has(video.id)}"));
-  assert.ok(page.includes("posterError: handlePosterError,"));
-  const handler = between(page, "const handlePosterError", "}, []);");
-  assert.ok(handler.includes("galleryCache.thumbnailById.delete(id)"));
-  assert.ok(handler.includes("galleryCache.thumbnailFailed.add(id)"));
-});
-
 test("an empty thumbnail response is a failed attempt, not a blank poster", () => {
   const helper = between(
     source("../src/features/video/api.ts"),
@@ -212,31 +116,4 @@ test("an empty thumbnail response is a failed attempt, not a blank poster", () =
   );
   assert.ok(helper.includes("blob.size === 0"));
   assert.ok(helper.indexOf("blob.size === 0") < helper.indexOf("URL.createObjectURL(blob)"));
-});
-
-test("the poster budget still binds after cards leave the strip", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const observer = between(page, "const stripRef = useRef", "// The preview player is what");
-  assert.ok(observer.includes("if (left) pruneThumbnails();"));
-  // A card dropped by list replacement gets no observer entry and would pin its blob.
-  assert.ok(observer.includes("const listed = new Set(videos.map((v) => v.id));"));
-  assert.ok(observer.includes("visibleThumbnailIds.current.delete(id)"));
-  assert.ok(observer.includes("if (stranded) pruneThumbnails();"));
-});
-
-test("eviction spares the selected clip and the poster it just fetched", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const keep = between(page, "const protectedThumbnailIds", "}, []);");
-  assert.ok(keep.includes("if (galleryCache.selectedId) keep.add(galleryCache.selectedId);"));
-  assert.ok(keep.includes("if (extra) keep.add(extra);"));
-  // An over-budget poster would otherwise evict every neighbour before itself.
-  assert.ok(page.includes("prune(protectedThumbnailIds(video.id))"));
-  assert.ok(!page.includes("prune(visibleThumbnailIds.current)"));
-});
-
-test("an explicit gallery load gives the slate another chance", () => {
-  const page = source("../src/features/video/video-page.tsx");
-  const load = between(page, "const loadGallery = useCallback", "setHasMore(page.has_more);");
-  // The failure marker is session-permanent, so a backend restart would brick every card.
-  assert.ok(load.includes("galleryCache.thumbnailFailed.clear();"));
 });

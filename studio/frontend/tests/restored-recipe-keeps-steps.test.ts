@@ -304,6 +304,7 @@ function video() {
     modelSeeded: { current: true },
     familySeeded: { current: true },
     resolutionChosen: { current: true },
+    resolutionIntentRef: { current: [832, 480] },
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
     prevLoadedModelRef: { current: null },
@@ -318,8 +319,12 @@ function video() {
     clipTextEncoderPrecisionSelection: () => null,
     restoredClipDuration: () => null,
     explicitFamily: () => undefined,
-    defaultsKeyFor: (id: string) => id,
-    defaultsFor: (id: string) => (id.includes("wan") ? WAN : LTX),
+    videoDefaultsKeyFor: (id: string) => id,
+    videoDefaultsFor: (id: string) => (id.includes("wan") ? WAN : LTX),
+    residentSteps: null,
+    residentGuidance: null,
+    formSettings: { current: null },
+    sameSettings: () => true,
     closestDurationIndex: (options: { seconds: number }[], seconds: number) =>
       options.findIndex((o) => o.seconds === options.reduce((a, b) =>
         Math.abs(b.seconds - seconds) < Math.abs(a.seconds - seconds) ? b : a).seconds),

@@ -5,8 +5,7 @@ import type { CSSProperties } from "react";
 import { useUiSpaceScale } from "./use-ui-space-scale";
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
-/** Below this the sliders and their value pills collide. */
-export const MEDIA_RAIL_WIDTH_MIN = 320;
+export const MEDIA_RAIL_WIDTH_MIN = 300;
 export const MEDIA_RAIL_WIDTH_MAX = 760;
 
 const stores = {
@@ -14,21 +13,21 @@ const stores = {
     key: "images_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: 408,
+    fallback: 376,
     maxViewportFraction: 0.6,
   }),
   video: createPanelWidthStore({
     key: "video_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: 408,
+    fallback: 376,
     maxViewportFraction: 0.6,
   }),
   audio: createPanelWidthStore({
     key: "audio_rail_width",
     min: MEDIA_RAIL_WIDTH_MIN,
     max: MEDIA_RAIL_WIDTH_MAX,
-    fallback: 408,
+    fallback: 376,
     maxViewportFraction: 0.6,
   }),
 };

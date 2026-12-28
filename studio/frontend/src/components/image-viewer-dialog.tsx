@@ -11,6 +11,7 @@ import {
   useLibraryFavorite,
   useLibraryFavoritesStore,
 } from "@/features/library";
+import { useLibraryStore } from "@/features/library/store";
 import { useT } from "@/i18n";
 import { asPng } from "@/lib/copy-to-clipboard";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
@@ -88,6 +89,12 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
   const libraryId = image?.libraryId;
   const itemId = typeof libraryId === "string" ? libraryId : ((image && saved.get(image.key)) ?? null);
   const { favorite } = useLibraryFavorite(itemId, open);
+  const listed = useLibraryStore((state) => (itemId ? state.items.find(({ id }) => id === itemId) : undefined));
+  const known = listed !== undefined;
+  useEffect(() => {
+    if (open && itemId && !known) void useLibraryStore.getState().refresh();
+  }, [open, itemId, known]);
+  const givenName = listed && listed.name !== (listed.fileName ?? listed.name) ? listed.name : null;
   const keep = async (): Promise<string> => {
     if (typeof libraryId === "string") return libraryId;
     if (!libraryId) throw new Error("This image has no file to save.");
@@ -194,7 +201,16 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
       <MediaViewer
         open={open}
         onOpenChange={(next) => !next && close()}
-        title={image?.title || t("imageViewer.title")}
+        title={givenName ?? (image?.title || t("imageViewer.title"))}
+        onRename={
+          listed
+            ? (name) =>
+                void useLibraryStore
+                  .getState()
+                  .patchItem(listed.id, { name })
+                  .catch((error: unknown) => toast.error(t("library.toast.renameFailed"), describe(error)))
+            : undefined
+        }
         media={!failed}
         noun="image"
         variant="lightbox"

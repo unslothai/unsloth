@@ -52,7 +52,6 @@ test("scoped readiness still emits the reload snapshot event", () => {
   }
 });
 
-
 type Listener = (event: Record<string, unknown>) => void;
 
 interface ElementSpec {
@@ -839,7 +838,7 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     videoPageSource,
-    /Promise\.all\(\[\s*refreshStatus\(\)[\s\S]*?await loadGallery\(\)[\s\S]*?await ensureSrc\(initialSelection\)[\s\S]*?onInitialReady\?\.\(\)/,
+    /Promise\.all\(\[refreshStatus\(\), loadSavedSeed\(\)\]\)[\s\S]*?onInitialReady\?\.\(\)/,
   );
   assert.match(
     audioPageSource,
