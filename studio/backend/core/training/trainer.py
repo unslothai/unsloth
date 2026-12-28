@@ -3675,7 +3675,7 @@ class UnslothTrainer:
             f"samples={len(dataset)}\n"
         )
 
-        # Up to half a second over is rounding, not lost speech.
+        # Up to half a second over is rounding; the feature extractor truncates it.
         window = getattr(self.tokenizer.feature_extractor, "n_samples", None)
         too_long = 0
 
