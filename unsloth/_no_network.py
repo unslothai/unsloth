@@ -17,8 +17,8 @@ _OFFLINE_ENV_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 
 _PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
-_FOUND = []
-_ONLINE = []
+_FOUND = []  # threads that load offline without having been asked to
+_ONLINE = []  # threads that lacked a file and ask the Hub after all
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
