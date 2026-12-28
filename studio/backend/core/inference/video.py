@@ -1606,32 +1606,16 @@ def _h3_load_schemes(
     return te_scheme, scheme
 
 
-# RX 9060 XT 16 GB, RX 9070 (XT). A 32 GB card uploads straight from the mapped file, which on ROCm costs private memory.
-_H3_RELEASED_RADEON_ARCHS = frozenset({"gfx1200", "gfx1201"})
-_H3_RELEASED_RADEON_GIB = (15.5, 17)
-
-
 def _h3_released_floor_applies(device: Any = None) -> bool:
     """Linux only, as Windows commits mapped model files too. Of the AMD cards only 16 GB ones: an RX 9060 XT was run."""
     import torch
 
-    from utils.paths.path_utils import _is_wsl
-
     from .diffusion_memory import _torch_is_rocm
-    from .rocm_bf16 import _device_gfx_arch
-    from .video_minimax_h3 import h3_host_released_floor_enabled
+    from .video_minimax_h3 import h3_host_released_floor_enabled, h3_radeon_16gb
 
     if not h3_host_released_floor_enabled():
         return False
-    if not _torch_is_rocm(torch):
-        return True
-    ordinal = None if device is None else torch.device(device).index
-    if _is_wsl() or _device_gfx_arch(torch, ordinal) not in _H3_RELEASED_RADEON_ARCHS:
-        return False
-    if ordinal is None:
-        ordinal = torch.cuda.current_device()
-    total = torch.cuda.get_device_properties(ordinal).total_memory
-    return _H3_RELEASED_RADEON_GIB[0] <= total / 1024**3 <= _H3_RELEASED_RADEON_GIB[1]
+    return not _torch_is_rocm(torch) or h3_radeon_16gb(device)
 
 
 def _h3_kept_at_load_gb(card_gb: float) -> Optional[float]:

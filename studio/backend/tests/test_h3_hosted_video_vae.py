@@ -325,7 +325,9 @@ def test_the_hosted_file_gives_the_released_vae(release, tmp_path, dtype):
     assert (a - b).norm() / b.norm() < 0.02
 
 
-@pytest.mark.parametrize("case", ["pinned", "refused", "larger_pc", "nvidia", "no_budget", "off"])
+@pytest.mark.parametrize(
+    "case", ["pinned", "refused", "larger_pc", "nvidia", "other_radeon", "no_budget", "off"]
+)
 def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
     release, tmp_path, monkeypatch, case
 ):
@@ -339,6 +341,7 @@ def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
 
     monkeypatch.setattr(residency, "_on_rocm", lambda: case != "nvidia")
     monkeypatch.setattr(h3, "h3_small_host", lambda: case != "larger_pc")
+    monkeypatch.setattr(h3, "h3_radeon_16gb", lambda: case != "other_radeon")
     monkeypatch.setattr(te, "h3_te_pin_allowed", lambda *_a, **_k: case != "no_budget")
     monkeypatch.setenv("UNSLOTH_H3_VAE_PINNED_SWAP", "0" if case == "off" else "1")
     monkeypatch.setattr(hosted._PinnedRoom, "_ARENA", 1 << 16)

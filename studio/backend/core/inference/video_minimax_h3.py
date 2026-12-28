@@ -327,6 +327,28 @@ def h3_small_host() -> bool:
     )
 
 
+# RX 9060 XT 16 GB, RX 9070 (XT). A 32 GB card uploads straight from the mapped file, which on ROCm costs private memory.
+_H3_RADEON_ARCHS = frozenset({"gfx1200", "gfx1201"})
+_H3_RADEON_GIB = (15.5, 17)
+
+
+def h3_radeon_16gb(device: Any = None) -> bool:
+    """On ROCm only. Without an index in ``device``: the card this thread uses."""
+    import torch
+
+    from utils.paths.path_utils import _is_wsl
+
+    from .rocm_bf16 import _device_gfx_arch
+
+    ordinal = None if device is None else torch.device(device).index
+    if _is_wsl() or _device_gfx_arch(torch, ordinal) not in _H3_RADEON_ARCHS:
+        return False
+    if ordinal is None:
+        ordinal = torch.cuda.current_device()
+    total = torch.cuda.get_device_properties(ordinal).total_memory
+    return _H3_RADEON_GIB[0] <= total / 1024**3 <= _H3_RADEON_GIB[1]
+
+
 def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
     from .video_families import detect_video_family
 

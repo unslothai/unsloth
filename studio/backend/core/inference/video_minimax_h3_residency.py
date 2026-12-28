@@ -1096,8 +1096,25 @@ _MADV_COLD = 20
 
 
 def _small_radeon_pc() -> bool:
-    from .video_minimax_h3 import h3_small_host
-    return _on_rocm() and h3_small_host()
+    from .video_minimax_h3 import h3_radeon_16gb, h3_small_host
+    return _on_rocm() and h3_small_host() and h3_radeon_16gb()
+
+
+def _unchanged_pages(pagemap: Any, leaf: Any) -> bool:
+    """Whether no page of a mapped tensor was written: a merged LoRA leaves private copies, which would go to swap."""
+    import mmap
+
+    import numpy as np
+
+    first = int(leaf.data_ptr()) // mmap.PAGESIZE
+    last = (int(leaf.data_ptr()) + leaf.numel() * leaf.element_size() - 1) // mmap.PAGESIZE
+    pagemap.seek(first * 8)
+    raw = pagemap.read((last - first + 1) * 8)
+    if len(raw) != (last - first + 1) * 8:
+        return False
+    # bit 63 in RAM, 62 in swap, 61 a page of the file
+    state = np.frombuffer(raw, dtype = np.uint64) >> np.uint64(61)
+    return bool(((state == 0) | (state == 5)).all())
 
 
 def cool_mapped_blocks(transformer: Any) -> int:
@@ -1112,12 +1129,14 @@ def cool_mapped_blocks(transformer: Any) -> int:
     if cool is None:
         return 0
     _top, blocks = h3_offload_groups(transformer)
-    return sum(
-        cool(leaf)
-        for group in blocks
-        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
-        for leaf in _host_leaves(host)
-    )
+    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+        return sum(
+            cool(leaf)
+            for group in blocks
+            for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+            for leaf in _host_leaves(host)
+            if _unchanged_pages(pagemap, leaf)
+        )
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:

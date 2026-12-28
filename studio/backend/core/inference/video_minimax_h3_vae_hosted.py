@@ -131,15 +131,14 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
 def _pin_while_reading() -> bool:
     """A small PC with a Radeon pins the VAE at the end of the load. Until then the converted weights would be 5 GB of
     private RAM, which Linux writes to swap while the blocks are read and pinned."""
-    from .video_minimax_h3 import h3_small_host
-    from .video_minimax_h3_residency import H3_VAE_PINNED_SWAP_ENV, _on_rocm
+    from .video_minimax_h3_residency import H3_VAE_PINNED_SWAP_ENV, _small_radeon_pc
     from .video_minimax_h3_te import h3_te_pin_allowed
 
     try:
         off = (os.environ.get(H3_VAE_PINNED_SWAP_ENV) or "").strip().lower()
-        if off in ("0", "off", "false", "no") or not _on_rocm():
+        if off in ("0", "off", "false", "no"):
             return False
-        return h3_small_host() and h3_te_pin_allowed(_BYTES)
+        return _small_radeon_pc() and h3_te_pin_allowed(_BYTES)
     except Exception:  # noqa: BLE001 -- unreadable: pinned at the end of the load, as before
         return False
 

@@ -176,12 +176,14 @@ def test_share_fills_language_layers_before_the_vision_tower(tmp_path, monkeypat
     assert moved == [False, True, True]  # visual group first in the list, kept on the mapping
 
 
-@pytest.mark.parametrize("rocm, copied", [(True, 1), (False, 3)])
-def test_ram_the_unpinned_blocks_are_read_through_is_not_free(tmp_path, monkeypatch, rocm, copied):
+@pytest.mark.parametrize("small_radeon, copied", [(True, 1), (False, 3)])
+def test_ram_the_unpinned_blocks_are_read_through_is_not_free(
+    tmp_path, monkeypatch, small_radeon, copied
+):
     from core.inference import video_minimax_h3_residency as residency
 
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 1)
-    monkeypatch.setattr(residency, "_on_rocm", lambda: rocm)
+    monkeypatch.setattr(residency, "_small_radeon_pc", lambda: small_radeon)
     _path, tensors = _mmap_tensors(tmp_path, SPECS + [("b0", (2048, 1024)), ("b1", (1024, 1024))])
     encoder, groups = _fake_encoder(tensors)
     # one block of 2 MiB streams from the file, one stays on the card and is not read again

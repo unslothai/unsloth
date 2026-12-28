@@ -1287,10 +1287,10 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
 
 def _unlocked_blocks_mib(denoiser: Any) -> int:
     """Blocks a Radeon reads from the file in every step. A conditioner copy in their place sent 13 to 16 GB to swap
-    (RX 9060 XT, 31 GB of RAM). 0 on NVIDIA, where that is unmeasured."""
-    from .video_minimax_h3_residency import _on_rocm, h3_offload_groups
+    (RX 9060 XT, 31 GB of RAM). 0 elsewhere, where that is unmeasured."""
+    from .video_minimax_h3_residency import _small_radeon_pc, h3_offload_groups
 
-    if denoiser is None or not _on_rocm():
+    if denoiser is None or not _small_radeon_pc():
         return 0
     waiting = _streamed_host_tensors(denoiser, h3_offload_groups(denoiser)[1])
     return _host_mib([host for _group, tensor, host in waiting if tensor.device.type == "cpu"])
@@ -1480,6 +1480,7 @@ class _MappedLayerReadAhead:
         from .diffusion_minimax_h3_image_te_read import read_ahead, wanted
         from .diffusion_small_host import host_ram_mib
         from .pinned_file_read import pinned_file_reader
+        from .video_minimax_h3_residency import _small_radeon_pc
 
         layers = list(target.language_model.layers)
         groups = [_offload_groups(layer) for layer in layers]
@@ -1489,8 +1490,9 @@ class _MappedLayerReadAhead:
         # This is the order the weights run in; norms are too small to be read ahead.
         hosts = [[host for g in row for host in g.cpu_param_dict.values()] for row in groups]
         sizes = None
+        rocm = _small_radeon_pc()
         if self._outgrows is None:
-            files = pinned_file_reader((host for row in hosts for host in row), rocm = True)
+            files = pinned_file_reader((host for row in hosts for host in row), rocm = rocm)
             available = host_ram_mib()[1]
             if files is None or available is None:
                 return
@@ -1502,7 +1504,7 @@ class _MappedLayerReadAhead:
                 return
         # No pin budget is asked: the ring replaces the 128 MiB pin each large weight gets without it.
         self.reader = read_ahead(
-            self, [(host, True) for row in hosts for host in row], device, rocm = True
+            self, [(host, True) for row in hosts for host in row], device, rocm = rocm
         )
         for row in groups:
             for group in row:
@@ -1518,7 +1520,7 @@ class _MappedLayerReadAhead:
 
 
 def install_h3_te_read_ahead(text_encoder: Any, *, logger: Any = None) -> None:
-    """For a "stream_lazy" conditioner on Linux with an NVIDIA or Radeon card, when mapped layers outgrow the page cache."""
+    """For a "stream_lazy" conditioner on Linux with an NVIDIA card or in a 32 GB PC with a 16 GB Radeon, when mapped layers outgrow the page cache."""
     import os
 
     target = getattr(text_encoder, "model", None)
