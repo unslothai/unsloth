@@ -534,7 +534,6 @@ def test_stop_cancels_at_the_provider_or_still_saves_the_clip(studio, provider_t
         assert "POST /v1beta/interactions/job-1/cancel" in studio.cloud.paths()
         assert stop(studio, video_id).status_code == 409
         return
-    # Ordered and charged for: a page is free again, and the clip is saved when it comes.
     late = progress(studio, video_id)
     assert (late["active"], late["stopped_late"], late["can_cancel"]) == (True, True, False)
     assert progress(studio)["active"] is False
@@ -603,7 +602,6 @@ def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, 
     until(lambda: orders(studio) == 4)
     studio.cloud.finish = True
     phases = [ended(studio, video_id)["phase"] for video_id in ids]
-    # The second was stopped too late, the fifth before its order.
     assert phases == ["completed"] * 4 + ["failed"]
     assert orders(studio) == 4
 
@@ -994,7 +992,6 @@ def test_try_again_fetches_a_paid_clip_once_and_orders_nothing(studio, monkeypat
 
     asked = orders(studio)
     monkeypatch.setattr(hosted_videos, "fetch", counted)
-    # A double click, and a click on a second page.
     assert [again(video_id).status_code for _ in range(3)] == [200] * 3
     done = ended(studio, video_id)
     assert done["phase"] == "completed" and not done["can_fetch_again"]
