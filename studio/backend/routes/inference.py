@@ -3897,6 +3897,7 @@ from models.inference import (
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
+    GalleryCopyRequest,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
@@ -38713,6 +38714,9 @@ async def produce_openai_chat_completions(
     made_in_this_reply.set([])
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
+    if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
+        from core.inference.temporary_media import name_draft
+        await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
     _ui_events = _ui_stream_events_enabled(request)
     usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
@@ -59952,7 +59956,8 @@ async def _external_image_generation(
                     (
                         image,
                         {
-                            "prompt": body.prompt,
+                            "prompt": body.saved_prompt or body.prompt,
+                            **({"enhanced_prompt": body.prompt} if body.saved_prompt else {}),
                             "width": image.width,
                             "height": image.height,
                             "steps": body.steps,
@@ -59967,6 +59972,7 @@ async def _external_image_generation(
                             "provider_id": provider_id,
                             **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
+                            **_unfinished_mark(body),
                             **(
                                 {
                                     "workflow": "edit",
@@ -60038,12 +60044,14 @@ async def _remote_unsloth_image_generation(
         kept_sources = _record_image_sources(body)
         recipe = remote_unsloth_images.kept_recipe(picture.recipe)
         image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, picture.image)
+        drawn = str(picture.recipe.get("prompt") or body.prompt)
         meta = {
             "steps": body.steps,
             "guidance": body.guidance,
             "seed": 0,
+            **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
             **recipe,
-            "prompt": str(picture.recipe.get("prompt") or body.prompt),
+            "prompt": body.saved_prompt or drawn,
             "width": image.width,
             "height": image.height,
             "model": model,
@@ -60052,6 +60060,7 @@ async def _remote_unsloth_image_generation(
             "provider_name": name,
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
+            **_unfinished_mark(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -60157,9 +60166,11 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    return await _padded_for_page(
-        http_request, _generate_direct_image(request, http_request), label = "Image generation"
-    )
+    from core.inference import temporary_media
+    with temporary_media.made_in(request.temporary_chat):
+        return await _padded_for_page(
+            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+        )
 
 
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
@@ -60378,6 +60389,10 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
+    return {"unfinished": request.unfinished} if request.unfinished else {}
+
+
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
@@ -60391,7 +60406,7 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
         return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
-        init_image = request.init_image,
+        init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
         marks = request.localized_edit.image if request.localized_edit is not None else None,
@@ -60529,9 +60544,10 @@ async def _generate_diffusion_image_run(
                 (
                     image,
                     {
-                        "prompt": typed_prompt,
+                        "prompt": request.saved_prompt or typed_prompt,
                         # The caption actually encoded; replaying it with enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt)
+                        or (typed_prompt if request.saved_prompt else None),
                         "prompt_enhancement": enhancement.status_for(typed_prompt),
                         "negative_prompt": result.get("negative_prompt"),
                         # Persist the actual output size: conditioned workflows derive it from the upload.
@@ -60594,6 +60610,7 @@ async def _generate_diffusion_image_run(
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
+                        **_unfinished_mark(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -60935,11 +60952,15 @@ async def list_gallery_images(
     offset: int = 0,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
+    unfinished: Optional[str] = None,
 ):
     from pydantic import ValidationError
 
     from core.inference import image_gallery
 
+    if unfinished:
+        found = await asyncio.to_thread(image_gallery.unfinished, unfinished)
+        return GalleryListResponse(images = [GalleryImage(**r) for r in found], has_more = False)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:
@@ -60968,6 +60989,53 @@ async def list_gallery_images(
     has_more = len(records) > limit
     images = [GalleryImage(**r) for r in records[:limit]]
     return GalleryListResponse(images = images, has_more = has_more)
+
+
+@studio_router.post("/images/gallery", response_model = GalleryImage)
+async def save_gallery_copy(
+    request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
+    from core.inference import image_gallery, image_sources, temporary_media
+    from core.inference.diffusion import decode_b64_image
+
+    @image_sources.saving()
+    def _save() -> dict:
+        image = decode_b64_image(request.image, mode = "RGBA")
+        if image.getchannel("A").getextrema() == (255, 255):
+            image = image.convert("RGB")
+        source_id = request.source_image_id
+        if source_id and image_gallery.owned_image_path(source_id) is None:
+            source_id = None
+        sources = image_sources.record(
+            image_gallery.gallery_dir(),
+            init_image = request.source_image or ("" if source_id else None),
+            init_id = source_id,
+        )
+        return image_gallery.save(
+            image,
+            {
+                "prompt": request.prompt.strip(),
+                "width": image.width,
+                "height": image.height,
+                "steps": 0,
+                "guidance": 0.0,
+                "seed": 0,
+                "engine": None,
+                "workflow": request.workflow,
+                "created_at": time.time(),
+                **({"sources": sources} if sources else {}),
+            },
+        )
+
+    try:
+        with temporary_media.made_in(request.temporary_chat):
+            return GalleryImage(**await asyncio.to_thread(_save))
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    except OSError as exc:
+        logger.error("image_gallery.copy_failed: %s", exc)
+        raise HTTPException(status_code = 500, detail = "Failed to save the image.") from exc
 
 
 @studio_router.get("/images/gallery/{image_id}/file")
@@ -61901,12 +61969,13 @@ def _may_name_image_generator(via_api_key: bool) -> bool:
 async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    edits: bool = False,
 ):
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
     def read() -> list[ChatImageModelRow]:
-        from core.inference.chat_image_models import chat_image_models
+        from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
         from core.inference.media_model_index import resident_is_pick
         from hub.utils.gguf import extract_quant_token
 
@@ -61923,7 +61992,7 @@ async def chat_image_model_list(
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
             )
-            for model in chat_image_models()
+            for model in chat_image_models(EDITS if edits else DRAWS)
         ]
 
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))
@@ -62490,7 +62559,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import finished_images, media_keepwarm
+    from core.inference import finished_images, media_keepwarm, temporary_media
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -62518,6 +62587,7 @@ async def _run_queued_image_job(job) -> list[str]:
                 generation_ticket(job.ticket),
                 pin_checkpoint(job.load[1]),
                 finished_images.ids_kept_in(job.image_ids),
+                temporary_media.made_in(job.request.temporary_chat),
             ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
@@ -62663,7 +62733,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,

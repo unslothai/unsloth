@@ -224,6 +224,10 @@ export interface DiffusionLoadRequest {
 
 export interface DiffusionGenerateRequest {
   prompt: string;
+  saved_prompt?: string;
+  source_image?: string;
+  temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -329,6 +333,7 @@ export interface ImageSourceRef {
 export interface GalleryImage {
   id: string;
   url: string;
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -462,8 +467,8 @@ export interface ChatImageModel {
   loaded: boolean;
 }
 
-export async function listChatImageModels(): Promise<ChatImageModel[]> {
-  const response = await authFetch("/api/inference/images/chat-models");
+export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
+  const response = await authFetch(`/api/inference/images/chat-models${edits ? "?edits=true" : ""}`);
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
@@ -745,6 +750,12 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
       `/api/inference/images/gallery?offset=${offset}&limit=${limit}&archived=${archived}`,
     ),
   );
+}
+
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
 }
 
 export async function shelveGalleryImage(id: string): Promise<GalleryImage | null> {

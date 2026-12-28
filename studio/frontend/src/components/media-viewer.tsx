@@ -15,7 +15,7 @@ import {
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type KeyboardEventHandler, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEventHandler, type ReactNode, Suspense, lazy, useRef, useState } from "react";
 
 import {
   Dialog,
@@ -35,6 +35,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import type { GalleryImage } from "@/features/images/api";
+import { useEditSession } from "@/features/images/edit-bar/edit-session";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
@@ -54,6 +56,17 @@ export interface MediaViewerActions {
   deleteLabel?: string;
   copy?: { label: string; onClick: () => void };
 }
+
+export interface ViewerEditor {
+  read: () => Promise<Blob>;
+  galleryId?: string;
+  temporaryChat?: string;
+  before?: () => Promise<Blob>;
+  onEdited: (image: GalleryImage, show: boolean, from: string) => void;
+}
+
+const ImageEditBar = lazy(() => import("@/features/images/edit-bar/image-edit-bar"));
+const ImageEditLayer = lazy(() => import("@/features/images/edit-bar/image-edit-layer"));
 
 export interface MediaViewerGallery {
   onPrevious?: () => void;
@@ -138,16 +151,16 @@ export function ScaleMenu({
   );
 }
 
-function lightboxInset(rail: boolean): MediaInset {
+function lightboxInset(rail: boolean, bar: boolean): MediaInset {
   if (typeof window === "undefined") return { top: 0, right: 0, bottom: 0, left: 0 };
   const root = getComputedStyle(document.documentElement);
   const rem = (Number.parseFloat(root.fontSize) || 16) * (Number.parseFloat(root.getPropertyValue("--ui-space-scale")) || 1);
   const phone = window.innerWidth < 640;
   const side = phone ? 12 : 7 * rem;
   return {
-    top: 6.5 * rem,
+    top: (bar ? 4.75 : 6.5) * rem,
     right: side,
-    bottom: (phone && rail ? 6.5 : 4.5) * rem,
+    bottom: ((phone && rail ? 6.5 : bar ? 1.5 : 4.5) + (bar ? 8 : 0)) * rem,
     left: rail && !phone ? 10 * rem : side,
   };
 }
@@ -186,6 +199,7 @@ export function MediaViewer({
   onOpenChange,
   title,
   meta,
+  mark,
   media,
   noun,
   actions,
@@ -198,12 +212,14 @@ export function MediaViewer({
   gallery,
   itemKey,
   closeOnPictureClick = false,
+  editor,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   meta?: ReactNode;
+  mark?: { label: string; hint: string };
   media: boolean;
   noun: MediaNoun;
   actions: MediaViewerActions;
@@ -217,6 +233,7 @@ export function MediaViewer({
   gallery?: MediaViewerGallery;
   itemKey?: string;
   closeOnPictureClick?: boolean;
+  editor?: ViewerEditor;
   children: ReactNode;
 }) {
   const t = useT();
@@ -260,6 +277,10 @@ export function MediaViewer({
     else return false;
     return true;
   };
+  const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
+  const editKey = editing?.galleryId ?? itemKey;
+  const tool = useEditSession((state) => (editing ? state.mode : null));
+  const shrink = useEditSession((state) => (editing ? state.shrink : 1));
   const rail = lightbox && gallery?.onPick && (gallery.items?.length ?? 0) > 1 ? gallery.items : undefined;
 
   const zoomMenu = media && fitScale !== null && (
@@ -269,6 +290,7 @@ export function MediaViewer({
       fitScale={fitScale}
       onChange={setZoom}
       floating={lightbox}
+      className={lightbox ? "max-[359px]:hidden" : undefined}
     />
   );
   const editButton = actions.onEdit && (
@@ -413,9 +435,9 @@ export function MediaViewer({
           if (event.defaultPrevented) return;
           // Not while typing, or inside a menu, which uses the arrows itself.
           const target = event.target as HTMLElement;
-          if (target.closest("input, textarea, video, [role=menu]")) return;
+          if (target.closest("input, textarea, video, [role=menu], [role=slider], [role=radiogroup]")) return;
           if (media && !event.metaKey && !event.ctrlKey && zoomKey(event.key)) event.preventDefault();
-          if (!gallery) return;
+          if (!gallery || tool) return;
           const step =
             event.key === "ArrowLeft" || (rail && event.key === "ArrowUp")
               ? gallery.onPrevious
@@ -426,15 +448,23 @@ export function MediaViewer({
           event.preventDefault();
           step();
         }}
+        onEscapeKeyDown={(event) => {
+          const field = document.activeElement;
+          const typing = field instanceof HTMLTextAreaElement && field.value.trim() !== "" && field.closest("[data-edit-bar]") !== null;
+          if (!tool && !typing) return;
+          event.preventDefault();
+          if (tool) useEditSession.getState().leaveTool();
+          else field?.closest<HTMLElement>("[role=dialog]")?.focus({ preventScroll: true });
+        }}
         onOpenAutoFocus={(event) => {
           const active = document.activeElement;
           returnFocus.current =
             active instanceof HTMLElement && active !== document.body
               ? { element: active, ring: active.matches(":focus-visible") }
               : null;
-          if (focusDialog) {
+          if (editing || focusDialog) {
             event.preventDefault();
-            (event.currentTarget as HTMLElement).focus();
+            (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
           }
         }}
         onCloseAutoFocus={(event) => {
@@ -464,6 +494,7 @@ export function MediaViewer({
               onClick={(event) => {
                 const target = event.target;
                 const picture = target instanceof HTMLImageElement || target instanceof HTMLVideoElement;
+                if (tool || (target instanceof Element && target.closest("[data-edit-layer]"))) return;
                 if (!picture || (closeOnPictureClick && zoom === "fit")) {
                   onOpenChange(false);
                 }
@@ -471,11 +502,19 @@ export function MediaViewer({
             >
               {media ? (
                 <MediaZoomStage
-                  zoom={zoom}
+                  zoom={shrink < 1 && fitScale !== null ? fitScale * shrink : zoom}
                   onFitScale={setFitScale}
-                  inset={lightboxInset(rail !== undefined)}
+                  inset={lightboxInset(rail !== undefined, editing !== undefined)}
                 >
+                  {editing && fitScale !== null && (
+                    <span aria-hidden="true" className="transparency-checker absolute inset-px -z-10" />
+                  )}
                   {children}
+                  {editing && editKey && (
+                    <Suspense fallback={null}>
+                      <ImageEditLayer itemKey={editKey} before={editing.before} />
+                    </Suspense>
+                  )}
                 </MediaZoomStage>
               ) : (
                 children
@@ -491,6 +530,19 @@ export function MediaViewer({
               />
             )}
             {galleryArrows}
+            {editing && editKey && (
+              <Suspense fallback={null}>
+                <ImageEditBar
+                  itemKey={editKey}
+                  title={title}
+                  editor={editing}
+                  onOpenEditor={actions.onEdit}
+                  className={
+                    rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4"
+                  }
+                />
+              </Suspense>
+            )}
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
               <div
                 className={cn(
@@ -504,6 +556,19 @@ export function MediaViewer({
                 <DialogTitle className="truncate text-sm font-medium">{title}</DialogTitle>
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
+              {mark && (
+                <span
+                  title={mark.hint}
+                  className={cn(
+                    "pointer-events-auto flex h-10 max-w-[40vw] shrink-0 items-center rounded-full px-4 text-sm text-muted-foreground max-sm:absolute max-sm:top-15 max-sm:left-3",
+                    FLOATING,
+                    "hover:bg-card dark:hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)]",
+                  )}
+                >
+                  <span className="truncate">{mark.label}</span>
+                  <span className="sr-only">{mark.hint}</span>
+                </span>
+              )}
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
                 {editButton}
                 {extra}

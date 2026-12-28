@@ -244,6 +244,20 @@ test("a temporary chat's requests say so, which keeps what it makes out of Image
   assert.match(speech.slice(0, speech.indexOf("runSignal")), /\.\.\.temporaryChatField,/);
 });
 
+test("what is edited before the first message goes with the chat that message starts, and with no other", async () => {
+  const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
+  assert.deepEqual(takeTemporaryChatDraft(1), {}, "nothing was edited");
+  const first = temporaryChatDraft(1);
+  assert.match(first, /^[A-Za-z0-9_-]{8,64}$/);
+  assert.equal(temporaryChatDraft(1), first);
+  assert.deepEqual(takeTemporaryChatDraft(1), { temporary_chat_draft: first });
+  assert.notEqual(temporaryChatDraft(1), first);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /temporaryDraftField = startsChat && temporaryChatField\.temporary_chat \? takeTemporaryChatDraft\(draftEpoch\) : \{\};/);
+  assert.match(adapter, /requestPayload = \{ \.\.\.requestPayload, \.\.\.temporaryDraftField \};/);
+  assert.match(readSrc("components/assistant-ui/session-images.ts"), /activeThreadId \?\? temporaryChatDraft\(draftEpoch\)/);
+});
+
 test("a recording transcribed into a temporary chat is not saved to Audio's history", () => {
   const upload = readSrc("features/chat/hooks/use-chat-audio-upload.ts");
   assert.match(upload, /persist: !useChatRuntimeStore\.getState\(\)\.incognito,/);

@@ -3,7 +3,7 @@
 
 import type { GalleryImage } from "../api";
 
-type Sourced = Pick<GalleryImage, "id" | "sources">;
+type Sourced = Pick<GalleryImage, "id" | "sources" | "unfinished">;
 
 export interface StripStack<T> {
   image: T;
@@ -15,7 +15,7 @@ export function editStacks<T extends Sourced>(images: readonly T[], stacked: boo
   const parents = new Map<string, string>();
   for (const image of images) {
     const source = image.sources?.init?.id;
-    if (source) parents.set(image.id, source);
+    if (source && !image.unfinished) parents.set(image.id, source);
   }
   function originalOf(id: string): string {
     let source = parents.get(id);

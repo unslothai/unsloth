@@ -101,6 +101,16 @@ export function TileFavorite({ className, onRemove }: { className?: string; onRe
   );
 }
 
+export function TileUnfinished({ className }: { className?: string }) {
+  const t = useT();
+  return (
+    <span className={cn(MARK, "max-w-[calc(100%-0.25rem)] px-0.5 py-0.5 text-ui-10 font-medium", className)}>
+      <span className="truncate">{t("imageEdit.unfinished")}</span>
+      <span className="sr-only">{t("imageEdit.unfinishedHint")}</span>
+    </span>
+  );
+}
+
 export function TileVersions({ count }: { count: number }) {
   return (
     <span className={cn(MARK, "left-1 top-1 h-4 min-w-4 px-1 text-ui-10 font-medium tabular-nums")}>

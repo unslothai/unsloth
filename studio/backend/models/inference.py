@@ -3521,6 +3521,11 @@ class ChatCompletionRequest(BaseModel):
             "Images, Video and Audio pages and the Library is not listed there until it is."
         ),
     )
+    temporary_chat_draft: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "[x-unsloth] With the first message of a temporary chat: the key its pictures were edited under before.",
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (
@@ -6039,6 +6044,31 @@ class DiffusionGenerateRequest(BaseModel):
         "by this multiple and re-denoises at low strength. Requires init_image; "
         "ignored for txt2img/inpaint/edit.",
     )
+    saved_prompt: Optional[str] = Field(
+        None,
+        max_length = 20_000,
+        description = "What the gallery lists the image under, when `prompt` also tells the model how to read the "
+        "picture (drawn marks, a flat backdrop). The full prompt is then kept as enhanced_prompt.",
+    )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
+        "when init_image is not it. Unused with source_image_id.",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (its draft key before the first message). The "
+        "result is listed nowhere until that chat is saved.",
+    )
+    unfinished: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "Set by a page that still has a last step to do with the picture (erase, remove background): "
+        "a key it finds the picture by. The gallery lists the picture only a few minutes later, marked unfinished, "
+        "unless the page has put the finished one in its place.",
+    )
     live_preview: Optional[bool] = Field(
         None,
         description = "Stream a small live preview of the image while it denoises (generate-progress "
@@ -6577,6 +6607,10 @@ class GalleryImage(BaseModel):
         "size, seed) and timing, or `error` when it did not run; null = no pass",
     )
     created_at: float = Field(..., description = "Creation time (epoch seconds)")
+    unfinished: Optional[str] = Field(
+        None,
+        description = "Set on a picture whose page was closed before the last step of its edit; null = finished",
+    )
     # Library state, not recipe: stored beside the PNG, so older files simply read as unset.
     pinned: bool = Field(False, description = "Pinned to the front of the gallery")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
@@ -6591,6 +6625,33 @@ class GalleryFlagsPatch(BaseModel):
 
     pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the item")
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the item")
+
+
+class GalleryCopyRequest(BaseModel):
+    image: str = Field(
+        # Any 4096 px picture as a PNG: a lossy one would change what the edit left alone.
+        ...,
+        max_length = 96 * 1024 * 1024,
+        description = "Base64/data-URL picture to save",
+    )
+    workflow: Literal["resize", "cutout", "markup", "erase"] = Field(
+        ...,
+        description = "What was done: a new shape, the background removed, notes drawn on it, or part of it erased",
+    )
+    prompt: str = Field("", max_length = 20_000, description = "The title it is listed under")
+    source_image_id: Optional[str] = Field(
+        None, description = "Gallery id of the picture it was made from"
+    )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture it was made from, kept as the original when that is not in the gallery",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (empty before its first message)",
+    )
 
 
 class GalleryMoveRequest(BaseModel):
