@@ -32,7 +32,6 @@ const { outputText } = ts.transpileModule(declaration.getText(tree), {
 type Request = Record<string, unknown>;
 let probes = 0;
 
-/** The request the shipped function hands to /validate; it stops there. */
 async function requestFor(
   candidate: { id: string; loadId?: string; kind: "gguf" | "model"; ggufVariant: string | null },
   saved: Record<string, unknown>,
