@@ -37,6 +37,7 @@ PROFILES = {
     "other_card": {**T4, "cuda_card": H.CUDA_CARDS[16]},
     "one_slot_32k": {**T4, "ctx": 32768, "n_parallel": 1},
 }
+PROFILES["kaggle_8bit_mmap"] = {**PROFILES["kaggle_8bit"], "load_mode": "mmap"}
 Q4 = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g3|r64|"
 IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g3|r64|t4"
 WINDOWS = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g3|r64|t4"
@@ -76,3 +77,18 @@ def test_a_t4_keeps_more_room_for_prompt_groups(tmp_path):
     assert H.flag(on[KAGGLE][2], "--spec-type") == "none"
     for cell in others:
         assert on[cell][0]["env_added"].get(POOL) != "288", cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_mapped_t4_keeps_the_users_own_load_mode_and_reserve(tmp_path):
+    cell, mmap = KAGGLE + "_8bit", KAGGLE + "_8bit_mmap"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    auto, own = H.plan_variants(
+        tmp_path,
+        [([cell, mmap], {}, release), ([cell], {RESERVE: "99"}, release)],
+        profiles = PROFILES,
+    )
+    assert auto[cell][0]["env_added"][RESERVE] == "160"
+    assert H.flag(auto[mmap][2], "--load-mode") == "mmap"
+    for row in (auto[mmap], own[cell]):
+        assert not {POOL, RESERVE} & set(row[0]["env_added"]), row[0]["env_added"]

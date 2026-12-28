@@ -18660,7 +18660,7 @@ _PROMPT_FREE_FLOORS = (
         )
         for kv in ("f16", "q8_0")
     ),
-    # 16-bit K/V in this room: 1.12x the time for two chats, 1.17x for second turns.
+    # Not with 16-bit K/V: two chats took 1.12x the time and second turns 1.17x.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
