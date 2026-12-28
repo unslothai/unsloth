@@ -45,6 +45,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
@@ -65,6 +66,7 @@ import {
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   confirmedChatMessageIds,
+  getChatHistoryRevision,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -234,6 +236,7 @@ import {
   subscribeGenerationRecoveryTriggers,
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
+import { createAppliedHistory } from "./utils/applied-history";
 import {
   beginSavedHistoryReconciliation,
   isSavedHistoryReconciliationSuperseded,
@@ -298,7 +301,6 @@ import {
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   isThreadIncognito,
-  listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
@@ -2643,6 +2645,9 @@ function useStudioRuntimeAdapters(
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
+  const [appliedHistory] = useState(() =>
+    createAppliedHistory(getChatHistoryRevision),
+  );
 
   useEffect(() => {
     // aui.thread() is the visible chat, even in hidden threads' hooks.
@@ -2674,8 +2679,13 @@ function useStudioRuntimeAdapters(
       }
       // After the append barrier, so skipped recoveries supersede no read.
       const generation = beginSavedHistoryReconciliation(remoteId);
-      return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend, backendMessages }) => {
+      return appliedHistory
+        .isCurrent(remoteId)
+        .then((current) => (current ? null : readStoredChatMessages(remoteId)))
+        .then((read) => {
+          // Re-reading a long chat that has not changed stalls the page.
+          if (!read) return true;
+          const { messages, fromBackend, backendMessages } = read;
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2740,6 +2750,10 @@ function useStudioRuntimeAdapters(
               scheduleGenerationRecovery(remoteId, message, messages, aui);
             }
           }
+          // A view still loading shows its own, maybe older, read.
+          if (parentsAtRead && !aui.thread().getState().isLoading) {
+            appliedHistory.record(remoteId, read);
+          }
           return fromBackend;
         })
         .catch(() => false);
@@ -2783,7 +2797,7 @@ function useStudioRuntimeAdapters(
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [aui]);
+  }, [appliedHistory, aui]);
 
   // Mirror Data-tab deletions, or later syncs restore the attachment.
   useEffect(() => {
@@ -2981,7 +2995,11 @@ function useStudioRuntimeAdapters(
           const snapshot = await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
-            listStoredChatMessages,
+            async (threadId) => {
+              const read = await readStoredChatMessages(threadId);
+              appliedHistory.record(threadId, read);
+              return read.messages;
+            },
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
@@ -3307,6 +3325,7 @@ function useStudioRuntimeAdapters(
       },
     }),
     [
+      appliedHistory,
       aui,
       backgroundedRef,
       modelType,
