@@ -686,3 +686,82 @@ def test_collections_with_expressions_are_unreadable(collection):
         template += "{{ 'high' }}"
         assert _reasoning_effort_allowlist(template) == []
         assert _fit_reasoning_effort_to_template(template, "high") == "high"
+
+
+# The reasoning_effort block of unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF's chat template.
+NEMOCHONK_TEMPLATE = """
+{%- set effort = reasoning_effort | default('high', true) -%}
+{%- if effort not in ['low', 'high', 'max'] -%}
+    {{- raise_exception('reasoning_effort must be low, high or max') -}}
+{%- endif -%}
+{%- set settings = {'reasoning_effort': effort} -%}
+{{- '[MODEL_SETTINGS]' + (settings | tojson) + '[/MODEL_SETTINGS]' -}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("enable_thinking", "effort", "expected"),
+    [
+        # What a chat title sends.
+        (False, "none", "low"),
+        (None, "none", "low"),
+        (None, "minimal", "low"),
+        (None, "medium", "low"),
+        (None, "high", "high"),
+        (None, "xhigh", "max"),
+        (None, "max", "max"),
+        (False, None, "low"),
+        (True, None, "high"),
+    ],
+)
+def test_nemochonk_never_receives_a_level_it_rejects(enable_thinking, effort, expected):
+    from core.inference.chat_template_helpers import fit_reasoning_kwargs
+
+    backend = _gguf_backend(NEMOCHONK_TEMPLATE)
+    assert backend._reasoning_effort_levels == ["low", "high", "max"]
+    kwargs = backend._request_reasoning_kwargs(enable_thinking, effort, None)
+    assert kwargs == {"reasoning_effort": expected}
+    assert f'"{expected}"' in _render_with_raise(NEMOCHONK_TEMPLATE, **kwargs)
+
+    class _Tokenizer:
+        chat_template = NEMOCHONK_TEMPLATE
+
+    if effort is not None:
+        assert fit_reasoning_kwargs(_Tokenizer(), {"reasoning_effort": effort}) == kwargs
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "reasoning_effort",
+        "reasoning_effort | default('high')",
+        "reasoning_effort if reasoning_effort else 'high'",
+        "reasoning_effort if reasoning_effort is defined and reasoning_effort is not none else 'high'",
+    ],
+)
+def test_guard_on_a_copy_of_the_level_is_read(value):
+    from core.inference.llama_cpp import _reasoning_effort_allowlist
+    template = (
+        "{%- set level = " + value + " %}"
+        "{%- if level not in ['low', 'high'] %}{{- raise_exception('bad') }}{%- endif %}"
+    )
+    assert _reasoning_effort_allowlist(template) == ["low", "high"]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        # Mapped first, so the checked names are not the request's.
+        "{%- set level = reasoning_effort | upper %}{%- if level not in ['low'] %}",
+        # Reassigned before the check.
+        "{%- set level = reasoning_effort %}{%- set level = mode %}{%- if level not in ['low'] %}",
+        # Copied on one path only.
+        "{%- if tools %}{%- set level = reasoning_effort %}{%- endif %}{%- if level not in ['low'] %}",
+        # Another object's field with the same name.
+        "{%- set level = reasoning_effort %}{%- if message.level not in ['low'] %}",
+    ],
+)
+def test_guard_on_another_value_is_not_the_allowlist(template):
+    from core.inference.llama_cpp import _reasoning_effort_allowlist
+    template += "{{- raise_exception('bad') }}{%- endif %}"
+    assert _reasoning_effort_allowlist(template) == []
