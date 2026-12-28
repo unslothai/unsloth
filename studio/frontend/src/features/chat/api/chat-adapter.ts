@@ -65,6 +65,7 @@ import {
 import { isHiddenModelId } from "@/features/hub/lib/hidden-models";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
+  modelDisplayName,
   pinnedCheckpoint,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
@@ -186,6 +187,7 @@ import {
 import {
   adoptPreStreamRunReservation,
   findPreStreamRunReservation,
+  localPickOfPreStreamRun,
   preStreamRunThreadIdsForAdapter,
   releasePreStreamRunForThreadIds,
   releasePreStreamRunReservation,
@@ -230,6 +232,7 @@ import {
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
 import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
+import { afterModelWait, awaitsLocalPick, keepsConnectedModel, type LocalPick } from "../utils/local-pick";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -3025,7 +3028,8 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
         reject(abortSignal.reason ?? new DOMException("Aborted", "AbortError"));
         return;
       }
-      if (!useChatRuntimeStore.getState().modelLoading) {
+      const state = useChatRuntimeStore.getState();
+      if (!(state.modelLoading || awaitsLocalPick(state))) {
         resolve();
         return;
       }
@@ -3033,6 +3037,29 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
     };
     check();
   });
+}
+
+let lastLocalRuntime: ChatRuntimeState | null = null;
+let watchesLocalRuntime = false;
+
+// The page can select another chat's model as soon as a load ends, before the message that waited goes on.
+function watchLocalRuntime(): void {
+  if (watchesLocalRuntime) return;
+  watchesLocalRuntime = true;
+  useChatRuntimeStore.subscribe((state) => {
+    const { checkpoint } = state.params;
+    if (checkpoint && !isExternalModelId(checkpoint)) lastLocalRuntime = state;
+  });
+}
+
+function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
+  const { activeThreadId, clearCheckpoint, params } = useChatRuntimeStore.getState();
+  // Or Retry would send it to the connected model.
+  if (isExternalModelId(params.checkpoint) && chatIds.includes(activeThreadId)) {
+    clearCheckpoint({ persist: false, preserveChatRuns: true });
+  }
+  const reason = pick?.state === "failed" ? `${modelDisplayName(pick.id)} did not load` : "no local model is loaded";
+  throw new Error(`Not sent: ${reason}. Pick a model, then press Retry.`);
 }
 
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
@@ -5196,7 +5223,9 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
-      const draftEpoch = useChatRuntimeStore.getState().draftEpoch;
+      const { activeThreadId: shownThreadId, draftEpoch, localPick } = useChatRuntimeStore.getState();
+      const pickAtSend =
+        localPickOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, shownThreadId)) ?? localPick;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =
@@ -5617,10 +5646,17 @@ export function createOpenAIStreamAdapter(
           store.clearPendingImageEditReference();
         }
       };
+      watchLocalRuntime();
+      const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
+      const chatIds = [runtime.activeThreadId, resolvedThreadId];
+      const loading = runtime.modelLoading || awaitsLocalPick(runtime);
+      const waits =
+        loading &&
+        (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readThreadRecord?.()));
       // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
-      if (runtime.modelLoading) {
+      if (waits) {
         toast.info("Waiting for model to finish loading…");
         try {
           await waitForModelReady(abortSignal);
@@ -5630,7 +5666,16 @@ export function createOpenAIStreamAdapter(
         }
       }
 
-      if (!runtime.params.checkpoint) {
+      const { localPick: lastPick, params: { checkpoint: selectedNow } } = useChatRuntimeStore.getState();
+      const pick = lastPick === pickAtSend ? null : lastPick;
+      const { mayUseConnected, pickMissed } = afterModelWait({
+        pick,
+        selectedAtSend: runtime.params.checkpoint,
+        waited: waits,
+        chatIds,
+        chat: pick && (await readThreadRecord?.()),
+      });
+      if (!runtime.params.checkpoint && !(mayUseConnected && isExternalModelId(selectedNow))) {
         let resolution: Awaited<
           ReturnType<typeof resolveQueuedEmptyLocalModel>
         >;
@@ -5743,6 +5788,16 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
+        !mayUseConnected && !bringsItsModel && isExternalModelId(checkpoint);
+      const loaded = pick?.state === "loaded" || queuedEmptyModelRuntime ? lastLocalRuntime : null;
+      if (loaded && isUnpicked(runtime)) {
+        runtime = withChatFullAccess(
+          withLoadedModelOverrides(withRunThreadScopedSettings(loaded, chatOwnedAtSend), loaded),
+          liveRuntime.chatFullAccessGrants,
+          resolvedThreadId,
+        );
+      }
       // Single chat also runs as "base", so require pairId.
       const comparePane = options.pairId ? options.modelType : undefined;
       runtime = withComparePaneQwenSampling(
@@ -5776,6 +5831,10 @@ export function createOpenAIStreamAdapter(
           isExternalModelId(runtime.params.checkpoint) ? null : (runtime.activeGgufVariant ?? null),
           abortSignal,
         );
+      }
+      if (!speakerChatModel && (isUnpicked(runtime) || (pickMissed && !bringsItsModel))) {
+        clearSelectedImageEditReference();
+        refuseToSend(chatIds, pick);
       }
       const { params } = runtime;
       if (

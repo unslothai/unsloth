@@ -1,8 +1,11 @@
+import type { LocalPick } from "./local-pick";
+
 const DEFAULT_THREAD_ID = "__default";
 
 type PreStreamRunReservation = {
   threadIds: Set<string>;
   usesLocalModel: boolean;
+  localPick?: LocalPick | null;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
   cancelled: boolean;
@@ -16,6 +19,8 @@ export interface LocalPreStreamRunReservation {
 
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
+  /** The local model picked last when the message was sent. */
+  localPick?: LocalPick | null;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
 }
@@ -76,6 +81,13 @@ export function findPreStreamRunReservation(
   return null;
 }
 
+export function localPickOfPreStreamRun(
+  threadIds: Iterable<string | null | undefined>,
+): LocalPick | null | undefined {
+  const token = findPreStreamRunReservation(threadIds);
+  return token ? reservations.get(token)?.localPick : undefined;
+}
+
 export function hasPreStreamRunReservation(
   threadIds: Iterable<string | null | undefined>,
 ): boolean {
@@ -94,6 +106,7 @@ export function reservePreStreamRun(
   reservations.set(token, {
     threadIds: new Set(ids),
     usesLocalModel: options.usesLocalModel,
+    localPick: options.localPick,
     cancel: options.cancel,
     failed: options.failed,
     cancelled: false,

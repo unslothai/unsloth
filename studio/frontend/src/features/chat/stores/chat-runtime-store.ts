@@ -21,6 +21,7 @@ import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
 import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
+import type { LocalPick } from "../utils/local-pick";
 import type { NetworkRequest } from "../utils/network-request";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
@@ -3673,6 +3674,7 @@ type ChatRuntimeStore = {
   externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
+  localPick: LocalPick | null;
   activeLoadId: string | null;
   activeNativePathToken: string | null;
   activeNativePathExpiresAtMs: number | null;
@@ -5813,6 +5815,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
+  localPick: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;

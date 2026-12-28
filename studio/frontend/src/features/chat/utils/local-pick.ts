@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+import { withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { isExternalModelId } from "../external-providers";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { ThreadRecord } from "../types";
+import { persistChatModelSelection } from "./chat-model-selection-persistence";
+
+export type LocalPick = {
+  id: string;
+  ggufVariant: string | null;
+  threadId: string | null;
+  at: number;
+  /** Its place among the picks made by hand in chats. */
+  intent: number;
+  state: "loading" | "loaded" | "failed";
+};
+
+export async function trackLocalPick(
+  { id, ggufVariant, adoptOnly }: { id: string; ggufVariant?: string; adoptOnly?: boolean },
+  load: () => Promise<void>,
+): Promise<void> {
+  if (!id || adoptOnly) return load();
+  const before = useChatRuntimeStore.getState();
+  const pick: LocalPick = {
+    id: withoutNamedQuant(id, ggufVariant),
+    ggufVariant: ggufVariant ?? null,
+    threadId: before.activeThreadId,
+    at: Date.now(),
+    intent: persistChatModelSelection.intent(),
+    state: "loading",
+  };
+  const isSelected = (checkpoint: string) => checkpoint === id || checkpoint === pick.id;
+  useChatRuntimeStore.setState({ localPick: pick });
+  // At once: the page can select another chat's model right after the load.
+  const unsubscribe = useChatRuntimeStore.subscribe(({ localPick, params }) => {
+    if (localPick === pick && isSelected(params.checkpoint)) {
+      useChatRuntimeStore.setState({ localPick: { ...pick, state: "loaded" } });
+    }
+  });
+  try {
+    await load();
+  } finally {
+    unsubscribe();
+    useChatRuntimeStore.setState(({ localPick, loadingModelPick, params }) => {
+      if (localPick !== pick) return {};
+      const gaveWay = loadingModelPick !== null && loadingModelPick === before.loadingModelPick;
+      if (gaveWay) return { localPick: before.localPick };
+      return { localPick: { ...pick, state: isSelected(params.checkpoint) ? "loaded" : "failed" } };
+    });
+  }
+}
+
+/** A connected model was picked over it. */
+export function endLocalPick(): void {
+  useChatRuntimeStore.setState(({ localPick }) =>
+    localPick?.state === "loading" ? { localPick: { ...localPick, state: "failed" } } : {},
+  );
+}
+
+type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
+type ChatId = string | null | undefined;
+
+/** While a connected model is still selected, a message must wait for this pick from the click on. */
+export function awaitsLocalPick({ localPick, params }: Pick<ChatRuntime, "localPick" | "params">): boolean {
+  return localPick?.state === "loading" && isExternalModelId(params.checkpoint);
+}
+
+type Chat = Pick<ThreadRecord, "createdAt" | "modelId"> | null | undefined;
+
+/** A pick made in New chat is for the chats started after it. */
+function pickedIn(pick: LocalPick, chatIds: readonly ChatId[], chat: Chat): boolean {
+  return pick.threadId === null ? !chat || chat.createdAt >= pick.at : chatIds.includes(pick.threadId);
+}
+
+/** Another chat's local pick is not for a chat that belongs to a connected model. */
+export function keepsConnectedModel(
+  { localPick, params }: Pick<ChatRuntime, "localPick" | "params">,
+  chatIds: readonly ChatId[],
+  chat: Chat,
+): boolean {
+  return (
+    localPick?.state === "loading" &&
+    isExternalModelId(params.checkpoint) &&
+    isExternalModelId(chat?.modelId) &&
+    !pickedIn(localPick, chatIds, chat)
+  );
+}
+
+export function afterModelWait({
+  pick,
+  selectedAtSend,
+  waited,
+  chatIds,
+  chat,
+}: {
+  pick: LocalPick | null;
+  selectedAtSend: string;
+  waited: boolean;
+  chatIds: readonly ChatId[];
+  chat: Chat;
+}): { mayUseConnected: boolean; pickMissed: boolean } {
+  const connectedAtSend = isExternalModelId(selectedAtSend);
+  if (!pick) return { mayUseConnected: connectedAtSend, pickMissed: false };
+  const connectedPicked = chatIds.some(
+    (id) => id && isExternalModelId(persistChatModelSelection.supersededBy(id, pick.intent)?.modelId),
+  );
+  const pickedHere = pickedIn(pick, chatIds, chat);
+  return {
+    mayUseConnected: connectedPicked || (!pickedHere && isExternalModelId(chat?.modelId)),
+    pickMissed:
+      pick.state === "failed" &&
+      pickedHere &&
+      !connectedPicked &&
+      (connectedAtSend || (waited && selectedAtSend !== "")),
+  };
+}
