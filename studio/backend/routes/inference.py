@@ -3920,6 +3920,7 @@ from models.inference import (
     ToolApprovalStatusRequest,
     ToolConfirmRequest,
     BrowserActionResultRequest,
+    NetworkDecisionRequest,
     ChatMessage,
     ChunkChoice,
     ChoiceDelta,
@@ -24526,16 +24527,14 @@ async def _custom_code_can_stand_in(
     if not requires_trust_remote_code or transformers_upgrade is None or not targets:
         return requires_trust_remote_code
     try:
-        from utils.transformers_version import _load_config_json, config_maps_custom_config
-        configs = await asyncio.to_thread(
+        from utils.transformers_version import _load_config_json, custom_code_fallback_available
+        return await asyncio.to_thread(
             _offline_guarded,
             targets,
-            lambda: [_load_config_json(target, hf_token) for target in targets],
+            lambda: custom_code_fallback_available(
+                [_load_config_json(target, hf_token) for target in targets]
+            ),
         )
-        if isinstance(configs[-1], dict) and not any(
-            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
-        ):
-            return False
     except Exception as exc:
         logger.debug("Custom-config check failed for %s: %s", targets, exc)
     return requires_trust_remote_code
@@ -26323,6 +26322,38 @@ async def browser_action_result(
         body.action_id, body.result, body.session_id, current_account_id()
     ):
         raise HTTPException(status_code = 404, detail = "No pending browser action")
+    return {"resolved": True}
+
+
+@studio_router.post("/network-decision")
+async def network_decision(
+    body: NetworkDecisionRequest, current_subject: str = Depends(get_current_subject)
+):
+    from state import network_requests
+    from utils import network_firewall
+    from utils.account_context import current_account_id, is_owner_context, via_api_key_context
+
+    account_id = current_account_id()
+    question = network_requests.pending_question(body.request_id, body.session_id, account_id)
+    if question is None:
+        raise HTTPException(status_code = 404, detail = "No pending network request")
+    host, kind = question
+    if body.decision == "always":
+        if kind != "website" or not is_owner_context() or via_api_key_context():
+            raise HTTPException(
+                status_code = 403,
+                detail = "Only the installation owner can always allow a website, in the Unsloth UI.",
+            )
+        try:
+            network_firewall.clean_site(host)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    if not network_requests.resolve_request(
+        body.request_id, body.decision, body.session_id, account_id
+    ):
+        raise HTTPException(status_code = 404, detail = "No pending network request")
+    if body.decision == "always":
+        await asyncio.to_thread(network_firewall.add_site, "allowed_sites", host, from_chat = True)
     return {"resolved": True}
 
 

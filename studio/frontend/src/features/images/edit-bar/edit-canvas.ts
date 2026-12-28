@@ -68,7 +68,6 @@ export async function openPicture(blob: Blob): Promise<HTMLCanvasElement> {
   return drawPart(image, { left: 0, top: 0, width: image.naturalWidth, height: image.naturalHeight });
 }
 
-/** Cut from the file itself: a picture over the size limit is not made smaller first. */
 export async function croppedPicture(blob: Blob, ratio: number, center: Point): Promise<HTMLCanvasElement | null> {
   const image = await loadSized(blob);
   const { naturalWidth: width, naturalHeight: height } = image;

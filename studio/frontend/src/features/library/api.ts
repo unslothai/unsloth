@@ -38,7 +38,6 @@ export interface LibraryItem {
   audio?: LibraryAudio | null;
   media?: LibraryMedia | null;
   archived?: boolean;
-  /** An edit whose page was closed before its last step. */
   unfinished?: boolean;
 }
 

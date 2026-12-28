@@ -86,7 +86,6 @@ export function deliver(key: string, image: GalleryImage): void {
   toast.success(translate("imageEdit.ready"), {
     action: {
       label: translate("imageEdit.open"),
-      // After the click: an open viewer closes on a toast's action.
       onClick: () => setTimeout(() => openImageViewer([galleryViewerImage(image)])),
     },
   });
@@ -251,7 +250,6 @@ export async function startEdit(ask: {
   if (useEditJob.getState().job) return false;
   const epoch = getAuthSessionEpoch();
   const stop = { asked: false };
-  // Requests carry the token of whoever is signed in now, so a sign-out ends the edit.
   const stillOurs = () => {
     if (getAuthSessionEpoch() !== epoch) throw new Stopped();
   };
@@ -302,7 +300,6 @@ export async function startEdit(ask: {
       }
     };
     const kept = await drawOnce().catch((error) => {
-      // Never a second order at a provider: only the user asks for that.
       if (!(error instanceof NotDrawn)) throw error;
       paid = charged(model);
       if (paid) throw error;

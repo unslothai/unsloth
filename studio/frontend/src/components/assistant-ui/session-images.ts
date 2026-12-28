@@ -46,8 +46,8 @@ export function withOwnImages(session: readonly ViewerImage[], own: readonly Vie
 
 /** A side chat keeps its pictures in Images, as its tools do. */
 export function temporaryChatOf(session: Element | null): string | undefined {
-  const { incognito, activeThreadId } = useChatRuntimeStore.getState();
-  return incognito && !session?.closest("[data-side-chat]") ? (activeThreadId ?? temporaryChatDraft()) : undefined;
+  const { incognito, activeThreadId, draftEpoch } = useChatRuntimeStore.getState();
+  return incognito && !session?.closest("[data-side-chat]") ? (activeThreadId ?? temporaryChatDraft(draftEpoch)) : undefined;
 }
 
 export function openSessionImage(from: Element, own: readonly ViewerImage[], index = 0): void {

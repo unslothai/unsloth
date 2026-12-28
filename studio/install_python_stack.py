@@ -2401,7 +2401,7 @@ def _has_rocm_gpu() -> bool:
     return False
 
 
-def _has_usable_nvidia_gpu() -> bool:
+def _has_usable_nvidia_gpu(*, allow_proc: bool = True) -> bool:
     """Probes nvidia-smi -L first; CUDA_VISIBLE_DEVICES "" or "-1" means unusable."""
     cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
     if cvd is not None and cvd.strip() in ("", "-1"):
@@ -2414,7 +2414,7 @@ def _has_usable_nvidia_gpu() -> bool:
             continue
         if _nvidia_smi_lists_a_gpu(_candidate):
             return True
-    if sys.platform != "win32":
+    if allow_proc and sys.platform != "win32":
         try:
             gpu_dir = "/proc/driver/nvidia/gpus"
             if os.path.isdir(gpu_dir) and os.listdir(gpu_dir):
@@ -2563,6 +2563,33 @@ def _amd_hardware_is_corroborated() -> bool:
     return _linux_amd_display_device_present()
 
 
+_FORCE_IGPU_NOTED = False
+
+
+def _keep_cuda_for_igpu(target: str) -> bool:
+    global _FORCE_IGPU_NOTED
+    if target not in _SHADOWING_INTEGRATED_GFX or not _rocm_torch_explicitly_requested():
+        return False
+    names = ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    if any(os.environ.get(name, "").strip() for name in names) or not _has_usable_nvidia_gpu(
+        allow_proc = False
+    ):
+        return False
+    if _torch_hip_version_on_disk() or re.search(
+        r"\+(rocm|gfx)", _installed_torch_version_label(), re.I
+    ):
+        return False
+    if not _FORCE_IGPU_NOTED:
+        _FORCE_IGPU_NOTED = True
+        _safe_print(
+            f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU {target}, "
+            f"so CUDA PyTorch stays for the NVIDIA GPU. Set HIP_VISIBLE_DEVICES to the AMD GPU to "
+            f"use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH={target} for the "
+            f"integrated one."
+        )
+    return True
+
+
 def _forced_rocm_route_is_viable() -> bool:
     if platform.machine().lower() not in {"x86_64", "amd64"}:
         return False
@@ -2583,7 +2610,7 @@ def _forced_rocm_route_is_viable() -> bool:
     if not _LAST_HIP_MASK_RESOLVED or not _LAST_ROCR_MASK_RESOLVED or _LAST_GFX_TARGET_AMBIGUOUS:
         return False
     if _target is not None:
-        if _target in _ROCM_MISCOMPUTING_GFX:
+        if _target in _ROCM_MISCOMPUTING_GFX or _keep_cuda_for_igpu(_target):
             return False
         _raw_ver = _detect_rocm_version()
         _ver = _raw_ver or (0, 0)
@@ -4701,12 +4728,15 @@ def _rocm_torch_family_needs_repair(
 def _windows_forced_rocm_is_viable() -> bool:
     if not (_rocm_torch_explicitly_requested() and _has_usable_nvidia_gpu()):
         return False
-    if _handover_torch_flavor_tag() not in ("", "rocm"):
+    handover = _handover_torch_flavor_tag()
+    if handover not in ("", "rocm"):
         return False
     gfx_arch = _detect_windows_gfx_arch()
     if not gfx_arch or _windows_rocm_index_url(gfx_arch) is None:
         return False
-    return _windows_amd_hardware_is_corroborated()
+    return _windows_amd_hardware_is_corroborated() and (
+        handover == "rocm" or not _keep_cuda_for_igpu(gfx_arch)
+    )
 
 
 def _windows_amd_hardware_is_corroborated() -> bool:

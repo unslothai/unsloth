@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
-const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
+const { parseBrowserAction, runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { agentChat, answerQuestion } = await import("../src/features/browser/agent/agent-store.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
 
@@ -142,6 +142,13 @@ test("a page that navigates away during the read is not read again", async () =>
   assert.equal(result.ok, false);
   assert.equal(result.text, undefined);
   assert.equal(reads, 1);
+});
+
+test("the installation's blocked sites survive a chat that blocks 100 sites", () => {
+  const chat = Array.from({ length: 100 }, (_, i) => `chat${i}.example`);
+  const owner = Array.from({ length: 200 }, (_, i) => `owner${i}.example`);
+  const action = parseBrowserAction({ id: "a1", op: "click", allowed_domains: [], blocked_domains: [...chat, ...owner] });
+  assert.deepEqual(action?.policy.blockedDomains, [...chat, ...owner]);
 });
 
 test("Stop pressed while a field takes focus types nothing", async () => {

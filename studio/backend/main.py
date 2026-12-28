@@ -3847,11 +3847,18 @@ def get_hardware_info(
     return body
 
 
+_CROSSORIGIN = _re.compile(
+    # Keep the local manifest link intact for sign-in proxies.
+    rb'(<link\b(?=[^>]*\srel="manifest")(?=[^>]*\shref="/manifest\.webmanifest")'
+    rb'[^>]*\scrossorigin="use-credentials"[^>]*>)'
+    rb'|\s+crossorigin(?:="[^"]*")?'
+)
+
+
+@functools.lru_cache(maxsize = 1)
 def _strip_crossorigin(html_bytes: bytes) -> bytes:
     """crossorigin breaks fonts in Firefox HTTPS-Only over HTTP."""
-    html = html_bytes.decode("utf-8")
-    html = _re.sub(r'\s+crossorigin(?:="[^"]*")?', "", html)
-    return html.encode("utf-8")
+    return _CROSSORIGIN.sub(rb"\1", html_bytes)
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):

@@ -12,7 +12,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { orderParentsFirst } from "../src/features/chat/utils/message-order.ts";
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
-const storage = readSrc("features/chat/utils/chat-history-storage.ts");
+const storage = readSrc("features/chat/utils/incognito-threads.ts");
 const button = readSrc("features/chat/components/temporary-chat-save.tsx");
 const page = readSrc("features/chat/chat-page.tsx");
 
@@ -246,16 +246,16 @@ test("a temporary chat's requests say so, which keeps what it makes out of Image
 
 test("what is edited before the first message goes with the chat that message starts, and with no other", async () => {
   const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
-  assert.deepEqual(takeTemporaryChatDraft(), {}, "nothing was edited");
-  const first = temporaryChatDraft();
+  assert.deepEqual(takeTemporaryChatDraft(1), {}, "nothing was edited");
+  const first = temporaryChatDraft(1);
   assert.match(first, /^[A-Za-z0-9_-]{8,64}$/);
-  assert.equal(temporaryChatDraft(), first);
-  assert.deepEqual(takeTemporaryChatDraft(), { temporary_chat_draft: first });
-  assert.notEqual(temporaryChatDraft(), first);
+  assert.equal(temporaryChatDraft(1), first);
+  assert.deepEqual(takeTemporaryChatDraft(1), { temporary_chat_draft: first });
+  assert.notEqual(temporaryChatDraft(1), first);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /temporaryDraftField = startsChat && temporaryChatField\.temporary_chat \? takeTemporaryChatDraft\(\) : \{\};/);
+  assert.match(adapter, /temporaryDraftField = startsChat && temporaryChatField\.temporary_chat \? takeTemporaryChatDraft\(draftEpoch\) : \{\};/);
   assert.match(adapter, /requestPayload = \{ \.\.\.requestPayload, \.\.\.temporaryDraftField \};/);
-  assert.match(readSrc("components/assistant-ui/session-images.ts"), /activeThreadId \?\? temporaryChatDraft\(\)/);
+  assert.match(readSrc("components/assistant-ui/session-images.ts"), /activeThreadId \?\? temporaryChatDraft\(draftEpoch\)/);
 });
 
 test("a recording transcribed into a temporary chat is not saved to Audio's history", () => {
