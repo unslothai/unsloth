@@ -271,7 +271,7 @@ def test_switching_lora_off_in_place_rejoins_repeat_plain_load_without_reloading
     )
     assert len(h3_route_env.full_loads) == 1
 
-    # Switch LoRA off in place (#27021) under "t2" (plain load, loras omitted).
+    # Switch LoRA off in place (#26491) under "t2".
     assert (
         client.post(
             "/api/inference/video/load",
@@ -285,7 +285,7 @@ def test_switching_lora_off_in_place_rejoins_repeat_plain_load_without_reloading
     assert (s2["load_id"], s2["resident_load_id"]) == ("t2", "t2")
     epoch_after_off = backend._load_token
 
-    # Clicking Load again with identical plain settings ("t3") must rejoin in <1 ms instead of a full reload.
+    # Load again with the same plain settings must rejoin.
     assert (
         client.post(
             "/api/inference/video/load",
