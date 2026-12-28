@@ -2236,3 +2236,36 @@ def test_deleting_a_source_whose_fork_has_its_own_turn_keeps_chat_time_and_day_c
     after = compute_profile_stats(days = 7)
 
     assert _usage_view(after) == _usage_view(before)
+
+
+def test_deleting_a_source_then_its_fork_keeps_day_chats(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    older = now - timedelta(hours = 3)
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "root", "m", [(older, _metadata(100, 50))])
+        conn.execute(
+            "INSERT INTO chat_threads (id, title, model_type, model_id, created_at, "
+            "updated_at, forked_from_thread_id, forked_from_message_id) "
+            "VALUES ('fork', 'fork', 'base', 'm', ?, ?, 'root', 'root-a0')",
+            (_ms(older + timedelta(minutes = 15)), _ms(now)),
+        )
+        conn.executemany(
+            "INSERT INTO chat_messages (id, thread_id, role, content_json, metadata_json, "
+            "created_at) VALUES (?, 'fork', ?, '[]', ?, ?)",
+            [
+                ("fork-u0", "user", None, _ms(older)),
+                ("fork-a0", "assistant", json.dumps(_metadata(100, 50)), _ms(older + REPLY_DELAY)),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+
+    studio_db.delete_chat_threads(["root"])
+    studio_db.delete_chat_threads(["fork"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)
+
+    assert _usage_view(after) == _usage_view(before)
