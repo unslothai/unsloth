@@ -479,6 +479,8 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
     """Usage kept from deleted chats; it counts everywhere except the longest-chat card."""
     rows = conn.execute(
         f"SELECT {', '.join(_ARCHIVE_COLUMNS)} FROM chat_usage_archive "
+        # A re-import recreates a cleared chat under its old id; its live rows count instead.
+        "WHERE thread_id NOT IN (SELECT id FROM chat_threads) "
         "ORDER BY thread_id, created_at, id"
     )
     current_thread: Optional[str] = None

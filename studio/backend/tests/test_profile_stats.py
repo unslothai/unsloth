@@ -2082,3 +2082,38 @@ def test_deleting_one_compare_pane_keeps_both_answers(stats_db):
     assert stats["totals"]["threads"] == 1
     assert stats["totals"]["totalTokens"] == 300
     assert {model["id"] for model in stats["models"]} == {"unsloth/a", "unsloth/b"}
+
+
+def test_a_reimported_chat_is_not_counted_twice(stats_db):
+    """External import lifts tombstones and recreates cleared chats under the same thread ids."""
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    conn = studio_db.get_connection()
+    try:
+        _seed_two_chats(conn, now)
+        conn.commit()
+        rows = {
+            table: conn.execute(f"SELECT * FROM {table}").fetchall()
+            for table in ("chat_threads", "chat_messages")
+        }
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+
+    studio_db.clear_chat_history()
+    conn = studio_db.get_connection()
+    try:
+        for table, table_rows in rows.items():
+            for row in table_rows:
+                columns = row.keys()
+                conn.execute(
+                    f"INSERT INTO {table} ({', '.join(columns)}) "
+                    f"VALUES ({', '.join('?' * len(columns))})",
+                    tuple(row),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)
+
+    assert _usage_view(after) == _usage_view(before)
