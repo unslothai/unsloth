@@ -276,6 +276,7 @@ def test_the_model_stays_where_a_load_would_put_it(monkeypatch, locked, room, mo
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: room)
     monkeypatch.setattr(diffusion_memory, "_module_pin_mib", lambda module: 1_000)
     monkeypatch.setattr(diffusion_memory, "host_pinning_allowed", lambda *a: True)
+    monkeypatch.setattr(diffusion_memory, "_pinned_memory_capped", lambda: False)
     pipe = types.SimpleNamespace(transformer = None)
     state = types.SimpleNamespace(offload_policy = "streaming", device = "cuda", pipe = pipe)
     assert vid._gguf_lora_fits(state, more << 20) == stays
