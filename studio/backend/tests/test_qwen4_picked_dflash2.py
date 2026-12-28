@@ -31,13 +31,15 @@ def plans(tmp_path_factory):
         "ub": {**big, "n_ubatch": 512},
         "mtp4": {**big, "spec": "mtp", "n_parallel": 4},
         "small": small,
+        "auto": {"bigub_lib": True},
     }
     cell = "cuda-{}|{}|v{}|g4|r128|{}"
     q4, iq3 = "qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"
-    ids = {k: cell.format("linux", q4, 32, k) for k in profiles if k != "small"}
+    ids = {k: cell.format("linux", q4, 32, k) for k in profiles if k not in ("small", "auto")}
     ids["win"] = cell.format("win", q4, 32, "pick")
     ids["iq3"] = cell.format("linux", iq3, 32, "pick")
     ids["iq3_24"] = cell.format("linux", iq3, 24, "small")
+    ids["auto"] = f"cuda-linux|{q4}|v32|g4|r32|auto"
     ids["muse"] = cell.format("linux", "muse_glimmer_q4kxl", 32, "pick")
     on, off = H.plan_variants(
         tmp_path_factory.mktemp("picked"),
@@ -73,6 +75,7 @@ def test_what_the_user_set_stays(plans):
     assert _ub(plans["ub"][0]) == "512"
 
 
-def test_other_models_do_not_move(plans):
-    new, old = plans["muse"]
+@pytest.mark.parametrize("cell", ["muse", "auto"])
+def test_other_models_and_auto_do_not_move(plans, cell):
+    new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]

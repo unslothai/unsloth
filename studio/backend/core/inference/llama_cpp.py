@@ -56086,6 +56086,7 @@ class LlamaCppBackend:
                             and _res_arch == "qwen4exp"
                             and _res_n == 1
                             and _mtp_will_engage
+                            and (_canonicalize_spec_mode(speculative_type) or "auto") != "auto"
                             and not _res_by_opt_in
                             and not _res_wide_bytes
                             and not intent.refuse_partial_gpu_fit
