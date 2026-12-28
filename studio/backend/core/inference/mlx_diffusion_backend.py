@@ -643,7 +643,6 @@ def adapter_has_lokr(path: str) -> bool:
 
 
 def _plain_lora_name(name: str) -> str:
-    """One spelling for the names trainers write: lora_A and lora.down are lora_down, attention.out is to_out.0."""
     from core.inference.diffusion_lora import native_lora_key
     from core.inference.diffusion_lora_files import _strip
 
@@ -681,7 +680,6 @@ def with_published_names(targets: list[Any], keys: list[str]) -> list[Any]:
         added = {}
         for field in fields:
             have = getattr(target, field)
-            # Some files hold every layer twice, once per spelling: the one mflux knows is enough.
             if (target.model_path, field) not in filled:
                 plain = dict.fromkeys(_plain_lora_name(p.replace("{block}", "0")) for p in have)
                 have = have + [missing[name] for name in plain if name in missing]

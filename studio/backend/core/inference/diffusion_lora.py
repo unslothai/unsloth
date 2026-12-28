@@ -1389,7 +1389,6 @@ def _check_native_lora(
     flux2_inner_dim: Optional[int] = None,
     engine: str = "native sd.cpp",
 ) -> None:
-    """Refuse a LoRA that sd.cpp or mflux would skip with only a log line, leaving the plain or half-applied model."""
     from .diffusion_lora_files import _strip
 
     layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]

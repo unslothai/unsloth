@@ -428,7 +428,6 @@ def _pair(
 
 
 def _slots(targets, key):
-    """(module, matrix) pairs mflux fills from this tensor: _match_pattern of its LoRALoader, for block 7."""
     fields = {
         "up": "possible_up_patterns",
         "down": "possible_down_patterns",
