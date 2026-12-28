@@ -225,7 +225,9 @@ def test_processing_saves_a_new_clip_that_keeps_the_recipe(client):
     assert clip["settings"] == {**settings, "cut": True, "process": process}
     again = client.post(f"{AUDIO}/gallery/{clip['id']}/process", json = {"effect": "warm"}).json()
     assert again["settings"]["cut"] is True
-    whole = client.post(f"{AUDIO}/gallery/{source}/process", json = {"start_s": 0, "end_s": 2.0, "effect": "warm"})
+    whole = client.post(
+        f"{AUDIO}/gallery/{source}/process", json = {"start_s": 0, "end_s": 2.0, "effect": "warm"}
+    )
     assert "cut" not in whole.json()["settings"]
     for made_after in (again, whole.json()):
         client.delete(f"{AUDIO}/gallery/{made_after['id']}")

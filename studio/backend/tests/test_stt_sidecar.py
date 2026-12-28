@@ -334,7 +334,6 @@ def test_normalize_whisper_language_accepts_bcp47(language, expected):
 
 def test_every_whisper_language_has_a_name():
     from core.inference.stt_sidecar import _LANGUAGE_CODES_BY_NAME, WHISPER_LANGUAGE_CODES
-
     assert set(_LANGUAGE_CODES_BY_NAME.values()) == set(WHISPER_LANGUAGE_CODES)
 
 

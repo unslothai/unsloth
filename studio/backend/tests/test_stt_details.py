@@ -216,7 +216,8 @@ _INTERRUPTION = (
 
 def test_chinese_segments_join_without_spaces():
     segments = [
-        {"start": n, "end": n + 1, "text": text} for n, text in enumerate(("你好。", "世界。", "Hi"))
+        {"start": n, "end": n + 1, "text": text}
+        for n, text in enumerate(("你好。", "世界。", "Hi"))
     ]
     payload = {"text": "[0.00][S01]你好。", "segments": segments}
     result = stt_details.normalize(payload, "moss_transcribe_diarize", 16000)
