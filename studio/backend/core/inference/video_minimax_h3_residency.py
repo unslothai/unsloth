@@ -1092,6 +1092,32 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
 
 
 H3_BLOCK_PIN_ENV = "UNSLOTH_H3_STREAM_BLOCK_PIN"
+_MADV_COLD = 20
+
+
+def _small_radeon_pc() -> bool:
+    from .video_minimax_h3 import h3_small_host
+    return _on_rocm() and h3_small_host()
+
+
+def cool_mapped_blocks(transformer: Any) -> int:
+    """Before the decode: marks the file pages of the streamed blocks as the first to go when RAM is needed.
+
+    An RX 9060 XT PC with 31 GB of RAM kept 15 GB of them and wrote 3 GB of page-locked RAM to swap instead."""
+    if transformer is None or not _small_radeon_pc():
+        return 0
+    from .video_minimax_h3_te import _file_mappings, _mapped_page_release
+
+    cool = _mapped_page_release(_file_mappings(), _MADV_COLD)
+    if cool is None:
+        return 0
+    _top, blocks = h3_offload_groups(transformer)
+    return sum(
+        cool(leaf)
+        for group in blocks
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+        for leaf in _host_leaves(host)
+    )
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
@@ -1103,10 +1129,14 @@ def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
 
 
 def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
-    if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
+    asked = str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower()
+    if asked in ("0", "off", "false", "no"):
         return 0, 0
     _top, groups = h3_offload_groups(transformer)
     blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
+    if not asked and _small_radeon_pc():
+        # ROCm's page-locked RAM can go to swap: with 33 of 50 blocks in it a load took 94 s, not 26 s (RX 9060 XT).
+        return 0, len(blocks)
     lazy = [
         g
         for g in blocks

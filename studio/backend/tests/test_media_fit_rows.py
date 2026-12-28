@@ -117,6 +117,52 @@ def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
             assert tier["requires_quantised_streaming"] is False
 
 
+@pytest.mark.parametrize(
+    "chips, ram_gib, wsl, offered",
+    [
+        (["gfx1200", "gfx1036"], 30.7, False, [27.0]),
+        (["gfx1201"], 30.7, False, [27.0]),
+        (["gfx1201"], 62.7, False, []),  # the usual row counts there
+        (["gfx1200"], 125.0, False, []),
+        (["gfx1200"], 23.4, False, []),
+        (["gfx1200"], 30.7, True, []),
+        (["gfx1100"], 30.7, False, []),
+        (["gfx1151"], 30.7, False, []),
+    ],
+)
+def test_h3_video_is_offered_on_16_gb_rx_9000_cards(monkeypatch, chips, ram_gib, wsl, offered):
+    import utils.hardware.amd as amd
+    import utils.paths.path_utils as paths
+    from utils.hardware import hardware
+
+    _pc(monkeypatch, "Linux", ram_gib)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setattr(paths, "_is_wsl", lambda: wsl)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: chips)
+    usual, *rows = _route(nvidia = False)["minimaxai/minimax-h3"]
+    assert (usual["gpu_gb"], usual["system_ram_gb"]) == (14.0, 38.0)
+    rows = [t for t in rows if not t.get("shared_memory")]
+    assert [t["system_ram_gb"] for t in rows] == offered
+    assert all(t["gpu_gb"] == 15.5 and not t["requires_quantised_streaming"] for t in rows)
+
+
+@pytest.mark.parametrize("card_gib, offered", [(15.9, True), (31.9, False), (0.0, True)])
+def test_h3_video_is_not_offered_on_a_32_gb_card_that_the_load_refuses(
+    monkeypatch, card_gib, offered
+):
+    import core.inference.media_fit_rows as rows_module
+    import utils.hardware.amd as amd
+    import utils.paths.path_utils as paths
+    from utils.hardware import hardware
+
+    _pc(monkeypatch, "Linux", 30.7)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setattr(paths, "_is_wsl", lambda: False)
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: ["gfx1201"])
+    rows = rows_module.measured_fit_tiers(card_gib = card_gib)
+    assert ("minimaxai/minimax-h3" in rows) is offered
+
+
 def _pc(monkeypatch, system: str, ram_gib: float) -> None:
     import platform
 

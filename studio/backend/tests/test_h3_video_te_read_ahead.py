@@ -422,6 +422,31 @@ def test_mapped_layers_are_read_from_the_file_and_the_states_stay_equal(env):
     _close(encoder)
 
 
+def test_a_radeon_card_reads_ahead_too(env, monkeypatch):
+    """An RX 9060 XT in a 32 GB PC wrote 7 to 9 GB to swap per new prompt while the page cache took the encoder."""
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(mem, "is_rocm_torch", lambda _torch: True)
+    empty, pinned = torch.empty, []
+
+    def on_a_card(
+        *size,
+        pin_memory = False,
+        **kwargs,
+    ):
+        pinned.extend(size if pin_memory else ())
+        return empty(*size, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", on_a_card)
+    ref = env.build_reference()
+    encoder, reader = env.build_streamed()
+    assert reader is not None
+    assert torch.equal(_text_hidden(encoder, [1, 3, 5]), _text_hidden(ref, [1, 3, 5]))
+    assert env.reads and all(done for _way, _ptr, _size, done in env.reads)
+    # its own page-locked memory, not the NVIDIA way of registering it
+    assert pinned == [te_read._ring_bytes()] and not env.buffers
+    _close(encoder)
+
+
 def test_a_prompt_leaves_the_page_cache_to_the_denoiser(env, monkeypatch):
     """With 32 GB of RAM some denoiser blocks are not pinned: each step reads those the page cache lost."""
     encoder, _reader = env.build_streamed()
@@ -571,7 +596,7 @@ def test_stop_then_another_prompt_then_unload(env):
     assert not _reader_threads() and ring() is None
 
 
-@pytest.mark.parametrize("why", ["switch", "all_cached", "all_resident", "rocm", "wsl2"])
+@pytest.mark.parametrize("why", ["switch", "all_cached", "all_resident", "wsl2"])
 def test_everywhere_else_the_layers_are_copied_as_before(env, monkeypatch, why):
     room = {}
     if why == "switch":
@@ -580,8 +605,6 @@ def test_everywhere_else_the_layers_are_copied_as_before(env, monkeypatch, why):
         room["cached_mib"] = 512
     elif why == "all_resident":
         room["resident_mib"] = 512
-    elif why == "rocm":
-        monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
     elif why == "wsl2":
         monkeypatch.setattr(te_read, "wanted", lambda _device: False)
     ref = env.build_reference()

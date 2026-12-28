@@ -735,6 +735,22 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
+def h3_small_pc_ram_gib() -> Optional[float]:
+    """Free RAM (GiB) with which a PC too small for the whole floor loads the streamed int8 model; None: not at all, or
+    the whole floor counts."""
+    from .video_minimax_h3_te import h3_te_stream_enabled
+
+    if not h3_te_stream_enabled():
+        return None
+    if (
+        not _h3_budgeted_pins_apply()
+        or h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+    ):
+        return None
+    # 0.5 GB: the load's own tolerance
+    return float(math.ceil((H3_BUDGETED_PINS_GB - 0.5) * 1e9 / 2**30))
+
+
 def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Must stay torch-free: /api/system polls it."""
     import os
