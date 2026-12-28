@@ -653,7 +653,7 @@ RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
 def _unsloth_rloo_mark_scored(trainer):
-    """Record the scored step, or None under dropout. Stored on the state, which a second train() replaces while buffered answers carry over."""
+    """Store the scored step on state (None when off or stochastic): a second train() replaces state while buffered answers carry over."""
     import os
     from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
 
@@ -663,7 +663,7 @@ def _unsloth_rloo_mark_scored(trainer):
 
 
 def rloo_trainer_on_policy_ratio(function_name, function):
-    """Until the first update the ratio is exactly 1: rounding in bf16, summed over an answer, clipped it away."""
+    """Keep the ratio exactly 1 until the first update: bf16 rounds scoring and training batches differently."""
     if function_name == "_prepare_inputs":
         return re.sub(
             r"^([ \t]*)generation_batch = self\._generate_and_score_completions\(generation_batch\)$",
