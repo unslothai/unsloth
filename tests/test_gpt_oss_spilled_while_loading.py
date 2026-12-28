@@ -160,8 +160,8 @@ def test_it_trains_saves_and_reloads_with_layers_on_disk(tmp_path, monkeypatch):
         return on_disk, logits, losses, out
 
     _, want, want_losses, plain = run("plain")
-    # Room for the staging buffers of the disk tier, not for a layer.
-    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", os.environ.get("GPT_OSS_LIMIT", "1.2MB"))
+    # The two layers need 0.7 MB in RAM, the disk tier's staging buffer 0.44 MB.
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "0.55MB")
     on_disk, got, losses, spilled = run("spilled", offload_layers = 2)
     assert on_disk == 2
     assert torch.equal(got, want)
