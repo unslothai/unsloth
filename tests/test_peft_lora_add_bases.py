@@ -271,7 +271,8 @@ def test_a_layer_moved_to_the_other_card_after_compiling(monkeypatch, tmp_path, 
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
-        lambda index: types.SimpleNamespace(gcnArchName = chips[index]),
+        # With a real card, autocast reads major to check for bf16.
+        lambda index: types.SimpleNamespace(gcnArchName = chips[index], major = 12),
     )
     monkeypatch.setattr(BNB, "_ROCM", True)
     monkeypatch.setattr(BNB, "_ROCM_ADDS", {})
@@ -322,8 +323,8 @@ def test_a_layer_moved_to_the_other_card_after_compiling(monkeypatch, tmp_path, 
             peft.LoraConfig(r = 8, target_modules = ["0", "1", "2"]),
         ).train(training)
         step = torch.compile(lambda model, x: model(x), backend = backend)
-        # Autograd on a fake card aborts the process where torch is built without CUDA.
-        grad = training and torch.backends.cuda.is_built()
+        # Autograd on a fake cuda:1 aborts the process without CUDA in torch, or with one real card.
+        grad = training and torch.backends.cuda.is_built() and not torch.cuda.device_count()
         with FakeTensorMode(allow_non_fake_inputs = True), torch.set_grad_enabled(grad):
             for device in devices:
                 place(model, device)
