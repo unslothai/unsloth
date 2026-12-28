@@ -718,8 +718,8 @@ def test_a_weight_changed_since_it_was_read_keeps_its_private_view(mapped):
 def test_windows_promises_nothing_for_a_read_only_view(tmp_path):
     size = 2048 * MIB
     path = tmp_path / "big.bin"
-    path.write_bytes(b"x")
-    extend_sparse(path, size)
+    with open(path, "wb") as handle:
+        extend_sparse(handle, size)
     before = _promised_mib()
     tensors = _open(path, size)
     holder = _Holder(tensors)
