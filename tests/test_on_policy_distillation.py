@@ -420,9 +420,9 @@ def test_adapter_off_teacher_scores_without_dropout():
 
 
 def _neftune_student(**lora):
-    import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
-
     peft = pytest.importorskip("peft")
+    pytest.importorskip("unsloth_zoo")
+    import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
     try:
