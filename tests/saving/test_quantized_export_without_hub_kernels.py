@@ -23,6 +23,7 @@ import unsloth.save as S
 def test_the_quantizer_uses_hub_kernels_only_if_the_model_does(
     monkeypatch, tmp_path, uses_kernels, setting, version, wanted
 ):
+    """Transformers 5.25 and newer load them by default, which needs a network and changes numerics."""
     monkeypatch.setattr(S, "_compressed_quantize_pythonpath", lambda: None)
     monkeypatch.setattr(S, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, version))
     monkeypatch.setattr(S, "install_llm_compressor", lambda **kwargs: None)
