@@ -3700,6 +3700,9 @@ def _offload_would_exhaust_host_ram(
     return True
 
 
+_VIDEO_ONLY_FIELDS = ("high_noise_diffusion_model", "embeddings_connectors", "audio_vae")
+
+
 def _offload_host_spare_mib(files: Any) -> Optional[int]:
     """Host RAM (Windows: commit headroom) left after the weights and host reserve; None when unread."""
     try:
@@ -3718,7 +3721,7 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
             return None
         weights = sum(
             file_mib(getattr(files, f, None))
-            for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
+            for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS, *_VIDEO_ONLY_FIELDS)
         )
         return available - weights - host_reserve_mib(total)
     except Exception as exc:  # noqa: BLE001
