@@ -1,538 +1,573 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  COMPOSER_RUN,
-  ComposerChip,
-  ComposerSelect,
-  ComposerToggle,
-} from "@/features/create";
+  nativeAttachmentIntentToFile,
+  registerNativeAttachmentPath,
+  useNativeDropTarget,
+} from "@/features/native-intents";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import {
-  AiTranslateIcon,
-  Clock01Icon,
-  Download01Icon,
-  UserCircleIcon,
-  UserGroupIcon,
-} from "@hugeicons/core-free-icons";
-import { Copy01Icon } from "@/lib/copy-icon";
+import { ClosedCaptionIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, type Ref, useEffect, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  type DragEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { AudioGalleryClip } from "../api";
-import { RECORDING_MAX_SECONDS } from "../audio-workspace-constants";
-import { formatClipDuration } from "../audio-workspace-utils";
-import { CLIPS_TOP_ROW } from "../components/clips-card";
 import {
-  AudioHistoryProvider,
-  AudioSourceInput,
+  AUDIO_ACCEPT,
   type AudioSourceInputHandle,
-} from "../components/audio-source-input";
-import { SendToItems } from "../components/clip-card";
-import { ComposerChips } from "../components/composer-parts";
-import { Field } from "../components/field";
-import { TranscriptView } from "../components/transcript-view";
-import {
-  TranscriptExportItems,
-  TranscriptGallery,
-  type TranscriptSendHandlers,
-} from "../transcript-gallery";
-import { TranscriptionProgress } from "../transcription-progress";
+} from "../simple/source-context";
 import type { AudioHostState } from "../hooks/audio-host-state";
 import type { AudioSourceStatus } from "../hooks/audio-source-state";
+import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import type { Transcription } from "../hooks/use-transcription";
+import { STARTERS } from "../records/starter-models";
 import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
+import { AUDIO_CPP_REPO, audioCppModelFor } from "../audio-cpp-catalog";
+import { useTranscribeCapabilities } from "../hooks/use-transcribe-capabilities";
 import {
   SPEAKERS_MODEL_NAME,
-  type TranscribeSwitch,
   type TranscribeSwitches,
+  transcribeSwitches,
 } from "../transcribe-capabilities";
-import { transcribeLanguageFor } from "../transcribe-languages";
-import type { TranscriptExportFormat } from "../transcript-export";
-import { formatTimestamp } from "../transcript-model";
-import {
-  transcriptProgressPercent,
-  type TranscriptProgress,
-} from "../transcript-stream";
-import {
-  AUDIO_NOTE_SLOT,
-  BlockerNote,
-  type GenerateBlocker,
-  RunButton,
-} from "./tts-workspace";
-import { ArrowUpIcon } from "lucide-react";
+import { transcribeLanguageFor, transcribeLanguagesFor } from "../transcribe-languages";
+import { TranscriptGallery, type TranscriptSendHandlers } from "../transcript-gallery";
+import { transcriptProgressPercent } from "../transcript-stream";
+import { chatAboutTranscript } from "../transcript/chat-about-transcript";
+import { TranscribeOptions } from "../transcript/transcribe-options";
+import { isEnglish, transcriptTitle } from "../transcript/transcript-document";
+import { UnsentRecordings } from "../transcript/unsent-recordings";
+import { stopSourceSound } from "../transcript/use-source-sound";
+import { Box, type BoxFrame } from "../simple/box";
+import { PanelGroup } from "@/features/create";
+import { InSettings } from "../components/settings-slot";
+import { VERBS } from "../simple/tools";
+import { SOFT } from "../simple/look";
+import { AddHere, Adding, Chosen, PickSound } from "../simple/source-box";
+import { AddButton, RecordButton } from "../simple/row-buttons";
+import { BARE } from "../simple/tool-boxes";
+import { TranscribeListening } from "../simple/transcribe";
+import { TranscriptDetails } from "../simple/transcript-details";
+import type { GenerateBlocker } from "../generate-blocker";
 
-// Radix Select cannot hold an empty value, so "detect" travels as this.
-const AUTO = "__auto__";
+const SOURCE_CARD = "transcribe-source";
+const SPEAKERS_MODEL = `${AUDIO_CPP_REPO}/${SPEAKERS_MODEL_NAME}-GGUF`;
+const NOT_AUDIO = "This is not an audio file. Pick a WAV, MP3, FLAC, OGG or M4A file.";
+const AUDIO_FILE = /\.(wav|mp3|flac|ogg|oga|opus|m4a|aac|webm|mp4)$/i;
+const SHOWN_WORDS = 70;
 
-function SwitchChip({
-  name,
-  value,
-  disabled,
-  onUseSpeakersModel,
-}: {
-  name: "timestamps" | "speakers";
-  value: TranscribeSwitch;
-  disabled: boolean;
-  onUseSpeakersModel?: () => void;
-}) {
+type Stage =
+  | "start"
+  | "ready"
+  | "uploading"
+  | "recording"
+  | "live"
+  | "closing"
+  | "working"
+  | "nothing"
+  | "error";
+
+function RunningWords({ text, quiet }: { text: string; quiet: string }) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const from = Math.max(0, words.length - SHOWN_WORDS);
   return (
-    <ComposerToggle
-      id={`transcribe-${name}`}
-      icon={
-        <HugeiconsIcon
-          icon={name === "timestamps" ? Clock01Icon : UserGroupIcon}
-          strokeWidth={1.75}
-          className="size-4"
-        />
-      }
-      label={name === "timestamps" ? "Timestamps" : "Speakers"}
-      title={value.always ? `Always on. ${value.hint}` : value.hint}
-      on={value.checked || value.always === true}
-      disabled={disabled}
-      onChange={(checked) => {
-        if (value.disabled || value.always) {
-          toast.info(value.hint, {
-            id: "transcribe-option",
-            action:
-              value.suggestSpeakersModel && onUseSpeakersModel
-                ? {
-                    label: `Use ${SPEAKERS_MODEL_NAME}`,
-                    onClick: onUseSpeakersModel,
-                  }
-                : undefined,
-          });
-          return;
-        }
-        useAudioTranscribeStore.setState({ [name]: checked });
-      }}
-    />
+    <p className="transcript-heard text-pretty font-heading text-[clamp(1.25rem,1.9vw,1.7rem)] font-medium leading-[1.38] tracking-[-0.014em]">
+      {words.length === 0 ? (
+        <span className="text-muted-foreground">{quiet}</span>
+      ) : (
+        words.slice(from).map((word, i) => <span key={from + i}>{word} </span>)
+      )}
+    </p>
   );
 }
 
-export function TranscribeRail({
-  historyClips,
-  disabled,
-  sourceHandle,
-  onSourceStatusChange,
-  switches,
-  languages,
-  onUseSpeakersModel,
-}: {
+export interface TranscribePageProps {
+  transcription: Transcription;
+  busy: AudioHostState["busy"];
+  active: boolean;
   historyClips: readonly AudioGalleryClip[];
-  disabled: boolean;
   sourceHandle: Ref<AudioSourceInputHandle>;
   onSourceStatusChange: (status: AudioSourceStatus) => void;
   switches: TranscribeSwitches;
   languages: readonly { code: string; name: string }[];
-  onUseSpeakersModel?: () => void;
-}) {
-  const source = useAudioTranscribeStore((state) => state.source);
-  const language = useAudioTranscribeStore((state) => state.language);
-  const speakerAccent = useAudioTranscribeStore((state) => state.speakerAccent);
-  // A saved language the model no longer lists falls back to Auto rather than vanishing.
-  const languageValue = transcribeLanguageFor(language, languages) || AUTO;
-  return (
-    <AudioHistoryProvider value={historyClips}>
-      <div data-tour="audio-record">
-        <AudioSourceInput
-          id="transcribe-source"
-          label="Audio to transcribe"
-          hint={switches.sourceHint}
-          value={source}
-          onChange={(next) => useAudioTranscribeStore.setState({ source: next })}
-          disabled={disabled}
-          handleRef={sourceHandle}
-          onStatusChange={onSourceStatusChange}
-          maxRecordSeconds={RECORDING_MAX_SECONDS}
-          expiredMessage="This upload expired. Add it again."
-          usesFirstSeconds={null}
-          recordHint="Record up to 30 minutes, then transcribe it."
-        />
-      </div>
-
-      <ComposerChips>
-        {languages.length > 1 ? (
-          <ComposerSelect
-            id="transcribe-language"
-            icon={
-              <HugeiconsIcon
-                icon={AiTranslateIcon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-            }
-            label="Spoken language. Picking it helps with short or noisy clips."
-            value={languageValue}
-            onChange={(next) =>
-              useAudioTranscribeStore.setState({
-                language: next === AUTO ? "" : next,
-              })
-            }
-            disabled={disabled}
-            options={languages.map((entry) => ({
-              value: entry.code || AUTO,
-              label: entry.code ? entry.name : "Any language",
-            }))}
-          />
-        ) : null}
-        {(["timestamps", "speakers"] as const).map((name) => (
-          <SwitchChip
-            key={name}
-            name={name}
-            value={switches[name]}
-            disabled={disabled}
-            onUseSpeakersModel={onUseSpeakersModel}
-          />
-        ))}
-        {switches.accent.disabled ? null : (
-          <ComposerChip
-            label="Speaker accent"
-            icon={
-              <HugeiconsIcon
-                icon={UserCircleIcon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-            }
-            popover={
-              <Field
-                label="Speaker accent"
-                optional
-                htmlFor="transcribe-accent"
-                hint={switches.accent.hint}
-              >
-                <Input
-                  id="transcribe-accent"
-                  value={speakerAccent}
-                  onChange={(event) =>
-                    useAudioTranscribeStore.setState({
-                      speakerAccent: event.target.value,
-                    })
-                  }
-                  placeholder="For example, Chinese-accented English"
-                  maxLength={200}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={disabled}
-                />
-              </Field>
-            }
-          >
-            {speakerAccent.trim() || "Accent"}
-          </ComposerChip>
-        )}
-      </ComposerChips>
-    </AudioHistoryProvider>
-  );
+  repo: string | null;
+  connection: { providerId: string; modelId: string } | null;
+  modelName: string;
+  onPickModel: (repo: string) => void;
+  blocker: GenerateBlocker | null;
+  shortcutLabel: string;
+  sendHandlersFor: TranscriptSendHandlers;
+  frame: BoxFrame;
+  ready: boolean;
+  note: string | null;
+  onRun: () => void;
 }
 
-const FORMAT_LABELS: Record<TranscriptExportFormat, string> = {
-  txt: "Text (.txt)",
-  srt: "Subtitles (.srt)",
-  vtt: "Web subtitles (.vtt)",
-  json: "JSON with timings (.json)",
-};
-
-export function TranscribeOutput({
-  transcriptionStartedAt,
-  transcriptionFinishedAt,
-  transcriptionStopping,
-  transcriptionProgress,
-  setTranscriptionStopping,
-  transcriptionAbort,
-  transcript,
-  handleCopyTranscript,
-  handleDownloadTranscript,
-  transcribedName,
-  transcriptModel,
-  transcriptRecord,
-  transcriptExported,
-  transcriptError,
+export function TranscribePage({
+  transcription,
   busy,
   active,
-  mode,
-  confirmTranscriptReplacement,
-  clearTranscript,
-  transcriptDetails,
-  speakerNames,
-  renameSpeaker,
-  selectRecord,
+  historyClips,
+  sourceHandle,
+  onSourceStatusChange,
+  switches,
+  languages,
+  repo,
+  connection,
+  modelName,
+  onPickModel,
+  blocker,
+  shortcutLabel,
   sendHandlersFor,
-}: Pick<
-  Transcription,
-  | "transcriptionStartedAt"
-  | "transcriptionFinishedAt"
-  | "transcriptionStopping"
-  | "transcriptionProgress"
-  | "setTranscriptionStopping"
-  | "transcriptionAbort"
-  | "transcript"
-  | "handleCopyTranscript"
-  | "handleDownloadTranscript"
-  | "transcribedName"
-  | "transcriptModel"
-  | "transcriptRecord"
-  | "transcriptExported"
-  | "transcriptError"
-  | "confirmTranscriptReplacement"
-  | "clearTranscript"
-  | "transcriptDetails"
-  | "speakerNames"
-  | "renameSpeaker"
-  | "selectRecord"
-> &
-  Pick<AudioHostState, "busy" | "active" | "mode"> & {
-    sendHandlersFor: TranscriptSendHandlers;
-  }) {
-  const language = transcriptDetails.language ?? transcriptRecord?.language;
-  const duration = transcriptDetails.duration ?? transcriptRecord?.duration;
-  const sendHandlers = sendHandlersFor({
+  frame,
+  ready,
+  note,
+  onRun,
+}: TranscribePageProps) {
+  const {
+    transcript,
+    transcribedName,
+    transcriptRecord,
+    transcriptExported,
+    transcriptDetails,
+    transcriptError,
+    transcriptionStartedAt,
+    transcriptionFinishedAt,
+    transcriptionStopping,
+    transcriptionProgress,
+    speakerNames,
+    live,
+    heardLive,
+    clearTranscript,
+    confirmTranscriptReplacement,
+  } = transcription;
+  const navigate = useNavigate();
+  const source = useAudioTranscribeStore((state) => state.source);
+  const savedLanguage = useAudioTranscribeStore((state) => state.language);
+  const language = transcribeLanguageFor(savedLanguage, languages);
+  const upload = useAudioSource({
+    value: source,
+    onChange: (next) => useAudioTranscribeStore.setState({ source: next }),
+    active,
+  });
+  const { status } = upload;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const desk = useRef<HTMLElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const hasModel = repo !== null || connection !== null;
+  const locked = (busy !== null && busy !== "generating") || live.phase !== "off";
+
+  const stage: Stage =
+    live.phase === "closing"
+      ? "closing"
+      : live.phase !== "off"
+        ? live.writing
+          ? "live"
+          : "recording"
+        : transcriptionStartedAt !== null && transcriptionFinishedAt === null
+          ? "working"
+          : status.phase === "uploading"
+            ? "uploading"
+            : transcriptError
+              ? "error"
+              : transcribedName && !transcript && transcriptionFinishedAt !== null
+                ? "nothing"
+                : source
+                  ? "ready"
+                  : "start";
+  const opened = Boolean(transcript) && active && stage !== "live" && stage !== "recording" && stage !== "closing";
+
+  const statusChange = useRef(onSourceStatusChange);
+  statusChange.current = onSourceStatusChange;
+  useEffect(() => statusChange.current(status), [status]);
+
+  const browse = () => fileInput.current?.click();
+  useImperativeHandle(sourceHandle, () => ({
+    focus: () => desk.current?.focus(),
+    browse,
+    pick: (next) => useAudioTranscribeStore.setState({ source: next }),
+    markExpired: upload.expire,
+    record: transcription.record,
+    stop: () => void live.stop(),
+  }));
+
+  const { pickFile, fail } = upload;
+  const add = (file: File) => {
+    if (locked || !confirmTranscriptReplacement()) return;
+    stopSourceSound(source);
+    startOver();
+    void pickFile(file);
+  };
+  const startOver = () => {
+    clearTranscript();
+    live.clearError();
+    transcription.setTranscriptionStartedAt(null);
+  };
+  const letGo = () => {
+    startOver();
+    upload.clear();
+  };
+  const throwAway = () => {
+    stopSourceSound(source);
+    letGo();
+  };
+
+  const { stop: stopLive } = live;
+  useEffect(() => () => void stopLive(), [stopLive]);
+
+  const nativeDrop = useNativeDropTarget({
+    enabled: active && !locked,
+    onDragOver: setDragging,
+    onDrop: (paths) => {
+      setDragging(false);
+      const path = paths[0];
+      if (!path) return;
+      if (!AUDIO_FILE.test(path)) return fail(NOT_AUDIO);
+      void registerNativeAttachmentPath(path)
+        .then(nativeAttachmentIntentToFile)
+        .then(add)
+        .catch(() => fail("Could not read the dropped file."));
+    },
+  });
+
+  const stop = () => {
+    transcription.setTranscriptionStopping(true);
+    transcription.transcriptionAbort.current?.abort();
+  };
+  const listen = () => {
+    if (!hasModel) {
+      toast.info("Pick a model first, it does the listening.", { id: "transcribe-live" });
+      return;
+    }
+    transcription.listenLive({ language, ...switches.request, connection });
+  };
+
+  const sent = sendHandlersFor({
     text: transcript,
     source: transcriptDetails.source ?? transcriptRecord?.source,
-    duration: duration ?? null,
+    duration: transcriptDetails.duration ?? transcriptRecord?.duration ?? null,
   });
-  const iconAction =
-    "size-[calc(32px*var(--ui-space-scale,1))] shrink-0 rounded-full text-muted-foreground hover:text-foreground";
-  // A finished run that failed shows its error, not a stopped progress row.
-  const top = (currentMenu: ReactNode) =>
-    transcriptionStartedAt !== null &&
-    !transcript &&
-    (transcriptionFinishedAt === null || !transcriptError) ? (
-      <div className={CLIPS_TOP_ROW}>
-        <TranscriptionProgress
-          startedAt={transcriptionStartedAt}
-          finishedAt={transcriptionFinishedAt}
-          stopping={transcriptionStopping}
-          progress={transcriptionProgress}
-          onCancel={() => {
-            setTranscriptionStopping(true);
-            transcriptionAbort.current?.abort();
-          }}
-        />
-      </div>
-    ) : transcript ? (
-      <section
-        id="transcribe-result"
-        tabIndex={-1}
-        aria-label="Transcript"
-        aria-busy={busy === "loading" ? true : undefined}
-        className={cn(
-          CLIPS_TOP_ROW,
-          "gap-3 transition-opacity duration-150 focus-visible:outline-none motion-reduce:transition-none",
-          busy === "loading" && "opacity-50",
-        )}
-      >
-        <TranscriptView
-          text={transcript}
-          details={transcriptDetails}
-          names={speakerNames}
-          onRename={renameSpeaker}
-          durationS={duration ?? null}
-          title={transcribedName}
-          meta={
-            <>
-              <span title={transcriptModel}>
-                {transcriptModel.split("/").pop() || transcriptModel}
-              </span>
-              {language ? ` · ${language}` : ""}
-              {duration ? (
-                <>
-                  {" · "}
-                  <span className="font-mono tabular-nums">
-                    {formatTimestamp(duration)}
-                  </span>
-                </>
-              ) : null}
-              {!transcriptRecord && !transcriptExported ? " · Not saved" : ""}
-            </>
-          }
-          actions={
-            <div className="flex shrink-0 items-center">
-              <Button
-                variant="ghost"
-                size="icon"
-                className={iconAction}
-                aria-label="Copy transcript"
-                title="Copy"
-                onClick={handleCopyTranscript}
-              >
-                <HugeiconsIcon icon={Copy01Icon} className="size-4" />
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild={true}>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={iconAction}
-                    aria-label="Download transcript"
-                    title="Download"
-                  >
-                    <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="create-menu">
-                  <TranscriptExportItems
-                    timed={transcriptDetails.segments.length > 0}
-                    label={(format) => <span>{FORMAT_LABELS[format]}</span>}
-                    onExport={(format) => void handleDownloadTranscript(format)}
-                  />
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {Object.keys(sendHandlers).length > 0 ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild={true}>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={iconAction}
-                      aria-label="Send transcript to"
-                      title="Send to"
-                    >
-                      <ArrowUpIcon className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="create-menu">
-                    <SendToItems handlers={sendHandlers} />
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-              {currentMenu}
-            </div>
-          }
-        />
-      </section>
-    ) : transcriptError ? (
-      <div className={cn(CLIPS_TOP_ROW, "gap-1 ps-4")} role="alert">
-        <p className="text-ui-13 font-medium text-destructive">
-          Could not transcribe {transcribedName ?? "that audio"}.
-        </p>
-        <p className="text-ui-13 text-muted-foreground">{transcriptError}</p>
-      </div>
-    ) : null;
+  const spokenLanguage = transcriptDetails.language ?? transcriptRecord?.language ?? null;
+  const viewDetails = useMemo(
+    () => ({
+      ...transcriptDetails,
+      language: spokenLanguage,
+      duration: transcriptDetails.duration ?? transcriptRecord?.duration ?? null,
+    }),
+    [transcriptDetails, spokenLanguage, transcriptRecord?.duration],
+  );
+
+  const problem =
+    status.phase === "error"
+      ? status.message
+      : status.phase === "expired"
+        ? "That recording is no longer kept here. Add it again."
+        : live.error;
+  function workingTitle(): string {
+    if (transcriptionStopping) return "Stopping";
+    if (transcriptionProgress?.phase === "loading") return `Waking up ${modelName || "the model"}`;
+    if (transcriptionProgress?.phase === "downloading_aligner") return "Getting ready to time the words";
+    return heardLive ? "Checking it once more" : "Writing it down";
+  }
+
+  const share = transcriptProgressPercent(transcriptionProgress);
+  const dropHere = {
+    onDragOver: (event: DragEvent<HTMLElement>) => {
+      if (locked || !event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      setDragging(true);
+    },
+    onDragLeave: (event: DragEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+    },
+    onDrop: (event: DragEvent<HTMLElement>) => {
+      setDragging(false);
+      if (locked) return;
+      event.preventDefault();
+      const file = event.dataTransfer.files?.[0];
+      if (file) add(file);
+    },
+  };
+  const picker = (
+    <input
+      ref={fileInput}
+      id={`${SOURCE_CARD}-file`}
+      type="file"
+      accept={AUDIO_ACCEPT}
+      aria-label="Audio to transcribe"
+      tabIndex={-1}
+      className="hidden"
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (file) add(file);
+      }}
+    />
+  );
+  const gallery = (
+    <TranscriptGallery
+      active={active}
+      listed={stage === "start" || stage === "ready" || stage === "nothing" || stage === "error"}
+      currentId={transcriptRecord?.id ?? null}
+      latest={transcriptRecord}
+      canSelect={confirmTranscriptReplacement}
+      onSelect={transcription.selectRecord}
+      sendHandlersFor={sendHandlersFor}
+      onDelete={(ids) => {
+        if (
+          transcriptRecord &&
+          (ids === null ? !transcriptRecord.archived : ids.includes(transcriptRecord.id))
+        ) {
+          stopSourceSound(transcriptRecord.source);
+          clearTranscript();
+        }
+      }}
+      top={(menu) =>
+        opened ? (
+          <TranscriptDetails
+            key={transcriptRecord?.id ?? "unsaved"}
+            seed={transcriptRecord?.id ?? "unsaved"}
+            title={transcribedName ?? "Transcript"}
+            text={transcript}
+            details={viewDetails}
+            names={speakerNames}
+            saved={transcriptRecord !== null || transcriptExported}
+            model={transcription.transcriptModel}
+            busy={busy === "loading"}
+            menu={menu}
+            canFix={transcription.canFixWords}
+            canUndo={transcription.canUndoFix}
+            onRename={transcription.renameSpeaker}
+            onFix={transcription.fixWord}
+            onUndo={transcription.undoFix}
+            onSave={(format) => void transcription.handleDownloadTranscript(format)}
+            onCopy={() => void transcription.handleCopyTranscript()}
+            onReadAloud={sent.speak}
+            onTranslate={
+              switches.translate && transcriptDetails.source && !isEnglish(spokenLanguage)
+                ? () => void transcription.translateTranscript({ language: spokenLanguage ?? "", timestamps: switches.request.timestamps })
+                : undefined
+            }
+            onChat={() =>
+              void transcription
+                .readTranscript()
+                .then(
+                  (words) => chatAboutTranscript(transcriptTitle(transcribedName ?? ""), words, navigate),
+                  () => toast.error("Could not open the transcript in a chat."),
+                )
+            }
+            onClose={() => {
+              if (!confirmTranscriptReplacement()) return;
+              if (transcriptRecord && source?.id === transcription.writtenDown.current) letGo();
+              else startOver();
+              requestAnimationFrame(() => desk.current?.focus({ preventScroll: true }));
+            }}
+          />
+        ) : null
+      }
+    />
+  );
+
+  const talking = stage === "recording" || stage === "live" || stage === "closing";
+  const waits = !talking && stage !== "uploading" && !(source && status.phase !== "expired");
+  const heard = stage === "working" ? transcriptionProgress?.text || heardLive : "";
   return (
-    <>
-        <TranscriptGallery
-          top={top}
-          emptyText="Record or add audio, and it becomes text you can search, export and speak again."
-          autoSelect={!transcript && !transcribedName && busy === null}
-          active={active && mode === "transcribe"}
-          currentId={transcriptRecord?.id ?? null}
-          latest={transcriptRecord}
-          canSelect={confirmTranscriptReplacement}
-          onSelect={selectRecord}
-          sendHandlersFor={sendHandlersFor}
-          onDelete={(ids) => {
-            if (
-              transcriptRecord &&
-              (ids === null
-                ? !transcriptRecord.archived
-                : ids.includes(transcriptRecord.id))
-            )
-              clearTranscript();
-          }}
-        />
-    </>
+    <section
+      ref={(element) => {
+        desk.current = element;
+        nativeDrop(element);
+      }}
+      id="transcribe-source"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: takes focus when a note sends the reader back to it
+      tabIndex={-1}
+      aria-label="Transcribe"
+      data-reload-snapshot-sensitive={transcript || transcribedName ? "" : undefined}
+      {...dropHere}
+      className="grid min-w-0 gap-7 outline-none"
+    >
+      {picker}
+      <InSettings>
+        <PanelGroup title="Listening">
+          {hasModel ? (
+            <TranscribeOptions
+              switches={switches}
+              languages={languages}
+              disabled={locked}
+              onUseSpeakersModel={() => onPickModel(SPEAKERS_MODEL)}
+            />
+          ) : (
+            <TranscribeAhead onUseSpeakersModel={() => onPickModel(SPEAKERS_MODEL)} />
+          )}
+        </PanelGroup>
+      </InSettings>
+      <Box
+        {...frame}
+        run={{
+          verb: VERBS.transcribe,
+          shortcut: shortcutLabel,
+          ready: ready && !locked && stage !== "uploading",
+          why: blocker?.reason ?? null,
+          onRun,
+          making:
+            stage === "working"
+              ? {
+                  status: workingTitle(),
+                  percent: share,
+                  onStop: transcriptionStopping ? null : stop,
+                }
+              : null,
+        }}
+        error={
+          stage === "error"
+            ? { reason: transcriptError ?? "" }
+            : stage === "nothing"
+              ? {
+                  reason:
+                    "No words in that one. A louder or closer recording can help, and so can picking the language.",
+                }
+              : null
+        }
+        note={note}
+        left={
+          talking || stage === "uploading" || stage === "working" ? null : (
+            <>
+              <AddButton
+                label={waits ? "Add a file" : "Use another file"}
+                disabled={locked}
+                onClick={browse}
+              />
+              {waits && (
+                <PickSound
+                  clips={historyClips}
+                  voices={false}
+                  disabled={locked}
+                  className={BARE.narrow}
+                  onPick={(next) => useAudioTranscribeStore.setState({ source: next })}
+                />
+              )}
+              {waits && hasModel && busy === null && recordingSupported() && (
+                <button
+                  type="button"
+                  aria-label="Listen live"
+                  title="The words appear while you talk"
+                  disabled={locked}
+                  onClick={listen}
+                  className={cn(SOFT, BARE.narrow)}
+                >
+                  <HugeiconsIcon icon={ClosedCaptionIcon} strokeWidth={1.75} />
+                  <span>Listen live</span>
+                </button>
+              )}
+            </>
+          )
+        }
+        mic={
+          (waits || talking) && (
+            <RecordButton
+              recording={talking}
+              disabled={talking ? live.phase !== "on" : locked}
+              onStart={transcription.record}
+              onStop={() => void live.stop()}
+            />
+          )
+        }
+      >
+        {talking ? (
+          <TranscribeListening
+            live={live}
+            words={
+              live.text ? (
+                <Tail text={live.text}>
+                  <RunningWords text={live.text} quiet="" />
+                </Tail>
+              ) : null
+            }
+          />
+        ) : stage === "uploading" ? (
+          <Adding
+            name={status.phase === "uploading" ? transcriptTitle(status.name) : ""}
+            progress={status.phase === "uploading" ? status.progress : null}
+            onCancel={throwAway}
+          />
+        ) : source && status.phase !== "expired" ? (
+          <>
+            <Chosen
+              value={source}
+              onClear={
+                locked
+                  ? null
+                  : () => {
+                      if (confirmTranscriptReplacement()) throwAway();
+                    }
+              }
+            />
+            {heard && (
+              <div className="px-1.5">
+                <Tail text={heard}>
+                  <RunningWords text={heard} quiet="" />
+                </Tail>
+              </div>
+            )}
+          </>
+        ) : (
+          <AddHere
+            title="Drop a recording here"
+            line={`${switches.sourceHint.split(".")[0]}.`}
+            problem={problem}
+            dragging={dragging}
+            disabled={locked}
+            onPress={browse}
+          />
+        )}
+        <UnsentRecordings live={live} disabled={locked} />
+      </Box>
+      {gallery}
+    </section>
   );
 }
 
-export function TranscribeFooter({
-  busy,
-  blocker,
-  notice,
-  shortcutLabel,
-  stopping,
-  onTranscribe,
-  onStop,
-  modelName,
-  progress,
-}: Pick<AudioHostState, "busy"> & {
-  blocker: GenerateBlocker | null;
-  notice: string | null;
-  shortcutLabel: string;
-  stopping: boolean;
-  onTranscribe: () => void;
-  onStop: () => void;
-  modelName: string;
-  progress: TranscriptProgress | null;
-}) {
-  const running = busy === "transcribing";
-  const working = running || busy === "loading";
-  const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!working) {
-      setStartedAt(null);
-      return;
-    }
-    setStartedAt((value) => value ?? Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [working]);
-  const elapsed =
-    startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
-  const status =
-    busy === "loading" || progress?.phase === "loading"
-      ? `Loading ${modelName || "the model"}…`
-      : progress?.phase === "downloading_aligner"
-        ? "Downloading the timing aligner…"
-        : stopping
-          ? "Stopping…"
-          : "Transcribing…";
-  // Progress from the previous run survives until a reload finishes.
-  const progressPercent = running ? transcriptProgressPercent(progress) : null;
+function TranscribeAhead({ onUseSpeakersModel }: { onUseSpeakersModel: () => void }) {
+  const [{ id }] = STARTERS.transcribe;
+  const { caps, loading } = useTranscribeCapabilities(id);
+  const prefs = useAudioTranscribeStore();
   return (
-    <>
-      <div className={AUDIO_NOTE_SLOT}>
-        {working ? (
-          <output aria-live="polite" aria-atomic="true">
-            {status}
-            {progressPercent !== null && ` · ${progressPercent}%`}
-            <span className="ml-1.5 tabular-nums">
-              {formatClipDuration(elapsed)}
-            </span>
-          </output>
-        ) : blocker ? (
-          <BlockerNote id="transcribe-blocker" blocker={blocker} />
-        ) : notice ? (
-          <p id="transcribe-notice">{notice}</p>
-        ) : null}
-      </div>
-      <div className={cn(COMPOSER_RUN, "order-3")}>
-        <RunButton
-          label="Transcribe"
-          shortcutLabel={shortcutLabel}
-          blocker={working ? null : blocker}
-          describedBy={
-            blocker
-              ? "transcribe-blocker"
-              : notice
-                ? "transcribe-notice"
-                : undefined
-          }
-          onRun={onTranscribe}
-          disabled={busy !== null || blocker !== null}
-          running={
-            running
-              ? {
-                  label: stopping ? "Stopping…" : "Stop",
-                  progress:
-                    progressPercent === null ? null : progressPercent / 100,
-                  onStop: stopping ? null : onStop,
-                }
-              : busy === "loading"
-                ? { label: "Loading model…", progress: null, onStop: null }
-                : null
-          }
-        />
-      </div>
-    </>
+    <TranscribeOptions
+      switches={transcribeSwitches(caps, prefs, { loading, hasModel: true })}
+      languages={transcribeLanguagesFor(audioCppModelFor(id)?.languages)}
+      disabled={false}
+      onUseSpeakersModel={onUseSpeakersModel}
+    />
+  );
+}
+
+function Tail({ text, children }: { text: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [over, setOver] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new words are the trigger
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    setOver(element.scrollHeight > element.clientHeight);
+    element.scrollTop = element.scrollHeight;
+  }, [text]);
+  return (
+    <div
+      ref={box}
+      className={cn(
+        "max-h-[42vh] overflow-hidden",
+        over && "[mask-image:linear-gradient(transparent,black_4rem)]",
+      )}
+    >
+      {children}
+    </div>
   );
 }

@@ -1629,6 +1629,9 @@ def test_separated_stems_are_named_by_stem_and_carry_their_run(client, monkeypat
         "model": "htdemucs",
         "mode": None,
         "variation": None,
+        "voiceName": None,
+        "style": None,
+        "sourceClipId": None,
     }
     assert items[upload]["audio"] is None
 

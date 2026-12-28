@@ -96,7 +96,6 @@ const {
   normalizeSttModel,
 } = await import("../src/features/settings/stores/voice-settings-store.ts");
 const {
-  audioCapabilityLine,
   audioModelRequiresRemoteCode,
   audioTaskFor,
   isMusicGenerationModel,
@@ -318,7 +317,7 @@ test("MiniMax Music 3 and YuE2 need a description beside the lyrics", () => {
     page,
     /musicModelNeedsDescription\(status\?\.audio_type, status\?\.audio_family\)/,
   );
-  assert.match(page, /\(musicNeedsDescription && !audioInstructions\.trim\(\)\)/);
+  assert.match(page, /: musicNeedsDescription && !audioInstructions\.trim\(\)/);
 });
 
 test("Hub rows published for the audio runtime are runnable on the Audio page", () => {
@@ -481,7 +480,7 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
 });
 
 test("Transcribe's other ASR folders are listed by id, after the keyed models", () => {
-  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 16);
+  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 17);
   const keyedFolders = new Set(
     AUDIO_CPP_DICTATION_MODELS.map((model) => model.id),
   );
@@ -779,7 +778,7 @@ test("GGUF music length follows the backend clamp; the MiniMax pipeline keeps it
     min: AUDIO_CPP_MUSIC_MIN_SECONDS,
     max: AUDIO_CPP_MUSIC_MAX_SECONDS,
   });
-  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 240);
+  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 600);
   assert.deepEqual(musicDurationRange(true), { min: 1, max: MINIMAX_MUSIC_MAX_SECONDS });
   const page = readAudioWorkspaceSource();
   assert.match(page, /musicDurationRange\(cudaMusicGeneration\)/);
@@ -795,11 +794,11 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   const page = readAudioWorkspaceSource();
   assert.match(
     page,
-    /<RailAdvanced>[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
+    /export function RunSettings[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
-  assert.match(page, /\{ audio_options: requestOptions \}/);
+  assert.match(page, /\{ audio_options: seedForTake\(requestOptions, index\) \}/);
   assert.match(page, /"Voice and style"/);
 });
 
@@ -884,16 +883,6 @@ test("recommended speech and music picks are refused when the runtime cannot run
   );
 });
 
-test("the capability line names GGUF audio and music, never the runtime's internal type", () => {
-  assert.equal(audioCapabilityLine("tts", "audiocpp_tts"), "Text-to-speech · GGUF");
-  assert.equal(audioCapabilityLine("music", "audiocpp_music"), "Music generation · GGUF");
-  assert.equal(audioCapabilityLine("clone", "audiocpp_tts"), "Voice cloning · GGUF");
-  assert.equal(audioCapabilityLine("convert", "audiocpp_tts"), "Voice conversion · GGUF");
-  assert.equal(audioCapabilityLine("convert"), "Voice conversion");
-  assert.equal(audioCapabilityLine("tts", "higgs_tts2"), "Text-to-speech · higgs_tts2");
-  assert.equal(audioCapabilityLine("stt", "ready"), "Speech-to-text · ready");
-});
-
 test("YuE2 generates from a style description alone; other music still needs lyrics", () => {
   assert.equal(musicLyricsOptional("audiocpp_music", "yue2"), true);
   for (const family of ["ace_step", "minimax_music3", "stable_audio", null]) {
@@ -901,7 +890,7 @@ test("YuE2 generates from a style description alone; other music still needs lyr
   }
   assert.equal(musicLyricsOptional("audiocpp_tts", "yue2"), false);
   const page = readAudioWorkspaceSource();
-  assert.match(page, /\(!prompt\.trim\(\) && !lyricsOptional\)/);
+  assert.match(page, /: !prompt\.trim\(\) && !lyricsOptional/);
   assert.match(page, /if \(!text && !lyricsOptional\) return;/);
 });
 

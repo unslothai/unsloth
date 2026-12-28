@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useEffect } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import { NO_SELECTION, type StripSelection } from "@/lib/strip-selection";
 
-import type { WallOrigin } from "./wall-items";
+import type { WallMedia, WallOrigin } from "./wall-items";
+import { type MediaSort, NEWEST_FIRST } from "./wall-sort";
 
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
 export type ToolMenu = "hover" | "open" | "closed";
+
+export type SingleKind = Exclude<WallMedia, "audio">;
 
 interface CreateView {
   tileHeight: number;
@@ -20,8 +24,6 @@ interface CreateView {
   setPanelOpen: (panelOpen: boolean) => void;
   advancedOpen: boolean;
   setAdvancedOpen: (advancedOpen: boolean) => void;
-  everything: boolean;
-  setEverything: (everything: boolean) => void;
   starred: boolean;
   setStarred: (starred: boolean) => void;
   origin: WallOrigin;
@@ -30,13 +32,23 @@ interface CreateView {
   setQuery: (query: string) => void;
   favorites: boolean;
   setFavorites: (favorites: boolean) => void;
+  favoriteKind: WallMedia | null;
+  setFavoriteKind: (kind: WallMedia | null) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
   toolMenu: ToolMenu;
-  setToolMenu: (toolMenu: ToolMenu) => void;
+  audioToolMenu: ToolMenu;
+  sorts: Record<WallMedia, MediaSort>;
+  setSort: (kind: WallMedia, sort: MediaSort) => void;
+  single: Record<SingleKind, boolean>;
+  setSingle: (kind: SingleKind, on: boolean) => void;
+  subject: Record<SingleKind, string | null>;
+  setSubject: (kind: SingleKind, id: string | null) => void;
   showNew: () => void;
+  runs: Record<SingleKind, number>;
+  startRun: (kind: SingleKind) => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
   viewing: string | null;
@@ -54,8 +66,6 @@ export const useCreateView = create<CreateView>()(
       setPanelOpen: (panelOpen) => set({ panelOpen }),
       advancedOpen: false,
       setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
-      everything: false,
-      setEverything: (everything) => set({ everything }),
       starred: false,
       setStarred: (starred) => set({ starred }),
       origin: "all",
@@ -64,15 +74,46 @@ export const useCreateView = create<CreateView>()(
       setQuery: (query) => set({ query }),
       favorites: false,
       setFavorites: (favorites) =>
-        set({ favorites, starred: false, origin: "all" }),
+        set({
+          favorites,
+          favoriteKind: null,
+          starred: false,
+          origin: "all",
+          picked: NO_SELECTION,
+        }),
+      favoriteKind: null,
+      setFavoriteKind: (favoriteKind) => set({ favoriteKind }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
       toolMenu: "hover",
-      setToolMenu: (toolMenu) => set({ toolMenu }),
+      audioToolMenu: "open",
+      sorts: { image: NEWEST_FIRST, video: NEWEST_FIRST, audio: NEWEST_FIRST },
+      setSort: (kind, sort) =>
+        set(({ sorts }) => ({ sorts: { ...sorts, [kind]: sort } })),
+      single: { image: false, video: false },
+      setSingle: (kind, on) =>
+        set(({ single }) => ({
+          single: { ...single, [kind]: on },
+          picked: NO_SELECTION,
+        })),
+      subject: { image: null, video: null },
+      setSubject: (kind, id) =>
+        set(({ subject }) =>
+          subject[kind] === id ? {} : { subject: { ...subject, [kind]: id } },
+        ),
       showNew: () =>
-        set({ starred: false, origin: "all", favorites: false, query: "" }),
+        set({
+          starred: false,
+          origin: "all",
+          favorites: false,
+          favoriteKind: null,
+          query: "",
+        }),
+      runs: { image: 0, video: 0 },
+      startRun: (kind) =>
+        set(({ runs }) => ({ runs: { ...runs, [kind]: runs[kind] + 1 } })),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,
@@ -93,18 +134,48 @@ export const useCreateView = create<CreateView>()(
         panelOpen,
         advancedOpen,
         stacked,
-        everything,
         fullWidth,
         toolMenu,
+        audioToolMenu,
+        sorts,
+        single,
       }) => ({
         tileHeight,
         panelOpen,
         advancedOpen,
         stacked,
-        everything,
         fullWidth,
         toolMenu,
+        audioToolMenu,
+        sorts,
+        single,
       }),
     },
   ),
 );
+
+export const useOnlyFavorites = () =>
+  useCreateView((s) => s.favorites && s.favoriteKind === null);
+
+export const showComposer = () => {
+  const { favorites, favoriteKind, setFavorites } = useCreateView.getState();
+  if (favorites && favoriteKind === null) setFavorites(false);
+};
+
+let carried = false;
+export const carryFavorites = () => {
+  carried = true;
+};
+
+export function useLeaveFavorites(active: boolean) {
+  useEffect(
+    () =>
+      active
+        ? () => {
+            if (!carried) useCreateView.getState().setFavorites(false);
+            carried = false;
+          }
+        : undefined,
+    [active],
+  );
+}

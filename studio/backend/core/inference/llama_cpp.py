@@ -5304,6 +5304,19 @@ def _pick_dflash_sidecar(
     return files[0] if files else None
 
 
+def _dflash_beside_wanted(
+    model_path: str, total_mib: Optional[float], cuda_sm: Callable[[], Optional[int]]
+) -> bool:
+    switch = _moe_switch(_DFLASH_BESIDE_ENV)
+    if switch in ("on", "off"):
+        return switch == "on"
+    name = os.path.basename(model_path or "").lower()
+    return not (sys.platform == "win32" or _is_wsl()) and any(
+        name.startswith(model) and low <= (total_mib or 0) <= high and cuda_sm() == sm
+        for model, sm, (low, high) in _DFLASH_BESIDE_TIMED
+    )
+
+
 def _small_dflash_beside(path: str) -> Optional[str]:
     from utils.models.drafters import dflash_is_small, is_dflash_architecture
 
@@ -10543,6 +10556,12 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 # A Qwen4 whole on one NVIDIA card keeps its context: the 4-bit DFlash2 file uses the 3% Auto keeps free.
 _DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
+# Only where it was timed: (model, CUDA compute capability, MiB of the card), on Linux. "on" adds the rest.
+_DFLASH_BESIDE_TIMED = (
+    ("qwen4-35b-a3b-ud-iq2_m", 120, (15 * 1024, 17 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 86, (23 * 1024, 25 * 1024)),
+    ("qwen4-35b-a3b-ud-q4_k_m", 89, (23 * 1024, 25 * 1024)),
+)
 # Elsewhere the 4-bit file is priced like the 8-bit one, so no plan changes.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
 _DFLASH_BESIDE_MIN_FREE_MIB = 256
@@ -16573,6 +16592,7 @@ class _PinOptIn:
     archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
+    two_gpus: bool = False  # only launches that name two GPUs, =on: two or more
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
     when: Optional[Callable[[Sequence[str], Mapping[str, str]], bool]] = None
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
@@ -16739,6 +16759,10 @@ def _card24_one_key(
         return False
 
 
+# On a free RTX 4090 it left 125 MiB at a full context. An RTX 3090 and the other files are not measured.
+_QWEN4_Q4_K_M = "qwen4-35b-a3b-ud-q4_k_m"
+
+
 def _card24_reserve_mib(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16759,19 +16783,21 @@ def _card24_reserve_mib(
     have_free = free_mib[0] if len(free_mib or ()) == 1 else 0
     if ubatch != _CARD24_DFLASH_UBATCH:
         free = (0, 0)
-    if sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    timed = model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+    if timed and sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
         for room, size, target in _CARD24_SM86_DESKTOP:
             if ubatch == size and room[0] < have_free <= room[1]:
                 free, want = room, target
-    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if free == (0, 0) and env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS:
         # The longer drafts need the same room with any other micro-batch.
         free = _KV_LEND_FREE_MIB_24
         want = _CARD24_DFLASH_FIT_TARGETS.get(ubatch, _CARD24_DFLASH_FIT_TARGET_MIB)
     if (
         arch not in _QWEN4_ARCHS
-        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or ctx <= _CARD24_DFLASH_MIN_CTX
+        or not (timed or fused and model.startswith(_QWEN4_Q4_K_M))
+        # A shorter context was timed with this reserve on an RTX 4090 only.
+        or ctx <= (0 if fused and not sm86 else _CARD24_DFLASH_MIN_CTX)
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
         or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
@@ -17914,6 +17940,19 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_MULTI_GPU_PLANS_SWITCH = "UNSLOTH_MULTI_GPU_PLANS"
+
+
+def _qwen4_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """llama.cpp works on several prompt batches at once only when whole layers fill the GPUs."""
+    return (
+        _extra_args_split_mode(cmd, env) in (None, "layer")
+        and _qwen4_q4_mtp_on_gpu(cmd, env)
+        and _x86_64_linux()
+        and not _is_wsl()
+    )
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
@@ -18100,6 +18139,20 @@ def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Other files have no measured reserve, and the longer drafts need up to 80 MiB of a nearly full card.
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
+
+
+def _qwen4_copy_drafts_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Up to 65,536 tokens an RTX 3090 gets no larger reserve, and the longer drafts need one.
+    return not _card24_short_context(cmd) and _qwen4_copy_drafts(cmd, env)
+
+
+def _qwen4_copy_drafts_q4_k_m(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_Q4_K_M)
+        and env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
+        and _dflash_beside_moe_cache(cmd, env)
+    )
 
 
 def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19583,6 +19636,17 @@ _PIN_OPT_INS = (
         "UNSLOTH_DEV_TOPK_NUCLEUS",
         _LLAMA_COMMON_LIB_GLOBS,
         None,
+        gpu_only = True,
+    ),
+    # Two cards wait for each other at every new memory plan; this keeps the plans.
+    _PinOptIn(
+        "GGML_ALLOC_PLANS_COPIES",
+        _MULTI_GPU_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        single_gpu = False,
+        two_gpus = True,
+        when = _qwen4_split_by_layers,
         gpu_only = True,
     ),
     # Plain temperature-1 chains (Inkling 2's defaults) draw from GPU-side sums.
@@ -21143,7 +21207,9 @@ _PIN_OPT_INS = (
             cuda_sms = sms,
         )
         for sms, free, when in (
-            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
+            (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
+            (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_sm86),
+            (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts_q4_k_m),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
@@ -21212,6 +21278,8 @@ def _pin_opt_in_env(
         if any(env.get(req) != "1" for req in row.requires):
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
+            continue
+        if row.two_gpus and ((n_gpus or 0) < 2 or switch != "on" and n_gpus > 2):
             continue
         if switch != "on" and not _card_fits(row):
             continue
@@ -31074,6 +31142,21 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"compute_cap probe failed: {e}")
             return {}
+
+    @classmethod
+    def _two_alike_cuda_cards(cls, ids: Optional[Sequence[int]], sms: Iterable[int]) -> bool:
+        if len(ids or ()) != 2:
+            return False
+        caps = cls._cuda_compute_caps()
+        if not all(caps.get(i) in sms for i in ids):
+            return False
+        try:
+            from utils.hardware import nvidia
+            names = dict(nvidia.query_rows("index,name", timeout = 10) or ())
+            return names[str(ids[0])] == names[str(ids[1])]
+        except Exception as e:  # noqa: BLE001 -- unknown cards count as different
+            logger.debug("GPU name query failed: %s", e)
+            return False
 
     @classmethod
     def _single_cuda_gpu_sm(cls, gpu_idx: int) -> Optional[int]:
@@ -45973,7 +46056,7 @@ class LlamaCppBackend:
                 r
                 for r in rows
                 if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
-                and (short or r.env != _DFLASH_COPY_DRAFTS_ENV)
+                and r.env != _DFLASH_COPY_DRAFTS_ENV
             )
         if (
             margin is not None
@@ -46015,6 +46098,13 @@ class LlamaCppBackend:
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
             rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
+        if (
+            _arch in _QWEN4_ARCHS
+            and _moe_switch(_MULTI_GPU_PLANS_SWITCH) not in ("on", "off")
+            and not self._two_alike_cuda_cards(child_gpu_physical_ids, (86, 89))
+        ):
+            # Timed on two RTX 30 and on two RTX 40 cards of the same model.
+            rows = tuple(r for r in rows if not r.two_gpus)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -56727,7 +56817,11 @@ class LlamaCppBackend:
                         and _vram_frac == _CTX_FIT_VRAM_FRACTION
                         and self._is_qwen4_model(model_path)
                         and self._dflash_draft_gpu_backend(binary) == "cuda"
-                        and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
+                        and _dflash_beside_wanted(
+                            model_path,
+                            total_by_idx.get(gpus[0][0]),
+                            lambda: self._single_cuda_gpu_sm(gpus[0][0]),
+                        )
                         and not _oom_headroom_mib
                     ):
                         _beside_batch = n_batch

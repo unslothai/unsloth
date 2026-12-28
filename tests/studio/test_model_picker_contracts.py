@@ -703,7 +703,7 @@ def test_a_local_quant_short_a_shard_is_not_selectable():
 
 def test_model_picker_toolbar_reflows_before_crossing_picker_edge():
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
-    assert '"flex flex-wrap items-center gap-2"' in picker
+    assert '"flex shrink-0 flex-wrap items-center gap-2"' in picker
     assert 'hasConnected ? "-mr-4" : "-mr-2"' in picker
     assert '"flex max-w-full min-w-0 flex-wrap items-center gap-2"' in picker
 
