@@ -24,6 +24,7 @@ __all__ = [
     "grpo_add_distillation_advantages",
     "wrap_grpo_on_policy_distillation",
     "sampler_kl_per_token",
+    "neftune_off",
 ]
 
 ADAPTER_OFF_TEACHER = "base"
@@ -70,7 +71,7 @@ def _adapter_off(student):
         return
     student._unsloth_adapter_off_depth = 1
     try:
-        with student.disable_adapter(), _dropout_off(_neftune_embeddings(student)):
+        with student.disable_adapter():
             yield
     finally:
         student._unsloth_adapter_off_depth = 0
@@ -89,13 +90,17 @@ def _dropout_off(dropouts):
             m.training = True
 
 
-def _neftune_embeddings(model):
-    # NEFTune's hook adds its noise while the input embedding (or PEFT's wrapper of it) is in training mode.
+@contextlib.contextmanager
+def neftune_off(model):
+    """NEFTune's hook adds its noise while the input embedding (or PEFT's wrapper of it) is in training mode."""
+    # Never switch an adapter inside: PEFT copies the embedding's flag to its LoRA dropout, which would then stay off.
     try:
-        embeddings = model.get_input_embeddings()
-    except (AttributeError, NotImplementedError):
-        return ()
-    return () if getattr(embeddings, "neftune_noise_alpha", None) is None else (embeddings,)
+        embeddings = _unwrap(model).get_input_embeddings()
+    except Exception:
+        embeddings = None
+    noisy = getattr(embeddings, "neftune_noise_alpha", None) is not None
+    with _dropout_off((embeddings,) if noisy else ()):
+        yield
 
 
 def _base_module(module):
@@ -1122,19 +1127,21 @@ def grpo_add_distillation_advantages(trainer, output):
     if any_pass:
         # A rank that needs no student pass while another does runs padding forwards only (zero rows).
         rows = slice(None) if student_pass else slice(0, 0)
-        scored = score_completion_logps(
-            student,
-            prompt_ids[rows],
-            prompt_mask[rows],
-            completion_ids[rows],
-            completion_mask[rows],
-            temperature = getattr(trainer.args, "temperature", 1.0),
-            autocast_dtype = dtype,
-            sync_chunks = sync,
-            terminal_ids = terminal,
-            terminal_gap = gap,
-            score_mask = mask[rows],
-        )
+        # The tokens were sampled without NEFTune noise, so they are scored without it.
+        with neftune_off(student):
+            scored = score_completion_logps(
+                student,
+                prompt_ids[rows],
+                prompt_mask[rows],
+                completion_ids[rows],
+                completion_mask[rows],
+                temperature = getattr(trainer.args, "temperature", 1.0),
+                autocast_dtype = dtype,
+                sync_chunks = sync,
+                terminal_ids = terminal,
+                terminal_gap = gap,
+                score_mask = mask[rows],
+            )
         if rescore:
             student_logps = scored
         elif gap:
@@ -1184,9 +1191,7 @@ def wrap_grpo_on_policy_distillation(trainer_cls):
     def _generate_and_score_completions(self, *args, **kwargs):
         output = original(self, *args, **kwargs)
         if getattr(self, "_unsloth_distillation_coef", 0.0):
-            # The tokens were sampled without NEFTune noise: score them without it under the student too.
-            with _dropout_off(_neftune_embeddings(self.model)):
-                output = grpo_add_distillation_advantages(self, output)
+            output = grpo_add_distillation_advantages(self, output)
         return output
 
     _generate_and_score_completions._unsloth_distillation_wrapped = True

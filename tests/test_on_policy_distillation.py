@@ -421,6 +421,8 @@ def test_adapter_off_teacher_scores_without_dropout():
 
 def _neftune_student(**lora):
     """A tiny Qwen3 LoRA student in train mode, its frozen base, and a switch for transformers' own NEFTune hook."""
+    import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
+
     peft = pytest.importorskip("peft")
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
@@ -475,13 +477,14 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
         want = frozen(input_ids = ids).logits
     assert torch.equal(teacher(input_ids = ids).logits, want)
     embed = neftune_on()  # after the first teacher call
+    flags = [m.training for m in student.modules()]
     assert torch.equal(teacher(input_ids = ids).logits, want)
     greedy = dict(max_new_tokens = 8, do_sample = False, pad_token_id = 0)
     assert torch.equal(teacher.generate(ids, **greedy), frozen.generate(ids, **greedy))
     with pytest.raises(ValueError):
         teacher(input_ids = None)
-    # The student keeps its noise, also after a teacher forward that failed.
-    assert embed.training
+    # The student keeps its noise and dropout, also after a teacher forward that failed.
+    assert embed.training and [m.training for m in student.modules()] == flags
     with torch.no_grad():
         assert not torch.equal(student(input_ids = ids).logits, student(input_ids = ids).logits)
     student.eval()
@@ -489,10 +492,11 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
     assert not embed.training
 
 
-def test_grpo_distillation_scores_without_neftune_noise(monkeypatch):
+@pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
+def test_grpo_distillation_scores_without_neftune_noise(monkeypatch, targets):
     # Without sampling logprobs the student is scored too: log q is the sampler's, which drew the tokens in eval mode.
     monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
-    student, frozen, neftune_on = _neftune_student(target_modules = ["q_proj"])
+    student, frozen, neftune_on = _neftune_student(target_modules = targets)
     batch = _left_padded_batch(vocab = 64)
     keys = ("prompt_ids", "prompt_mask", "completion_ids", "completion_mask")
 
@@ -505,9 +509,10 @@ def test_grpo_distillation_scores_without_neftune_noise(monkeypatch):
     vars(trainer).update(vars(_grpo_trainer(unsloth_distillation_coef = 0.5, temperature = 1.0)))
     trainer.model = student
     opd.grpo_setup_distillation(trainer)
-    embed = neftune_on()
+    neftune_on()
+    flags = [m.training for m in student.modules()]
     got = trainer._generate_and_score_completions(None)["unsloth_distillation_advantages"]
-    assert student.training and embed.training
+    assert all(flags) and [m.training for m in student.modules()] == flags
     student.eval()
     want = -0.5 * (_oracle_logps(student, *batch) - _oracle_logps(frozen, *batch))
     torch.testing.assert_close(got.double(), want * batch[3], rtol = 1e-4, atol = 1e-5)
