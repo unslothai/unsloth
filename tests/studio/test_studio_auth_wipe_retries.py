@@ -111,3 +111,37 @@ def test_the_wrapper_wipes_only_through_the_retry_before_booting(script):
     calls = [m.start() for m in re.finditer(r"^wipe_auth(?: \|\| exit 1)?\s*$", code, re.M)]
     boot = code.index("unsloth studio -H")
     assert calls and calls[0] < boot, "the auth dir must be wiped before the server boots"
+
+
+def test_a_script_whose_wipe_fails_never_boots_studio(script, tmp_path):
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    booted = tmp_path / "booted"
+    for name, body in {
+        "rm": "exit 1",
+        "sleep": "exit 0",
+        "unsloth": f': > "{booted.as_posix()}"',
+    }.items():
+        shim = shims / name
+        shim.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding = "utf-8")
+        shim.chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH = f"{shims}{os.pathsep}{os.environ['PATH']}",
+        UNSLOTH_STUDIO_HOME = (tmp_path / "home").as_posix(),
+        STUDIO_AUTH_WIPE_TRIES = "2",
+    )
+    env.pop("GITHUB_ENV", None)
+    args = ["--port", "18899"] if script.startswith("boot-") else ["18899", "chromium"]
+    result = subprocess.run(
+        [BASH, str(SCRIPTS / script), *args],
+        cwd = tmp_path,
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 60,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "still held open" in result.stderr
+    assert "[boot]" not in result.stdout
+    assert not booted.exists()
