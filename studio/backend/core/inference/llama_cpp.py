@@ -18761,8 +18761,12 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _kv_lend_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Only the launch timed on an RX 9060 XT: lending comes with its prompt room, never alone."""
-    return _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) != "off" and _prompt_free_floor_launch(
-        cmd, env, row = _QWEN4_Q4_K_M_RADEON_FLOOR
+    row = _QWEN4_Q4_K_M_RADEON_FLOOR
+    return (
+        _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) != "off"
+        # Set by the prompt room's own row, which a typed fit target skips.
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+        and _prompt_free_floor_launch(cmd, env, row = row)
     )
 
 
@@ -18878,7 +18882,6 @@ _QWEN4_SMALL_RADEON_ARCHS = frozenset(
         *("gfx1200", "gfx1201"),
     }
 )
-# llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 # Writing 1.05x, 636 instead of 256 MiB free with a full context.
 _QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
     _QWEN4_ARCHS,
@@ -18891,6 +18894,7 @@ _QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
     hip_archs = frozenset({"gfx1200"}),
 )
 
+# llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
         _QWEN4_ARCHS,
