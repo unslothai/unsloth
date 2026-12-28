@@ -5871,20 +5871,19 @@ def _is_compressed(module):
 
 
 def _compressed_tensors_unpacker(model):
-    """unpack(module) as the steps after a load do it, or None when this load keeps its layers as they are."""
     if not any(_is_compressed(module) for module in model.modules()) or any(
         getattr(module, "_unsloth_mxfp4_packed_linear", False) for module in model.modules()
     ):
         return None
     try:
         from compressed_tensors.compressors import decompress_module
-    except ImportError:  # compressed-tensors < 0.15
+    except ImportError:
         return None
     if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") != "0" and any(
         _nvfp4_scheme_supported(module.__dict__.get("quantization_scheme"))
         for module in model.modules()
     ):
-        # NVFP4 layers run packed from the disk too. The saved config must name the unpacked ones beside them.
+        # Routable NVFP4 layers stay packed on disk; the saved config must list the unpacked ones as ignored.
         def unpack(module):
             if not (
                 _nvfp4_scheme_supported(module.quantization_scheme)
@@ -5898,7 +5897,6 @@ def _compressed_tensors_unpacker(model):
 
 
 def _count_unpacked_weights(state, i):
-    """The host RAM forecast reads sizes by name: `weight` stands for the `weight_packed` it came from."""
     owned = getattr(state, "owned_names", {}).get(i)
     declared = getattr(state, "decl", {}).get(i)
     for name, _ in state.layers[i].named_parameters():
@@ -5910,7 +5908,7 @@ def _count_unpacked_weights(state, i):
 
 
 def unpack_compressed_tensors_while_loading(state):
-    """offload_layers: unpack each layer before it leaves the card. On disk it has no values left to unpack."""
+    """Unpack each layer before it leaves the card: on disk it has no values left to unpack."""
     evict = state.evict
     unpacker = []
 
@@ -5935,7 +5933,7 @@ def unpack_compressed_tensors_while_loading(state):
                 _count_unpacked_weights(state, i)
         return evict(i, force = force)
 
-    if hasattr(state, "model_ref"):  # unsloth_zoo since the disk tier
+    if hasattr(state, "model_ref"):
         state.evict = unpack_and_evict
 
 
@@ -5987,7 +5985,7 @@ def _decompress_compressed_tensors_model(model):
     def _decompress(module, *args):
         for embedding in [m for m in module.modules() if _is_packed_int8_embedding(m)]:
             _decompress_like_a_full_load(embedding)
-        # compressed-tensors < 0.21 also decodes layers that are unpacked already.
+        # compressed-tensors < 0.21 also decodes already-unpacked layers.
         schemes = [(m, m.__dict__.pop("quantization_scheme", None)) for m in unpacked]
         try:
             with torch.inference_mode(False), torch.no_grad():

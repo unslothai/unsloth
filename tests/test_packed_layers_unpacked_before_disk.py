@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel unpacks compressed-tensors layers after the load: a layer on disk had no values left and became zeros."""
-
 import json
 import os
 import types
@@ -187,7 +185,6 @@ def _plain(path):
 
 
 def _offloaded(path, unpack = True):
-    """The steps of FastModel.from_pretrained around the load."""
     with block_swap.load_layers_to_host(range(LAYERS)) as state:
         if unpack:
             unpack_compressed_tensors_while_loading(state)
@@ -208,7 +205,6 @@ def _same_weights(model, plain):
     got, on_disk = dict(model.named_parameters()), set()
     for name, want in plain.named_parameters():
         if name not in got:
-            # An unpacked NVFP4 layer drops its scales, as every unpacked layer beside packed ones does.
             assert name.endswith("scale"), name
             continue
         value, from_disk = _value(got[name])

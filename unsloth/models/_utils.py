@@ -232,7 +232,7 @@ except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao'
     _block_swap_wrapper_bytes = None
 try:
     from unsloth_zoo.block_swap import _stays_in_ram, _swappable
-except ImportError:  # unsloth_zoo predates layers on disk
+except ImportError:
     _stays_in_ram = _swappable = None
 try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
@@ -13667,7 +13667,6 @@ def _block_swap_shaped_fallback(swapper):
 
 
 def check_layers_on_disk(state):
-    """A weight replaced after its layer went to disk is made from a placeholder: never train on that."""
     if _swappable is None or not getattr(state, "disk", None):
         return
     import sys
@@ -13678,7 +13677,6 @@ def check_layers_on_disk(state):
             owners.setdefault(id(p), set()).add(i)
     for i in sorted(state.disk):
         for name, p in _swappable(state.layers[i]):
-            # Small and shared weights never went to disk.
             if (
                 _stays_in_ram(p)
                 or len(owners[id(p)]) > 1
