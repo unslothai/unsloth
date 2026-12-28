@@ -7,6 +7,7 @@ import test from "node:test";
 import type { AudioSourceSelection } from "../src/features/audio/audio-run-request.ts";
 import type { useAudioSource } from "../src/features/audio/hooks/use-audio-source.ts";
 import { open, react } from "./helpers/component-view.ts";
+import { readSrc } from "./helpers/kit.ts";
 import { loose } from "./helpers/loose-stubs.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -128,4 +129,32 @@ test("it gives way to a clip that was sent to the tool meanwhile", async () => {
   await draw();
   await land("late.wav");
   assert.equal(kept.value?.id, "song");
+});
+
+test("every page that adds a sound keeps its upload", () => {
+  for (const page of ["pages/transcribe-page.tsx", "simple/source-box.tsx"]) {
+    const [, options = ""] =
+      /useAudioSource\(\{(.*?)\n {2}\}\)/s.exec(
+        readSrc(`features/audio/${page}`),
+      ) ?? [];
+    assert.match(options, /keep: true,\s+box: /, page);
+  }
+});
+
+test("a late upload gives way to a recording saved after Transcribe was left", () => {
+  const [, onChange] =
+    /onChange: (\(next\) => .*),\n {4}active,/.exec(readSrc("features/audio/pages/transcribe-page.tsx")) ?? [];
+  type Kept = { source: unknown };
+  let now: Kept = { source: null };
+  const setState = (change: (now: Kept) => Kept) => {
+    now = change(now);
+  };
+  const change = new Function("useAudioTranscribeStore", `return ${onChange}`)({ setState });
+  change("upload");
+  assert.equal(now.source, "upload");
+  change(null);
+  assert.equal(now.source, null);
+  now = { source: "recording" };
+  change("late upload");
+  assert.equal(now.source, "recording");
 });

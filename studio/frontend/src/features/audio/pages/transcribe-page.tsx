@@ -156,8 +156,11 @@ export function TranscribePage({
   const language = transcribeLanguageFor(savedLanguage, languages);
   const upload = useAudioSource({
     value: source,
-    onChange: (next) => useAudioTranscribeStore.setState({ source: next }),
+    // An upload that ends after this page was left gives way to a recording saved since.
+    onChange: (next) => useAudioTranscribeStore.setState((now) => ({ source: next && (now.source ?? next) })),
     active,
+    keep: true,
+    box: "transcribe",
   });
   const { status } = upload;
   const fileInput = useRef<HTMLInputElement>(null);
