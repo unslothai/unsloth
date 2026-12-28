@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { MONITOR_WINDOWS_MS } from "./live-history.ts";
+import { MONITOR_WINDOWS_MS } from "./monitor-windows.ts";
 
 export const DEFAULT_WINDOW_MS = MONITOR_WINDOWS_MS[1];
 export const CUSTOM_WINDOW_MIN_MINUTES = 1;

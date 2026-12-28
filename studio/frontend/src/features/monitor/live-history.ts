@@ -3,6 +3,7 @@
 
 // Must run under node --test, which cannot resolve the "@/" alias.
 
+import { RETAIN_MS } from "./monitor-windows.ts";
 import { clippedWh, gpuInterval, integral, packagePoints, tail, type ClockSync, type Point } from "./sensor-energy.ts";
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
@@ -98,8 +99,7 @@ export interface MonitorSample {
   netSent: number | null;
 }
 
-export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
-const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
+export { MONITOR_WINDOWS_MS } from "./monitor-windows.ts";
 
 export function appendSample(
   samples: readonly MonitorSample[],
