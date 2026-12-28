@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An RTX 4090 whose desktop holds up to 3 GB keeps the Qwen4 launch of a free card."""
-
 from __future__ import annotations
 
 import _launch_plan_harness as H
