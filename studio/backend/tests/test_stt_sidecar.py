@@ -321,6 +321,11 @@ def test_accurate_transcription_keeps_beam_search_default(monkeypatch):
         ("ar-SA", "ar"),
         ("iw-IL", "he"),
         ("nb-NO", "no"),
+        ("Japanese", "ja"),
+        ("english", "en"),
+        ("Haitian Creole", "ht"),
+        ("Tagalog", "tl"),
+        ("klingon", "klingon"),
     ],
 )
 def test_normalize_whisper_language_accepts_bcp47(language, expected):

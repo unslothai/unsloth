@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -524,16 +525,25 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
+    q4_k_m = rows.pop(12)
+    assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
+    assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
     assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
     assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
     assert q4_rtx50.drops == ((SHARE, "1"),) and q4_rtx50.sets == lc._QWEN4_16GB_LEND_SETS
+    held = rows.pop(6)
+    room = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"), ("GGML_CUDA_GRAPH_RESERVE_MIB", "224"))
+    assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
+    assert (held.when, held.drops, held.value) == (q4_rtx50.when, q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
     assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)

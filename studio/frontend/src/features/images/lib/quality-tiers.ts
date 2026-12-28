@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { matchSourceSize, type SizeLimits } from "../image-size.ts";
+import { MAX_DIM, matchSourceSize, type SizeLimits } from "../image-size.ts";
 
 export interface QualityTier {
   id: "draft" | "recommended" | "detailed";
@@ -38,7 +38,28 @@ export function qualityTiers(recommended: TierSettings, maxSteps: number): Quali
   ];
 }
 
-const sameArea = (a: number, b: number) => Math.abs(a / b - 1) < 0.06;
+export const sameArea = (a: number, b: number) => Math.abs(a / b - 1) < 0.06;
+
+type Size = Pick<TierSettings, "width" | "height">;
+
+export function draftEnhancement(draft: Size, full: Size, limits: SizeLimits): { factor: number; resize?: Size } {
+  // Balance opposite rounding errors. Only refit the source if one scale can't hit both grid cells.
+  const cap = Math.min(MAX_DIM, limits.maxSide) / Math.max(draft.width, draft.height);
+  const factor = Math.max(1, Math.min(4, cap, (full.width + full.height) / (draft.width + draft.height)));
+  const fits = (side: number, target: number) =>
+    Math.abs(Math.round(side * factor) - target) < Math.min(16, limits.multiple) / 2;
+  if (fits(draft.width, full.width) && fits(draft.height, full.height)) return { factor };
+  const scale = Math.sqrt(DRAFT_AREA);
+  return {
+    factor: 1 / scale,
+    resize: { width: Math.round(full.width * scale), height: Math.round(full.height * scale) },
+  };
+}
+
+export const sizeChanged = (now: Size, start: Size, saved: boolean) =>
+  saved
+    ? now.width !== start.width || now.height !== start.height
+    : !sameArea(now.width * now.height, start.width * start.height);
 
 export function tierSettings(tier: QualityTier, current: TierSettings, limits: SizeLimits): TierSettings {
   const { steps, guidance } = tier;
@@ -55,4 +76,13 @@ export function activeTier(tiers: readonly QualityTier[], current: TierSettings)
         sameArea(current.width * current.height, t.area),
     )?.id ?? null
   );
+}
+
+export function draftSettings(full: TierSettings, limits: SizeLimits): TierSettings {
+  const area = full.width * full.height * DRAFT_AREA;
+  return {
+    ...matchSourceSize(full.width, full.height, Math.sqrt(area), limits),
+    steps: full.steps <= FEWEST_HALVED_STEPS ? full.steps : Math.round(full.steps / 2),
+    guidance: full.guidance,
+  };
 }

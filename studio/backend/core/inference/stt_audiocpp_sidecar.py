@@ -80,6 +80,9 @@ QWEN3_ALIGNER = CompanionModel(
     "qwen3_asr.forced_aligner_model_path",
 )
 _ALIGNED_FAMILIES = frozenset({"qwen3_asr"})
+_SELF_TIMED_FAMILIES = frozenset({"cohere_asr2"})
+# model_specs/cohere_asr2.json; any other language fails the request.
+_COHERE_ASR2_LANGUAGES = frozenset("en fr de es it pt nl pl el ar ja zh vi ko".split())
 # Without preserve_punctuation the runtime rebuilds text from aligned words, losing punctuation.
 _TIMESTAMP_OPTIONS = {
     "return_timestamps": "true",
@@ -88,7 +91,7 @@ _TIMESTAMP_OPTIONS = {
 }
 
 # Elsewhere a prompt replaces the instruction: Nemotron given "Unsloth, GGUF" describes the audio.
-_PROMPT_HINT_FAMILIES = frozenset({"qwen3_asr", "vibevoice_asr"})
+PROMPT_HINT_FAMILIES = frozenset({"qwen3_asr", "vibevoice_asr"})
 
 # MOSS fails outright at max_tokens, and audio.cpp refuses prompt + max_tokens past the context.
 _MOSS_FAMILY = "moss_transcribe_diarize"
@@ -120,8 +123,12 @@ def _request_options(
     aligned: bool,
     duration: Optional[float],
     extra: Optional[Mapping[str, Any]] = None,
+    *,
+    timed: bool = False,
 ) -> dict:
     options = dict(_TIMESTAMP_OPTIONS) if aligned else {}
+    if timed:
+        options["return_timestamps"] = "true"
     keys = entry.request_keys
     if entry.family == _MOSS_FAMILY and (keys is None or "max_tokens" in keys):
         max_tokens = _moss_max_tokens(duration)
@@ -168,6 +175,8 @@ def _runtime_language(family: str, language: Optional[str]) -> Optional[str]:
         return QWEN3_ASR_LANGUAGE_NAMES.get(code)
     if family == "nemotron_asr":
         return _nemotron_language(language, code)
+    if family == "cohere_asr2" and code not in _COHERE_ASR2_LANGUAGES:
+        return None
     return code
 
 
@@ -934,12 +943,13 @@ class AudioCppSttSidecar:
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
         options = dict(options or {})
-        if entry.family not in _PROMPT_HINT_FAMILIES:
+        if entry.family not in PROMPT_HINT_FAMILIES:
             prompt = None
         # The server reads a prompt from "text"; a strict spec refuses it as an option.
         if "prompt" not in (entry.request_keys or ()):
             prompt = options.pop("prompt", None) or prompt
         aligned = bool(timestamps) and entry.family in _ALIGNED_FAMILIES
+        timed = bool(timestamps) and entry.family in _SELF_TIMED_FAMILIES
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with self._lock:
@@ -962,7 +972,7 @@ class AudioCppSttSidecar:
                     path,
                     sent,
                     cancel_event,
-                    _request_options(entry, aligned, duration, options),
+                    _request_options(entry, aligned, duration, options, timed = timed),
                     text = str(prompt or "").strip(),
                     timeout = _transcribe_timeout(duration),
                 )

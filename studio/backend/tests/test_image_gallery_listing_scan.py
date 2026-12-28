@@ -67,10 +67,7 @@ def _glob_order(archived = False):
             return 0.0
 
     paths.sort(
-        key = lambda p: (
-            gallery_flags.pin_rank(flags, p.stem),
-            gallery_flags.order_rank(flags, p.stem, mtime(p)),
-        ),
+        key = lambda p: gallery_flags.order_rank(flags, p.stem, mtime(p)),
         reverse = True,
     )
     return [p.stem for p in paths if images._read_meta(p) is not None]
@@ -87,8 +84,8 @@ def _mixed_gallery():
     _png("tmp.png.tmp", 55, _T0 + 6_000_000)
     (images.gallery_dir() / "folder.png").mkdir()
     directory = images.gallery_dir()
-    gallery_flags.set_flags_locked(directory, "img03", pinned = True, archived = None)
-    gallery_flags.set_flags_locked(directory, "img05", pinned = None, archived = True)
+    images.move("img03", None)
+    gallery_flags.set_flags_locked(directory, "img05", archived = True)
 
 
 @pytest.mark.parametrize("full_entry_stat", [True, False])
@@ -210,7 +207,7 @@ def test_move_orders_the_shelf_like_the_listing():
     for i in range(6):
         _png(f"img{i}.png", i, _T0 + i * 1_000_000)
     directory = images.gallery_dir()
-    gallery_flags.set_flags_locked(directory, "img1", pinned = None, archived = True)
+    gallery_flags.set_flags_locked(directory, "img1", archived = True)
     before = [r["id"] for r in images.list_images()]
     assert before == _glob_order()
     moved = images.move(before[0], before[2])

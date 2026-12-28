@@ -38,7 +38,7 @@ import {
 import { isTauri } from "@/lib/api-base";
 import { AppIcon, ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
-import { Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { McpServerIcon, Refresh01Icon, Scroll01Icon, Settings01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -65,8 +65,9 @@ import {
   replaceGoogleClient,
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
+import { errorText } from "./connect-draft";
 import { ConnectorDetail } from "./connector-detail";
-import { AppSectionHeading, ConnectorGallery, type GalleryTile, TileSection } from "./connector-gallery";
+import { AppSectionHeading, ConnectorGallery, AddButton, type GalleryTile, TileSection } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
@@ -79,6 +80,7 @@ import {
   isLocalServer,
   matchesConnector,
   probeRequiresSignIn,
+  inPopup,
   sameConnectorView,
   setToolsEnabled,
   serverLabel,
@@ -89,11 +91,11 @@ import {
 import { ConnectorRow } from "./connector-row";
 import { AddDialog, type AddMode } from "./add-dialog";
 import { AddMenu } from "./add-menu";
-import { ServerForm, ServerKindSwitch } from "./server-form";
+import { PasteField, ServerForm, ServerKindSwitch } from "./server-form";
+import { type ServerPick, needsFolder, pickForUrl, serverPicks } from "./server-picks";
 import { LocalAppRow } from "./local-app-row";
 import { AppIconFrame, UNSLOTH_APP_ID } from "./connector-layout";
 import { ManagedAppDialog, type ManagedAppId } from "@/features/chat/managed-app-dialog";
-import { MCP_PRESETS } from "@/features/chat/mcp-presets";
 import { EditorLogo } from "@/features/chat/editor-preview/editor-logo";
 import { ChatSkillsDialog, type SkillsDialogView, skillKey } from "@/features/chat/components/chat-skills-dialog";
 import { SkillsSection } from "@/features/chat/components/skills-section";
@@ -131,10 +133,6 @@ function freshProbes(): Record<string, ConnectorProbe> {
 
 function newProbe(ok: boolean, toolCount: number, error: string | null = null, signInRequired?: boolean): ConnectorProbe {
   return { ok, toolCount, error, signInRequired, checkedAt: Date.now() };
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function canAutoCheck(server: McpServerConfig, authState: Record<string, ConnectorAuthState>): boolean {
@@ -299,6 +297,8 @@ export function ConnectorsPage() {
   const { pending: checking, begin: beginCheck, clear: clearCheck } = useConnectorRequests();
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [view, setView] = useState<View>({ kind: "list" });
+  const [formView, setFormView] = useState<View | null>(null);
+  if (inPopup(view) && formView !== view) setFormView(view);
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
@@ -308,6 +308,17 @@ export function ConnectorsPage() {
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [pendingClear, setPendingClear] = useState<{ server: McpServerConfig | null } | null>(null);
   const [addMode, setAddMode] = useState<AddMode | null>(null);
+  // A ref: state would miss a keystroke just before closing.
+  const typed = useRef(false);
+  const setTyped = useCallback((next: boolean) => {
+    typed.current = next;
+  }, []);
+  const pasting = useRef(false);
+  const setPasting = useCallback((next: boolean) => {
+    pasting.current = next;
+  }, []);
+  const [discarding, setDiscarding] = useState<(() => void) | null>(null);
+  const [skillsView, setSkillsView] = useState<SkillsDialogView | null>(null);
   const [managedApp, setManagedApp] = useState<ManagedAppId | null>(null);
   const adding = useConnectorsDeepLink((state) => state.add);
   const [tab, setTab] = useState<AppsPageTab>(() => useConnectorsDeepLink.getState().tab ?? "apps");
@@ -315,22 +326,22 @@ export function ConnectorsPage() {
   useEffect(() => {
     if (!adding) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
-    setAddMode(askedTab === "skills" ? "github" : askedTab === "servers" ? "server" : "app");
-    setView({ kind: "list" });
+    if (askedTab === "skills") setSkillsView({ kind: "new" });
+    else if (askedTab !== "servers") setAddMode("app");
+    setView(askedTab === "servers" ? { kind: "connect", entryId: null, local: true } : { kind: "list" });
     useConnectorsDeepLink.setState({ add: false });
   }, [adding, askedTab]);
   useEffect(() => {
     if (!askedTab) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     setTab(askedTab);
-    setView({ kind: "list" });
+    if (!adding) setView({ kind: "list" });
     useConnectorsDeepLink.setState({ tab: null });
-  }, [askedTab]);
+  }, [adding, askedTab]);
   const { skills } = useSkillsCatalog();
   useEffect(() => {
     void listSkills().catch(() => undefined);
   }, []);
-  const [skillsView, setSkillsView] = useState<SkillsDialogView | null>(null);
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
   const { pending: toolsLoading, begin: beginListing, clear: clearListing } = useConnectorRequests();
   const newServers = useRef(new Map<string, string>());
@@ -539,7 +550,7 @@ export function ConnectorsPage() {
   }, [accounts, loadTools, resetConnection]);
 
   const check = useCallback(
-    async (server: McpServerConfig, { quiet = false } = {}) => {
+    async (server: McpServerConfig, { quiet = false } = {}): Promise<boolean | void> => {
       const currentRequest = beginCheck(server.id);
       try {
         const result = await refreshMcpServerTools(server.id);
@@ -562,12 +573,14 @@ export function ConnectorsPage() {
             description: result.error ?? undefined,
           });
         }
+        return result.ok;
       } catch (error) {
         if (!mounted.current || !currentRequest()) return;
         recordProbe(server.id, newProbe(false, 0, errorText(error), false));
         if (!quiet) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, { description: errorText(error) });
         }
+        return false;
       } finally {
         if (mounted.current && currentRequest()) clearCheck(server.id);
       }
@@ -653,7 +666,9 @@ export function ConnectorsPage() {
   }, [deepLink, loaded, listed, loadTools, beginSignIn]);
 
   useLayoutEffect(() => {
+    const from = viewRef.current;
     viewRef.current = view;
+    if (inPopup(view) || (inPopup(from) && view.kind === "list")) return;
     const panel = topRef.current?.closest("[data-settings-main-scroll]");
     if (!panel) return;
     const previous = view.kind === "list" ? returnTo.current : null;
@@ -737,22 +752,6 @@ export function ConnectorsPage() {
       applyServer(updated);
       if (enabled) void addMcpServersToChat([updated.id], chatEpoch);
       broadcastMcpServerChange();
-    } catch (error) {
-      toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
-    } finally {
-      if (mounted.current) setLocalBusy(null);
-    }
-  }
-
-  async function addPreset(preset: (typeof MCP_PRESETS)[number]) {
-    if (localBusy) return;
-    setLocalBusy(preset.id);
-    try {
-      const server = await createMcpServer({ displayName: preset.displayName, url: preset.url });
-      addServer(server);
-      void addMcpServersToChat([server.id], chatEpoch);
-      broadcastMcpServerChange();
-      void check(server);
     } catch (error) {
       toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
     } finally {
@@ -904,6 +903,17 @@ export function ConnectorsPage() {
     setAddMode(null);
     setConnectError(null);
     setView(next);
+  }
+
+  function leaveForm(leave: () => void, loses = typed.current) {
+    if (loses) setDiscarding(() => leave);
+    else leave();
+  }
+
+  function setUpByHand() {
+    setTab("servers");
+    setDraft(null);
+    navigate({ kind: "connect", entryId: null, local: true });
   }
 
   function pickEntry(entry: ConnectorEntry, signInNow = true) {
@@ -1067,8 +1077,9 @@ export function ConnectorsPage() {
     setConnectBusy(true);
     try {
       const probe = await testMcpServer({ url, headers });
+      if (!sameConnectorView(viewRef.current, origin)) return;
       if (!probe.ok) {
-        setConnectError(probe.error ?? t("settings.connectors.failed"));
+        setConnectError(probe.reason ?? probe.error ?? t("settings.connectors.failed"));
         return;
       }
       const created = await createMcpServer(payload);
@@ -1126,6 +1137,26 @@ export function ConnectorsPage() {
   const dialogs = (
     <>
       {deleteDialog}
+      <AlertDialog open={discarding !== null} onOpenChange={(open) => !open && setDiscarding(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("skills.discardDraft")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.connectors.discardHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                discarding?.();
+                setDiscarding(null);
+              }}
+            >
+              {t("skills.discard")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={pendingClear !== null} onOpenChange={(open) => !open && setPendingClear(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1152,6 +1183,7 @@ export function ConnectorsPage() {
     </>
   );
 
+  const shown = view.kind === "list" && formView ? formView : view;
   let subpage: ReactNode = null;
   if (view.kind === "google") {
     const entries = catalog.filter((entry) => entry.category === "google");
@@ -1198,21 +1230,48 @@ export function ConnectorsPage() {
         onSignIn={(server) => beginSignIn(server.id, { kind: "google" }, { fresh: authState[server.id] === "expired" })}
       />
     );
-  } else if (view.kind === "connect") {
-    const entry = view.entryId ? (catalog.find((item) => item.id === view.entryId) ?? null) : null;
-    const editing = view.editId ? (servers.find((row) => row.id === view.editId) ?? null) : null;
-    const anotherFrom = view.anotherOf ? (servers.find((row) => row.id === view.anotherOf) ?? null) : null;
+  } else if (shown.kind === "connect") {
+    const entry = shown.entryId ? (catalog.find((item) => item.id === shown.entryId) ?? null) : null;
+    const editing = shown.editId ? (servers.find((row) => row.id === shown.editId) ?? null) : null;
+    const anotherFrom = shown.anotherOf ? (servers.find((row) => row.id === shown.anotherOf) ?? null) : null;
     const key = editing ? editing.id : `new:${entry?.id ?? "custom"}`;
-    const kindSwitch = entry || editing || draft ? undefined : (
-      <ServerKindSwitch
-        value={view.local ? "local" : "remote"}
-        onChange={(kind) => navigate({ kind: "connect", entryId: null, local: kind === "local" })}
-      />
+    const kindSwitch = entry || editing || draft ? undefined : (name: string, more: boolean) => (
+      <>
+        <PasteField onPaste={(pasted) => leaveForm(() => pasteConfig(pasted))} onTyped={setPasting} />
+        <ServerKindSwitch
+          value={shown.local ? "local" : "remote"}
+          onChange={(kind) => leaveForm(() => navigate({ kind: "connect", entryId: null, local: kind === "local", name }), more)}
+        />
+      </>
     );
-    subpage = view.local ? (
+    const pasteConfig = (pasted: string) => {
+      setView({ kind: "list" });
+      setAddMode({ pasted });
+    };
+    const footerStart = kindSwitch && (
+      <Button asChild={true} variant="ghost" size="sm" className="-ms-2 cursor-pointer text-muted-foreground focus-within:ring-1 focus-within:ring-ring">
+        <label>
+          <HugeiconsIcon icon={Upload01Icon} data-icon="inline-start" />
+          {t("settings.connectors.dropConfig")}
+          <input
+            type="file" accept=".json,.jsonc,.toml" className="sr-only" data-paste-file=""
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void file?.text().then((config) => leaveForm(() => pasteConfig(config)));
+            }}
+          />
+        </label>
+      </Button>
+    );
+    subpage = shown.local ? (
       <ServerForm
         server={null}
+        startName={shown.name}
         kindSwitch={kindSwitch}
+        footerStart={footerStart}
+        onTyped={setTyped}
+        onPasteConfig={(pasted) => leaveForm(() => pasteConfig(pasted))}
         onBack={() => navigate({ kind: "list" })}
         onSaved={(saved) => {
           addServer(saved);
@@ -1225,12 +1284,14 @@ export function ConnectorsPage() {
       />
     ) : (
       <ConnectorConnect
-        key={`${view.entryId ?? "custom"}:${view.editId ?? ""}:${view.anotherOf ?? ""}`}
+        key={`${shown.entryId ?? "custom"}:${shown.editId ?? ""}:${shown.anotherOf ?? ""}`}
         another={anotherFrom && entry ? { name: anotherAccountName(entry.name, servers), from: anotherFrom } : null}
         entry={entry}
         editing={editing}
-        draft={entry || editing ? null : draft}
+        draft={entry || editing ? null : draft ?? { name: shown.name ?? "", url: "", clientId: "" }}
         kindSwitch={kindSwitch}
+        footerStart={footerStart}
+        onTyped={setTyped}
         signIn={signIn.states[key]}
         busy={connectBusy}
         error={connectError ?? (signIn.states[key]?.status === "failed" ? signIn.states[key]?.error : null)}
@@ -1317,7 +1378,7 @@ export function ConnectorsPage() {
       );
     }
   }
-  if (subpage) {
+  if (subpage && view.kind !== "list" && !inPopup(view)) {
     return (
       <div ref={topRef}>
         {subpage}
@@ -1370,23 +1431,24 @@ export function ConnectorsPage() {
         />
       )),
   };
-  const offered = (id: string, name: string, description: string) => named(`${name} ${description} ${id}`);
-  const serverTiles: GalleryTile[] = [
-    ...BUILTIN_TILES.filter(({ id, name, description }) =>
-      builtins.some((app) => app.builtin_id === id && !app.server_id) && offered(id, name, description),
-    ).map(({ id, name, description }) => ({
+  const builtinTiles: GalleryTile[] =
+    BUILTIN_TILES.filter(({ id }) => builtins.some((app) => app.builtin_id === id && !app.server_id)).map(({ id, name, description }) => ({
       id, label: name, description,
       icon: <AppIconFrame><EditorLogo editor={id} className="size-6" /></AppIconFrame>,
       onClick: () => setManagedApp(id),
-    })),
-    ...MCP_PRESETS.filter((preset) =>
-      preset.description && offered(preset.id, preset.displayName, preset.description)
-        && !servers.some((server) => normalizeMcpUrl(server.url) === normalizeMcpUrl(preset.url)),
-    ).map((preset) => ({
-      id: preset.id, label: preset.displayName, description: preset.description ?? "",
-      onClick: () => void addPreset(preset),
-    })),
-  ];
+    }));
+  const savedPick = (pick: ServerPick) =>
+    needsFolder(pick) ? undefined : listed.find((server) => pickForUrl(server.url)?.id === pick.id);
+  const pickTiles = (group: ServerPick["group"]): GalleryTile[] => serverPicks()
+    .filter((pick) => pick.group === group && !savedPick(pick))
+    .map((pick) => ({ id: pick.id, label: pick.name, description: pick.description, onClick: () => setAddMode({ pick }) }));
+  const pageGroups = [
+    { title: t("settings.connectors.popular"), tiles: pickTiles("popular") },
+    { title: t("settings.connectors.developers"), tiles: pickTiles("developers") },
+    { title: t("settings.connectors.design"), tiles: builtinTiles },
+  ]
+    .map((group) => ({ ...group, tiles: group.tiles.filter((tile) => named(`${tile.label} ${tile.description} ${tile.id}`)) }))
+    .filter((group) => group.tiles.length > 0);
   const found = local.filter((item) => {
     const text = [item.name, item.app, item.target, item.project, item.provider_name].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
@@ -1401,6 +1463,26 @@ export function ConnectorsPage() {
       void addUnsloth();
     },
   };
+  const foundRows = (items: readonly LocalServer[]) => items.length > 0 && (
+    <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.found")}>
+      <AppSectionHeading title={t("settings.connectors.found")} />
+      <div className={cn("-mx-3", DIVIDED_ROWS)}>
+        {items.map((item) => {
+          const state = signIn.states[localKey(item)];
+          const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
+          return (
+            <LocalConnection
+              key={item.replacement ?? item.revision}
+              item={item}
+              adding={adding}
+              needsClient={signsIn(item) && Boolean(item.needs_client || state?.needsClient)}
+              onConnect={(id, secret) => void addLocal(item, id, secret)}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
   const inTab = matches.filter((server) => tabOf(server) === tab);
   const foundInTab = found.filter((item) => (item.connector_id ? "apps" : "servers") === tab);
   const tabs = [
@@ -1447,47 +1529,55 @@ export function ConnectorsPage() {
           <h1 className="truncate font-heading text-[calc(1.5rem*var(--ui-font-scale,1))] leading-tight font-medium tracking-[-0.02em]">
             {t("settings.tabs.connectors")}
           </h1>
-          <p className="text-ui-14 text-muted-foreground">{t("settings.connectors.manage")}</p>
+          <p className="text-ui-14 text-pretty text-muted-foreground">
+            {t(tab === "apps" ? "settings.connectors.aboutApps" : tab === "servers" ? "settings.connectors.aboutServers" : "settings.connectors.aboutSkills")}
+          </p>
         </div>
         <AddMenu
           onConnectApp={() => setAddMode("app")}
-          onAddServer={() => setAddMode("server")}
+          onAddServer={setUpByHand}
           onNewSkill={() => {
             setTab("skills");
             setSkillsView({ kind: "new" });
           }}
-          onImportGithub={() => setAddMode("github")}
-          onImportFile={() => setAddMode("file")}
         />
       </header>
       <AddDialog
         mode={addMode}
+        form={subpage}
+        formOpen={inPopup(view)}
         onMode={setAddMode}
+        onCloseForm={() => leaveForm(() => {
+          void signIn.cancel("new:custom");
+          navigate({ kind: "list" });
+        }, typed.current || pasting.current)}
+        onLeave={leaveForm}
+        onTyped={setTyped}
         apps={gallery}
-        onByHand={() => {
-          setTab("servers");
-          returnTo.current = { scroll: 0, selector: "[data-add-menu]" };
-          setDraft(null);
-          navigate({ kind: "connect", entryId: null, local: true });
+        onSettings={(server) => {
+          setAddMode(null);
+          openServer(server);
         }}
-        onAdded={(server, toolCount, last) => {
+        onByHand={setUpByHand}
+        onBackToSkills={() => {
+          setAddMode(null);
+          setSkillsView({ kind: "new" });
+        }}
+        onAdded={({ server, toolCount }) => {
           addServer(server);
           applyServer(server);
           void addMcpServersToChat([server.id], chatEpoch);
           broadcastMcpServerChange();
           if (toolCount !== null) recordProbe(server.id, newProbe(true, toolCount));
-          if (server.is_enabled) toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
-          if (last) {
-            setAddMode(null);
-            if (server.is_enabled) openServer(server);
-          }
-          if (toolCount !== null) void check(server, { quiet: true });
+          return toolCount === null ? Promise.resolve() : check(server, { quiet: true });
         }}
         onSignIn={signInTo}
         onSkillsAdded={(added) => {
           setAddMode(null);
           setTab("skills");
-          if (added.length === 1) setSkillsView({ kind: "skill", key: skillKey(added[0]) });
+          if (added.length === 1) {
+            setSkillsView({ kind: "skill", key: skillKey(added[0]) });
+          }
         }}
       />
       <ManagedAppDialog app={managedApp} servers={servers} onClose={() => setManagedApp(null)} />
@@ -1495,7 +1585,7 @@ export function ConnectorsPage() {
       <McpOauthSignins active={listed.some((server) => server.use_oauth && server.oauth_flow !== "web")} servers={servers} />
       <Tabs value={tab} onValueChange={(next) => setTab(next as AppsPageTab)} className="gap-3 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <TabsList unstyled={true} aria-label={t("settings.tabs.connectors")} className="max-w-full flex-wrap justify-start gap-1">
+          <TabsList unstyled={true} aria-label={t("settings.tabs.connectors")} className="-ms-3.5 max-w-full flex-wrap justify-start gap-1 @max-[430px]:-ms-2.5">
             {tabs.map(({ id, label, count }) => (
               <TabsTrigger
                 key={id}
@@ -1514,8 +1604,13 @@ export function ConnectorsPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <div className="flex w-72 min-w-0 @max-[660px]:w-full">
+          <div className={cn("flex min-w-0 gap-2 @max-[660px]:w-full", tab === "apps" ? "w-72" : "flex-1 basis-80")}>
             <ConnectorSearch value={query} onChange={setQuery} label={tabs.find(({ id }) => id === tab)?.search ?? ""} />
+            {tab !== "apps" && (
+              <AddButton icon={tab === "servers" ? McpServerIcon : Scroll01Icon} onClick={() => (tab === "servers" ? setUpByHand() : setSkillsView({ kind: "new" }))}>
+                {t(tab === "servers" ? "settings.connectors.addMcp" : "skills.newSkill")}
+              </AddButton>
+            )}
           </div>
         </div>
         <TabsContent value={tab} className="flex flex-col gap-6">
@@ -1576,7 +1671,7 @@ export function ConnectorsPage() {
               </div>
             </section>
           )}
-          {tab === "servers" && loaded && rows + foundInTab.length + serverTiles.length === 0 && (
+          {tab === "servers" && loaded && rows + foundInTab.length + pageGroups.length === 0 && (
             <p role="status" className="py-10 text-center text-sm text-muted-foreground">{t("shell.commandPalette.noResults")}</p>
           )}
           {tab === "servers" && localWarnings.length > 0 && (
@@ -1585,29 +1680,8 @@ export function ConnectorsPage() {
               <Button type="button" size="sm" variant="outline" onClick={loadLocal}>{t("desktopStartup.retry")}</Button>
             </div>
           )}
-          {foundInTab.length > 0 && (
-            <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.found")}>
-              <AppSectionHeading title={t("settings.connectors.found")} />
-              <div className={cn("-mx-3", DIVIDED_ROWS)}>
-                {foundInTab.map((item) => {
-                  const state = signIn.states[localKey(item)];
-                  const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
-                  return (
-                    <LocalConnection
-                      key={item.replacement ?? item.revision}
-                      item={item}
-                      adding={adding}
-                      needsClient={signsIn(item) && Boolean(item.needs_client || state?.needsClient)}
-                      onConnect={(id, secret) => void addLocal(item, id, secret)}
-                    />
-                  );
-                })}
-              </div>
-            </section>
-          )}
-          {tab === "servers" && serverTiles.length > 0 && (
-            <TileSection title={t("settings.connectors.popular")} tiles={serverTiles} />
-          )}
+          {foundRows(foundInTab)}
+          {tab === "servers" && pageGroups.map((group) => <TileSection key={group.title} {...group} />)}
           {tab === "skills" && (
             <SkillsSection
               query={query}
@@ -1615,7 +1689,14 @@ export function ConnectorsPage() {
               onOpen={(skill) => setSkillsView({ kind: "skill", key: skillKey(skill) })}
             />
           )}
-          <ChatSkillsDialog target={skillsView} onClose={() => setSkillsView(null)} />
+          <ChatSkillsDialog
+            target={skillsView}
+            onClose={() => setSkillsView(null)}
+            onImport={(from) => {
+              setSkillsView(null);
+              setAddMode(from);
+            }}
+          />
           {tab === "skills" ? null : !loaded || (tab === "apps" && catalogLoading) ? (
             <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
               <Spinner className="size-4" /> {t("common.loading")}

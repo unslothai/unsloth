@@ -13,7 +13,7 @@ let gate: Promise<void> = Promise.resolve();
 let deleteGate: Promise<void> = Promise.resolve();
 let offline = false;
 
-const { useAudioVoicesStore } = loadWithStubs<
+const { useAudioVoicesStore, voiceIsGone } = loadWithStubs<
   typeof import("../src/features/audio/stores/audio-voices-store.ts")
 >(new URL("../src/features/audio/stores/audio-voices-store.ts", import.meta.url), {
   zustand,
@@ -92,4 +92,18 @@ test("a failed list keeps the selection", async () => {
   offline = true;
   assert.equal(await store().confirmGone("anything"), false);
   offline = false;
+});
+
+test("a picked voice counts as gone only once a list was read without it", async () => {
+  useAudioVoicesStore.setState({ voices: [], loaded: false, error: null });
+  assert.equal(voiceIsGone(store(), "v1"), false);
+  offline = true;
+  await store().refresh();
+  offline = false;
+  assert.equal(store().loaded, true);
+  assert.equal(voiceIsGone(store(), "v1"), false);
+  server = [{ id: "v1" }];
+  await store().refresh();
+  assert.equal(voiceIsGone(store(), "v1"), false);
+  assert.equal(voiceIsGone(store(), "v2"), true);
 });

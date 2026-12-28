@@ -32,15 +32,6 @@ export function pxToSeconds(
   return Math.min(timelineS, Math.max(0, (px / widthPx) * timelineS));
 }
 
-export function secondsToPx(
-  seconds: number,
-  widthPx: number,
-  timelineS: number,
-): number {
-  if (!(timelineS > 0)) return 0;
-  return (seconds / timelineS) * widthPx;
-}
-
 export function secondsToFraction(seconds: number, timelineS: number): number {
   if (!(timelineS > 0)) return 0;
   return Math.min(1, Math.max(0, seconds / timelineS));

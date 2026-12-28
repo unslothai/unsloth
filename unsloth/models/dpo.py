@@ -800,6 +800,12 @@ def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
     return True
 
 
+def _reference_adapter(trainer, peft_model):
+    if getattr(trainer, "_unsloth_base_reference", False):
+        return None
+    return "ref" if "ref" in peft_model.peft_config else None
+
+
 def _dpo_v1_heads(trainer, model):
     """ref is None when the reference is the policy with its adapter disabled, or is precomputed."""
     unwrapped, head = _output_head(trainer, model)
@@ -818,9 +824,7 @@ def _dpo_v1_heads(trainer, model):
             try:
                 from trl.trainer.dpo_trainer import use_adapter
                 peft_model = trainer.accelerator.unwrap_model(model)
-                with use_adapter(
-                    peft_model, adapter_name = "ref" if "ref" in peft_model.peft_config else None
-                ):
+                with use_adapter(peft_model, adapter_name = _reference_adapter(trainer, peft_model)):
                     if _output_head(trainer, model)[1] is None:
                         return None
             except Exception:
@@ -931,9 +935,7 @@ def unsloth_fused_dpo_compute_loss_v1(
         ):
             if ref is None:
                 peft_model = self.accelerator.unwrap_model(model)
-                with use_adapter(
-                    peft_model, adapter_name = "ref" if "ref" in peft_model.peft_config else None
-                ):
+                with use_adapter(peft_model, adapter_name = _reference_adapter(self, peft_model)):
                     _, ref_shared_head = _output_head(self, self.model)
                     ref_shared_head = head if ref_shared_head is None else ref_shared_head
                     ref_hidden, ref_is_hidden = _forward_hidden_states(

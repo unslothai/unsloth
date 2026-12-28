@@ -37,16 +37,13 @@ export interface ExternalProviderConfig {
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
-  /** Ids typed into the manual box, kept whether or not the endpoint lists them. */
   manualModels?: string[];
-  /** The backend's stored type; absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
   /** Tokens before chats compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
   /** Minutes to await first token; 0 = unlimited, unset uses the Settings limit. */
   firstTokenTimeoutMinutes?: number;
-  /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode;
@@ -63,7 +60,6 @@ export interface ExternalProviderConfig {
   promptCacheTtl?: "5m" | "1h";
   isReasoningModel?: boolean;
   autoReloadModels?: boolean;
-  /** Unset = daily. */
   newModelCheck?: NewModelCheckInterval;
   openaiContainerTtlMinutes?: number;
   createdAt: number;
@@ -163,7 +159,6 @@ export function parseServerTime(value: string): number {
   return Number.isFinite(time) ? time : Date.now();
 }
 
-/** Caller keeps models, headers, reasoning and browser-only options: they differ by add, edit and sync. */
 export function savedConnectionFields(row: ProviderConfig) {
   return {
     // Only the stored type decides what the backend accepts (legacy rows' UI type differs).
@@ -244,7 +239,6 @@ function hydrateProviderModelCapabilities(): void {
       }
     }
   } catch {
-    // The backend registry repopulates it.
   }
 }
 
@@ -256,7 +250,6 @@ function persistProviderModelCapabilities(): void {
       JSON.stringify(Object.fromEntries(REGISTRY_MODEL_CAPABILITIES)),
     );
   } catch {
-    // Capabilities stay valid this session.
   }
 }
 
@@ -267,7 +260,6 @@ export function getProviderModelCapabilities(
   return REGISTRY_MODEL_CAPABILITIES.get(providerType);
 }
 
-/** SGLang and Vertex save their own type; the registry lists them as custom and gemini. */
 function registryCapabilitiesFor(
   providerType: string,
 ): Record<string, ProviderModelCapability> | undefined {
@@ -645,7 +637,6 @@ export function connectionCheckNeedsModel(
   return providerType != null && CHAT_PROBED_PROVIDER_TYPES.has(providerType);
 }
 
-/** The /endpoints/openapi path is OpenAI-compatible, not native Vertex. */
 export function isVertexBaseUrl(baseUrl: string | null | undefined): boolean {
   const url = vertexUrl(baseUrl);
   return url != null && !url.pathname.toLowerCase().includes("/endpoints/openapi");
@@ -764,7 +755,6 @@ export function toExternalBackendProviderType(
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // "openai" would send SGLang to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
-  // Vertex speaks the native Gemini API at another host.
   if (providerType === "vertex") return "gemini";
   if (providerType === LEGACY_CUSTOM_PROVIDER_TYPE) {
     return LEGACY_CUSTOM_PROVIDER_TYPE;
@@ -776,7 +766,6 @@ export function toExternalBackendProviderType(
 
 export const EXTERNAL_PROVIDERS_KEY = "unsloth_chat_external_providers";
 const EXTERNAL_PROVIDER_KEYS_KEY = "unsloth_chat_external_provider_keys";
-export const CONNECTIONS_ENABLED_KEY = "unsloth_chat_connections_enabled";
 const EXTERNAL_MODEL_PREFIX = "external::";
 
 function canUseStorage(): boolean {
@@ -929,26 +918,6 @@ function fromUnknownProvider(value: unknown): ExternalProviderConfig | null {
   };
 }
 
-export function loadConnectionsEnabled(): boolean {
-  if (!canUseStorage()) return true;
-  try {
-    const raw = localStorage.getItem(CONNECTIONS_ENABLED_KEY);
-    if (raw == null) return true;
-    return raw === "true";
-  } catch {
-    return true;
-  }
-}
-
-export function saveConnectionsEnabled(enabled: boolean): void {
-  if (!canUseStorage()) return;
-  try {
-    localStorage.setItem(CONNECTIONS_ENABLED_KEY, enabled ? "true" : "false");
-  } catch {
-    // ignore
-  }
-}
-
 const NEW_CONNECTION_PREFIX = "new:";
 
 export function newConnectionRequest(providerType?: string | null): string {
@@ -1005,7 +974,6 @@ export function saveNewModelCheckAt(providerId: string, at: number): void {
   }
 }
 
-// Switched-off rows, kept so browser-only options survive reloads.
 export const DISABLED_EXTERNAL_PROVIDERS_KEY = "unsloth_chat_external_providers_disabled";
 
 export function loadExternalProviders(

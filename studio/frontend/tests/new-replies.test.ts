@@ -9,6 +9,7 @@ import {
   markAutomaticRunStart,
 } from "../src/components/assistant-ui/automatic-run-start.ts";
 import {
+  answerStarts,
   type ReadMark,
   markRead,
   newReplies,
@@ -158,4 +159,10 @@ test("an automatic run is marked only while it starts", async () => {
   assert.equal(isAutomaticRunStart("t"), true);
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(isAutomaticRunStart("t"), false);
+});
+
+test("only a question that was shown starts an answer", () => {
+  const asked = (result: string) => [{ type: "tool-call", toolName: "ask_user", result }];
+  assert.deepEqual(answerStarts({ id: "a", role: "assistant", content: asked("Asked the user: Which?") }), [0]);
+  assert.deepEqual(answerStarts({ id: "a", role: "assistant", content: asked("This question was not shown: x") }), []);
 });

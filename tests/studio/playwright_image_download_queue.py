@@ -21,6 +21,7 @@ from playwright_image_model_footprint import (
     _api_payload,
     _json,
     klein_row,
+    set_when_picked,
 )
 from playwright_image_download_cancel_retry import _open_quant
 
@@ -181,10 +182,7 @@ def main() -> None:
             assert predicate(), state
 
         page.goto(BASE_URL + "/images", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "Advanced", exact = True).click()
-        page.get_by_role("combobox", name = "On model selection").click()
-        page.get_by_role("option", name = "Download only", exact = True).click()
-        page.get_by_role("button", name = "Advanced", exact = True).click()
+        set_when_picked(page, "Only download it")
         if RESOLVE_FIRST:
             page.evaluate(
                 """url => {
@@ -205,10 +203,7 @@ def main() -> None:
         hold_plans = False
         plan_count = len(state["plans"])
         if LOAD_SECOND:
-            page.get_by_role("button", name = "Advanced", exact = True).click()
-            page.get_by_role("combobox", name = "On model selection").click()
-            page.get_by_role("option", name = "Download and load", exact = True).click()
-            page.get_by_role("button", name = "Advanced", exact = True).click()
+            set_when_picked(page, "Load it")
             if DIFFERENT_QUANT:
                 trigger = page.locator(".unsloth-model-selector-trigger:visible")
                 trigger.scroll_into_view_if_needed()

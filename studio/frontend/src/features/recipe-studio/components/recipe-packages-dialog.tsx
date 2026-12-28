@@ -36,6 +36,7 @@ function PackagesDialogBody({
   const failed = status.state === "failed";
   return (
     <DialogContent
+      className="gap-4 sm:max-w-sm"
       showCloseButton={false}
       onInteractOutside={(event) => event.preventDefault()}
     >
@@ -43,7 +44,7 @@ function PackagesDialogBody({
         <DialogTitle>
           {t(failed ? "recipePackages.failedTitle" : "recipePackages.title")}
         </DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="text-xs">
           {t(
             failed
               ? REASON_KEYS[status.reason ?? "failed"]
