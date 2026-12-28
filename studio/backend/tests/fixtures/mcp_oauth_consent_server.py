@@ -5,22 +5,46 @@ import secrets
 import sys
 
 from fastmcp import FastMCP
+from fastmcp.server.auth import auth as server_auth
 from fastmcp.server.auth.auth import ClientRegistrationOptions
 from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
 from fastmcp.server.dependencies import get_access_token
 from mcp.server.auth.provider import AuthorizationParams, construct_redirect_uri
+from mcp.shared.auth import OAuthClientInformationFull
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 PORT = int(next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--port=")), "8765"))
 BASE = f"http://127.0.0.1:{PORT}"
+ADDRESS_CLIENTS = "--address-clients" in sys.argv
+CALLBACK_PATHS = ("api/mcp/servers/oauth/callback", "callback")
+REGISTRATION = not ADDRESS_CLIENTS and "--strict-clients" not in sys.argv
+
+if not REGISTRATION:
+    build_metadata = server_auth.build_metadata
+
+    def without_registration(*args, **kwargs):
+        metadata = build_metadata(*args, **kwargs)
+        metadata.client_id_metadata_document_supported = True
+        return metadata
+
+    server_auth.build_metadata = without_registration
 
 
 class ConsentProvider(InMemoryOAuthProvider):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.pending: dict[str, tuple] = {}
+
+    async def get_client(self, client_id: str):
+        if ADDRESS_CLIENTS and client_id.startswith("http://127.0.0.1:"):
+            self.clients[client_id] = OAuthClientInformationFull(
+                client_id = client_id,
+                redirect_uris = [f"{client_id}{path}" for path in CALLBACK_PATHS],
+                token_endpoint_auth_method = "none",
+            )
+        return await super().get_client(client_id)
 
     async def authorize(self, client, params: AuthorizationParams) -> str:
         request_id = secrets.token_urlsafe(12)
@@ -30,7 +54,7 @@ class ConsentProvider(InMemoryOAuthProvider):
 
 provider = ConsentProvider(
     base_url = BASE,
-    client_registration_options = ClientRegistrationOptions(enabled = True),
+    client_registration_options = ClientRegistrationOptions(enabled = REGISTRATION),
 )
 server = FastMCP("Acme Tracker", auth = provider)
 

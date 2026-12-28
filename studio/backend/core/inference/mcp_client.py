@@ -1135,6 +1135,53 @@ def _send_issued_secret(auth) -> None:
     adapter.set_client_info = _set
 
 
+def _use_address_without_registration(auth) -> None:
+    """Home Assistant registers no apps: the app's own address is its client ID (IndieAuth)."""
+    from fastmcp.client.auth.oauth import ClientNotFoundError
+
+    context = auth.context
+    flow, authorize = auth.async_auth_flow, auth._perform_authorization
+    refusal = None
+
+    async def async_auth_flow(request):
+        nonlocal refusal
+        while True:
+            try:
+                async with aclosing(flow(request)) as gen:
+                    response = None
+                    while True:
+                        try:
+                            sent = await gen.asend(response)
+                        except StopAsyncIteration:
+                            return
+                        response = yield sent
+            except Exception as exc:
+                metadata = context.oauth_metadata
+                if (
+                    refusal is not None
+                    or metadata is None
+                    or metadata.registration_endpoint
+                    or not metadata.client_id_metadata_document_supported
+                    or not registration_refused(exc)
+                ):
+                    raise
+                refusal = exc
+                context.client_metadata_url = urljoin(
+                    str(context.client_metadata.redirect_uris[0]), "/"
+                )
+
+    async def _perform_authorization():
+        try:
+            return await authorize()
+        except ClientNotFoundError:
+            if refusal is None:
+                raise
+            raise refusal
+
+    auth.async_auth_flow = async_auth_flow
+    auth._perform_authorization = _perform_authorization
+
+
 def oauth_refresh_lock(url: str) -> threading.Lock:
     with _oauth_refresh_locks_guard:
         return _oauth_refresh_locks.setdefault(_account_key(url), threading.Lock())
@@ -1520,6 +1567,8 @@ def _oauth(
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)
     _send_issued_secret(auth)
+    if not oauth_client_id:
+        _use_address_without_registration(auth)
     _serialize_token_refresh(auth, oauth_refresh_lock(auth.mcp_url))
     if oauth_web is not None:
         _use_web_sign_in(auth, oauth_web)
