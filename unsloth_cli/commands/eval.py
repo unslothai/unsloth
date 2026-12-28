@@ -800,18 +800,11 @@ def _json_default(value):
         return str(value)
 
 
-def _render_results(results: dict) -> None:
-    from rich.console import Console
-    from rich.table import Table
-
-    table = Table(title = "Evaluation results")
-    table.add_column("Task", style = "cyan")
-    table.add_column("Metric")
-    table.add_column("Value", justify = "right")
-    table.add_column("± stderr", justify = "right")
+def _metric_rows(results: dict) -> Dict[Tuple[str, str], Tuple[float, Optional[float]]]:
     rows = dict(results.get("results") or {})
     for task, metrics in (results.get("groups") or {}).items():
         rows.setdefault(task, metrics)
+    out: Dict[Tuple[str, str], Tuple[float, Optional[float]]] = {}
     for task, metrics in rows.items():
         for key, raw_value in metrics.items():
             value = _metric_number(raw_value)
@@ -821,8 +814,97 @@ def _render_results(results: dict) -> None:
             stderr = _metric_number(
                 metrics.get(f"{metric}_stderr,{flt}" if flt else f"{metric}_stderr")
             )
-            table.add_row(task, key, f"{value:.4f}", f"{stderr:.4f}" if stderr is not None else "—")
+            out[(task, key)] = (value, stderr)
+    return out
+
+
+def _render_results(results: dict) -> None:
+    from rich.console import Console
+    from rich.table import Table
+
+    table = Table(title = "Evaluation results")
+    table.add_column("Task", style = "cyan")
+    table.add_column("Metric")
+    table.add_column("Value", justify = "right")
+    table.add_column("± stderr", justify = "right")
+    for (task, key), (value, stderr) in _metric_rows(results).items():
+        table.add_row(task, key, f"{value:.4f}", f"{stderr:.4f}" if stderr is not None else "—")
     Console().print(table)
+
+
+_COMPARISON_COLUMNS = (
+    "task",
+    "metric",
+    "base",
+    "base_stderr",
+    "fine_tuned",
+    "fine_tuned_stderr",
+    "delta",
+)
+
+
+def compare_results(base: dict, tuned: dict) -> List[dict]:
+    base_rows, tuned_rows = _metric_rows(base), _metric_rows(tuned)
+    rows = []
+    for task, metric in tuned_rows | base_rows:
+        if metric == "sample_len":
+            continue
+        b, b_err = base_rows.get((task, metric), (None, None))
+        t, t_err = tuned_rows.get((task, metric), (None, None))
+        rows.append(
+            {
+                "task": task,
+                "metric": metric,
+                "base": b,
+                "base_stderr": b_err,
+                "fine_tuned": t,
+                "fine_tuned_stderr": t_err,
+                "delta": t - b if t is not None and b is not None else None,
+            }
+        )
+    return rows
+
+
+def _render_comparison(rows: List[dict], directions: dict) -> None:
+    from rich.console import Console
+    from rich.table import Table
+
+    def fmt(value, signed = False):
+        return "—" if value is None else (f"{value:+.4f}" if signed else f"{value:.4f}")
+
+    table = Table(title = "Base vs fine-tuned")
+    table.add_column("Task", style = "cyan")
+    table.add_column("Metric")
+    table.add_column("Base", justify = "right")
+    table.add_column("Fine-tuned", justify = "right")
+    table.add_column("Delta", justify = "right")
+    for row in rows:
+        delta = row["delta"]
+        higher = (directions.get(row["task"]) or {}).get(row["metric"].partition(",")[0])
+        style = None
+        if delta and higher is not None:
+            style = "green" if (delta > 0) == higher else "red"
+        table.add_row(
+            row["task"],
+            row["metric"],
+            fmt(row["base"]),
+            fmt(row["fine_tuned"]),
+            fmt(delta, signed = True),
+            style = style,
+        )
+    Console().print(table)
+
+
+def _write_comparison(rows: List[dict], output_dir: Path) -> Tuple[Path, Path]:
+    import csv
+
+    json_path, csv_path = output_dir / "comparison.json", output_dir / "comparison.csv"
+    json_path.write_text(json.dumps(rows, indent = 2), encoding = "utf-8")
+    with csv_path.open("w", newline = "", encoding = "utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames = _COMPARISON_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return json_path, csv_path
 
 
 def _run_dir_name(model: str) -> str:
@@ -950,7 +1032,8 @@ def evaluate(
         None,
         "--output-dir",
         "-o",
-        help = "Directory for results.json. Default: a new eval_results/<model>_<time> folder per run.",
+        help = "Directory for results.json. Uses a new subfolder if it already contains a "
+        "comparison. Default: a new eval_results/<model>_<time> folder per run.",
     ),
     confirm_run_unsafe_code: bool = typer.Option(
         False,
@@ -966,6 +1049,12 @@ def evaluate(
     ),
     hf_token: Optional[str] = typer.Option(
         None, "--hf-token", envvar = "HF_TOKEN", help = "HuggingFace token if needed."
+    ),
+    compare_base: bool = typer.Option(
+        False,
+        "--compare-base",
+        help = "Also evaluate the adapter's base model on the same tasks and save a "
+        "side-by-side comparison (comparison.json/.csv) next to results.json.",
     ),
 ):
     """Evaluate a checkpoint or LoRA adapter using lm-eval-harness."""
@@ -987,6 +1076,11 @@ def evaluate(
         limit = int(limit) if limit >= 1 else limit
     if max_seq_length <= 0:
         _fail("--max-seq-length must be a positive integer.")
+    if compare_base and backend == "vllm":
+        _fail(
+            "--compare-base is not supported with --backend vllm. Use --backend unsloth or hf, "
+            "or run unsloth eval once on the adapter and once on its base model."
+        )
     if output_dir is None:
         run_name, stamp = _run_dir_name(model), int(time.time())
     # find_spec, not import: lm_eval imports transformers, which must come after unsloth
@@ -1025,14 +1119,17 @@ def evaluate(
     is_dataset = [
         Path(e.strip()).suffix.lower() in _DATASET_SUFFIXES for e in tasks.split(",") if e.strip()
     ]
-    # only the dataset task's "\n" stop needs it; built-in reasoning tasks keep lm-eval's default
-    thinking_off = _thinking_off(HFLM) if all(is_dataset) else {}
 
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
     effective_base = base_model or resolve_base_model(model)
     if not base_model:
         _refuse_network_share_adapter_base(model, effective_base)
+    if compare_base and (not isinstance(effective_base, str) or not effective_base.strip()):
+        _fail(
+            "--compare-base needs a LoRA adapter (its adapter_config.json names the base "
+            "model) or --base-model."
+        )
     if backend == "vllm":
         if load_in_4bit:
             typer.echo("Note: --backend vllm loads 16-bit weights; --load-in-4bit has no effect.")
@@ -1053,35 +1150,17 @@ def evaluate(
                 "(pass --load-in-4bit to override)."
             )
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix = "unsloth_eval_"))
-    try:
-        try:
-            task_names, include_paths = resolve_tasks(tasks, input_key, target_key, tmp_dir)
-            tm_kwargs = {}
-            # dataset tasks never use built-ins: skips the ~15k-yaml index, and a same-name built-in winning on lm-eval 0.4.4-0.4.9
-            if all(is_dataset) and "include_defaults" in inspect.signature(TaskManager).parameters:
-                tm_kwargs["include_defaults"] = False
-            task_manager = TaskManager(include_path = include_paths or None, **tm_kwargs)
-            task_names = _expand_tasks(task_manager, task_names)
-        except (FileNotFoundError, ValueError) as e:
-            _fail(str(e))
-
-        typer.echo(f"Running tasks: {', '.join(task_names)} (backend: {backend})")
-        eval_kwargs = dict(
-            tasks = task_names,
-            num_fewshot = num_fewshot,
-            limit = limit,
-            task_manager = task_manager,
-            log_samples = False,
-        )
-        # lm-eval < 0.4.8 has no unsafe-code gate
-        if "confirm_run_unsafe_code" in inspect.signature(lm_eval.simple_evaluate).parameters:
-            eval_kwargs["confirm_run_unsafe_code"] = confirm_run_unsafe_code
-        elif confirm_run_unsafe_code:
-            typer.echo(
-                "Note: this lm-eval version has no unsafe-code gate; the flag has no effect."
-            )
-
+    def score(
+        model,
+        effective_base = None,
+        *,
+        device = device,
+        bs = bs,
+        load_in_4bit = load_in_4bit,
+        chat_template = chat_template,
+    ):
+        eval_kwargs = common.copy()
+        thinking_off = _thinking_off(HFLM) if all(is_dataset) else {}
         if backend == "hf":
             import torch
 
@@ -1203,6 +1282,15 @@ def evaluate(
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = model, **load_kwargs
                     )
+                    if compare_base:
+                        source = getattr(lmodel, "_unsloth_fp8_source", None) or {}
+                        if source.get("model_name") == effective_base and source.get("revision"):
+                            base_kwargs["revision"] = source["revision"]
+                        gguf = getattr(lmodel, "_unsloth_gguf_load_args", None)
+                        if gguf:
+                            base_kwargs.update(
+                                gguf_file = gguf["gguf_file"], gguf_packed = gguf["gguf_packed"]
+                            )
                 else:
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = effective_base or model, **load_kwargs
@@ -1303,30 +1391,95 @@ def evaluate(
                 lines = engine_log.read_text(encoding = "utf-8", errors = "replace").splitlines()
                 typer.echo("\n".join(line.rsplit("\r", 1)[-1] for line in lines[-40:]), err = True)
             raise
+        if results is not None:
+            results.setdefault("config", {})["apply_chat_template"] = bool(chat_template)
+        elif os.environ.get("RANK", "0") == "0" and os.environ.get("LOCAL_RANK", "0") == "0":
+            _fail("evaluation returned no results.", code = 1)
+        return results
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix = "unsloth_eval_"))
+    try:
+        try:
+            task_names, include_paths = resolve_tasks(tasks, input_key, target_key, tmp_dir)
+            tm_kwargs = {}
+            # Older lm-eval can prefer a same-name built-in over a local dataset.
+            if all(is_dataset) and "include_defaults" in inspect.signature(TaskManager).parameters:
+                tm_kwargs["include_defaults"] = False
+            task_manager = TaskManager(include_path = include_paths or None, **tm_kwargs)
+            task_names = _expand_tasks(task_manager, task_names)
+        except (FileNotFoundError, ValueError) as e:
+            _fail(str(e))
+
+        typer.echo(f"Running tasks: {', '.join(task_names)} (backend: {backend})")
+        common = dict(
+            tasks = task_names,
+            num_fewshot = num_fewshot,
+            limit = limit,
+            task_manager = task_manager,
+            log_samples = False,
+        )
+        if "confirm_run_unsafe_code" in inspect.signature(lm_eval.simple_evaluate).parameters:
+            common["confirm_run_unsafe_code"] = confirm_run_unsafe_code
+        elif confirm_run_unsafe_code:
+            typer.echo(
+                "Note: this lm-eval version has no unsafe-code gate; the flag has no effect."
+            )
+
+        results = score(model, effective_base)
+        if results is not None:
+            _render_results(results)
+            if output_dir is None:
+                # Avoid retrying forever if eval_results is a file on Windows.
+                Path("eval_results").mkdir(exist_ok = True)
+                while True:
+                    output_dir = Path("eval_results") / f"{run_name}_{stamp}"
+                    try:
+                        output_dir.mkdir()
+                        break
+                    except FileExistsError:
+                        stamp += 1
+            else:
+                output_dir.mkdir(parents = True, exist_ok = True)
+                artifacts = ("base_results.json", "comparison.json", "comparison.csv")
+                if any((output_dir / name).exists() for name in artifacts):
+                    output_dir = Path(tempfile.mkdtemp(prefix = "run_", dir = output_dir))
+                    typer.echo(f"Keeping the previous comparison. Saving this run in {output_dir}.")
+            results_path = output_dir / "results.json"
+            results_path.write_text(
+                json.dumps(results, indent = 2, default = _json_default), encoding = "utf-8"
+            )
+            typer.echo(f"Saved results to: {results_path}")
+
+        if not compare_base:
+            return
+        import gc
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if backend == "unsloth" and not base_model and Path(effective_base).is_dir():
+            # Legacy adapters can name the FP8 conversion directory, not the base Unsloth loaded.
+            from unsloth._fp8_adapter import fp8_copy_source
+            source = fp8_copy_source(effective_base)
+            if source:
+                effective_base = source["model_name"]
+                _refuse_network_share_adapter_base(model, effective_base)
+                if source["revision"]:
+                    base_kwargs["revision"] = source["revision"]
+        typer.echo(f"Evaluating base model '{effective_base}' for comparison.")
+        # Nonzero ranks get no results but must participate in both evaluations.
+        base_results = score(effective_base)
+        if results is None or base_results is None:
+            return
+        base_path = output_dir / "base_results.json"
+        base_path.write_text(
+            json.dumps(base_results, indent = 2, default = _json_default), encoding = "utf-8"
+        )
+        rows = compare_results(base_results, results)
+        _render_comparison(rows, results.get("higher_is_better") or {})
+        json_path, csv_path = _write_comparison(rows, output_dir)
+        typer.echo(f"Saved base model results to: {base_path}")
+        typer.echo(f"Saved comparison to: {json_path} and {csv_path}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors = True)
-
-    if results is None:
-        # lm-eval returns None on non-zero ranks
-        if os.environ.get("RANK", "0") != "0" or os.environ.get("LOCAL_RANK", "0") != "0":
-            return
-        _fail("evaluation returned no results.", code = 1)
-
-    _render_results(results)
-    # lm-eval does not record it, and scores differ with and without the template
-    results.setdefault("config", {})["apply_chat_template"] = bool(chat_template)
-    if output_dir is None:
-        # Parent first: on Windows a leaf mkdir under a stray eval_results file raises FileExistsError too.
-        Path("eval_results").mkdir(exist_ok = True)
-        while True:
-            output_dir = Path("eval_results") / f"{run_name}_{stamp}"
-            try:
-                output_dir.mkdir()
-                break
-            except FileExistsError:
-                stamp += 1
-    else:
-        output_dir.mkdir(parents = True, exist_ok = True)
-    results_path = output_dir / "results.json"
-    results_path.write_text(json.dumps(results, indent = 2, default = _json_default), encoding = "utf-8")
-    typer.echo(f"Saved results to: {results_path}")
