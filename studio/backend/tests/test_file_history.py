@@ -2535,7 +2535,7 @@ def test_a_change_with_no_lines_to_show_is_still_listed(chat, monkeypatch, why):
     (workdir / "a.txt").write_text("".join(f"{n}\n" for n in range(200)), encoding = "utf-8")
     edits = _turns("a.txt", ("100\n", "hundred\n"))
     file_history.set_turn("chat-1", "u2")
-    command = "tac a.txt > b.txt && mv b.txt a.txt"
+    command = "sort -rn -o a.txt a.txt"
     if why == "too many changes":
         monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 1000)
     elif why == "binary":
