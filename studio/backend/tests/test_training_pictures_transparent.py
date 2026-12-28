@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""See-through parts of a training picture must reach the image processor, which shows them white in chat."""
+
+import io
+
+import pytest
+
+Image = pytest.importorskip("PIL.Image")
+
+from utils import upright  # noqa: E402
+from utils.datasets import format_conversion as fc  # noqa: E402
+
+
+def _icon():
+    icon = Image.new("RGBA", (40, 24), (0, 0, 0, 0))
+    icon.paste((0, 0, 0, 255), (0, 0, 20, 24))
+    return icon
+
+
+def _png(image, **options):
+    out = io.BytesIO()
+    image.save(out, "PNG", **options)
+    return out.getvalue()
+
+
+def _clear_palette():
+    image = Image.new("P", (40, 24), 0)
+    image.putpalette([0] * 768)
+    image.paste(1, (0, 0, 20, 24))
+    return _png(image, transparency = 0)
+
+
+ICONS = {
+    "RGBA": lambda: _png(_icon()),
+    "gray": lambda: _png(_icon().convert("LA")),
+    "palette": _clear_palette,
+}
+
+
+def _is_the_icon(picture):
+    want = Image.new("RGB", (40, 24), "white")
+    want.paste((0, 0, 0), (0, 0, 20, 24))
+    rgba = picture.convert("RGBA")
+    return (
+        Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB").tobytes()
+        == want.tobytes()
+    )
+
+
+def _pictures(rows):
+    return [
+        part["image"]
+        for row in rows
+        for m in row["messages"]
+        for part in m["content"]
+        if part["type"] == "image"
+    ]
+
+
+@pytest.fixture(params = ICONS)
+def png(request, tmp_path, monkeypatch):
+    data = ICONS[request.param]()
+    (tmp_path / "a.png").write_bytes(data)
+    monkeypatch.setattr(fc, "_own_image_path", lambda path, account: path)
+    monkeypatch.setattr(fc, "fetch_untrusted_image_bytes", lambda url: data)
+    monkeypatch.setattr(fc, "fetch_opted_in_image_bytes", lambda url: data)
+    return data
+
+
+@pytest.mark.parametrize("source", ["path", "url"])
+def test_text_and_image_columns(png, source, tmp_path):
+    cell = str(tmp_path / "a.png") if source == "path" else "https://images.example/a.png"
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict({"image": [cell] * 2, "text": ["x", "y"]})
+    pictures = _pictures(fc.convert_to_vlm_format(rows, instruction = "Read."))
+    assert len(pictures) == 2 and all(map(_is_the_icon, pictures))
+
+
+@pytest.mark.parametrize("source", ["path", "bytes", "struct path"])
+def test_sharegpt_pictures(png, source, tmp_path):
+    path = str(tmp_path / "a.png")
+    cell = {
+        "path": path,
+        "bytes": {"bytes": png, "path": None},
+        "struct path": {"bytes": None, "path": path},
+    }
+    row = {
+        "image": cell[source],
+        "conversations": [
+            {"from": "human", "value": "<image>\nRead."},
+            {"from": "gpt", "value": "ok"},
+        ],
+    }
+    datasets = pytest.importorskip("datasets")
+    pictures = _pictures(
+        fc.convert_sharegpt_with_images_to_vlm_format(datasets.Dataset.from_list([row]))
+    )
+    assert len(pictures) == 1 and _is_the_icon(pictures[0])
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "LA", "L", "P", "CMYK"])
+def test_opaque_pictures_are_rgb(mode, tmp_path):
+    path = tmp_path / "photo"
+    Image.new("RGB", (8, 8), (10, 200, 30)).convert(mode).save(path, "TIFF")
+    picture = upright.open_training_picture(path)
+    path.unlink()  # Windows refuses while the file is open
+    assert picture.mode == "RGB" and picture.size == (8, 8)
+
+
+def test_a_transparent_picture_holds_no_open_file(tmp_path):
+    path = tmp_path / "icon.png"
+    path.write_bytes(_png(_icon()))
+    picture = upright.open_training_picture(path)
+    path.unlink()
+    assert picture.mode == "RGBA" and _is_the_icon(picture)
+
+
+def test_the_image_processor_decides():
+    pytest.importorskip("unsloth_zoo.image_alpha")
+    from transformers.image_transforms import convert_to_rgb
+
+    assert upright.training_rgb(_icon(), None).tobytes() == convert_to_rgb(_icon()).tobytes()
+    photo = Image.new("RGB", (8, 8))
+    assert upright.training_rgb(photo, None) is photo
+
+
+def _dark_half(picture):
+    left, right = picture.getpixel((2, 12)), picture.getpixel((37, 12))
+    return max(left) < 40 and min(right) > 215
+
+
+def test_the_recipe_preview_shows_the_icon(png):
+    import base64
+    from core.data_recipe.jsonable import to_preview_jsonable
+
+    shown = to_preview_jsonable({"bytes": png, "path": None})
+    assert _dark_half(Image.open(io.BytesIO(base64.b64decode(shown["data"]))))
+
+
+def test_image_model_pictures_get_a_white_background(png, tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("torch")
+    import datasets
+    from core.training import diffusion_h3_image_trainer as h3
+    from routes import training
+
+    monkeypatch.setattr(h3, "canvas_for", lambda *args: (40, 24))
+    pixels = np.asarray(h3.load_picture(str(tmp_path / "a.png"), 40)).reshape(24, 40, 3)
+    assert _dark_half(Image.fromarray((pixels * 255).astype("uint8")))
+
+    rows = datasets.Dataset.from_list(
+        [{"image": {"bytes": png, "path": None}}],
+        features = datasets.Features({"image": datasets.Image()}),
+    )
+    monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: rows)
+    assert training._materialize_hf_dataset({"repo": "a/b"}, tmp_path, 1) == 1
+    assert _dark_half(Image.open(tmp_path / "img_0000.png"))

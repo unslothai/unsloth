@@ -40,3 +40,25 @@ def turn_upright(image: Any) -> Any:
 def open_upright(source: Any) -> Any:
     from PIL import Image
     return turn_upright(Image.open(source))
+
+
+def keep_transparency(image: Any) -> Any:
+    """RGB, unless a part of the picture is see-through: the model's image processor picks the background."""
+    clear = image.info.get("transparency") is not None
+    if "A" in image.getbands():
+        clear = image.getchannel("A").getextrema()[0] < 255
+    return image if clear else image.convert("RGB")
+
+
+def open_training_picture(source: Any) -> Any:
+    image = open_upright(source)
+    kept = keep_transparency(image)
+    return image.copy() if kept is image else kept  # a copy: it holds no open file
+
+
+def training_rgb(image: Any, image_processor: Any) -> Any:
+    try:
+        from unsloth_zoo.image_alpha import picture_to_rgb
+    except ImportError:  # an older unsloth_zoo
+        return image.convert("RGB")
+    return picture_to_rgb(image, image_processor)
