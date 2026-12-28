@@ -14,25 +14,37 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / ".github" / "scripts" / "run-studio-permission-browser.sh"
+SCRIPTS = REPO / ".github" / "scripts"
 BASH = shutil.which("bash")
 
 
-def _source() -> str:
-    return SCRIPT.read_text(encoding = "utf-8")
+@pytest.fixture(
+    params = [
+        "run-studio-permission-browser.sh",
+        "run-studio-indicator-browser.sh",
+        "boot-studio-api-only.sh",
+    ]
+)
+def script(request) -> str:
+    return request.param
+
+
+def _source(script: str) -> str:
+    return (SCRIPTS / script).read_text(encoding = "utf-8")
 
 
 def _code(text: str) -> str:
     return "\n".join(re.sub(r"(^|\s)#.*$", "", line) for line in text.split("\n"))
 
 
-def _wipe_auth() -> str:
-    match = re.search(r"^wipe_auth\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
-    assert match, "run-studio-permission-browser.sh no longer defines wipe_auth()"
+def _wipe_auth(script: str) -> str:
+    match = re.search(r"^wipe_auth\(\) \{\n.*?^\}\n", _source(script), re.M | re.S)
+    assert match, f"{script} no longer defines wipe_auth()"
     return match.group(0)
 
 
 def _run(
+    script: str,
     tmp_path: Path,
     busy_calls: int,
     tries: int = 30,
@@ -57,23 +69,23 @@ def _run(
     home = tmp_path / "home"
     (home / "auth").mkdir(parents = True)
     (home / "auth" / "auth.db").write_text("x", encoding = "utf-8")
-    body = f'set -euo pipefail\nstudio_home="{home}"\n{_wipe_auth()}wipe_auth\necho wiped\n'
+    body = f'set -euo pipefail\nstudio_home="{home}"\n{_wipe_auth(script)}wipe_auth\necho wiped\n'
     env = dict(os.environ, PATH = f"{shims}{os.pathsep}{os.environ['PATH']}")
     env["STUDIO_AUTH_WIPE_TRIES"] = str(tries)
     result = subprocess.run([BASH, "-c", body], env = env, capture_output = True, text = True, timeout = 60)
     return result, int(calls.read_text())
 
 
-def test_a_briefly_held_auth_dir_is_wiped_once_released(tmp_path):
-    result, calls = _run(tmp_path, busy_calls = 4)
+def test_a_briefly_held_auth_dir_is_wiped_once_released(script, tmp_path):
+    result, calls = _run(script, tmp_path, busy_calls = 4)
     assert result.returncode == 0, result.stderr
     assert "wiped" in result.stdout
     assert calls == 5
     assert not (tmp_path / "home" / "auth").exists()
 
 
-def test_an_auth_dir_that_stays_held_fails_loudly(tmp_path):
-    result, calls = _run(tmp_path, busy_calls = 99, tries = 5)
+def test_an_auth_dir_that_stays_held_fails_loudly(script, tmp_path):
+    result, calls = _run(script, tmp_path, busy_calls = 99, tries = 5)
     assert result.returncode != 0
     assert "wiped" not in result.stdout
     assert "still held open" in result.stderr
@@ -81,21 +93,21 @@ def test_an_auth_dir_that_stays_held_fails_loudly(tmp_path):
     assert "Device or resource busy" in result.stderr
 
 
-def test_a_release_on_the_final_attempt_is_a_success(tmp_path):
-    result, calls = _run(tmp_path, busy_calls = 5, tries = 5)
+def test_a_release_on_the_final_attempt_is_a_success(script, tmp_path):
+    result, calls = _run(script, tmp_path, busy_calls = 5, tries = 5)
     assert result.returncode == 0, result.stderr
     assert "wiped" in result.stdout
     assert calls == 6
     assert not (tmp_path / "home" / "auth").exists()
 
 
-def test_the_wrapper_wipes_only_through_the_retry_before_booting():
-    code = _code(_source())
-    helper = _code(_wipe_auth())
+def test_the_wrapper_wipes_only_through_the_retry_before_booting(script):
+    code = _code(_source(script))
+    helper = _code(_wipe_auth(script))
     outside = code.replace(helper, "")
     assert not re.search(
         r"rm -rf \"\$studio_home/auth\"", outside
     ), "a bare rm of $studio_home/auth fails the lane while the previous server still holds auth.db"
-    calls = [m.start() for m in re.finditer(r"^wipe_auth\s*$", code, re.M)]
+    calls = [m.start() for m in re.finditer(r"^wipe_auth(?: \|\| exit 1)?\s*$", code, re.M)]
     boot = code.index("unsloth studio -H")
     assert calls and calls[0] < boot, "the auth dir must be wiped before the server boots"
