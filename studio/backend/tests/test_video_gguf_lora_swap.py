@@ -335,6 +335,7 @@ def test_the_next_clip_is_priced_with_the_new_lora(monkeypatch, lora, policy, ra
     want = loaded(two)[1]
     assert state.vram_floor_mib != want.vram_floor_mib
     assert g._change(monkeypatch, backend, [(two, 1.0)])
+    state = backend._state
     for name in ("vram_floor_mib", "vram_decode_floor_mib"):
         assert getattr(state, name) == getattr(want, name)
     assert abs(state.clip_room_mib - want.clip_room_mib) <= 1
