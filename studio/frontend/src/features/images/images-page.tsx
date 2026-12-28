@@ -4927,7 +4927,6 @@ export function ImagesPage({
             source,
             token,
             false,
-            // Options as of the click, not after the file name was resolved.
             downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename }) : undefined,
           ),
       });
