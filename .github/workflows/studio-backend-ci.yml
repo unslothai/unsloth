@@ -299,8 +299,10 @@ jobs:
           "$UV" pip install --system \
             python-multipart aiofiles sqlalchemy cryptography psutil \
             pyyaml jinja2 mammoth unpdf requests \
-            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
+            "$(grep -oE '^numpy<[0-9.]+' studio/backend/requirements/single-env/constraints.txt)" \
+            'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
+          # Above Studio's NumPy cap uv picks an old Numba and librosa fails to import.
           # pytest 9.2.0 breaks torch config reads after monkeypatch undo.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'

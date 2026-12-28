@@ -955,6 +955,14 @@
       "reason": "Loads our own unsloth/_plain_rpds.py from this package's folder by a constant name, in place of rpds while Smart App Control is on."
     },
     {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c23613b43589811b",
+      "count": 1,
+      "reason": "Loads our own unsloth/_windows_signed_files.py from this package's folder by a constant name, before any other library loads."
+    },
+    {
       "file": "unsloth/_windows_without_scipy.py",
       "rule": "dynamic-import",
       "sink": "pkgutil.resolve_name",

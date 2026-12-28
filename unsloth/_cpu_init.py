@@ -432,10 +432,7 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     except merge.StreamMergeFallback as error:
         plan, reason = None, str(error)
     if plan is None:
-        print(
-            f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({reason}). Quantizing it can round a "
-            'small LoRA away; save_method = "lora" keeps all of it.'
-        )
+        print(f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({reason}).")
         return None
     folder = os.fspath(save_directory)
     os.makedirs(folder, exist_ok = True)
@@ -459,6 +456,73 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     if note:
         print(note)
     return [output]
+
+
+@contextlib.contextmanager
+def _lora_survives_requant(model, quantization_method):
+    if not getattr(model, "peft_config", None):
+        yield
+        return
+    save, packed = _import_without_triton("save"), _gguf_packed_module()
+    methods = _import_without_triton("models.gguf_stream_merge")._normalized_methods(
+        quantization_method
+    )
+    step = save._gguf_requant_step(model, methods)
+    if step is None:
+        note = save._packed_gguf_requant_note(model, methods)
+        if note:
+            print(note)
+        yield
+        return
+    from unsloth_zoo import llama_cpp
+
+    note, convert, done = save._gguf_requant_kept_note(methods), llama_cpp.convert_to_gguf, False
+    if note:
+        print(note)
+
+    @functools.wraps(convert)
+    def after_the_merge(model_name, input_folder, *args, **kwargs):
+        nonlocal done
+        if not done:
+            with packed.lora_survives_requant(step):
+                missing = packed.keep_lora_in_merged_files(model, input_folder)
+            done = True
+            if missing and note:
+                print(
+                    f"Unsloth (CPU): {len(missing)} trained weights, as {missing[0]}, may still lose their LoRA in "
+                    'this file. Export with quantization_method = "q8_0" to keep all of it.'
+                )
+        return convert(model_name, input_folder, *args, **kwargs)
+
+    llama_cpp.convert_to_gguf = after_the_merge
+    try:
+        yield
+    finally:
+        llama_cpp.convert_to_gguf = convert
+
+
+def _is_gguf_of(path, method):
+    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+
+
+@contextlib.contextmanager
+def _already_quantized(made):
+    from unsloth_zoo import llama_cpp
+
+    quantize = llama_cpp.quantize_gguf
+
+    @functools.wraps(quantize)
+    def only_the_others(input_gguf, output_gguf, quant_type, *args, **kwargs):
+        path = made.get(quant_type)
+        if path is not None and os.path.abspath(path) == os.path.abspath(output_gguf):
+            return output_gguf
+        return quantize(input_gguf, output_gguf, quant_type, *args, **kwargs)
+
+    llama_cpp.quantize_gguf = only_the_others
+    try:
+        yield
+    finally:
+        llama_cpp.quantize_gguf = quantize
 
 
 @contextlib.contextmanager
@@ -516,8 +580,28 @@ def _attach_cpu_lora_gguf(model):
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        direct = _cpu_stream_merged_gguf(
-            self, save_directory, tokenizer, quantization_method, dict(kwargs)
+        made, split = {}, _import_without_triton("save")
+        rounded, exact = split._split_requant_methods(self, quantization_method)
+        if rounded and exact and kwargs.get("is_main_process", True):
+            print(split._gguf_requant_split_note(rounded, exact))
+            save_directory, _ = split._preflight_gguf_disk(
+                model = self,
+                save_directory = os.path.normpath(os.fspath(save_directory)),
+                quantization_method = quantization_method,
+                model_dtype = "bf16",
+            )
+            files = self.save_pretrained_gguf(
+                save_directory, tokenizer, quantization_method = rounded, **kwargs
+            )
+            made = {
+                method: path for method in rounded for path in files if _is_gguf_of(path, method)
+            }
+        direct = (
+            None
+            if made
+            else _cpu_stream_merged_gguf(
+                self, save_directory, tokenizer, quantization_method, dict(kwargs)
+            )
         )
         if direct is not None:
             return direct
@@ -527,6 +611,7 @@ def _attach_cpu_lora_gguf(model):
         with (
             _gguf_packed_module().gguf_source_tokenizer_for_export(self),
             _text_only_config_for_converter(self),
+            _already_quantized(made) if made else _lora_survives_requant(self, quantization_method),
         ):
             return export(
                 save_directory, tokenizer, quantization_method = quantization_method, **kwargs
