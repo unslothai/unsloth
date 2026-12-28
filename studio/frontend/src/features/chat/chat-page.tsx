@@ -33,6 +33,7 @@ import {
 } from "@/features/model-picker";
 import { runConfigInbox } from "@/features/model-picker/sharing/inbox";
 import {
+  ChatPane,
   ProjectComposer,
   ReplyReloadUnavailableContext,
   Thread,
@@ -5750,8 +5751,8 @@ export function ChatPage({
     apply();
   };
   const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures, [data-project-landing]";
-  const focusMainPane = (event: { target: EventTarget }, drop = false) => {
-    if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false, drop);
+  const focusMainPane = (event: { target: EventTarget }) => {
+    if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false);
   };
   const blockInactiveAction = (event: React.SyntheticEvent) => {
     if (!(event.target instanceof Element) || !event.target.closest(paneSurfaces)) return;
@@ -5760,8 +5761,8 @@ export function ChatPage({
     event.preventDefault();
     event.stopPropagation();
   };
-  const focusSplitPane = ({ target }: { target: EventTarget }, drop = false) => {
-    if (target instanceof Element && !target.closest('[data-testid="split-pane-close"]')) requestPane(true, drop);
+  const focusSplitPane = ({ target }: { target: EventTarget }) => {
+    if (target instanceof Element && !target.closest('[data-testid="split-pane-close"]')) requestPane(true);
   };
   useLayoutEffect(() => {
     if (!splitOwnsFocus) {
@@ -6062,7 +6063,7 @@ export function ChatPage({
           }
         >
         {baseView ? (
-          <div
+          <ChatPane
             data-main-chat-pane=""
             tabIndex={-1}
             className={
@@ -6073,9 +6074,7 @@ export function ChatPage({
             inert={baseBackgrounded || undefined}
             onFocusCapture={splitShown ? focusMainPane : undefined}
             onPointerDownCapture={splitShown ? focusMainPane : undefined}
-            onDropCapture={splitShown ? (e) => {
-              if (e.dataTransfer.files.length) focusMainPane(e, true);
-            } : undefined}
+            focusForDrop={splitShown ? () => requestPane(false, true) : undefined}
             onClickCapture={splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={splitFocused ? blockInactiveAction : undefined}
           >
@@ -6145,11 +6144,11 @@ export function ChatPage({
             </BrowserOverlaidContext.Provider>
             </div>
             {activityDocked ? <ActivitySidebar /> : null}
-          </div>
+          </ChatPane>
         ) : null}
         {chatSplit && splitAttachmentTargetKey ? (
           // Hidden rather than unmounted: unmounting cancels its reply.
-          <div
+          <ChatPane
             key={chatSplit.threadId}
             className={
               splitShown
@@ -6159,9 +6158,7 @@ export function ChatPage({
             inert={!splitShown || undefined}
             onFocusCapture={splitShown ? focusSplitPane : undefined}
             onPointerDownCapture={splitShown ? focusSplitPane : undefined}
-            onDropCapture={splitShown ? (e) => {
-              if (e.dataTransfer.files.length) focusSplitPane(e, true);
-            } : undefined}
+            focusForDrop={splitShown ? () => requestPane(true, true) : undefined}
             onClickCapture={!splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
           >
@@ -6192,7 +6189,7 @@ export function ChatPage({
                 />
               )}
             </ChatActiveContext.Provider>
-          </div>
+          </ChatPane>
         ) : null}
         </div>
         {active && !isMobile && !incognito && !baseBackgrounded && splitStatus === "idle" ? <SplitDropZone /> : null}

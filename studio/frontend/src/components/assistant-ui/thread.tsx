@@ -672,6 +672,7 @@ import {
 import {
   type ChangeEvent,
   type CompositionEvent,
+  type HTMLAttributes,
   type ClipboardEvent,
   type CSSProperties,
   type FC,
@@ -2595,6 +2596,32 @@ function useFileLoadKey(threadId: string | null) {
 
 const PaneAttachment = createContext<((file: File) => Promise<void>) | null>(null);
 
+type PaneDrop = (files: File[]) => void;
+const PaneDropContext = createContext<RefObject<PaneDrop | null> | null>(null);
+
+export function ChatPane({ focusForDrop, ...props }: HTMLAttributes<HTMLDivElement> & { focusForDrop?: () => void }) {
+  const drop = useRef<PaneDrop | null>(null);
+  const owns = (e: ReactDragEvent) =>
+    focusForDrop && !isTauri && e.dataTransfer.types.includes("Files") &&
+    e.target instanceof Element && e.currentTarget.contains(e.target) &&
+    !e.target.closest('[data-slot="browser-panel"]');
+  return (
+    <PaneDropContext.Provider value={drop}>
+      <div
+        {...props}
+        onDragOver={(e) => { if (owns(e)) e.preventDefault(); }}
+        onDropCapture={(e) => { if (owns(e)) focusForDrop?.(); }}
+        onDrop={(e) => {
+          if (e.defaultPrevented || !owns(e)) return;
+          // Header and padding drops would otherwise reach the previous pane's window listener.
+          e.preventDefault();
+          if (isSurfaceInForeground(COMPOSER_INPUT_SELECTOR)) drop.current?.(Array.from(e.dataTransfer.files));
+        }}
+      />
+    </PaneDropContext.Provider>
+  );
+}
+
 function usePaneFiles(
   runtimeThreadId: string,
   threadId: string | null,
@@ -2603,9 +2630,10 @@ function usePaneFiles(
 ) {
   const aui = useAui();
   const detached = useInDetachedChat();
-  const paired = useChatRuntimeStore((s) =>
-    !s.threadScopedSettingsPending && s.activeThreadId === threadId,
-  );
+  const drop = useContext(PaneDropContext);
+  const isPaired = (s: ReturnType<typeof useChatRuntimeStore.getState>) =>
+    !s.threadScopedSettingsPending && s.activeThreadId === threadId;
+  const paired = useChatRuntimeStore(isPaired);
   const fileLoadKey = useFileLoadKey(threadId);
   const waiting = useMemo(() => new Set<(ready: boolean) => void>(), [runtimeThreadId]);
   useEffect(() => () => {
@@ -2617,9 +2645,9 @@ function usePaneFiles(
     await aui.composer().addAttachment(file);
     return !wasAttachmentAddCancelled(file);
   }, [aui, waiting]);
-  const ready = detached || (chatActive && paired);
   const attachFile = useCallback(async (file: File) => {
-    const immediate = ready || !useChatSplitStore.getState().split;
+    const immediate = detached || !useChatSplitStore.getState().split ||
+      (chatActive && isPaired(useChatRuntimeStore.getState()));
     const finish = immediate ? null : beginComposerFileLoad(fileLoadKey);
     let attached = false;
     try {
@@ -2627,7 +2655,7 @@ function usePaneFiles(
     } finally {
       finish?.(attached);
     }
-  }, [add, ready, fileLoadKey]);
+  }, [add, detached, chatActive, threadId, fileLoadKey]);
   const target = useMemo(() => ({
     attach: (file: File) => {
       const state = useChatRuntimeStore.getState();
@@ -2642,9 +2670,16 @@ function usePaneFiles(
       if (paneFileTargets.get(fileLoadKey) === target) paneFileTargets.delete(fileLoadKey);
     };
   }, [detached, hideComposer, fileLoadKey, target]);
-  const attachDropped = (files: File[]) => {
+  const attachDropped = useCallback((files: File[]) => {
     for (const file of files) void attachFile(file).catch(() => {});
-  };
+  }, [attachFile]);
+  useLayoutEffect(() => {
+    if (!drop || detached || hideComposer) return;
+    drop.current = attachDropped;
+    return () => {
+      if (drop.current === attachDropped) drop.current = null;
+    };
+  }, [drop, detached, hideComposer, attachDropped]);
   // The first send remounts the composer, not the thread list item.
   const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
   useLayoutEffect(() => {
@@ -2655,10 +2690,14 @@ function usePaneFiles(
     };
   }, [filesPanel, chatActive, detached, hideComposer]);
   useEffect(() => {
-    if (!chatActive || !paired) return;
-    for (const resume of waiting) resume(true);
-    waiting.clear();
-  }, [chatActive, paired, waiting]);
+    if (!chatActive || !paired || !waiting.size) return;
+    // Switching threads starts the settings read in a sibling effect.
+    queueMicrotask(() => {
+      if (!isPaired(useChatRuntimeStore.getState())) return;
+      for (const resume of waiting) resume(true);
+      waiting.clear();
+    });
+  }, [chatActive, paired, waiting, threadId]);
   const onDragOver = (e: ReactDragEvent) => {
     if (!isTauri && e.dataTransfer.types.includes("Files")) e.preventDefault();
   };

@@ -525,6 +525,43 @@ test("only an unchanged draft in the still-focused composer submits after handof
   }
 });
 
+test("a header drop waits for the receiving chat's settings before reading a file", async () => {
+  const source = readSrc("components/assistant-ui/thread.tsx");
+  const hook = source.slice(source.indexOf("function usePaneFiles("), source.indexOf("export const Thread: FC<"));
+  const drop = { current: null as null | ((files: File[]) => void) };
+  const state = { activeThreadId: "A", threadScopedSettingsPending: false, setRagPanelHidden() {} };
+  const added: string[] = [];
+  const effects: Function[] = [];
+  const store = Object.assign((select: Function) => select(state), { getState: () => state });
+  const memo: unknown[] = [];
+  let i = 0;
+  const deps = {
+    useChatRuntimeStore: store, useContext: () => drop, PaneDropContext: {}, useFileLoadKey: () => "single:B",
+    useInDetachedChat: () => false, useChatSplitStore: { getState: () => ({ split: chat("B") }) },
+    useAui: () => ({ composer: () => ({ addAttachment: (f: File) => added.push(f.name) }) }),
+    useCallback: (fn: Function) => fn, useMemo: (fn: Function) => memo[i++] ??= fn(),
+    useLayoutEffect: (fn: Function) => fn(), useEffect: (fn: Function) => effects.push(fn),
+    paneFileTargets: new Map(), beginComposerFileLoad: () => () => {}, wasAttachmentAddCancelled: () => false,
+  };
+  const files = new Function(...Object.keys(deps), stripTypeScriptTypes(hook) + ";return usePaneFiles;")(...Object.values(deps));
+  function render() {
+    i = 0;
+    files("B", "B", state.activeThreadId === "B");
+    for (const effect of effects.splice(0)) effect();
+  }
+  render();
+  drop.current!([new File(["data"], "B.zip")]);
+  state.activeThreadId = "B";
+  render();
+  state.threadScopedSettingsPending = true;
+  await new Promise<void>((done) => queueMicrotask(done));
+  assert.deepEqual(added, []);
+  state.threadScopedSettingsPending = false;
+  render();
+  await new Promise<void>((done) => queueMicrotask(done));
+  assert.deepEqual(added, ["B.zip"]);
+});
+
 test("only the owning pane watches the project panel's pending attachment", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const body = thread.slice(thread.indexOf("function useFileLoadKey"), thread.indexOf("const PaneAttachment ="));
