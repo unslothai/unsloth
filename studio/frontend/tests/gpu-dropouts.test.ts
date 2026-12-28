@@ -20,8 +20,8 @@ test("a dismissed drop stays hidden when the card returns, and the next drop sho
 test("a drop from another day carries its date", () => {
   const at = new Date(2026, 11, 26, 3, 12);
   const seconds = at.getTime() / 1000;
-  assert.doesNotMatch(dropoutTime(seconds, new Date(2026, 11, 26, 14, 0)), /26/);
-  assert.match(dropoutTime(seconds, new Date(2026, 11, 27, 1, 0)), /26/);
+  assert.doesNotMatch(dropoutTime(seconds, "en", new Date(2026, 11, 26, 14, 0)), /26/);
+  assert.match(dropoutTime(seconds, "ja", new Date(2026, 11, 27, 1, 0)), /12月26日/);
 });
 
 test("a lost card does not hide the ones PyTorch cannot use from the Monitor page", () => {

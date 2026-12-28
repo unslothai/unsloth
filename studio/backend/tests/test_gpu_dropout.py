@@ -148,6 +148,8 @@ def test_the_background_watch_leaves_only_a_lone_card_asleep(poll, monkeypatch):
 
 def test_the_watch_hurries_only_to_confirm_a_drop(poll):
     waits = []
+    poll(code = 9)
+    assert gpu_dropout._watch_wait_s() == 900.0
     for rows in [(A, B, C), (A, B), (A, B), (A, B), (A, B, C)]:
         poll(*rows)
         waits.append(gpu_dropout._watch_wait_s())

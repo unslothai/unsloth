@@ -3,7 +3,7 @@
 
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import type { GpuDropout, SystemInfoResponse } from "@/hooks/use-system";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { useTimeFormat } from "@/lib/time-format";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -16,15 +16,16 @@ export function useGpuDropouts(system: Pick<SystemInfoResponse, "gpu"> | null): 
 
 export function GpuDropoutNote({ drop }: { drop: GpuDropout }) {
   const t = useT();
+  const locale = useLocale();
   useTimeFormat();
-  const lost = dropoutTime(drop.lost_at);
+  const lost = dropoutTime(drop.lost_at, locale);
   return (
     <span role="status" className="block whitespace-normal text-amber-600 dark:text-amber-400">
       {drop.returned_at === null
         ? t("settings.resources.liveMonitor.gpuMissingDetail", { lost })
         : t("settings.resources.liveMonitor.gpuReturnedDetail", {
             lost,
-            back: dropoutTime(drop.returned_at),
+            back: dropoutTime(drop.returned_at, locale),
           })}
     </span>
   );

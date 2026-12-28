@@ -20,8 +20,8 @@ logger = get_logger(__name__)
 
 _CHECK_EVERY_S = 30.0
 _WATCH_EVERY_S = 60.0
-# A child stuck in the driver may never exit.
-_HUNG_BACKOFF_S = 900.0
+# A child stuck in the driver may never exit; a driver without cards is a laptop GPU switched off.
+_IDLE_CHECK_S = 900.0
 # "GPU0000:0B:00.0", or "GPU2: 0000:0B:00.0" on newer drivers.
 _LOST_CARD = re.compile(
     r"device handle for GPU\s*(?:\d+:\s+)?([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])",
@@ -119,7 +119,7 @@ def check(timeout: float = 5) -> bool:
         with _lock:
             _record(result)
     except subprocess.TimeoutExpired:
-        _next_check = now + _HUNG_BACKOFF_S
+        _next_check = now + _IDLE_CHECK_S
     except FileNotFoundError:
         return False
     except OSError as e:
@@ -141,6 +141,8 @@ def dropouts() -> list[dict[str, Any]]:
 
 
 def _watch_wait_s() -> float:
+    if _most_listed == 0:
+        return _IDLE_CHECK_S
     with _lock:
         reported = {uuid for uuid, drop in _drops.items() if drop["returned_at"] is None}
         return _CHECK_EVERY_S if _suspects.keys() - reported else _WATCH_EVERY_S

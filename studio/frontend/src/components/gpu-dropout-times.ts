@@ -15,15 +15,18 @@ export function shownDropouts(
   return (drops ?? []).filter((drop) => !dismissed.includes(dropoutKey(drop)));
 }
 
-export function dropoutTime(seconds: number, now = new Date()): string {
+export function dropoutTime(seconds: number, locale?: string, now = new Date()): string {
   const at = new Date(seconds * 1000);
   const today = displayDay(at.getTime()).toDateString() === displayDay(now.getTime()).toDateString();
   return at.toLocaleString(
-    [],
-    withTimeFormat({
-      ...(today ? {} : { month: "short", day: "numeric" }),
-      hour: "numeric",
-      minute: "2-digit",
-    }),
+    locale,
+    withTimeFormat(
+      {
+        ...(today ? {} : { month: "short", day: "numeric" }),
+        hour: "numeric",
+        minute: "2-digit",
+      },
+      locale,
+    ),
   );
 }
