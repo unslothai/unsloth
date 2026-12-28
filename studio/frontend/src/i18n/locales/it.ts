@@ -8723,8 +8723,6 @@ export const it = {
     toast: {
       chatNotFound: "Chat non trovata",
       chatNotFoundDescription: "Quel thread non esiste più, quindi abbiamo aperto una nuova chat.",
-      connectionsDisabled: "Fornitori di modelli disattivati",
-      connectionsDisabledDescription: "Il modello ospitato non è più in uso.",
       alreadyLoading: "Questo modello è già in caricamento",
       alreadyLoadingDescription: "Il download fa parte del caricamento in corso.",
       downloadingInBackground: "Download in background",

@@ -127,6 +127,26 @@ def test_teacher_is_the_exact_16bit_base_and_restores(scheme):
     assert {p.data_ptr() for p in student.parameters()} == ptrs
 
 
+def test_teacher_reads_no_neftune_noise():
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    student, reference = _student("int4")
+    student.train()
+    embed = student.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    embed.register_forward_hook(neftune_post_forward_hook)
+    x = _ids()
+    with torch.no_grad():
+        base_logits = reference.lm_head(reference.model(input_ids = x).last_hidden_state)
+        with qd.qat_teacher(student):
+            teacher = student(input_ids = x).logits
+        assert not torch.equal(student(input_ids = x).logits, student(input_ids = x).logits)
+    assert torch.equal(teacher, base_logits)
+
+
 def test_distilling_model_is_not_rounded_and_rounded_model_refuses():
     # int8 weight-only rounds frozen bases in place unless the model distills.
     student, reference = _student("int8", distill = 0.5)

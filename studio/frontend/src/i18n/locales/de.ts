@@ -8738,8 +8738,6 @@ export const de = {
       chatNotFound: "Chat nicht gefunden",
       chatNotFoundDescription:
         "Diesen Thread gibt es nicht mehr, daher haben wir einen neuen Chat geöffnet.",
-      connectionsDisabled: "Modellanbieter deaktiviert",
-      connectionsDisabledDescription: "Vom gehosteten Modell weggewechselt.",
       alreadyLoading: "Dieses Modell wird bereits geladen",
       alreadyLoadingDescription: "Es wird im Rahmen des laufenden Ladevorgangs heruntergeladen.",
       downloadingInBackground: "Download läuft im Hintergrund",

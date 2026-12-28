@@ -8708,8 +8708,6 @@ export const he = {
     toast: {
       chatNotFound: "הצ'אט לא נמצא",
       chatNotFoundDescription: "השיחה הזו כבר לא קיימת, ולכן פתחנו צ'אט חדש.",
-      connectionsDisabled: "ספקי המודלים הושבתו",
-      connectionsDisabledDescription: "עברת למודל שאינו מתארח.",
       alreadyLoading: "המודל הזה כבר נטען",
       alreadyLoadingDescription: "הוא יורד כחלק מהטעינה שמתבצעת כעת.",
       downloadingInBackground: "מוריד ברקע",

@@ -8470,8 +8470,6 @@ export const zhCN = {
     toast: {
       chatNotFound: "未找到聊天",
       chatNotFoundDescription: "该聊天已不存在，因此为你打开了新聊天。",
-      connectionsDisabled: "模型提供商已停用",
-      connectionsDisabledDescription: "已切换离开托管模型。",
       alreadyLoading: "此模型已在加载中",
       alreadyLoadingDescription: "它正作为当前加载的一部分进行下载。",
       downloadingInBackground: "正在后台下载",

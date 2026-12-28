@@ -8700,8 +8700,6 @@ export const en = {
     toast: {
       chatNotFound: "Chat not found",
       chatNotFoundDescription: "That thread no longer exists, so we opened a new chat.",
-      connectionsDisabled: "Model providers turned off",
-      connectionsDisabledDescription: "Switched away from the hosted model.",
       alreadyLoading: "This model is already loading",
       alreadyLoadingDescription: "It's downloading as part of the load in progress.",
       downloadingInBackground: "Downloading in the background",

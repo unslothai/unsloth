@@ -701,12 +701,6 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   ExternalRoutingUnavailableReason,
   { title: string; description: string; error: string }
 > = {
-  "connections-disabled": {
-    title: "Model providers are turned off.",
-    description:
-      "Turn on Enable model providers in Settings → Model providers to use hosted models.",
-    error: "Model providers are turned off.",
-  },
   "connection-missing": {
     title: "Provider not found.",
     description: "Open Settings → Model providers and add it again.",
@@ -7482,7 +7476,6 @@ export function createOpenAIStreamAdapter(
                 state.activeThreadId,
                 state.params,
                 connections.providers,
-                connections.connectionsEnabled,
               ];
             },
             (check) => {

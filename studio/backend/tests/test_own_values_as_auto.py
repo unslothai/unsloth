@@ -65,6 +65,9 @@ PROFILES = {
     "ub_1536": {"n_ubatch": 1536},
     "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
+    "drafter_4slots": {"spec": "mtp", "n_parallel": 4},
+    "drafter_server8": {"spec": "mtp", "server_slots": 8},
+    "dflash": {"spec": "dflash"},
     "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
     "runs_auto": {"server_runs": 1},
@@ -117,6 +120,7 @@ def plans(tmp_path_factory):
             MUSE,
             QWEN4_16,
             IQ3_24,
+            QWEN4_24,
             *{c for c, _ in SAME[2:]},
         )
     ] + [GEMMA_AMD + "gemma"]
@@ -135,6 +139,9 @@ def plans(tmp_path_factory):
         MUSE + "kv",
         MUSE + "kv_4slots",
         IQ3_24 + "drafter",
+        IQ3_24 + "drafter_4slots",
+        IQ3_24 + "drafter_server8",
+        QWEN4_24 + "dflash",
     ]
     runs = [IQ3 + f"runs_{k}" for k in ("auto", "both", "half", "drafter")]
     work = tmp_path_factory.mktemp("own_values")
@@ -201,11 +208,16 @@ def test_a_batch_by_hand_gets_autos_prompt_cache(plans):
     assert hand == auto < before
 
 
-def test_a_drafter_by_hand_keeps_the_slots(plans):
+def test_autos_drafter_by_hand_gets_autos_slots(plans):
     on, off = plans
-    cell = IQ3_24 + "drafter"
-    assert _facts(on[IQ3_24 + "auto"])[1:3] == (186112, 1)
-    assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == 4
+    for cell, name in ((IQ3_24, "drafter"), (QWEN4_24, "dflash")):
+        auto, hand, before = on[cell + "auto"], on[cell + name], off[cell + name]
+        assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
+        assert before[2] != auto[2]
+    assert _facts(on[IQ3_24 + "drafter"])[1:3] == (186112, 1)
+    for name, slots in (("drafter_4slots", 4), ("drafter_server8", 8)):
+        cell = IQ3_24 + name
+        assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == slots
 
 
 def test_more_context_is_not_worth_slots(plans):
@@ -243,7 +255,8 @@ def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
 
 def test_more_than_one_slot_keeps_every_argument(plans):
     on, off = plans
-    cells = [c for c in off if _facts(off[c])[2] > 1]
+    autos_drafter = (IQ3_24 + "drafter", QWEN4_24 + "dflash")
+    cells = [c for c in off if _facts(off[c])[2] > 1 and c not in autos_drafter]
     changed = set()
     for cell in cells:
         env, before = on[cell][0]["env_added"], off[cell][0]["env_added"]
@@ -428,6 +441,24 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
         for other in ({"draft_kind": "draft-dflash"}, {"drafter": False, "draft_kind": ""}):
             assert _verdict(L._AsAutoPlan(own, tries), auto._replace(**other), 0) == "own"
             assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
+    more = own._replace(slots = 4, ctx = 2 * own.ctx, ubatch = own.ubatch // 2)
+    whole = L._AsAutoTry(auto_draft = True, all_auto = True, studio_slots = True)
+    assert _verdict(L._AsAutoPlan(more, (whole,)), auto, 0) == "auto"
+    assert L._AsAutoPlan(more, (whole,)).starts(auto, 0, None)
+    for tried in (
+        whole._replace(all_auto = False),
+        whole._replace(ubatch_cap = 512),
+        whole._replace(studio_slots = False),
+    ):
+        assert _verdict(L._AsAutoPlan(more, (tried,)), auto, 0) == "own"
+        assert not L._AsAutoPlan(more, (tried,)).starts(auto, 0, None)
+    for gains, want in (
+        (more._replace(ubatch = own.ubatch), "own"),
+        (own._replace(slots = 4, ctx = 1), "auto"),
+    ):
+        assert _verdict(L._AsAutoPlan(gains, (whole,)), auto, 0) == want
+    slots = whole._replace(auto_slots = True, studio_slots = False)
+    assert _verdict(L._AsAutoPlan(more, (slots,)), auto, 0) == "own"
     none = {"drafter": False, "draft_kind": ""}
     assert _verdict(L._AsAutoPlan(own._replace(**none), kind), auto._replace(**none), 0) == "own"
     one = auto._replace(draft_depth = 1)

@@ -6606,6 +6606,7 @@ class _AsAutoTry(NamedTuple):
     own_settings: bool = False
     all_auto: bool = False
     only_load: bool = False
+    studio_slots: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6660,6 +6661,18 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
+    def _picks_autos_drafter(self, auto: _LaunchFacts, same: bool) -> bool:
+        return (
+            same
+            and self.now.auto_draft
+            and self.now.all_auto
+            and self.now.studio_slots
+            and not self.now.ubatch_cap
+            and not self.now.extra_args
+            and (auto.ubatch > self.own.ubatch or auto.ctx > self.own.ctx)
+            and self._set_values_kept(auto)
+        )
+
     def _only_repeats(self, auto: _LaunchFacts) -> bool:
         if self.now.extra_args and not args_are_server_defaults(
             self.now.extra_args, _server_thread_count(), auto.load_mode
@@ -6675,6 +6688,7 @@ class _AsAutoPlan(Exception):
             and self._set_values_kept(auto)
             and (
                 self._only_repeats(auto)
+                or self._picks_autos_drafter(auto, True)
                 or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
             )
         )
@@ -6740,6 +6754,7 @@ class _AsAutoPlan(Exception):
         repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
+            or self._picks_autos_drafter(auto, same and same_kv)
             or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
             or auto.gives_back(own, repeats)
         )
@@ -6854,6 +6869,8 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
                 all_auto = (d, n, b, m) == set_now,
+                studio_slots = asked.n_parallel_from_default
+                and asked.n_parallel == _AS_AUTO_DEFAULT_SLOTS,
                 only_load = m
                 and not (d or n or b or both or asked.n_ctx)
                 and not _requested_kv_type(asked.cache_type_kv),
@@ -18217,6 +18234,11 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 _QWEN4_12GB_LEND_SMS = frozenset({86, 120})
+# RTX 40 only up to 11,136 MiB free: above that it starts another launch.
+_QWEN4_12GB_LEND_CARDS = (
+    (_KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS),
+    ((_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]), frozenset({89})),
+)
 _QWEN4_12GB_MISS_MIN_CORES = 6
 _QWEN4_12GB_MISS_MAX_GBPS = 16.0  # faster links were not timed: there an upload may beat the CPU
 
@@ -19947,7 +19969,7 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for when, free_mib, sms, rows in (
-            (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
+            *((_qwen4_q4_k_xl_lending_mtp_prompts, *card, 3) for card in _QWEN4_12GB_LEND_CARDS),
             (_qwen4_iq3_xxs_prompts, _QWEN4_IQ3_12GB_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
@@ -19958,41 +19980,47 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
-        "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = "0.10",
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_q4_k_xl_lending_mtp_prompts,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB,
-        cuda_sms = _QWEN4_12GB_LEND_SMS,
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+            "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = "0.10",
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = _qwen4_q4_k_xl_lending_mtp_prompts,
+            host = _x86_64_linux,
+            free_mib = free_mib,
+            cuda_sms = sms,
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    _PinOptIn(
-        _KV_LEND_KEEP_ENV,
-        "UNSLOTH_KV_LEND_KEEP",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = _KV_LEND_KEEP_SETS[1][1],
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_q4_k_xl_gives_back,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB,
-        sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
-        markers = (_KV_LEND_KEEP_MARKER,),
-        cuda_sms = _QWEN4_12GB_LEND_SMS,
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    *(
+        _PinOptIn(
+            _KV_LEND_KEEP_ENV,
+            "UNSLOTH_KV_LEND_KEEP",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = _KV_LEND_KEEP_SETS[1][1],
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = _qwen4_q4_k_xl_gives_back,
+            host = _x86_64_linux,
+            free_mib = free_mib,
+            sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
+            markers = (_KV_LEND_KEEP_MARKER,),
+            cuda_sms = sms,
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
     # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
     _PinOptIn(

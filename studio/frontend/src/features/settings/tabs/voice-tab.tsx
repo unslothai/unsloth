@@ -590,9 +590,6 @@ export function VoiceTab() {
   const ttsVolume = useVoiceSettingsStore((s) => s.ttsVolume);
   const setTtsVolume = useVoiceSettingsStore((s) => s.setTtsVolume);
   const sttConnections = ttsConnections;
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const hasSttConnections = sttConnections.length > 0;
   const hasSelectedSttConnection = sttConnections.some(
     (connection) => connection.id === sttProviderId,
@@ -1310,7 +1307,6 @@ export function VoiceTab() {
               <SelectItem
                 value="custom"
                 data-testid="dictation-engine-custom"
-                disabled={!connectionsEnabled}
               >
                 {t("settings.voice.dictation.engineCustom")}
               </SelectItem>
@@ -1327,7 +1323,7 @@ export function VoiceTab() {
               <Select
                 value={hasSelectedSttConnection ? sttProviderId : undefined}
                 onValueChange={setSttProviderId}
-                disabled={!connectionsEnabled || !hasSttConnections}
+                disabled={!hasSttConnections}
               >
                 <SelectTrigger
                   aria-label={t("settings.voice.dictation.connectionLabel")}

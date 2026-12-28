@@ -3201,11 +3201,7 @@ export function ChatPage({
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const externalProviders = useExternalProvidersStore((s) => s.providers);
   const chatModelRequest = useExternalProvidersStore((s) => s.chatModelRequest);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const setExternalProviders = useExternalProvidersStore((s) => s.setProviders);
-  const externalProvidersForChat = connectionsEnabled ? externalProviders : [];
 
   useEffect(() => {
     void hydratePersistedSettings();
@@ -3473,23 +3469,7 @@ export function ChatPage({
     loadProgress,
     loadToastDismissed,
   } = useChatModelRuntime();
-  const prevConnectionsEnabledRef = useRef(connectionsEnabled);
-  useEffect(() => {
-    const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
-    if (!connectionsEnabled && isExternalModelId(inferenceCheckpoint)) {
-      clearCheckpoint();
-      if (turnedOff) {
-        toast.info(translate("chatPage.toast.connectionsDisabled"), {
-          description: translate("chatPage.toast.connectionsDisabledDescription"),
-        });
-      }
-    }
-    prevConnectionsEnabledRef.current = connectionsEnabled;
-  }, [
-    clearCheckpoint,
-    connectionsEnabled,
-    inferenceCheckpoint,
-  ]);
+
   const pendingNativeModelIntent = useNativeIntentStore(
     (state) => state.pendingModelIntent,
   );
@@ -3554,10 +3534,10 @@ export function ChatPage({
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
     return (
-      externalProvidersForChat.find((p) => p.id === selection.providerId) ??
+      externalProviders.find((p) => p.id === selection.providerId) ??
       null
     );
-  }, [externalProvidersForChat, inferenceCheckpoint]);
+  }, [externalProviders, inferenceCheckpoint]);
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
@@ -3636,7 +3616,7 @@ export function ChatPage({
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const baseCapabilities = getProviderCapabilities(
@@ -3658,7 +3638,7 @@ export function ChatPage({
       topK: false,
     };
   }, [
-    externalProvidersForChat,
+    externalProviders,
     inferenceCheckpoint,
     reasoningEnabled,
     reasoningStyle,
@@ -3673,7 +3653,7 @@ export function ChatPage({
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const reasoningCaps = getExternalReasoningCapabilities(
@@ -3720,7 +3700,7 @@ export function ChatPage({
       reasoningEffort: nextReasoningEffort,
     });
     // settingsHydrated: this clamps stored pills to the model, so it must rerun after hydration.
-  }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  }, [externalProviders, inferenceCheckpoint, settingsHydrated]);
   useEffect(() => checkHardwareOnTyping(), []);
   useEffect(() => {
     let disposed = false;
@@ -3772,7 +3752,7 @@ export function ChatPage({
     appliedPinnedEffort.current = activePinnedEffort;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const caps = getExternalReasoningCapabilities(
@@ -3792,7 +3772,7 @@ export function ChatPage({
       providerType: provider?.providerType,
       apiType: provider?.apiType,
     });
-  }, [activePinnedEffort, externalProvidersForChat, inferenceCheckpoint]);
+  }, [activePinnedEffort, externalProviders, inferenceCheckpoint]);
   // A late catalog refreshes only reasoning fields, so chosen effort and pills survive.
   const modelCatalogChange = useSyncExternalStore(
     subscribeModelCatalog,
@@ -3804,10 +3784,8 @@ export function ChatPage({
     appliedCatalogChange.current = modelCatalogChange;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const { providers, connectionsEnabled: enabled } = useExternalProvidersStore.getState();
-    const provider = enabled
-      ? providers.find((p) => p.id === selection.providerId)
-      : undefined;
+    const { providers } = useExternalProvidersStore.getState();
+    const provider = providers.find((p) => p.id === selection.providerId);
     const caps = getExternalReasoningCapabilities(
       provider?.providerType,
       selection.modelId,
@@ -4682,7 +4660,7 @@ export function ChatPage({
         }
         const selectedExternal = parseExternalModelId(value);
         const selectedProvider = selectedExternal
-          ? externalProvidersForChat.find(
+          ? externalProviders.find(
               (p) => p.id === selectedExternal.providerId,
             )
           : null;
@@ -4825,7 +4803,7 @@ export function ChatPage({
     },
     [
       activeThreadId,
-      externalProvidersForChat,
+      externalProviders,
       loadNpuModel,
       modelsFromStore,
       readModelLoadEpochs,
@@ -5131,7 +5109,7 @@ export function ChatPage({
   const modelNamesVersion = useModelDisplayNamesVersion();
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      externalProvidersForChat
+      externalProviders
         .filter((provider) => !isDecisionConnection(provider))
         .sort(
           (a, b) =>
@@ -5167,7 +5145,7 @@ export function ChatPage({
           }),
         ),
     [
-      externalProvidersForChat,
+      externalProviders,
       lastOpenRouterChosenModel,
       claudeAgentNames,
       modelNamesVersion,
@@ -5175,15 +5153,13 @@ export function ChatPage({
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
-      connectionsEnabled
-        ? externalProviders.map((provider) => ({
-            id: provider.id,
-            name: provider.name,
-            providerType: provider.providerType,
-            availableModels: provider.availableModels,
-          }))
-        : [],
-    [connectionsEnabled, externalProviders],
+      externalProviders.map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        providerType: provider.providerType,
+        availableModels: provider.availableModels,
+      })),
+    [externalProviders],
   );
 
   const localModelInventory = useDeviceInventorySources(["localModels"], {

@@ -5047,6 +5047,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
 
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        from ._neftune import wrap_rollout_scoring
+        wrap_rollout_scoring(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+
     if trainer_file == "rloo_trainer":
         # Restore eval mode after generation's for_training(), or RLOO eval batches fill the training buffer.
         try:
@@ -8867,6 +8871,9 @@ def PatchFastRL(
         return
     # Must run before patch_trl_rl_trainers: trl modules imported after the sys.modules walk keep the old binding.
     patch_trl_disable_gradient_checkpointing()
+    from ._neftune import patch_trl_use_adapter
+
+    patch_trl_use_adapter()
     try:
         import trl.trainer.utils  # noqa: F401
         from ..import_fixes import fix_trl_fused_lm_head_backbone

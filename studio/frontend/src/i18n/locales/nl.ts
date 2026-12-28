@@ -9113,8 +9113,6 @@ export const nl = {
       chatNotFound: "Chat niet gevonden",
       chatNotFoundDescription:
         "Die thread bestaat niet meer, dus we hebben een nieuwe chat geopend.",
-      connectionsDisabled: "Modelaanbieders uitgeschakeld",
-      connectionsDisabledDescription: "Niet langer op het gehoste model.",
       alreadyLoading: "Dit model wordt al geladen",
       alreadyLoadingDescription: "Het wordt gedownload als onderdeel van de lopende laadbeurt.",
       downloadingInBackground: "Downloaden op de achtergrond",

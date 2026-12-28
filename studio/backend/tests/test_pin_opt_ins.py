@@ -95,7 +95,12 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_MOE_PROMPT_CHAIN",
     "GGML_CUDA_HC_UPMIX",
@@ -3844,7 +3849,6 @@ def test_qwen4_q4_k_xl_on_a_12_gb_card_gets_the_prompt_switches(tmp_path, linux,
         {"gpu_free_mib": (13313,)},
         {"gpu_free_mib": (10600, 10600), "n_gpus": 2},
         {"cuda_sm": 75},
-        {"cuda_sm": 89},
         {"link_gbps": 7.88},
         {"link_gbps": None},
     ],
@@ -3886,7 +3890,9 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     assert _switches_12_gb(tmp_path, reads = reads) == [*three, WHOLE_MAX]
     assert _switches_12_gb(tmp_path, reads = reads, gpu_free_mib = (11705,)) == [*three, WHOLE_MAX]
     assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 86) == [*three, WHOLE_MAX]
-    assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 89) == []
+    assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 89) == [*three, WHOLE_MAX]
+    more = {"cuda_sm": 89, "gpu_free_mib": (11137,)}
+    assert _switches_12_gb(tmp_path, reads = reads, **more) == three[:2]
     assert _switches_12_gb(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
     for off, left in (
         ("UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX", three),
@@ -3939,6 +3945,15 @@ def test_a_12_gb_card_gives_the_expert_cache_its_memory_back(tmp_path, linux, fr
         assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm, ctx = ctx) == GIVES_BACK
 
 
+@pytest.mark.parametrize("free", [10241, 10600, 11136])
+def test_a_12_gb_rtx_40_with_a_desktop_gets_the_same_set(tmp_path, linux, free):
+    kw = {"cuda_sm": 89, "gpu_free_mib": (free,)}
+    reads = (LAYER, WHOLE_MAX)
+    want = [CHAIN, EXPERTS_AT, LAYER, WHOLE_MAX]
+    assert _switches_12_gb(tmp_path, reads = reads, **kw) == want
+    assert _gives_back(tmp_path, **kw) == GIVES_BACK
+
+
 def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, linux):
     k, v = "LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"
     q8 = {k: "q8_0", v: "q8_0"}
@@ -3959,7 +3974,7 @@ def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, l
         {"reads": KEEP_READS[::2]},
         {"gpu_free_mib": (10240,)},
         {"gpu_free_mib": (13313,)},
-        {"cuda_sm": 89},
+        {"cuda_sm": 89, "gpu_free_mib": (11137,)},
         {"link_gbps": 7.88},
     ],
 )
