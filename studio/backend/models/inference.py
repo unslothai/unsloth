@@ -5924,6 +5924,8 @@ MediaSeed = Annotated[
 
 
 class DraftSpec(BaseModel):
+    """The full settings a quick, small render stands for, so it can be enhanced to them later."""
+
     width: int = Field(..., ge = 64, le = 8192)
     height: int = Field(..., ge = 64, le = 8192)
     steps: int = Field(..., ge = 1, le = 100)
@@ -6632,6 +6634,8 @@ class GalleryImage(BaseModel):
 
 
 class GalleryFlagsPatch(BaseModel):
+    """Partial update of one gallery item; omitted fields are left alone."""
+
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the item")
 
 
@@ -8327,6 +8331,8 @@ class AudioCatalogResponse(BaseModel):
 
 
 class AudioGalleryListResponse(BaseModel):
+    """A window of the audio gallery for infinite scroll, newest first."""
+
     audio: List[AudioGalleryItem] = Field(default_factory = list)
     has_more: bool = False
     next_before_mtime: Optional[float] = None

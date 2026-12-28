@@ -170,6 +170,7 @@ def get_library(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> Response:
+    """Its ETag leaves out the free disk space, which changes all the time."""
     from hub.utils.host_paths import redact_inventory_host_paths
 
     items = library.list_items()
@@ -182,6 +183,7 @@ def get_library(
         }
     )
     etag = f'W/"{hashlib.sha256(listing).hexdigest()[:32]}"'
+    # no-store: the page keeps the list and its tag in memory, never in the browser's disk cache.
     headers = {"Cache-Control": "no-store", "ETag": etag, "Vary": "Accept-Encoding"}
     if etag in (tag.strip() for tag in request.headers.get("if-none-match", "").split(",")):
         return Response(status_code = 304, headers = headers)
@@ -242,6 +244,7 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
 def get_item_prompt(
     id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
 ) -> dict:
+    """The whole prompt of a picture, video or clip; the listing shortens it."""
     try:
         return {"prompt": library.item_prompt(id)}
     except LookupError:

@@ -2063,6 +2063,7 @@ async def move_gallery_video(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
+    """Move one video to just after ``after_id``."""
     from core.inference import video_gallery
 
     try:
@@ -2109,6 +2110,7 @@ async def update_gallery_video_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
+    """Archive or restore one clip. Omitted fields are left alone."""
     from core.inference import video_gallery
 
     try:
