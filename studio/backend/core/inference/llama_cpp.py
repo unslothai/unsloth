@@ -16662,7 +16662,6 @@ _CARD24_DFLASH_FIT_TARGET_MIB = 1344
 _CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
-# An RTX 3090 beside a desktop, on 8-bit K/V: free MiB, micro-batch, target. 61 to 115 MiB were left at the fullest.
 _CARD24_SM86_DESKTOP = (
     ((20992, 23000), "2048", 1376),
     ((22 * 1024, 23552), "1536", 1216),
@@ -17638,7 +17637,6 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-# A 24 GB card whose desktop holds up to 3 GB keeps the launch of a free one. Above any 20 GB card.
 _QWEN4_24GB_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
@@ -18048,7 +18046,6 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
 
 
 def _qwen4_prompts_24gb_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # At a context of 65,536 (no 8-bit K/V) an RTX 3090 was not timed.
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_prompts_24gb_sm86(cmd, env)
 
 
