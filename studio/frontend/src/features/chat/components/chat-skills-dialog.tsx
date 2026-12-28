@@ -52,8 +52,11 @@ import {
   Copy01Icon,
   Download01Icon,
   Edit03Icon,
+  GithubIcon,
+  MagicWand01Icon,
   MoreHorizontalIcon,
   Scroll01Icon,
+  Upload01Icon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -101,7 +104,8 @@ export type SkillsDialogView =
   | { kind: "skill"; key: string }
   | { kind: "ready"; key: string; example?: string };
 
-let unsentRequest = "";
+// Kept while someone leaves to choose a model.
+let unsent: { request: string; mine: DraftedSkill } | null = null;
 const REMINDER_MS = 15 * 60_000;
 
 const EMPTY_DRAFT: DraftedSkill = { name: "", description: "", instructions: "", example: "" };
@@ -122,6 +126,8 @@ export function SkillIcon({ className, large }: { className?: string; large?: bo
 
 // Shadowed rows share a name, so skills are keyed by source too.
 export const skillKey = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
+
+const hasText = ({ name, description, instructions }: DraftedSkill) => `${name}${description}${instructions}`.trim() !== "";
 
 function describe(cause: unknown): string | undefined {
   return cause instanceof Error ? cause.message : undefined;
@@ -147,7 +153,9 @@ export function ChatSkillsDialog({
   const { skills } = useSkillsCatalog();
   const [view, setView] = useState<SkillsDialogView>(target ?? { kind: "new" });
   const [newDraft, setNewDraft] = useState<DraftedSkill>(EMPTY_DRAFT);
-  const [starting, setStarting] = useState(true);
+  const [starting, setStarting] = useState(false);
+  // What was typed on the blank form, kept while a draft is on screen.
+  const [mine, setMine] = useState<DraftedSkill | null>(null);
   const drafting = useRef<AbortController | null>(null);
   const [writing, setWriting] = useState(false);
   const [writeError, setWriteError] = useState<string | null>(null);
@@ -157,7 +165,7 @@ export function ChatSkillsDialog({
   const [template, setTemplate] = useState<DraftedSkill | null>(null);
   const [ask, setAsk] = useState<TemplateAsk | null>(null);
   const [answer, setAnswer] = useState("");
-  const [byHand, setByHand] = useState(false);
+  const [byHand, setByHand] = useState(true);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [manifests, setManifests] = useState<ReadonlyMap<string, SkillManifest>>(
     () => new Map(),
@@ -181,9 +189,10 @@ export function ChatSkillsDialog({
       setView(target);
       setWriteError(null);
       setChange("");
-      setRequest(unsentRequest);
+      setRequest(unsent?.request ?? "");
+      resetNew();
       if (target.kind === "new" && target.template) startFrom(target.template);
-      else resetNew();
+      else if (target.kind === "new" && unsent) askForHelp(unsent.mine);
       setDraft(null);
       setEditing(false);
       setSourceDirty(false);
@@ -197,13 +206,31 @@ export function ChatSkillsDialog({
     setTemplate(null);
     setAsk(null);
     setAnswer("");
-    setByHand(false);
+    setMine(null);
+    setByHand(true);
+    setStarting(false);
+  }
+  function askForHelp(typed: DraftedSkill) {
+    setMine(typed);
+    setNewDraft(EMPTY_DRAFT);
+    setTemplate(null);
+    setAsk(null);
+    setAnswer("");
+    setWriteError(null);
     setStarting(true);
+  }
+  function backToMine() {
+    setNewDraft(mine ?? EMPTY_DRAFT);
+    setMine(null);
+    setWriteError(null);
+    setByHand(true);
+    setStarting(false);
   }
   function startFrom({ name, description, instructions, example, ask: asks }: SkillTemplate) {
     const drafted = { name: freeSkillName(name, new Set(skills.map((skill) => skill.name))), description, instructions, example };
     setNewDraft(drafted);
     setTemplate(drafted);
+    setMine((typed) => typed ?? EMPTY_DRAFT);
     setAsk(asks ?? null);
     setAnswer("");
     setByHand(false);
@@ -211,8 +238,12 @@ export function ChatSkillsDialog({
     setStarting(false);
   }
   useEffect(() => {
-    if (open) void listSkills(true).catch(() => undefined);
-    else drafting.current?.abort();
+    if (!open) {
+      drafting.current?.abort();
+      return;
+    }
+    unsent = null;
+    void listSkills(true).catch(() => undefined);
   }, [open]);
   useEffect(() => () => drafting.current?.abort(), []);
   const sourceLabel = (source: SkillRecord["source"]) =>
@@ -268,10 +299,9 @@ export function ChatSkillsDialog({
   }, [skills]);
   const editable = selected !== null && isEditable(selected);
   const reading = view.kind === "skill" && selected !== null && !broken && !editing;
-  const described = newDraft.description !== "" && !(byHand && newDraft.description === request.trim());
-  const newStarted =
-    answer.trim() !== "" || newDraft !== template && (newDraft.name !== "" || described || newDraft.instructions !== "");
-  const dirty = view.kind === "new" ? newStarted : draft !== null || sourceDirty;
+  const isDraft = mine !== null;
+  const newStarted = answer.trim() !== "" || newDraft !== template && hasText(newDraft);
+  const dirty = view.kind === "new" ? newStarted || isDraft && hasText(mine) : draft !== null || sourceDirty;
   const busy = pending !== null || creating || exporting;
 
   async function write(prompt: string, about: string, before: DraftedSkill | null) {
@@ -317,18 +347,23 @@ export function ChatSkillsDialog({
   }
 
   function describeSkill() {
-    resetNew();
+    setNewDraft(EMPTY_DRAFT);
+    setByHand(false);
     void write(draftPrompt(request), request, null);
+  }
+
+  function leaveFor(from: "github" | "file") {
+    if (newStarted) setConfirmingDiscard(() => () => onImport(from));
+    else onImport(from);
   }
 
   function backToStart() {
     stopWriting();
-    setWriteError(null);
-    resetNew();
+    askForHelp(mine ?? EMPTY_DRAFT);
   }
 
   function pickModel() {
-    unsentRequest = request;
+    unsent = { request, mine: mine ?? EMPTY_DRAFT };
     onClose();
     useSettingsDialogStore.getState().closeDialog();
     void navigate({ to: "/chat" });
@@ -385,7 +420,6 @@ export function ChatSkillsDialog({
 
   function handleOpenChange(next: boolean) {
     if (!next && busy) return;
-    if (!next && view.kind === "new") unsentRequest = request;
     if (!next && dirty) {
       setConfirmingDiscard(() => onClose);
       return;
@@ -475,7 +509,6 @@ export function ChatSkillsDialog({
         instructions: answered(newDraft.instructions).trim(),
       });
       setView({ kind: "ready", key: skillKey(created), example: newDraft.example });
-      unsentRequest = "";
       resetNew();
       readManifest(created);
     } catch (cause) {
@@ -547,28 +580,19 @@ export function ChatSkillsDialog({
               onDescribe={describeSkill}
               onPickModel={pickModel}
               onTemplate={startFrom}
-              onByHand={() => {
-                setWriteError(null);
-                setNewDraft({ ...EMPTY_DRAFT, description: request.trim() });
-                setByHand(true);
-                setStarting(false);
-              }}
-              onImport={(from) => {
-                unsentRequest = request;
-                onImport(from);
-              }}
+              onBack={backToMine}
             />
           ) : (
             <>
               <FlowHead
                 title={t("skills.newSkill")}
-                description={t(writing ? "skills.writing" : byHand ? "settings.connectors.aboutSkills" : "skills.checkDraft")}
-                onBack={creating ? undefined : () => {
+                description={t(writing ? "skills.writing" : isDraft ? "skills.checkDraft" : "settings.connectors.aboutSkills")}
+                onBack={creating || !isDraft ? undefined : () => {
                   if (newStarted) setConfirmingDiscard(() => backToStart);
                   else backToStart();
                 }}
               />
-              {newDraft.instructions.trim() || writing ? (
+              {isDraft && (newDraft.instructions.trim() || writing) ? (
                 <div className="flex min-w-0 items-center gap-3.5 pt-1 pb-5">
                   <SkillIcon />
                   <span className="min-w-0 flex-1 truncate font-heading text-lg font-medium" data-skill-name="">{trimmedName || t("skills.newSkill")}</span>
@@ -622,8 +646,23 @@ export function ChatSkillsDialog({
               )}
               {writeError ? <p role="alert" className="pt-4 text-sm text-destructive">{writeError}</p> : null}
               {unchanged ? <p role="status" className="pt-4 text-sm text-muted-foreground" data-skill-unchanged="">{t("skills.noChange")}</p> : null}
-              <FlowActions>
-                {canRewrite && (newDraft.instructions.trim() || writing) ? (
+              <FlowActions
+                start={isDraft ? null : (
+                  <div className="-ms-2 flex flex-wrap items-center gap-1">
+                    {([
+                      [MagicWand01Icon, "skills.helpMe", () => askForHelp(newDraft)],
+                      [GithubIcon, "skills.fromGithub", () => leaveFor("github")],
+                      [Upload01Icon, "skills.fromFile", () => leaveFor("file")],
+                    ] as const).map(([icon, label, run]) => (
+                      <Button key={label} type="button" variant="ghost" size="sm" disabled={creating} className="text-muted-foreground max-sm:px-2 max-sm:[&_svg]:hidden" onClick={run} data-skill-from={label}>
+                        <HugeiconsIcon icon={icon} data-icon="inline-start" />
+                        {t(label)}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              >
+                {isDraft && canRewrite && (newDraft.instructions.trim() || writing) ? (
                   <Input
                     value={change}
                     disabled={creating || writing}
@@ -821,8 +860,6 @@ export function ChatSkillsDialog({
                 setConfirmingDiscard(null);
                 setSourceDirty(false);
                 setDraft(null);
-                unsentRequest = "";
-                resetNew();
                 next?.();
               }}
             >

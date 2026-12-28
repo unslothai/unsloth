@@ -1538,8 +1538,8 @@ export const ko = {
   },
   settings: {
     connectors: {
+      writeOwn: "직접 작성",
       ownServer: "나만의 MCP 서버 작성",
-      ownServerHint: "작동하는 작은 예제로 시작하거나 직접 만든 서버를 연결하세요.",
       ownAbout: "서버는 작은 프로그램입니다. 모델이 그 함수를 도구로 사용할 수 있습니다.",
       ownName: "내 서버",
       ownNew: "새로 시작",
@@ -6084,9 +6084,7 @@ export const ko = {
     tooLarge: "VRAM보다 커서 CPU로 오프로드됩니다. 더 작은 양자화가 더 빠릅니다",
   },
   skills: {
-    own: "나만의 스킬 작성",
-    ownHint: "빈 페이지: 이름, 사용할 때, 단계.",
-    ownPageHint: "설명하면 모델이 초안을 쓰고, 전부 직접 쓸 수도 있습니다.",
+    helpMe: "작성 도와주기",
     nameTaken: "같은 이름의 스킬이 이미 있습니다.",
     discardDraft: "이 초안을 버릴까요?",
     discardDraftHint: "이 스킬은 저장되지 않았습니다.",
@@ -6106,7 +6104,6 @@ export const ko = {
     templates: "또는 템플릿으로 시작",
     fromGithub: "GitHub에서",
     fromFile: "파일에서",
-    byHand: "직접 작성",
     askChange: "변경 요청",
     change: "변경",
     readyHint: "메시지가 맞으면 모델이 사용합니다. @{name}을(를) 입력해도 됩니다.",

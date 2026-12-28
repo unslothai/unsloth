@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps, ReactNode } from "react";
 import type { ConnectorEntry } from "./api";
 import { AppIcon, UNSLOTH_APP_ID } from "./connector-layout";
@@ -51,22 +52,13 @@ function Tile({ id, label, description, icon, added, onClick }: GalleryTile) {
   );
 }
 
-export function OwnCard({ icon, title, hint, onClick, ...props }: { icon: IconSvgElement; title: string; hint: string } & ComponentProps<"button">) {
+export function OwnButton({ className, ...props }: ComponentProps<typeof Button>) {
+  const t = useT();
   return (
-    <button
-      type="button" onClick={onClick}
-      className="group/own flex w-full min-w-0 items-center gap-4 rounded-2xl border border-primary/25 bg-primary/8 px-4 py-3.5 text-start transition-colors hover:border-primary/45 hover:bg-primary/12 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      {...props}
-    >
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary/15 text-primary">
-        <HugeiconsIcon icon={icon} aria-hidden={true} strokeWidth={1.75} className="size-5" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-ui-15 leading-ui-20 font-medium text-foreground">{title}</span>
-        <span className="text-sm leading-ui-20 text-pretty text-muted-foreground">{hint}</span>
-      </span>
-      <HugeiconsIcon icon={ChevronRightStandardIcon} aria-hidden={true} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/own:text-foreground rtl:rotate-180" />
-    </button>
+    <Button type="button" variant="dark" className={cn("shrink-0", className)} data-own-button="" {...props}>
+      <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+      {t("settings.connectors.writeOwn")}
+    </Button>
   );
 }
 

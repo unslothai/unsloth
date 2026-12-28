@@ -1552,7 +1552,7 @@ export const en = {
     connectors: {
       ownEdit: "Add your own functions to this file, then choose {check} in Settings.",
       ownServer: "Write your own MCP server",
-      ownServerHint: "Start from a small working example, or connect one you made.",
+      writeOwn: "Write your own",
       ownAbout: "A server is a small program. Your model can use its functions as tools.",
       ownName: "My server",
       ownNew: "Start a new one",
@@ -6142,9 +6142,7 @@ export const en = {
     tooLarge: "Larger than VRAM, will offload to CPU. A smaller quantization runs faster",
   },
   skills: {
-    own: "Write your own skill",
-    ownHint: "A blank page: a name, when to use it, and the steps.",
-    ownPageHint: "Describe it and your model drafts it, or write every word yourself.",
+    helpMe: "Help me write it",
     nameTaken: "You already have a skill with this name.",
     discardDraft: "Discard this draft?",
     discardDraftHint: "This skill has not been saved.",
@@ -6164,7 +6162,6 @@ export const en = {
     templates: "Or start from one of these",
     fromGithub: "From GitHub",
     fromFile: "From a file",
-    byHand: "Write it myself",
     askChange: "Ask for a change",
     change: "Change it",
     readyHint: "Your model uses it when a message fits. You can also type @{name}.",

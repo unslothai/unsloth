@@ -27,7 +27,7 @@ import { useT } from "@/i18n";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { MoreHorizontalIcon, PencilEdit02Icon, PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
+import { MoreHorizontalIcon, PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useId, useState } from "react";
 import {
@@ -39,7 +39,6 @@ import {
 } from "../api/skills-api";
 import type { SkillTemplate } from "../skill-templates";
 import { SkillIcon, skillKey } from "./chat-skills-dialog";
-import { OwnCard } from "@/features/connectors/connector-gallery";
 import { SkillTemplates } from "./skill-start";
 
 const SECTIONS: ReadonlyArray<SkillRecord["source"]> = ["agents", "claude", "bundled"];
@@ -85,9 +84,6 @@ export function SkillsSection({
 
   return (
     <section className="flex flex-col gap-3 pt-3" data-skills-section="" data-settings-label={t("skills.title")}>
-      {query.trim() ? null : (
-        <OwnCard icon={PencilEdit02Icon} title={t("skills.own")} hint={t("skills.ownPageHint")} onClick={() => onNew()} data-own-card="" />
-      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-heading text-lg font-medium text-foreground">{t("skills.title")}</h2>
         <div className="flex items-center">

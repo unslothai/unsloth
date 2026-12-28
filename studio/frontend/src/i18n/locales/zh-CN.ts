@@ -1536,8 +1536,8 @@ export const zhCN = {
   },
   settings: {
     connectors: {
+      writeOwn: "自己编写",
       ownServer: "编写你自己的 MCP 服务器",
-      ownServerHint: "从一个可运行的小示例开始，或连接你写好的服务器。",
       ownAbout: "服务器是一个小程序。模型可以把它的函数当作工具使用。",
       ownName: "我的服务器",
       ownNew: "新建一个",
@@ -5994,9 +5994,7 @@ export const zhCN = {
     tooLarge: "超出显存，将卸载到 CPU 运行。更小的量化版本速度更快",
   },
   skills: {
-    own: "编写你自己的技能",
-    ownHint: "空白页：名称、何时使用以及步骤。",
-    ownPageHint: "描述它，让模型起草，或全部自己写。",
+    helpMe: "帮我写",
     nameTaken: "你已有同名技能。",
     discardDraft: "放弃这份草稿？",
     discardDraftHint: "此技能尚未保存。",
@@ -6016,7 +6014,6 @@ export const zhCN = {
     templates: "或从模板开始",
     fromGithub: "从 GitHub",
     fromFile: "从文件",
-    byHand: "自己编写",
     askChange: "提出修改",
     change: "修改",
     readyHint: "消息合适时模型会使用它。你也可以输入 @{name}。",

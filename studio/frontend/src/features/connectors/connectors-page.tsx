@@ -38,7 +38,7 @@ import {
 import { isTauri } from "@/lib/api-base";
 import { AppIcon, ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
-import { CodeIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -66,7 +66,7 @@ import {
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
-import { AppSectionHeading, ConnectorGallery, type GalleryTile, OwnCard, TileSection } from "./connector-gallery";
+import { AppSectionHeading, ConnectorGallery, type GalleryTile, OwnButton, TileSection } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
@@ -1554,15 +1554,13 @@ export function ConnectorsPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <div className="flex w-72 min-w-0 @max-[660px]:w-full">
+          <div className={cn("flex min-w-0 gap-2 @max-[660px]:w-full", tab === "apps" ? "w-72" : "ms-auto max-w-96 flex-1 basis-72 @max-[660px]:max-w-none @max-[660px]:basis-full")}>
             <ConnectorSearch value={query} onChange={setQuery} label={tabs.find(({ id }) => id === tab)?.search ?? ""} />
+            {tab !== "apps" && <OwnButton onClick={() => (tab === "servers" ? setAddMode("own") : setSkillsView({ kind: "new" }))} />}
           </div>
         </div>
         <TabsContent value={tab} className="flex flex-col gap-6">
           {isOwner ? <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} /> : null}
-          {tab === "servers" && !terms.length && (
-            <OwnCard icon={CodeIcon} title={t("settings.connectors.ownServer")} hint={t("settings.connectors.ownServerHint")} onClick={() => setAddMode("own")} data-own-card="" />
-          )}
           {tab !== "skills" && rows > 0 && (
             <section className="flex flex-col gap-3 pt-3" data-settings-label={t(tab === "apps" ? "settings.connectors.yours" : "settings.connectors.yourServers")}>
               <div className="flex flex-wrap items-center justify-between gap-2">

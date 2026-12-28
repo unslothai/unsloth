@@ -1657,8 +1657,8 @@ export const nl = {
   },
   settings: {
     connectors: {
+      writeOwn: "Zelf schrijven",
       ownServer: "Schrijf je eigen MCP-server",
-      ownServerHint: "Begin met een klein werkend voorbeeld of verbind je eigen server.",
       ownAbout: "Een server is een klein programma. Je model kan de functies ervan als tools gebruiken.",
       ownName: "Mijn server",
       ownNew: "Een nieuwe beginnen",
@@ -6493,9 +6493,7 @@ export const nl = {
       "Groter dan VRAM, wordt uitbesteed aan de CPU. Een kleinere kwantisatie werkt sneller",
   },
   skills: {
-    own: "Schrijf je eigen skill",
-    ownHint: "Een lege pagina: een naam, wanneer je hem gebruikt en de stappen.",
-    ownPageHint: "Beschrijf hem en je model maakt een concept, of schrijf alles zelf.",
+    helpMe: "Help me schrijven",
     nameTaken: "Je hebt al een skill met deze naam.",
     discardDraft: "Dit concept verwijderen?",
     discardDraftHint: "Deze skill is niet opgeslagen.",
@@ -6515,7 +6513,6 @@ export const nl = {
     templates: "Of begin met een voorbeeld",
     fromGithub: "Van GitHub",
     fromFile: "Uit een bestand",
-    byHand: "Zelf schrijven",
     askChange: "Vraag een wijziging",
     change: "Wijzigen",
     readyHint: "Je model gebruikt hem als een bericht past. Je kunt ook @{name} typen.",

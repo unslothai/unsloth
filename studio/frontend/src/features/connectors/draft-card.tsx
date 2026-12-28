@@ -26,7 +26,7 @@ const FolderBrowser = lazy(() =>
   import("@/features/model-picker/components/model-selector/folder-browser").then((module) => ({ default: module.FolderBrowser })),
 );
 
-export const CARD =
+const CARD =
   "rounded-2xl border border-border/80 p-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
 
 export function Command({ children }: { children: string }) {

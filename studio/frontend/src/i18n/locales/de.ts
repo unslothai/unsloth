@@ -1546,8 +1546,8 @@ export const de = {
   },
   settings: {
     connectors: {
+      writeOwn: "Selbst schreiben",
       ownServer: "Eigenen MCP-Server schreiben",
-      ownServerHint: "Beginne mit einem kleinen, fertigen Beispiel oder verbinde deinen eigenen.",
       ownAbout: "Ein Server ist ein kleines Programm. Dein Modell kann seine Funktionen als Werkzeuge nutzen.",
       ownName: "Mein Server",
       ownNew: "Neu beginnen",
@@ -6203,9 +6203,7 @@ export const de = {
     tooLarge: "Größer als der VRAM, wird auf die CPU ausgelagert. Eine kleinere Quantisierung läuft schneller",
   },
   skills: {
-    own: "Eigene Fähigkeit schreiben",
-    ownHint: "Eine leere Seite: Name, wann sie genutzt wird und die Schritte.",
-    ownPageHint: "Beschreibe sie und dein Modell entwirft sie, oder schreibe alles selbst.",
+    helpMe: "Hilf mir beim Schreiben",
     nameTaken: "Du hast bereits eine Fähigkeit mit diesem Namen.",
     discardDraft: "Diesen Entwurf verwerfen?",
     discardDraftHint: "Diese Fähigkeit wurde nicht gespeichert.",
@@ -6225,7 +6223,6 @@ export const de = {
     templates: "Oder mit einer Vorlage beginnen",
     fromGithub: "Von GitHub",
     fromFile: "Aus einer Datei",
-    byHand: "Selbst schreiben",
     askChange: "Änderung wünschen",
     change: "Ändern",
     readyHint: "Dein Modell nutzt sie, wenn eine Nachricht passt. Du kannst auch @{name} eingeben.",

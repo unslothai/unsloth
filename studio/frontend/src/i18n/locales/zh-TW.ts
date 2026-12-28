@@ -1585,8 +1585,8 @@ export const zhTW = {
   },
   settings: {
     connectors: {
+      writeOwn: "自己編寫",
       ownServer: "編寫你自己的 MCP 伺服器",
-      ownServerHint: "從一個可執行的小範例開始，或連接你寫好的伺服器。",
       ownAbout: "伺服器是一個小程式。模型可以把它的函式當作工具使用。",
       ownName: "我的伺服器",
       ownNew: "新建一個",
@@ -6154,9 +6154,7 @@ export const zhTW = {
     tooLarge: "大於 VRAM，將卸載至 CPU。較小的量化版本執行速度較快",
   },
   skills: {
-    own: "編寫你自己的技能",
-    ownHint: "空白頁：名稱、何時使用以及步驟。",
-    ownPageHint: "描述它，讓模型起草，或全部自己寫。",
+    helpMe: "幫我寫",
     nameTaken: "你已有同名技能。",
     discardDraft: "捨棄這份草稿？",
     discardDraftHint: "此技能尚未儲存。",
@@ -6176,7 +6174,6 @@ export const zhTW = {
     templates: "或從範本開始",
     fromGithub: "從 GitHub",
     fromFile: "從檔案",
-    byHand: "自己撰寫",
     askChange: "提出修改",
     change: "修改",
     readyHint: "訊息合適時模型會使用它。你也可以輸入 @{name}。",

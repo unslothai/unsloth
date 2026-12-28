@@ -87,7 +87,7 @@ export function ConnectorSearch({ value, onChange, label }: {
             onChange("");
           }
         }}
-        className="h-9 px-10 text-sm"
+        className="h-9 px-10 text-sm text-ellipsis"
       />
       {value && (
         <Button

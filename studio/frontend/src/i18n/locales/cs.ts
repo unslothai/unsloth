@@ -1645,8 +1645,8 @@ export const cs = {
   },
   settings: {
     connectors: {
+      writeOwn: "Napsat vlastní",
       ownServer: "Napište si vlastní MCP server",
-      ownServerHint: "Začněte malým funkčním příkladem, nebo připojte vlastní.",
       ownAbout: "Server je malý program. Váš model může jeho funkce používat jako nástroje.",
       ownName: "Můj server",
       ownNew: "Začít nový",
@@ -6462,9 +6462,7 @@ export const cs = {
       "Větší než VRAM, část poběží na CPU. Menší kvantizace poběží rychleji",
   },
   skills: {
-    own: "Napište si vlastní dovednost",
-    ownHint: "Prázdná stránka: název, kdy ji použít a kroky.",
-    ownPageHint: "Popište ji a model připraví koncept, nebo napište vše sami.",
+    helpMe: "Pomoct mi s psaním",
     nameTaken: "Dovednost s tímto názvem už máte.",
     discardDraft: "Zahodit tento koncept?",
     discardDraftHint: "Tato dovednost není uložená.",
@@ -6484,7 +6482,6 @@ export const cs = {
     templates: "Nebo začněte se šablonou",
     fromGithub: "Z GitHubu",
     fromFile: "Ze souboru",
-    byHand: "Napíšu sám",
     askChange: "Požádejte o změnu",
     change: "Změnit",
     readyHint: "Váš model ji použije, když se zpráva hodí. Můžete také napsat @{name}.",

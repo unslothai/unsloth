@@ -1643,8 +1643,8 @@ export const vi = {
   },
   settings: {
     connectors: {
+      writeOwn: "Tự viết",
       ownServer: "Tự viết máy chủ MCP",
-      ownServerHint: "Bắt đầu từ một ví dụ nhỏ chạy được, hoặc kết nối máy chủ của bạn.",
       ownAbout: "Máy chủ là một chương trình nhỏ. Mô hình có thể dùng các hàm của nó làm công cụ.",
       ownName: "Máy chủ của tôi",
       ownNew: "Tạo mới",
@@ -6440,9 +6440,7 @@ export const vi = {
       "Lớn hơn VRAM, sẽ chuyển một phần sang CPU. Bản lượng tử hóa nhỏ hơn sẽ chạy nhanh hơn",
   },
   skills: {
-    own: "Tự viết kỹ năng",
-    ownHint: "Một trang trống: tên, khi nào dùng và các bước.",
-    ownPageHint: "Mô tả để mô hình soạn bản nháp, hoặc tự viết toàn bộ.",
+    helpMe: "Giúp tôi viết",
     nameTaken: "Bạn đã có kỹ năng mang tên này.",
     discardDraft: "Bỏ bản nháp này?",
     discardDraftHint: "Kỹ năng này chưa được lưu.",
@@ -6462,7 +6460,6 @@ export const vi = {
     templates: "Hoặc bắt đầu từ một mẫu",
     fromGithub: "Từ GitHub",
     fromFile: "Từ tệp",
-    byHand: "Tự viết",
     askChange: "Yêu cầu thay đổi",
     change: "Thay đổi",
     readyHint: "Mô hình dùng kỹ năng này khi tin nhắn phù hợp. Bạn cũng có thể gõ @{name}.",

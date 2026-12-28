@@ -1639,8 +1639,8 @@ export const tr = {
   },
   settings: {
     connectors: {
+      writeOwn: "Kendiniz yazın",
       ownServer: "Kendi MCP sunucunuzu yazın",
-      ownServerHint: "Çalışan küçük bir örnekle başlayın veya kendinizinkini bağlayın.",
       ownAbout: "Sunucu küçük bir programdır. Modeliniz işlevlerini araç olarak kullanabilir.",
       ownName: "Sunucum",
       ownNew: "Yeni bir tane başlat",
@@ -6442,9 +6442,7 @@ export const tr = {
       "VRAM'den büyük, CPU'ya aktarılacak. Daha küçük bir niceleme daha hızlı çalışır",
   },
   skills: {
-    own: "Kendi becerinizi yazın",
-    ownHint: "Boş bir sayfa: ad, ne zaman kullanılacağı ve adımlar.",
-    ownPageHint: "Tarif edin, modeliniz taslağını yazsın; ya da tamamını kendiniz yazın.",
+    helpMe: "Yazmama yardım et",
     nameTaken: "Bu adda bir beceriniz zaten var.",
     discardDraft: "Bu taslak silinsin mi?",
     discardDraftHint: "Bu beceri kaydedilmedi.",
@@ -6464,7 +6462,6 @@ export const tr = {
     templates: "Ya da bir şablonla başlayın",
     fromGithub: "GitHub’dan",
     fromFile: "Dosyadan",
-    byHand: "Kendim yazacağım",
     askChange: "Değişiklik isteyin",
     change: "Değiştir",
     readyHint: "Bir mesaj uygun olduğunda modeliniz bunu kullanır. @{name} da yazabilirsiniz.",

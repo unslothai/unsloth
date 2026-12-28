@@ -1546,8 +1546,8 @@ export const fr = {
   },
   settings: {
     connectors: {
+      writeOwn: "Écrire le vôtre",
       ownServer: "Écrire votre propre serveur MCP",
-      ownServerHint: "Partez d'un petit exemple qui fonctionne, ou connectez le vôtre.",
       ownAbout: "Un serveur est un petit programme. Votre modèle peut utiliser ses fonctions comme outils.",
       ownName: "Mon serveur",
       ownNew: "En créer un",
@@ -6215,9 +6215,7 @@ export const fr = {
     tooLarge: "Plus volumineux que la VRAM, sera déchargé sur le CPU. Une quantification plus petite est plus rapide",
   },
   skills: {
-    own: "Écrire votre propre compétence",
-    ownHint: "Une page blanche : un nom, quand l'utiliser et les étapes.",
-    ownPageHint: "Décrivez-la et votre modèle la rédige, ou écrivez tout vous-même.",
+    helpMe: "M’aider à l’écrire",
     nameTaken: "Vous avez déjà une compétence portant ce nom.",
     discardDraft: "Abandonner ce brouillon ?",
     discardDraftHint: "Cette compétence n'a pas été enregistrée.",
@@ -6237,7 +6235,6 @@ export const fr = {
     templates: "Ou partez d’un modèle",
     fromGithub: "Depuis GitHub",
     fromFile: "Depuis un fichier",
-    byHand: "L’écrire moi-même",
     askChange: "Demander une modification",
     change: "Modifier",
     readyHint: "Votre modèle l’utilise quand un message s’y prête. Vous pouvez aussi saisir @{name}.",

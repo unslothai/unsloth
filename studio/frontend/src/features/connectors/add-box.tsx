@@ -21,14 +21,14 @@ import {
 } from "@/features/chat/api/skills-api";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { ArrowUpRight01Icon, CodeIcon, Search01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, Search01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { githubLink, githubProject, isSearch, listedApp, looksLikeSkill } from "./add-box-model";
 import { type Added, errorText } from "./connect-draft";
 import { ConnectSteps } from "./connect-steps";
-import { ConnectorGallery, type GalleryTile, OwnCard, TileSection } from "./connector-gallery";
+import { ConnectorGallery, type GalleryTile, OwnButton, TileSection } from "./connector-gallery";
 import { AppIcon, ConnectorError, serverLogoId } from "./connector-layout";
 import { isLocalServer, searchable } from "./connector-model";
 import { Command, DraftCard } from "./draft-card";
@@ -205,11 +205,10 @@ interface ServerLists {
   apps: Omit<ComponentProps<typeof ConnectorGallery>, "query" | "hasSavedResults">;
 }
 
-function ServerStart({ query, lists, onPick, onOwn, onCommand }: {
+function ServerStart({ query, lists, onPick, onCommand }: {
   query: string;
   lists: ServerLists;
   onPick: (pick: ServerPick) => void;
-  onOwn: () => void;
   onCommand: () => void;
 }) {
   const t = useT();
@@ -226,7 +225,6 @@ function ServerStart({ query, lists, onPick, onOwn, onCommand }: {
   if (!query) {
     return (
       <div className="@container flex min-w-0 flex-col gap-6" data-server-start="">
-        <OwnCard icon={CodeIcon} title={t("settings.connectors.ownServer")} hint={t("settings.connectors.ownServerHint")} onClick={onOwn} data-own-card="" />
         {lists.found}
         {groups.map((group) => <TileSection key={group.title} quiet={true} {...group} />)}
         {findMore()}
@@ -526,13 +524,13 @@ export function AddBox({ mode, pick: firstPick, own: startsOwn = false, lists, o
       ) : (
         <form
           id="add-box-form"
-          className="sticky -top-4 z-10 -mt-4 bg-background pt-4 pb-1"
+          className="sticky -top-4 z-10 -mt-4 flex items-start gap-2 bg-background pt-4 pb-1 max-sm:flex-col max-sm:items-stretch"
           onSubmit={(event) => {
             event.preventDefault();
             submit();
           }}
         >
-          <div className="relative">
+          <div className="relative min-w-0 flex-1">
             <HugeiconsIcon icon={Search01Icon} aria-hidden={true} className="pointer-events-none absolute start-4 top-3.5 size-4 text-muted-foreground" />
             <Textarea
               autoFocus={focusesFields()}
@@ -562,11 +560,12 @@ export function AddBox({ mode, pick: firstPick, own: startsOwn = false, lists, o
               className="max-h-60 min-h-11 resize-none rounded-3xl ps-10.5 pe-4 py-2.5 text-sm"
             />
           </div>
+          {mode === "server" && <OwnButton className="h-11 px-4.5" disabled={busy} onClick={() => setOwn(true)} />}
         </form>
       )}
       {error && <ConnectorError><span className="whitespace-pre-line">{error}</span></ConnectorError>}
       {mode === "server" && !typed || query ? (
-        <ServerStart query={query} lists={lists} onPick={choose} onOwn={() => setOwn(true)} onCommand={() => submit(text, true)} />
+        <ServerStart query={query} lists={lists} onPick={choose} onCommand={() => submit(text, true)} />
       ) : typed && !error && mode === "server" ? (
         <p className="text-sm text-muted-foreground">{t("settings.connectors.readHint")}</p>
       ) : !typed && mode === "github" ? (

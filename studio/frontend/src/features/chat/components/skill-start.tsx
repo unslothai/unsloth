@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { FlowActions, FlowHead, focusesFields } from "@/components/flow-dialog";
+import { FlowHead, focusesFields } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { OwnCard, TileSection } from "@/features/connectors/connector-gallery";
+import { TileSection } from "@/features/connectors/connector-gallery";
 import { AppIconFrame } from "@/features/connectors/connector-layout";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
-import { Alert02Icon, GithubIcon, PencilEdit02Icon, Upload01Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo } from "react";
 import { compareModelDisplayName } from "../lib/external-model-label";
@@ -32,15 +32,14 @@ export function SkillTemplates({ title, query = "", quiet, onTemplate }: {
   return tiles.length > 0 && <TileSection quiet={quiet} title={title} tiles={tiles} />;
 }
 
-export function SkillStart({ request, error, onRequest, onDescribe, onPickModel, onTemplate, onByHand, onImport }: {
+export function SkillStart({ request, error, onRequest, onDescribe, onPickModel, onTemplate, onBack }: {
   request: string;
   error: string | null;
   onRequest: (request: string) => void;
   onDescribe: () => void;
   onPickModel: () => void;
   onTemplate: (template: SkillTemplate) => void;
-  onByHand: () => void;
-  onImport: (from: "github" | "file") => void;
+  onBack: () => void;
 }) {
   const t = useT();
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
@@ -50,7 +49,7 @@ export function SkillStart({ request, error, onRequest, onDescribe, onPickModel,
   };
   return (
     <div className="@container flex min-w-0 flex-col gap-6" data-skill-start="">
-      <FlowHead title={t("skills.newSkill")} description={t("settings.connectors.aboutSkills")} />
+      <FlowHead title={t("skills.helpMe")} description={t("settings.connectors.aboutSkills")} onBack={onBack} />
       <form
         className="flex flex-col gap-2.5"
         onSubmit={(event) => {
@@ -94,19 +93,7 @@ export function SkillStart({ request, error, onRequest, onDescribe, onPickModel,
           </div>
         )}
       </form>
-      <OwnCard icon={PencilEdit02Icon} title={t("skills.own")} hint={t("skills.ownHint")} onClick={onByHand} data-own-card="" />
       <SkillTemplates quiet={true} title={t("skills.templates")} onTemplate={onTemplate} />
-      <FlowActions
-        start={<div className="-ms-2 flex flex-wrap items-center gap-1">{([
-          [GithubIcon, "skills.fromGithub", () => onImport("github")],
-          [Upload01Icon, "skills.fromFile", () => onImport("file")],
-        ] as const).map(([icon, label, run]) => (
-          <Button key={label} type="button" variant="ghost" size="sm" className="text-muted-foreground max-sm:px-2 max-sm:[&_svg]:hidden" onClick={run}>
-            <HugeiconsIcon icon={icon} data-icon="inline-start" />
-            {t(label)}
-          </Button>
-        ))}</div>}
-      />
     </div>
   );
 }

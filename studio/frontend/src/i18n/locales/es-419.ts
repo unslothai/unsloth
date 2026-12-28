@@ -1651,8 +1651,8 @@ export const es419 = {
   },
   settings: {
     connectors: {
+      writeOwn: "Escribir el tuyo",
       ownServer: "Escribe tu propio servidor MCP",
-      ownServerHint: "Empieza con un ejemplo pequeño que funciona o conecta el tuyo.",
       ownAbout: "Un servidor es un programa pequeño. Tu modelo puede usar sus funciones como herramientas.",
       ownName: "Mi servidor",
       ownNew: "Empezar uno nuevo",
@@ -6527,9 +6527,7 @@ export const es419 = {
       "Más grande que la VRAM, una parte se trasladará a la CPU. Una cuantización más pequeña es más rápida",
   },
   skills: {
-    own: "Escribe tu propia skill",
-    ownHint: "Una página en blanco: nombre, cuándo usarla y los pasos.",
-    ownPageHint: "Descríbela y tu modelo la redacta, o escríbela toda tú.",
+    helpMe: "Ayúdame a escribirla",
     nameTaken: "Ya tienes una skill con este nombre.",
     discardDraft: "¿Descartar este borrador?",
     discardDraftHint: "Esta skill no se guardó.",
@@ -6549,7 +6547,6 @@ export const es419 = {
     templates: "O empieza con una plantilla",
     fromGithub: "Desde GitHub",
     fromFile: "Desde un archivo",
-    byHand: "Escribirla yo",
     askChange: "Pide un cambio",
     change: "Cambiar",
     readyHint: "Tu modelo la usa cuando un mensaje encaja. También puedes escribir @{name}.",

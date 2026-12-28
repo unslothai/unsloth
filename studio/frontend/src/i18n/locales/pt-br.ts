@@ -1543,8 +1543,8 @@ export const ptBR = {
   },
   settings: {
     connectors: {
+      writeOwn: "Escrever o seu",
       ownServer: "Escreva seu próprio servidor MCP",
-      ownServerHint: "Comece com um pequeno exemplo que funciona ou conecte o seu.",
       ownAbout: "Um servidor é um programa pequeno. Seu modelo pode usar as funções dele como ferramentas.",
       ownName: "Meu servidor",
       ownNew: "Começar um novo",
@@ -6154,9 +6154,7 @@ export const ptBR = {
     tooLarge: "Maior que a VRAM, será descarregado para a CPU. Uma quantização menor roda mais rápido",
   },
   skills: {
-    own: "Escreva sua própria habilidade",
-    ownHint: "Uma página em branco: nome, quando usar e os passos.",
-    ownPageHint: "Descreva e seu modelo faz o rascunho, ou escreva tudo você mesmo.",
+    helpMe: "Me ajude a escrever",
     nameTaken: "Você já tem uma habilidade com esse nome.",
     discardDraft: "Descartar este rascunho?",
     discardDraftHint: "Esta habilidade não foi salva.",
@@ -6176,7 +6174,6 @@ export const ptBR = {
     templates: "Ou comece por um modelo pronto",
     fromGithub: "Do GitHub",
     fromFile: "De um arquivo",
-    byHand: "Escrever eu mesmo",
     askChange: "Peça uma alteração",
     change: "Alterar",
     readyHint: "Seu modelo a usa quando uma mensagem combina. Você também pode digitar @{name}.",

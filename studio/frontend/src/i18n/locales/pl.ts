@@ -1653,8 +1653,8 @@ export const pl = {
   },
   settings: {
     connectors: {
+      writeOwn: "Napisz własny",
       ownServer: "Napisz własny serwer MCP",
-      ownServerHint: "Zacznij od małego działającego przykładu albo połącz swój.",
       ownAbout: "Serwer to mały program. Model może używać jego funkcji jako narzędzi.",
       ownName: "Mój serwer",
       ownNew: "Zacznij nowy",
@@ -6496,9 +6496,7 @@ export const pl = {
       "Większy niż VRAM, zostanie częściowo przeniesiony na CPU. Mniejsza kwantyzacja działa szybciej",
   },
   skills: {
-    own: "Napisz własną umiejętność",
-    ownHint: "Pusta strona: nazwa, kiedy jej używać i kroki.",
-    ownPageHint: "Opisz ją, a model przygotuje szkic, albo napisz wszystko samodzielnie.",
+    helpMe: "Pomóż mi napisać",
     nameTaken: "Masz już umiejętność o tej nazwie.",
     discardDraft: "Odrzucić ten szkic?",
     discardDraftHint: "Ta umiejętność nie została zapisana.",
@@ -6518,7 +6516,6 @@ export const pl = {
     templates: "Albo zacznij od szablonu",
     fromGithub: "Z GitHuba",
     fromFile: "Z pliku",
-    byHand: "Napiszę samodzielnie",
     askChange: "Poproś o zmianę",
     change: "Zmień",
     readyHint: "Model używa jej, gdy wiadomość pasuje. Możesz też wpisać @{name}.",

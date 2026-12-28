@@ -1574,8 +1574,8 @@ export const he = {
   },
   settings: {
     connectors: {
+      writeOwn: "כתבו משלכם",
       ownServer: "כתבו שרת MCP משלכם",
-      ownServerHint: "התחילו מדוגמה קטנה שעובדת, או חברו שרת שבניתם.",
       ownAbout: "שרת הוא תוכנית קטנה. המודל יכול להשתמש בפונקציות שלו ככלים.",
       ownName: "השרת שלי",
       ownNew: "להתחיל חדש",
@@ -6180,9 +6180,7 @@ export const he = {
       "גדול מנפח ה-VRAM, חלק ממנו יועבר ל-CPU. קוונטיזציה קטנה יותר תרוץ מהר יותר",
   },
   skills: {
-    own: "כתבו מיומנות משלכם",
-    ownHint: "דף ריק: שם, מתי להשתמש והשלבים.",
-    ownPageHint: "תארו אותה והמודל יכתוב טיוטה, או כתבו הכול בעצמכם.",
+    helpMe: "עזרו לי לכתוב",
     nameTaken: "כבר יש לכם מיומנות בשם הזה.",
     discardDraft: "לבטל את הטיוטה?",
     discardDraftHint: "המיומנות הזו לא נשמרה.",
@@ -6202,7 +6200,6 @@ export const he = {
     templates: "או התחילו מאחת מאלה",
     fromGithub: "מ-GitHub",
     fromFile: "מקובץ",
-    byHand: "אכתוב בעצמי",
     askChange: "בקשו שינוי",
     change: "שינוי",
     readyHint: "המודל משתמש בה כשהודעה מתאימה. אפשר גם להקליד ‎@{name}.",

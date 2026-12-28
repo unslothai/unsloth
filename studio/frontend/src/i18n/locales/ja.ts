@@ -1540,8 +1540,8 @@ export const ja = {
   },
   settings: {
     connectors: {
+      writeOwn: "自分で書く",
       ownServer: "自分の MCP サーバーを書く",
-      ownServerHint: "動く小さな例から始めるか、自作のサーバーを接続します。",
       ownAbout: "サーバーは小さなプログラムです。モデルはその関数をツールとして使えます。",
       ownName: "マイサーバー",
       ownNew: "新しく作る",
@@ -6047,9 +6047,7 @@ export const ja = {
     tooLarge: "VRAM を超えるため CPU にオフロードされます。より小さい量子化の方が高速です",
   },
   skills: {
-    own: "自分のスキルを書く",
-    ownHint: "白紙から: 名前、使う場面、手順。",
-    ownPageHint: "説明してモデルに下書きさせるか、すべて自分で書きます。",
+    helpMe: "書くのを手伝って",
     nameTaken: "この名前のスキルはすでにあります。",
     discardDraft: "この下書きを破棄しますか?",
     discardDraftHint: "このスキルは保存されていません。",
@@ -6069,7 +6067,6 @@ export const ja = {
     templates: "またはテンプレートから始める",
     fromGithub: "GitHub から",
     fromFile: "ファイルから",
-    byHand: "自分で書く",
     askChange: "変更を依頼",
     change: "変更する",
     readyHint: "メッセージの内容が合うとモデルが使います。@{name} と入力しても使えます。",

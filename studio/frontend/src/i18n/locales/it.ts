@@ -1303,8 +1303,8 @@ export const it = {
   },
   settings: {
     connectors: {
+      writeOwn: "Scrivi il tuo",
       ownServer: "Scrivi il tuo server MCP",
-      ownServerHint: "Parti da un piccolo esempio funzionante o collega il tuo.",
       ownAbout: "Un server è un piccolo programma. Il tuo modello può usarne le funzioni come strumenti.",
       ownName: "Il mio server",
       ownNew: "Iniziane uno nuovo",
@@ -6194,9 +6194,7 @@ export const it = {
     tooLarge: "Più grande della VRAM, verrà scaricato sulla CPU. Una quantizzazione più piccola è più veloce",
   },
   skills: {
-    own: "Scrivi la tua competenza",
-    ownHint: "Una pagina vuota: nome, quando usarla e i passaggi.",
-    ownPageHint: "Descrivila e il modello la scrive, oppure scrivi tutto tu.",
+    helpMe: "Aiutami a scriverla",
     nameTaken: "Hai già una competenza con questo nome.",
     discardDraft: "Eliminare questa bozza?",
     discardDraftHint: "Questa competenza non è stata salvata.",
@@ -6216,7 +6214,6 @@ export const it = {
     templates: "Oppure parti da un modello",
     fromGithub: "Da GitHub",
     fromFile: "Da un file",
-    byHand: "La scrivo io",
     askChange: "Chiedi una modifica",
     change: "Modifica",
     readyHint: "Il tuo modello la usa quando un messaggio è adatto. Puoi anche digitare @{name}.",

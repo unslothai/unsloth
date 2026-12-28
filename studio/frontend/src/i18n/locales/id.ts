@@ -1644,8 +1644,8 @@ export const id = {
   },
   settings: {
     connectors: {
+      writeOwn: "Tulis sendiri",
       ownServer: "Tulis server MCP Anda sendiri",
-      ownServerHint: "Mulai dari contoh kecil yang berfungsi, atau hubungkan buatan Anda.",
       ownAbout: "Server adalah program kecil. Model Anda dapat memakai fungsinya sebagai alat.",
       ownName: "Server saya",
       ownNew: "Mulai yang baru",
@@ -6446,9 +6446,7 @@ export const id = {
       "Lebih besar dari VRAM, akan di-offload ke CPU. Kuantisasi yang lebih kecil berjalan lebih cepat",
   },
   skills: {
-    own: "Tulis skill Anda sendiri",
-    ownHint: "Halaman kosong: nama, kapan digunakan, dan langkahnya.",
-    ownPageHint: "Jelaskan dan model Anda membuat drafnya, atau tulis semuanya sendiri.",
+    helpMe: "Bantu saya menulisnya",
     nameTaken: "Anda sudah punya skill dengan nama ini.",
     discardDraft: "Buang draf ini?",
     discardDraftHint: "Skill ini belum disimpan.",
@@ -6468,7 +6466,6 @@ export const id = {
     templates: "Atau mulai dari salah satu ini",
     fromGithub: "Dari GitHub",
     fromFile: "Dari file",
-    byHand: "Tulis sendiri",
     askChange: "Minta perubahan",
     change: "Ubah",
     readyHint: "Model Anda memakainya saat pesan cocok. Anda juga bisa mengetik @{name}.",
