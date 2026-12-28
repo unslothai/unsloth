@@ -95,6 +95,7 @@ studio = [
     "backend/assets/pdf/*",
     "backend/assets/tokenizers/cl100k_base.tiktoken.gz",
     "backend/assets/tokenizers/tiktoken.LICENSE",
+    "backend/assets/media-models.json",
     # Gate verdicts the auto ladder reads: if missing from the wheel, nvfp4 silently drops out.
     "backend/core/inference/nvfp4_gate_record.json",
     # ROCm GEMM tables: if missing from the wheel, gfx1151 silently falls back to the slower pick.
@@ -219,7 +220,7 @@ triton = [
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -264,7 +265,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -295,7 +296,7 @@ studio-windows-limits = [
     "multidict<=7.3.0 ; sys_platform == 'win32'",
     "propcache<=0.5.4 ; sys_platform == 'win32'",
     "pywin32<=312 ; sys_platform == 'win32'",
-    "rpds-py<=2026.12.2 ; sys_platform == 'win32'",
+    "rpds-py<=2026.9.1 ; sys_platform == 'win32'",
     "watchfiles<=1.3.0 ; sys_platform == 'win32'",
     "websockets<=17.4 ; sys_platform == 'win32'",
     "yarl<=1.25.1 ; sys_platform == 'win32'",
@@ -1054,7 +1055,7 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",

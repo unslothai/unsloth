@@ -10,6 +10,7 @@ import {
   onMicrophoneLost,
 } from "@/features/chat/adapters/studio-web-speech-dictation-adapter";
 import { ensureMicrophonePermission } from "@/features/microphone";
+import { pausePlayback } from "@/features/library/audio-playback";
 import { loadUploadLimitSettings } from "@/features/settings";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { isTauri } from "@/lib/api-base";
@@ -22,6 +23,7 @@ import {
   selectionExpired,
 } from "../audio-run-request";
 import { type DecodedAudio, decodePeaks } from "../components/waveform-decode";
+import { microphoneOpened } from "../microphone";
 import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   INITIAL_AUDIO_SOURCE_STATE,
@@ -68,16 +70,22 @@ export function recordingSupported(): boolean {
   );
 }
 
+const awaited = new Map<string, AbortController>();
+
 export function useAudioSource({
   value,
   onChange,
   maxRecordSeconds = DEFAULT_RECORD_MAX_SECONDS,
   active = true,
+  keep = false,
+  box,
 }: {
   value: AudioSourceSelection | null;
   onChange: (next: AudioSourceSelection | null) => void;
   maxRecordSeconds?: number;
   active?: boolean;
+  keep?: boolean;
+  box?: string;
 }) {
   const [state, dispatch] = useReducer(
     audioSourceReducer,
@@ -114,6 +122,11 @@ export function useAudioSource({
   const valueKey = value ? `${value.kind}:${value.id}` : null;
   const previewKey = state.preview.key;
   const phase = state.status.phase;
+  useEffect(() => {
+    if (!(box && valueKey)) return;
+    awaited.get(box)?.abort();
+    awaited.delete(box);
+  }, [box, valueKey]);
   // A new pick clears an earlier pick's error or expiry.
   const seenKey = useRef(valueKey);
   useEffect(() => {
@@ -207,6 +220,10 @@ export function useAudioSource({
 
   const pickFile = useCallback(
     async (file: File | Blob, name?: string) => {
+      if (recorderRef.current) {
+        discardRecording.current = true;
+        recorderRef.current.stop();
+      }
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
       // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.
@@ -229,6 +246,10 @@ export function useAudioSource({
       loadAbort.current?.abort();
       const controller = new AbortController();
       uploadAbort.current = controller;
+      if (box) {
+        awaited.get(box)?.abort();
+        awaited.set(box, controller);
+      }
       // Per-pick key: a slow decode of an earlier file cannot land on this one.
       const localKey = `local:${++pickCount.current}`;
       dispatch({ type: "upload-start", name: fileName, key: localKey });
@@ -265,7 +286,7 @@ export function useAudioSource({
         if (uploadAbort.current === controller) uploadAbort.current = null;
       }
     },
-    [draw],
+    [draw, box],
   );
 
   const stopStream = useCallback(() => {
@@ -295,6 +316,8 @@ export function useAudioSource({
       return;
     }
     streamRef.current = stream;
+    microphoneOpened(stream);
+    pausePlayback();
     let recorder: SegmentRecorder;
     try {
       recorder = createAudioRecorder(stream);
@@ -390,11 +413,15 @@ export function useAudioSource({
 
   useEffect(
     () => () => {
-      abortAll();
+      if (keep) {
+        acquisition.current += 1;
+        loadAbort.current?.abort();
+        if (recorderRef.current) return recorderRef.current.stop();
+      } else abortAll();
       for (const track of streamRef.current?.getTracks() ?? []) track.stop();
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     },
-    [abortAll],
+    [abortAll, keep],
   );
 
   const fail = useCallback(

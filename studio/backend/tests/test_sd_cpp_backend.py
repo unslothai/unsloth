@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shutil
 import threading
@@ -2407,7 +2408,10 @@ def test_generate_server_stages_loras_as_real_files_inside_the_lora_dir(monkeypa
     cache = tmp_path / "cache"
     cache.mkdir()
     src = cache / "adapter.safetensors"
-    src.write_bytes(b"weights")
+    info = {"dtype": "F32", "shape": [1, 1], "data_offsets": [0, 4]}
+    header = json.dumps({"diffusion_model.layers.0.attention.qkv.lora_A.weight": info}).encode()
+    weights = len(header).to_bytes(8, "little") + header + b"\0" * 4
+    src.write_bytes(weights)
     server_dir = tmp_path / "server_loras"
     server_dir.mkdir()
     b = SdCppDiffusionBackend()
@@ -2437,8 +2441,8 @@ def test_generate_server_stages_loras_as_real_files_inside_the_lora_dir(monkeypa
     is_link, resolved_path, data = seen[0]
     assert not is_link
     assert Path(resolved_path).is_relative_to(Path(os.path.realpath(server_dir)))
-    assert data == b"weights"
-    assert src.read_bytes() == b"weights"
+    assert data == weights
+    assert src.read_bytes() == weights
     assert not list(server_dir.glob("gen_*"))
 
 
@@ -2475,6 +2479,7 @@ def _server_lora_run(monkeypatch, tmp_path, *, fail_first):
         sampling_method: object = None
         flow_shift: object = None
         sample_sigmas: object = None
+        flux2_inner_dim: object = None
 
     src = tmp_path / "cache" / "a.safetensors"
     src.parent.mkdir()
@@ -2568,10 +2573,182 @@ def test_generate_treats_zero_strength_controlnet_as_disabled(cn_strength):
     assert len(out["images"]) == 1
 
 
-def test_generate_rejects_image_conditioned_on_native_engine():
+def test_generate_rejects_image_conditioned_on_the_one_shot_engine():
     b = _loaded_backend(engine = _FakeEngine())
-    with pytest.raises(ValueError, match = "not yet supported on the native"):
+    with pytest.raises(ValueError, match = "not available for 'z-image' on the native"):
         b.generate(prompt = "x", steps = 4, seed = 1, init_image = "data:image/png;base64,AAAA")
+
+
+def _data_url(image):
+    import base64
+    import io
+
+    buf = io.BytesIO()
+    image.save(buf, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+_RED = _data_url(Image.new("RGB", (512, 384), "red"))
+
+
+class _RedrawServer(_FakeServer):
+    _img_gen_features = {"init_image": True, "mask_image": True, "preview": True}
+
+    def img_gen_accepts(self, features):
+        return all(self._img_gen_features.get(f) for f in features)
+
+    def img_gen(
+        self,
+        payload,
+        *,
+        on_preview = None,
+        **_kw,
+    ):
+        import base64
+
+        self.payloads.append(payload)
+        _kw["on_step"]("  7/12 - 1.00s/it")
+        if on_preview is not None:
+            on_preview({"step": 1, "pass": 0, "b64_json": "QUJD"})
+            self.seen = self.backend.generate_progress()
+        blue = Image.new("RGB", (payload["width"], payload["height"]), (0, 0, 255))
+        return [base64.b64decode(_data_url(blue).split(",")[1])]
+
+
+def _redraw_backend(family = "z-image"):
+    b = _loaded_backend(family)
+    server = _RedrawServer("/x/sd-server")
+    server.backend = b
+    b._state = bk.replace(b._state, mode = "server", server = server)
+    return b, server
+
+
+def _server_redraw_steps(payload):
+    import numpy as np
+
+    steps, strength = payload["sample_params"]["sample_steps"], np.float32(payload["strength"])
+    if strength >= 1:
+        return steps
+    return min(int(np.float32(steps) * strength), steps - 1) + 1
+
+
+def test_native_redraw_workflows_follow_the_family_and_the_server():
+    redraw = ["img2img", "upscale", "inpaint", "outpaint"]
+    b, server = _redraw_backend()
+    assert b.status()["workflows"] == ["txt2img", *redraw]
+    server._img_gen_features = {"preview": True}
+    assert b.status()["workflows"] == ["txt2img"]
+    assert "img2img" not in _redraw_backend("krea-2")[0].status()["workflows"]
+
+
+def test_native_transform_takes_the_source_shape_and_the_strength():
+    b, server = _redraw_backend()
+    out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.4)
+    sent = server.payloads[-1]
+    assert (sent["width"], sent["height"]) == (512, 384)
+    assert _server_redraw_steps(sent) == 2
+    assert sent["init_image"].startswith("data:image/png;base64,") and "mask_image" not in sent
+    assert out["workflow"] == "img2img"
+    b.generate(prompt = "x", steps = 20, seed = 1, init_image = _RED, strength = 0.6)
+    assert (server.seen["step"], server.seen["total_steps"]) == (7, 12)
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (1024, 768)
+
+
+def test_native_transform_at_four_steps_still_sees_the_source():
+    b, server = _redraw_backend("flux.1")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.75)
+    assert _server_redraw_steps(server.payloads[-1]) == 3
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 9, 16, 20, 25, 50])
+def test_native_strength_runs_the_steps_that_diffusers_runs(steps):
+    from core.inference.diffusion_hires import RULE_FLOW, steps_run
+    b, server = _redraw_backend()
+    for strength in (n / 20 for n in range(1, 21)):
+        b.generate(prompt = "x", steps = steps, seed = 1, init_image = _RED, strength = strength)
+        ran = _server_redraw_steps(server.payloads[-1])
+        assert ran == steps_run(steps, strength, RULE_FLOW), strength
+        assert server.seen["total_steps"] == ran
+
+
+def _start(shift, share):
+    return shift * share / (1 + (shift - 1) * share)
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
+def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
+    b, server = _redraw_backend("flux.3-klein")
+    job = dict(prompt = "x", steps = steps, seed = 1, init_image = _RED, upscale = 2.0)
+    before = [0.0]
+    for strength in (n / 20 for n in range(2, 20)):
+        out = b.generate(**job, strength = strength)
+        sent = server.payloads[-1]
+        levels = sent["sample_params"]["custom_sigmas"]
+        assert sent["strength"] == 1.0 and out["workflow"] == "upscale"
+        assert levels[0] == pytest.approx(_start(3, strength)) and levels[-1] == 0.0
+        assert levels == sorted(levels, reverse = True)
+        # One step into the model's own schedule, then as many as it spends below that level.
+        own = [_start(16, 1 - i / steps) for i in range(steps)]
+        assert len(levels) - 1 == 1 + sum(level < levels[0] - 1e-9 for level in own)
+        assert len(levels) - 1 <= bk._redraw_steps(steps, strength)
+        assert sent["sample_params"]["sample_steps"] == len(levels) - 1
+        assert server.seen["total_steps"] == len(levels) - 1
+        assert levels[0] > before[0] and len(levels) >= len(before)
+        before = levels
+    b.generate(**job, strength = 1.0)
+    full = server.payloads[-1]
+    assert (full["strength"], full["sample_params"]["sample_steps"]) == (1.0, steps)
+    assert "custom_sigmas" not in full["sample_params"]
+
+
+def test_native_upscale_levels_are_for_flux3_klein_upscale_only():
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, strength = 0.6)
+    assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+    levels = server.payloads[-1]["sample_params"]["custom_sigmas"]
+    assert levels == pytest.approx([0.6176, 0.4347, 0.0], abs = 1e-4)
+    for family in ("z-image", "qwen-image", "flux.1"):
+        b, server = _redraw_backend(family)
+        b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+        assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+        assert _server_redraw_steps(server.payloads[-1]) == 6
+
+
+def test_native_inpaint_restores_everything_outside_the_mask():
+    mask = Image.new("L", (512, 384), 0)
+    mask.paste(255, (0, 0, 200, 384))
+    b, _server = _redraw_backend()
+    out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    picture = out["images"][0]
+    assert out["workflow"] == "inpaint"
+    assert picture.getpixel((199, 100)) == (0, 0, 255)
+    assert picture.getpixel((200, 100)) == (255, 0, 0)
+
+
+def test_native_extend_fades_into_the_kept_picture():
+    mask = Image.new("L", (512, 384), 255)
+    mask.paste(0, (128, 0, 384, 384))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    out = b.generate(**job, extending = True)
+    reds = [out["images"][0].getpixel((x, 192))[0] for x in range(80, 170)]
+    assert reds == sorted(reds) and len(set(reds)) > 20
+    assert (reds[0], out["images"][0].getpixel((256, 192))) == (0, (255, 0, 0))
+    assert "mask_blur" not in out
+    hard = b.generate(**job)["images"][0]
+    assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
+
+
+def test_native_live_preview_reaches_progress_and_can_be_turned_off():
+    b, server = _redraw_backend()
+    size = dict(width = 256, height = 256)
+    b.generate(prompt = "x", **size, steps = 4, seed = 1)
+    assert server.payloads[-1]["preview"] == "proj"
+    assert server.seen["preview"] == "data:image/png;base64,QUJD"
+    b.generate(prompt = "x", **size, steps = 4, seed = 1, live_preview = False)
+    assert "preview" not in server.payloads[-1]
 
 
 def test_status_native_reports_supports_controlnet_false():
@@ -3399,8 +3576,10 @@ def _repeated_device_loss_backend(
 def test_a_vulkan_device_lost_again_after_the_respawn_renders_this_load_on_cpu(monkeypatch):
     # A driver resetting every render (Windows TDR) moves only this load to CPU; nothing is persisted.
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 2)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
-    assert len(images) == 1
+    assert len(images) == 1 and forgotten == ["diffusion"]
     starts = [e for e in events if e[0] == "start"]
     assert [s[2] for s in starts] == [(), ("--backend", "cpu")]
     assert b._cpu_backend_forced is True
@@ -3450,7 +3629,10 @@ def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatc
     flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
     object.__setattr__(b._state, "offload_flags", flags)
     b._gen = bk._SdGen(total_steps = 4, step = step)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert bool(forgotten) is moves
     assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
     assert ("--vae-on-cpu" in b._state.offload_flags) is moves
     assert moves or b._state.offload_flags == flags
@@ -3842,6 +4024,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         real_files = False,
         family = None,
         kept = None,
+        flux2_inner_dim = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")

@@ -12,11 +12,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
-# Free-text workflow inputs reach run: scripts through env, never ${{ }} (CWE-78).
+# Free-text inputs reach run: via env, never ${{ }} (CWE-78).
 _EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Only string inputs can carry shell syntax.
 _SAFE_TYPES = {"choice", "boolean", "number", "environment"}
-# Event fields an actor controls as free text.
 _EVENT_TEXT = re.compile(
     r"github\.(head_ref|event\.(pull_request\.(title|body|head\.ref|head\.label)"
     r"|issue\.(title|body)|comment\.body|review\.body|label\.name|client_payload))"

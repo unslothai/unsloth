@@ -145,12 +145,13 @@ def _loaded_model_state_source() -> str:
         ("apply-inference-status-to-store.ts", "loadedModelState"),
         ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
         ("apply-inference-status-to-store.ts", "engineParamsFrom"),
-        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
     ):
         source = (CHAT_LIB / module).read_text(encoding = "utf-8")
         match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
         assert match, f"{name} is no longer a top-level function in {module}"
         parts.append(match.group(0))
+    launch_fields = (CHAT_LIB / "engine-launch-fields.ts").read_text(encoding = "utf-8")
+    parts += [line for line in launch_fields.splitlines() if not line.startswith("import ")]
     return "\n".join(parts)
 
 
@@ -730,6 +731,11 @@ function noteLoadedModelReasoningMode(..._a: any[]) {}
 function pinnedReasoningEnabled(_x: any) { return null; }
 function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
 function resolveReasoningEnabledOnLoad(_x: any) { return false; }
+// auto-load-recommended-sampling.test.ts runs the real effort functions.
+function chatOwnsReasoningEffort() { return false; }
+function reasoningEffortSaved() { return false; }
+function localReasoningEffort(..._a: any[]) { return null; }
+function reasoningEffortOnLoad(previous: any, ..._a: any[]) { return previous; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }

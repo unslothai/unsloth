@@ -462,7 +462,7 @@ export function VoiceTypingSettingsSection() {
     (state) => state.providers,
   );
   const connectionsEnabled = useExternalProvidersStore(
-    (state) => state.connectionsEnabled,
+    (state) => state.disabledProviders.length === 0,
   );
 
   const activeChatModelLabel = useMemo(() => {

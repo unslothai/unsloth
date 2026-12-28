@@ -229,7 +229,7 @@ def _devices_while_running(model, owner, *modules):
 
 
 def test_a_lora_runs_with_the_final_norm_and_head_on_the_device(folder):
-    """The default load of a model that does not fit puts the last modules on the CPU."""
+    """By default, a model that does not fit puts its last modules on the CPU."""
     base = _base(folder)
     norm, head = base.model.norm, base.lm_head
     for module in (norm, head):

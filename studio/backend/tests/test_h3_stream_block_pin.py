@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -187,3 +189,61 @@ def test_lazy_stream_pinned_in_place_prefetches_and_is_bit_identical(monkeypatch
         want = ref(x)
         for _ in range(3):
             assert torch.equal(net(x), want)
+
+
+@pytest.mark.parametrize(
+    "rocm, small, card, asked, pinned",
+    [
+        (True, True, True, "", 0),
+        (True, True, True, "1", 4),
+        (True, False, True, "", 4),
+        (True, True, False, "", 4),
+        (False, True, False, "", 4),
+    ],
+)
+def test_a_radeon_in_a_32_gb_pc_reads_its_blocks_from_the_file(
+    monkeypatch, rocm, small, card, asked, pinned
+):
+    from core.inference import video_minimax_h3
+
+    monkeypatch.setattr(res, "_on_rocm", lambda: rocm)
+    monkeypatch.setattr(video_minimax_h3, "h3_small_host", lambda: small)
+    monkeypatch.setattr(video_minimax_h3, "h3_radeon_16gb", lambda: card)
+    monkeypatch.setenv(res.H3_BLOCK_PIN_ENV, asked)
+    net = _fake(monkeypatch, [_FakeGroup() for _ in range(4)], [True] * 4)
+    assert res.pin_streamed_block_groups(net) == (pinned, 4)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
+@pytest.mark.parametrize("applies", [True, False])
+def test_before_the_decode_only_the_blocks_pages_may_go_first(tmp_path, monkeypatch, applies):
+    monkeypatch.setattr(res, "_small_radeon_pc", lambda: applies)
+    path = tmp_path / "blocks.bin"
+    want = torch.randint(-128, 128, (3 << 20,), dtype = torch.int8)
+    path.write_bytes(want.numpy().tobytes())
+    flat = torch.from_file(str(path), shared = False, size = want.numel(), dtype = torch.int8)
+    parts = [flat[: 1 << 20], flat[1 << 20 : 2 << 20], torch.ones(1 << 20, dtype = torch.int8)]
+    groups = [SimpleNamespace(cpu_param_dict = {i: part}) for i, part in enumerate(parts)]
+    groups.append(SimpleNamespace(cpu_param_dict = None))  # on the card
+    monkeypatch.setattr(res, "h3_offload_groups", lambda _net: (None, groups))
+    assert res.cool_mapped_blocks(torch.nn.Module()) == (2 << 20 if applies else 0)
+    assert res.cool_mapped_blocks(None) == 0
+    assert torch.equal(flat, want) and int(parts[2].sum()) == 1 << 20
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
+def test_a_block_with_a_merged_lora_is_not_sent_to_swap_first(tmp_path, monkeypatch):
+    """The merge writes into the mapping, so its pages are private RAM and no longer the file's."""
+    monkeypatch.setattr(res, "_small_radeon_pc", lambda: True)
+    path = tmp_path / "blocks.bin"
+    path.write_bytes(bytes(2 << 20))
+    flat = torch.from_file(str(path), shared = False, size = 2 << 20, dtype = torch.int8)
+    stock, merged = flat[: 1 << 20], flat[1 << 20 :]
+    int(stock.sum())
+    merged[5000] = 7
+    groups = [SimpleNamespace(cpu_param_dict = {0: part}) for part in (stock, merged)]
+    monkeypatch.setattr(res, "h3_offload_groups", lambda _net: (None, groups))
+    assert res.cool_mapped_blocks(torch.nn.Module()) == 1 << 20
+    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+        assert res._unchanged_pages(pagemap, stock) and not res._unchanged_pages(pagemap, merged)
+    assert int(merged[5000]) == 7

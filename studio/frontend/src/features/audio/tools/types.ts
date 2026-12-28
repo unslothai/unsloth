@@ -16,6 +16,7 @@ export type AudioReferenceTextMode = "required" | "optional" | "unused";
 export interface AudioModelContext {
   audioType: string | null;
   audioFamily: string | null;
+  modelId?: string | null;
   musicGeneration: boolean;
   cudaMusicGeneration: boolean;
   musicNeedsDescription: boolean;
@@ -73,6 +74,11 @@ export interface AudioToolPanel<V> {
   families: readonly string[];
   workflows: readonly AudioWorkflowId[];
   title: string;
+  summary?: (
+    value: V,
+    specs: readonly AudioOptionSpec[],
+    ctx: AudioModelContext,
+  ) => string | null;
   claims: readonly string[];
   appliesTo?: (ctx: AudioModelContext) => boolean;
   initial: (specs: AudioOptionSpec[]) => V;

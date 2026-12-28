@@ -38,7 +38,7 @@ export function startDictationLevelMeter(
     }
     levelRaf = 0;
     audioContext?.close().catch(() => {
-      // A closing or already-closed context is harmless.
+      // Closing or closed: fine.
     });
     audioContext = null;
     publishDictationLevel(0);
@@ -54,7 +54,7 @@ export function startDictationLevelMeter(
     }
     audioContext = new Ctx();
     audioContext.resume().catch(() => {
-      // Some browsers resume automatically after microphone permission.
+      // Browsers may auto-resume on mic grant.
     });
     const node = audioContext.createMediaStreamSource(source);
     const analyser = audioContext.createAnalyser();

@@ -51,7 +51,8 @@ def _capture(root):
         "short": {"ctx": 131072},
         "batch": {"n_batch": 2048},
         "q8": {"ctx": 524288},
-        "extras": {"extra_args": ("--metrics",)},
+        "metrics": {"extra_args": ("--metrics",)},
+        "extras": {"extra_args": ("--not-known-yet",)},
     }.items():
         h.PROFILES[name] = {**base, **overrides}
         cells.append(
@@ -109,6 +110,11 @@ def test_mtp_controls(plans, name):
     args = plans[name]["argv"]
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
     assert ("--moe-cache-mib" in args) == (name == "short")
+
+
+def test_a_harmless_argument_changes_nothing(plans):
+    typed, metrics = (_norm(plans[name]["argv"]) for name in ("typed", "metrics"))
+    assert sorted(typed) == sorted(metrics)
 
 
 @pytest.mark.parametrize("name, off", [("typed", "typed_off"), ("256k", "256k_off")])

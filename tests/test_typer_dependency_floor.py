@@ -30,7 +30,7 @@ def _declared_floor(text):
 
 
 def _literal_annotated_typer_options():
-    """AST, not grep: Literal in pydantic models and helpers never reaches typer."""
+    """AST, not grep: Literal outside typer options never reaches typer."""
     found = []
     for path in sorted(CLI_ROOT.rglob("*.py")):
         if "tests" in path.parts:

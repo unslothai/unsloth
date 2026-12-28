@@ -8,6 +8,7 @@ import sys
 import types
 
 import pytest
+from kernel_copy import load_kernel_copy
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 torch = pytest.importorskip("torch")
@@ -158,7 +159,8 @@ def test_prefix_grouper_nograd_oom_does_not_disable_it(monkeypatch, make_error, 
 
 def _large_head(monkeypatch):
     pytest.importorskip("triton")
-    LH = _load("kernels/large_head_attention.py", "_u_large_head_attention_oom")
+    path = os.path.join(_ROOT, "kernels", "large_head_attention.py")
+    LH = load_kernel_copy(path, "_u_large_head_attention_oom")
     monkeypatch.setattr(LH, "_enabled", lambda: True)
     monkeypatch.setattr(LH, "_shapes_qualify", lambda q, k, v: True)
     monkeypatch.setattr(LH, "_is_capturing", lambda device: False)

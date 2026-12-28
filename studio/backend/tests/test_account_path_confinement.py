@@ -636,6 +636,7 @@ def test_gguf_export_rechecks_an_index_written_after_the_load(tmp_path):
     # A full model's GGUF export re-stages its folder from disk, so the check runs again right before.
     import ast
     import inspect
+    import textwrap
 
     from core.export import export as export_mod
 
@@ -648,7 +649,7 @@ def test_gguf_export_rechecks_an_index_written_after_the_load(tmp_path):
     assert export_mod._restaged_checkpoint_refusal("org/repo") is None
 
     source = inspect.getsource(export_mod.ExportBackend.export_gguf)
-    tree = ast.parse(source.lstrip())
+    tree = ast.parse(textwrap.dedent(source))
     order = [
         n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
         for n in ast.walk(tree)

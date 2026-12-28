@@ -46,3 +46,19 @@ test("one pass per message array, and a streamed reply keeps the signature", () 
     threadTurns(thread).signature,
   );
 });
+
+test("a character chat's hidden turns open no turn; their replies stay with the visible message", () => {
+  const roleplay = (meta: object) => ({ custom: { roleplay: meta } });
+  const chat = [
+    { id: "opening", role: "user", metadata: roleplay({ kind: "opening" }) },
+    { id: "greeting", role: "assistant" },
+    { id: "u1", role: "user", metadata: roleplay({ plan: ["a", "b"] }) },
+    { id: "a1", role: "assistant" },
+    { id: "ask-b", role: "user", metadata: roleplay({ kind: "turn", speakerId: "b" }) },
+    { id: "b1", role: "assistant" },
+    { id: "u2", role: "user" },
+  ];
+  assert.deepEqual(threadTurns(chat).openerIds, ["u1", "u2"]);
+  assert.equal(turnOpenerIdAt(chat, 1), undefined);
+  assert.equal(turnOpenerIdAt(chat, 5), "u1");
+});

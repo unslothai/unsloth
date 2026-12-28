@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plain reads of a cold mapped weight's file beat page faults."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,7 +25,7 @@ _GAIN = 1.1
 _MEASURE_AGAIN = 3
 
 
-def pin_file_read_enabled() -> bool:
+def pin_file_read_enabled(rocm: bool = False) -> bool:
     raw = (os.environ.get(PIN_FILE_READ_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or not sys.platform.startswith("linux"):
         return False
@@ -35,7 +33,7 @@ def pin_file_read_enabled() -> bool:
 
     from .rocm_bf16 import is_rocm_torch
 
-    return not is_rocm_torch(torch)
+    return rocm or not is_rocm_torch(torch)
 
 
 class _Pace:
@@ -111,7 +109,6 @@ class _Pace:
             self.way = self._left.pop(0)
         else:
             best = max(self.rates, key = self.rates.get)
-            # the first way measured keeps its place unless another is clearly faster
             first = next(iter(self.rates))
             self.way = best if self.rates[best] > self.rates[first] * _GAIN else first
         self._draining, self._bytes, self._busy = False, 0, 0.0
@@ -343,9 +340,12 @@ class PinnedFileReader:
 
 
 def pinned_file_reader(
-    sources: Iterable[Any], pace: Optional[_Pace] = None
+    sources: Iterable[Any],
+    pace: Optional[_Pace] = None,
+    rocm: bool = False,
 ) -> Optional[PinnedFileReader]:
-    if not pin_file_read_enabled():
+    """``rocm``: also on ROCm, for callers that were measured there."""
+    if not pin_file_read_enabled(rocm):
         return None
     reader = None
     try:

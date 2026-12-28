@@ -21,7 +21,14 @@ except ImportError:
     from _muon_stand_in import use_muon_stand_in
 
 from core.training import decision_trainer as decision
-from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
+from utils.account_context import (
+    OWNER,
+    AccountContext,
+    bind_account,
+    current_account_id,
+    reset_account,
+    run_as,
+)
 
 
 def _no_stop():
@@ -145,6 +152,7 @@ def fake_decision_runtime(monkeypatch):
     trainer = ModuleType("core.training.trainer")
     trainer._drop_hf_stdout_callbacks = lambda *_a: None
     trainer._hf_stdout_progress_disabled = lambda: True
+    trainer._set_wandb_env = lambda *_a: None
     trainer.normalize_gradient_checkpointing = lambda value: value
     monkeypatch.setitem(sys.modules, "core.training.trainer", trainer)
     worker = ModuleType("core.training.worker")
@@ -233,6 +241,38 @@ def _decision_config(**overrides):
         "gradient_checkpointing": "none",
         **overrides,
     }
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_decision_rows_see_the_managed_decoder_guard(request, monkeypatch, managed):
+    from utils.security import dataset_media
+
+    audio = pytest.importorskip("datasets.features.audio").Audio
+    request.getfixturevalue("fake_decision_runtime")
+    monkeypatch.setattr(sys, "meta_path", sys.meta_path.copy())
+
+    def fallback(*args, **kwargs):
+        raise AssertionError("unexpected decode")
+
+    monkeypatch.setattr(audio, "decode_example", fallback)
+
+    def inspect_decoder(*args):
+        decoder = audio.decode_example
+        assert bool(getattr(decoder, dataset_media._MARK, False)) == managed
+        assert getattr(decoder, "__wrapped__", decoder) is fallback
+        raise RuntimeError("row acquisition reached")
+
+    monkeypatch.setattr(decision, "_load_rows", inspect_decoder)
+    account = AccountContext("a" * 32, "alice") if managed else OWNER
+    with pytest.raises(RuntimeError, match = "row acquisition reached"):
+        run_as(
+            account,
+            decision._run,
+            Queue(),
+            Queue(),
+            _decision_config(local_datasets = ["fixture"]),
+            "unused-output",
+        )
 
 
 def test_unusable_local_rows_fail_before_the_model_is_touched(fake_decision_runtime, tmp_path):

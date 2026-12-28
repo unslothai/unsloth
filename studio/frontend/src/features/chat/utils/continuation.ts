@@ -18,14 +18,16 @@ import type { ProviderCompactionContentPart } from "../types/api";
 import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
 
-/** Resuming a response that stopped early (`length`, `cancelled`, `interrupted`): the conversation is re-sent
- *  with the partial as the final assistant turn plus `continue_final_message`, so the prompt ends mid-sentence
- *  and the new text is appended to the partial. */
+/**
+ * Resuming a response that stopped early: re-sent with the partial as the final assistant turn
+ * plus `continue_final_message`, so new text is appended to the partial.
+ */
 
-/** Why a turn ended before the model was done. `context_window` is a `length` cut the same
- *  request can never fit into, hence its own reason. `empty` is a clean finish that produced
- *  nothing, which is a failure to report rather than an answer. `quote_cut` flags a
- *  possible mid-quote stop. `repeating` was ended by Studio: the model wrote the same text over and over. */
+/**
+ * `context_window`: a `length` cut the same request can never fit into. `empty`: a clean finish
+ * that produced nothing, reported as a failure. `quote_cut`: possible mid-quote stop. `repeating`:
+ * Studio ended a turn that repeated the same text. `token_limit`: the account's own limit.
+ */
 export type IncompleteReason =
   | "length"
   | "cancelled"
@@ -33,7 +35,8 @@ export type IncompleteReason =
   | "context_window"
   | "empty"
   | "quote_cut"
-  | "repeating";
+  | "repeating"
+  | "token_limit";
 
 export type IncompleteInfo = {
   reason: IncompleteReason;
@@ -58,6 +61,7 @@ const INCOMPLETE_REASONS: readonly IncompleteReason[] = [
   "empty",
   "quote_cut",
   "repeating",
+  "token_limit",
 ];
 
 const MIN_OVERLAP = 12;
@@ -103,7 +107,7 @@ export function readIncompleteInfo(metadata: unknown): IncompleteInfo | null {
   return null;
 }
 
-/** `length` maps to a non-error status: the Continue bar already covers it. */
+/** Non-error `length`: the Continue bar already covers it. */
 const STATUS_REASON: Record<
   IncompleteReason,
   "cancelled" | "length" | "error"
@@ -112,10 +116,11 @@ const STATUS_REASON: Record<
   length: "length",
   interrupted: "error",
   context_window: "length",
-  // Not `cancelled` (reload drops the stamped reason) nor `error` (red box over the bar).
+  // Not `cancelled` (reload drops stamped reason) or `error` (red box over bar).
   empty: "length",
   quote_cut: "length",
   repeating: "length",
+  token_limit: "length",
 };
 
 export function restoredAssistantStatus(
@@ -149,6 +154,7 @@ const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   empty: "The model returned an empty response",
   quote_cut: "This response may have ended early",
   repeating: "Stopped because the model kept repeating the same text",
+  token_limit: "Stopped because your token limit was reached",
 };
 
 export function incompleteLabel(reason: IncompleteReason): string {
@@ -163,6 +169,7 @@ const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
   empty: "chatExtras.continuation.notice.empty",
   quote_cut: "chatExtras.continuation.notice.quoteCut",
   repeating: "chatExtras.continuation.notice.repeating",
+  token_limit: "chatExtras.continuation.notice.tokenLimit",
 };
 
 export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
@@ -189,7 +196,7 @@ export function stripContinuationOverlap(
   if (partial.length === 0 || continuation.length === 0) {
     return continuation;
   }
-  // The seed may carry literal-tag marks the replay lacks; marks keep lengths, so cut the original.
+  // The seed may have literal-tag marks the replay lacks; they keep length, so cut the original.
   const seed = unmarkLiteralThinkTags(partial);
   const replay = unmarkLiteralThinkTags(continuation);
   const limit = Math.min(partial.length, continuation.length, MAX_OVERLAP);
@@ -223,7 +230,7 @@ export function joinContinuation(
   return `${partial}${stripContinuationOverlap(partial, continuation)}`;
 }
 
-/** Never run isRestart per arrival: Stop would persist the continuation alone. */
+/** Per-arrival isRestart would let Stop persist only the continuation. */
 export function createContinuationMerger(
   partial: string,
   repair: boolean,
@@ -238,7 +245,6 @@ export function createContinuationMerger(
   };
 }
 
-/** Infers a cut from the token budget when no finish_reason came; a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
@@ -291,11 +297,9 @@ export function isContinuableContent(
   return hasText || (thought && hasReasoning) || replay;
 }
 
-/** The finished rounds of an interrupted tool-calling turn, replayed as history by the run that resumes it. */
 export type CarriedTurn = { content: unknown[]; metadata?: unknown };
 
-/** Splits an interrupted turn after its last finished call; calls the cut left without a result are dropped,
- *  so the model makes them again. Null when the turn called no tools. */
+/** Drops calls cut off without results, so the model remakes them. */
 export function splitInterruptedToolTurn(
   content: readonly unknown[] | undefined,
 ): { finished: unknown[]; tail: unknown[] } | null {
@@ -326,7 +330,7 @@ export function continueBlocker(
   if (has("tool-call")) {
     return "tools";
   }
-  // A continuation carries no citations and restarts their [N] numbering.
+  // Continuations carry no citations and restart their [N] numbering.
   return has("source") ? "sources" : null;
 }
 
@@ -583,7 +587,7 @@ export function readContinuationRequest(
 
 export const AUTO_CONTINUE_LIMIT = 3;
 
-/** Keyed by parent: a sibling run would reset a per-message counter. */
+/** Keyed by parent: sibling runs would reset a per-message counter. */
 const spent = new Map<string, number>();
 
 export function shouldAutoContinue(
@@ -623,7 +627,7 @@ export function shouldAutoContinue(
   return (spent.get(key) ?? 0) < limit;
 }
 
-/** Call before the run starts, so a failed run still spends budget. */
+/** Call before the run so failures spend budget. */
 export function recordAutoContinue(key: string): void {
   spent.set(key, (spent.get(key) ?? 0) + 1);
 }
@@ -632,12 +636,11 @@ export function autoContinueCount(key: string | null | undefined): number {
   return key ? (spent.get(key) ?? 0) : 0;
 }
 
-/** A lease, so a crashed tab cannot block forever; hidden tabs tick about once a minute. */
+/** A lease: crashed tabs can't block forever; hidden tabs tick about once a minute. */
 export const AUTO_CONTINUE_LEASE_TTL_MS = 180_000;
 
 export const AUTO_CONTINUE_LEASE_RENEW_MS = 30_000;
 
-/** Finished records stop a stale second tab from continuing again. */
 export const AUTO_CONTINUE_CONTINUED_TTL_MS = 86_400_000;
 
 export const AUTO_CONTINUE_LEASE_KEY = "unsloth_chat_auto_continue_leases";
@@ -928,7 +931,7 @@ export function createAutoContinueTab({
           ),
         false,
       );
-      // Marked done, not released: only a lapsing lease hands the message on.
+      // Marked done, not released: only lease lapse hands the message on.
       ownTokens.delete(messageId);
     },
     forget(messageId) {
@@ -954,7 +957,7 @@ export function createAutoContinueTab({
         }
         store.setItem(AUTO_CONTINUE_LEASE_KEY, JSON.stringify(leases));
       } catch {
-        // Nothing to undo: unwritable storage held no lease of ours either.
+        // Nothing to undo: unwritable storage held none of our leases.
       }
       ownTokens.clear();
     },
@@ -978,13 +981,13 @@ export function forgetAutoContinue(messageId: string | null | undefined): void {
   tab.forget(messageId);
 }
 
-/** A run keeps streaming after the user opens another chat. */
+/** Runs keep streaming after the user opens another chat. */
 export type AutoContinueRunSignal = {
   isRunning(threadId: string): boolean;
   subscribe(onChange: () => void): () => void;
 };
 
-/** Must be the run's own promise: the next round is claimed while it winds down. */
+/** Must be the run's own promise: next round is claimed as it winds down. */
 export type AutoContinueIssuedRun = {
   whenSettled(onSettled: () => void): void;
 };
@@ -1030,7 +1033,7 @@ export function createAutoContinueLeaseKeeper({
     const at = now();
     for (const [id, hold] of [...holds]) {
       if (hold.settled && !hold.armed && hold.ownsTheKey) {
-        // Discard, not release, so Stop during preflight writes no `done` marker.
+        // No release: Stop in preflight must not write `done`.
         holds.delete(id);
         continue;
       }
@@ -1044,7 +1047,7 @@ export function createAutoContinueLeaseKeeper({
         release(hold.messageId, hold.threadId, at);
         continue;
       }
-      // Unarmed and unsettled means unbounded preflight: never time out.
+      // Unarmed, unsettled means unbounded preflight: never time out.
     }
     if (holds.size === 0 && unsubscribe) {
       unsubscribe();
@@ -1079,7 +1082,7 @@ export function createAutoContinueLeaseKeeper({
         return;
       }
       issued.whenSettled(() => {
-        // Use the captured hold: the key may be reclaimed by the next round.
+        // Use the captured hold: the next round may reclaim the key.
         hold.settled = true;
         observe();
       });
@@ -1133,7 +1136,7 @@ export function runStartedThisSession(
   return Boolean(messageId) && startedThisSession.has(messageId as string);
 }
 
-/** The budget is per turn but the claim is per message; check both or a spinner never resolves. */
+/** Claim is per message, budget per turn; check both or a spinner sticks. */
 export function shouldAutoContinueMessage(
   messageId: string | null | undefined,
   reason: IncompleteReason | null | undefined,

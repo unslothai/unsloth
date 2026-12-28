@@ -186,6 +186,9 @@ def _gpt_oss_backend(
         (Path(directory) / "model.safetensors").write_bytes(b"packed experts")
 
     backend.is_peft = is_peft
+    monkeypatch.setattr(
+        save, "_is_gpt_oss", lambda model: model.config.model_type == "gpt_oss", raising = False
+    )
     config = type("Config", (), {"model_type": "gpt_oss"})()
     monkeypatch.setattr(backend.current_model, "config", config, raising = False)
     monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
