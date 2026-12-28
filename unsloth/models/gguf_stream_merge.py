@@ -445,10 +445,23 @@ def _dense_parameters(base):
         resident.close()
 
 
+# Only small weights (the routers of an MoE) are cast after the load, so no second pass over an embedding.
+_FP16_FINGERPRINT_ELEMENTS = 1 << 22
+
+
+def _fingerprints(p):
+    """Of `p`, and of the values left after a cast to float16, which rounds bf16 weights below 6e-5."""
+    found = (_tensor_fingerprint(p, p.dtype),)
+    if p.dtype == torch.bfloat16 and p.numel() <= _FP16_FINGERPRINT_ELEMENTS:
+        rounded = p.detach().to(torch.float16).to(torch.bfloat16)
+        if not torch.equal(rounded, p.detach()):
+            found += (_tensor_fingerprint(rounded, p.dtype),)
+    return found
+
+
 def dense_fingerprints(base):
     return {
-        name: (p.dtype, tuple(p.shape), _tensor_fingerprint(p, p.dtype))
-        for name, p in _dense_parameters(base)
+        name: (p.dtype, tuple(p.shape), _fingerprints(p)) for name, p in _dense_parameters(base)
     }
 
 
@@ -463,12 +476,11 @@ def _dense_edit(base):
         if name not in recorded:
             continue
         missing.discard(name)
-        dtype, shape, fingerprint = recorded[name]
+        dtype, shape, fingerprints = recorded[name]
         if tuple(parameter.shape) != shape:
             return name
-        if not _same_fingerprint(
-            _tensor_fingerprint(parameter, dtype, fingerprint[0]), fingerprint
-        ):
+        now = _tensor_fingerprint(parameter, dtype, fingerprints[0][0])
+        if not any(_same_fingerprint(now, known) for known in fingerprints):
             return name
     return next(iter(sorted(missing)), None)
 

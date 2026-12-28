@@ -1133,6 +1133,23 @@ def test_fingerprints_see_value_and_position_edits(method):
     assert not sm._same_fingerprint(sm._tensor_fingerprint(edited, torch.bfloat16, method), before)
 
 
+def test_a_cast_to_float16_after_the_load_is_not_an_edit():
+    """Gemma 4 MoE on a card without bf16: its routers are cast after the load, and float16 rounds tiny values."""
+    base = torch.nn.Module()
+    weight = torch.randn(16, 8).to(torch.bfloat16)
+    weight[0] *= 1e-6
+    base.router = torch.nn.Linear(8, 16, bias = False)
+    base.router.weight = torch.nn.Parameter(weight.clone())
+    base._unsloth_gguf_dense_fingerprints = sm.dense_fingerprints(base)
+    assert not torch.equal(weight.to(torch.float16).to(torch.bfloat16), weight)
+    assert sm._dense_edit(base) is None
+    for dtype in (torch.float16, torch.float32):
+        base.router.weight.data = base.router.weight.data.to(dtype)
+        assert sm._dense_edit(base) is None
+    base.router.weight.data[3, 4] += 1
+    assert sm._dense_edit(base) == "router.weight"
+
+
 def test_split_source_streams_to_the_unsplit_result(tmp_path):
     (tmp_path / "single").mkdir()
     (tmp_path / "split").mkdir()
