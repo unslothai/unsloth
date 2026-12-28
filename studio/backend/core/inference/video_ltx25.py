@@ -1819,6 +1819,8 @@ class Ltx25TextEncoderClient:
         if getattr(self, "_ready_error", None) is not None:
             # The worker sends its load error once.
             raise self._ready_error
+        if self.config.get("wait_for_server") and self._cmd is not None:
+            self._cmd.put({"type": "load"})
         try:
             msg = self._get(cancel, "loading the Gemma 4 encoder")
         except TextEncoderWorkerError as exc:
@@ -2387,6 +2389,22 @@ def _windows_memory_beside_worker(weights_mib: Optional[int]) -> dict:
     }
 
 
+def _waits_for_the_server(beside: dict, te_quant: Optional[str], device: str) -> bool:
+    """Where the GPU has its own memory the RAM is small: file views and copies of both processes may exceed what
+    Windows can promise."""
+    if not beside:
+        return False
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
+    from .windows_free_pages import _RESERVE_MIB
+
+    if rocm_windows_apu_own_free_bytes(device) is None:
+        return False
+    encoder_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9 / (1 << 20))
+    left = beside["windows_free_mib"] - beside["server_takes_mib"]
+    return left - 2 * encoder_mib - _WORKER_START_MIB < _RESERVE_MIB
+
+
 def start_text_encoder(
     *,
     repo: str,
@@ -2446,7 +2464,11 @@ def start_text_encoder(
     if share > 0:
         client.config["vram_reserve_share"] = share
     if resident:
-        client.config.update(_windows_memory_beside_worker(server_weights_mib))
+        beside = _windows_memory_beside_worker(server_weights_mib)
+        client.config.update(beside)
+        if _waits_for_the_server(beside, te_quant, device):
+            client.config["wait_for_server"] = True
+            logger.info("video.ltx25_te: the encoder loads after the video model (little RAM)")
     if bind_device:
         # by UUID: a spawned child may enumerate cards in another order
         client.config.update(bind_device = True, device_uuid = _cuda_device_uuid(device))

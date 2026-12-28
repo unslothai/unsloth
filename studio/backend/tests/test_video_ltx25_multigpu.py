@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pickle
+import queue
 import types
 
 import pytest
@@ -145,6 +146,44 @@ def test_the_worker_learns_what_the_server_takes_beside_it(
 
 
 _HANDED = ("windows_free_mib", "server_takes_mib")
+
+
+@pytest.mark.parametrize(
+    "free_mib, own, waits",
+    [
+        (77_000, 90 << 30, True),  # 32 GB of RAM beside 96 GB for the GPU
+        (250_000, 90 << 30, False),
+        (77_000, None, False),  # no memory of its own: as before
+    ],
+)
+def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
+    monkeypatch, free_mib, own, waits
+):
+    from core.inference import windows_free_pages
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (20_000, free_mib))
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: own)
+    monkeypatch.setattr(L, "ensure_text_encoder_sidecar", lambda: "/nonexistent/.venv_t5_510")
+    monkeypatch.setattr(L.Ltx25TextEncoderClient, "start", lambda self: None)
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    client = L.start_text_encoder(
+        repo = "Lightricks/LTX-2.5-Diffusers",
+        hf_token = None,
+        cache_dir = None,
+        local_files_only = True,
+        device = "cuda:0",
+        dtype = "bfloat16",
+        resident = True,
+        te_quant = "int8",
+        server_weights_mib = 50_000,
+    )
+    assert bool(client.config.get("wait_for_server")) == waits
+    client._cmd, client._resp = queue.Queue(), queue.Queue()
+    client._proc = types.SimpleNamespace(is_alive = lambda: True, exitcode = None)
+    client._resp.put({"type": "ready"})
+    client.wait_ready()
+    assert ([client._cmd.get_nowait()] if waits else []) == ([{"type": "load"}] if waits else [])
+    assert client._cmd.empty()
 
 
 def test_the_servers_share_is_the_plan_without_the_encoder():
