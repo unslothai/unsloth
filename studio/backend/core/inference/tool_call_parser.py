@@ -2706,12 +2706,19 @@ def parse_tool_calls_from_text(
     if calls:
         return calls
 
-    if allow_incomplete and _tool_healing._mend_call_tags(content)[2]:
-        return []
-
     # Only when tool_healing found nothing, so a strict-rejected call is not re-healed.
     fallback_content = content
     coverage = _tool_healing.marker_coverage(content)
+    if allow_incomplete:
+        # An unreadable call must not run in another reading either, up to its close tag.
+        _mended, moved, unread = _tool_healing._mend_call_tags(content)
+        end = 0
+        for start in sorted(_tool_healing._unmoved(moved, pos) for pos in unread):
+            if start >= end:
+                wrapped = content[:start].rstrip().endswith("<tool_call>")
+                close = content.find("</tool_call>" if wrapped else "</function>", start)
+                end = close if close >= 0 else len(content)
+                coverage.append((start, end))
     if coverage:
         chars = list(content)
         for cov_start, cov_end in coverage:

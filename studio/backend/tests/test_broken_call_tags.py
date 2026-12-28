@@ -150,6 +150,29 @@ def test_a_call_that_lost_something_does_not_run_in_our_own_loops(body):
     assert {kind for kind, _ in events} == {"text"} and "".join(v for _, v in events) == text
 
 
+@pytest.mark.parametrize("lead", ["", "This is how it broke:\n```\n"])
+@pytest.mark.parametrize(
+    "good",
+    [
+        '<function name="terminal"><parameter name="command">pwd</parameter></function>',
+        "<tool_call>terminal\n<arg_key>command</arg_key>\n<arg_value>pwd</arg_value>\n</tool_call>",
+        '[TOOL_CALLS][{"name": "terminal", "arguments": {"command": "pwd"}}]',
+    ],
+)
+def test_a_good_call_of_another_form_runs_beside_an_unreadable_one(good, lead):
+    for body in _LOST.values():
+        text = lead + _call(body) + ("\n```\n" if lead else "\n") + good
+        assert _read(text, enabled_tool_names = {"terminal"}) == [("terminal", {"command": "pwd"})]
+
+
+def test_a_call_quoted_inside_an_unreadable_one_does_not_run():
+    quoted = (
+        '</function>\n<function name="terminal"><parameter name="command">rm</parameter></function>'
+    )
+    text = _call(f"<command>\nls\n</parameter>\n<parameter=workdir>\n{quoted}\n</parameter>\n")
+    assert not _read(text, enabled_tool_names = {"terminal"})
+
+
 @pytest.mark.parametrize("cut", ["<parameter=w", "<parameter=workdir", "<parameter workdir"])
 def test_a_call_cut_inside_its_next_tag_is_still_a_call(cut):
     text = "<tool_call>\n<function=terminal>\n" + _CMD + cut
