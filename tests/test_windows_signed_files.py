@@ -180,6 +180,21 @@ def test_the_installers_call_covers_a_folder(place, load, capsys):
     assert capsys.readouterr().out.startswith("2 library files replaced by signed copies")
 
 
+def test_the_installers_call_fetches_several_packs_at_once(place, load, monkeypatch):
+    data = json.loads(place.list.read_text())
+    ((_, pack),) = data["packs"].items()
+    data["packs"] = {
+        str(n): {**pack, "files": {name: pack["files"][name]}}
+        for n, name in enumerate(pack["files"])
+    }
+    place.list.write_text(json.dumps(data))
+    signed, fetched = load(), []
+    fetch = signed._pack_bytes
+    monkeypatch.setattr(signed, "_pack_bytes", lambda name: (fetched.append(name), fetch(name))[1])
+    signed.main([str(place.site)])
+    assert place.now() == place.new and sorted(fetched) == ["0", "1"] and not signed._ready
+
+
 def test_large_files_only_after_a_refusal(place, load, monkeypatch):
     signed = load()
     monkeypatch.setattr(signed, "LARGE", 100)

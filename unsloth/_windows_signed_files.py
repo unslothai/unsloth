@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 LIST_URL = (
     "https://github.com/unslothai/unsloth/releases/download/Windows-signed-files/signed_files.json"
@@ -34,6 +35,7 @@ _lock = threading.RLock()
 _list = None
 _done = {}
 _failed = {}
+_ready = {}
 
 
 def smart_app_control_is_on():
@@ -184,19 +186,30 @@ def _write(path, raw):
             pass
 
 
-def _open_pack(name):
-    """The zip file of one pack, or None. A failed pack is asked for again after ten minutes."""
+def _pack_bytes(name):
+    """The checked zip file of one pack, or None. A failed pack is asked for again after ten minutes."""
     if time.monotonic() < _failed.get(name, 0.0) or _offline():
         return None
     pack = signed_list()["packs"][name]
+    if pack["size"] > LARGE and sys.stderr is not None:
+        print(
+            f"Unsloth: Windows refused a library. Fetching our signed copy ({pack['size'] / 1e6:.0f} MB), once.",
+            file = sys.stderr,
+            flush = True,
+        )
     try:
         raw = _fetch(pack["url"], pack["size"])
         if hashlib.sha256(raw).hexdigest() != pack["sha256"]:
             raise ValueError(f"{name}: wrong checksum")
-        return zipfile.ZipFile(io.BytesIO(raw))
+        return raw
     except Exception:
         _failed[name] = time.monotonic() + _ATTEMPT
         return None
+
+
+def _open_pack(name):
+    raw = _ready.pop(name, None) or _pack_bytes(name)
+    return zipfile.ZipFile(io.BytesIO(raw)) if raw else None
 
 
 def _stamp(path):
@@ -285,6 +298,13 @@ def main(folders):
     start, files = time.monotonic(), []
     for folder in folders:
         files.extend(path for path in native_files(folder) if os.path.getsize(path) <= LARGE)
+    try:
+        names = signed_list()["names"]
+        packs = {names.get(_sha256(path)) for path in files if is_unsigned(path)} - {None}
+        with ThreadPoolExecutor(6) as pool:
+            _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
+    except OSError:
+        pass
     changed = cover(files)
     left = sum(is_unsigned(path) for path in files)
     print(
