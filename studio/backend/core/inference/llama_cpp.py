@@ -17469,17 +17469,22 @@ def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launch timed on an R9700: DSpark drafts two tokens, two chats share one cache."""
-    return (
-        env.get("LLAMA_INKLING_DENSE_NMAX") == "8"
-        and _inkling2_small_steps(cmd, env)
-        and Path(last_flag_text(cmd, ("-m", "--model")) or "").name == _INKLING_HIP_W1_MODEL
-        and _extra_args_n_parallel(cmd, env) == 2
-        and _kv_unified_from_args(cmd, env = env)
-        and _extra_args_n_ubatch(cmd, env) in (None, 512)
-        and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
-        and _extra_args_spec_draft_n_max(cmd) == 2
-    )
+    slots = _extra_args_n_parallel(cmd, env)
+    if (
+        env.get("LLAMA_INKLING_DENSE_NMAX") != "8"
+        or not _inkling2_small_steps(cmd, env)
+        or Path(last_flag_text(cmd, ("-m", "--model")) or "").name != _INKLING_HIP_W1_MODEL
+        or slots not in (2, 4)
+        or not _kv_unified_from_args(cmd, env = env)
+        or _extra_args_n_ubatch(cmd, env) not in (None, 512)
+    ):
+        return False
+    if _args_run_a_draft_context(cmd, env):
+        return (
+            _accumulated_spec_types(cmd, env) == {"draft-dspark"}
+            and _extra_args_spec_draft_n_max(cmd) == 2
+        )
+    return slots == 4
 
 
 def _inkling2_16gb_prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17491,6 +17496,18 @@ def _inkling2_16gb_prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) 
         and _extra_args_n_parallel(cmd, env) == 2
         and _extra_args_n_ubatch(cmd, env) == 2048
         and not _args_run_a_draft_context(cmd, env)
+    )
+
+
+def _gemma4_26b_mtp_four_chats(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "")
+    return (
+        model == "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+        and _extra_args_n_parallel(cmd, env) == 4
+        and _extra_args_n_ubatch(cmd, env) == 1120
+        and _argv_fully_gpu_resident(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
     )
 
 
@@ -19274,7 +19291,7 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows: timed only with UD-Q4_K_XL, 8-bit K/V (16-bit: 0.64x).
+    # Windows: only UD-Q4_K_XL with 8-bit K/V (16-bit: 0.64x).
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -19282,7 +19299,8 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     ):
         return False
     return (
-        not _is_wsl()
+        model.startswith(_QWEN4_LONG_CTX_QUANTS)
+        and not _is_wsl()
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and not _moe_cache_on(cmd, env)
         and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
@@ -19587,6 +19605,20 @@ _PIN_OPT_INS = (
         gpu_only = True,
     ),
     *_QWEN4_VULKAN_ROOM_PINS,
+    _PinOptIn(
+        "GGML_ALLOC_PLANS",
+        "UNSLOTH_ALLOC_PLANS",
+        _GGML_BASE_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _gemma4_26b_mtp_four_chats,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (30 * 1024, 32 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+        sets = (("GGML_ALLOC_PLANS_COMPACT", "64"),),
+        markers = (b"GGML_ALLOC_PLANS_COMPACT",),
+    ),
     # MTP drafts read frequent tokens' rows in place: b13559 leaves out their copy beside a long context on 24 GB.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_VIEW",
@@ -20511,7 +20543,6 @@ _PIN_OPT_INS = (
         value = "8",
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
-    # R9700: 1.05x per step after a 16K prompt.
     _PinOptIn(
         "GGML_HIP_FA_STEP_SKIP",
         "UNSLOTH_HIP_FA_STEP_SKIP",
