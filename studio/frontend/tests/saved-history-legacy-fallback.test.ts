@@ -14,6 +14,7 @@ type Storage = {
     messages: MessageRecord[];
     fromBackend: boolean;
     backendMessages?: MessageRecord[];
+    revision?: number;
   }>;
 };
 
@@ -38,7 +39,10 @@ const legacyRow: MessageRecord = {
 
 function loadStorage(backend: {
   getChatThread: () => Promise<unknown>;
-  listChatMessages: () => Promise<MessageRecord[]>;
+  listChatMessages: (
+    threadId: string,
+    options: { onRevision?: (revision: number) => void },
+  ) => Promise<MessageRecord[]>;
 }, legacy: MessageRecord[] = [legacyRow]): Storage {
   return loadWithStubs<Storage>(
     new URL(
@@ -140,4 +144,21 @@ test("an empty list with a failed thread lookup still reports the deletion", asy
   assert.equal(fromBackend, true);
   assert.deepEqual(messages, []);
   assert.deepEqual(backendMessages, []);
+});
+
+test("only a read of the server's rows alone carries their revision", async () => {
+  const backend = {
+    getChatThread: async () => ({ id: "thread-1" }),
+    listChatMessages: async (
+      _threadId: string,
+      options: { onRevision?: (revision: number) => void },
+    ) => {
+      options.onRevision?.(7);
+      return [legacyRow];
+    },
+  };
+  const alone = await loadStorage(backend, []).readStoredChatMessages("thread-1");
+  assert.equal(alone.revision, 7);
+  const merged = await loadStorage(backend).readStoredChatMessages("thread-1");
+  assert.equal(merged.revision, undefined);
 });
