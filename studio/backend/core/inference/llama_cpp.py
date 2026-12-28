@@ -18035,6 +18035,27 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
+def _qwen4_long_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return (
+        not _is_wsl()
+        and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _qwen4_prompts_from_ram_24gb(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-dflash"}
+        and ctx.isdigit()
+        and int(ctx) > _CARD24_DFLASH_MIN_CTX
+    )
+
+
+def _qwen4_pool_range_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # With 16-bit K/V Studio sets LLAMA_QSA_COMPACT_INDEXER, which has the same short mask.
+    return _qwen4_long_prompts_24gb(cmd, env) and _effective_main_cache_types(cmd, env) == (
+        "q8_0",
+        "q8_0",
+    )
+
+
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     need = _prompts_from_ram(cmd, env)
     try:
@@ -20909,6 +20930,32 @@ _PIN_OPT_INS = (
         None,
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
+    ),
+    # The CPU work between two prompt groups is done ahead or not at all. RTX 4090, 32K and 60K prompts: 1.07x and
+    # 1.08x on a free card; with 8-bit K/V beside a desktop 1.08x and 1.13x, both rows together.
+    _PinOptIn(
+        "LLAMA_ROWS_AHEAD",
+        "UNSLOTH_ROWS_AHEAD",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_long_prompts_24gb,
+        host = _x86_64_linux,
+        free_mib = _QWEN4_4090_FREE_MIB,
+        cuda_sms = frozenset({89}),
+        sets = (("LLAMA_MOE_PROMPT_KEEP", "2"), ("LLAMA_KQ_MASK_FAST", "1")),
+        # Older builds could give one chat the rows of another.
+        markers = (b"never shared by two chats",),
+    ),
+    _PinOptIn(
+        "LLAMA_QSA_PROMPT_RANGE",
+        "UNSLOTH_QSA_PROMPT_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_ROWS_AHEAD",),
+        when = _qwen4_pool_range_24gb,
+        host = _x86_64_linux,
+        free_mib = _QWEN4_4090_FREE_MIB,
+        cuda_sms = frozenset({89}),
     ),
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts

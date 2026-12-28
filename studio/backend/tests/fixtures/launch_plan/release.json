@@ -1872,6 +1872,7 @@
 "idle save: whole buffers count against --cache-ram, states that are split over devices are read in whole rows (LLAMA_SERVER_IDLE_SAVE)",
 "n_cmpl = %d needs %d recurrent state rows in parallel; this server keeps %d (--kv-resident-seqs %d), so use n_cmpl <= %d",
 "no recurrent state row is free: the saved chat is loaded when the request starts",
+"slot %12.*s: id %2d | task %d | restored %zu context checkpoint(s) from '%s'",
 "srv  %12.*s: [mtmd] estimated worst-case memory usage of mmproj is %.2f MiB (took %.2f ms)"
 ]
 },
@@ -1915,6 +1916,7 @@
 "%s: KV lend: MoE cache kept (LLAMA_KV_LEND_KEEP): %zu of %zu experts stay, %zu moved on the device, %.2f MiB lent back for a moment, %.2f -> %.2f MiB free, %.1f ms cache + %.1f ms KV + %.1f ms reserve",
 "%s: NemoChonk GDP layers roll back rejected drafts in place",
 "%s: NemoChonk MTP draft context keeps its indexer cache",
+"%s: the rows of %s'%s' are gathered ahead of the ubatches, %.2f MiB of pinned memory for each, never shared by two chats (LLAMA_ROWS_AHEAD)",
 "GGML_SCHED_PREFETCH_EXPERTS",
 "GGML_SCHED_PREFETCH_MIN_BATCH",
 "LLAMA_ATTN_ROT_DISABLE",

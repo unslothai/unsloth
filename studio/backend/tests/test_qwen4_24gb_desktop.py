@@ -78,7 +78,14 @@ def test_what_the_user_set_stays(plans):
 
 
 def test_wsl2_keeps_the_settings_of_a_free_card(plans):
-    assert _env(plans["4090_wsl_free"]) == _env(plans["4090_22600"])
+    ahead = {
+        "LLAMA_ROWS_AHEAD",
+        "LLAMA_MOE_PROMPT_KEEP",
+        "LLAMA_KQ_MASK_FAST",
+        "LLAMA_QSA_PROMPT_RANGE",
+    }
+    linux = {k: v for k, v in _env(plans["4090_22600"]).items() if k not in ahead}
+    assert _env(plans["4090_wsl_free"]) == linux  # those four were not timed in WSL2
 
 
 @pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
