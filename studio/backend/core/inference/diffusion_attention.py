@@ -532,7 +532,7 @@ def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str
         full = _CUDA_SDPA_CHILD_FULL.get((index, name))
         if full is not None and time.monotonic() - full[0] < _ROCM_PROBE_RETRY_S:
             return full[1]
-        env = utf8_child_env(child_env_without_native_path_secret())
+        env = child_env_without_native_path_secret()
         backend = str(Path(__file__).resolve().parents[2])
         env["PYTHONPATH"] = os.pathsep.join(filter(None, (backend, env.get("PYTHONPATH"))))
         try:
@@ -543,7 +543,7 @@ def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str
                 encoding = "utf-8",
                 errors = "replace",
                 timeout = 60,
-                env = env,
+                env = utf8_child_env(env),
                 **windows_hidden_subprocess_kwargs(),
             )
             replies = [
