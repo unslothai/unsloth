@@ -372,28 +372,6 @@ def reprompt_to_act_message(tool_hint: str) -> str:
     return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
 
-_CALL_ENDS = ("</tool_call>", "</function>", "<tool_call|>")
-UNREAD_CALL_MESSAGE = (
-    "Your last tool call was not run: its tags were damaged, so it could not be read. "
-    "If it is still needed, write the whole call again."
-)
-# In a row; the count starts again after a tool has run.
-MAX_UNREAD_CALLS = 3
-
-
-def unread_call(text: str) -> str:
-    """For a reply no call was read from: its words outside the thought if it closes with a call, not an example."""
-    text = text.rpartition("</think>")[2].strip()
-    if (
-        not text.endswith(_CALL_ENDS)
-        or "<think>" in text
-        or not any(sig in text for sig in ("<tool_call>", "<|tool_call>", "<function"))
-        or _tool_healing._in_code(_tool_healing._code_spans(text), len(text) - 1)
-    ):
-        return ""
-    return text
-
-
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
 _LENGTH_PROGRESS_TAIL_CHARS = 600
 
@@ -472,7 +450,7 @@ def continue_after_length_message() -> str:
 
 _NOTICE = re.compile(
     rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\S+(?:(?: or|,) \S+)*){re.escape(_ACT_CLOSES)}"
-    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(UNREAD_CALL_MESSAGE)}|{re.escape(continue_after_length_message())})\s*\Z"
+    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
     r"|\A\d+ more tool call\(s\) in this batch were not executed because [^\n]* you did not receive\.\Z",
 )
 
@@ -480,7 +458,6 @@ _NOTICE = re.compile(
 _NOTICE_ENDS = (
     _ACT_CLOSES,
     BUDGET_EXHAUSTED_NUDGE,
-    UNREAD_CALL_MESSAGE,
     continue_after_length_message(),
     " you did not receive.",
 )
@@ -2709,16 +2686,6 @@ def parse_tool_calls_from_text(
     # Only when tool_healing found nothing, so a strict-rejected call is not re-healed.
     fallback_content = content
     coverage = _tool_healing.marker_coverage(content)
-    if allow_incomplete:
-        # An unreadable call must not run in another reading either, up to its close tag.
-        _mended, moved, unread = _tool_healing._mend_call_tags(content)
-        end = 0
-        for start in sorted(_tool_healing._unmoved(moved, pos) for pos in unread):
-            if start >= end:
-                wrapped = content[:start].rstrip().endswith("<tool_call>")
-                close = content.find("</tool_call>" if wrapped else "</function>", start)
-                end = close if close >= 0 else len(content)
-                coverage.append((start, end))
     if coverage:
         chars = list(content)
         for cov_start, cov_end in coverage:

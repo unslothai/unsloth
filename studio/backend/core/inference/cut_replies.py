@@ -163,7 +163,6 @@ class CutReplies:
         self.drops_last = False
         # The calls of a reply that is only calls Studio does not run.
         self.unrun: list[str] = []
-        self.extra_steps = 0
         self._per_token = 0.0
         self._refused = False
         self._schemas: dict = {}
@@ -199,7 +198,7 @@ class CutReplies:
     def steps(self, count: int) -> Iterator[int]:
         """The rest of a cut reply is no step of its own, nor is a card."""
         step = 0
-        while step < count + self.extra_steps:
+        while step < count:
             yield step
             step += not (self.text or self.stopped or self.unrun)
 
