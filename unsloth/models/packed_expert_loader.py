@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
+import functools
 import inspect
 import math
 import os
@@ -707,12 +708,23 @@ def _checkpoint_formats(checkpoint_files):
 
 def _transformers_joins_experts(model, stack) -> bool:
     """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
+    if not _transformers_scales_experts():
+        return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         found = _converter_order(get_model_conversion_mapping(model), stack)
     except Exception:
         return True
     return found is None or found[1] is not None
+
+
+def _transformers_scales_experts() -> bool:
+    """Before 5.13 transformers joins the bare FP8 codes without their scales; 5.13 and 5.14 fail for models without
+    a base prefix."""
+    import transformers
+    from packaging.version import Version
+
+    return Version(transformers.__version__).release >= (5, 15)
 
 
 def _before_loading(
@@ -746,8 +758,8 @@ def _before_loading(
         if not joins:
             raise _ExpertsWouldBeRandom(
                 "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
-                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
-                "load the whole model on the CPU."
+                "from this checkpoint: they would be random, or wrong before transformers 5.15. Use a device_map that "
+                "keeps the experts on the GPU, or load the whole model on the CPU."
             )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
@@ -880,6 +892,26 @@ def _filter_conversions(quantizer, conversions):
 _INSTALLED = False
 
 
+def _ask_quantizer_for_conversions():
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(
+        model,
+        key_mapping = None,
+        hf_quantizer = None,
+        *args,
+        **kwargs,
+    ):
+        conversions = mapping(model, key_mapping, hf_quantizer, *args, **kwargs)
+        ask = getattr(hf_quantizer, "update_weight_conversions", None)
+        return conversions if ask is None else ask(conversions)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+
+
 def install_packed_expert_loading() -> bool:
     """Patch the compressed-tensors quantizer (transformers 5 weight converters only); idempotent."""
     global _INSTALLED
@@ -898,7 +930,9 @@ def install_packed_expert_loading() -> bool:
     after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
     update = getattr(CompressedTensorsHfQuantizer, "update_weight_conversions", None)
     if update is None:
-        return False
+        # transformers before 5.8 never asks the quantizer.
+        update = lambda self, conversions, *args, **kwargs: conversions
+        _ask_quantizer_for_conversions()
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
