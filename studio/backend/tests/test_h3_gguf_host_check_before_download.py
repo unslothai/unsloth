@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import platform as host_platform
 import types
 
@@ -29,6 +30,9 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
 from utils import host_memory
 
 from ._sparse_file import extend_sparse
+
+with contextlib.suppress(ImportError):
+    import torch  # noqa: F401 -- its first import must see the real platform
 
 GIB = 1024**3
 REPO = "unsloth/MiniMax-H3-GGUF"
@@ -250,22 +254,68 @@ def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
     assert v.h3_gguf_host_shortfall(REPO, Q3)
 
 
-@pytest.mark.parametrize("shares_ram, refused", [(False, False), (True, True), (None, True)])
-def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_ram, refused):
+RADEONS = [
+    (False, "gfx1201", True),
+    (True, "gfx1151", True),
+    (True, "gfx1103", False),
+    (True, "gfx1150", False),
+    (None, "gfx1151", False),
+]
+
+
+def _radeon(monkeypatch, shares_ram, arch):
+    import torch
+
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    props = types.SimpleNamespace(name = "AMD Radeon Graphics", gcnArchName = arch)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+
+
+@pytest.mark.parametrize("shares_ram, arch, maps", RADEONS)
+def test_a_radeon_that_reads_from_the_disk_is_not_refused(
+    host, monkeypatch, shares_ram, arch, maps
+):
+    refused = not maps
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
     monkeypatch.setattr("sys.platform", "linux")
-    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    _radeon(monkeypatch, shares_ram, arch)
     host(backend = "rocm", total = 31.2, available = 27.0)
     plan = _plan()
     assert ("incompatible_reason" in plan) == refused
     assert ("from the disk" in plan.get("memory_notice", "")) != refused
     assert bool(v.h3_gguf_host_shortfall(REPO, Q3)) == refused
+    # The load needs 9 GiB free and does not count the GiB that Studio itself holds.
+    for available in (9.0, 8.5):
+        host(backend = "rocm", total = 31.2, available = available)
+        short = refused or (shares_ram is True and available < 9)
+        assert bool(v.h3_gguf_host_shortfall(REPO, Q3)) == short
+    # Only the Vulkan engine leaves them on the disk.
+    monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: "rocm")
+    monkeypatch.setattr(sd_cpp_backend, "h3_gpu_build_expected", lambda *a: True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+
+
+@pytest.mark.parametrize(
+    "available, maps, told", [(27, True, True), (8, True, False), (27, False, False)]
+)
+def test_a_radeon_under_a_processor_only_torch_is_told_and_never_refused(
+    host, monkeypatch, available, maps, told
+):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **k: True)
+    monkeypatch.setattr(v, "_h3_radeon_maps_from_disk", lambda: maps)
+    host(backend = "cpu", total = 31.2, available = available)
+    plan = _plan()
+    assert ("can take very long" in plan.get("memory_notice", "")) == told
+    assert "incompatible_reason" not in plan and v.h3_gguf_host_shortfall(REPO, Q3) is None
+    host(backend = "cpu", total = 63.0, available = 60.0)
+    assert "memory_notice" not in _plan()
 
 
 @pytest.mark.parametrize(
     "visible_gib, driver_gib, shares_ram, answer",
     [
-        ((16,), 16, True, "refused"),
+        ((16,), 16, True, "from disk"),
         ((16,), 48, True, None),  # the chip's GPU may also use RAM: Auto renders resident
         ((16,), 16, False, "from disk"),
         ((48,), 48, False, None),  # Auto renders resident
@@ -292,7 +342,7 @@ def test_a_radeon_only_torch_can_read_is_judged_too(
         "get_device_properties",
         lambda i: types.SimpleNamespace(
             name = "Radeon",
-            total_memory = visible_gib[i] * GIB,
+            total_memory = visible_gib[0 if i == "cuda" else i] * GIB,
             gcnArchName = "gfx1151" if shares_ram else "gfx1200",
         ),
     )
@@ -306,8 +356,10 @@ def test_a_radeon_only_torch_can_read_is_judged_too(
     assert v.h3_gguf_host_fit(REPO, Q3) is None
 
 
-@pytest.mark.parametrize("shares_ram, maps", [(False, True), (True, False), (None, False)])
-def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, shares_ram, maps):
+@pytest.mark.parametrize("shares_ram, arch, maps", RADEONS)
+def test_the_advice_names_the_gguf_on_a_radeon_that_reads_from_the_disk(
+    monkeypatch, shares_ram, arch, maps
+):
     import torch
 
     monkeypatch.delenv(SD_CPP_MMAP_ENV, raising = False)
@@ -316,8 +368,13 @@ def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: None)
     monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: False)
-    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    _radeon(monkeypatch, shares_ram, arch)
     assert h3._h3_gguf_maps_from_disk(12 * GIB) is maps
+    assert h3._h3_gguf_maps_from_disk(8 * GIB) is (shares_ram is False)
+    # Swap does not count: the load would refuse 8 GiB of RAM.
+    monkeypatch.setattr(h3, "_h3_gguf_fits_a_gpu", lambda: False)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (8 * GIB, 8 * GIB))
+    assert ("from disk" in h3.h3_gguf_host_advice(16 * GIB)) is (shares_ram is False)
 
 
 def _mac(host, total, available, **room):
