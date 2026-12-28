@@ -338,10 +338,15 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     chunks = []
     have = 0
     from core.inference.audio_inputs import default_audio_stream
+    from utils.media_tracks import UnreadableTrack
 
     with open_clip(av, path) as container:
+        try:
+            track = default_audio_stream(container)
+        except UnreadableTrack as exc:
+            raise UnreadableTrack(f"{Path(path).name}: {exc}") from exc
         # Decoding past the training window can fail on unused damage.
-        for frame in container.decode(default_audio_stream(container)):
+        for frame in container.decode(track):
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
                 chunks.append(block)

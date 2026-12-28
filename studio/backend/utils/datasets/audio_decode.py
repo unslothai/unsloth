@@ -121,6 +121,9 @@ def _read_mono(source: Any, stream_index: Optional[int] = None) -> "tuple[Any, i
         try:
             return _decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error

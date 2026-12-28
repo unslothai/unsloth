@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from utils.media_tracks import picture_track, sound_track
+from utils.media_tracks import UNREADABLE_SOUND, picture_track, sound_track
 
 av = pytest.importorskip("av")
 np = pytest.importorskip("numpy")
@@ -33,10 +34,12 @@ READERS = {
     "waveform": "import io; from core.inference import audio_peaks as m; print('READ', len(m._decoded_peaks(io.BytesIO(blob))))",
     "training_clip": "from core.training import diffusion_h3_clips as m; "
     "print('READ', len(m.decode_clip(path, num_frames = 22, width = 64, height = 64)[0]))",
+    "thumbnail": "from core.inference import video_gallery as m; from pathlib import Path; "
+    "print('READ', len(m.first_frame_webp(Path(path))))",
     "training": "from core.training import diffusion_h3_trainer as m; print('READ', m._hdr_key(path), "
     "m._dataset_canvas(path, 768))",
 }
-PICTURE = ("h3_video", "continue", "restyle", "documents", "training", "training_clip")
+PICTURE = ("h3_video", "continue", "restyle", "documents", "thumbnail", "training", "training_clip")
 SOUND = ("h3_video", "h3_sound", "upload", "dictation", "dataset", "waveform", "training_clip")
 
 
@@ -137,6 +140,7 @@ def test_sound_without_any_decoder_is_refused(tmp_path):
             code,
             text[-400:],
         )
+        assert reader != "training_clip" or "ac4.mov: " in text.splitlines()[-1]
 
 
 def test_a_track_asked_for_by_number_is_refused(iphone):
@@ -147,6 +151,23 @@ def test_a_track_asked_for_by_number_is_refused(iphone):
     assert len(_decode_with_av(iphone, good)[0])
     with pytest.raises(ValueError, match = "cannot read the sound"):
         _decode_with_av(iphone, spatial)
+
+
+def test_a_data_set_names_the_file_and_not_its_folder(tmp_path, monkeypatch):
+    from utils.datasets import audio_decode
+
+    def refuse(source, **_kwargs):
+        raise RuntimeError(f"Error opening {source!r}: Format not recognised.")
+
+    monkeypatch.setitem(sys.modules, "soundfile", SimpleNamespace(read = refuse))
+    path = _movie(tmp_path / "ac4.mov", [("stereo", 128000)])
+    _retag(path, (b"mp4a", b"ac-4"), (b"esds", b"free"), sound = True)
+    with pytest.raises(ValueError) as from_path:
+        audio_decode._read_mono(str(path))
+    assert str(from_path.value) == f"ac4.mov: {UNREADABLE_SOUND}"
+    with pytest.raises(ValueError) as from_bytes:
+        audio_decode._read_mono(io.BytesIO(path.read_bytes()))
+    assert str(from_bytes.value) == UNREADABLE_SOUND
 
 
 def _track(codec, disposition = 0):
