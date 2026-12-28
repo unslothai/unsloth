@@ -104,7 +104,12 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
     if (pendingClose && status === "idle") changeSplit(useChatRuntimeStore.getState(), null);
   }, [pendingClose, status]);
   useEffect(() => {
-    const close = () => setPendingClose(!changeSplit(useChatRuntimeStore.getState(), null));
+    const close = () => {
+      const state = useChatSplitStore.getState();
+      if (state.split?.threadId !== threadId) return;
+      state.cancelParked?.();
+      setPendingClose(!changeSplit(useChatRuntimeStore.getState(), null));
+    };
     let revision = 0;
     const stop = subscribeChatHistoryUpdated(async ({ thread, coalesce, savedMessageThreadId }) => {
       if (thread ? thread.id !== threadId : coalesce || savedMessageThreadId) return;

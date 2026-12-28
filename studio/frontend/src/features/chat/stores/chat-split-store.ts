@@ -28,7 +28,7 @@ type ChatSplitState = {
   dragging: boolean;
   runtimeRunning: boolean;
   mirroredThreadId: string | null;
-  parked: boolean;
+  cancelParked: (() => void) | null;
 };
 
 export const useChatSplitStore = create<ChatSplitState>(() => ({
@@ -37,7 +37,7 @@ export const useChatSplitStore = create<ChatSplitState>(() => ({
   dragging: false,
   runtimeRunning: false,
   mirroredThreadId: null,
-  parked: false,
+  cancelParked: null,
 }));
 
 export function mainThreadId(
@@ -81,7 +81,7 @@ export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
   const id = state.split?.threadId;
   if (
     id &&
-    (state.parked ||
+    (state.cancelParked ||
       state.runtimeRunning ||
       runtime.runningByThreadId[id] ||
       groupRoundPending(id) ||

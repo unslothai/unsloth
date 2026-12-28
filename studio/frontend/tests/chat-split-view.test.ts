@@ -70,10 +70,10 @@ test("a split cannot close or switch chats between group replies", () => {
 test("a parked send keeps the split open until cancelled or dispatched", () => {
   const store = runtime("A");
   changeSplit(store, chat("B"));
-  useChatSplitStore.setState({ parked: true });
+  useChatSplitStore.setState({ cancelParked: () => assert.fail("ordinary close cancelled the send") });
   assert.equal(changeSplit(store, null), false);
   assert.equal(changeSplit(store, chat("C")), false);
-  useChatSplitStore.setState({ parked: false });
+  useChatSplitStore.setState({ cancelParked: null });
   assert.equal(changeSplit(store, null), true);
 });
 
@@ -442,7 +442,13 @@ test("bulk history updates close an archived pane but stale reads cannot replace
   assert.equal(useChatSplitStore.getState().split?.title, "Renamed");
   await update({ thread: { id: "B", sleepUntil: Date.now() - 1000 } });
   assert.equal(useChatSplitStore.getState().split?.threadId, "B");
+  let cancelled = false;
+  useChatSplitStore.setState({ cancelParked() {
+    cancelled = true;
+    useChatSplitStore.setState({ cancelParked: null });
+  } });
   await update({});
+  assert.equal(cancelled, true);
   assert.equal(useChatSplitStore.getState().split, null);
   for (const target of [{ sleepUntil: Date.now() + 60_000 }, { sleepEvent: "run" }]) {
     changeSplit(store, split);

@@ -4732,6 +4732,11 @@ const Composer: FC<{
         (event as CustomEvent<PromptQueueStopEventDetail>).detail ?? {};
       const state = aui.threadListItem().getState();
       const aliases = compactIds([state.id, state.remoteId, referenceThreadId]);
+      if (!detail.localOnly && !detail.temporaryOnly &&
+          (!detail.threadIds || detail.threadIds.some((id) => aliases.includes(id)))) {
+        focusSubmit.current = null;
+        cancelHeldSend();
+      }
       cancelPendingPromptQueueFactoriesForStop(
         promptQueueStartPendingRef.current,
         aliases,
@@ -4754,15 +4759,15 @@ const Composer: FC<{
         cancelPendingQueueFactories,
       );
     };
-  }, [aui, referenceThreadId]);
+  }, [aui, referenceThreadId, cancelHeldSend]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
   const parkedRun = useBoundRun(referenceThreadId, composerIdentity);
   useLayoutEffect(() => {
     if (!savedSplit || !pendingSend) return;
-    useChatSplitStore.setState({ parked: true });
-    return () => useChatSplitStore.setState({ parked: false });
-  }, [savedSplit, pendingSend]);
+    useChatSplitStore.setState({ cancelParked: cancelHeldSend });
+    return () => useChatSplitStore.setState({ cancelParked: null });
+  }, [savedSplit, pendingSend, cancelHeldSend]);
   useEffect(() => {
     if (!threadIsRunning && !preStreamRunActive) parkedRun.release();
   }, [threadIsRunning, preStreamRunActive, parkedRun]);

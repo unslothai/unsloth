@@ -28,7 +28,7 @@ export function useSplitPaneStatus(
     threadId ? Boolean(state.runningByThreadId[threadId]) : false,
   );
   const running = useChatSplitStore(
-    (state) => state.split?.threadId === threadId && (state.runtimeRunning || state.parked),
+    (state) => state.split?.threadId === threadId && (state.runtimeRunning || state.cancelParked !== null),
   );
   const starting = useSyncExternalStore(subscribePreStreamRunReservations, () =>
     Boolean(threadId && hasPreStreamRunReservation([threadId])),
