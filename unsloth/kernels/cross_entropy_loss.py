@@ -12,9 +12,10 @@ from .utils import (
     triton_tanh,
     triton_cast,
     torch_gpu_device,
-    is_cdna,
+    _hip_warp_settings_at,
     max_num_warps,
 )
+from ..device_type import is_hip
 from .rope_embedding import _eviction_hints_ok
 from ..rocm_build import is_rocm_torch
 from transformers.models.llama.modeling_llama import logger
@@ -357,9 +358,12 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
         num_warps: int
         if n_chunks == 1:
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
-            if is_cdna(device):
-                num_warps = num_warps // 2
-            num_warps = min(num_warps, max_num_warps(device))
+            if is_hip():
+                cdna, limit = _hip_warp_settings_at(device.index)
+                if cdna:
+                    num_warps = num_warps // 2
+                if num_warps > limit:
+                    num_warps = limit
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
 
             with torch_gpu_device(device):

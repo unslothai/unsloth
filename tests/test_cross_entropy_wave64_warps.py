@@ -93,13 +93,17 @@ def test_mixed_wave_sizes(order, vocab, monkeypatch, clear_warp_cache):
 
 
 def test_mixed_targets_in_one_graph(monkeypatch, clear_warp_cache):
-    _fake_targets(monkeypatch, True, [32, 64])
+    probes = _fake_targets(monkeypatch, True, [32, 64])
 
     @torch.compile(backend = "eager", fullgraph = True)
     def limits(x):
-        return x + utils_mod.max_num_warps(0), x + utils_mod.max_num_warps(1)
+        cdna, limit = ce_mod._hip_warp_settings_at(1)
+        return x + utils_mod.max_num_warps(0), x + limit, x + int(cdna)
 
-    assert limits(torch.tensor(0)) == (32, 16)
+    assert limits(torch.tensor(0)) == (32, 16, 1)
+    traced = len(probes)
+    assert limits(torch.tensor(1)) == (33, 17, 2)
+    assert len(probes) == traced
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA or ROCm")

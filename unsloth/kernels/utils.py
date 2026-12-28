@@ -88,32 +88,29 @@ _assume_constant_result = getattr(torch.compiler, "assume_constant_result", None
 
 @functools.cache
 @_assume_constant_result
-def _hip_target_at(index):
+def _hip_warp_settings_at(index):
     # Dynamo guards the tensor's device index but cannot trace the driver query.
     try:
         with torch.cuda.device(index):
             target = triton.runtime.driver.active.get_current_target()
-            return target.arch, target.warp_size
+            cdna = target.arch in ("gfx940", "gfx941", "gfx942", "gfx950")
+            return cdna, 32 if target.warp_size == 32 else 16
     except Exception:
-        return None, None
+        # An unknown target may be wave64 (1024 threads per block).
+        return False, 16
 
 
-def _hip_target(device):
+def _hip_warp_settings(device):
     if isinstance(device, str):
         device = torch.device(device)
     index = getattr(device, "index", device)
     if index is None:
         index = torch.cuda.current_device()
-    return _hip_target_at(index)
+    return _hip_warp_settings_at(index)
 
 
 def is_cdna(device = None):
-    return is_hip() and _hip_target(device)[0] in (
-        "gfx940",
-        "gfx941",
-        "gfx942",
-        "gfx950",  # CDNA4 (MI350/MI355X)
-    )
+    return is_hip() and _hip_warp_settings(device)[0]
 
 
 @functools.lru_cache(1)
@@ -143,13 +140,10 @@ def is_rdna():
 
 
 def max_num_warps(device = None):
-    if not is_hip():
-        return 32
-    # 1024 threads per block. An unknown target may be wave64.
-    return 32 if _hip_target(device)[1] == 32 else 16
+    return _hip_warp_settings(device)[1] if is_hip() else 32
 
 
-is_cdna.cache_clear = max_num_warps.cache_clear = _hip_target_at.cache_clear
+is_cdna.cache_clear = max_num_warps.cache_clear = _hip_warp_settings_at.cache_clear
 
 
 def calculate_settings(
