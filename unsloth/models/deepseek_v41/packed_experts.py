@@ -34,6 +34,20 @@ def zoo_saves_mxfp4_dense():
     return False
 
 
+def stack_put_on_disk(blocks, scales):
+    """(DiskRef of the blocks or None, the scales): offload_layers may have spilled either while loading."""
+    if all(getattr(p, "_unsloth_disk", None) is None for p in (blocks, scales)):
+        return None, scales.data
+    from unsloth_zoo import block_swap_disk as disk
+
+    blocks_ref, ref = disk.disk_ref(blocks), disk.disk_ref(scales)
+    if ref is None:
+        return blocks_ref, scales.data
+    # Block swap reads only the blocks from disk and keeps the scales on the card.
+    data, _owner = disk.read_bytes(ref.store, ref.offset, ref.nbytes)
+    return blocks_ref, data.view(ref.dtype).view(ref.shape).to(scales.device, copy = True)
+
+
 def packed_experts_state_dict_hook(module, state_dict, prefix, local_metadata):
     # Saves a packed stack as blocks + scales, what convert.py writes.
     for name in ("gate_up", "down"):

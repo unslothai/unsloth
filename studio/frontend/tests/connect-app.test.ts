@@ -21,6 +21,6 @@ test("connect_app is offered with apps on, or once the user asks for one", () =>
 });
 
 test("a suggested server never connects by itself", () => {
-  const box = readSrc("features/connectors/add-box.tsx");
-  assert.match(box, /if \(started\.current \|\| suggested \|\|/);
+  const card = readSrc("features/connectors/draft-card.tsx");
+  assert.match(card, /suggested \? suggestedConfig\(draft\)/);
 });

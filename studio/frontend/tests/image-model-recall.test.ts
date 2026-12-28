@@ -14,6 +14,7 @@ import {
   rememberImageModel,
 } from "../src/features/images/image-model-recall.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
+import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const { storage } = installLocalStorageFake();
@@ -45,7 +46,7 @@ test("recalling a quantized model carries the selected adapters into its load", 
       "\nreturn { handleGenerateWithRecall, currentLoadAdvanced };",
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   );
-  const recall = (overrides: Record<string, unknown>) => {
+  const recall = (overrides: Record<string, unknown>, restored?: [recipe: object, made: object]) => {
     const loads: unknown[][] = [];
     const scope = {
       useCallback: (fn: unknown) => fn,
@@ -92,6 +93,8 @@ test("recalling a quantized model carries the selected adapters into its load", 
       },
       ...overrides,
     };
+    Object.assign(scope, restoredPrecisionOver(scope));
+    if (restored) (scope as unknown as { showPrecisionOf: (...args: object[]) => void }).showPrecisionOf(...restored);
     const callbacks = new Function(...Object.keys(scope), outputText)(
       ...Object.values(scope),
     );
@@ -123,6 +126,7 @@ test("recalling a quantized model carries the selected adapters into its load", 
     assert.deepEqual(loads[0][1], {
       kind: model.kind,
       filename: model.filename,
+      displayRepoId: undefined,
     });
     const advanced = loads[0][2] as
       | {
@@ -149,6 +153,28 @@ test("recalling a quantized model carries the selected adapters into its load", 
   });
   await callbacks.handleGenerateWithRecall();
   assert.equal((loads[0][2] as { family_override?: string }).family_override, "flux.1");
+
+  const after = recall({ rememberedModel: { repoId: "org/mine", kind: "pipeline" } }, [
+    { model: "org/a-GGUF", model_kind: "gguf", gguf_filename: "a-Q4_K_M.gguf" },
+    { transformerQuant: "none", textEncoderQuant: "none" },
+  ]);
+  assert.equal(after.scope.transformerQuant, "none");
+  await after.callbacks.handleGenerateWithRecall();
+  const sent = after.loads[0][2] as { transformer_quant?: string; text_encoder_quant?: string };
+  assert.deepEqual([sent.transformer_quant, sent.text_encoder_quant], [undefined, undefined]);
+
+  const engaged = source.match(/function withEngagedFamily\([\s\S]*?\n\}\n/)![0];
+  const { outputText: engagedText } = ts.transpileModule(`${engaged}return withEngagedFamily;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const withEngagedFamily = new Function("explicitFamily", "resolvedFamilyOverrideSelection", engagedText)(explicitFamily, () => null);
+  const folder = "/cache/models--org--own/snapshots/abc";
+  rememberImageModel(withEngagedFamily({ repoId: folder, kind: "pipeline" }, { display_repo_id: "org/own" }));
+  const own = recall({ rememberedModel: readImageModel() }, [
+    { model: "org/own", model_kind: "pipeline" },
+    { transformerQuant: "fp8", textEncoderQuant: "none" },
+  ]);
+  await own.callbacks.handleGenerateWithRecall();
+  assert.equal((own.loads[0][1] as { displayRepoId?: string }).displayRepoId, "org/own");
+  assert.equal((own.loads[0][2] as { transformer_quant?: string }).transformer_quant, "fp8");
 
   // A recalled build loads with its own encoder / VAE files, never the live fields.
   type Files = { text_encoder_file?: string[]; vae_file?: string };

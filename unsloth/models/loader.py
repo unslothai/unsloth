@@ -1829,10 +1829,12 @@ def _auto_bf16_lora_state(model, ep = 1):
     if not any(expert_bytes for expert_bytes, _ in per_device.values()):
         return True, None
     try:
+        from ._uma_safetensors import cuda_mem_get_info
+
         bf16_supported = torch.cuda.is_bf16_supported()
         crowded = None
         for device, (expert_bytes, adapter_bytes) in per_device.items():
-            free_bytes = torch.cuda.mem_get_info(device)[0]
+            free_bytes = cuda_mem_get_info(device)[0]
             remote = expert_bytes - expert_bytes // ep
             expert_bytes, adapter_bytes = expert_bytes - remote, adapter_bytes - remote
             free_bytes += remote
@@ -2889,7 +2891,15 @@ class FastLanguageModel(FastLlamaModel):
         if modelscope_pending_download is not None:
             snapshot_download(modelscope_pending_download)
 
-        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) == "torchao"
+        if _torchao_offload and _loaded_quant_method(model_config) != "torchao":
+            # Packed layers loaded in 4-bit have no `weight` for the llama path. FastModel unpacks all others after
+            # the load, when a layer on disk has no values left.
+            import copy
+            from .compressed_tensors_bnb import arm_compressed_tensors_bnb_loading
+            _torchao_offload = load_in_4bit and (
+                arm_compressed_tensors_bnb_loading(copy.deepcopy(model_config), verbose = False)
+                is not None
+            )
         if _torchao_offload:
             model_type = None
         if model_type == "llama":
@@ -4050,12 +4060,16 @@ class FastModel(FastBaseModel):
                     "all;None;None;"
                     "x = 'gate_up_proj_bias'\n"
                     "dense = type(getattr(module, 'gate_up_proj', None)) is torch.nn.Parameter and module.gate_up_proj.is_floating_point()\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     "x = 'down_proj_bias'\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     ";"
                 )

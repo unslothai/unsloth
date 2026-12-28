@@ -178,19 +178,27 @@ def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Op
         return sources
     root = Path(project["rootPath"])
     sources.append(((root / "AGENTS.md", root / "CLAUDE.md"), None))
+    folder = project_folder(project, fallback = True)
+    if folder is not None:
+        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
+    return sources
+
+
+def project_folder(project: dict, *, fallback: bool = False) -> Optional[Path]:
     from storage.studio_db import available_project_working_folder
 
+    if not is_owner_context() or project.get("archived") or not project.get("rootPath"):
+        return None
     working = available_project_working_folder(project)
     if working:
-        folder = Path(working)
-        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
-        return sources
-    sandbox_path = project.get("sandboxPath")
-    # Same containment tools._get_project_workdir requires before running anything there.
-    if sandbox_path and os.path.realpath(sandbox_path).startswith(os.path.realpath(root) + os.sep):
-        sandbox = Path(sandbox_path)
-        sources.append(((sandbox / "AGENTS.md", sandbox / "CLAUDE.md"), sandbox))
-    return sources
+        return Path(working)
+    if project.get("workingFolder") and not fallback:
+        return None
+    sandbox = project.get("sandboxPath")
+    root = os.path.realpath(project["rootPath"])
+    if sandbox and os.path.realpath(sandbox).startswith(root + os.sep):
+        return Path(sandbox)
+    return None
 
 
 _warned_truncations: set[tuple[str, ...]] = set()

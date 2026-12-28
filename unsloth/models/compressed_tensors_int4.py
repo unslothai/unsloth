@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import os
+import sys
 import types
 
 import torch
@@ -163,9 +164,10 @@ class Int4PackedLinear(nn.Linear):
     def _save_to_state_dict(self, destination, prefix, keep_vars):
         super()._save_to_state_dict(destination, prefix, keep_vars)
         # A repacked weight is saved in the checkpoint's own layout; adapter saves drop base weights, so skip the copy.
+        # Not for the output layer: PEFT keeps it with new tokens or a LoRA on lm_head.
         if (
             self.__dict__.get("_int4_layout")
-            and not _ADAPTER_ONLY_SAVES[0]
+            and (not _ADAPTER_ONLY_SAVES[0] or self.__dict__.get("_int4_output_layer"))
             and prefix + "weight_packed" in destination
         ):
             from ..kernels.int4_packed import int4_unpack
@@ -272,6 +274,9 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
                 # Once per (layout, device, zero points, dtype); later layers hit the cache.
                 int4_fast_self_check(module._parameters["weight_packed"], qs)
             count += 1
+    output = getattr(model, "get_output_embeddings", lambda: None)()
+    if isinstance(output, Int4PackedLinear):
+        output.__dict__["_int4_output_layer"] = True
     return count
 
 
@@ -332,6 +337,14 @@ def adapter_only_state_dict():
         yield
     finally:
         _ADAPTER_ONLY_SAVES[0] -= 1
+
+
+def adapter_state_dict(model):
+    """model.state_dict() for an adapter save: the layers that offload_layers keeps on disk stay there."""
+    # Not loaded: no layer is offloaded. Without the function: an older unsloth_zoo.
+    read = getattr(sys.modules.get("unsloth_zoo.block_swap"), "adapter_state_dict", None)
+    with adapter_only_state_dict():
+        return model.state_dict() if read is None else read(model)
 
 
 # PEFT merge on a packed base would write into a throwaway view: densify first, restore after.

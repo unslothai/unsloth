@@ -564,3 +564,91 @@ def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
     )
     h3i.MiniMaxH3ImagePipeline.encode_prompt(pipe, "a red bicycle")
     assert moved == [(str(CUDA), 0)]
+
+
+def _load_mapped(release, monkeypatch, tmp_path):
+    pipe, built = _load(release, monkeypatch, card = True)
+    pipe._unsloth_h3_plan.te_mapped = True
+    load = h3i.load_h3_image_text_encoder
+    original = []
+
+    def mapped(*args, **kwargs):
+        encoder, mode = load(*args, **kwargs)
+        attn = encoder.model.language_model.layers[2].self_attn
+        for name in ("q_proj", "k_proj"):
+            weight = getattr(attn, name).weight
+            path = str(tmp_path / f"{name}-{len(built)}")
+            alias = torch.from_file(path, shared = True, size = weight.numel(), dtype = weight.dtype)
+            alias.view_as(weight).copy_(weight.detach())
+            weight.data = alias.view_as(weight)
+        original.append(attn.q_proj.weight.data_ptr())
+        return encoder, mode
+
+    monkeypatch.setattr(h3i, "load_h3_image_text_encoder", mapped)
+    return pipe, built, original
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "file mappings use procfs"
+)
+
+
+@linux_only
+@pytest.mark.parametrize("keep", [False, True])
+def test_mapped_encoder_after_dit_demotion(release, monkeypatch, tmp_path, keep):
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_KEEP_CARD", "1" if keep else "0")
+    pipe, built, original = _load_mapped(release, monkeypatch, tmp_path)
+    try:
+        want = _latents(pipe, "a red bicycle")
+        fill = pipe._unsloth_h3_te_fill
+        assert fill.wait()
+        layers = built[0].model.language_model.layers
+        assert layers[2].self_attn.q_proj.weight.data_ptr() != original[0]
+        assert h3i.demote_dit_blocks(pipe, 0, "a larger canvas")
+        if keep:
+            assert pipe._unsloth_h3_te_kept is built[0]
+            assert layers[2].self_attn.q_proj.weight.data_ptr() == original[0]
+        else:
+            assert pipe._unsloth_h3_te_kept is None
+        for _ in range(2):
+            assert torch.equal(want, _latents(pipe, "a red bicycle"))
+            assert pipe._unsloth_h3_te_fill.wait()
+        assert len(built) == (1 if keep else 2)
+        if keep:
+            assert fill.release_host_copies()
+            assert layers[2].self_attn.q_proj.weight.data_ptr() == original[0]
+            assert torch.equal(want, _latents(pipe, "a red bicycle"))
+            assert fill.wait() and fill._file_slots
+    finally:
+        pipe.release()
+    assert not fill._file_slots
+
+
+@linux_only
+@pytest.mark.parametrize("fails", ["slot", "stream", "error", "running"])
+def test_an_encoder_that_cannot_give_up_its_copies_is_read_again(
+    release, monkeypatch, tmp_path, fails
+):
+    pipe, built, original = _load_mapped(release, monkeypatch, tmp_path)
+    try:
+        want = _latents(pipe, "a red bicycle")
+        fill = pipe._unsloth_h3_te_fill
+        assert fill.wait() and len(fill._file_slots) > 2
+        if fails == "slot":
+            table, _name, host = fill._file_slots[-1]
+            fill._file_slots[-1] = (table, "gone", host)
+        elif fails == "stream":
+            monkeypatch.setattr(fill, "_stream_file", lambda: 1 / 0)
+        elif fails == "error":
+            fill.error = RuntimeError("no room")
+        else:
+            monkeypatch.setattr(fill._thread, "is_alive", lambda: True)
+        assert h3i.demote_dit_blocks(pipe, 0, "a larger canvas")
+        assert pipe._unsloth_h3_te_kept is None and pipe._unsloth_h3_te_fill is None
+        assert not fill._file_slots
+        roles = [getattr(s, "_unsloth_role", None) for s in pipe._unsloth_h3_streamers]
+        assert "text_encoder" not in roles
+        assert all(p.numel() == 0 for p in built[0].parameters())
+        assert torch.equal(want, _latents(pipe, "a red bicycle")) and len(built) == 2
+    finally:
+        pipe.release()

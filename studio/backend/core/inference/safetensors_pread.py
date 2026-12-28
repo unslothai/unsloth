@@ -154,6 +154,18 @@ def pressure_decision(
     return False, f"{numbers} >= headroom {headroom / GiB:.1f} GiB"
 
 
+def _own_memory_decision(load_bytes: int) -> Optional[tuple[bool, str]]:
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
+    own = rocm_windows_apu_own_free_bytes()
+    if own is None or load_bytes > own:
+        return None
+    return (
+        False,
+        f"load {load_bytes / GiB:.1f} GiB <= {own / GiB:.1f} GiB free of the GPU's own memory",
+    )
+
+
 class _PressureGate:
     def __init__(self) -> None:
         self.pread: Optional[bool] = None
@@ -167,7 +179,7 @@ class _PressureGate:
             use, reason = True, f"{PREAD_ENV}=pread"
         else:
             load_bytes = checkpoint_bytes(shard)
-            use, reason = pressure_decision(load_bytes)
+            use, reason = _own_memory_decision(load_bytes) or pressure_decision(load_bytes)
         self.pread = use
         reader = "pread" if use else "mmap"
         if not use and sys.platform == "win32":

@@ -5,6 +5,7 @@ import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useRef, useState } from "react";
 import type { ProjectPatch, ProjectRecord } from "../types";
+import { trackProjectInstructions } from "../utils/agents-md";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { withSkillChoices } from "../utils/project-skill-rows";
 
@@ -43,6 +44,9 @@ export function useProjectDraft(project: ProjectRecord) {
         },
       )
       .finally(() => setSaving((count) => count - 1));
+    if ("instructionsFile" in patch || "instructions" in patch || "name" in patch) {
+      trackProjectInstructions(project.id, queue.current);
+    }
     return queue.current;
   }
 

@@ -284,6 +284,7 @@ function chatThreads() {
     takeCarriedDraft: () => false,
     isCarriedDraftChat: () => false,
     awaitsTemporaryCharacterChat: () => false,
+    takeServerForNewChat: () => null,
     isQueryDraftId: () => false,
     composerDraftKey: String,
     NEW_CHAT_DRAFT_ID: "new",
